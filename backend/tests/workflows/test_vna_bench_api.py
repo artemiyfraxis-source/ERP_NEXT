@@ -19,7 +19,7 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import VnaCheckRow
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
@@ -39,6 +39,7 @@ from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_vna_control_infrastructure import stored_curve
 from tests.warehouse.test_vna_jobs import CLAIM, HEARTBEAT, NAME, S2_INSTRUMENT, capture  # noqa: F401
 
 URL = "/api/production/vna-bench"
@@ -761,11 +762,13 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         assert view["session"]["items"][-1]["verdict"]["code"] == "pass"
     env["stub"].acm_serial, env["stub"].temps = ACM_SERIAL, dict(TEMPS)
     with env["sessions"]() as session:
+        curve = stored_curve(session, session.get(VnaSessionRow, UUID(view["session"]["id"])), env["ids"]["standard"],
+                             (env["ids"]["cable1"], env["ids"]["cable2"]), env["clock"].now)
         session.add(VnaCheckRow(id=uuid4(), instrument_id=UUID(S2_INSTRUMENT), kind="control_standard", passed=False,
                                 performed_at=env["clock"].now, recorded_at=env["clock"].now, source="weekly-failed",
                                 payload_hash="b" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="",
-                                standard_inventory="СИ.009", reference="", vswr_dev=0.05, vswr_limit=0.02,
-                                s21_dev_db=0.01, s21_limit_db=0.1, note=""))
+                                standard_inventory="СИ.009", reference="", reference_id=curve, vswr_dev=0.05,
+                                vswr_limit=0.02, s21_dev_db=0.01, s21_limit_db=0.1, note=""))
         session.commit()
     assert measure(env, view, expect=409)["detail"]["code"] == "control_failed"
     assert state(env)["due"][0] == {**state(env)["due"][0], "kind": "weekly", "status": "failed"}
@@ -1062,7 +1065,10 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     view = state(env)
     post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
     stub.drive()
-    assert state(env)["session"]["checks"][1]["status"] == "passed"
+    # 0270: the journal takes a weekly row only with the curve of the appointed control adapter. The bench compares with
+    # the marked file until it takes that curve itself (task C4): it says why nothing was recorded and the session goes on.
+    refused = state(env)["session"]["checks"][1]
+    assert (refused["status"], refused["refusal"]["message"]) == ("refused", NO_REFERENCE)
     # Monthly: 6650F27 read from S2VNA, each standard three times.
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
@@ -1079,10 +1085,10 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     assert check["status"] == "passed", check
     with env["sessions"]() as session:
         kinds = [(r.kind, r.passed) for r in session.scalars(select(VnaCheckRow).order_by(VnaCheckRow.recorded_at))]
-        assert kinds == [("session", True), ("flex", True), ("control_standard", True), ("kit_standards", True)]
+        assert kinds == [("session", True), ("flex", True), ("kit_standards", True)]
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(
             VnaBenchItemRow.kind == "kit_standards")) == 21
-    assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "ok"), ("monthly", "ok")]
+    assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "due"), ("monthly", "ok")]
 
 
 def test_abort_returns_the_device_and_frees_the_lease(env):

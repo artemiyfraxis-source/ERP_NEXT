@@ -1,0 +1,471 @@
+"""0270_vna_control_standard on SQLite and, opt-in (`ERP_TEST_POSTGRES_URL`, CI job migrations-pg), on PostgreSQL.
+
+The migration keeps every row; the database refuses a second control adapter, a foreign curve and a curve without this
+VNA's passed kit check — one case per constraint, on plain rows of the tables exactly as the migration made them (reflected,
+so a later migration cannot break these tests). Every case runs in a transaction that is rolled back."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import shutil
+from uuid import uuid4
+
+from alembic import command
+from alembic.config import Config
+import pytest
+from sqlalchemy import MetaData, create_engine, event, inspect, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.db_integrity import take_snapshot
+from app.shared.persistence import create_schema
+from tests.migrations.check_seeded_downgrade import evidence
+from tests.migrations.seed_any_revision import seed
+
+PARENT, REVISION = "0269_qc_rejected_pieces", "0270_vna_control_standard"
+STANDARDS, CURVES = "production_vna_control_standards", "production_vna_reference_curves"
+JOURNAL, ITEMS, FILES = "production_vna_checks", "production_vna_bench_items", "production_instrument_files"
+AT = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
+RETIRED = dict(retired_at=AT, retired_by="@user", retired_by_name="Контролёр", retired_reason="куплен второй переход")
+SUPERSEDED = dict(superseded_at=AT, superseded_by="@user", superseded_by_name="Контролёр")
+# What each kind of journal row must hold; the verdict follows the numbers (0195, 0221).
+PASSED = {"session": {}, "kit_standards": dict(standard_inventory="СИ.003", kit_ratio=0.5),
+          "control_standard": dict(standard_inventory="ВО.004", vswr_dev=0.004, vswr_limit=0.015, s21_dev_db=0.01,
+                                   s21_limit_db=0.1)}
+FAILED = {"session": dict(confidence_passed=False, confidence_tx_dev_db=0.5), "kit_standards": dict(kit_ratio=1.3),
+          "control_standard": dict(vswr_dev=0.03)}
+
+
+def _config(url: str) -> Config:
+    config = Config(Path(__file__).parents[2] / "alembic.ini")
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return config
+
+
+class Bench:
+    """A VNA stand in the tables: two VNAs, the adapters and their files, a session with its commands, the journal."""
+
+    def __init__(self, url: str, engine, empty: Path | None):
+        self.url, self.engine, self.empty = url, engine, empty   # `empty` — SQLite: the same database before the seeder
+        self.postgresql = engine.dialect.name == "postgresql"
+        self.versions = iter(range(10, 10_000))   # UNIQUE (session_id, expected_version)
+        self.ids = {"nobody": self.new()}
+        self.reflect()
+
+    def reflect(self) -> None:
+        metadata = MetaData()
+        metadata.reflect(bind=self.engine)
+        self.tables = metadata.tables
+
+    def new(self):
+        return uuid4() if self.postgresql else uuid4().hex
+
+    def insert(self, connection, table: str, **values):
+        """A row; «@name» stands for the id of a row made earlier."""
+        row = {name: self.ids[value[1:]] if isinstance(value, str) and value.startswith("@") else value
+               for name, value in {"id": self.new(), **values}.items()}
+        connection.execute(self.tables[table].insert(), [row])
+        return row["id"]
+
+    def card(self, connection, number: str, **changes):
+        measuring = number.startswith("СИ")
+        return self.insert(connection, "production_instruments", **{**dict(
+            version=1, inventory_number=number, name=f"Карточка {number}", instrument_type="Оснастка",
+            kind="Средство измерений" if measuring else "Принадлежность", category="СИ" if measuring else "ВО",
+            status="Поверка не подтверждена" if measuring else "Действует", serial_number=f"N-{number}"), **changes})
+
+    def file(self, connection, card: str, **changes):
+        return self.insert(connection, FILES, **{**dict(
+            instrument_id=card, kind="Прочее", file_name="Замер ВАЦ S50180, АКМ, 22.12.2026.s2p", content=b"# HZ S RI R 50",
+            uploaded_at=AT, uploaded_by="@user", is_reference=False), **changes})
+
+    def check(self, connection, kind: str, vna: str = "@vna", *, passed: bool = True, **changes):
+        return self.insert(connection, JOURNAL, **{**dict(
+            instrument_id=vna, kind=kind, passed=passed, performed_at=AT, recorded_at=AT, source=f"vna-{uuid4()}",
+            payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="", acm_serial="", profile="",
+            reference="", note=""), **PASSED[kind], **({} if passed else FAILED[kind]), **changes})
+
+    def item(self, connection, **changes):
+        command_id = self.insert(connection, "production_vna_commands", session_id="@session",
+                                 expected_version=next(self.versions), expected_step=0, op="capture", args={},
+                                 status="done", result={}, result_hash="", created_at=AT)
+        artifact_id = self.insert(connection, "production_vna_artifacts", session_id="@session", command_id=command_id,
+                                  file_name="trace.s2p", content=b"1", sha256="a" * 64, evidence={}, created_at=AT)
+        return self.insert(connection, ITEMS, **{**dict(
+            session_id="@session", command_id=command_id, artifact_id=artifact_id, run_id=self.new(), group_id=self.new(),
+            connection_no=1, kind="control_standard", target="dut", instrument_id="@adapter", result={},
+            created_at=AT), **changes})
+
+    def standard(self, connection, **changes):
+        return self.insert(connection, STANDARDS, **{**dict(
+            version=1, vna_id="@vna", adapter_id="@adapter", stand_use="shared", appointed_at=AT, appointed_by="@user",
+            appointed_by_name="Контролёр", reason="СТО ФРАК-002, табл. 3"), **changes})
+
+    def curve(self, connection, **changes):
+        """A valid curve of `@standard`: its constant columns come from the database."""
+        return self.insert(connection, CURVES, **{**dict(
+            standard_id="@standard", vna_id="@vna", adapter_id="@adapter", file_id="@file", file_sha256="b" * 64,
+            port1_connector="3.5mm вилка, штырь", port1_card_id="@port1", port2_connector="3.5mm вилка, штырь",
+            port2_card_id="@port2", session_id="@session", calibration_check_id="@calibration", kit_check_id="@kit",
+            vswr_dev=0.004, vswr_limit=0.015, s21_dev_db=0.02, s21_limit_db=0.1, reason="первая кривая", taken_at=AT,
+            taken_by="@user", taken_by_name="Контролёр"), **changes})
+
+    @contextmanager
+    def attempt(self, *, standard: bool = False, curve: bool = False):
+        """A transaction that is always rolled back; `standard` / `curve` — with an appointment (and its curve) in force."""
+        with self.engine.connect() as connection:
+            transaction = connection.begin()
+            try:
+                if self.postgresql:   # the application's keys are checked at COMMIT (migrations/env.py)
+                    connection.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+                if standard or curve:
+                    self.ids["standard"] = self.standard(connection)
+                if curve:
+                    self.ids["curve"] = self.curve(connection)
+                yield connection
+            finally:
+                transaction.rollback()
+
+    @contextmanager
+    def refused(self, constraint: str):
+        with pytest.raises(IntegrityError) as caught:
+            yield
+        if self.postgresql:
+            assert caught.value.orig.diag.constraint_name == constraint
+        else:   # SQLite names a CHECK, the columns of a UNIQUE, and nothing for a key
+            expected = "FOREIGN KEY constraint failed" if "fk" in constraint else SQLITE_UNIQUE.get(constraint, constraint)
+            assert expected in str(caught.value.orig)
+
+    def rows(self, table: str) -> dict:
+        with self.engine.connect() as connection:
+            found = connection.execute(select(self.tables[table])).mappings()
+            return {row["id"]: dict(row) for row in found}
+
+
+SQLITE_UNIQUE = {"uq_vna_control_standards_vna_active": f"{STANDARDS}.vna_id",
+                 "uq_vna_control_standards_adapter_active": f"{STANDARDS}.adapter_id",
+                 "uq_vna_reference_curves_active": f"{CURVES}.standard_id"}
+
+
+@contextmanager
+def _database(kind: str, tmp_path_factory):
+    if kind == "sqlite":
+        path = tmp_path_factory.mktemp("vna-control") / "erp.db"
+        url = f"sqlite+pysqlite:///{path.as_posix()}"
+        engine = create_engine(url, poolclass=NullPool)
+        event.listen(engine, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys = ON"))
+        try:
+            yield url, engine, path
+        finally:
+            engine.dispose()
+        return
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (PostgreSQL migration not verified)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    url = url.set(drivername="postgresql+psycopg")
+    schema = f"erp_vna_control_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    scoped = url.update_query_dict({"options": f"-csearch_path={schema}"}).render_as_string(hide_password=False)
+    engine = create_engine(scoped, poolclass=NullPool)
+    try:
+        yield scoped, engine, None
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+@pytest.fixture(scope="module", params=["sqlite", "postgresql"])
+def bench(request, tmp_path_factory):
+    """The stand at 0269 — every other table seeded, the journal with weekly rows that know no curve — then upgraded."""
+    with pytest.MonkeyPatch.context() as patch, _database(request.param, tmp_path_factory) as (url, engine, path):
+        patch.delenv("ERP_DATABASE_URL", raising=False)
+        command.upgrade(_config(url), PARENT)
+        empty = None
+        if path is not None:
+            empty = path.with_name("empty.db")
+            shutil.copyfile(path, empty)
+        seed(engine, rows=2)
+        stand = Bench(url, engine, empty)
+        with engine.begin() as connection:
+            ids = stand.ids
+            ids["user"] = connection.execute(select(stand.tables["identity_users"].c.id).limit(1)).scalar_one()
+            ids["vna"], ids["vna2"] = stand.card(connection, "СИ.902"), stand.card(connection, "СИ.901")
+            for name, number in (("port1", "ВО.901"), ("port2", "ВО.902"), ("other", "ВО.903"), ("adapter", "ВО.904")):
+                ids[name] = stand.card(connection, number)
+            ids["file"] = stand.file(connection, "@adapter", is_reference=True)
+            ids["other_file"] = stand.file(connection, "@other")
+            ids["session"] = stand.insert(
+                connection, "production_vna_sessions", state="recorded", version=1, step=0, operator_id="@user",
+                machine_id="pc-1", instrument_id="@vna", instrument_serial="26030095", purpose="bench", snapshot={},
+                steps=[], created_at=AT, updated_at=AT)
+            for name, kind, vna, passed in (
+                    ("calibration", "session", "@vna", True), ("calibration_failed", "session", "@vna", False),
+                    ("calibration_vna2", "session", "@vna2", True), ("kit", "kit_standards", "@vna", True),
+                    ("kit_failed", "kit_standards", "@vna", False), ("kit_vna2", "kit_standards", "@vna2", True),
+                    ("weekly", "control_standard", "@vna", True), ("weekly_failed", "control_standard", "@vna", False)):
+                ids[name] = stand.check(connection, kind, vna, passed=passed)
+            stand.item(connection)
+            stand.item(connection, kind="instrument", recorded_file_id="@file", recorded_at=AT)
+        stand.before = dict(snapshot=take_snapshot(engine), evidence=evidence(engine),
+                            **{table: stand.rows(table) for table in (JOURNAL, ITEMS, FILES)})
+        command.upgrade(_config(url), REVISION)
+        stand.reflect()
+        yield stand
+
+
+def test_the_migration_keeps_every_row_and_invents_no_curve(bench):
+    after = take_snapshot(bench.engine)
+    new = {STANDARDS: 0, CURVES: 0}
+    assert after["tables"] == {**bench.before["snapshot"]["tables"], **new}
+    assert {key: after["counts"][key] for key in bench.before["snapshot"]["counts"]} == bench.before["snapshot"]["counts"]
+    assert not any(count for key, count in after["counts"].items() if key.startswith("fk_") or STANDARDS in key or CURVES in key)
+    assert bench.rows(JOURNAL) == {key: {**row, "reference_id": None} for key, row in bench.before[JOURNAL].items()}
+    assert bench.rows(ITEMS) == bench.before[ITEMS]
+    assert bench.rows(FILES) == bench.before[FILES]   # the old mark stays where it was
+
+
+def test_a_control_adapter_its_curves_and_the_weekly_check_are_stored(bench):
+    with bench.attempt(curve=True) as connection:
+        curves, standards = bench.tables[CURVES], bench.tables[STANDARDS]
+        row = connection.execute(select(curves).where(curves.c.id == bench.ids["curve"])).mappings().one()
+        assert (row["kit_check_kind"], row["calibration_check_kind"], row["checks_passed"]) == ("kit_standards", "session", True)
+        bench.check(connection, "control_standard", reference_id="@curve")
+        bench.check(connection, "control_standard", passed=False, reference_id="@curve")
+        # The history: a new curve once the old one gave way, a new adapter once the old one is retired.
+        bench.curve(connection, id=bench.new(), **SUPERSEDED)
+        user = bench.ids["user"]
+        connection.execute(curves.update().where(curves.c.id == bench.ids["curve"]).values(
+            **{**SUPERSEDED, "superseded_by": user}))
+        bench.curve(connection)
+        connection.execute(standards.update().where(standards.c.id == bench.ids["standard"]).values(
+            **{**RETIRED, "retired_by": user}))
+        bench.standard(connection, adapter_id="@other", stand_use="control_only")
+        bench.standard(connection, vna_id="@vna2")   # the freed adapter may check another VNA
+
+
+@pytest.mark.parametrize(("constraint", "changes"), [
+    ("ck_vna_control_standards_version", dict(version=0)),
+    ("ck_vna_control_standards_use", dict(stand_use="stand")),
+    ("ck_vna_control_standards_pair", dict(adapter_id="@vna")),
+    ("ck_vna_control_standards_appointed", dict(appointed_by_name=" ")),
+    ("ck_vna_control_standards_appointed", dict(reason="")),
+    *(("ck_vna_control_standards_retired", {**RETIRED, name: None}) for name in RETIRED),
+    ("ck_vna_control_standards_retired", {**RETIRED, "retired_by_name": " "}),
+    ("ck_vna_control_standards_retired", {**RETIRED, "retired_reason": " "}),
+    *((f"{STANDARDS}_{name}_fkey", {name: "@nobody"}) for name in ("vna_id", "adapter_id", "appointed_by")),
+])
+def test_an_appointment_that_breaks_a_rule_is_refused(bench, constraint, changes):
+    with bench.attempt() as connection, bench.refused(constraint):
+        bench.standard(connection, **changes)
+
+
+@pytest.mark.parametrize(("constraint", "changes"), [
+    ("uq_vna_control_standards_vna_active", dict(adapter_id="@other")),     # a second control adapter of one VNA
+    ("uq_vna_control_standards_adapter_active", dict(vna_id="@vna2")),      # one adapter for two VNAs
+])
+def test_a_second_appointment_in_force_is_refused(bench, constraint, changes):
+    with bench.attempt(standard=True) as connection, bench.refused(constraint):
+        bench.standard(connection, **changes)
+
+
+@pytest.mark.parametrize(("constraint", "changes"), [
+    # A foreign curve: another card's file, another adapter or VNA than the appointed ones.
+    ("fk_vna_reference_curves_file", dict(file_id="@other_file")),
+    ("fk_vna_reference_curves_standard", dict(adapter_id="@other", file_id="@other_file")),
+    ("fk_vna_reference_curves_standard", dict(vna_id="@vna2", kit_check_id="@kit_vna2",
+                                               calibration_check_id="@calibration_vna2")),
+    # No passed monthly check of this VNA.
+    ("fk_vna_reference_curves_kit_check", dict(kit_check_id="@nobody")),
+    ("fk_vna_reference_curves_kit_check", dict(kit_check_id="@kit_failed")),
+    ("fk_vna_reference_curves_kit_check", dict(kit_check_id="@kit_vna2")),
+    ("fk_vna_reference_curves_kit_check", dict(kit_check_id="@weekly")),
+    ("ck_vna_reference_curves_checks", dict(kit_check_id="@weekly", kit_check_kind="control_standard")),
+    ("ck_vna_reference_curves_checks", dict(kit_check_id="@kit_failed", checks_passed=False)),
+    # Not under a passed calibration of this VNA.
+    ("fk_vna_reference_curves_calibration_check", dict(calibration_check_id="@calibration_failed")),
+    ("fk_vna_reference_curves_calibration_check", dict(calibration_check_id="@calibration_vna2")),
+    ("ck_vna_reference_curves_checks", dict(calibration_check_id="@kit", calibration_check_kind="kit_standards")),
+    (f"{CURVES}_session_id_fkey", dict(session_id="@nobody")),
+    # Two connections that disagree, or numbers that prove nothing.
+    ("ck_vna_reference_curves_agreement", dict(vswr_dev=0.0151)),
+    ("ck_vna_reference_curves_agreement", dict(s21_dev_db=0.101)),
+    ("ck_vna_reference_curves_agreement", dict(vswr_dev=-0.001)),
+    ("ck_vna_reference_curves_agreement", dict(s21_dev_db=-0.001)),
+    ("ck_vna_reference_curves_agreement", dict(vswr_dev=0, vswr_limit=0)),
+    ("ck_vna_reference_curves_agreement", dict(s21_dev_db=0, s21_limit_db=0)),
+    ("ck_vna_reference_curves_agreement", dict(vswr_limit=float("inf"))),
+    ("ck_vna_reference_curves_agreement", dict(s21_limit_db=float("inf"))),
+    # The planes: a connector each, two different cards, never the control adapter itself.
+    ("ck_vna_reference_curves_ports", dict(port1_connector=" ")),
+    ("ck_vna_reference_curves_ports", dict(port2_connector="")),
+    ("ck_vna_reference_curves_ports", dict(port2_card_id="@port1")),
+    ("ck_vna_reference_curves_ports", dict(port1_card_id="@adapter")),
+    ("ck_vna_reference_curves_ports", dict(port2_card_id="@adapter")),
+    ("ck_vna_reference_curves_hash", dict(file_sha256="b" * 63)),
+    ("ck_vna_reference_curves_taken", dict(taken_by_name=" ")),
+    ("ck_vna_reference_curves_taken", dict(reason=" ")),
+    *(("ck_vna_reference_curves_superseded", {**SUPERSEDED, name: None}) for name in SUPERSEDED),
+    ("ck_vna_reference_curves_superseded", {**SUPERSEDED, "superseded_by_name": " "}),
+])
+def test_a_curve_that_is_foreign_or_unproven_is_refused(bench, constraint, changes):
+    with bench.attempt(standard=True) as connection, bench.refused(constraint):
+        bench.curve(connection, **changes)
+
+
+@pytest.mark.parametrize("name", ["vswr_limit", "s21_limit_db"])
+def test_not_a_number_is_no_limit(bench, name):
+    """PostgreSQL: any number <= NaN. SQLite stores NaN as NULL."""
+    with bench.attempt(standard=True) as connection, pytest.raises(IntegrityError):
+        bench.curve(connection, **{name: float("nan")})
+
+
+def test_a_second_curve_in_force_is_refused(bench):
+    with bench.attempt(curve=True) as connection, bench.refused("uq_vna_reference_curves_active"):
+        bench.curve(connection)
+
+
+@pytest.mark.parametrize(("constraint", "kind", "changes"), [
+    ("ck_vna_check_reference", "control_standard", {}),                              # weekly without its curve
+    ("ck_vna_check_reference", "kit_standards", dict(reference_id="@curve")),        # any other kind with one
+    ("ck_vna_check_reference", "session", dict(reference_id="@curve")),
+    ("fk_vna_check_reference", "control_standard", dict(reference_id="@curve", instrument_id="@vna2")),   # another VNA's
+])
+def test_a_weekly_row_and_only_it_names_a_curve_of_its_own_vna(bench, constraint, kind, changes):
+    with bench.attempt(curve=True) as connection, bench.refused(constraint):
+        bench.check(connection, kind, **changes)
+
+
+def test_what_a_curve_rests_on_cannot_be_taken_away(bench):
+    journal, files, standards = (bench.tables[name] for name in (JOURNAL, FILES, STANDARDS))
+    for statement, constraint in (
+            (journal.update().where(journal.c.id == bench.ids["kit"]).values(passed=False, kit_ratio=1.3),
+             "fk_vna_reference_curves_kit_check"),
+            (files.delete().where(files.c.id == bench.ids["file"]), "fk_vna_reference_curves_file")):
+        with bench.attempt(curve=True) as connection:
+            # The instrument item recorded the same file: only the curve is asked here.
+            connection.execute(bench.tables[ITEMS].delete())
+            with bench.refused(constraint):
+                connection.execute(statement)
+    with bench.attempt(curve=True) as connection, bench.refused("fk_vna_reference_curves_standard"):
+        connection.execute(standards.delete().where(standards.c.id == bench.ids["standard"]))
+
+
+def test_a_control_adapter_is_connected_three_times_and_recorded_to_its_card(bench):
+    group = bench.new()
+    with bench.attempt() as connection:
+        file_id = bench.file(connection, "@adapter")
+        for number in (1, 2, 3):
+            bench.item(connection, group_id=group, connection_no=number,
+                       **(dict(recorded_file_id=file_id, recorded_at=AT) if number == 3 else {}))
+    for constraint, changes in (
+            ("ck_vna_bench_items_repeat", dict(kind="flex", target="thru", instrument_id=None, connection_no=2)),
+            ("ck_vna_bench_items_recorded_file", dict(kind="kit_standards", target="thru", standard="THRU",
+                                                      recorded_file_id="@other_file", recorded_at=AT))):
+        with bench.attempt() as connection, bench.refused(constraint):   # the other kinds are held as before
+            bench.item(connection, **changes)
+
+
+def test_only_the_rule_about_older_weekly_rows_is_left_unvalidated(bench):
+    if not bench.postgresql:
+        pytest.skip("NOT VALID exists in PostgreSQL only")
+    with bench.engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT c.conname, c.contype, c.convalidated, c.condeferred FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid "
+            "JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = current_schema() AND t.relname = ANY(:tables)"),
+            {"tables": [STANDARDS, CURVES, JOURNAL, ITEMS]}).all()
+        predicates = dict(connection.execute(text(
+            "SELECT i.relname, pg_get_expr(x.indpred, x.indrelid) FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid "
+            "JOIN pg_namespace n ON n.oid = i.relnamespace WHERE n.nspname = current_schema() AND x.indisunique "
+            "AND i.relname = ANY(:names)"), {"names": list(SQLITE_UNIQUE)}).all())
+    assert [name for name, _type, validated, _deferred in rows if not validated] == ["ck_vna_check_reference"]
+    assert all(deferred for _name, type_, _validated, deferred in rows if type_ == "f")   # keys are checked at COMMIT
+    assert predicates == {"uq_vna_control_standards_vna_active": "(retired_at IS NULL)",
+                          "uq_vna_control_standards_adapter_active": "(retired_at IS NULL)",
+                          "uq_vna_reference_curves_active": "(superseded_at IS NULL)"}
+
+
+@pytest.mark.parametrize("what", ["appointment", "curve", "repeat", "file"])
+def test_the_downgrade_refuses_to_lose_records(bench, what):
+    with bench.engine.begin() as connection:
+        made = []
+        if what in ("appointment", "curve"):
+            made.append((STANDARDS, bench.standard(connection)))
+        if what == "curve":
+            bench.ids["standard"] = made[0][1]
+            made.insert(0, (CURVES, bench.curve(connection)))
+        if what == "repeat":
+            made.append((ITEMS, bench.item(connection, connection_no=2)))
+        if what == "file":
+            made.append((ITEMS, bench.item(connection, recorded_file_id="@other_file", recorded_at=AT)))
+    try:
+        with pytest.raises(RuntimeError, match="0270 откат: .* откат их потерял бы"):
+            command.downgrade(_config(bench.url), PARENT)
+        assert inspect(bench.engine).has_table(CURVES)
+    finally:
+        with bench.engine.begin() as connection:
+            for table, key in made:
+                connection.execute(bench.tables[table].delete().where(bench.tables[table].c.id == key))
+
+
+def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
+    with bench.engine.begin() as connection:   # what the refusals above left behind in the queue of commands
+        for table in ("production_vna_artifacts", "production_vna_commands"):
+            used = select(bench.tables[ITEMS].c["artifact_id" if table.endswith("artifacts") else "command_id"])
+            rows = bench.tables[table]
+            connection.execute(rows.delete().where(rows.c.session_id == bench.ids["session"], rows.c.id.not_in(used)))
+    command.downgrade(_config(bench.url), PARENT)
+    assert evidence(bench.engine) == bench.before["evidence"]
+    command.upgrade(_config(bench.url), REVISION)
+    bench.reflect()
+    assert bench.rows(JOURNAL) == {key: {**row, "reference_id": None} for key, row in bench.before[JOURNAL].items()}
+
+
+@pytest.fixture()
+def fresh(bench, tmp_path, monkeypatch):
+    """An unseeded SQLite database at 0269, upgraded as asked."""
+    if bench.empty is None:
+        pytest.skip("checked on SQLite")
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    path = tmp_path / "erp.db"
+    shutil.copyfile(bench.empty, path)
+    url = f"sqlite+pysqlite:///{path.as_posix()}"
+    engine = create_engine(url, poolclass=NullPool)
+    yield lambda revision: command.upgrade(_config(url), revision) or engine
+    engine.dispose()
+
+
+def test_the_seeder_fills_a_database_at_0270_for_the_next_migration(fresh):
+    """Once 0270 is head-1, CI seeds it generically: the new tables stay empty and their keys make no cycle."""
+    inserted = seed(fresh(REVISION))
+    assert inserted["production_vna_sessions"] and not {STANDARDS, CURVES, JOURNAL} & set(inserted)
+
+
+def _shape(engine, table: str) -> dict:
+    """What the database holds of a table, in an order of its own (a rebuild on SQLite reorders constraints)."""
+    look = inspect(engine)
+    return dict(
+        columns={c["name"]: (str(c["type"]), c["nullable"], c["default"]) for c in look.get_columns(table)},
+        checks={c["name"]: c["sqltext"] for c in look.get_check_constraints(table)},
+        keys={(tuple(k["constrained_columns"]), k["referred_table"], tuple(k["referred_columns"]), k["name"],
+               k["options"].get("ondelete")) for k in look.get_foreign_keys(table)},
+        uniques={(u["name"], tuple(u["column_names"])) for u in look.get_unique_constraints(table)},
+        indexes={(i["name"], tuple(i["column_names"]), bool(i["unique"]),
+                  str((i.get("dialect_options") or {}).get("sqlite_where", ""))) for i in look.get_indexes(table)})
+
+
+def test_the_model_states_what_the_migrations_made(fresh):
+    """The tests and the preview are built from the model, production from the migrations: one set of rules."""
+    migrated, model = fresh("head"), create_engine("sqlite://")
+    create_schema(model)
+    for table in (STANDARDS, CURVES, JOURNAL, ITEMS):
+        assert _shape(model, table) == _shape(migrated, table), table

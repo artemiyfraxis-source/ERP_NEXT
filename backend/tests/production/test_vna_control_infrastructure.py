@@ -1,0 +1,371 @@
+"""The repository of the VNA's control adapter and its reference curves, on SQLite and, opt-in (`ERP_TEST_POSTGRES_URL`, CI
+job migrations-pg), on PostgreSQL: the same statements on both engines, and two people at once on the real one."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+import hashlib
+import os
+from threading import Barrier
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool, StaticPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.application import ConcurrentProductionUpdate
+from app.modules.production.domain import ProductionValidationError
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.mating_infrastructure import MatingRepository
+from app.modules.production.rf_infrastructure import RfRepository
+from app.modules.production.rf_interfaces import RfDetails, RfInterface
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRepository, VnaCheckRow
+from app.modules.production.vna_checks import ControlStandard
+from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
+                                                               VnaReferenceCurveRow)
+from app.modules.production.vna_control_standard import FIRST_CURVE, Plane
+from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.shared.identity import Actor
+from app.shared.persistence import create_schema
+
+NOW = datetime(2026, 12, 22, 12, tzinfo=UTC)
+AGREED = ControlStandard(vswr_dev=0.0041239, vswr_limit=0.0153, s21_dev_db=0.01, s21_limit_db=0.1, passed=True)
+MALE_35 = "3.5mm вилка, штырь"
+
+
+def _postgresql():
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (the repository not verified on PostgreSQL)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    return url.set(drivername="postgresql+psycopg")
+
+
+@pytest.fixture(scope="module", params=["sqlite", "postgresql"])
+def engine(request):
+    if request.param == "sqlite":
+        result = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        event.listen(result, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys = ON"))
+        create_schema(result)
+        yield result
+        result.dispose()
+        return
+    url, schema = _postgresql(), f"erp_vna_repository_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    result = create_engine(url, poolclass=NullPool, connect_args={
+        "options": f"-csearch_path={schema} -clock_timeout=10000 -cstatement_timeout=30000"})
+    try:
+        create_schema(result)
+        yield result
+    finally:
+        result.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+class Stand:
+    """The shop's bench: the VNA with its port cables and permanent port adapters, and the two 3,5 мм розетка – розетка."""
+
+    def __init__(self, session: Session):
+        self.session, self.control, self.journal = session, VnaControlRepository(session), VnaCheckRepository(session)
+        user = IdentityUserRow(id=uuid4(), login=f"qc-{uuid4()}", email=f"{uuid4()}@example.test", name="Контролёр",
+                               department="ОТК", role="staff", site="ЦАР", active=True)
+        session.add(user)
+        session.flush()
+        self.actor = Actor(id=user.id, name=user.name, department=user.department)
+        self.vna = self.card("СИ.002", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
+        self.cables = [self.card(number, self.vna) for number in ("ВО.090", "ВО.091")]
+        for cable in self.cables:
+            self.connectors(cable, ("SMA", True), ("SMA", True), role="test_cable")
+        self.port_adapters = [self.adapter(number, True, parent=cable)
+                              for number, cable in zip(("ВО.001", "ВО.002"), self.cables)]
+        self.spare, self.best = self.adapter("ВО.003"), self.adapter("ВО.004")
+        self.calibration = self.check("session")
+        self.bench = self.session_row()
+
+    def add(self, row):
+        self.session.add(row)
+        self.session.flush()
+        return row.id
+
+    def card(self, number: str, parent: UUID | None = None, **changes) -> UUID:
+        return self.add(ProductionInstrumentRow(**{**dict(
+            id=uuid4(), version=1, inventory_number=number, name="Переход коаксиальный ADP1A", instrument_type="Оснастка",
+            kind="Принадлежность", status="Действует", parent_id=parent, serial_number=f"N8B-{number}"), **changes}))
+
+    def connectors(self, card: UUID, *ends, role="adapter", **changes) -> UUID:
+        RfRepository(self.session).save(card, RfDetails(tuple(
+            RfInterface(series, "вилка" if male else "розетка", "штырь" if male else "гнездо", 50, 20, True, "РЭ ADP1A")
+            for series, male in ends), role, **{"confirmed": True, "source": "РЭ ADP1A", **changes}))
+        return card
+
+    def adapter(self, number: str, male: bool = False, **changes) -> UUID:
+        """ADP1A: 3,5 мм розетка – розетка, or вилка – розетка when `male`; its norm states 3000 matings."""
+        return self.connectors(self.card(number, **changes), ("3.5mm", male), ("3.5mm", False), norm_id="adp1a-35")
+
+    def session_row(self, vna: UUID | None = None) -> UUID:
+        return self.add(VnaSessionRow(
+            id=uuid4(), state="recorded", version=1, step=0, operator_id=self.actor.id, machine_id="pc-1",
+            instrument_id=vna or self.vna, instrument_serial="26030095", purpose="bench", snapshot={}, steps=[],
+            created_at=NOW, updated_at=NOW))
+
+    def check(self, kind: str, *, passed: bool = True, at: datetime = NOW, vna: UUID | None = None, **changes) -> UUID:
+        values = {"session": {}, "kit_standards": dict(standard_inventory="СИ.003", kit_ratio=0.5 if passed else 1.3),
+                  "control_standard": dict(standard_inventory="ВО.004", vswr_dev=0.004 if passed else 0.03,
+                                           vswr_limit=0.015, s21_dev_db=0.01, s21_limit_db=0.1)}[kind]
+        return self.add(VnaCheckRow(**{**dict(
+            id=uuid4(), instrument_id=vna or self.vna, kind=kind, passed=passed, performed_at=at, recorded_at=at,
+            source=f"erp-vna-bench:{uuid4()}", payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="",
+            acm_serial="", profile="", reference="", note=""), **values, **changes}))
+
+    def file(self, card: UUID | None = None, content: bytes = b"# HZ S RI R 50\n") -> UUID:
+        return self.add(ProductionInstrumentFileRow(
+            id=uuid4(), instrument_id=card or self.best, kind="Прочее", file_name="Замер ВАЦ S50180, АКМ, 22.12.2026.s2p",
+            content=content, uploaded_at=NOW, uploaded_by=self.actor.id))
+
+    def appoint(self, adapter: UUID | None = None, **changes) -> VnaControlStandardRow:
+        return self.control.appoint(self.vna, adapter or self.best, **{**dict(
+            stand_use="shared", reason="СТО ФРАК-002, табл. 3", actor=self.actor, now=NOW, current=None), **changes})
+
+    def take(self, standard: VnaControlStandardRow, **changes) -> VnaReferenceCurveRow:
+        return self.control.take_reference(standard.id, **{**dict(
+            file_id=self.file(), ports=[Plane(MALE_35, card) for card in self.port_adapters], session_id=self.bench,
+            calibration_check_id=self.calibration, agreement=AGREED, reason="", actor=self.actor, now=NOW), **changes})
+
+    def count(self, row, *where) -> int:
+        return self.session.scalar(select(func.count()).select_from(row).where(*where))
+
+
+def stored_curve(session: Session, bench: VnaSessionRow, adapter_id: UUID, port_cards: tuple[UUID, UUID],
+                 now: datetime) -> UUID:
+    """The curve in force of an appointed adapter, written straight into the tables with the passed kit check it rests on:
+    for the tests of other modules that need a weekly journal row."""
+    who, kit, file = dict(vna_id=bench.instrument_id, adapter_id=adapter_id), uuid4(), uuid4()
+    session.add(VnaCheckRow(
+        id=kit, instrument_id=bench.instrument_id, kind="kit_standards", passed=True, performed_at=now, recorded_at=now,
+        source=f"kit-{kit}", payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="", acm_serial="",
+        profile="", reference="", note="", standard_inventory="СИ.003", kit_ratio=0.5))
+    session.add(ProductionInstrumentFileRow(
+        id=file, instrument_id=adapter_id, kind="Прочее", file_name="Замер ВАЦ S50180, эталонная кривая.s2p",
+        content=b"# HZ S RI R 50\n", uploaded_at=now, uploaded_by=bench.operator_id))
+    standard = VnaControlStandardRow(id=uuid4(), version=1, **who, stand_use="shared", appointed_at=now,
+                                     appointed_by=bench.operator_id, appointed_by_name="Контролёр", reason="СТО, табл. 3")
+    session.add(standard)
+    session.flush()
+    curve = VnaReferenceCurveRow(
+        id=uuid4(), standard_id=standard.id, **who, file_id=file, file_sha256="0" * 64, port1_connector=MALE_35,
+        port1_card_id=port_cards[0], port2_connector=MALE_35, port2_card_id=port_cards[1], session_id=bench.id,
+        calibration_check_id=bench.calibration_check_id, kit_check_id=kit, vswr_dev=0.004, vswr_limit=0.015,
+        s21_dev_db=0.01, s21_limit_db=0.1, reason=FIRST_CURVE, taken_at=now, taken_by=bench.operator_id,
+        taken_by_name="Контролёр")
+    session.add(curve)
+    session.flush()
+    return curve.id
+
+
+@pytest.fixture()
+def stand(engine):
+    with Session(engine, expire_on_commit=False) as session:
+        yield Stand(session)
+        session.rollback()
+
+
+def _seen(row: VnaControlStandardRow) -> tuple[UUID, int]:
+    return row.id, row.version
+
+
+def test_the_two_shop_adapters_are_offered_and_the_others_say_why(stand):
+    worn = stand.adapter("ВО.005", quantity=1, serial_number="")
+    MatingRepository(stand.session).append(worn, end="B", delta=3000, kind="initial", note="по журналу", source=None,
+                                           actor="Контролёр", now=NOW)
+    offered = [(card.inventory_number, problems) for card, problems in stand.control.candidates(stand.vna)]
+    assert offered == [("ВО.003", ()), ("ВО.004", ()), ("ВО.005", ("нет зав. №", "ресурс исчерпан: 3000 из 3000"))]
+
+
+def test_an_appointment_is_stored_and_saving_it_unchanged_writes_nothing(stand, engine):
+    row = stand.appoint(stand_use="control_only")
+    assert (row.vna_id, row.adapter_id, row.stand_use, row.version) == (stand.vna, stand.best, "control_only", 1)
+    assert (row.appointed_by, row.appointed_by_name, row.reason) == (stand.actor.id, "Контролёр", "СТО ФРАК-002, табл. 3")
+    writes = []
+
+    def listen(_connection, _cursor, statement, *_rest):
+        if statement.split(None, 1)[0] in ("INSERT", "UPDATE", "DELETE"):
+            writes.append(statement)
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        assert stand.appoint(stand_use="control_only", current=_seen(row), reason="") is row
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert writes == [] and row.version == 1
+    assert stand.control.active(stand.vna) is row and stand.control.by_adapter(stand.best) is row
+
+
+def test_another_use_keeps_the_appointment_and_its_curve(stand):
+    stand.check("kit_standards")
+    row = stand.appoint()
+    curve = stand.take(row)
+    changed = stand.appoint(stand_use="control_only", reason="куплен второй переход", current=_seen(row))
+    assert (changed.id, changed.stand_use, changed.version, changed.retired_at) == (row.id, "control_only", 2, None)
+    assert stand.control.reference(row.id) is curve
+    assert stand.count(VnaControlStandardRow) == 1
+
+
+def test_another_adapter_closes_the_appointment_together_with_its_curve(stand):
+    stand.check("kit_standards")
+    old = stand.appoint()
+    curve = stand.take(old)
+    new = stand.appoint(stand.spare, reason=" ВО.004 упал ", current=_seen(old))
+    assert (new.adapter_id, new.version, new.reason) == (stand.spare, 1, "ВО.004 упал")
+    assert (old.retired_by, old.retired_by_name, old.retired_reason) == (stand.actor.id, "Контролёр", "ВО.004 упал")
+    assert old.retired_at is not None and (curve.superseded_by, curve.superseded_by_name) == (stand.actor.id, "Контролёр")
+    assert stand.control.active(stand.vna) is new and stand.control.by_adapter(stand.best) is None
+    assert stand.control.reference(old.id) is None and stand.control.reference(new.id) is None
+    assert stand.count(VnaControlStandardRow) == 2 and stand.count(VnaReferenceCurveRow) == 1   # nothing is deleted
+
+
+def test_a_screen_that_saw_another_appointment_is_refused(stand):
+    first = stand.appoint()
+    seen = _seen(first)
+    for stale in (None, (uuid4(), 1), (first.id, 2)):
+        with pytest.raises(ConcurrentProductionUpdate, match=CHANGED):
+            stand.appoint(stand.spare, current=stale)
+    stand.appoint(stand_use="control_only", current=seen)
+    with pytest.raises(ConcurrentProductionUpdate, match=CHANGED):
+        stand.appoint(stand.spare, current=seen)   # somebody changed the use meanwhile
+    assert stand.control.active(stand.vna).adapter_id == stand.best
+
+
+def test_an_unfit_card_a_busy_adapter_and_an_empty_reason_are_refused(stand):
+    for number, problem in (("ВО.001", "ВО.001 нельзя назначить контрольным переходом: не переход 3,5 мм розетка – розетка"),
+                            ("СИ.002", "разъёмы в карточке не подтверждены")):
+        card = stand.session.scalar(select(ProductionInstrumentRow.id).where(ProductionInstrumentRow.inventory_number == number))
+        with pytest.raises(ProductionValidationError, match=problem):
+            stand.appoint(card)
+    with pytest.raises(KeyError, match="СИ не найдено"):
+        stand.appoint(uuid4())
+    with pytest.raises(ProductionValidationError, match="на стенде"):
+        stand.appoint(stand_use="stand")
+    for reason in ("  ", "п" * 501):
+        with pytest.raises(ProductionValidationError, match="Укажите причину — до 500 знаков"):
+            stand.appoint(reason=reason)
+    second = stand.card("СИ.001", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
+    stand.appoint()
+    with pytest.raises(ProductionValidationError, match="уже контрольный переход ВАЦ СИ.002"):
+        stand.control.appoint(second, stand.best, stand_use="shared", reason="ещё один ВАЦ", actor=stand.actor, now=NOW,
+                              current=None)
+    assert stand.count(VnaControlStandardRow) == 1
+
+
+def test_the_first_curve_rests_on_the_kit_check_and_the_next_one_needs_a_reason(stand):
+    stand.check("kit_standards", at=NOW - timedelta(days=5))
+    kit = stand.check("kit_standards", at=NOW - timedelta(hours=1))
+    standard = stand.appoint()
+    content = b"# HZ S RI R 50\n1000000 0 0 1 0 1 0 0 0\n"
+    first = stand.take(standard, file_id=stand.file(content=content))
+    assert (first.vna_id, first.adapter_id, first.kit_check_id, first.calibration_check_id, first.session_id) == (
+        stand.vna, stand.best, kit, stand.calibration, stand.bench)
+    assert (first.port1_connector, first.port1_card_id, first.port2_connector, first.port2_card_id) == (
+        MALE_35, stand.port_adapters[0], MALE_35, stand.port_adapters[1])
+    assert first.file_sha256 == hashlib.sha256(content).hexdigest() and first.reason == FIRST_CURVE
+    assert (first.vswr_dev, first.vswr_limit, first.s21_dev_db, first.s21_limit_db) == (0.004124, 0.0153, 0.01, 0.1)
+    with pytest.raises(ProductionValidationError, match="Укажите причину"):
+        stand.take(standard)
+    assert stand.control.reference(standard.id) is first
+    second = stand.take(standard, reason="переход упал, мерами проверен")
+    assert stand.control.reference(standard.id) is second and second.reason == "переход упал, мерами проверен"
+    assert first.superseded_at is not None and first.superseded_by_name == "Контролёр"
+
+
+def test_a_refused_curve_leaves_the_old_one_in_force(stand):
+    stand.check("kit_standards", at=NOW - timedelta(days=3))
+    standard = stand.appoint()
+    curve = stand.take(standard)
+    apart = ControlStandard(vswr_dev=0.02, vswr_limit=0.0153, s21_dev_db=0.01, s21_limit_db=0.1, passed=False)
+    refusals = [(dict(agreement=apart), "Подключения 1 и 2 расходятся больше погрешности ВАЦ"),
+                (dict(file_id=stand.file(stand.spare)), "не из карточки контрольного перехода"),
+                (dict(file_id=uuid4()), "не из карточки контрольного перехода"),
+                (dict(now=NOW + timedelta(days=40)), "мерами 6650F27 просрочена")]
+    for changes, text in refusals:
+        with pytest.raises(ProductionValidationError, match=text):
+            stand.take(standard, **{"reason": "проверка", **changes})
+    stand.check("control_standard", passed=False, at=NOW - timedelta(days=1), reference_id=curve.id)
+    with pytest.raises(ProductionValidationError, match="снять нельзя: после непройденной еженедельной проверки"):
+        stand.take(standard, reason="проверка")   # a failure is not «fixed» by taking the curve again
+    stand.check("kit_standards", passed=False)
+    with pytest.raises(ProductionValidationError, match="6650F27 не пройдена"):
+        stand.take(standard, reason="проверка")
+    assert stand.control.reference(standard.id) is curve and stand.count(VnaReferenceCurveRow) == 1
+
+
+def test_no_curve_without_a_kit_check_or_for_a_replaced_adapter(stand):
+    standard = stand.appoint()
+    with pytest.raises(ProductionValidationError, match="6650F27 ещё не проводилась"):
+        stand.take(standard)
+    stand.check("kit_standards", vna=stand.card("СИ.001", kind="Средство измерений", status="Поверка не подтверждена"))
+    with pytest.raises(ProductionValidationError, match="6650F27 ещё не проводилась"):   # another VNA's check
+        stand.take(standard)
+    stand.check("kit_standards")
+    stand.appoint(stand.spare, current=_seen(standard))
+    with pytest.raises(ProductionValidationError, match="Контрольный переход заменён, пока снимали кривую"):
+        stand.take(standard)
+    assert stand.count(VnaReferenceCurveRow) == 0
+
+
+def test_the_journal_takes_a_weekly_row_only_with_its_curve(stand):
+    row = SimpleNamespace(kind="control_standard", reference_id=None)   # refused before the database is asked
+    with pytest.raises(ProductionValidationError, match=NO_REFERENCE):
+        stand.journal.add(row)
+    stand.check("kit_standards")
+    curve = stand.take(stand.appoint())
+    weekly = VnaCheckRow(
+        id=uuid4(), instrument_id=stand.vna, kind="control_standard", passed=True, performed_at=NOW, recorded_at=NOW,
+        source="erp-vna-bench:1", payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="", acm_serial="",
+        profile="", reference="Замер ВАЦ.s2p", note="", standard_inventory="ВО.004", vswr_dev=0.004, vswr_limit=0.015,
+        s21_dev_db=0.01, s21_limit_db=0.1, reference_id=curve.id)
+    assert stand.journal.add(weekly) is weekly
+    assert {record["kind"]: record["reference_id"] for record in stand.journal.journal(stand.vna)} == {
+        "session": None, "kit_standards": None, "control_standard": curve.id}
+    assert {item["kind"]: item["status"] for item in stand.journal.due(stand.vna, NOW)} == {
+        "control_standard": "ok", "kit_standards": "ok"}
+
+
+def test_two_people_appointing_at_once_leave_one_control_adapter(engine):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("one SQLite connection cannot race")
+    with Session(engine, expire_on_commit=False) as session:
+        stand = Stand(session)
+        session.commit()
+    barrier = Barrier(2, timeout=10)
+
+    def appoint(adapter: UUID) -> str:
+        with Session(engine) as session:
+            barrier.wait()
+            try:
+                VnaControlRepository(session).appoint(stand.vna, adapter, stand_use="shared", reason="СТО, табл. 3",
+                                                      actor=stand.actor, now=NOW, current=None)
+                session.commit()
+                return "appointed"
+            except ConcurrentProductionUpdate:
+                session.rollback()
+                return "changed"
+
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(appoint, (stand.spare, stand.best)))
+        assert sorted(results) == ["appointed", "changed"]
+        with Session(engine) as session:
+            winner = VnaControlRepository(session).active(stand.vna)
+            assert winner.adapter_id == (stand.spare, stand.best)[results.index("appointed")]
+            assert session.scalar(select(func.count()).select_from(VnaControlStandardRow)) == 1
+    finally:
+        with engine.begin() as connection:   # the other tests of this schema start from nothing
+            connection.exec_driver_sql("TRUNCATE production_instruments, identity_users CASCADE")

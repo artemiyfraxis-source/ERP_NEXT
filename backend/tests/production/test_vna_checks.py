@@ -1,5 +1,7 @@
 """«Журнал проверок ВАЦ»: verdict rules, due dates, the program's idempotent records, CHECKs and the migration."""
 
+import hashlib
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -10,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.vna_check_api import ONLY_BENCH, VnaCheckPayload
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import add_month, due_items, expected_verdict
 from tests.production.test_api import production_api  # noqa: F401
@@ -45,6 +48,14 @@ def periodic(kind, when, passed=True):
                 "vswr_dev": 0.004 if passed else 0.03, "vswr_limit": 0.0153, "s21_dev_db": 0.01, "s21_limit_db": 0.1}
     return {"source": f"vna-check-{uuid4()}", "vna_serial": SERIAL, "kind": kind, "passed": passed, "performed_at": when.isoformat(),
             "standard_inventory": "СИ.003", "kit_ratio": 0.4 if passed else 1.3}
+
+
+def bench_row(body, vna, payload_hash="0" * 64):
+    """The journal row of a posted body, as the bench would store it: a weekly one names the curve it was compared with
+    (its own tables are tested in test_vna_control_infrastructure.py; SQLite does not check the key here)."""
+    values = VnaCheckPayload(**body).model_dump(exclude={"vna_serial"})
+    return VnaCheckRow(id=uuid4(), instrument_id=UUID(vna), recorded_at=values["performed_at"], payload_hash=payload_hash,
+                       actor="Контролёр", reference_id=uuid4() if values["kind"] == "control_standard" else None, **values)
 
 
 @pytest.mark.parametrize("kind,values,verdict", [
@@ -129,18 +140,46 @@ def test_wrong_verdict_unknown_vna_and_viewer_are_refused(production_api):
 
 def test_due_status_by_serial_follows_last_record(production_api):
     client, _ = production_api
-    create_vna(client)
-    now = NOW
-    assert client.post("/api/production/vna-checks", json=periodic("control_standard", now - timedelta(days=8))).status_code == 200
-    assert client.post("/api/production/vna-checks", json=periodic("kit_standards", now - timedelta(days=2))).status_code == 200
-    due = {item["kind"]: item["status"] for item in client.get(f"/api/production/vna-checks/by-serial/{SERIAL}").json()["due"]}
-    assert due == {"control_standard": "overdue", "kit_standards": "ok"}
-    assert client.post("/api/production/vna-checks", json=periodic("control_standard", now - timedelta(hours=1), passed=False)).status_code == 200
-    due = {item["kind"]: item["status"] for item in client.get(f"/api/production/vna-checks/by-serial/{SERIAL}").json()["due"]}
-    assert due["control_standard"] == "failed"
-    assert client.post("/api/production/vna-checks", json=periodic("control_standard", now)).status_code == 200
-    due = {item["kind"]: item["status"] for item in client.get(f"/api/production/vna-checks/by-serial/{SERIAL}").json()["due"]}
-    assert due["control_standard"] == "ok"
+    vna = create_vna(client)
+    now, factory = NOW, app.state.production_uow_factory().session_factory
+
+    def due_after(*bodies):
+        with factory() as session:
+            session.add_all(bench_row(body, vna) for body in bodies)
+            session.commit()
+        listed = client.get(f"/api/production/vna-checks/by-serial/{SERIAL}").json()
+        return {item["kind"]: item["status"] for item in listed["due"]}
+    assert due_after(periodic("control_standard", now - timedelta(days=8)), periodic("kit_standards", now - timedelta(days=2))) == {
+        "control_standard": "overdue", "kit_standards": "ok"}
+    assert due_after(periodic("control_standard", now - timedelta(hours=1), passed=False))["control_standard"] == "failed"
+    assert due_after(periodic("control_standard", now))["control_standard"] == "ok"
+
+
+@pytest.mark.parametrize("passed", [True, False])
+@pytest.mark.parametrize("kind", ["control_standard", "kit_standards"])
+def test_a_weekly_or_monthly_check_is_never_taken_from_outside_the_bench(production_api, kind, passed):
+    """СТО разд. 14: these two decide whether the VNA may measure — a posted «passed» row would lift the stop."""
+    client, _ = production_api
+    vna = create_vna(client)
+    refused = client.post("/api/production/vna-checks", json=periodic(kind, NOW, passed=passed))
+    assert (refused.status_code, refused.json()["detail"]) == (422, ONLY_BENCH)
+    journal = client.get(f"/api/production/instruments/{vna}/vna-checks").json()
+    assert journal["records"] == [] and {item["status"] for item in journal["due"]} == {"never"}
+
+
+def test_a_periodic_record_accepted_before_is_still_a_replay(production_api):
+    """The program sends a record again when it lost the answer: one stored before the rule is confirmed, not refused."""
+    client, _ = production_api
+    vna = create_vna(client)
+    body = periodic("kit_standards", NOW)
+    stored = VnaCheckPayload(**body).model_dump()
+    fingerprint = hashlib.sha256(json.dumps(stored, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+    with app.state.production_uow_factory().session_factory() as session:
+        session.add(bench_row(body, vna, fingerprint))
+        session.commit()
+    again = client.post("/api/production/vna-checks", json=body)
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert again.json()["record"]["kind"] == "kit_standards" and again.json()["record"]["reference_id"] is None
 
 
 def test_database_refuses_a_verdict_that_disagrees_with_numbers(production_api):
@@ -155,13 +194,17 @@ def test_database_refuses_a_verdict_that_disagrees_with_numbers(production_api):
             dict(kind="flex", passed=True, s21_dev_db=0.01, vswr_dev=0.0, load_p1_vswr=1.07, load_p2_vswr=1.01),
             dict(kind="kit_standards", passed=True, standard_inventory="СИ.003", kit_ratio=0.5, load_p1_vswr=1.01),
             dict(kind="control_standard", passed=True, standard_inventory="СИ.009", vswr_dev=0.1, vswr_limit=0.015,
-                 s21_dev_db=0.0, s21_limit_db=0.1),
+                 s21_dev_db=0.0, s21_limit_db=0.1, reference_id=uuid4()),
             dict(kind="kit_standards", passed=True, standard_inventory="СИ.003", kit_ratio=1.5),
             dict(kind="flex", passed=True, s21_dev_db=0.01, vswr_dev=0.0, load_p1_vswr=1.01),
             # 0221 «только калибровка»: all five values NULL and passed — nothing half-filled.
             dict(kind="session", passed=True, load_p1_vswr=1.01, load_p2_vswr=1.01),
             dict(kind="session", passed=False),
-            dict(kind="session", passed=True, confidence_rx_dev_db=0.1))
+            dict(kind="session", passed=True, confidence_rx_dev_db=0.1),
+            # 0270: a weekly row names the curve it was compared with, no other row does.
+            dict(kind="control_standard", passed=True, standard_inventory="СИ.009", vswr_dev=0.01, vswr_limit=0.015,
+                 s21_dev_db=0.0, s21_limit_db=0.1),
+            dict(kind="kit_standards", passed=True, standard_inventory="СИ.003", kit_ratio=0.5, reference_id=uuid4()))
     factory = app.state.production_uow_factory().session_factory
     for row in rows:
         with factory() as session:
