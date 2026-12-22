@@ -12,7 +12,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import func, select
 
-from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
+                                                   ProductionOperationRow, ProductionTaskRow)
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
@@ -25,6 +26,7 @@ from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_coax_vswr_api import NORM
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
     REMEASURE,
+    _events,
     _legacy_border_assembly,
     _legacy_border_item,
     calibrate,
@@ -43,10 +45,10 @@ from tests.workflows.test_vna_bench_stand import _sma_mm, declare
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
 
 CHANGED = "Состав переходов изменился после показа плана: {} — обновите план и проверьте, что стоит на портах"
-RETRY = ("Прерванный замер шёл через другие переходы, чем показывает план: {} — повторить его нельзя: нажмите «Восстановить» "
-         "и начните замер в новом сеансе")
+RETRY = "Прерванный замер шёл через другие переходы, чем показывает план: {} — повторить его нельзя: начните новый замер"
 REPLACED = ("Состав переходов изменился после прошлого замера: {} — замените переход на порту и обновите страницу: план "
             "покажет новый состав")
+NOTE = "После прошлого замера состав переходов другой: {} — поставьте на порты то, что показывает план"
 
 
 def worn_to(env, instrument_id, total, resource=None):  # noqa: F811
@@ -226,7 +228,8 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
 
 
 def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_in_a_new_session(bench):  # noqa: F811
-    """The advice of that refusal works: «Восстановить», a new session, and the plan's own chain is measured."""
+    """The advice of that refusal works: a new measurement goes through the plan's own chain. Today a lost answer leaves
+    only «Восстановить» first (RECOVERY_TEXT says so), so it is a new session."""
     y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
     worn_to(bench, y, 499)
     press(bench, TARGET, shown(bench, TARGET)["chain_token"])
@@ -252,8 +255,9 @@ def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_in_a_new_session(benc
 
 
 # ---- a screen that sends no token ------------------------------------------------------------------------------------
-# «Перемерить» of the screen before the stand window posts `/items` with the same target: no new plan, no token. The adapter
-# of the last sweep is still on the port; when that sweep used up its resource, the pick takes another one by itself.
+# The screen before the stand window starts on a plan it read earlier: «Перемерить» posts `/items` with the same target, and
+# the plan of the next object may be read while the last sweep still runs. The adapter of that sweep is still on the port;
+# when the sweep used up its resource, the pick takes another one by itself.
 
 def look(env, target):  # noqa: F811
     """What that screen does when the page is opened again: the plan, and at once its screen on the instrument."""
@@ -283,12 +287,18 @@ def test_a_repeat_without_the_token_never_corrects_by_an_adapter_that_is_not_on_
     for number in (None, "FRX.M.2"):   # the number of the next piece is typed without a new plan either
         message = refused(bench, before, press(bench, {**TARGET, "factory_number": number}, expect=409))
         assert message == REPLACED.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
-    # What it says works: the page is opened again, the plan shows the new chain, and that very chain is measured.
+    # What it says works: the page is opened again, the plan shows the new chain and says what it replaced.
+    assert shown(bench, TARGET)["adapter_note"] == NOTE.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
     assert look(bench, TARGET) == ["ВО.055"]
+    # Another adapter does not make another assembly: this is a re-measure (СТО 12.4.1) and needs its reason.
+    assert press(bench, TARGET, expect=409, reason="")["detail"]["code"] == "remeasure_reason"
     press(bench, TARGET)
     bench["stub"].drive()
     assert through(bench) == ["ВО.055"] and matings(bench, second) == 2 and matings(bench, y) == 499 + 2
-    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    item = state(bench)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["remeasure_reason"] == REMEASURE
+    assert _events(bench, "production.vna_bench_remeasure") == 1
+    assert "adapter_note" not in item["plan"] and "adapter_note" not in shown(bench, TARGET)   # said by that plan only
     press(bench, TARGET)   # its own repeat goes on as before
     bench["stub"].drive()
     assert matings(bench, second) == 4
@@ -317,16 +327,69 @@ def test_an_adapter_the_operator_named_himself_starts_at_once(bench, how):  # no
     assert through(bench) == ["ВО.055"]
 
 
-def test_another_assembly_starts_as_before(bench):  # noqa: F811
-    """The screen reads the plan of every newly picked object; its last sweep says nothing about this one."""
+def test_the_next_assembly_is_held_until_its_plan_is_read_after_the_sweep(bench):  # noqa: F811
+    """Re-review #1580: the plan of the next assembly is read while the sweep of this one runs. Its matings are booked with
+    the result, so that plan still shows the adapter — and the bench is busy, so no `/preview` follows it."""
     worn_to(bench, bench["adapters"]["Y"], 499)
     _sma_mm(bench, "ВО.055")
+    other = {**TARGET, "length_mm": 151}
     press(bench, TARGET)
+    assert [a["number"] for a in shown(bench, other)["adapters"]] == ["ВО.050"]
     bench["stub"].drive()
-    press(bench, {**TARGET, "length_mm": 151})
+    message = refused(bench, stored(bench), press(bench, other, expect=409))
+    assert message == REPLACED.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
+    assert look(bench, other) == ["ВО.055"]
+    press(bench, other)
     bench["stub"].drive()
     assert through(bench) == ["ВО.055"]
-    press(bench, TARGET, expect=409)   # and the first one again: its own last sweep went through ВО.050
+    press(bench, TARGET)   # ВО.055 is on the port now, whatever the first assembly went through
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"]
+
+
+def test_an_assembly_planned_during_the_sweep_of_an_instrument_is_held_too(bench):  # noqa: F811
+    """Whatever the last sweep measured, its adapter is what stands on the port: here the fixture of a СИ."""
+    y = bench["adapters"]["Y"]
+    worn_to(bench, y, 499)
+    _sma_mm(bench, "ВО.055")
+    press(bench, dict(kind="instrument", instrument_id=str(bench["ids"]["dut"]), right=[dict(instrument_id=y)]))
+    assert [a["number"] for a in shown(bench, TARGET)["adapters"]] == ["ВО.050"]
+    bench["stub"].drive()
+    message = refused(bench, stored(bench), press(bench, TARGET, expect=409))
+    assert message == REPLACED.format("порт 1: напрямую → ВО.055; порт 2: ВО.050 (ресурс исчерпан: 500 из 500) → напрямую")
+    assert look(bench, TARGET) == ["ВО.055"]
+    press(bench, TARGET)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"]
+
+
+def test_the_next_task_scanned_during_a_sweep_is_held_too(env, monkeypatch):  # noqa: F811
+    """The same for two КБ tasks on the instrument grid, where the plan is made anew for every start."""
+    task_id, _operation_id, cards = _real_plan_setup(env, monkeypatch, [(n, 1) for n in ("СИ.054", "СИ.055", "СИ.056")])
+    for number, card_id in cards.items():
+        _thru_file(env, card_id, number, 10e6, env["clock"].now)
+    second_task = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=second_task, number="VNA-S", source_idempotency_key="vna-s", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ-2", name="Кабель 2", quantity=1,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=uuid4(), task_id=second_task, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    _si_grid_session(env)
+    first, scanned = (dict(kind="assembly", task_id=str(i), position=1) for i in (task_id, second_task))
+    worn_to(env, cards["СИ.054"], 499)
+    assert look(env, first) == ["СИ.050", "СИ.054", "СИ.051", "СИ.055"]
+    press(env, first)
+    assert [a["number"] for a in shown(env, scanned)["adapters"]] == ["СИ.050", "СИ.054", "СИ.051", "СИ.055"]
+    env["stub"].drive()
+    message = refused(env, stored(env), press(env, scanned, expect=409))
+    assert "СИ.054 (ресурс исчерпан: 500 из 500) → СИ.050 + СИ.055" in message
+    assert look(env, scanned) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
+    press(env, scanned)
+    env["stub"].drive()
+    assert through(env) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
 
 
 def test_a_kb_on_the_instrument_grid_is_repeated_through_the_same_adapter_or_not_at_all(env, monkeypatch):  # noqa: F811

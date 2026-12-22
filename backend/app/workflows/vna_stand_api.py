@@ -487,8 +487,9 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
 NOT_USED_FOR_ITEM = "стенд не используется для этого изделия: {}, замер — через переходы плана"
 PLAN_STOPS = "{}; по плану {} — замер не начнётся"   # neither the declared links nor the plan's own ones can be used
 SWEEP_REFUSED = "замер не начнётся: {}"
-ANOTHER_OF_THE_KIND = " — поставьте другой переход того же вида"
-ANOTHER_SESSION = " — нужен новый сеанс: цепочка из нескольких переходов в этом сеансе не меняется"
+# The quick way out, in the line of the stand and in the refusal of the plan alike.
+ANOTHER_OF_THE_KIND = "поставьте другой переход того же вида"
+ANOTHER_SESSION = "нужен новый сеанс: цепочка из нескольких переходов в этом сеансе не меняется"
 UNCORRECTED = "замер — без поправки на переход {}"   # СТО п. 12.5.4: such an adapter widens U, it does not stop the КБ
 
 
@@ -503,7 +504,7 @@ def _assembly_line(uow, row, assembly: dict, links, adapters: dict[str, Adapter]
     if [one.instrument_id for one in links] == [a["instrument_id"] for a in planned]:
         refused, uncorrected = _plan_verdict(uow, row, assembly, port, now)
         if refused:
-            return SWEEP_REFUSED.format(refused) + (ANOTHER_OF_THE_KIND if len(planned) == 1 else ANOTHER_SESSION)
+            return f"{SWEEP_REFUSED.format(refused)} — {ANOTHER_OF_THE_KIND if len(planned) == 1 else ANOTHER_SESSION}"
         return UNCORRECTED.format("; ".join(uncorrected)) if uncorrected else None
     if reasons:
         return _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(reasons))

@@ -60,21 +60,25 @@ def offered(found, port_no=1):
 # СТО ФРАК-002 10.6.2: an exhausted adapter goes to an extraordinary control; the standard restarts no count, so the
 # technical department also sets the new figure on the card.
 WAY = "нужен внеочередной контроль (СТО 15.3) и новый ресурс в карточке"
+ANOTHER = "поставьте другой переход того же вида"
 
 
-def whole(text):
-    return f"{text}{'; ' if ' — ' in text else ' — '}{WAY}"
+def whole(text, now=""):
+    """`now` — what the operator does at once; the way back of the adapter itself is always last."""
+    return f"{text}{'; ' if ' — ' in text else ' — '}{now + '; ' if now else ''}{WAY}"
 
 
-def worn_out(text):
-    """The refusal of an exhausted link as `/items` answers it: its own code, the number first, the way back last."""
-    return dict(code="adapter_uncharacterized", message=whole(text))
+def worn_out(text, now=""):
+    """The refusal of an exhausted link as `/items` answers it: its own code, the number first."""
+    return dict(code="adapter_uncharacterized", message=whole(text, now))
 
 
-def by_name(refusal, text):
-    """The same in a refused plan, with one problem per adapter for the window."""
-    assert {key: refusal[key] for key in ("code", "message")} == worn_out(text), refusal
-    assert "; ".join(p["text"] for p in refusal["problems"]) == whole(text)
+def by_name(refusal, text, now=None):
+    """The same in a refused plan, with one problem per adapter for the window. `now` — None: another adapter of the kind,
+    unless the text says that none is free."""
+    now = ("" if " — " in text else ANOTHER) if now is None else now
+    assert {key: refusal[key] for key in ("code", "message")} == worn_out(text, now), refusal
+    assert "; ".join(p["text"] for p in refusal["problems"]) == whole(text, now)
 
 
 # ---- the rule --------------------------------------------------------------------------------------------------------
@@ -162,7 +166,7 @@ def test_own_assembly_names_the_exhausted_ones_when_nothing_else_fits(bench):  #
     worn_to(bench, adapters["Y"], 5, resource=5)
     worn_to(bench, second, 9, resource=8)
     found = shown(bench, TARGET)
-    by_name(found["refusal"], "ВО.050: ресурс исчерпан: 5 из 5; ВО.055: ресурс исчерпан: 9 из 8 — другого перехода для "
+    by_name(found["refusal"], "ВО.050: ресурс исчерпан: 5 из 5; ВО.055: ресурс исчерпан: 9 из 8 — свободного перехода для "
                               "порта 1 в реестре нет")
     assert [(p["instrument_id"], p["port"]) for p in found["refusal"]["problems"]] == [(adapters["Y"], 1), (str(second), 1)]
     # The window marks the link it would have put there; there is nothing to «measure first», and nothing to pick instead.
@@ -236,7 +240,7 @@ def test_a_mixed_chain_is_refused_by_the_resource_and_not_by_the_half_it_stopped
     worn_to(env, ids["СИ.050"], 5, resource=5)
     listed = [str(ids["СИ.051"]), str(ids["СИ.041"])]
     found = shown(env, {**TARGET, "chain2": listed})
-    by_name(found["refusal"], "СИ.050: ресурс исчерпан: 5 из 5 — другого перехода для порта 1 в реестре нет")
+    by_name(found["refusal"], "СИ.050: ресурс исчерпан: 5 из 5 — свободного перехода для порта 1 в реестре нет")
     assert found["refusal"]["problems"][0]["port"] == 1
     assert [(a["end"], a["number"]) for a in found["adapters"]] == [("A", "СИ.050"), ("B", "СИ.051"), ("B", "СИ.041")]
     # What main refuses in the hand chain still goes first, in main's words.
@@ -255,7 +259,7 @@ def test_the_simple_adapter_behind_the_ff_is_judged_too(env, monkeypatch):  # no
     assert offered(found) == ["СИ.050", "СИ.051", "СИ.040", "СИ.041"] and found["refusal"]["problems"][0]["port"] == 1
     worn_to(env, ids["СИ.041"], 6, resource=5)   # and now no simple one is left for the program either
     found = shown(env, TARGET)
-    by_name(found["refusal"], "СИ.040: ресурс исчерпан: 5 из 5; СИ.041: ресурс исчерпан: 6 из 5 — другого перехода для "
+    by_name(found["refusal"], "СИ.040: ресурс исчерпан: 5 из 5; СИ.041: ресурс исчерпан: 6 из 5 — свободного перехода для "
                               "порта 1 в реестре нет")
     assert [(a["end"], a["number"]) for a in found["adapters"]] == [("A", "СИ.050"), ("A", "СИ.040")]
     assert [p["port"] for p in found["refusal"]["problems"]] == [1, 1] and found["adapter_to_measure"] is None
@@ -272,7 +276,7 @@ def test_own_assembly_with_port_adapters_judges_both_stages_and_both_ports(env, 
     assert chain(shown(env, TARGET)) == [("A", "СИ.050"), ("A", "СИ.041"), ("B", "СИ.051"), ("B", "СИ.042")] and third
     worn_to(env, ids["СИ.050"], 5, resource=5)   # one F–F is left for two ports: port 2 names the exhausted one
     found = shown(env, TARGET)
-    by_name(found["refusal"], "СИ.050: ресурс исчерпан: 5 из 5 — другого перехода для порта 2 в реестре нет")
+    by_name(found["refusal"], "СИ.050: ресурс исчерпан: 5 из 5 — свободного перехода для порта 2 в реестре нет")
     assert chain(found) == [("A", "СИ.051"), ("A", "СИ.041"), ("B", "СИ.050")]
     assert found["refusal"]["problems"][0]["port"] == 2
 
@@ -288,7 +292,7 @@ def test_the_last_allowed_mating_is_measured_and_the_next_one_is_not(bench):  # 
     assert before["verdict"]["code"] == "pass" and matings(bench, UUID(adapters["Y"])) == 4 + 2
     by_name(shown(bench, chain)["refusal"], "ВО.050: ресурс исчерпан: 5 из 5")
     refused = press(bench, chain, expect=409)["detail"]
-    assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5")
+    assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5", ANOTHER)
     # Nothing stored is read anew by the rule: the item, its verdict and its sweep are what they were.
     assert state(bench)["session"]["items"][-1] == {**before, "version": state(bench)["session"]["version"]}
 
@@ -301,7 +305,7 @@ def test_a_mating_posted_between_the_plan_and_the_start_is_caught(bench):  # noq
     mate_on_the_card(bench, adapters["Y"])
     before = stored(bench)
     refused = press(bench, chain, expect=409)["detail"]
-    assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5")
+    assert refused == worn_out("ВО.050: ресурс исчерпан: 5 из 5", ANOTHER)
     assert stored(bench) == before and bench["stub"].poll() is None
 
 
@@ -513,11 +517,11 @@ def test_an_open_kb_session_refuses_its_exhausted_adapter_until_another_is_put_o
     found = shown(env, target)
     by_name(found["refusal"], "СИ.020: ресурс исчерпан: 3000 из 3000")
     assert found["refusal"]["problems"][0] == dict(instrument_id=str(adapter_id), port=1, code="adapter_uncharacterized",
-                                                   text=whole("СИ.020: ресурс исчерпан: 3000 из 3000"))
+                                                   text=whole("СИ.020: ресурс исчерпан: 3000 из 3000", ANOTHER))
     assert numbers(found) == ["СИ.020"] and offered(found) == ["СИ.020", "СИ.021"] and found["norm_vswr"]
     assert found["adapters"][0]["characterized"] is False   # no «Поправка на переходы … учтена» beside the refusal
     refused = press(env, target, expect=409)["detail"]
-    assert refused == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000")
+    assert refused == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000", ANOTHER)
     assert stored(env) == before
     by_name(shown(env, {**target, "port1": str(third)})["refusal"], "СИ.022: ресурс исчерпан: 5 из 5")   # chosen by hand
     view = state(env)
@@ -738,7 +742,8 @@ def test_the_kb_stand_asks_for_a_new_session_when_the_plan_has_two_links_on_the_
     assert unused(state(env), 1) == (f"замер не начнётся: {text} — нужен новый сеанс: цепочка из нескольких переходов в этом "
                                      "сеансе не меняется")
     target = dict(kind="assembly", task_id=str(task_id), position=1)
-    by_name(shown(env, target)["refusal"], text)
+    by_name(shown(env, target)["refusal"], text,
+            "нужен новый сеанс: цепочка из нескольких переходов в этом сеансе не меняется")
     refusal = shown(env, {**target, "port1": str(cards["СИ.056"])})["refusal"]   # and the engine takes no other one here
     assert (refusal["code"], refusal["message"]) == ("invalid", "У порта 1 цепочка из переходов — выбрать один нельзя")
 
