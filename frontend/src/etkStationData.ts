@@ -1,4 +1,4 @@
-import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, type EtkParam } from "./etkDraw";
+import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderNoPinout, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
@@ -213,6 +213,12 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
   };
   const sides = params.sides.map((side) => ({ rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, side.end, operation)) }));
   const out: EndRow[] = [];
+  // Пайка на разъём без номеров контактов (красная строка рисунка, etkDraw): тем же пробелом — в таблице и чипом в шапке, рисунок
+  // у станка стоит ниже шагов.
+  if (etkSolderNoPinout(operation)) {
+    const end = etkSolderEnd(operation);
+    out.push({ ...row("Распиновка", "", etkEndsLabel(operation, end)), end, sub: "" });
+  }
   if (sides.length === 2) out.push(...mergeEnds(sides[0].rows, sides[1].rows, operation));
   else sides.forEach((side) => out.push(...side.rows));
   // Обжим без длины зачистки в карте: она нужна у станка — пробелом карты, а не пропуском строки.
@@ -519,15 +525,15 @@ export type HeadChipGroup = { end: string; chips: HeadChip[] };
 // То, ради чего монтажник подошёл к листу. Подписи — как в таблице «Числа этого изделия», строчными; диаметры провода и
 // терминал остаются в таблице и в шагах.
 const HEAD_LABELS: Record<string, string> = {
-  "Аппликатор": "аппликатор", "Высота обжима": "высота обжима", "Отрыв": "отрыв", "Зачистка": "зачистка",
+  "Распиновка": "распиновка", "Аппликатор": "аппликатор", "Высота обжима": "высота обжима", "Отрыв": "отрыв", "Зачистка": "зачистка",
   "Зачистка жил": "зачистка жил", "Разделка оболочки": "разделка оболочки", "Оболочка (L3)": "оболочка L3",
   "Оплётка (L2)": "оплётка L2", "Диэлектрик (L1)": "диэлектрик L1", "Длина реза": "длина реза", "Разъём": "разъём",
   "Шаг свивки": "шаг свивки", "Трубка": "трубка", "Температура усадки": "температура усадки",
 };
 /** Без этих величин операцию не сделать: нет в карте — чип опасности «… — нет в карте», а не пустое место. Таблица чисел
  *  выводит их только операциям, которые их требуют (обжим — высоту, отрыв, зачистку; резка — длину; усадка — трубку и
- *  температуру). */
-const HEAD_REQUIRED = new Set(["Высота обжима", "Отрыв", "Зачистка", "Зачистка жил", "Длина реза", "Трубка", "Температура усадки"]);
+ *  температуру; пайка на разъём без контактов — распиновку). */
+const HEAD_REQUIRED = new Set(["Высота обжима", "Отрыв", "Зачистка", "Зачистка жил", "Длина реза", "Трубка", "Температура усадки", "Распиновка"]);
 const END_KEYS: Record<EndKey, Array<"A" | "B">> = { "": [], A: ["A"], B: ["B"], AB: ["A", "B"] };
 
 /** Сколько операция сдаёт на партию по «Результату» одной единицы: одна строка — «500», несколько равных — «3 провода × 500»;

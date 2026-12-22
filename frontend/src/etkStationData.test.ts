@@ -8,6 +8,26 @@ const shrink = (shrinkRequirements?: unknown[], extra: Record<string, unknown> =
   ({ type: "heatTut", code: "HEAT_TYT_short", fields: { ...(shrinkRequirements ? { shrinkRequirements } : {}), ...extra } });
 const shown = (operation: Record<string, unknown>) => etkStationNumbers(operation).rows.map((row) => [row.what, row.where, row.value, row.kind]);
 
+describe("пайка на разъём без распиновки: пробел в таблице и чипом в шапке", () => {
+  const wires = [{ name: "ПВАМ 0,35 красный", qty: 1 }, { name: "ПВАМ 0,35 черный", qty: 1 }];
+  const solder = (extra: Record<string, unknown> = {}) => ({ type: "solderConn", code: "SDR_XT30", side: "B", endLetters: "АБ", fields: { wires }, ...extra });
+
+  it("строка «Распиновка» у конца пайки и первый чип этого конца — чип опасности", () => {
+    expect(shown(solder())[0]).toEqual(["Распиновка", "Б", ETK_GAP, "gap"]);
+    const group = etkHeadChips(solder()).find((item) => item.end === "Б")!;
+    expect([group.chips[0].label, group.chips[0].value, group.chips[0].gap]).toEqual(["распиновка", ETK_GAP, true]);
+  });
+
+  it("контакты названы или это силовая пара — ни строки, ни чипа", () => {
+    const named = solder({ fields: { wires: wires.map((wire, at) => ({ ...wire, pins: [at + 1] })) } });
+    const power = solder({ fields: { wires: [{ name: "НВ4 1,5 красный" }, { name: "НВ4 1,5 черный" }] } });
+    for (const operation of [named, power]) {
+      expect(shown(operation).map((row) => row[0])).not.toContain("Распиновка");
+      expect(JSON.stringify(etkHeadChips(operation))).not.toContain("распиновка");
+    }
+  });
+});
+
 describe("усадка: трубка и температура в «Числах»", () => {
   it("одна трубка: что взять и на какой температуре греть — из требования операции", () => {
     expect(shown(shrink([requirement("ТУТ 4/2мм, черная")]))).toEqual([
