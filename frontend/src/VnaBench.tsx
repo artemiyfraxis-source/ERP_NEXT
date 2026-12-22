@@ -949,7 +949,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
   // Прочитанный план, экран которого на ВАЦ ещё не отправлен: прибор был занят.
-  const [planned, setPlanned] = useState<{ target: VnaBenchTarget } | null>(null);
+  const [planned, setPlanned] = useState<{ target: VnaBenchTarget; request: number } | null>(null);
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
   const [missing, setMissing] = useState("");
@@ -995,6 +995,15 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const stepsDone = session ? calibrationDone(session) : false;
   const ready = stepsDone && calibrationValid;
 
+  /** Экран выбранного говорит серверу и что на кабелях. Потерянное изделие без его переходов (список замеров их не знает) — не другое
+   *  подключение: такой запрос не уходит. */
+  const previewable = (now: VnaBenchSession, next: VnaBenchTarget) => {
+    const lost = now.failure?.target;
+    return now.owned !== false && !(lost && sameObject(numbered(next), lost) && !linksNamed(next) && linksKey(next) !== linksKey(lost));
+  };
+  const live = useRef({ session, busy });
+  live.current = { session, busy };
+
   async function loadPlan(next: VnaBenchTarget) {
     if (!sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
     const request = ++planRequest.current;
@@ -1022,10 +1031,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы. Сервер узнаёт из
       // этого и что теперь на кабелях (потерянное изделие с них снято), поэтому запрос уходит и с отказом плана; прибор занят — когда
       // освободится (проверка #1623).
-      const later = () => { if (request === planRequest.current) setPlanned({ target: next }); };
-      if (ready && canEdit && !busy && session && session.owned !== false)
-        void act("preview", () => vnaBenchApi.preview(session.id, session.version, next)).then((sent) => { if (!sent) later(); });
-      else later();
+      const { session: now, busy: occupied } = live.current;   // план считался, а сеанс за это время ушёл вперёд
+      const later = () => { if (request === planRequest.current) setPlanned({ target: next, request }); };
+      if (ready && canEdit && !occupied && now?.id === sessionId && previewable(now, next)) {
+        void act("preview", () => vnaBenchApi.preview(now.id, now.version, next)).then((sent) => { if (!sent) later(); });
+      } else later();
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
     }
@@ -1047,11 +1057,6 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   useEffect(() => { if (target) void loadPlan(target); }, [sessionId]);
-  useEffect(() => {
-    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false) return;
-    setPlanned(null);
-    void act("preview", () => vnaBenchApi.preview(session.id, session.version, planned.target));
-  }, [planned, planSession, ready, canEdit, busy, session]);
   useEffect(() => { if (checkSteps) void pick(null); }, [checkSteps]);
   // Развёртка потерялась, а на экране её изделие без переходов: страницу открыли, пока она шла, и список замеров их не назвал.
   const lostStep = session?.failure?.target ? `${session.id}:${session.version}` : "";
@@ -1060,6 +1065,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!lost || !target || linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
     void show(withLinks(target, lost));
   }, [lostStep]);
+  // Отложенный экран выбранного — прибор был занят. После `lostStep`: он мог только что начать план заново, с переходами потерянного.
+  useEffect(() => {
+    if (!planned || planned.request !== planRequest.current || !session || planSession !== session.id || !ready || !canEdit || busy
+      || !previewable(session, planned.target)) return;
+    setPlanned(null);
+    void act("preview", () => vnaBenchApi.preview(session.id, session.version, planned.target));
+  }, [planned, planSession, ready, canEdit, busy, session]);
   // Поставленное до потери о портах уже ничего не говорит: шаг мог идти через другие переходы — их назвал он сам.
   useEffect(() => ownLinks.current.clear(), [lostStep]);
   const instrumentSelected = target?.kind === "instrument";

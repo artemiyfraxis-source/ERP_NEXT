@@ -581,6 +581,44 @@ def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env,
         assert delta == {cable1: 1, (fa, "A"): 1, (fa, "B"): 1}
 
 
+@pytest.mark.parametrize("then", ["again", "repeat"])
+@pytest.mark.parametrize("refused", ["another piece", "a calibration"])
+@pytest.mark.parametrize("stood", [False, True], ids=["fixture put on for it", "fixture stood already"])
+@pytest.mark.parametrize("failure", ["sweep unsent", "sweep hung"])
+def test_a_lost_piece_taken_off_by_a_refusal_comes_back_with_its_fixture(env, failure, stood, refused, then):
+    """The piece on the fixture is lost, another one goes straight on the cable and is refused: the lost connection is counted as it was,
+    and the next one screws the fixture on again — «Повторить» too, whose step was planned with the fixture in its place."""
+    view, networks = open_kit_session(env), fixture_networks()
+    fa, male = str(env["ids"]["fa"]), through(networks["fa"], GAMMA[("OPEN", "male")])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    if not stood:   # a piece straight on the cable takes it off
+        view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
+    body = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    start = ends(env)
+    delta = lambda: {key: value - start[key] for key, value in ends(env).items() if value != start[key]}  # noqa: E731
+    fail(env, *(FAILURES[failure][:2]), times=FAILURES[failure][2])
+    view = sweep(env, view, male, body)
+    heal(env)
+    other = {"standard_id": env["pieces"][("SHORT", "female")]} if refused == "another piece" else {}
+    path = "/characterization/captures" if refused == "another piece" else "/steps/calibration"
+    post(env, session_path(view, path), {"version": 1, **other}, 409)   # from an old page
+    env["stub"].network = male
+    if then == "repeat":
+        retry(env, state(env))
+        env["stub"].drive()
+    else:
+        sweep(env, state(env), male, body)
+    view = state(env)
+    assert view["session"]["state"] == "ready" and not view["session"]["error"], view["session"]["error"]
+    cable1 = next(key for key in delta() if key[0] != fa)
+    first = 0 if stood else 1   # the joint of the cable was made for the lost connection only when the fixture was put on for it
+    assert delta() == {cable1: first + 1, (fa, "A"): first + 1, (fa, "B"): 2}
+    # Accepted, it stays on its cable: the next piece mates the fixture alone.
+    view = sweep(env, view, through(networks["fa"], GAMMA[("SHORT", "male")]), {**body, "standard_id": env["pieces"][("SHORT", "male")]})
+    assert not view["session"]["error"], view["session"]["error"]
+    assert delta() == {cable1: first + 1, (fa, "A"): first + 1, (fa, "B"): 3}
+
+
 @pytest.mark.parametrize("other", ["turned", "the other fixture"])
 def test_the_same_piece_through_another_fixture_is_another_connection(env, other):
     """Never sent; the operator turns the fixture, or takes the other one, and presses «Снять» on the same piece again."""

@@ -2240,7 +2240,10 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             if leaving and getattr(refusal, "code", "") == "chain_changed":
                 _leave_the_old_chain(factory, session_id, now)
             if again is not None or disconnects:
-                _nothing_is_mounted(factory, session_id, again or _never)
+                try:
+                    _nothing_is_mounted(factory, session_id, again or _never)
+                except Exception:   # somebody has acted meanwhile: the refusal of this request is the answer all the same
+                    LOG.exception("VNA kit fixtures not taken off after a refusal, session %s", session_id)
             raise
 
 
@@ -3150,17 +3153,33 @@ def _another_on_the_cables(factory, session_id, again) -> None:
 def _nothing_is_mounted(factory, session_id, again) -> None:
     """«Характеристика мер»: a refused «Снять» for another subject (a refused calibration too) — what the last one had left on the
     cables is not known to be there any more, and nothing says what is. The next connection counts every joint of its own; a write
-    of its own, the refusal has taken back the rest."""
+    of its own, the refusal has taken back the rest. A lost piece takes note of it in its own step (`taken_off`): counted later, it
+    must not put its fixtures back (`_still_mounted`), and «Повторить» screws them on again (`_mated_anew`)."""
     with factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
-        characterization = row.snapshot.get("characterization") or {}
         last = next((item for s in reversed(row.steps) if (item := s.get("item") or {}).get("kind") == "kit_characterization"), None)
-        if not characterization.get("mounted") or last is not None and again(row, last):
+        if last is None or again(row, last):
             return
         repository.lock(row)
+        lost = _next_sweep(row, row.step) if row.state == "recovery_required" else None
+        if lost is not None:
+            row.steps = [{**s, "item": {**s["item"], "taken_off": True}} if i == lost else s for i, s in enumerate(row.steps)]
         row.snapshot = {**row.snapshot, "characterization": {**row.snapshot["characterization"], "mounted": None}}
         uow.commit()
+
+
+def _mated_anew(row, at: int) -> None:
+    """«Повторить» for a piece whose fixtures were taken off since: also the ones that stood on the cables before its first press
+    come on again — their joints with the cables join the matings of the repeated sweep, and they stay mounted after it."""
+    item = {k: v for k, v in (row.steps[at].get("item") or {}).items() if k != "taken_off"}
+    if item.get("kind") != "kit_characterization":
+        return
+    matings = list(item.get("matings") or ())
+    for index, fixture in ((item.get("mounted") or {}).get("cables") or {}).items():
+        if fixture not in matings:
+            matings += [_plane_end(row.snapshot["cables"][int(index)]), fixture]
+    row.steps = [{**s, "item": {**item, "matings": matings}} if i == at else s for i, s in enumerate(row.steps)]
 
 
 def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
@@ -3173,8 +3192,8 @@ def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
 def _still_mounted(snapshot: dict, item: dict) -> dict:
     """«Характеристика мер»: what stays on the cables after this connection (`_kit_connections`) — known to the session only
     once the connection is counted, else the next «Снять» would take the fixture for mounted and count it zero times."""
-    if item.get("kind") != "kit_characterization" or item.get("mounted") is None:   # queued before 22.12.2026: kept already
-        return snapshot
+    if item.get("kind") != "kit_characterization" or item.get("mounted") is None or item.get("taken_off"):
+        return snapshot   # queued before 22.12.2026: kept already; or something else has been on the cables since
     return {**snapshot, "characterization": {**snapshot["characterization"], "mounted": item["mounted"]}}
 
 
@@ -3408,6 +3427,7 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
             if _is_over(row, connection):   # another object was on the cables since: this is another connection
                 connection = connection._replace(key=str(uuid4()))
                 row.snapshot = _with_pending(row.snapshot, None)
+                _mated_anew(row, _next_sweep(row, row.step))
             _repeated(uow, row, connection, _next_sweep(row, row.step))
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
