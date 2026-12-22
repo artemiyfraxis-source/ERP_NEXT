@@ -2,6 +2,7 @@ import { Component, Suspense, useEffect, useState, type ReactNode } from "react"
 import { harnessApi, productionApi } from "./api";
 import { wireColor } from "./connectorArt";
 import type { EtkTopologyData } from "./etkDraw";
+import { etkEndKeyName, etkEndLetter } from "./etkEndLetter";
 import { HarnessEditorLazy, loadHarnessDrawing, type HarnessDrawingPorts, type HarnessEditorCatalogApi } from "./harness";
 import "./etkHarness.css";
 
@@ -11,7 +12,7 @@ import "./etkHarness.css";
    (или его не прочитать) — плоская схема Э4 по данным ЭТК: разъёмы таблицами контактов, провода линиями своего цвета
    между контактами; без объёмных картинок разъёмов. */
 
-type End = { end?: unknown; conn?: unknown; label?: unknown; pin?: unknown };
+type End = { kind?: unknown; end?: unknown; conn?: unknown; label?: unknown; pin?: unknown };
 type Connection = { wire?: unknown; from?: End; to?: End };
 
 export type WireMapRow = { pin: string; wire: string; color: string; count?: number };
@@ -27,7 +28,7 @@ function asConnections(value: unknown): Connection[] {
 }
 
 /** Схема по таблице соединений: слева концы «откуда», справа «куда»; строка — контакт, линия — провод. */
-function fromConnections(list: Connection[]): WireMapModel | null {
+function fromConnections(list: Connection[], source?: unknown): WireMapModel | null {
   const usable = list.filter((item) => text(item.from?.end) && text(item.to?.end));
   if (!usable.length) return null;
   const connectors = new Map<string, WireMapConnector>();
@@ -35,7 +36,9 @@ function fromConnections(list: Connection[]): WireMapModel | null {
   const connector = (end: End, side: number) => {
     const id = text(end.end);
     if (!connectors.has(id)) {
-      connectors.set(id, { id, title: [id, text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
+      // `id` — ключ генератора, по нему связываются концы; людям — имя буквой документа (etkEndKeyName);
+      // имя сростка по чертежу — как есть.
+      connectors.set(id, { id, title: [end.kind === "splice" ? id : etkEndKeyName(source, id), text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
       sides.set(id, side);
     }
     return connectors.get(id)!;
@@ -72,7 +75,7 @@ function fromConnections(list: Connection[]): WireMapModel | null {
 
 /** Схема по топологии ЭТК (распиновки нет): разъём — таблица проводов по цветам, между разъёмами — пучок с числом
  *  проводов и длиной. Контакты по номерам — когда операция монтажа их задала. */
-function fromTopology(value: EtkTopologyData | null, pins: Record<string, Record<number, string>>): WireMapModel | null {
+function fromTopology(value: EtkTopologyData | null, pins: Record<string, Record<number, string>>, source?: unknown): WireMapModel | null {
   const nodes = value?.nodes ?? [];
   if (nodes.length < 2) return null;
   const edges = value?.edges ?? [];
@@ -87,7 +90,7 @@ function fromTopology(value: EtkTopologyData | null, pins: Record<string, Record
     const rows = numbered.length ? numbered
       : [...wires].map(([wire, count]) => ({ pin: "", wire, color: wireColor(wire), count }));
     const housing = node.housing;
-    const side = node.side ? `сторона ${node.side === "B" ? "В" : "А"}` : "";
+    const side = node.side ? `сторона ${etkEndLetter(source, node.side === "B" ? "B" : "A")}` : "";
     const sub = [housing?.title, housing?.n ? `${housing.n} конт.` : "", node.kind === "splice" ? "сросток" : "", side].filter(Boolean).join(" · ");
     const depth = node.depth || 0;
     byDepth.set(depth, [...(byDepth.get(depth) ?? []), { id: node.id, title: text(node.conn) || node.id, sub, rows }]);
@@ -101,8 +104,9 @@ function fromTopology(value: EtkTopologyData | null, pins: Record<string, Record
   return { columns, links: [], bundles };
 }
 
-export function wireMapModel(connections: unknown, topology: EtkTopologyData | null, pins: Record<string, Record<number, string>> = {}): WireMapModel | null {
-  return fromConnections(asConnections(connections)) ?? fromTopology(topology, pins);
+/** `source` — документ ЭТК: буква стороны разъёма (`etkEndLetter`). */
+export function wireMapModel(connections: unknown, topology: EtkTopologyData | null, pins: Record<string, Record<number, string>> = {}, source?: unknown): WireMapModel | null {
+  return fromConnections(asConnections(connections), source) ?? fromTopology(topology, pins, source);
 }
 
 const BOX = 280, GAP = 170, PAD = 8, HEAD = 40, ROW = 22, SPACE = 18, PIN = 34;

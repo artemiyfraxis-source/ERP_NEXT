@@ -57,6 +57,7 @@ import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkHeadMenu, EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
+import { etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
@@ -188,11 +189,11 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
   </table>;
   if (task) {
     return <EtkFold block="schema" className="etk-schema" lazy summary={`Схема Э4${connections.length ? " и таблица соединений" : ""}`}>
-      <EtkHarnessE4 project={task.project} index={task.index} taskId={task.taskId} model={wireMapModel(raw, value as EtkTopologyData | null, harnessPins(list))} />
+      <EtkHarnessE4 project={task.project} index={task.index} taskId={task.taskId} model={wireMapModel(raw, value as EtkTopologyData | null, harnessPins(list), document)} />
       {table && <EtkFold block="links" className="etk-links-fold" summary={`Таблица соединений · ${connections.length}`}>{table}</EtkFold>}
     </EtkFold>;
   }
-  const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list));
+  const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list), document);
   if (!svg && !connections.length) return null;
   return <EtkFold block="schema" className="etk-schema" summary={`${svg ? "Схема жгута" : "Таблица соединений"}${svg && connections.length > 0 ? " и таблица соединений" : ""}`}>
     {svg && <div className="etk-harness"><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
@@ -237,7 +238,8 @@ function ProductText({ text }: { text: string }) {
 
 /** «Что взять / Сколько / Откуда»: сначала полуфабрикаты с прошлой операции (название — то же, что в её «Результате»),
  *  потом комплектующие с артикулом; у каждой строки видно, откуда брать. */
-function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null }) {
+function PickList({ semis, parts, fields, semiFrom, route = null, letters }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null;
+  /** Операция: буква конца в строке контакта (`etkEndLetter`). */ letters?: unknown }) {
   const crimp = fields && typeof fields === "object" ? fields as Record<string, unknown> : {};
   return <table className="etk-pick" aria-label="Что взять">
     <thead><tr><th>Что взять</th><th className="num">Сколько</th><th>Откуда</th></tr></thead>
@@ -260,7 +262,7 @@ function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: Et
           <b>{row.art || row.name || "—"}</b>
           {row.kd && <small>по КД: {row.kd}, аналог</small>}
           {row.art && row.name && <small>{row.name}</small>}{row.grn && <small>ГРН {row.grn}</small>}
-          {etkContactSpecs(crimp, row.art).map((spec) => <small key={spec} className="etk-spec"><MarkMissing text={spec} /></small>)}
+          {etkContactSpecs(crimp, row.art, letters).map((spec) => <small key={spec} className="etk-spec"><MarkMissing text={spec} /></small>)}
         </td>
         <td className="num">{quantity(row) || "—"}</td>
         <td className="etk-pick-from">{etkPartSource(row)}</td>
@@ -462,7 +464,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       <span className="operation-number">{number}</span>
       <div>
         {/* Название — то же, что «У станка» и строки «Проверки» (etkOperationTitle, TC-18); без документа карты — как было. */}
-        <h3>{document ? etkOperationTitle(raw, document) : <>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</>}</h3>
+        <h3>{document ? etkOperationTitle(raw, document) : <>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {etkConnectorShown(operation, operation.connector)}</span>}</>}</h3>
         <small><span title={showCode && opCode(operation) ? opCode(operation) : undefined}>операция {number} из {total}</span>
           {operation.edited && <b className="tr-edited"> · правлена {etkEditedAt(operation.edited.at)}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}
           {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает"> · {ARCHIVED_OPERATION_MARK}</b>}</small>
@@ -474,7 +476,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
     <EtkSection label="Вход" number={next()}>
-      {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
+      {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw}
         semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
       : installMarks ? null : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
@@ -538,7 +540,7 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
     || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
   return {
     input: hasInput || installMarks ? <>
-      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} route={route} />}
+      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw} semiFrom={etkSemiSource(route, position)} route={route} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
     </> : undefined,
     // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
@@ -654,7 +656,7 @@ export function DefectsView({ text, code, number, alwaysOpen = false, table = fa
  *  название карточки и разъём, позиционный номер вместо разъёма («Резка — 1») не приклеивается. */
 export function operationName(operation: EtkOperation, document?: unknown): string {
   if (document && typeof document === "object") return etkOperationTitle(operation as Record<string, unknown>, document);
-  const connector = String(operation.connector ?? "").trim();
+  const connector = etkConnectorShown(operation, operation.connector).trim();
   return etkTitle(operation) + (connector && !/^\d+$/.test(connector) ? ` — ${connector}` : "");
 }
 
@@ -766,7 +768,7 @@ function editContext(operation: EtkOperation, batch: string, sketchUrl: string, 
     chips: <EtkParamBlock params={params} />,
     input: operation.components?.length || operation.semis?.length || installMarks
       ? <>{operation.components?.length || operation.semis?.length
-        ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(null, operation.position || 0)} /> : null}
+        ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw} semiFrom={etkSemiSource(null, operation.position || 0)} /> : null}
         {installMarks && <MarksView marks={placed} batch={batch} caption="Места установки меток" />}</> : undefined,
     sketch: figure || sketchUrl ? <div className="etk-fig-row">
       {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
@@ -860,6 +862,10 @@ export function focusOperations(list: EtkOperation[], focus?: EtkFocus): number[
  *  ревизией «правка наладчика», технологу уходит уведомление. Остальное в ЭТК правит технолог. */
 const STRIP_SIZES = [["a", "lenA", "strip_front_mm", "Зачистка начала (сторона А), мм"], ["b", "lenB", "strip_back_mm", "Зачистка конца (сторона В), мм"]] as const;
 
+/** Подпись поля буквой документа: «Зачистка конца (сторона Б), мм» у карты с `endLetters`; прежние — как в STRIP_SIZES. */
+const stripLabel = (operation: EtkOperation, [side, , , label]: (typeof STRIP_SIZES)[number]) =>
+  side === "b" ? label.replace("(сторона В)", `(сторона ${etkEndLetter(operation, "B")})`) : label;
+
 const STRIP_CUTS = ["cutWire", "cutWireStrip"];  // workflows/ob019_setup.py WIRE_CUTS
 
 function stripSides(operation: EtkOperation) {
@@ -936,10 +942,12 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
     } catch (reason) { setError(failureText(reason, "Размеры не сохранены")); } finally { setBusy(false); }
   }
   // Отказ о поле («Зачистка начала (сторона А): …») — под этим полем; иначе строкой под кнопкой.
-  const errorSide = sides.find(([, , , label]) => error.startsWith(`${label.split(",")[0]}:`));
+  // Сервер зовёт сторону прежней буквой («сторона В») и у карты с «Б»: поле находят обе подписи.
+  const errorSide = sides.find((side) => [side[3], stripLabel(operation, side)].some((label) => error.startsWith(`${label.split(",")[0]}:`)));
   // In the operation header, next to the strip values it changes: two short inputs and one button.
   return <div className="etk-sizes" role="group" aria-label="Размеры зачистки" data-reports-dirty="">
-    {sides.map(([, , key, label]) => {
+    {sides.map((side) => {
+      const key = side[2], label = stripLabel(operation, side);
       const problem = limits[key] || (errorSide?.[2] === key ? error.slice(error.indexOf(":") + 1).trim() : "");
       return <label key={key}><small>{label}</small>
         <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => { setValues({ ...values, [key]: event.target.value }); setError(""); }}
