@@ -12,6 +12,7 @@ templates — absent, that part is skipped."""
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -113,6 +114,8 @@ def test_the_end_phrases_of_the_closed_list_name_the_second_end_b(old, new):
     "разъём В7 по чертежу", "прил. В, рис. В.2 а)", "В процессе работы использовать СИЗ.", "В начале и в конце вязки",
     "конец вне области A", "Надеть гильзу A на неразделанный кабель", "В этой операции обрабатывать только указанный конец.",
     "сторона Вилки", "конца В7", "сторона В-2", "в стороне «В»",
+    # end KEYS (letter + digits) the generator keeps by design — not letters
+    "Опрессовка терминалов В1", "сторона В1", "конец В12", "разъём В1 (X5)",
 ])
 def test_cable_marks_volts_articles_and_prepositions_are_never_touched(text):
     with end_letters(END_LETTERS_AB):
@@ -128,6 +131,7 @@ def test_a_former_pair_title_takes_b():
 
 
 @pytest.mark.parametrize(("text", "left"), [
+    ("Опрессовка терминалов В1", False), ("сторона В1", False), ("торец В2", False),
     ("Проверить торец В под лупой", True), ("разъёма В по чертежу", True), ("концам В", True), ("А/В", True),
     ("А и В", True), ("корпус (А), разъём (В)", True), ("12 В", False), ("разъём В7", False), ("В процессе", False),
     ("в корпусе", False), ("разъём в корпусе", False),
@@ -171,10 +175,14 @@ def _check_templates(texts: list[str]) -> tuple[int, int]:
 
 
 def test_every_end_phrase_of_the_repo_templates_is_replaced_and_nothing_else():
+    """The template payloads under docs/data and the bundled libraries (`backend/data/techcard-library*.json`, raw rows
+    parsed into steps as the builder reads them)."""
     texts = [text for path in _sources() for text in _template_texts(json.loads(path.read_text(encoding="utf-8")))]
     changed, left = _check_templates(texts)
-    assert changed > 0
-    assert left == 0
+    assert changed > 0 and left == 0
+    library = [text for card in CARDS for step in card.steps for text in (step.text, step.tolerance)]
+    changed, left = _check_templates(library)
+    assert changed == 10 and left == 0  # CUT_WIRE+1crimp+tin 4, CUT_WIRE+2strip+tin 3, INS_MARK_LABEL 1, CUT_WIRE+1strip, +2strip
 
 
 def test_every_end_phrase_of_the_production_templates_is_replaced_and_nothing_else():
@@ -287,6 +295,29 @@ def test_the_read_path_names_the_pf_as_the_build_did():
     document = build_etk({**config, "tab": "inter", **AB}, CARDS)
     assert document_route(document) == document["route"]
     assert "сторона В" not in json.dumps(document["route"], ensure_ascii=False)
+
+
+def test_end_keys_letter_and_digits_are_not_counted_as_end_letters():
+    assert _end_letters_left({"build_config": {}, "operations": [{"title": "Опрессовка терминалов В1", "connector": "В1"}],
+                              "warnings": ["Разъём В12: провода без номеров"]}) == []
+    assert _end_letters_left({"build_config": {}, "operations": [{"title": "Опрессовка терминалов В"}]}) != []
+
+
+@pytest.mark.parametrize("cables,expected", [(1, 3), (4, 12)])
+def test_a_rules_7_coax_label_ending_with_b_keeps_its_recounted_unit_count(cables, expected):
+    """Generator rules 7 (#1569) ends a coax label with «(Б)»: the trailing «×N» before it is recounted as before «(В)»."""
+    frozen = json.loads((ROOT / "frontend/src/__fixtures__/fakra708Configs.json").read_text(encoding="utf-8"))
+    config = deepcopy(next(item for item in frozen if item["config"]["coax"].get("cables") == 4)["config"])
+    config["coax"]["cables"] = cables
+    tube_types = {"coaxCutTut", "coaxInsTut", "coaxHeat"}
+    for op in config["ops"]:
+        if op["type"] in tube_types:
+            op.update(units=3, label=f"{op['type']} ×3 (Б)", tOp="60")
+    by_code = {card.code: card for card in CARDS}
+    cards = [replace(by_code[op["opNum"]], source_id=op["templateId"]) for op in config["ops"] if op.get("opNum") in by_code]
+    document = build_etk({**config, **AB}, cards)
+    tubes = [op for op in document["operations"] if op["type"] in tube_types]
+    assert tubes and all(op["card"]["name"] == f"{op['type']} ×{expected} (Б)" for op in tubes)
 
 
 # ── The automatic rebuild ──

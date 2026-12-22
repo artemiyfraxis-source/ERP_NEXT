@@ -1166,8 +1166,9 @@ def _coax_quantity_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
             if groups := _coax_protective_tubes(op, config):
                 op["units"] = int(sum(group["units"] for group in groups))
         if _coax_units(op) != _coax_units(raw) and isinstance(op.get("label"), str):
-            # Only the generated trailing multiplier, before an optional side suffix, is recounted.
-            op["label"] = re.sub(r"×\d+(?=\s*(?:\([АВAB]\))?$)", f"×{_format(_coax_units(op))}", op["label"])
+            # Only the generated trailing multiplier, before an optional side suffix, is recounted («(Б)» — generator
+            # rules 7, `endLetters`).
+            op["label"] = re.sub(r"×\d+(?=\s*(?:\([АБВAB]\))?$)", f"×{_format(_coax_units(op))}", op["label"])
         operations.append(op)
     return {**config, "coax": {**coax, **({"cables": int(cables)} if cables > 1 else {})}, "ops": operations}
 
