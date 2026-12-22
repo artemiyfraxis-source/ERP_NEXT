@@ -358,3 +358,40 @@ def test_withdrawn_requests_come_last_in_both_lists(window_api):
 
     assert mine[-1] == "Первая" and listed[-1] == "Первая"
     assert set(mine[:2]) == set(listed[:2]) == {"Вторая", "Третья"}
+
+
+def test_overdue_days_follow_the_moscow_day_not_the_viewers_clock(window_api):
+    # 23:30 in Berlin on the day after the deadline is already 00:30 of the next day in Moscow: two days late.
+    from zoneinfo import ZoneInfo
+
+    client, _ = window_api
+    row = create(client)  # deadline 20.10.2026
+    berlin = datetime(2026, 10, 21, 23, 30, tzinfo=ZoneInfo("Europe/Berlin"))
+    app.dependency_overrides[moscow_now] = lambda: berlin.astimezone(ZoneInfo("Europe/Moscow"))
+
+    listed = client.get("/api/requests/mine").json()["requests"][0]
+    one = client.get(f"/api/requests/{row['id']}").json()
+
+    assert listed["overdue_days"] == one["overdue_days"] == 2
+    assert listed["priority"] == "Очень срочно"
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 20, 12, 0)
+    assert client.get("/api/requests/mine").json()["requests"][0]["overdue_days"] == 0
+    withdrawn = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": REASON}).json()
+    assert withdrawn["overdue_days"] is None  # nothing moves any more
+
+
+def test_in_procurement_from_the_window_checks_the_version_it_shows(window_api):
+    client, sessions = window_api
+    row = create(client)
+    assert client.put(f"/api/requests/{row['id']}", json=window_payload(row, quantity="15")).status_code == 200
+
+    stale = client.post("/api/requests/handoff", json={"request_ids": [row["id"]], "versions": {row["id"]: 1}})
+
+    assert stale.status_code == 409 and "уже изменили" in stale.json()["detail"]
+    with sessions() as session:
+        assert session.get(RequestRow, UUID(row["id"])).status == "Новый"
+    fresh = client.post("/api/requests/handoff", json={"request_ids": [row["id"]], "versions": {row["id"]: 2}})
+    assert fresh.status_code == 202, fresh.text
+    # without versions (the row button, other callers): no check, as before
+    other = create(client, "window:2")
+    assert client.post("/api/requests/handoff", json={"request_ids": [other["id"]]}).status_code == 202

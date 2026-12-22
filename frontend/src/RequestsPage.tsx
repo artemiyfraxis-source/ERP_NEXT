@@ -29,6 +29,8 @@ import {
   plainNumber,
   pointCode,
   requestPriority,
+  requestPriorityGroup,
+  requestPrioritySort,
   requestStateText,
   requestStates,
   requestsListApi,
@@ -122,6 +124,11 @@ const TONE_CLASS: Record<Tone, string> = {
 
 /** «В закупке: готова к запросу», «Просрочена на 999 дн.» stay on one line; only «Наименование» wraps. */
 const ONE_LINE = { whiteSpace: "nowrap" } as const;
+
+/** The version a screen shows, for «В закупку» (absent in an older answer — no check). */
+function versionOf(row: RequestListRow): Record<string, number> | undefined {
+  return typeof row.version === "number" ? { [row.id]: row.version } : undefined;
+}
 
 /** Hover of a state: why a withdrawn request was withdrawn. */
 function stateTitle(row: RequestListRow): string | undefined {
@@ -358,7 +365,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     else reload(query).catch(loadFailed);
   }
 
-  async function handoff(ids: string[], retransfer = false, target?: RequestListRow) {
+  /** ``versions`` — the versions the screen shows (row, window): a request changed since is refused with 409. */
+  async function handoff(ids: string[], retransfer = false, target?: RequestListRow, versions?: Record<string, number>) {
     if (retransfer && target && !window.confirm(retransferQuestion(target))) return;
     if (ids.length > HANDOFF_LIMIT) {
       setError(`За один раз можно перенести не больше ${HANDOFF_LIMIT} заявок`);
@@ -368,6 +376,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     setError("");
     try {
       if (retransfer && target) await requestsListApi.retransfer(target.id, Boolean(target.retransfer_failed));
+      else if (versions) await requestsListApi.handoff(ids, versions);
       else await requestsApi.handoff(ids, retransfer);
       setNotice(
         retransfer
@@ -622,7 +631,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   const today = new Date();
   const handoffButton = (row: RequestListRow) => (
     <button type="button" className="secondary small" disabled={busy}
-      onClick={(event) => { event.stopPropagation(); void handoff([row.id]).catch(() => undefined); }}>В закупку</button>
+      onClick={(event) => { event.stopPropagation(); void handoff([row.id], false, undefined, versionOf(row)).catch(() => undefined); }}>В закупку</button>
   );
   const baseColumns: DataColumn<RequestListRow>[] = [
     { key: "legacy_id", title: "№", hint: "Номер заявки", value: (row) => row.legacy_id, render: (row) => <strong>{row.legacy_id}</strong> },
@@ -671,7 +680,10 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: true },
     // L21: an old request is always «Очень срочно» — overdue says how late; a closed one has no priority.
     {
-      key: "priority", title: "Приоритет", value: (row) => requestPriority(row, today).label, filter: true,
+      key: "priority", title: "Приоритет", filter: true,
+      // filter by kind («Просрочена», «Срочно» …), sort by days late then urgency; the cell and Excel say the days
+      value: (row) => requestPriorityGroup(row, today), sortValue: (row) => requestPrioritySort(row, today),
+      exportValue: (row) => requestPriority(row, today).label,
       render: (row) => {
         const priority = requestPriority(row, today);
         return <span className={priority.tone ? TONE_CLASS[priority.tone] : undefined} style={ONE_LINE}>{priority.label}</span>;
@@ -716,7 +728,9 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   function requestChanged(changed: RequestListRow, message: string) {
     setNotice(message);
     setError("");
-    if (mine) setMineRows((current) => current.map((item) => (item.id === changed.id ? { ...item, ...changed } : item)));
+    // a withdrawn request moves to its place at the end — read the page again; an edit stays where it is
+    if (mine && changed.status === "Новый") setMineRows((current) => current.map((item) => (item.id === changed.id ? { ...item, ...changed } : item)));
+    else if (mine) void loadMine(0);
     else reload().catch(loadFailed); // the chips count it under another preset now
   }
   // RQ-13: what is still to be done with the new requests on screen.
@@ -960,7 +974,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
         </div>}
       </div>
       {openRow && <RequestWindow key={openRow.id} row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged}
-        onHandoff={mine || canHandoff ? (row) => handoff([row.id]) : undefined} />}
+        onHandoff={mine || canHandoff ? (row) => handoff([row.id], false, undefined, versionOf(row)) : undefined} />}
     </section>
   );
 }

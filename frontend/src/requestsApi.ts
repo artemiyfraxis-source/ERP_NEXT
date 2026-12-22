@@ -23,6 +23,8 @@ export interface RequestListRow extends RequestRow {
   version?: number;
   /** RQ-10: who filed it — the window offers «Сохранить»/«Отозвать» on one's own request. */
   initiator_id?: string;
+  /** L21: Moscow days past the deadline, counted by the server (never the viewer's clock); null — closed. */
+  overdue_days?: number | null;
   /** RQ-10: why a withdrawn («Отменено» by its initiator) request was withdrawn. */
   withdraw_reason?: string | null;
   /** «Повторно в закупку» would send this much now («150»); null — a repeat would buy what is already bought. */
@@ -95,6 +97,13 @@ export const requestsListApi = {
     api<RequestListRow>(`/api/requests/${encodeURIComponent(requestId)}/withdraw`, {
       method: "POST",
       body: JSON.stringify({ version, reason }),
+    }),
+  /** «В закупку» with the versions the screen shows (request id → version): a request changed since is refused with
+      409. The API's own `requestsApi.handoff` stays for callers without versions. */
+  handoff: (requestIds: string[], versions: Record<string, number>) =>
+    api<{ accepted: unknown[] }>("/api/requests/handoff", {
+      method: "POST",
+      body: JSON.stringify({ request_ids: requestIds, retransfer: false, versions }),
     }),
   /** RQ-10: the request as stored now (the window's «Обновить и оставить мой ввод»). */
   get: (requestId: string) => api<RequestListRow>(`/api/requests/${encodeURIComponent(requestId)}`),
@@ -189,18 +198,39 @@ export function requestClosed(row: StateRow): boolean {
 
 const DAY = 86_400_000;
 
+type PriorityRow = StateRow & Pick<RequestListRow, "priority" | "procurement_deadline" | "overdue_days">;
+
 /** Priority as a person needs it: none for a closed request; «Просрочена на N дн.» once the deadline has passed (the
-    stored priority of an old request is always «Очень срочно» — it says nothing); else the live priority. */
-export function requestPriority(row: StateRow & Pick<RequestListRow, "priority" | "procurement_deadline">, today = new Date()):
-  { label: string; tone: Tone | null } {
-  if (requestClosed(row)) return { label: "—", tone: null };
+    stored priority of an old request is always «Очень срочно» — it says nothing); else the live priority. The days are
+    the server's (`overdue_days`, Moscow day); only an older answer without them is counted on this computer. */
+export function requestPriority(row: PriorityRow, today = new Date()): { label: string; tone: Tone | null; days: number } {
+  if (requestClosed(row)) return { label: "—", tone: null, days: 0 };
+  if (typeof row.overdue_days === "number" || row.overdue_days === null) {
+    const days = row.overdue_days ?? 0;
+    return days > 0 ? { label: `Просрочена на ${days} дн.`, tone: "danger", days } : { label: row.priority || "—", tone: null, days: 0 };
+  }
   const deadline = String(row.procurement_deadline ?? "").slice(0, 10);
   const match = deadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (match) {
     const due = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
     const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
     const late = Math.round((now - due) / DAY);
-    if (late > 0) return { label: `Просрочена на ${late} дн.`, tone: "danger" };
+    if (late > 0) return { label: `Просрочена на ${late} дн.`, tone: "danger", days: late };
   }
-  return { label: row.priority || "—", tone: null };
+  return { label: row.priority || "—", tone: null, days: 0 };
+}
+
+/** The «Приоритет» filter: one value per kind, not one per number of days. */
+export function requestPriorityGroup(row: PriorityRow, today = new Date()): string {
+  const priority = requestPriority(row, today);
+  return priority.days > 0 ? "Просрочена" : priority.label;
+}
+
+const URGENCY: Record<string, number> = { "Очень срочно": 4, "Срочно": 3, "Не срочно": 2, "В свободное время": 1 };
+
+/** Sorting «Приоритет»: ascending = most urgent first — the longest overdue, then by urgency; closed last (null). */
+export function requestPrioritySort(row: PriorityRow, today = new Date()): number | null {
+  const priority = requestPriority(row, today);
+  if (priority.label === "—") return null;
+  return priority.days > 0 ? -(1000 + priority.days) : -(URGENCY[priority.label] ?? 0);
 }

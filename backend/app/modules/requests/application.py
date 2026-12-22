@@ -7,7 +7,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, DecimalException
-from typing import Protocol, Sequence
+from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
@@ -211,6 +211,8 @@ class HandoffRequestsCommand:
     own_only: bool = False
     # RQ-03: the person confirmed a repeat over a failed (dead-lettered) earlier transfer; it is closed.
     replace_failed: bool = False
+    # L21: request id → the version the screen showed («В закупку» from the request window); None — no check.
+    expected_versions: Mapping[UUID, int] | None = None
 
 
 def _creation_fingerprint(command: CreateRequestsCommand) -> str:
@@ -374,6 +376,11 @@ def handoff_requests(
                 raise KeyError(f"Request not found: {request_id}")
             if command.own_only and request.actor.id != command.actor.id:
                 raise PermissionError("Передать в закупку можно только свои заявки")
+            expected = (command.expected_versions or {}).get(request_id)
+            if expected is not None and expected != request.version:
+                raise StaleRequestVersion(
+                    f"Заявку {request.legacy_id} уже изменили (статус «{request.status.value}») — обновите её"
+                )
             requests[request_id] = request
 
         messages: dict[UUID, OutboxMessage] = {}

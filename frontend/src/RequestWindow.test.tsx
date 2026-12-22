@@ -4,7 +4,9 @@ import { RequestsPage } from "./RequestsPage";
 import { RequestWindow, quantityText } from "./RequestWindow";
 import { auditDetails, auditEventName } from "./auditLabels";
 import type { Principal, RequestSchema } from "./api";
-import { REQUEST_PRESETS, requestPriority, requestStateText, requestStates, type RequestListRow } from "./requestsApi";
+import {
+  REQUEST_PRESETS, requestPriority, requestPriorityGroup, requestPrioritySort, requestStateText, requestStates, type RequestListRow,
+} from "./requestsApi";
 
 /* RQ-10 / RQ-13 / RQ-14 / RQ-19 (walk 21.12.2026): the request window and the lists that open it. */
 
@@ -176,8 +178,12 @@ describe("request window", () => {
   });
 
   it("«Отозвать заявку» asks for a reason, then the request is «Отменено»", async () => {
-    const fetchMock = mine([row], (path, init) => (path === "/api/requests/r-1/withdraw" && init?.method === "POST"
-      ? json({ ...row, version: 2, status: "Отменено", stage: "Отменено" }) : undefined));
+    const shown: RequestListRow[] = [row];
+    const fetchMock = mine(shown, (path, init) => {
+      if (path !== "/api/requests/r-1/withdraw" || init?.method !== "POST") return undefined;
+      shown[0] = { ...row, version: 2, status: "Отменено", stage: "Отменено", withdraw_reason: "Ошиблась проектом" };
+      return json(shown[0]);
+    });
     render(<RequestsPage principal={principal} view="mine" />);
     fireEvent.click(await screen.findByText(row.name));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Отозвать заявку" }));
@@ -332,8 +338,8 @@ describe("request lists", () => {
   it("priority: overdue says how late, a closed request has none, otherwise the live priority", () => {
     const today = new Date(2026, 11, 22);
     const base = { status: "В работе", stage: "Жду счет", priority: "Очень срочно" };
-    expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена на 12 дн.", tone: "danger" });
-    expect(requestPriority({ ...base, procurement_deadline: "2026-12-22" }, today)).toEqual({ label: "Очень срочно", tone: null });
+    expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена на 12 дн.", tone: "danger", days: 12 });
+    expect(requestPriority({ ...base, procurement_deadline: "2026-12-22" }, today)).toEqual({ label: "Очень срочно", tone: null, days: 0 });
     expect(requestPriority({ ...base, stage: "Готово", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
     expect(requestPriority({ ...base, status: "Отменено", stage: "Отменено", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
   });
@@ -385,5 +391,70 @@ describe("request lists", () => {
     for (const cell of [ready, waiting, late]) expect(cell).toHaveStyle({ whiteSpace: "nowrap" });
     expect(late).toHaveClass("tone-danger");
     expect(screen.getAllByText(row.name)[0]).not.toHaveStyle({ whiteSpace: "nowrap" });
+  });
+
+  it("days late come from the server's Moscow day: 23:30 in Berlin the day after the deadline is already 2 days", () => {
+    const berlinEvening = new Date(2026, 9, 21, 23, 30); // what this computer's clock says
+    const late = { status: "В работе", stage: "Жду счет", priority: "Очень срочно", procurement_deadline: "2026-10-20" };
+    expect(requestPriority({ ...late, overdue_days: 2 }, berlinEvening).label).toBe("Просрочена на 2 дн.");
+    expect(requestPriority({ ...late, overdue_days: 0 }, berlinEvening).label).toBe("Очень срочно"); // server: not late
+    expect(requestPriority(late, berlinEvening).label).toBe("Просрочена на 1 дн."); // only an older answer: own clock
+  });
+
+  it("«Приоритет» filters by kind and sorts by days late, then urgency, closed last", async () => {
+    const rows: RequestListRow[] = [
+      { ...row, id: "a", legacy_id: "A", status: "В работе", stage: "Жду счет", overdue_days: 9, name: "Девять" },
+      { ...row, id: "b", legacy_id: "B", status: "В работе", stage: "Жду счет", overdue_days: 29, name: "Двадцать девять" },
+      { ...row, id: "c", legacy_id: "C", status: "В работе", stage: "Новый", overdue_days: 0, priority: "Не срочно", name: "Не срочно" },
+      { ...row, id: "d", legacy_id: "D", status: "В работе", stage: "Готово", overdue_days: null, name: "Готово" },
+      { ...row, id: "e", legacy_id: "E", status: "В работе", stage: "Новый", overdue_days: 0, priority: "Срочно", name: "Срочно" },
+    ];
+    expect(rows.map((item) => requestPriorityGroup(item))).toEqual(["Просрочена", "Просрочена", "Не срочно", "—", "Срочно"]);
+    mine(rows);
+    render(<RequestsPage principal={principal} view="mine" />);
+    await screen.findByText("Девять");
+    fireEvent.click(screen.getByRole("button", { name: /^Фильтры/ }));
+    const filter = screen.getByRole("combobox", { name: "Фильтр: Приоритет" });
+    const options = within(filter).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(expect.arrayContaining(["Просрочена", "Срочно", "Не срочно", "—"]));
+    expect(options.some((option) => /дн\./.test(option ?? ""))).toBe(false);
+    fireEvent.click(within(screen.getByRole("columnheader", { name: /Приоритет/ })).getByRole("button"));
+    const order = () => screen.getAllByRole("row").slice(1).map((tr) => tr.querySelectorAll("td")[0]?.textContent);
+    await waitFor(() => expect(order()).toEqual(["B", "A", "E", "C", "D"]));
+    expect(requestPrioritySort(rows[1])).toBeLessThan(requestPrioritySort(rows[0]) as number);
+  });
+
+  it("«В закупку» from the window sends the version it shows; a changed request answers with the 409 flow", async () => {
+    const fetchMock = mine([row], (path, init) => (path === "/api/requests/handoff" && init?.method === "POST"
+      ? json({ detail: "Заявку SM-20261221-41 уже изменили (статус «Новый») — обновите её" }, 409) : undefined));
+    render(<RequestsPage principal={principal} view="mine" />);
+    fireEvent.click(await screen.findByText(row.name));
+    const window = await screen.findByRole("dialog");
+    fireEvent.click(within(window).getByRole("button", { name: "В закупку" }));
+    expect(await within(window).findByText(/Заявку изменили, пока вы правили/)).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([path]) => path === "/api/requests/handoff");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ request_ids: ["r-1"], retransfer: false, versions: { "r-1": 1 } });
+  });
+
+  it("handed over meanwhile: the typed input stays in view, read only, marked «не сохранено»", async () => {
+    const handed = { ...row, version: 2, status: "В работе", stage: "Новый", buyer: "Петров Сергей" };
+    mine([row], (path, init) => {
+      if (path === "/api/requests/r-1" && init?.method === "PUT") return json({ detail: "Заявку уже изменили" }, 409);
+      if (path === "/api/requests/r-1") return json(handed);
+      return undefined;
+    });
+    render(<RequestsPage principal={principal} view="mine" />);
+    fireEvent.click(await screen.findByText(row.name));
+    const window = await screen.findByRole("dialog");
+    fireEvent.change(within(window).getByLabelText(/Кол-во/), { target: { value: "15" } });
+    fireEvent.click(within(window).getByRole("button", { name: "Сохранить" }));
+    fireEvent.click(await within(window).findByRole("button", { name: "Обновить и оставить мой ввод" }));
+
+    expect(await within(window).findByText("Заявка уже в закупке — ваш ввод не сохранён. Напишите закупщику: Петров Сергей."))
+      .toBeInTheDocument();
+    const kept = within(window).getByLabelText("Ваш ввод — не сохранён");
+    expect(kept).toHaveTextContent("Кол-во — не сохранено15");
+    expect(within(window).queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+    expect(within(window).queryByRole("textbox")).not.toBeInTheDocument();
   });
 });

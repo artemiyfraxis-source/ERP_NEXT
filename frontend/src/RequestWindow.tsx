@@ -139,6 +139,9 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
   const [stale, setStale] = useState(false);
   // After «Обновить и оставить мой ввод»: the fields the person typed that the server changed too → the server's value.
   const [conflicts, setConflicts] = useState<Partial<Record<keyof Form, string>>>({});
+  // After the reload the request is no longer «Новый» (handed over or withdrawn meanwhile): what the person typed stays
+  // in view, read only and marked «не сохранено», instead of vanishing.
+  const [unsaved, setUnsaved] = useState<Array<[keyof Form, string]>>([]);
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState<"" | "withdraw" | "leave">("");
   const [reason, setReason] = useState("");
@@ -187,8 +190,14 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
       const clashes: Partial<Record<keyof Form, string>> = {};
       for (const key of typed) if (freshForm[key] !== initial[key] && freshForm[key] !== form[key]) clashes[key] = freshForm[key];
       setRow(fresh);
-      setForm({ ...freshForm, ...Object.fromEntries(typed.map((key) => [key, form[key]])) });
-      setConflicts(clashes);
+      if (fresh.status !== "Новый") {
+        setUnsaved(typed.map((key) => [key, form[key]]));
+        setForm(freshForm);
+        setConflicts({});
+      } else {
+        setForm({ ...freshForm, ...Object.fromEntries(typed.map((key) => [key, form[key]])) });
+        setConflicts(clashes);
+      }
       setStale(false);
     } catch (reason) {
       setError(failureText(reason, "Не удалось обновить заявку"));
@@ -205,7 +214,8 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
       await onHandoff(row);
       close();
     } catch (reason) {
-      setError(failureText(reason, "Не удалось передать заявку"));
+      if (reason instanceof ApiError && reason.status === 409) setStale(true);
+      else setError(failureText(reason, "Не удалось передать заявку"));
     } finally {
       setBusy(false);
     }
@@ -257,7 +267,9 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
   const withCurrent = (options: string[], value: string) => (value && !options.includes(value) ? [value, ...options] : options);
   const locked = !editable || busy;
   const star = editable ? " *" : "";
-  const note = isNew && !canChange ? "Исправить или отозвать заявку могут её инициатор и сотрудник с правом правки «Заявок»."
+  const note = unsaved.length ? (withdrawnRow ? "Заявка уже отозвана — ваш ввод не сохранён." : "Заявка уже в закупке — ваш ввод не сохранён. Напишите закупщику"
+      + (row.buyer ? `: ${row.buyer}.` : "."))
+    : isNew && !canChange ? "Исправить или отозвать заявку могут её инициатор и сотрудник с правом правки «Заявок»."
     : withdrawnRow ? `Заявка отозвана${row.withdraw_reason ? `: ${row.withdraw_reason}` : ""}. Отозванную заявку вернуть нельзя — подайте новую.`
       : handed ? `Заявка в закупке — исправить или отозвать её нельзя. Напишите закупщику${row.buyer ? `: ${row.buyer}` : ""}.` : "";
   const problemKeys = Object.keys(problems) as Array<keyof Form>;
@@ -308,6 +320,13 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
           <div className="warning-inline" role="status">
             Заявка не сохранится, пока не исправлено: {problemKeys.map((key) => FIELD_NAMES[key]).join(", ")}.
           </div>
+        )}
+        {unsaved.length > 0 && (
+          <dl className="instrument-facts" aria-label="Ваш ввод — не сохранён">
+            {unsaved.map(([key, value]) => (
+              <div key={key}><dt>{FIELD_NAMES[key][0].toUpperCase() + FIELD_NAMES[key].slice(1)} — не сохранено</dt><dd>{value || EMPTY}</dd></div>
+            ))}
+          </dl>
         )}
         {conflictKeys.length > 0 && (
           <div className="warning-inline" role="status">
