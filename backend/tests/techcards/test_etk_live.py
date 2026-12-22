@@ -127,8 +127,9 @@ def test_a_template_reloaded_under_another_id_is_found_by_its_code():
 
 def test_write_back_keeps_the_placeholders_of_what_was_left_as_shown():
     card = _parsed(_cut_template())
-    shown = build_etk(_config(), [card], operation_library_commit="lib")["operations"][0]["card"]
-    edited = deepcopy(shown)
+    document = build_etk(_config(), [card], operation_library_commit="lib")
+    shown = fresh_card(document, operation_key(document["operations"][0]), [card])
+    edited = deepcopy(document["operations"][0]["card"])
     edited["steps"][1]["text"] = "Проверить длину рулеткой"
 
     record = template_record(card, shown, edited)
@@ -182,9 +183,9 @@ def _read(client, card: dict[str, Any]) -> dict[str, Any]:
     return client.get(f"/api/techcards/projects/{card['id']}").json()
 
 
-def _edit(client, card: dict[str, Any], text: str, **extra) -> Any:
+def _edit(client, card: dict[str, Any], text: str, *, step: int = 0, **extra) -> Any:
     operation = deepcopy(card["document"]["operations"][0])
-    operation["card"]["steps"][0]["text"] = text
+    operation["card"]["steps"][step]["text"] = text
     key = f"{operation['code']}::{operation['connector']}::{operation['side']}"
     return client.put(f"/api/techcards/projects/{card['id']}/operations/{key}",
                       json={"version": card["version"], "operation": operation, **extra})
@@ -263,45 +264,63 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     _seed(client, [_cut_template()])
     card = _issued(client)
     other = _issued(client, "P-401")
+    # Step 1 shows this product's wire and length in place of {{WIRE_NAME}} and {{LENGTH}}: it is no template's edit
+    # («identical or refuse», coordinator 22.12.2026) — nothing is saved.
+    refused = _edit(client, card, "Отрезать провод ПВ3 черный ножом", to_template=True)
+    assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
+    assert _read(client, card)["revision"] == card["revision"]
 
-    saved = _edit(client, card, "Отрезать провод ПВ3 черный ножом", to_template=True)
+    # The same step rewritten whole beside a new one (review round 7): not recognised, it would go as «removed + new» — the
+    # placeholders lost, this product's wire in every card.
+    operation = deepcopy(card["document"]["operations"][0])
+    operation["card"]["steps"][0]["text"] = "Резать ПВ3 100 мм"
+    operation["card"]["steps"].append({"number": "3", "kind": "Операция", "text": "Снять заусенцы", "tolerance": ""})
+    key = f"{operation['code']}::{operation['connector']}::{operation['side']}"
+    refused = client.put(f"/api/techcards/projects/{card['id']}/operations/{key}",
+                         json={"version": card["version"], "operation": operation, "to_template": True})
+    assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
+    assert client.get("/api/techcards/templates/cut-wire").json()["document"]["steps"][0]["text"] == "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм"
+
+    saved = _edit(client, card, "Проверить длину рулеткой", step=1, to_template=True)
 
     assert saved.status_code == 200, saved.text
     body = saved.json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    assert [step["text"] for step in template["steps"]][1] == "Проверить длину"
+    assert [step["text"] for step in template["steps"]] == [
+        "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм", "Проверить длину рулеткой"]
     assert body["manual_operation_keys"] == [] and body["revision"] == card["revision"] + 1
     op = body["document"]["operations"][0]
     assert op["card_source"] == TEMPLATE and "edited" not in op
-    assert op["card"]["steps"][0]["text"] == "Отрезать провод ПВ3 черный ножом"
+    assert op["card"]["steps"][1]["text"] == "Проверить длину рулеткой"
     # another issued ETK keeps what it was issued with: the template reaches it as a revision, not silently
     shown = _read(client, other)
-    assert shown["document"]["operations"][0]["card"]["steps"][0]["text"].endswith("длиной 100 мм")
+    assert shown["document"]["operations"][0]["card"]["steps"][1]["text"] == "Проверить длину"
     assert shown["revision"] == other["revision"]
     revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
     assert revisions[-1]["reason"].endswith("— и в шаблон")
 
 
-def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(operation_library_api):
+def test_save_to_template_of_an_unchanged_hand_edit_returns_the_operation_to_it(operation_library_api):
     """«Сохранить также в шаблон» with the hand-edited text left as it is (coordinator 10.12, TC-ETK): the template
-    takes the edit (journaled on the template), the ETK does not change — no revision, no ТД change; the operation
-    stays a hand edit (its mark is part of the revisioned document, so it cannot move without a revision)."""
+    takes the edit (journaled on the template), and the operation, which is now the template's whole, follows it again — a
+    revision (the edit mark is part of the revisioned document), decided in this very request: a repeat changes nothing."""
     client = operation_library_api
     _seed(client, [_cut_template()])
     card = _issued(client)
-    first = _edit(client, card, "Отрезать по месту").json()
+    first = _edit(client, card, "Проверить длину рулеткой", step=1).json()
 
-    saved = _edit(client, first, "Отрезать по месту", to_template=True).json()
+    saved = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True).json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
-    again = _edit(client, first, "Отрезать по месту", to_template=True)
+    again = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True)
 
-    assert [step["text"] for step in template["steps"]] == ["Отрезать по месту", "Проверить длину"]
-    assert (saved["version"], saved["revision"]) == (first["version"], first["revision"])
-    assert [item["revision"] for item in revisions] == [1, 2]
-    assert saved["manual_operation_keys"] == first["manual_operation_keys"] != []
-    assert saved["document"]["operations"][0]["card_source"] == EDITED
-    assert again.status_code == 200 and again.json()["version"] == first["version"]
+    assert [step["text"] for step in template["steps"]] == [
+        "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм", "Проверить длину рулеткой"]
+    revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
+    assert (saved["version"], saved["revision"]) == (first["version"] + 1, first["revision"] + 1)
+    assert [item["revision"] for item in revisions] == [1, 2, 3]
+    assert saved["manual_operation_keys"] == [] and saved["document"]["operations"][0]["card_source"] == TEMPLATE
+    assert again.status_code == 200 and again.json() == saved
+    assert client.get("/api/techcards/templates/cut-wire").json()["document"] == template
 
 
 def test_a_template_gone_from_the_library_leaves_the_copy(operation_library_api):
