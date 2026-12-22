@@ -466,13 +466,16 @@ class Library:
         """A warning of the builder for the journal and for paper: «Операция 5 (PRS_TERMINAL_auto): …» → «Операция 5 «Опрессовка
         терминалов»: …». A code without a name, and the type that stands there for an operation without a code, are left out."""
         def head(found: re.Match[str]) -> str:
-            name = self.names.get(archive_key(found[2]))
-            return f"{found[1]} «{name}»" if name else found[1] if not found[2] or _INNER_WORD.fullmatch(found[2]) else found[0]
+            inner = found[2]
+            if name := self.names.get(archive_key(inner)) if inner else "":
+                return f"{found[1]} «{name}»"
+            return found[0] if inner and not _INNER_WORD.fullmatch(inner) else found[1]
 
         def inside(found: re.Match[str]) -> str:
-            code = found["bare"] or found["code"]
-            name = self.names.get(archive_key(code)) if code else ""
-            return found[0] if not code else f"{found['gap'] or ''}«{name}»" if name else ""
+            if not (code := found["bare"] or found["code"]):
+                return found[0]  # «…»
+            name = self.names.get(archive_key(code))
+            return f"{found['gap'] or ''}«{name}»" if name else ""
         text = re.sub(r"(Операция \d+) \(([^()]*)\)", head, text)
         return self._codes.sub(inside, re.sub(rf"нет карточки {_INNER_WORD.pattern}", "нет карточки", text))
 
@@ -555,9 +558,10 @@ _USES = (("PRS_TERMINAL_auto", "автомат, сам зачищает коне
 def _told_apart(was: tuple[str, str], now: tuple[str, str]) -> tuple[str, str]:
     """Two cards, (code, name) each, in words: by name; both of one name, or one without — with what each is for. Never by code:
     this is printed."""
-    names = ["" if code and name == code else name for code, name in (was, now)]
-    if names[0] != names[1] and (names[0] or not was[0]) and (names[1] or not now[0]):
-        return names[0], names[1]
+    nameless = [bool(code) and name in ("", code) for code, name in (was, now)]
+    if was[1] != now[1] and not any(nameless):
+        return was[1], now[1]
+    names = ["" if missing else name for missing, (_code, name) in zip(nameless, (was, now))]
     uses = [next((use for start, use in _USES if code.startswith(start)), "") for code, _name in (was, now)]
     return tuple(f"{name} ({use})" if name and use else name or use for name, use in zip(names, uses))
 
@@ -893,7 +897,7 @@ def _signing(session: Session, project: str, *, lock: bool = False) -> str:
         select(ProjectTechcardRow.id, ProjectTechcardRow.project, ProjectTechcardRow.item_index)) if project_key(name) == project_key(project)}
     # by status alone («signing») a set that is still a draft for everybody else would be neither locked nor waited for
     sets = select(TdIssueRow.project_card_id, TdIssueRow.status).where(
-        TdIssueRow.project_card_id.in_(items), TdIssueRow.status.in_(("draft", "signing"))).order_by(TdIssueRow.id)
+        TdIssueRow.project_card_id.in_(list(items)), TdIssueRow.status.in_(("draft", "signing"))).order_by(TdIssueRow.id)
     return ", ".join(sorted({items[card] for card, status in session.execute(sets.with_for_update() if lock else sets) if status == "signing"}))
 
 
@@ -1660,7 +1664,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--card", action="append", default=[],
                         help="эта карта: «№ КБn» (можно несколько); вместе с --project — и она тоже, только в пробном прогоне")
     parser.add_argument("--apply", action="store_true", help="записать: либо названные карты (--card), либо один проект (--project)")
-    parser.add_argument("--actor", default="", metavar="LOGIN", help="с --apply: логин сотрудника — автор ревизий и записи в аудите")
+    parser.add_argument("--actor", default="", metavar="LOGIN",
+                        help="с --apply: логин сотрудника с правом править «Техкарты проектов» — автор ревизий и записи в аудите")
     parser.add_argument("--reason", default="", help="с --apply: причина для журнала ревизий")
     parser.add_argument("--rollback-out", type=Path, metavar="FILE",
                         help="с --apply: куда сохранить прежние рецепты — новый файл; на сервере в /app/data/import")
