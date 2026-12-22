@@ -354,14 +354,14 @@ def test_a_retry_of_a_stored_edit_answers_with_that_revision(project_techcards_a
     assert [item["revision"] for item in _revisions(client, card)] == [1, 2]
 
 
-def test_the_refusal_names_the_time_in_moscow():
+def test_the_refusal_names_the_time_in_shop_time():
     card = replace(_issued_card({"operations": [{"position": 1, "code": "A", "card": {"name": "A", "steps": []}}]}),
                    revision=3)
     last = TechcardRevision(id=uuid4(), project_card_id=card.id, revision=3, reason="Правка", actor_name="Орлова",
-                            occurred_at=datetime(2026, 12, 10, 6, 15, tzinfo=UTC), document={})
+                            occurred_at=datetime(2026, 12, 10, 6, 15, tzinfo=UTC), document={})  # 07:15 Берлин
 
     assert _changed_meanwhile(card, last) == (
-        "ЭТК 720К. КБ1 изменилась после того, как вы открыли форму: сейчас ревизия 3 (Орлова, 10.12.2026 09:15). "
+        "ЭТК 720К. КБ1 изменилась после того, как вы открыли форму: сейчас ревизия 3 (Орлова, 10.12.2026 07:15). "
         "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
 
 
