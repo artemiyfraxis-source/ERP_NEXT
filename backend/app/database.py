@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from .shared.clock import SHOP_TZ
 from .modules.requests.application import UnitOfWork
 from .modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from .modules.procurement.application import (
@@ -99,11 +100,20 @@ def pool_options() -> dict[str, int]:
     return options
 
 
-def build_engine(database_url: str) -> Engine:
-    options: dict = {"pool_pre_ping": True}
+def session_options(database_url: str) -> dict:
+    """Connection arguments. PostgreSQL: the session zone is the shop zone, set by the app at connect — it reads naive
+    values written into timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on
+    the server's `postgresql.conf` (initdb wrote the host zone there)."""
     if database_url.startswith("sqlite"):
-        options["connect_args"] = {"check_same_thread": False}
-    else:
+        return {"check_same_thread": False}
+    if database_url.startswith("postgresql"):
+        return {"options": f"-c timezone={SHOP_TZ.key}"}
+    return {}
+
+
+def build_engine(database_url: str) -> Engine:
+    options: dict = {"pool_pre_ping": True, "connect_args": session_options(database_url)}
+    if not database_url.startswith("sqlite"):
         options.update(pool_options())
     return create_engine(database_url, **options)
 
