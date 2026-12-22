@@ -143,6 +143,38 @@ it("the adapters set on the scheme stay when the number is scanned again; the lo
     target: expect.objectContaining({ instrument_id: "СИ.035", left: [X] }), chain_token: "СИ.061.слова" }));
 });
 
+it("adapters put on before the loss are forgotten: the sweep went through those of the plan, and they are on the ports", async () => {
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as unknown as Awaited<ReturnType<typeof productionApi.instruments>>);
+  const named = (target: VnaBenchTarget) => target.kind === "instrument" && (target.left !== undefined || target.right !== undefined);
+  const plan = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, target) => ({ ...PLAN,
+    chain_token: `${target.kind === "instrument" ? (fixtureChain(target.left)[0]?.instrument_id ?? "напрямую") : ""}.слова`,
+    ...(named(target) ? {} : { fixture_suggestion: { left: [X], right: [], choices: { left: [], right: [] } } }) }));
+  const failed = lost(si("СИ.035", { left: [X] }), "СИ.035", "через СИ.061 (порт 1)");
+  failed.session!.failure!.chain_token = "СИ.061.слова";
+  let now = state({ state: "ready", failure: null, error: null, can_retry: false });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => (now = failed));
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);   // вид ставит страница: потерянный шаг он не трогает
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  render(<VnaBench canEdit />);
+  await choose(bare);
+  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] })));   // план поставил сам
+  fireEvent.click(await screen.findByRole("button", { name: "Убрать оснастку 1 слева", hidden: true }));       // человек снял
+  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: null })));
+  await choose(bare);                                                                                           // и отсканировал снова: замера ещё не было
+  await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] })));
+  const start = await screen.findByRole("button", { name: "Измерить" });
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  await waitFor(() => expect(measure).toHaveBeenCalled());
+  const key = await screen.findByRole("button", { name: "Повторить: СИ.035" });
+  const asked = plan.mock.calls.length;
+  await choose(bare);
+  await waitFor(() => expect(plan.mock.calls.length).toBeGreaterThan(asked));
+  expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [X] }));
+  await waitFor(() => expect(key).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
+});
+
 it("the page opened while the sweep was running: once it is lost, the item stands with the adapters of the step", async () => {
   planned();
   const item: VnaBenchSession["items"][number] = { id: "r1", version: 1, target: bare, plan: PLAN, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,

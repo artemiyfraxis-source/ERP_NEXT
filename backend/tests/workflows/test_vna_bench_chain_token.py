@@ -642,7 +642,7 @@ def test_a_lost_own_assembly_is_repeated_only_through_the_chain_the_person_has_s
 def test_a_lost_kb_through_the_adapter_of_the_session_is_repeated_as_the_screen_shows_it(env, monkeypatch, said):  # noqa: F811
     """«заменить ▾» (`/ports`) puts СИ.021 on port 1 for the whole session: the screen draws it, but the КБ of a scan or a tile
     does not name it — and the step remembers it (review of #1613). Changing `/ports` leaves the failed step behind anyway."""
-    task_id, _adapter, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    task_id, planned, content, file_name, _ = _adapter_assembly(env, monkeypatch)
     other = _second_adapter(env, content, file_name)
     view, target = _kb_session(env, task_id), dict(kind="assembly", task_id=str(task_id), position=1)
     first = shown(env, target)["chain_token"]
@@ -655,6 +655,9 @@ def test_a_lost_kb_through_the_adapter_of_the_session_is_repeated_as_the_screen_
     failed, plan = view["session"]["failure"], shown(env, target)
     assert failed["through"] == "через СИ.021 (порт 1)" and failed["chain_token"] == plan["chain_token"] != first
     assert retry(env, view, 409, target=target, chain_token=first)["detail"]["code"] == "chain_changed"
+    another = retry(env, view, 409, target={**target, "port1": str(planned)})["detail"]   # the screen names СИ.020 for this port
+    assert another["code"] == "other_target" and (
+        f"через СИ.021 (порт 1), а на экране выбрано {failed['name']} через СИ.020 (порт 1)" in another["message"]), another
     assert stored(env) == before and env["stub"].poll() is None
     retry(env, view, target=target, **({"chain_token": plan["chain_token"]} if said == "the plan's token" else {}))
     env["stub"].drive()

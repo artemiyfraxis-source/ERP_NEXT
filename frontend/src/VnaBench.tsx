@@ -975,7 +975,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
-  // Переходы, которые человек сам поставил на схеме, — по изделиям: повторный скан того же номера их не меняет.
+  // Переходы, которые человек поставил на схеме после потери шага, — по изделиям: повторный скан того же номера их не меняет.
   const ownLinks = useRef(new Map<string, VnaBenchTarget>());
   const show = (next: VnaBenchTarget) => { setTarget(next); return loadPlan(next); };
   /** «Вернуть переходы потерянного шага». */
@@ -1047,7 +1047,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!lost || !target || linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
     void show(withLinks(target, lost));
   }, [lostStep]);
-  useEffect(() => ownLinks.current.clear(), [sessionId]);
+  // Поставленное до потери о портах уже ничего не говорит: шаг мог идти через другие переходы — их назвал он сам.
+  useEffect(() => ownLinks.current.clear(), [lostStep]);
   const instrumentSelected = target?.kind === "instrument";
   useEffect(() => {
     if (!instrumentSelected || fixtures !== null) return;
