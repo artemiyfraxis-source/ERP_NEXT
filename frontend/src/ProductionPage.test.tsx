@@ -815,6 +815,27 @@ it("groups the operator queue by plan day and hides start for a completed operat
   expect(document.querySelectorAll(".mo-finished .mo-day")).toHaveLength(0);
 });
 
+it("«&operation=» (кнопка главной) открывает окно этой работы; неизвестный номер — обычная очередь без ошибки", async () => {
+  const operation = { ...task.operations[0], state: "не начата" as const, mates: [] };
+  const serve = () => fitterFetch({ ...task, operations: [operation] }, (path) =>
+    path.endsWith("/etk") ? json({ card: { id: "issued", revision: 1, document: { operations: [{ position: 1, title: "Разделка кабеля" }] } }, focus: { position: 1 } }) : null);
+  serve();
+  window.history.replaceState({}, "", `/?section=myops&operation=${operation.id}`);
+  const first = render(<ProductionPage principal={fitter} mine />);
+  const dialog = await screen.findByRole("dialog", { name: /^(ЭТК|Инструкция): / });
+  expect(within(dialog).getByRole("button", { name: "Начать" })).toBeInTheDocument();
+  // Адрес отработал: закрыли окно, обновили страницу — снова очередь.
+  expect(window.location.search).toBe("?section=myops");
+  first.unmount();
+
+  serve();
+  window.history.replaceState({}, "", "/?section=myops&operation=gone");
+  render(<ProductionPage principal={fitter} mine />);
+  await screen.findByRole("button", { name: "Начать" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("shows each cutting assignment once as a card", async () => {
   const operatorPrincipal: Principal = {
     user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },

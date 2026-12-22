@@ -465,6 +465,8 @@ export interface StandStatus { tone: StandTone; text: string; detail?: string }
 
 export interface StatusInput {
   pair?: StandPair | null;
+  /** Не выполнен шаг другого изделия, не того, что на схеме: его имя. */
+  lost?: string;
   /** Выбор «на кабеле / снят» до сеанса. */
   adapters?: StandPortChoice | null;
   state: VnaBenchState;
@@ -502,7 +504,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Агент на ПК прибора не отвечает: проверьте, что ПК включён." };
   if (device.vna_online === false) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Прибор не подключён к ПК: включите ВАЦ, подключите USB и запустите S2VNA." };
   if (session?.state === "recovery_required") return session.can_retry
-    ? { tone: "warn", text: "Последний шаг не выполнен" } : { tone: "danger", text: "Сеанс остановлен" };
+    ? { tone: "warn", text: input.lost ? `Потерян замер ${input.lost}` : "Последний шаг не выполнен" } : { tone: "danger", text: "Сеанс остановлен" };
   // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
   if (running && target) return { tone: "neutral", text: "Идёт замер", detail: "Не трогайте изделие и кабели до конца развёртки." };
   if (session?.command) return { tone: "neutral", text: "Прибор занят", detail: `Выполняется: ${session.command.label}.` };

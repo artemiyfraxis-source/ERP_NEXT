@@ -374,7 +374,7 @@ export interface VnaBenchSession {
   /** Неудачная команда, на которой стоит сеанс (22.12.2026): что случилось и что сделать словами оператора; `detail` — исходный
    *  текст агента; `go_on` — любое другое действие оставит шаг позади (не при открытии и закрытии сеанса). null — команда не
    *  падала; поля нет — старый сервер: он не знает и `drop_calibration`. */
-  failure?: { text: string; detail: string | null; go_on?: boolean } | null;
+  failure?: VnaBenchFailureView | null;
   /** ВАЦ не принял экран изделия — замер снят на простом экране. */
   screen_note?: string | null;
   error?: string | null;
@@ -486,6 +486,15 @@ export interface KitView {
   can_activate: boolean;
   activation: KitActivation | null;
 }
+/** Неудачная команда. Потерянное названо, чтобы «Повторить» не сняло одно под именем другого (22.12.2026): `name` — слова для
+ *  кнопки, `target` / `capture` / `check_id` — оно же в том виде, в каком его выбирает экран. `name: null` — у шага нет объекта
+ *  (калибровка, вид); полей нет вовсе — старый ответ. */
+export interface VnaBenchFailureView {
+  text: string; detail: string | null; go_on?: boolean;
+  name?: string | null; target?: VnaBenchTarget | null; capture?: KitCaptureInput | null; check_id?: string | null;
+}
+export interface VnaRetrySaid { target?: VnaBenchTarget | null; capture?: KitCaptureInput | null; check_id?: string | null }
+
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
 
 /** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
@@ -773,7 +782,9 @@ export const vnaBenchApi = {
   abort: (sessionId: string, version: number, dropCalibration = false) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, dropCalibration ? { version, drop_calibration: true } : { version }),
   /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
-  retry: (sessionId: string, version: number, seen: VnaBenchPlan | null) => capture(`/sessions/${id(sessionId)}/retry`, { version }, seen),
+  /** `said` — что выбрано на экране: сервер повторит шаг, только если это и есть потерянное (22.12.2026); `seen` — показанный план:
+   *  его отметка говорит серверу, те же ли переходы на стенде. */
+  retry: (sessionId: string, version: number, said: VnaRetrySaid = {}, seen: VnaBenchPlan | null = null) => capture(`/sessions/${id(sessionId)}/retry`, { version, ...said }, seen),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),

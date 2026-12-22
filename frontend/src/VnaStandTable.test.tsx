@@ -263,8 +263,8 @@ it("«Повторить» a lost sweep carries the token of the last plan shown
   render(<VnaBench canEdit />);
   await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
   await screen.findByRole("button", { name: "Изменить СИ.008" });
-  fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
-  await waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith("s1", 3, expect.objectContaining({ chain_token: "shown" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" }));
+  await waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith("s1", 3, {}, expect.objectContaining({ chain_token: "shown" })));
 });
 
 /* Пока сервер отвечает на запись про изделие А, оператор уже отсканировал Б: поздний ответ не возвращает А на схему. */
@@ -329,4 +329,121 @@ it("the window of a place waits for a scan at once; an adapter whose side the ma
   await waitFor(() => expect(within(window_).getByLabelText("Скан или номер перехода")).toHaveFocus());
   expect(within(window_).getByRole("button", { name: "Развернуть" })).toBeEnabled();
   vi.unstubAllGlobals();
+});
+
+/* «Повторить» снимает потерянное, а на кабелях — то, что на схеме (22.12.2026). */
+const lost = (target: VnaBenchTarget, name: string) => session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Замер не выполнен. Нажмите «Повторить».", detail: null, go_on: true, name, target, capture: null, check_id: null } } as never);
+const mainKeys = () => Array.from(document.querySelectorAll(".vna-bench button.primary")).map((button) => button.textContent);
+
+it("the sweep of A is lost and B is scanned: «Повторить: A» goes off and is no longer the main key, the lamp names A; A again — it repeats A with A's token", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: lost(kb, "FRX.990К.КБ2.3") }));
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state([link("a1", "СИ.008")]));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_id, target) => ({ ...plan, chain_token: `t${(target as { position: number }).position}` }) as VnaBenchPlan);
+  render(<VnaBench canEdit />);
+  // opened anew on the failed step: the lost piece is on the scheme
+  const key = await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" });
+  await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("FRX.990К.КБ2.3"));
+  await lamp("Последний шаг не выполнен");
+  expect(mainKeys()).toEqual(["Повторить: FRX.990К.КБ2.3"]);
+  await scanB();
+  await lamp("Потерян замер FRX.990К.КБ2.3");
+  expect(key).toBeDisabled();
+  expect(key).toHaveClass("secondary");
+  expect(document.querySelector(".vna-failure")).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет FRX.990К.КБ2.3. Измерьте выбранное — или подключите FRX.990К.КБ2.3 и выберите его снова.");
+  await waitFor(() => expect(mainKeys()).toEqual(["Измерить"]));
+  fireEvent.click(key);
+  expect(retry).not.toHaveBeenCalled();
+  vi.mocked(vnaBenchApi.resolve).mockResolvedValue({ candidates: [kb] });
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(key).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  fireEvent.click(key);
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(retry.mock.calls[0]).toEqual(["s1", 3, { target: kb }, expect.objectContaining({ chain_token: "t3" })]);
+});
+
+it("the pair A+B is lost and A+C is chosen: another partner is another measurement; the server's 409 is printed as it is", async () => {
+  const si = { kind: "instrument", instrument_id: "i1", number: "СИ.050", name: "Переход", serial_number: null, left: null, right: null, pair_with: "i2", pair_number: "СИ.051" } as unknown as VnaBenchTarget;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: lost(si, "СИ.050 + СИ.051") }));
+  const mate = (id: string, number: string) => ({ instrument_id: id, number, name: "Переход", text: "SMA вилка – TNC розетка", reversed: false });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [], pair_series: "TNC", pair_choices: [mate("i2", "СИ.051"), mate("i3", "СИ.052")] } as unknown as VnaBenchPlan);
+  const said = "«Повторить» относится к СИ.050 + СИ.051, а на экране выбрано другое — выберите потерянное или измерьте выбранное";
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockRejectedValue(new ApiError(said, 409, { code: "other_target", message: said }));
+  render(<VnaBench canEdit />);
+  const key = await screen.findByRole("button", { name: "Повторить: СИ.050 + СИ.051" });
+  await waitFor(() => expect(key).toBeEnabled());
+  const choosePair = async (from: string, number: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: `Изменить пару ${from}` }));
+    fireEvent.click(await screen.findByRole("button", { name: `Взять в пару ${number}` }));
+  };
+  await choosePair("СИ.051", "СИ.052");
+  await lamp("Потерян замер СИ.050 + СИ.051");
+  expect(key).toBeDisabled();
+  await choosePair("СИ.052", "СИ.051");
+  await waitFor(() => expect(key).toBeEnabled());
+  expect(key).toHaveClass("primary");
+  fireEvent.click(key);
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(retry.mock.calls[0][2]).toMatchObject({ target: { instrument_id: "i1", pair_with: "i2" } });
+  expect(await screen.findByText(said)).toBeInTheDocument();
+});
+
+it("an older server does not name the lost step: the last unfinished piece of the session is meant, the request is as before; a step of the calibration has no piece", async () => {
+  const old = (steps: string) => ({ ...session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Замер не выполнен.", detail: null, go_on: true }, steps: [{ key: "calibration", status: steps, result_text: null, refusal: null, finished_at: null }],
+    items: [{ id: "i1", version: 1, target: kb, plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null }] } as never) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: old("passed") }));
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state([link("a1", "СИ.008")]));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kbB] }); vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const { unmount } = render(<VnaBench canEdit />);
+  const key = await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" });
+  await scanB();
+  expect(key).toBeDisabled();
+  unmount();
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(retry.mock.calls[0][2]).toEqual({});
+  read.mockResolvedValue(state([link("a1", "СИ.008")], [], { session: old("failed") }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Повторить/ })?.textContent ?? "Повторить").toBe("Повторить"));
+});
+
+it("back to the lost СИ by a scan: its adapters come back with it and go with «Повторить»; other adapters on the scheme — the key is off", async () => {
+  const si = { kind: "instrument", instrument_id: "i1", number: "СИ.050", name: "Переход", serial_number: null } as unknown as VnaBenchTarget;
+  const whole = { ...si, left: [{ instrument_id: "a1", reversed: true }], right: null } as VnaBenchTarget;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: lost(whole, "СИ.050") }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [], chain_token: "t" } as VnaBenchPlan);
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state([link("a1", "СИ.008")]));
+  render(<VnaBench canEdit />);
+  const key = await screen.findByRole("button", { name: "Повторить: СИ.050" });
+  await scanB();
+  expect(key).toBeDisabled();
+  vi.mocked(vnaBenchApi.resolve).mockResolvedValue({ candidates: [si] });   // a bare scan result: no adapters in it
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "СИ.050" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(key).toBeEnabled());
+  expect(planned.mock.calls.at(-1)![1]).toEqual(whole);
+  fireEvent.click(key);
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(retry.mock.calls[0][2]).toEqual({ target: whole });
+});
+
+it("a lost check is repeated with no item on the scheme; an item chosen after it — the key is off until the item is taken away", async () => {
+  const failed = session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Проверка не выполнена.", detail: null, go_on: true, name: "еженедельная проверка", target: null, capture: null, check_id: "c1" } } as never);
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: failed }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kbB] }); vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state([link("a1", "СИ.008")]));
+  render(<VnaBench canEdit />);
+  const key = await screen.findByRole("button", { name: "Повторить: еженедельная проверка" });
+  expect(key).toBeEnabled();
+  await scanB();
+  expect(key).toBeDisabled();
+  expect(document.querySelector(".vna-failure")).toHaveTextContent("«Повторить» относится к проверке «еженедельная проверка»: сначала уберите изделие со схемы.");
+  fireEvent.click(screen.getByRole("button", { name: "Убрать изделие" }));
+  await waitFor(() => expect(key).toBeEnabled());
+  fireEvent.click(key);
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+  expect(retry.mock.calls[0][2]).toEqual({ check_id: "c1" });
 });

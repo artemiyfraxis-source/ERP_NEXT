@@ -82,7 +82,7 @@ const captures: [string, (seen: VnaBenchPlan | null) => Promise<unknown>][] = [
   ["/items", (seen) => vnaBenchApi.measure("s1", 4, target, seen)],
   ["/items", (seen) => vnaBenchApi.measure("s1", 4, target, seen, "загрязнение")],
   ["/items/i1/connections", (seen) => vnaBenchApi.nextConnection("s1", "i1", 4, seen)],
-  ["/retry", (seen) => vnaBenchApi.retry("s1", 4, seen)],
+  ["/retry", (seen) => vnaBenchApi.retry("s1", 4, { target }, seen)],
 ];
 it.each(captures)("a sweep through %s carries the chain token of the plan on screen; no token — no field, never an empty string", async (path, call) => {
   const fetch = requests();

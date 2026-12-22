@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VnaBench } from "./VnaBench";
 import { formatServerClock } from "./serverTime";
-import { vnaBenchApi, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
+import { vnaBenchApi, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* 22.12.2026: экран следующего СИ не дошёл до ВАЦ дважды, оператор нажал «Восстановить» рядом с «Повторить» — и калибровка
    09:33 стёрлась. Здесь — как это выглядит теперь: формы — ответ сервера `_state` (`failure`, `can_retry`). */
@@ -42,8 +42,49 @@ it("a command that never reached the VNA: what happened in Russian, the raw text
   expect(screen.queryByText(/Восстановить/)).not.toBeInTheDocument();
   expect(within(screen.getByRole("group", { name: "Ещё" })).getByRole("button", { name: STOP })).toBeInTheDocument();
   fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
-  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", 41, null));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", 41, {}, null));   // шаг без изделия — сверять нечего
   await waitFor(() => expect(document.querySelector(".vna-failure")).toBeNull());
+});
+
+/* Проверка #1587: шаг помнит своё изделие, а развёртка снимает то, что на кабелях. «Повторить» после выбора другого
+   записало бы кривую СИ.009 как замер СИ.035. */
+const si = (number: string, extra: Partial<Extract<VnaBenchTarget, { kind: "instrument" }>> = {}): VnaBenchTarget => ({
+  kind: "instrument", instrument_id: number, number, name: "Переход коаксиальный", serial_number: null, left: null, right: null, ...extra });
+const lost = (target: VnaBenchTarget, name: string) => state({ failure: { ...UNSENT, name, target, capture: null, check_id: null } });
+async function choose(found: VnaBenchTarget) {
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [found] });
+  const scan = await screen.findByLabelText("Скан этикетки или номер");
+  fireEvent.change(scan, { target: { value: found.kind === "instrument" ? found.number : "" } });
+  fireEvent.submit(scan.closest("form")!);
+}
+
+it("«Повторить» names what it measures and tells the server what is on the screen", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  const pair = si("СИ.050", { pair_with: "СИ.051", pair_number: "СИ.051" });
+  vi.spyOn(vnaBenchApi, "plan").mockReturnValue(new Promise(() => {}));
+  show(lost(pair, "СИ.050 + СИ.051"));   // страницу открыли заново — на экране потерянное
+  const key = await screen.findByRole("button", { name: "Повторить: СИ.050 + СИ.051" });
+  expect(key).toHaveClass("primary");
+  fireEvent.click(key);
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { target: pair }, null));
+});
+
+it("another object chosen: «Повторить» is no longer the main key, cannot be pressed and the strip says why", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry");
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  show(lost(si("СИ.035"), "СИ.035"));
+  expect(await screen.findByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
+  await choose(si("СИ.009"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
+  const alert = screen.getByRole("button", { name: "Повторить: СИ.035" }).closest<HTMLElement>("[role=alert]")!;
+  expect(within(alert).getByRole("button")).toHaveClass("secondary");
+  expect(alert).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет СИ.035. Измерьте выбранное — или подключите СИ.035 и выберите его снова.");
+  expect(alert).not.toHaveTextContent("Можно и просто продолжить");
+  fireEvent.click(within(alert).getByRole("button"));
+  expect(retry).not.toHaveBeenCalled();
+  await choose(si("СИ.035"));   // вернулись — кнопка снова главная
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
 });
 
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey, retriesChosen, retrySaid } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -112,4 +112,42 @@ it("keys a paired instrument target as si:A+B", () => {
   expect(benchTargetKey(base)).toBe("si:a");
   expect(benchTargetKey({ ...base, pair_with: "b" })).toBe("si:a+b");
   expect(benchTargetKey({ ...base, pair_with: null })).toBe("si:a");
+});
+
+it("«Повторить» belongs to the chosen object only when it is the lost one: pair partner, number, fixtures of a piece", () => {
+  const failure = { text: "", detail: null };
+  const si = { kind: "instrument" as const, instrument_id: "a", number: "", name: "", serial_number: null, pair_with: "b" };
+  const own = { kind: "adhoc" as const, connector_a: "A", connector_b: "B", cable: "C", length_mm: 100, factory_number: "FRX.1" };
+  const piece = { standard_id: "open", fixture_id: undefined, fixtures: [{ instrument_id: "fa", reversed: false }] };
+  const chosen = (target: Parameters<typeof retriesChosen>[1]["target"] = null, capture: Parameters<typeof retriesChosen>[1]["capture"] = null) => ({ target, capture });
+  expect(retriesChosen({ ...failure, target: si }, chosen({ ...si, left: [{ instrument_id: "f", reversed: false }] }))).toBe(false);   // то же СИ через другой переход — другой замер
+  for (const other of [null, { ...si, pair_with: null }, { ...si, pair_with: "c" }, { ...si, instrument_id: "b", pair_with: "a" }, own]) {
+    expect(retriesChosen({ ...failure, target: si }, chosen(other))).toBe(false);
+  }
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own }))).toBe(true);
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own, factory_number: null }))).toBe(false);
+  // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
+  expect(retriesChosen({ ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } }, chosen(null, piece))).toBe(true);
+  for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
+    expect(retriesChosen({ ...failure, capture: piece }, chosen(null, other))).toBe(false);
+  }
+  expect(retrySaid({ ...failure, capture: piece }, chosen(null, piece))).toEqual({ capture: piece });
+  // На кабелях изделие, а не проверка: говорим серверу изделие, он откажет. У калибровки и у старого ответа сверять нечего.
+  expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([false, true, { check_id: "k" }]);
+  expect(retrySaid({ ...failure, check_id: "k" }, chosen(si))).toEqual({ target: { ...si, left: null, right: null } });
+  expect([retriesChosen(failure, chosen()), retrySaid(failure, chosen(si))]).toEqual([true, {}]);
+});
+
+it("«Повторить» compares the adapters too: the same СИ through others is another measurement; no side and an empty side are one", () => {
+  const si = (extra: object) => ({ kind: "instrument", instrument_id: "i1", number: "СИ.1", name: "", serial_number: null, ...extra }) as unknown as VnaBenchTarget;
+  const lost = { text: "", detail: null, name: "СИ.1", target: si({ left: [{ instrument_id: "a", reversed: true }], right: null }) };
+  const on = (extra: object) => retriesChosen(lost, { target: si(extra), capture: null });
+  expect(on({ left: [{ instrument_id: "a", reversed: true }] })).toBe(true);
+  expect(on({ left: [{ instrument_id: "a", reversed: true }], right: [] })).toBe(true);
+  for (const other of [{}, { left: [{ instrument_id: "a", reversed: false }] }, { left: [{ instrument_id: "b", reversed: true }] }, { right: [{ instrument_id: "a", reversed: true }] }]) expect(on(other)).toBe(false);
+  expect(retrySaid(lost, { target: si({ left: [{ instrument_id: "a", reversed: true }] }), capture: null }).target).toMatchObject({ right: null });   // both sides are always named
+  const own = (extra: object) => ({ kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, ...extra }) as unknown as VnaBenchTarget;
+  const chained = { text: "", detail: null, name: "сборка", target: own({ chain1: ["a"], chain2: [] }) };
+  expect([own({ chain1: ["a"] }), own({}), own({ chain1: ["b"] })].map((target) => retriesChosen(chained, { target, capture: null }))).toEqual([true, false, false]);
+  expect(retriesChosen({ ...chained, target: own({}) }, { target: own({ chain1: ["b"] }), capture: null })).toBe(true);   // the server did not name the chain
 });
