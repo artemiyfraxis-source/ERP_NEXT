@@ -663,6 +663,10 @@ export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswr
   const every = parseInt(String(coax.vswrEvery ?? ""), 10);
   return { mode: "sample", every: every >= 2 ? every : COAX_VSWR_EVERY };
 }
+/** Другой режим контроля КСВН: «почему не проверяется» — только у «Не проверять», иной режим её снимает. Пустой строкой, а не без поля: без поля причину
+ *  вернула бы сборка карты (genBuildState.withVswrReason). */
+export const vswrModePatch_ = (coax: GenState["coax"], vswrMode: CoaxVswrMode): Pick<GenState["coax"], "vswrMode" | "vswrReason"> =>
+  ({ vswrMode, ...(vswrMode !== "none" && coax.vswrReason ? { vswrReason: "" } : {}) });
 
 /** Поля «Нормы заказчика (КД)» в форме — как их набрал технолог (запятая или точка). */
 export type CoaxVswrCustForm = { max: string; from: string; to: string; basis: string; loss?: string };

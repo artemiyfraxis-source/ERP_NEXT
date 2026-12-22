@@ -52,6 +52,7 @@ import {
   lengthValue_,
   KIT_NOT_IN_OPERATIONS_KEY_,
   restoreCoaxState,
+  vswrModePatch_,
   sideRu_,
   endLetterRu_,
   endLettersAB_,
@@ -724,7 +725,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Настройки чужой карты в новую — новая сборка: правила 17.12.
     const back = { ...back0, S: convertRules_(back0.S) };
     // Те же шаги, что при открытии собранной карты со снимком формы: контроль КСВН и ОТК — из сборки источника.
-    const form = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
+    const taken = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
+    // «Почему КСВН не проверяется» — решение по той карте: режим берётся, причина — нет.
+    const { vswrReason: _reason, ...coax } = taken.coax, form = { ...taken, coax };
     setManual(emptyManual()); setComplexTopology(undefined); setAccepted({}); setFailure(null);
     setS(ensureSeparateLengths(form)); setTerEdits(back.terEdits); setCoaxAdd(back.coaxAdd); setStep("input");
     setStatus({ text: "", error: false });
@@ -2607,11 +2610,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {S.coax.sideB && <section className="gsec full" aria-label="Контроль КСВН"><div className="gsec-head"><h3>Контроль КСВН</h3></div>
       <div className="opt-grid">
         {S.coax.sideB && <div className="gfield span-all"><span className="gfield-label">Режим
-          {S.coax.vswrMode === "sample" && <small>первое изделие партии и далее каждое {coaxVswrControl_(S.coax)?.every}-е</small>}</span>
+          {S.coax.vswrMode === "sample" && <small>первое изделие партии и далее каждое {coaxVswrControl_(S.coax)?.every}-е</small>}
+          {coaxVswrControl_(S.coax)?.reason && <small>причина: {S.coax.vswrReason}</small>}</span>
           <div className="gvswr">
             <Seg<CoaxVswrMode> label="Контроль КСВН" value={S.coax.vswrPassport ? "all" : S.coax.vswrMode || "all"}
               options={S.coax.vswrPassport ? COAX_VSWR_OPTIONS.filter(([key]) => key === "all") : COAX_VSWR_OPTIONS}
-              onChange={(vswrMode) => update((current) => ({ ...current, coax: { ...current.coax, vswrMode } }))} />
+              onChange={(vswrMode) => update((current) => ({ ...current, coax: { ...current.coax, ...vswrModePatch_(current.coax, vswrMode) } }))} />
             {S.coax.vswrMode === "sample" && <label className="gvswr-every">1 из
               <NumInput unit="шт" integer aria-label="Выборка: одно изделие из" min={2}
                 value={S.coax.vswrEvery ?? String(COAX_VSWR_EVERY)}
@@ -2619,7 +2623,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           </div></div>}
         <div className="span-all"><Toggle checked={!!S.coax.vswrPassport} title="Паспорт по ВАЦ на каждое изделие"
           hint="замер каждого изделия, паспорт по заводскому номеру"
-          onChange={(vswrPassport) => update((current) => ({ ...current, coax: { ...current.coax, vswrPassport, ...(vswrPassport ? { vswrMode: "all" as const } : {}) } }))} /></div>
+          onChange={(vswrPassport) => update((current) => ({ ...current, coax: { ...current.coax, vswrPassport, ...(vswrPassport ? vswrModePatch_(current.coax, "all") : {}) } }))} /></div>
         {S.coax.sideB && S.coax.vswrMode !== "none" && <div className="gfield span-all gvswr-cust-field" role="group" aria-label="Норма заказчика (КД)">
           <span className="gfield-label">Норма заказчика (КД)<small>пусто — норма по комплектующим</small></span>
           <div className="gvswr gvswr-cust">
