@@ -28,7 +28,12 @@ type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === "object" && !Array.isArray(value);
 
 /** Справочники формы: те же, что у пакетной генерации, и ещё два, которые читает только форма, — БД.МАТ и карточки кабелей. */
-export type RebuildRefs = BatchRefs & { mat?: Array<Record<string, string>>; coax_cards?: CoaxCardChoice[] };
+export type RebuildRefs = BatchRefs & {
+  mat?: Array<Record<string, string>>;
+  /** Материалы «В архиве»: форма находит их по имени, но в выбор для нового не даёт. */
+  mat_archived?: Array<Record<string, string>>;
+  coax_cards?: CoaxCardChoice[];
+};
 /** Состав сборки — ответ GET /api/techcards/kitsets/{project}/bom/{index}, целиком (артикул КД, единица, ссылка поставщика). */
 type FullBom = Omit<BatchBom, "components"> & { components: Array<BatchBom["components"][number] & { kd?: string; unit?: string; link?: string }> };
 /** `document` — выданная ЭТК как её отдаёт сервер (операции и `build_config` со снимком формы, если он есть). */
@@ -64,7 +69,10 @@ function formData(refs: ReturnType<typeof rebuildRefs>, item: RebuildItem): GenD
   };
 }
 
-const rebuildRefs = (refs: RebuildRefs) => ({ ...refsFromRecords(refs), markMats: markMatsFromRecords(refs.mat || []), coaxCards: refs.coax_cards || [] });
+export const rebuildRefs = (refs: RebuildRefs) => ({
+  ...refsFromRecords(refs), coaxCards: refs.coax_cards || [],
+  markMats: [...markMatsFromRecords(refs.mat || []), ...markMatsFromRecords(refs.mat_archived || []).map((item) => ({ ...item, archived: true }))],
+});
 
 type StampedTimes = OpTimes & { fp?: string };
 /** Отпечаток операции, к которой привязано введённое время, — тот же, что у формы (TcGenerator.opFingerprint). */

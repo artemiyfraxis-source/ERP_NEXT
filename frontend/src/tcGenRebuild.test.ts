@@ -10,7 +10,7 @@ import { genSnapshot } from "./genBuildState";
 import { generatorData, refsFromRecords } from "./tcGenBatch";
 import { opWithoutCardWarning } from "./tcGenCheck";
 import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenState } from "./tcGenLogic";
-import { runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
+import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
 
 /* Пересборка выданной ЭТК без браузера обязана отправить ровно то, что отправила бы форма, открытая на этой карте: здесь
    форма настоящая (TcGenerator), справочники и карты — выдуманные. */
@@ -222,6 +222,14 @@ describe("чего форма не вернула — сказано, а не п
     const kept = replay(card(issuedCard.document!.build_config as Row, operations), kit(), { ...refs, archived });
     expect((kept.config!.ops as Row[]).map((op) => op.templateId)).toEqual(codes.map((op) => op.templateId));
   });
+});
+
+it("архивные материалы и наконечники приходят с отметкой, после действующих, — как у формы", () => {
+  const tube = (name: string) => ({ "Наименование": name, "Группа": "ТУТ", "Ед. изм.": "м" });
+  const lug = (id: string, archived?: boolean) => ({ id, fields: { terArticle: id, terType: "НКИ" }, ter_kind: "lug", ...(archived ? { archived } : {}) });
+  const read = rebuildRefs({ ...refs, mat: [tube("ТУТ 4/2")], mat_archived: [tube("ТУТ 6/3")], ter: [lug("НКИ-1"), lug("НКИ-2", true)] });
+  expect(read.markMats.map((item) => [item.name, item.archived ?? false])).toEqual([["ТУТ 4/2", false], ["ТУТ 6/3", true]]);
+  expect(read.lugRecords!.map((item) => [item.article, item.archived ?? false])).toEqual([["НКИ-1", false], ["НКИ-2", true]]);
 });
 
 it("отпечаток времени — тот же, что у формы", () => {

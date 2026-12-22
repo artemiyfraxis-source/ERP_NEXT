@@ -59,7 +59,8 @@ import uuid
 
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.references.domain import MATERIAL_TABS, TERMINAL_TABS, archive_key
+from app.modules.references.application import archived_record_reasons
+from app.modules.references.domain import CABLE_TABS, MATERIAL_TABS, TERMINAL_TABS, TechOperationTab, archive_key
 from app.modules.techcards import etk_derive
 from app.modules.techcards.application import (
     AutoBuildProjectTechcardCommand,
@@ -1400,7 +1401,9 @@ def run_rollback(shop: Shop, entries: Sequence[Mapping[str, Any]], scope: Scope,
 
 def form_references(shop: Shop) -> dict[str, Any]:
     """The references of the generator form (`TcGenerator.loadRefs`): those of the batch generation with the lugs told from the
-    contacts, plus БД.МАТ and the coax cable cards, which only the form reads."""
+    contacts, plus БД.МАТ and the coax cable cards, which only the form reads. The rows of a base come as the form gets them
+    (`include_archived`): the active ones, then those «В архив», marked — what a card already names is found, for a new choice
+    an archived one is not offered."""
     from app.modules.references.api import coax_cards
     from app.workflows.techcards_all import generator_refs
 
@@ -1408,9 +1411,17 @@ def form_references(shop: Shop) -> dict[str, Any]:
     if shop.references is None:
         return refs
     with shop.references() as uow:
-        refs["ter"] = [{"id": str(item.id), "fields": item.fields, "ter_kind": item.ter_kind}
-                       for item in uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=5000)]
-        refs["mat"] = [item.fields for item in uow.tech_operations.list(tab=MATERIAL_TABS, query="", limit=5000)]
+        shelved = archived_record_reasons(uow)
+
+        def rows(tabs: Any) -> list[Any]:
+            return sorted(uow.tech_operations.list(tab=tabs, query="", limit=5000), key=lambda item: item.id in shelved)
+        refs["ter"] = [{"id": str(item.id), "fields": item.fields, "ter_kind": item.ter_kind, **({"archived": True} if item.id in shelved else {})}
+                       for item in rows(TERMINAL_TABS)]
+        refs["coax"] = [item.fields for item in rows(TechOperationTab.COAX)]
+        refs["prov"] = [{"cable_kind": item.cable_kind, "fields": item.fields} for item in rows(CABLE_TABS)]
+        materials = rows(MATERIAL_TABS)
+        refs["mat"] = [item.fields for item in materials if item.id not in shelved]
+        refs["mat_archived"] = [item.fields for item in materials if item.id in shelved]
     refs["coax_cards"] = coax_cards(None, shop.references)["cards"]
     return refs
 

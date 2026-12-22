@@ -25,6 +25,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.modules.references.application import RecordArchiveCommand, set_record_archived
 from app.modules.references.domain import TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
@@ -955,6 +956,23 @@ def test_a_replay_that_gives_the_same_card_writes_nothing(shop, tmp_path):
     text, code = replay(shop, rebuilt(lambda r: r.update(customerNote="по образцу")), ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
     assert code == 0 and "── 100К. КБ1 · лист тот же, ревизия не нужна; в рецепте: customerNote: — → по образцу" in text
     assert "Записано: 0 из 0" in text and "Без изменений: 1 — 100К. КБ1" in text and dump(shop) == before
+
+
+def test_the_form_gets_archived_rows_after_the_active_ones_and_marked(shop):
+    def row(tab: TechOperationTab, article: str, **fields: str) -> TechOperationRecord:
+        return TechOperationRecord(id=uuid4(), tab=tab, display_text=article, normalized_search=article.casefold(), source_sheet="",
+                                   sort_key=article, fields={"Артикул": article, **fields})
+    rows = [row(TechOperationTab.TERMINAL, "ПР-А", terArticle="ПР-А"), row(TechOperationTab.TERMINAL, "ПР-Б", terArticle="ПР-Б"),
+            row(TechOperationTab.MATERIAL, "ЛН-А", Наименование="Припой А"), row(TechOperationTab.MATERIAL, "ЛН-Б", Наименование="Припой Б")]
+    with shop.references() as uow:
+        for item in rows:
+            uow.tech_operations.save(item)
+        uow.commit()
+    for item in (rows[0], rows[2]):
+        set_record_archived(RecordArchiveCommand(record_id=item.id, reason="дубль", actor=TECHNOLOGIST, now=T0, archive=True), shop.references())
+    refs = tool.form_references(opened(shop))
+    assert [(item["fields"]["terArticle"], item.get("archived", False)) for item in refs["ter"]] == [("ПР-Б", False), ("ПР-А", True)]
+    assert [[item["Наименование"] for item in refs[name]] for name in ("mat", "mat_archived")] == [["Припой Б"], ["Припой А"]]
 
 
 def test_a_replay_with_other_names_and_minutes_is_written_and_rolled_back(shop, tmp_path):
