@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 from sqlalchemy import MetaData, create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
@@ -28,7 +29,7 @@ from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_vna_control_infrastructure import NO_WMI
 
-PARENT, REVISION = "0269_qc_rejected_pieces", "0270_vna_control_standard"
+REVISION = "0270_vna_control_standard"
 STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
                            "production_vna_reference_curves")
 JOURNAL, ITEMS, FILES, SESSIONS = ("production_vna_checks", "production_vna_bench_items", "production_instrument_files",
@@ -51,6 +52,11 @@ def _config(url: str) -> Config:
     config = Config(Path(__file__).parents[2] / "alembic.ini")
     config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     return config
+
+
+def _parent() -> str:
+    """The revision before 0270: read, not written here — the order of the day's merges moves it."""
+    return ScriptDirectory.from_config(_config("sqlite://")).get_revision(REVISION).down_revision
 
 
 class Bench:
@@ -251,16 +257,18 @@ def _database(kind: str, tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["sqlite", "postgresql"])
 def bench(request, tmp_path_factory):
-    """The stand at 0269 — every other table seeded, the journal with weekly rows that know no curve — then upgraded."""
+    """The stand before 0270 — every other table seeded, the journal with weekly rows that know no curve — then upgraded."""
     with pytest.MonkeyPatch.context() as patch, _database(request.param, tmp_path_factory) as (url, engine, path):
         patch.delenv("ERP_DATABASE_URL", raising=False)
-        command.upgrade(_config(url), PARENT)
+        parent = _parent()
+        command.upgrade(_config(url), parent)
         empty = None
         if path is not None:
             empty = path.with_name("empty.db")
             shutil.copyfile(path, empty)
         seed(engine, rows=2)
         stand = Bench(url, engine, empty)
+        stand.parent = parent
         with engine.begin() as connection:
             ids = stand.ids
             ids["user"] = connection.execute(select(stand.tables["identity_users"].c.id).limit(1)).scalar_one()
@@ -537,7 +545,7 @@ def test_the_downgrade_refuses_to_lose_records(bench, what):
             made.append((ITEMS, bench.item(connection, recorded_file_id="@other_file", recorded_at=AT)))
     try:
         with pytest.raises(RuntimeError, match="0270 откат: .* откат их потерял бы"):
-            command.downgrade(_config(bench.url), PARENT)
+            command.downgrade(_config(bench.url), bench.parent)
         assert inspect(bench.engine).has_table(CURVES)
     finally:
         with bench.engine.begin() as connection, bench.history_open(connection):
@@ -552,7 +560,7 @@ def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
             used = select(bench.tables[ITEMS].c["artifact_id" if table.endswith("artifacts") else "command_id"])
             rows = bench.tables[table]
             connection.execute(rows.delete().where(rows.c.session_id == bench.ids["session"], rows.c.id.not_in(used)))
-    command.downgrade(_config(bench.url), PARENT)
+    command.downgrade(_config(bench.url), bench.parent)
     assert evidence(bench.engine) == bench.before["evidence"]
     assert bench.definitions() == bench.before["definitions"]   # word for word, and no trigger or function left behind
     command.upgrade(_config(bench.url), REVISION)
@@ -562,7 +570,7 @@ def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
 
 @pytest.fixture()
 def fresh(bench, tmp_path, monkeypatch):
-    """An unseeded SQLite database at 0269, upgraded as asked."""
+    """An unseeded SQLite database before 0270, upgraded as asked."""
     if bench.empty is None:
         pytest.skip("checked on SQLite")
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
