@@ -6286,6 +6286,9 @@ export interface KitsetCard {
   kit_picked?: boolean;
   tc_manual?: ProjectMarkerManual;
   kit_manual?: ProjectMarkerManual;
+  /** Что держит проект от удаления (словами для строки меню) и отказ сервера целиком; пусто — удалить можно. */
+  delete_holds?: string[];
+  delete_refusal?: string;
 }
 
 export interface KitsetJournalEvent {
