@@ -952,7 +952,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
   // Набор убрали со схемы, а его сеанс открыт: окно снова ждёт изделие, сеанс и калибровка на месте.
-  const [kitAway, setKitAway] = useState(false);
+  const [awayIn, setAwayIn] = useState<string | null>(null);   // в каком сеансе убрали: новый сеанс начинается с набора
+  const kitAway = awayIn !== null && awayIn === (session?.id ?? null);
+  const setKitAway = (away: boolean) => setAwayIn(away ? session?.id ?? null : null);
   const [error, setError] = useState("");
   /** План не прочитан — почему; отдельно от остальных отказов окна: у него своя клавиша «Повторить чтение плана». */
   const [planError, setPlanError] = useState("");
@@ -1098,7 +1100,6 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (linksKey(next) !== linksKey(target)) setTarget(next);
     void loadPlan(next);
   }, [sessionId]);
-  useEffect(() => setKitAway(false), [sessionId]);
   useEffect(() => { if (checkSteps) void pick(null); }, [checkSteps]);
   // Развёртка потерялась, а на экране её изделие без переходов: страницу открыли, пока она шла, и список замеров их не назвал.
   const lostStep = session?.failure?.target ? `${session.id}:${session.version}` : "";
