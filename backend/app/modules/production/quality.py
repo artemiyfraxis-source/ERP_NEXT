@@ -96,6 +96,7 @@ class QcRepository(Protocol):
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool: ...
     # Последняя выдача изделия в доработку по любой его строке журнала — отсечка замера КСВН (приёмка R, «как есть»).
     def latest_release(self, serial_ids: Sequence[UUID]) -> dict[UUID, datetime | None]: ...
+    def rejected_by_items(self, inspection_id: UUID) -> bool: ...  # брак решён по изделиям (`qc_pieces.items_refusal`)
 
 
 class QualityUnitOfWork(Protocol):
@@ -598,7 +599,9 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
                      or len(command.rejected_serial_ids) != command.rejected):
         raise ProductionValidationError("Номера изделий не сходятся с годными и браком коробки")
     reviews = getattr(uow, "qc_reviews", None)
-    if not by_items and reviews is not None and reviews.items_in_progress(task.id):
+    # Коробка R не делит мест с изделиями, которые ОТК проверяет по номерам: в ней свои штуки (`queue_boxes`) — её
+    # принимают числом и тогда, когда другие изделия КБ на проверке.
+    if not by_items and not released and reviews is not None and reviews.items_in_progress(task.id):
         raise ProductionValidationError(
             "Изделия этого задания проверяются по номерам — решение коробки запишется само, когда решены все её изделия")
     if command.defect_number is not None and not (by_items and command.rejected):
@@ -658,7 +661,7 @@ def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWor
     коробки; `version` — сверка с тем, что видел человек."""
     with uow:
         reject = locked_reject(uow, command.inspection_id)
-        check_by_box(uow, reject.task)
+        check_by_box(uow, reject.inspection)
         inspection = reject.inspection
         if inspection.rejected <= 0:
             raise ProductionValidationError("В проверке ОТК нет забракованных изделий")

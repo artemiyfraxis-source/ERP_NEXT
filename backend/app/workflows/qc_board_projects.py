@@ -81,10 +81,10 @@ def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, 
     return counts
 
 
-# Состояние изделия брака коробки (`qc_pieces.piece_state`) → счётчик КБ. «Сдано после доработки» (шаг T2) лежит в
-# коробке R и считается ею, как любое сданное изделие, — здесь его нет.
-PIECE_COUNT_KEY = {"pending": "rejected", "rework": "rework", "use_as_is": "scrapped", "scrapped": "scrapped",
-                   "conceded": "accepted"}
+# Состояние изделия брака коробки (`qc_pieces.piece_state`) → счётчик КБ по изделиям. «Сдано после доработки» (шаг T2)
+# лежит в коробке R и ждёт ОТК; у КБ партией его считает сама коробка R (`waiting`), этот словарь там не нужен.
+PIECE_COUNT_KEY = {"pending": "rejected", "rework": "rework", "rechecking": "waiting", "use_as_is": "scrapped",
+                   "scrapped": "scrapped", "conceded": "accepted"}
 
 
 def is_done(counts: Mapping[str, int]) -> bool:
@@ -321,7 +321,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
-                last = _latest(r.disposed_at or r.decided_at for r in finals)
+                # И приёмка коробкой (коробка R брака, принятая числом): у её штук попыток ОТК нет, а КБ принят недавно.
+                last = _latest([*(r.disposed_at or r.decided_at for r in finals),
+                                *(item.inspected_at for item in inspections_by_task.get(task_id, []) if item.accepted)])
                 handed = handed or _latest(r.opened_at for r in reviews)
             shop = loaded.shop.get(task_id, 0)
             kbs.append(kb_row(KbFacts(

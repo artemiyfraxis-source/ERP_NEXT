@@ -2231,24 +2231,17 @@ def qc_rejections(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
-    """Браки коробок ОТК. Три запроса на весь список (не на строку): браки с коробкой, заданием и решением; журнал брака
-    коробки (строки и коробки R с флагом «принята ОТК», шаг T2); задания, которые ОТК принимает по изделиям."""
-    from dataclasses import replace as _with
-
-    from .qc_pieces import PIECE_WORDS, piece_word, pieces_version
+    """Браки коробок ОТК. Два запроса на весь список, сколько бы браков ни было: браки с коробкой, заданием и решением;
+    журнал брака коробки (строки и коробки R с флагом «принята ОТК», шаг T2)."""
+    from .qc_pieces import pieces_version, reject_counts, rework_boxes
 
     with uow_factory() as uow:
         listed = uow.qc.rejection_list()
-        facts = uow.qc.rejection_facts([item["inspection"].id for item in listed])
-        by_items = uow.qc_reviews.reviewed_task_ids([item["task_id"] for item in listed])
+        facts = uow.qc.rejection_facts()
     rows = []
     for item in listed:
         inspection, decision = item["inspection"], item["decision"]
-        fact = facts.get(inspection.id) or {"pieces": [], "boxes": {}}
-        pieces = [_with(piece, disposition=decision.disposition if decision else None) for piece in fact["pieces"]]
-        counts = dict.fromkeys(PIECE_WORDS, 0)
-        for piece in pieces:
-            counts[piece_word(piece)] += 1
+        pieces, boxes = facts.get(inspection.id) or ([], {})
         rows.append({
             "id": str(inspection.id), "box_id": str(inspection.box_id),
             "box_number": item["box_number"],
@@ -2262,15 +2255,13 @@ def qc_rejections(
             "status": "Решение принято" if decision else "Ожидает решения",
             # Шаг T2: задание, версия брака для команд (та же, что у GET …/pieces) и каждая штука по состоянию
             # (`qc_pieces.piece_word`, все ключи); коробки R — «Отменить сдачу» можно, пока ОТК её не принял;
-            # `by_items` — КБ ОТК принимает по изделиям: команд брака коробки у строки нет (`qc_pieces.items_refusal`).
+            # `by_items` — этот брак ОТК решил по изделиям: команд брака коробки у строки нет (`qc_pieces.items_refusal`).
             "task_id": str(item["task_id"]), "project": item["project"],
             "item_index": str(item["item"] or "").strip().rsplit(".", 1)[-1],
-            "by_items": item["task_id"] in by_items,
+            "by_items": item["by_items"],
             "version": pieces_version(decision, pieces),
-            "pieces": counts,
-            "rework_boxes": [{"id": str(box_id), "number": number, "code": code, "version": version,
-                              "inspected": accepted}
-                             for box_id, (number, code, version, accepted) in fact["boxes"].items()],
+            "pieces": reject_counts(pieces),
+            "rework_boxes": rework_boxes(boxes),
             "decision": ({
                 "id": str(decision.id), "disposition": decision.disposition.value,
                 "decided_by": decision.decided_by,
