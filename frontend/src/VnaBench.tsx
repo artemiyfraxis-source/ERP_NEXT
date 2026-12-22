@@ -967,7 +967,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [passportError, setPassportError] = useState("");
   // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
   const [adhocNumber, setAdhocNumber] = useState(() => {
-    const last = session?.items.at(-1)?.target;
+    const last = session?.failure?.target ?? session?.items.at(-1)?.target;
     return last?.kind === "adhoc" ? last.factory_number ?? "" : "";
   });
   // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.
@@ -996,10 +996,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const ready = stepsDone && calibrationValid;
 
   /** Экран выбранного говорит серверу и что на кабелях. Потерянное изделие без его переходов (список замеров их не знает) — не другое
-   *  подключение: такой запрос не уходит. */
+   *  подключение: такой запрос не уходит. Другое — если так решил человек на схеме («Вернуть автоподбор»). */
   const previewable = (now: VnaBenchSession, next: VnaBenchTarget) => {
     const lost = now.failure?.target;
-    return now.owned !== false && !(lost && sameObject(numbered(next), lost) && !linksNamed(next) && linksKey(next) !== linksKey(lost));
+    const unknown = lost && sameObject(numbered(next), lost) && !linksNamed(next) && linksKey(next) !== linksKey(lost);
+    return now.owned !== false && (!unknown || ownLinks.current.has(benchTargetKey(next)));
   };
   const live = useRef({ session, busy });
   live.current = { session, busy };

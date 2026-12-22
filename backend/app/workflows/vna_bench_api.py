@@ -2183,7 +2183,8 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
-         again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False):
+         again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False,
+         press: _Press | None = None, ends: bool = False):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
     `admin_ok`: an administrator may act on someone else's session too (journaled under his name).
@@ -2192,6 +2193,8 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     that still shows it, and the next sweep corrected by the file of one that is not on the port (review #1587).
     `again`: is the request about the item (of a lost connection) once more, through the same adapters? Its next sweep is of the
     same connection.
+    `press`: the operator has connected something and says so («Измерить», «Снять», «Откалибровать»): refused, it was a connection all
+    the same. `ends`: the session closes.
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port."""
     leaving = False
@@ -2233,6 +2236,8 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                     # A new sweep carries the key itself, or is of another connection; without one this stays on the cables.
                     row.snapshot = _with_pending(row.snapshot, before if at is None and not disconnects else None)
                     uow.session.flush()
+                if press is not None or disconnects or recovery or ends:
+                    _settle_refused(uow, row, press, now)
                 state = _state(uow, principal, now, row=row)
                 uow.commit()
                 return state
@@ -2242,9 +2247,18 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             if again is not None or disconnects:
                 try:
                     _nothing_is_mounted(factory, session_id, again or _never)
+                    if press is not None:
+                        _refused_press(factory, session_id, press, again or _never, _about_the_request(refusal), now)
                 except Exception:   # somebody has acted meanwhile: the refusal of this request is the answer all the same
-                    LOG.exception("VNA kit fixtures not taken off after a refusal, session %s", session_id)
+                    LOG.exception("VNA: what a refused request had on the cables is not on record, session %s", session_id)
             raise
+
+
+class _Press(NamedTuple):
+    """What the operator has connected before he pressed: who it is, on which cables (0 — port 1) and what the mating is for."""
+    subject: str
+    ports: Callable[[object], tuple[int, ...]] = lambda _uow: (0, 1)
+    kind: str = "measurement"
 
 
 def _never(_row, _item) -> bool:
@@ -3065,11 +3079,15 @@ def _count_at_the_end(uow, row, now) -> None:
         entries = _capture_entries(row, lost.item, stand_api.declared_orientation(uow, row.snapshot))[1]
         _count_connection(uow, row, lost, now)
     except (*JUDGE_ERRORS, SQLAlchemyError) as error:
-        LOG.exception("VNA matings not counted, session %s", row.id)
-        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_matings_not_counted",
-                                 actor=_actor(row.snapshot), occurred_at=now,
-                                 details={"session_id": str(row.id), "connection": lost.key, "error": str(error)[:500], "matings": [
-                                     {"instrument_id": str(e["instrument_id"]), "end": e["end"], "delta": e["delta"]} for e in entries]}))
+        _name_uncounted(uow, row, lost.key, entries, error, now)
+
+
+def _name_uncounted(uow, row, key: str, entries: list[dict], error: Exception, now) -> None:
+    LOG.error("VNA matings not counted, session %s", row.id, exc_info=error)
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_matings_not_counted",
+                             actor=_actor(row.snapshot), occurred_at=now,
+                             details={"session_id": str(row.id), "connection": key, "error": str(error)[:500], "matings": [
+                                 {"instrument_id": str(e["instrument_id"]), "end": e["end"], "delta": e["delta"]} for e in entries]}))
 
 
 def _repeated(uow, row, lost: _Lost, at: int) -> None:
@@ -3139,11 +3157,11 @@ def _another_on_the_cables(factory, session_id, again) -> None:
     with factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
-        if row.state != "recovery_required" and PENDING_CONNECTION not in row.snapshot:
+        if row.step >= len(row.steps) and PENDING_CONNECTION not in row.snapshot:
             return
         repository.lock(row)
         kept = _pending_connection(row)
-        lost = _lost_connection(uow, row) if kept is None and row.state == "recovery_required" else None
+        lost = _lost_connection(uow, row) if kept is None else None   # its sweep may still be running: asked from an old page
         if (kept or lost) is None or again(row, (kept or lost).item) or lost is not None and _is_over(row, lost):
             return
         row.snapshot = _with_pending(row.snapshot, lost and lost._replace(item=None))
@@ -3162,7 +3180,7 @@ def _nothing_is_mounted(factory, session_id, again) -> None:
         if last is None or again(row, last):
             return
         repository.lock(row)
-        lost = _next_sweep(row, row.step) if row.state == "recovery_required" else None
+        lost = _next_sweep(row, row.step)   # lost, or still running (asked from an old page)
         if lost is not None:
             row.steps = [{**s, "item": {**s["item"], "taken_off": True}} if i == lost else s for i, s in enumerate(row.steps)]
         row.snapshot = {**row.snapshot, "characterization": {**row.snapshot["characterization"], "mounted": None}}
@@ -3180,6 +3198,58 @@ def _mated_anew(row, at: int) -> None:
         if fixture not in matings:
             matings += [_plane_end(row.snapshot["cables"][int(index)]), fixture]
     row.steps = [{**s, "item": {**item, "matings": matings}} if i == at else s for i, s in enumerate(row.steps)]
+
+
+# 3. a connection whose press was refused: it is made before the button is pressed, and nothing else would know of it
+REFUSED_CONNECTION = "refused_connection"   # the snapshot: {key, subject, stays, entries} — the ends of the cables it has worn
+ABOUT_THE_REQUEST = {"stale", "busy", "device_busy", "conflict", "recovery_required", "remeasure_reason", "chain_confirm"}
+
+
+def _about_the_request(refusal: Exception) -> bool:
+    """The refusal says nothing about what is connected — press again. Any other («замените переход», «не стыкуется с портом») sends
+    the operator to the joints: accepted next, the same object is another connection. In doubt — another."""
+    return isinstance(refusal, SessionConflict) or getattr(refusal, "code", "") in ABOUT_THE_REQUEST
+
+
+def _refused_press(factory, session_id, press: _Press, again, stays: bool, now) -> None:
+    """The object of a refused press stands on the cables. The very one accepted next is this connection and its sweep counts it (when
+    it `stays`); anything else that comes instead, or the end of the session, says that it was taken off: its cable ends are counted
+    then (`_settle_refused`). Pressed twice — once. Not the object that is there already: a second press, an old page."""
+    with factory() as uow:
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        kept = row.snapshot.get(REFUSED_CONNECTION)
+        last = next((item for s in reversed(row.steps) if (item := s.get("item") or {}).get("kind") in (
+            *ITEMS, "kit_characterization", *CHECK_NAMES, "calibration")), None)
+        twice = kept is not None and kept["subject"] == press.subject
+        if row.purpose != "bench" or row.snapshot.get("source") == "arinst" or row.state in TERMINAL or twice and (stays or not kept["stays"]) or last is not None and (
+                last["kind"] == press.kind == "calibration" or again(row, last)):
+            return
+        repository.lock(row)
+        if twice:
+            row.snapshot = {**row.snapshot, REFUSED_CONNECTION: {**kept, "stays": False}}
+            uow.commit()
+            return
+        if kept:
+            _settle_refused(uow, row, press, now)
+        cables = row.snapshot["cables"]
+        row.snapshot = {**row.snapshot, REFUSED_CONNECTION: dict(key=str(uuid4()), subject=press.subject, stays=stays, entries=[
+            dict(**_plane_end(cables[index]), delta=1, kind=press.kind) for index in press.ports(uow)])}
+        uow.commit()
+
+
+def _settle_refused(uow, row, press: _Press | None, now) -> None:
+    kept = row.snapshot.get(REFUSED_CONNECTION)
+    if kept is None:
+        return
+    row.snapshot = {k: v for k, v in row.snapshot.items() if k != REFUSED_CONNECTION}
+    if press is None or press.subject != kept["subject"] or not kept["stays"]:
+        try:
+            with uow.session.begin_nested():
+                _count(uow, f"vna-refused-{kept['key']}", kept["entries"], row, now)
+        except (*JUDGE_ERRORS, SQLAlchemyError) as error:
+            _name_uncounted(uow, row, kept["key"], kept["entries"], error, now)
+    uow.session.flush()
 
 
 def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
@@ -3367,7 +3437,7 @@ def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, pr
         # 11.5: redo the calibration in the same session; the operator has connected the ACM. The one in force ends when
         # the instrument begins the new one (`_judge`): a refusal before that («АКМ не подключён») must not cost it.
         repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True, done=row.steps), now, error="")
-    return _act(factory, session_id, principal, now, action, disconnects=True)
+    return _act(factory, session_id, principal, now, action, disconnects=True, press=_Press("calibration", kind="calibration"))
 
 
 def _session_journal(uow, principal, row, now, event_type, **details):
@@ -3596,7 +3666,7 @@ def close(session_id: UUID, payload: Version, principal: Person, now: Now, facto
         if row.state != "ready":
             raise Refusal("device_busy", "Закрыть сеанс можно, когда прибор не выполняет команду")
         repository.act(row, "close", row.version, row.step, now)
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, ends=True)
 
 
 # ---- objects ---------------------------------------------------------------------------------------------------------
@@ -5119,7 +5189,13 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
                                                 **extra), now, error="")
     return _act(factory, session_id, principal, now, action, again=lambda row, item: _same_target(item, payload.target)
-                and _same_links(row, item, payload.target))
+                and _same_links(row, item, payload.target), press=_Press(_target_subject(payload.target)))
+
+
+def _target_subject(target: Target) -> str:
+    return json.dumps(target.model_dump(mode="json", include={
+        "kind", "instrument_id", "pair_with", "task_id", "position", "connector_a", "connector_b", "cable", "length_mm",
+        "factory_number", "left", "right", "port1", "port2", "chain1", "chain2"}), ensure_ascii=False, sort_keys=True)
 
 
 def _same_target(item: dict, target: Target) -> bool:
@@ -5200,7 +5276,8 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
             holding = deembed if deembed["ports"] else None
         steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id,
+                press=_Press(f"run {item_id}"))
 
 
 def _last_group(rows):
@@ -6219,7 +6296,8 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
+                press=_Press(f"check {check_id}"))
 
 
 # ---- receipts: judged on the server in the agent's result request ----------------------------------------------------
@@ -6262,7 +6340,7 @@ def complete_command(uow, row, command_id, payload, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
         elif item.get("mounted") is not None:
             decision["snapshot"] = _still_mounted(decision.get("snapshot") or row.snapshot, item)
-        if unread and "calibrated_at" not in decision:
+        if unread and "calibrated_at" not in decision and not _is_over(row, _Lost(_connection_key(row, command, item), True, item)):
             # The file came broken: nothing is wrong between the cables, it stays there. Any other refusal is about what was
             # measured — «Пару нельзя разделить… Пересоберите пару», «Неустойчивое исключение оснастки» — and it is re-screwed.
             broken = _Lost(_connection_key(row, command, item), True, item)
@@ -7171,7 +7249,14 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload))
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload), press=_Press(
+        payload.model_dump_json(exclude={"version"}), ports=lambda uow: _kit_ports(uow, payload)))
+
+
+def _kit_ports(uow, subject: KitSubject) -> tuple[int, ...]:
+    """The cables a piece or a fixture of the kit stands on: a pass and a fixture between both, any other piece on port 1."""
+    piece = uow.session.get(RfKitStandardRow, subject.standard_id) if subject.standard_id is not None else None
+    return (0,) if piece is not None and piece.kind != "THRU" else (0, 1)
 
 
 def _same_capture(item: dict, subject: KitSubject) -> bool:
