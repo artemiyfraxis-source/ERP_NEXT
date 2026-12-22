@@ -1,11 +1,11 @@
-# ARCH-TRACK plan — Vasily's model in ERP (2026-10-04)
+# ARCH-TRACK plan — the TECHMAP-GRAPHER author's model in ERP (2026-10-04)
 
 Direction: ARCHITECTURE.md «Направление: один проект — один трек». Queue rows ARCH-TRACK-1…3 in BACKLOG.md.
-Source of the rules: Vasily Kostromin's prototype PRODUCTION_PLANNER (github SaveOurSouls/PRODUCTION_PLANNER,
+Source of the rules: the TECHMAP-GRAPHER author's prototype PRODUCTION_PLANNER (github SaveOurSouls/PRODUCTION_PLANNER,
 commit 46f0f70, 23.09: src/domain/types.ts, graph.ts, scheduler.ts, calendar.ts, idle.ts) and his voice notes of
 04.10 (below). SUPPLYMAP has no such rule. Effort Extra for A and B.
 
-## Vasily's answers (voice notes forwarded by the owner, 2026-10-04 17:48)
+## The author's answers (voice notes forwarded by the owner, 2026-10-04 17:48)
 - The generated sequence of operations is split into interconnected **blocks** («квадратики»): e.g. нарезка →
   опрессовка провода → монтаж → маркировка, or нарезка → пайка → одевание термоусадок. A block = one semi-finished
   product. A block may hold one operation (нарезка) or several (комплексная сборочная работа). The technologist opens a
@@ -59,13 +59,13 @@ cutTut→insTut/endCap is already a side branch → real DAG. Old cards without 
 
 ## Optional, one slice each, after C
 Machines with unit count; per-person calendar; idle breakdown (idle.ts reasons); baseline vs actual; WIP buffer;
-norm types linear/static/variable; components per block from the graphics (Vasily: «потом сошьём»).
+norm types linear/static/variable; components per block from the graphics (the author: «потом сошьём»).
 
-## Вопросы Василию — закрыто 04.10
+## Вопросы автору — закрыто 04.10
 1. Групповая операция = блок с несколькими операциями. 2. Блок выдаёт 1 полуфабрикат; сколько входящих на один —
    вручную на схеме. 3. Схему правит технолог руками, автоматизация потом.
 
-## Вопросы 4–8 — решено агентом 04.10 (владелец: «решения наилучшие за тобой»), проверить с Василием
+## Вопросы 4–8 — решено агентом 04.10 (владелец: «решения наилучшие за тобой»), проверить с автором
 4. Передаточная партия — на ребре (`production_operation_inputs.transfer_batch`, пусто = партия задания, как сейчас).
 5. Материалы: исходный блок берёт строки комплекта, привязанные к нему (`components` блока); непривязанные — первому
    исходному блоку (= сегодняшнее поведение, весь комплект на первую операцию).
@@ -74,7 +74,7 @@ norm types linear/static/variable; components per block from the graphics (Vasil
 8. Сценарии «первая отгрузка / пропускная способность» — критерий сортировки поверх вариантов партий ERP, не замена;
    Парето — опционально после C.
 
-## Вопросы Василию — исходная формулировка (закрыты решением выше)
+## Вопросы автору — исходная формулировка (закрыты решением выше)
 4. Передаточная партия — на каждое ребро (как в прототипе) или одна на задание (как в ERP сейчас)?
 5. Материалы по блокам: каждый исходный блок берёт свои строки комплекта, или весь комплект идёт на первый блок?
 6. Режимы «бригада / независимые» и число людей на операцию ещё нужны, если в ERP уже есть доли (бригада / штуки)?

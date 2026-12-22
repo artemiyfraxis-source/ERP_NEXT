@@ -1756,7 +1756,9 @@ export interface QcPlan {
     norm_status: "ok" | "undefined"; norm_reason: string;
     units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string;
       /** «нужен новый замер после доработки»: замер изделия не в счёт, паспорта по нему нет; нет ключа — в счёт. */
-      vswr_gap?: string }>;
+      vswr_gap?: string;
+      /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+      passport_available?: boolean }>;
   } | null;
   defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
@@ -1774,6 +1776,8 @@ export interface VswrSerialRow {
   latest: VswrMeasurement | null;
   /** «нужен новый замер после доработки»: замер был до доработки — не в счёт; "" или нет ключа — в счёт. */
   vswr_gap?: string;
+  /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+  passport_available?: boolean;
 }
 export interface VswrTaskOverview {
   task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string; version?: number; status?: string };

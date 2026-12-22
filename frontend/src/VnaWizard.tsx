@@ -25,7 +25,7 @@ export function otkTarget(task: VswrTaskOverview["task"], serial: VswrSerialRow)
     serial: serial.factory_number ?? null, name: task.name, item: task.item ?? "" };
 }
 
-/** Изделия КБ плитками: «КБ1: N из M измерено», у измеренного — вердикт, КСВН и «Паспорт». */
+/** Изделия КБ плитками: «КБ1: N из M измерено», у измеренного — вердикт, КСВН и «Паспорт», если сервер его выдаёт. */
 export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }: {
   taskId: string; current?: number | null; refresh?: string; onPick: (target: VnaBenchTarget) => void;
   /** Изделия задания наверх — для «Следующее изделие». */
@@ -72,7 +72,7 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
             <span>{latest ? <><span className="status-chip" data-tone={latestVerdict(latest).tone}>{latestVerdict(latest).word}</span>
               {" "}<span className="num">{vswrText(latest.max_vswr)}</span></> : serial.vswr_gap ? <span className="tone-warn">{serial.vswr_gap}</span> : <span className="muted-text">ждёт замера</span>}</span>
           </button>
-          {latest && <button type="button" className="secondary small" onClick={() => void passport(serial.position)}
+          {latest && serial.passport_available && <button type="button" className="secondary small" onClick={() => void passport(serial.position)}
             aria-label={`Паспорт ${serialName(serial)}`}>Паспорт</button>}
         </div>;
       })}

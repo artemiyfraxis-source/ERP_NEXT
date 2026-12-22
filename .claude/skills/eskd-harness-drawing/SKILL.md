@@ -1,11 +1,11 @@
 ---
 name: eskd-harness-drawing
-description: ESKD drawing set for a cable harness (СБ A3, Э4 A3, спецификация A4) as DXF + PDF via ezdxf. Use on «сделай чертёж», «чертёж жгута», «чертёж по ЕСКД», «СБ / Э4 / спецификация», «поправь чертёж», «перевыпусти чертёж».
+description: ESKD harness drawing set (СБ, Э4, спецификация) as DXF + PDF. Use on «сделай чертёж», «чертёж жгута», «чертёж по ЕСКД», «поправь чертёж», «перевыпусти чертёж».
 ---
 
 # ESKD harness drawing set (СБ + Э4 + спецификация)
 
-Reference implementation: `scripts/` — the set approved by the owner and Vasily Kostromin for 713К.4 КБ1 «Жгут НВ4»
+Reference implementation: `scripts/` — the set approved by the owner and the TECHMAP-GRAPHER author for 713К.4 КБ1 «Жгут НВ4»
 (ЮТНВ.713К.4КБ1, 17.10.2026). Copy it to a work folder (scratchpad), change the data, adapt the layout, build, check, deliver.
 
 | File | What |
@@ -44,7 +44,7 @@ outside reviewer's OCR may misread glued numbers («10,5 мм²» = pin «1» + 
    generator form of the techcard (ask before rebuilding a card someone else is editing; base edits on the card's current
    `gen_state`).
 
-## Rules (owner + Vasily, 713К.4, 16–17.10)
+## Rules (owner + TECHMAP-GRAPHER author, 713К.4, 16–17.10)
 - **Designation**: «ЮТНВ.» + internal number + document code: `ЮТНВ.713К.4КБ1 СБ`, `… Э4`, spec `ЮТНВ.713К.4КБ1`.
   Name = product name («Жгут НВ4»), second line = document name. Developer «Васильев», organisation «Fraxis».
 - **Title block**: Масштаб «—» on СБ and Э4 (no scale). Лит., Масса, Пров., Т.контр., Н.контр., Утв. — ask the owner

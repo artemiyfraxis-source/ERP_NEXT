@@ -934,6 +934,28 @@ def test_the_rejection_list_carries_task_version_states_and_rework_boxes_in_a_fi
 # --- ревью #1573: машина состояний без тупиков (обход всех состояний — `test_qc_rework_walk.py`) ----------------------
 
 
+def test_the_projects_list_reads_the_reject_journal_with_one_query_whatever_the_size(file_api):  # noqa: F811
+    """Список проектов (`/api/techcards/kitsets`, лестница «Готово» / «ОТК») читает журнал брака коробки, когда приёмки ОТК
+    есть, — ОДНИМ запросом на весь список, а не на проект, коробку или штуку; приёмок нет — не читает вовсе."""
+    client, _ = file_api
+
+    def statements() -> tuple[int, int]:
+        _as({"projects": "view"}, name="Менеджер")
+        seen = _statements_of(client, "/api/techcards/kitsets")
+        return len(seen), sum("production_qc_rejected_pieces" in item for item in seen)
+
+    task = _task(client, "744К.1", "КБ1", quantity=4, vswr="none")
+    empty = statements()
+    assert empty[1] == 0
+    _reject(client, task, 1, 1)
+    one = statements()
+    assert one == (empty[0] + 1, 1)
+    _reject(client, task, 0, 2, minutes=3)
+    for number in (2, 3):
+        _reject(client, _task(client, f"744К.{number}", "КБ1", quantity=3, vswr="none"), 1, 2, minutes=number * 10)
+    assert statements() == one
+
+
 def test_cancel_is_refused_once_the_decision_is_no_longer_rework(production_api):  # noqa: F811
     """Ревью #1573 п. 1: «Доработка» → сдать 1 шт → «Исправить» на «Списание» → отмена R — отказ (иначе штука на
     доработке под «Списанием» — тупик)."""

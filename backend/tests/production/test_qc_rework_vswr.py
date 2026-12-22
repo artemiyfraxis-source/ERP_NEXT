@@ -819,3 +819,86 @@ def test_a_finished_task_with_owed_pieces_is_not_made(file_api):  # noqa: F811
     assert _ladder(task)["made"] is False
     assert _qc(client, box_r["id"], box_r["version"], 1, 0).status_code == 200
     assert _ladder(task)["made"] is True
+
+
+# --- круг 6: отказ называет путь, который есть; одно поле «паспорт выдаётся» --------------------------------------------
+
+
+def test_the_refusal_of_a_concession_names_a_path_the_server_accepts(file_api):  # noqa: F811
+    """«Как есть» штуке, которую не мерили: в браке коробки и на доработке замер не записать, поэтому совет — не «сначала
+    замер на стенде», а «Доработка» → сдать → замер → приёмка; и этот путь проходит до конца. Приёмке коробки совет
+    прежний: её изделия мерить можно."""
+    from app.workflows.otk_sample import MEASURE_AFTER_REWORK, MEASURE_THEN_ACCEPT
+    from tests.production.test_qc_rework_return import _replace
+
+    client, _ = file_api
+    task = _coax(client, "КБ84", 1, every=None)
+    analyser = _instrument(client)
+    box = _hand(task, 1, minutes=1)
+    unmeasured = _qc(client, box.id, 1, 1, 0)
+    assert unmeasured.status_code == 409 and unmeasured.json()["detail"].endswith(MEASURE_THEN_ACCEPT)
+    inspection = _qc(client, box.id, 1, 0, 1, character=MINOR).json()["inspection_id"]
+
+    def measured(minutes):
+        _at(minutes)
+        _as(QUALITY)
+        return client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1.csv")).status_code
+
+    refused = _decide(client, inspection, "Использовать как есть")
+    assert refused.status_code == 409 and refused.json()["detail"].endswith(MEASURE_AFTER_REWORK), refused.text
+    assert measured(2) == 422                                              # в браке коробки — действительно не записать
+    _at(5)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    refused = _replace(client, inspection, "Использовать как есть")
+    assert refused.status_code == 409 and refused.json()["detail"].endswith(MEASURE_AFTER_REWORK), refused.text
+    assert measured(6) == 422                                              # и на доработке
+    _at(10)
+    box_r = _hand_in(client, inspection, [_serials(task)[1].number]).json()["box"]
+    assert measured(15) == 200
+    _at(20)
+    assert _qc(client, box_r["id"], box_r["version"], 1, 0).status_code == 200
+
+
+def test_every_unit_payload_says_whether_its_passport_is_issued(file_api):  # noqa: F811
+    """`passport_available` у изделия — одно и то же в окне КБ, у стенда ВАЦ, в окне приёмки коробки и в карточке, и ровно
+    то, что ответит сам паспорт: непринятому, с годным замером, — нет; переделанному с прежним замером — нет; принятому с
+    замером в силе — да. `vswr_gap` есть у каждого."""
+    client, _ = file_api
+    task = _coax(client, "КБ85", 3, every=3)
+    analyser = _instrument(client)
+    for position in (1, 2):
+        _measure(client, task, analyser, GOOD, position, f"sn{position}.csv")
+
+    def answers() -> dict[int, bool]:
+        _as(QUALITY)
+        window = {row["position"]: row for row in client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"]}
+        bench = {row["position"]: row for row in client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"]}
+        plan = {row["position"]: row for row in client.get(f"/api/production/qc/plan/{task['id']}").json()["vswr"]["units"]}
+        found = {}
+        for position, serial in _serials(task).items():
+            rows = [window[position], bench[position], _card(client, serial.id), *([plan[position]] if position in plan else [])]
+            assert all("vswr_gap" in row for row in rows), position
+            said = {row["passport_available"] for row in rows}
+            assert said == {_passport(client, task, position)["passport_available"]}, (position, rows)
+            assert len({row["vswr_gap"] for row in rows[:2] + rows[3:]}) == 1, position
+            (found[position],) = said
+        assert set(plan) == {1, 2}                                         # в плане — изделия с замером
+        return found
+
+    assert answers() == {1: False, 2: False, 3: False}                     # померены годно, но ОТК их ещё не приняло
+    box = _hand(task, 2, minutes=5)
+    inspection = _qc(client, box.id, 1, 1, 1, character=MINOR).json()["inspection_id"]
+    (sent,) = _rejected_positions(task, inspection)
+    kept = 3 - sent
+    assert answers() == {sent: False, kept: True, 3: False}
+    _at(10)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    assert answers()[sent] is False
+    _at(20)
+    box_r = _hand_in(client, inspection, [_serials(task)[sent].number]).json()["box"]
+    assert answers()[sent] is False                                        # прежний «годен» паспорта не даёт
+    _at(30)
+    _measure(client, task, analyser, FRESH, sent, "new.csv")
+    assert answers()[sent] is False
+    assert _qc(client, box_r["id"], box_r["version"], 1, 0).status_code == 200
+    assert answers() == {sent: True, kept: True, 3: False}

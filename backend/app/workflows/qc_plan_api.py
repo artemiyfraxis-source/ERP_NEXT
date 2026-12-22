@@ -195,8 +195,17 @@ def qc_plan(
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
-    """Проверки ОТК задания по ЭТК и СТО, нужные СИ из реестра, ход замеров КСВН и причины брака по СТО."""
-    return build_plan(_task(uow_factory, task_id), now, uow_factory, techcards_factory, refs_factory)[0]
+    """Проверки ОТК задания по ЭТК и СТО, нужные СИ из реестра, ход замеров КСВН и причины брака по СТО. У каждого
+    изделия `vswr.units[]` — `vswr_gap` и `passport_available`, как у стенда и окна КБ (`qc_items_api.passport_positions`)."""
+    from .qc_items_api import passport_positions
+
+    task = _task(uow_factory, task_id)
+    plan = build_plan(task, now, uow_factory, techcards_factory, refs_factory)[0]
+    if plan["vswr"] and plan["vswr"]["units"]:
+        ready = passport_positions(uow_factory, techcards_factory, task)
+        plan["vswr"]["units"] = [{"vswr_gap": "", **unit, "passport_available": unit["position"] in ready}
+                                 for unit in plan["vswr"]["units"]]
+    return plan
 
 
 def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory) -> tuple[dict, dict[str, Any]]:

@@ -21,6 +21,8 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   export STUB_HEAD
   STUB_HEAD=$(printf '%s\n' "$3" | awk '$1 == "head" { print $2 }')
   export ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1
+  # Never the units of the machine the tests run on: the own CI runners live on the server.
+  mkdir -p "$home/units"; export ERP_LAN_UNIT_DIR=$home/units ERP_LAN_TRIES=1
 }
 run_update() {
   # The script text is passed with -c ($0 = its path, as when run from a file): Windows refuses to move app.new while
@@ -71,6 +73,9 @@ check "previous code kept" rev_is app.prev old1234
 check "result ok:true" result_has '"ok": true'
 check "result has finished_at in UTC ISO" bash -c "grep -q -E '\"finished_at\": \"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\"' '$ERP_HOME/status/update-result.json'"
 check "same Caddyfile: Caddy not recreated" prod_hasnt "force-recreate --no-deps caddy"
+check "no LAN variables: the LAN listener is not touched" hasnt "docker-compose.lan.yml"
+check "no LAN variables: no LAN files" [ -z "$(find "$ERP_HOME/status" "$ERP_HOME/config" "$ERP_HOME/units" -name '*lan*')" ]
+check "no LAN variables: the message is the same as before" result_has '"message": "установлена new5678; новых миграций нет", '
 
 case_name="rehearsal red"
 setup red 0088_x $'head 0089_y\npending 0089_y 0'
@@ -206,6 +211,57 @@ printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "Caddy recreated after the code switch" prod_has "up -d --force-recreate --no-deps caddy"
+
+# --- the LAN HTTPS listener (deploy/lan.sh; its own rules are in lan.test.sh) ---
+mkdir -p "$work/lanbin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$work/lanbin/flock"
+printf '#!/usr/bin/env bash\nprintf "200 0.012"\n' > "$work/lanbin/curl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$work/lanbin/systemctl"
+chmod +x "$work/lanbin"/*
+lan_vars() { printf 'ERP_LAN_BIND=192.0.2.10\nERP_LAN_NAME=erp.example.test\n' >> "$ERP_HOME/config/.env"; }
+lan_installed() {  # units of this ERP_HOME, a certificate, a running container
+  printf 'Environment=ERP_HOME=%s\n' "$ERP_HOME" > "$ERP_HOME/units/erp-lan-watch.service"
+  mkdir -p "$ERP_HOME/config/lan-tls"
+  MSYS2_ARG_CONV_EXCL='/CN=' openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj /CN=erp.example.test \
+    -addext subjectAltName=DNS:erp.example.test -keyout "$ERP_HOME/config/lan-tls/lan.key" \
+    -out "$ERP_HOME/config/lan-tls/lan.crt" 2>/dev/null
+  cp "$repo/deploy/Caddyfile.lan" "$ERP_HOME/stub/lan_caddyfile"; : > "$ERP_HOME/stub/lan_running"
+}
+
+case_name="LAN variables set, listener not installed"
+setup lanvars 0088_x "head 0088_x"
+lan_vars
+PATH="$work/lanbin:$PATH" run_update
+check "exit 0" [ "$rc" = 0 ]
+check "nothing started" hasnt "docker-compose.lan.yml"
+check "message without a note" result_has '"message": "установлена new5678; новых миграций нет", '
+
+case_name="LAN listener installed"
+setup lanok 0088_x "head 0088_x"
+lan_vars; lan_installed
+printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile"
+printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile.lan"
+PATH="$work/lanbin:$PATH" run_update
+check "exit 0" [ "$rc" = 0 ]
+check "config validated after the main Caddy step" before "up -d --force-recreate --no-deps caddy" "caddy validate"
+check "the changed Caddyfile.lan recreates the container" before "caddy validate" "docker-compose.lan.yml up -d --force-recreate"
+check "message without a note" result_has '"message": "установлена new5678; новых миграций нет", '
+
+for broken in STUB_LAN_VALIDATE_RC STUB_LAN_UP_RC; do
+  case_name="LAN listener fails ($broken)"
+  setup "lanfail-$broken" 0088_x $'head 0089_y\npending 0089_y 0'
+  lan_vars; lan_installed
+  export "$broken=1"
+  PATH="$work/lanbin:$PATH" run_update
+  unset "$broken"
+  check "the release does not fail" [ "$rc" = 0 ]
+  check "not rolled back" bash -c "! grep -q -F 'tag erp-next:previous erp-next:latest' '$ERP_HOME/docker.log'"
+  check "code switched" rev_is app new5678
+  check "the later steps still run" has "app.modules.identity.issue_logins"
+  check "result ok:true with a note" result_has 'прошли репетицию и сверку; LAN-вход не обновлён, причина в журнале"'
+  check "result ok:true" result_has '"ok": true, "step": "finished"'
+  check "no address or name in the public result" bash -c "! grep -q -e 192.0.2.10 -e erp.example.test '$ERP_HOME/status/update-result.json'"
+done
 
 echo "update.test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

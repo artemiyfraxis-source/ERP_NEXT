@@ -1,0 +1,16 @@
+{
+  "action": "created",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "sender": {
+    "login": "alice",
+    "id": 1001
+  },
+  "issue": {
+    "number": 7
+  },
+  "comment": {
+    "body": "/ci"
+  }
+}

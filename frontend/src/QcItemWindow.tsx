@@ -77,21 +77,56 @@ export function resultValue(value: string): string {
 
 const SHORT_TITLE: Record<string, string> = { visual: "осмотр", dimensions: "размеры", marking: "маркировка", vswr: "КСВН", continuity: "прозвонка", insulation: "изоляция" };
 
-/** «осталось: осмотр, размеры, КСВН» — подсказка у недоступной кнопки «Годно»; пусто, когда принять можно. */
+/** Падежи для «осталось: 5 размеров»: у видов, у которых строк бывает много (по размеру на строку). */
+const PLURAL: Record<string, [string, string, string]> = { dimensions: ["размер", "размера", "размеров"], visual: ["осмотр", "осмотра", "осмотров"],
+  marking: ["маркировка", "маркировки", "маркировок"], continuity: ["прозвонка", "прозвонки", "прозвонок"], insulation: ["изоляция", "изоляции", "изоляций"],
+  vswr: ["КСВН", "КСВН", "КСВН"] };
+function plural(count: number, forms: [string, string, string]): string {
+  const tail = count % 100;
+  if (tail >= 11 && tail <= 14) return forms[2];
+  const last = count % 10;
+  return last === 1 ? forms[0] : last >= 2 && last <= 4 ? forms[1] : forms[2];
+}
+
+/** «осталось: 5 размеров, маркировка, КСВН» — подсказка у недоступной кнопки «Годно»; пусто, когда принять можно. Строки одного вида
+ *  (по размеру на строку чек-листа) собраны в одну запись со счётом: одно слово «размеры» пять раз читать нельзя. */
 export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string {
-  const left: string[] = [];
+  const left: Array<{ kind: string; name: string; count: number }> = [];
+  const add = (kind: string, name: string) => {
+    const same = left.find((entry) => entry.kind === kind && entry.name === name);
+    if (same) same.count += 1; else left.push({ kind, name, count: 1 });
+  };
   for (const check of card.checks) {
     if (!check.required || check.kind === "passport") continue;
     const name = SHORT_TITLE[check.kind] ?? check.title.toLocaleLowerCase("ru");
     if (check.kind === "vswr") {
       const verdict = card.vswr?.verdict;
-      if (!card.vswr) left.push(name);
-      else if (verdict === "held") left.push(`${name} (ждёт подтверждения)`);
-      else if (verdict === "border") left.push(`${name} (старый замер — перемерить)`);
-      else if (verdict !== "pass") left.push(`${name} (не годен)`);
-    } else if (check.result !== "ok") left.push(check.result === "fail" ? `${name} (не годно)` : name);
+      if (!card.vswr) add(check.kind, name);
+      else if (verdict === "held") add(check.kind, `${name} (ждёт подтверждения)`);
+      else if (verdict === "border") add(check.kind, `${name} (старый замер — перемерить)`);
+      else if (verdict !== "pass") add(check.kind, `${name} (не годен)`);
+    } else if (check.result !== "ok") add(check.kind, check.result === "fail" ? `${name} (не годно)` : name);
   }
-  return left.length ? `осталось: ${left.join(", ")}` : "";
+  const words = left.map((entry) => {
+    if (entry.count === 1) return entry.name;
+    const suffix = entry.name.includes(" (") ? entry.name.slice(entry.name.indexOf(" (")) : "";
+    const forms = PLURAL[entry.kind];
+    return forms ? `${entry.count} ${plural(entry.count, forms)}${suffix}` : `${entry.name} — ${entry.count}`;
+  });
+  return words.length ? `осталось: ${words.join(", ")}` : "";
+}
+
+/** Пустые места ЭТК внутри шагов («…; глубина и усилие — не задано») — не повторять в каждом шаге: шаги без хвоста, пропуски — одним списком. */
+const GAP_TAIL = /[;.]\s*([^;.]*?—\s*не задано)\.?\s*$/;
+export function splitGaps(points: string[]): { steps: string[]; gaps: string[] } {
+  const steps: string[] = [];
+  const gaps: string[] = [];
+  for (const point of points) {
+    const found = GAP_TAIL.exec(point);
+    if (found && found.index > 0) { steps.push(point.slice(0, found.index).trim()); gaps.push(found[1].replace(/\s*—\s*не задано$/, "").trim()); }
+    else steps.push(point);
+  }
+  return { steps, gaps };
 }
 
 /** Пункты строки для ОТК: свежие с сервера, у записанных раньше — критерий по «; » без повторов. */
@@ -178,6 +213,11 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [showAll, setShowAll] = useState<Record<number, boolean>>({});
+  // Рабочее место: шаги строки раскрыты («ещё N шагов») / строку с «Годно» снова открыли («Изменить»).
+  const [stepsOpen, setStepsOpen] = useState<Record<number, boolean>>({});
+  const [reopened, setReopened] = useState<Record<number, boolean>>({});
+  const scrollToNext = useRef(false);
+  const checksRef = useRef<HTMLTableElement>(null);
   const [values, setValues] = useState<Record<number, string>>({});
   const [returning, setReturning] = useState(false);
   const [rejecting, setRejecting] = useState(false);
@@ -201,7 +241,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   }
   // Другое изделие — чистая карточка: ни выбранных СИ, ни набранных значений, ни причины доработки прежнего.
   useEffect(() => {
-    setCard(null); setPicked({}); setShowAll({}); setValues({}); setReturning(false); setError(""); setNotice("");
+    setCard(null); setPicked({}); setShowAll({}); setStepsOpen({}); setReopened({}); setValues({}); setReturning(false); setError(""); setNotice("");
     flowStarted.current = false;
   }, [serialId]);
   useEffect(() => { void load(); }, [serialId, refreshKey]);
@@ -255,10 +295,18 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     const instrument = NEEDS_INSTRUMENT.has(check.kind) ? instrumentOf(check) || null : null;
     const sent = value ?? shownValue(check);
     if (check.kind === "dimensions" && sent.trim()) onLengthTyped?.(lengthKey(check), sent.trim());
+    if (result === "ok") { scrollToNext.current = true; setReopened((current) => ({ ...current, [check.position]: false })); }
     void write(() => qualityApi.check(serialId, check.position, {
       version: card.item.version, result, value: sent, instrument_id: instrument,
     }));
   };
+  // «Годно» записано — строка свернулась в одну, следующая непроверенная показывается целиком.
+  useEffect(() => {
+    if (!scrollToNext.current || !card) return;
+    scrollToNext.current = false;
+    const next = card.checks.find((check) => check.kind !== "vswr" && check.kind !== "passport" && check.required && !check.result);
+    if (next) checksRef.current?.querySelector(`tr[data-check="${next.position}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [card]);
   const problems = card ? acceptProblems(card) : [];
   // Выборочный контроль: изделие вне выборки не проверяется — партия принимается по образцу (одним действием на карточке задания).
   const outside = Boolean(item && item.otk_control && item.otk_control.mode !== "all" && item.otk_sample === false);
@@ -384,14 +432,28 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         </div>}
         {!outside && vswrCheck && <MeasureStrip card={card} check={vswrCheck} accepted={accepted} editable={editable} canMeasure={Boolean(canQuality && (item.can_measure ?? item.can_check))} busy={busy} onMeasure={onMeasure}
           openUpload={(capture) => void openUpload(capture)} passport={passportShown ? passportActions : null} />}
-        {!outside && <div className="table-wrap"><table className="grid qc-item-checks qci-checks" aria-label="Чек-лист ОТК изделия">
+        {!outside && <div className="table-wrap"><table ref={checksRef} className="grid qc-item-checks qci-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Что смотрит ОТК на готовом изделии</th>
             <th scope="col">Чем</th><th scope="col">Результат</th></tr></thead>
-          <tbody>{tableChecks.map((check) => { const tools = toolsFor(check); return <tr key={check.position} className={check.required ? undefined : "qc-optional"}>
+          <tbody>{tableChecks.map((check) => { const tools = toolsFor(check);
+            // Рабочее место: решённая «Годно» строка — одной строкой (проверка · результат · кто); шаги — два ряда и «ещё N шагов».
+            if (workplace && editable && check.result === "ok" && !reopened[check.position]) return <tr key={check.position} data-check={check.position} className="qci-row-ok qci-done">
+              <td className="num">{check.position}</td>
+              <th scope="row">{check.title}</th>
+              <td colSpan={3} className="qc-result"><ResultText check={check} />
+                <button type="button" className="link-button qci-reopen" aria-label={`Изменить: ${check.title}`} onClick={() => setReopened((current) => ({ ...current, [check.position]: true }))}>Изменить</button></td>
+            </tr>;
+            const { steps, gaps } = workplace ? splitGaps(checkPoints(check)) : { steps: checkPoints(check), gaps: [] as string[] };
+            const folded = workplace && steps.length > 1 && !stepsOpen[check.position];
+            return <tr key={check.position} data-check={check.position} className={[check.required ? "" : "qc-optional", check.result === "ok" ? "qci-row-ok" : check.result === "fail" ? "qci-row-fail" : ""].filter(Boolean).join(" ") || undefined}>
             <td className="num">{check.position}</td>
             <th scope="row">{check.title}{!check.required && <small className="muted"> · не требуется</small>}</th>
-            <td><ol className="qci-points">{checkPoints(check).map((point, index) => <li key={index}>{point}</li>)}</ol>
-              {check.source && <div className="qci-basis">Основание: {check.source}</div>}</td>
+            <td><ol className={`qci-points${folded ? " qci-clamp" : ""}`}>{(folded ? steps.slice(0, 1) : steps).map((point, index) => <li key={index}>{point}</li>)}</ol>
+              {folded && <button type="button" className="link-button qci-more" aria-expanded={false} onClick={() => setStepsOpen((current) => ({ ...current, [check.position]: true }))}>
+                ещё {steps.length - 1} {plural(steps.length - 1, ["шаг", "шага", "шагов"])}</button>}
+              {!folded && gaps.length > 0 && <div className="qci-gaps">Не задано в ЭТК: {gaps.join("; ")}</div>}
+              {!folded && check.source && <div className="qci-basis">Основание: {check.source}</div>}
+              {!folded && workplace && steps.length > 1 && <button type="button" className="link-button qci-more" aria-expanded onClick={() => setStepsOpen((current) => ({ ...current, [check.position]: false }))}>свернуть</button>}</td>
             <td>{NEEDS_INSTRUMENT.has(check.kind) && !editable ? <InstrumentText card={card} id={instrumentOf(check)} />
               : NEEDS_INSTRUMENT.has(check.kind) ? <>
               <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
@@ -421,6 +483,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                 </span>
               </span>}
               <ResultText check={check} pressed={editable} />
+              {(check as QcItemCheck & { out_of_tolerance?: boolean | null }).out_of_tolerance === true
+                && <small className="tone-warn qci-oot" role="status">вне допуска — проверьте замер</small>}
               {!editable && !check.result && <span className="muted">—</span>}
             </td>
           </tr>; })}</tbody>
@@ -528,9 +592,10 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
         : old ? `замер до доработки — не в счёт · ${formatMoment(old.measured_at)}` : "замер на ВАЦ обязателен" : norm}</span>
     </div>
     {loss && <div className={`qci-tile ${lossTone}`} title={loss.source || undefined}>
-      <span className="qci-label">Затухание · {lossCriterion(loss).startsWith("≤") ? `норма ${lossCriterion(loss)}` : lossCriterion(loss)}</span>
+      <span className="qci-label">{lossCriterion(loss).startsWith("≤") ? `Затухание · норма ${lossCriterion(loss)}` : "Затухание: норма не задана"}</span>
       <span className={`qci-value ${lossTone === "ok" ? "tone-ok" : lossTone === "bad" ? "tone-danger" : "muted"}`}>{loss.verdict && loss.peak_db != null ? `${fixed2(loss.peak_db)} дБ` : sameMeasure ? (sameMeasure === "pass" ? "годно" : "не годно") : "—"}</span>
-      <span className="qci-note">{loss.verdict ? lossLine(loss).replace(/^[\d,]+ дБ /, "") : sameMeasure && vswr ? `по замеру ${formatMoment(vswr.measured_at)}` : "из того же замера"}</span>
+      <span className="qci-note">{loss.verdict ? lossLine(loss).replace(/^[\d,]+ дБ /, "") : sameMeasure && vswr ? `по замеру ${formatMoment(vswr.measured_at)}`
+        : loss.norm_db == null && loss.reason ? <details className="qci-more-note"><summary>почему</summary>{loss.reason}</details> : null}</span>
     </div>}
     <div className="qci-vna">
       {accepted && passport ? <><b>Паспорт изделия</b><span className="qci-note">{issuedAt ? `выпущен ${formatMoment(issuedAt)}` : "готов к печати"}</span>{passport}</>
