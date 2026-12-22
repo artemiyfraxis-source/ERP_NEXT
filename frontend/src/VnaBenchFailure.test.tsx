@@ -1,0 +1,131 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { VnaBench } from "./VnaBench";
+import { formatServerClock } from "./serverTime";
+import { vnaBenchApi, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
+
+/* 22.12.2026: экран следующего СИ не дошёл до ВАЦ дважды, оператор нажал «Восстановить» рядом с «Повторить» — и калибровка
+   09:33 стёрлась. Здесь — как это выглядит теперь: формы — ответ сервера `_state` (`failure`, `can_retry`). */
+
+const STOP = "Прервать сеанс и вернуть прибор в состояние до сеанса";
+const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не получил ответ ERP. Прибор не тронут, калибровка действует. Нажмите «Повторить».",
+  detail: "The operation has timed out.", go_on: true };
+const FROM = "2026-12-22T11:33:30+03:00", TILL = "2026-12-22T15:33:30+03:00";
+
+afterEach(() => vi.restoreAllMocks());
+beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
+
+const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
+  id: "s1", version: 41, status: "open", state: "recovery_required", owned: true, can_recover: true, error: UNSENT.text, failure: UNSENT, can_retry: true,
+  started_at: "2026-12-22T11:32:43+03:00", operator: "Контролёр", command: null, items: [], checks: [],
+  steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: FROM }], ...extra,
+});
+const state = (extra: Partial<VnaBenchSession> | null = {}, valid = true): VnaBenchState => ({
+  device: { pc_name: "ОТК", agent_online: true, agent_version: "2.16.0", instrument_number: "СИ.002", instrument_id: "si-002", model: "Planar S50180",
+    serial: "1", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
+  calibration: valid ? { valid: true, calibrated_at: FROM, valid_until: TILL, reason: null, temperatures: null }
+    : { valid: false, calibrated_at: null, valid_until: null, reason: "Нет действующей калибровки", temperatures: null },
+  due: [], session: extra === null ? null : session(extra),
+});
+const show = (value: VnaBenchState) => { vi.spyOn(vnaBenchApi, "state").mockResolvedValue(value); render(<VnaBench canEdit />); };
+
+it("a command that never reached the VNA: what happened in Russian, the raw text one level down, «Повторить» alone", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  show(state());
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Команда не дошла до ВАЦ");
+  expect(within(alert).getByText("The operation has timed out.").closest("details")).not.toHaveAttribute("open");
+  // Главная кнопка одна: остановки рядом с ней нет — она в меню «···».
+  expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual(["Повторить"]);
+  expect(alert).toHaveTextContent("Можно и просто продолжить");
+  expect(screen.getByText("Последний шаг не выполнен").closest(".vna-strip")).toHaveAttribute("data-tone", "warn");
+  expect(screen.queryByText(/Восстановить/)).not.toBeInTheDocument();
+  expect(within(screen.getByRole("group", { name: "Ещё" })).getByRole("button", { name: STOP })).toBeInTheDocument();
+  fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", 41));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {
+  const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state(null));
+  show(state());
+  fireEvent.click(await screen.findByRole("button", { name: STOP }));
+  const window_ = await screen.findByRole("dialog", { name: "Прервать сеанс?" });
+  expect(window_).toHaveTextContent(`Калибровка ${formatServerClock(FROM)} (действует до ${formatServerClock(TILL)}) будет стёрта`);
+  expect(window_).toHaveTextContent("прибор вернётся к настройкам, которые были до сеанса");
+  fireEvent.click(within(window_).getByRole("button", { name: "Не прерывать" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(abort).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: STOP }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledExactlyOnceWith("s1", 41, true));   // подтверждение уходит серверу
+});
+
+it("stopping a slow command says that waiting keeps the calibration", async () => {
+  const command = { label: "экран ERP на приборе", state: "running" as const, since: FROM };
+  show(state({ state: "acquiring_dut", failure: null, can_retry: false, error: null, command }));
+  fireEvent.click(await screen.findByRole("button", { name: "Прервать" }));
+  const window_ = await screen.findByRole("dialog", { name: "Прервать сеанс?" });
+  expect(window_).toHaveTextContent("Остановится «экран ERP на приборе» — результат не сохранится.");
+  expect(window_).toHaveTextContent("Если прибор просто долго отвечает — подождите");
+});
+
+it("only the stop is left: it is the button of the banner, with what it does as its name", async () => {
+  const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state(null));
+  show(state({ can_retry: false, can_release_unrestored: true, failure: { text: `Шаг «возврат настроек оператора» не выполнен: копия потеряна.`, detail: null } }, false));
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual([STOP, "Закрыть без восстановления"]);
+  expect(within(alert).getByRole("button", { name: STOP })).toHaveClass("danger");   // опасное действие — красное, как в меню
+  expect(screen.getByText("Сеанс остановлен — его нужно прервать").closest(".vna-strip")).toHaveAttribute("data-tone", "danger");
+  expect(alert).not.toHaveTextContent("Подробности");
+  // Большая кнопка ниже не зовёт к тому, в чём сервер откажет.
+  expect(screen.getByRole("region", { name: "Действие" })).toHaveTextContent("Сначала прервите сеанс — кнопка вверху окна");
+  for (const button of within(screen.getByRole("region", { name: "Действие" })).getAllByRole("button")) expect(button).toBeDisabled();
+  fireEvent.click(within(alert).getByRole("button", { name: STOP }));
+  const window_ = await screen.findByRole("dialog", { name: "Прервать сеанс?" });
+  expect(window_).not.toHaveTextContent("Калибровка");
+  fireEvent.click(within(window_).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 41, false));
+});
+
+it("while the session opens or closes the step can only be repeated: nothing is said about going on", async () => {
+  show(state({ failure: { ...UNSENT, go_on: false } }, false));
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByRole("button", { name: "Повторить" })).toBeEnabled();
+  expect(alert).not.toHaveTextContent("Можно и просто продолжить");
+});
+
+it("an item swept on the plain screen says why S2VNA shows no norm lines", async () => {
+  const note = "ВАЦ не принял экран изделия — замер снят на простом экране без линий нормы; на результат ERP это не влияет";
+  show(state({ state: "ready", can_retry: false, failure: null, error: null, screen_note: note }));
+  expect(await screen.findByText(note)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("a recalibration refused before it began: the reason stays on the screen, the session works on", async () => {
+  show(state({ state: "ready", can_retry: false, failure: { text: "Шаг «подготовка калибровки» не выполнен: АКМ не подключён к USB ПК ВАЦ — подключите АКМ. Прежняя калибровка действует.", detail: null } }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("АКМ не подключён к USB");
+  expect(within(alert).queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("someone who may not run the session sees what happened and no buttons", async () => {
+  show(state({ owned: false, can_recover: false }));
+  const alert = await screen.findByText(/Команда не дошла до ВАЦ/);
+  expect(alert).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: STOP })).not.toBeInTheDocument();
+});
+
+it("an answer of the server before 22.12.2026 is still shown, and its abort gets no field it would refuse", async () => {
+  const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state(null));
+  const old = session({ error: "ВАЦ: The operation has timed out." });
+  delete old.failure;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...state(), session: old });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("ВАЦ не выполнил шаг. Нажмите «Повторить»");
+  expect(screen.getByText("ВАЦ: The operation has timed out.").closest("details")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: STOP }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 41, false));
+});

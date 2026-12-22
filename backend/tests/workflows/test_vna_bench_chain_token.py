@@ -30,7 +30,6 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     _legacy_border_assembly,
     _legacy_border_item,
     calibrate,
-    calibrate_from_waiting,
     env,
     matings,
     port,
@@ -226,12 +225,37 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"] is not None
-    assert matings(env, fixture) == 2 * 2   # the lost sweep and its repeat
+    assert matings(env, fixture) == 2   # both its sides once: the lost sweep and its repeat are one connection
 
 
-def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_in_a_new_session(bench):  # noqa: F811
-    """The advice of that refusal works: a new measurement goes through the plan's own chain. Today a lost answer leaves
-    only «Восстановить» first (RECOVERY_TEXT says so), so it is a new session."""
+def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(env):  # noqa: F811
+    """«Повторить» reads the device first; that reading gets no answer either. The second «Повторить» runs the same sweep:
+    the chain is compared again, though the step the session stands on has none."""
+    calibrate(env)
+    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    direct = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
+    chained = {**direct, "right": [dict(instrument_id=str(fixture))]}
+    token, other = shown(env, chained)["chain_token"], shown(env, direct)["chain_token"]
+    env["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    press(env, chained, token)
+    env["stub"].drive()
+    env["stub"].errors = {"device_status": "ВАЦ: The operation has timed out."}
+    view = state(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
+    env["stub"].drive()
+    env["stub"].errors = {}
+    view, before = state(env), stored(env)
+    assert view["session"]["can_retry"] is True
+    answer = post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": other}, 409)
+    assert answer["detail"]["code"] == "chain_changed" and stored(env) == before
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][0]["verdict"] is not None and matings(env, fixture) == 2
+
+
+def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_anew(bench):  # noqa: F811
+    """The advice of that refusal works: a new measurement goes through the plan's own chain — in the same session since
+    22.12.2026, on the calibration it has (before, only a stop and a new session were left)."""
     y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
     worn_to(bench, y, 499)
     press(bench, TARGET, shown(bench, TARGET)["chain_token"])
@@ -246,14 +270,61 @@ def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_in_a_new_session(benc
                                                         "chain_token": plan["chain_token"]}, 409)
     assert answer["detail"] == dict(code="chain_changed", message=RETRY.format(
         "порт 1: ВО.050 (ресурс исчерпан: 500 из 500), в плане ВО.055")) and stored(bench) == before
-    post(bench, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    press(bench, TARGET, plan["chain_token"])
     bench["stub"].drive()
-    post(bench, "/sessions")
+    view = state(bench)
+    assert view["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
+    assert view["calibration"]["valid"] and len(view["session"]["items"]) == 2
+
+
+def test_the_page_opened_again_after_a_lost_sweep_decides_nothing(bench):  # noqa: F811
+    """Review of #1587: the page posts `/preview` by itself after every plan. After a lost 500th sweep the plan still shows the
+    used-up adapter; counted, left and replaced behind it, «Измерить» would sweep through that adapter and correct by the file of
+    another one. The automatic request changes nothing: the lost sweep waits for the operator, whose start is refused in words."""
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    assert look(bench, TARGET) == ["ВО.050"]
+    press(bench, TARGET)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
     bench["stub"].drive()
-    calibrate_from_waiting(bench, state(bench))
-    press(bench, TARGET, shown(bench, TARGET)["chain_token"])
+    del bench["stub"].errors["capture"]
+    before = stored(bench)
+    assert look(bench, TARGET) == ["ВО.050"]
+    assert stored(bench) == before and state(bench)["session"]["can_retry"] is True
+    answer = press(bench, TARGET, expect=409)
+    assert answer["detail"] == dict(code="chain_changed", message=REPLACED.format(
+        "порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055"))
+    assert matings(bench, y) == 499 + 2 and matings(bench, second) == 0
+    assert look(bench, TARGET) == ["ВО.055"]   # now the operator decided: the plan shows what the next sweep needs
+    press(bench, TARGET)
     bench["stub"].drive()
-    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
+    assert through(bench) == ["ВО.055"] and state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
+
+
+def test_after_a_lost_sweep_used_the_adapter_up_the_old_chain_cannot_come_back(bench):  # noqa: F811
+    """A screen without the token, the lost sweep was the 500th: the next start is refused with «замените переход на порту».
+    From here «Повторить» would correct the new adapter by the file of the old one, and the plan would go on showing the old
+    one if the lost sweep were not counted — so the refusal leaves the lost step behind and keeps its matings."""
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    assert look(bench, TARGET) == ["ВО.050"]
+    press(bench, TARGET)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    assert state(bench)["session"]["can_retry"] is True and matings(bench, y) == 499
+    answer = press(bench, TARGET, expect=409)
+    assert answer["detail"] == dict(code="chain_changed", message=REPLACED.format(
+        "порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055"))
+    view = state(bench)
+    assert view["session"]["state"] == "ready" and view["session"]["can_retry"] is False and view["calibration"]["valid"]
+    assert matings(bench, y) == 499 + 2
+    post(bench, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)
+    assert look(bench, TARGET) == ["ВО.055"]   # what the refusal says works: the plan shows the new adapter
+    press(bench, TARGET)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"] and matings(bench, second) == 2 and matings(bench, y) == 499 + 2
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
 
 
 # ---- a screen that sends no token ------------------------------------------------------------------------------------
