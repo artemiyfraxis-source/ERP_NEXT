@@ -292,7 +292,7 @@
 .kb-dot[data-kb="issued"] { background: var(--kb-issued); }
 .calendar-chip.kb-chip { display: inline-flex; align-items: center; gap: 6px; }
 .kit-table { --kit-chk: 32px; --kit-place: 104px; --kit-act: 40px; }
-.kit-table > .table-wrap { overflow: auto; max-height: max(280px, calc(var(--pw-max-h) - 330px)); overscroll-behavior: contain; }
+.kit-table > .table-wrap { overflow: auto; max-height: max(280px, calc(var(--pw-max-h) - 250px)); overscroll-behavior: contain; }
 .kit-grid { border-collapse: separate; border-spacing: 0; }
 /* Раскрытый под строкой блок: прижат к левому краю рамки и ровно шириной видимой части (--kit-detail-width ставит KitTable). */
 .kit-grid tr.detail > td { padding: 0; }
@@ -447,18 +447,18 @@
 @media (max-width: 640px) {
   .kit-table .kit-grid tr.kit-row td { position: static; width: auto; }
   .kit-table .kit-take-note { max-width: none; margin-top: 6px; }
-  .kit-foot { flex-wrap: wrap; }
+  .kit-foot { flex-wrap: wrap; bottom: 0; }
   .kit-foot > .kit-sum { flex: 1 0 100%; }
   .kit-foot > button { flex: 1 1 auto; }
   .kit-foot > .primary { flex-basis: 100%; }
   .fb-cards, .fb-cards > tbody { display: block; }
   .fb-cards > thead { display: none; }
   .fb-cards > tbody > tr:not(.detail) { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 16px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  .fb-cards > tbody > tr:not(.detail) > td { display: block; width: auto; padding: 0; border: 0; background: transparent; text-align: left; }
+  .fb-cards > tbody > tr:not(.detail) > td { display: block; width: auto; padding: 0; border: 0; background: transparent !important; text-align: left; }
   .fb-cards > tbody > tr:not(.detail) > td.text { order: -1; flex: 1 0 100%; }
   .fb-cards > tbody > tr:not(.detail) > td.fb-act { flex: 1 0 100%; }
   .fb-cards > tbody > tr.detail, .fb-cards > tbody > tr.detail > td { display: block; }
   .fb-cards > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted-foreground); }
   .fb-create-stock { max-height: 50vh; }
-  .lot-picker { overflow-x: auto; }
+  .page-window .lot-picker { overflow-x: auto; }
 }
