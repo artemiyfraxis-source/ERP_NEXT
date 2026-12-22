@@ -6,16 +6,22 @@
 
 - `production_vna_control_standards` — назначение: какой переход проверяет какой ВАЦ, только для проверки
   (`control_only`) или ещё и на стенде (`shared`); кто, когда и почему назначил и снял. Действующее назначение одно у
-  ВАЦ и одно у перехода (частичные UNIQUE). Назначения закрываются, не удаляются.
-- `production_vna_control_uses` — история применения назначения: строка на каждое решение, кто, когда и почему. Строки не
-  меняются и не удаляются (триггер, как в 0218 и 0220). Назначение не может сменить применение без такой строки: составной
-  ключ (назначение, версия, применение); таблицы ссылаются друг на друга, поэтому ключ проверяется при COMMIT.
+  ВАЦ и одно у перехода (частичные UNIQUE), и ВАЦ — карточка с программой S2VNA: ключ (карточка, программа), пока
+  назначение действует; для него у `production_instruments` — уникальный индекс (id, vna_app).
+- `production_vna_control_uses` — история применения назначения: строка на каждое решение, кто, когда и почему.
+  Назначение не может сменить применение без такой строки: составной ключ (назначение, версия, применение); таблицы
+  ссылаются друг на друга, поэтому ключ проверяется при COMMIT.
 - `production_vna_reference_curves` — история эталонных кривых назначения, действующая одна. Составные ключи не дают
   записать чужую или недоказанную кривую: файл — из карточки назначенного перехода; сеанс, ежемесячная проверка мерами и
   калибровка АКМ — этого же ВАЦ, проверки своего вида и пройденные (вид и «пройдена» — постоянные столбцы под CHECK).
   Действующая кривая бывает только у действующего назначения: `in_force` — TRUE, пока строка действует, и NULL после
   закрытия; ключ (назначение, `in_force`) с NULL не проверяется, поэтому история остаётся. Расхождение двух подключений —
   не больше предела; разъём и карточка на каждом порту записаны.
+- Все три таблицы — записи, их не переписывают (триггеры, как в 0218 и 0220). Строки истории не меняются и не удаляются.
+  Назначение и кривую можно только закрыть, один раз; закрытую строку не меняют и не открывают снова. Применение
+  меняется только вместе со следующей версией — вернуться к прежней нельзя, — и строка истории не появляется раньше этой
+  смены. Пересборка этих таблиц в SQLite (batch_alter_table) триггеры теряет: их нужно создать заново, а
+  `vna_control_uses_insert` перед пересборкой назначений — снять (он их читает).
 - `production_vna_sessions` — UNIQUE (id, instrument_id): цель ключа «сеанс этого же ВАЦ». Столбцы сеансов прежние.
 - `production_vna_checks.reference_id` — кривая, с которой сравнивали: у еженедельной проверки всегда, у остальных
   никогда; кривая — этого же ВАЦ. Что в новой строке названа действующая кривая, базе не выразить: строка остаётся в
@@ -52,6 +58,8 @@ STANDARD_CHECKS = {
     "ck_vna_control_standards_version": "version >= 1",
     "ck_vna_control_standards_use": "stand_use IN ('control_only','shared')",
     "ck_vna_control_standards_pair": "vna_id <> adapter_id",
+    "ck_vna_control_standards_vna": "(in_force IS NOT NULL AND vna_app IS NOT NULL AND vna_app = 'S2VNA') OR "
+                                    "(in_force IS NULL AND vna_app IS NULL)",
     "ck_vna_control_standards_appointed": "length(trim(appointed_by_name)) > 0 AND length(trim(reason)) > 0",
     "ck_vna_control_standards_retired": "(in_force IS NOT NULL AND in_force = TRUE AND retired_at IS NULL AND "
                                         "retired_by IS NULL AND retired_by_name IS NULL AND retired_reason IS NULL) OR "
@@ -83,11 +91,21 @@ CURVE_CHECKS = {
 IN_FORCE = (("uq_vna_control_standards_vna_active", STANDARDS, "vna_id", "retired_at IS NULL"),
             ("uq_vna_control_standards_adapter_active", STANDARDS, "adapter_id", "retired_at IS NULL"),
             ("uq_vna_reference_curves_active", CURVES, "standard_id", "superseded_at IS NULL"))
-SESSION_OWNER, JOURNAL_OWNER = "uq_vna_sessions_owner", "uq_vna_check_owner"
+SESSION_OWNER, JOURNAL_OWNER, VNA_CARD = "uq_vna_sessions_owner", "uq_vna_check_owner", "uq_production_instruments_vna_app"
 USE_FK, REFERENCE_FK = "fk_vna_control_standards_use", "fk_vna_check_reference"
 REFERENCE_CHECK, REFERENCE_SQL = "ck_vna_check_reference", "(kind = 'control_standard') = (reference_id IS NOT NULL)"
-IMMUTABLE = "vna_control_use_immutable"
-MESSAGE = "История применения контрольного перехода не меняется (0270)"
+# What an appointment and a curve say for good; the rest of their columns closes them (or moves the use to its next version).
+APPOINTED = ("id", "vna_id", "adapter_id", "appointed_at", "appointed_by", "appointed_by_name", "reason")
+TAKEN = ("id", "standard_id", "vna_id", "adapter_id", "file_id", "file_sha256", "port1_connector", "port1_card_id",
+         "port2_connector", "port2_card_id", "session_id", "calibration_check_id", "calibration_check_kind", "kit_check_id",
+         "kit_check_kind", "checks_passed", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db", "reason", "taken_at",
+         "taken_by", "taken_by_name")
+REFUSE, AHEAD = "vna_control_refuse", "vna_control_use_ahead"
+USE_KEPT = "История применения контрольного перехода не меняется (0270)"
+USE_AHEAD = "Запись о применении контрольного перехода появляется только вместе с его сменой (0270)"
+STANDARD_KEPT = ("Назначение контрольного перехода не переписывают: его только закрывают, а применение меняют следующей "
+                 "версией (0270)")
+CURVE_KEPT = "Эталонную кривую не переписывают и не удаляют — её заменяют новой (0270)"
 # The rules of 0205 / 0223, word for word: the downgrade puts back exactly what they made.
 OLD_ITEM_CHECKS = {
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
@@ -123,21 +141,39 @@ def _item_checks(rules: dict[str, str]) -> None:
             batch.create_check_constraint(name, rule)
 
 
-def _protect_history() -> None:
+def _guard(table: str, event: str, message: str, *conditions: str) -> None:
+    """Refuse the statement on a row when one of the conditions holds; without conditions — always."""
+    head = f"CREATE TRIGGER {table.removeprefix('production_')}_{event.lower()} BEFORE {event} ON {table}"
+    when = f" WHEN ({' OR '.join(conditions)})" if conditions else ""
+    op.execute(f"{head} FOR EACH ROW{when} EXECUTE FUNCTION {REFUSE}('{message}')" if _postgresql() else
+               f"{head}{when} BEGIN SELECT RAISE(ABORT, '{message}'); END")
+
+
+def _keep_the_records() -> None:
+    differs = "IS DISTINCT FROM" if _postgresql() else "IS NOT"
+    closed, ahead = "OLD.in_force IS NULL", f"NEW.version > (SELECT version FROM {STANDARDS} WHERE id = NEW.standard_id)"
     if _postgresql():
-        op.execute(f"CREATE FUNCTION {IMMUTABLE}() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                   f"BEGIN RAISE EXCEPTION '{MESSAGE}'; END; $$")
-        op.execute(f"CREATE TRIGGER {IMMUTABLE} BEFORE UPDATE OR DELETE ON {USES} FOR EACH ROW EXECUTE FUNCTION {IMMUTABLE}()")
-        return
-    for action in ("UPDATE", "DELETE"):
-        op.execute(f"CREATE TRIGGER {IMMUTABLE}_{action.lower()} BEFORE {action} ON {USES} "
-                   f"BEGIN SELECT RAISE(ABORT, '{MESSAGE}'); END")
+        op.execute(f"CREATE FUNCTION {REFUSE}() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                   "BEGIN RAISE EXCEPTION USING MESSAGE = TG_ARGV[0]; END; $$")
+        op.execute(f"CREATE FUNCTION {AHEAD}() RETURNS trigger LANGUAGE plpgsql AS $$ "   # no subquery in WHEN there
+                   f"BEGIN IF {ahead} THEN RAISE EXCEPTION '{USE_AHEAD}'; END IF; RETURN NEW; END; $$")
+        op.execute(f"CREATE TRIGGER vna_control_uses_insert BEFORE INSERT ON {USES} FOR EACH ROW EXECUTE FUNCTION {AHEAD}()")
+    else:
+        _guard(USES, "INSERT", USE_AHEAD, ahead)
+    _guard(USES, "UPDATE", USE_KEPT)
+    _guard(USES, "DELETE", USE_KEPT)
+    _guard(STANDARDS, "UPDATE", STANDARD_KEPT, closed, *(f"NEW.{name} {differs} OLD.{name}" for name in APPOINTED),
+           "NEW.version NOT IN (OLD.version, OLD.version + 1)",
+           "(NEW.version = OLD.version AND NEW.stand_use <> OLD.stand_use)")
+    _guard(CURVES, "UPDATE", CURVE_KEPT, closed, *(f"NEW.{name} {differs} OLD.{name}" for name in TAKEN))
+    _guard(CURVES, "DELETE", CURVE_KEPT)
 
 
 def upgrade() -> None:
     with op.batch_alter_table(SESSIONS) as batch:
         batch.create_unique_constraint(SESSION_OWNER, ["id", "instrument_id"])
     op.create_index(JOURNAL_OWNER, JOURNAL, ["instrument_id", "id", "kind", "passed"], unique=True)
+    op.create_index(VNA_CARD, INSTRUMENTS, ["id", "vna_app"], unique=True)
     op.create_table(
         STANDARDS,
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -154,7 +190,9 @@ def upgrade() -> None:
         sa.Column("retired_by_name", sa.String(255), nullable=True),
         sa.Column("retired_reason", sa.String(500), nullable=True),
         sa.Column("in_force", sa.Boolean(), nullable=True, server_default=sa.true()),
+        sa.Column("vna_app", sa.String(16), nullable=True, server_default="S2VNA"),
         *_rules(STANDARD_CHECKS),
+        _composite("fk_vna_control_standards_vna", ["vna_id", "vna_app"], INSTRUMENTS, ["id", "vna_app"]),
         sa.UniqueConstraint("id", "vna_id", "adapter_id", name="uq_vna_control_standards_owner"),
         sa.UniqueConstraint("id", "in_force", name="uq_vna_control_standards_in_force"),
     )
@@ -215,7 +253,7 @@ def upgrade() -> None:
     )
     for name, table, column, where in IN_FORCE:
         op.create_index(name, table, [column], unique=True, sqlite_where=sa.text(where), postgresql_where=sa.text(where))
-    _protect_history()
+    _keep_the_records()
     if _postgresql():
         op.add_column(JOURNAL, sa.Column("reference_id", sa.Uuid(), nullable=True))
         op.create_foreign_key(REFERENCE_FK, JOURNAL, CURVES, ["reference_id", "instrument_id"], ["id", "vna_id"],
@@ -253,12 +291,13 @@ def downgrade() -> None:
         batch.drop_constraint(REFERENCE_FK, type_="foreignkey")
         batch.drop_column("reference_id")
     op.drop_table(CURVES)
-    with op.batch_alter_table(STANDARDS) as batch:   # the two tables point at each other
-        batch.drop_constraint(USE_FK, type_="foreignkey")
-    op.drop_table(USES)   # with its trigger
-    if _postgresql():
-        op.execute(f"DROP FUNCTION {IMMUTABLE}()")
+    if _postgresql():   # the two tables point at each other; both are empty here
+        op.drop_constraint(USE_FK, STANDARDS, type_="foreignkey")
+    op.drop_table(USES)
     op.drop_table(STANDARDS)
+    if _postgresql():   # the triggers went with their tables
+        op.execute(f"DROP FUNCTION {REFUSE}(), {AHEAD}()")
+    op.drop_index(VNA_CARD, table_name=INSTRUMENTS)
     op.drop_index(JOURNAL_OWNER, table_name=JOURNAL)
     with op.batch_alter_table(SESSIONS) as batch:
         batch.drop_constraint(SESSION_OWNER, type_="unique")

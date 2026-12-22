@@ -288,6 +288,12 @@ def test_an_unfit_card_a_busy_adapter_and_an_empty_reason_are_refused(stand):
     for reason in ("  ", "п" * 501):
         with pytest.raises(ProductionValidationError, match="Укажите причину — до 500 знаков"):
             stand.appoint(reason=reason)
+    for name, program in (("СИ.003", ""), ("СИ.004", "Arinst VL")):
+        card = stand.card(name, kind="Средство измерений", status="Поверка не подтверждена", vna_app=program)
+        with pytest.raises(ProductionValidationError, match=f"{name}: контрольный переход назначают только ВАЦ с программой S2VNA"):
+            stand.control.appoint(card, stand.best, stand_use="shared", reason="СТО", actor=stand.actor, now=NOW, current=None)
+    with pytest.raises(KeyError, match="ВАЦ не найден"):
+        stand.control.appoint(uuid4(), stand.best, stand_use="shared", reason="СТО", actor=stand.actor, now=NOW, current=None)
     second = stand.card("СИ.001", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
     stand.appoint()
     with pytest.raises(ProductionValidationError, match="уже контрольный переход ВАЦ СИ.002"):
@@ -522,7 +528,8 @@ def test_without_any_lock_the_key_still_stops_a_curve_over_a_closed_appointment(
     def close(one: Stand) -> None:
         one.session.execute(update(VnaReferenceCurveRow).values(**closed))
         one.session.execute(update(VnaControlStandardRow).values(
-            retired_at=NOW, retired_by=stand.actor.id, retired_by_name="Контролёр", retired_reason="упал", in_force=None))
+            retired_at=NOW, retired_by=stand.actor.id, retired_by_name="Контролёр", retired_reason="упал", in_force=None,
+            vna_app=None))
     answer = _second_waits(engine, stand, close, lambda two: two.add(VnaReferenceCurveRow(**{**values, "id": uuid4()})))
     assert answer == "fk_vna_reference_curves_in_force" and _in_force(stand) == (0, 0)
 

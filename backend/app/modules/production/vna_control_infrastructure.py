@@ -24,8 +24,8 @@ from .mating_infrastructure import MatingRepository
 from .rf_infrastructure import RfRepository
 from .rf_interfaces import RfDetails
 from .vna_checks import ControlStandard, journal_number
-from .vna_control_standard import (FIRST_CURVE, REASON_MAX, STAND_USES, Plane, calibration_problem, eligibility_problems,
-                                   is_control_shape)
+from .vna_control_standard import (FIRST_CURVE, REASON_MAX, STAND_USES, VNA_APP, Plane, calibration_problem,
+                                   eligibility_problems, is_control_shape)
 from .vna_session_infrastructure import VnaSessionRow
 
 STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
@@ -40,6 +40,8 @@ STANDARD_CHECKS = {
     "ck_vna_control_standards_version": "version >= 1",
     "ck_vna_control_standards_use": _USE,
     "ck_vna_control_standards_pair": "vna_id <> adapter_id",
+    "ck_vna_control_standards_vna": f"(in_force IS NOT NULL AND vna_app IS NOT NULL AND vna_app = '{VNA_APP}') OR "
+                                    "(in_force IS NULL AND vna_app IS NULL)",
     "ck_vna_control_standards_appointed": "length(trim(appointed_by_name)) > 0 AND length(trim(reason)) > 0",
     "ck_vna_control_standards_retired": "(in_force IS NOT NULL AND in_force = TRUE AND retired_at IS NULL AND "
                                         "retired_by IS NULL AND retired_by_name IS NULL AND retired_reason IS NULL) OR "
@@ -77,8 +79,8 @@ def _in_force_index(name: str, column: str, where: str) -> Index:
 
 
 class VnaControlStandardRow(Base):
-    """An appointment: this adapter checks this VNA. Closed by the next one, never deleted. `version` counts the decisions
-    about its use (`VnaControlUseRow`); `stand_use` is the last of them."""
+    """An appointment: this adapter checks this VNA. Closed by the next one, never deleted or rewritten (0270: triggers).
+    `version` counts the decisions about its use (`VnaControlUseRow`); `stand_use` is the last of them."""
 
     __tablename__ = STANDARDS
     __table_args__ = (
@@ -86,6 +88,9 @@ class VnaControlStandardRow(Base):
         # The targets of a curve's keys: any curve is of the appointed pair, a curve in force of an appointment in force.
         UniqueConstraint("id", "vna_id", "adapter_id", name="uq_vna_control_standards_owner"),
         UniqueConstraint("id", "in_force", name="uq_vna_control_standards_in_force"),
+        # The card is a VNA, as long as the appointment is in force: `vna_app` is the card's own (NULL after — not checked).
+        ForeignKeyConstraint(["vna_id", "vna_app"], ["production_instruments.id", "production_instruments.vna_app"],
+                             ondelete="RESTRICT", name="fk_vna_control_standards_vna"),
         # The use cannot change without the row that says who changed it and why. The two point at each other: checked at COMMIT.
         ForeignKeyConstraint(["id", "version", "stand_use"], [f"{USES}.standard_id", f"{USES}.version", f"{USES}.stand_use"],
                              name="fk_vna_control_standards_use", deferrable=True, initially="DEFERRED", use_alter=True),
@@ -107,10 +112,12 @@ class VnaControlStandardRow(Base):
     retired_by_name: Mapped[str | None] = mapped_column(String(255))
     retired_reason: Mapped[str | None] = mapped_column(String(REASON_MAX))
     in_force: Mapped[bool | None] = mapped_column(Boolean, server_default=true())
+    vna_app: Mapped[str | None] = mapped_column(String(16), server_default=VNA_APP)
 
 
 class VnaControlUseRow(Base):
-    """How an appointed adapter is used, one row per decision: who, when and why. A row never changes (0270: a trigger)."""
+    """How an appointed adapter is used, one row per decision: who, when and why. A row never changes and never comes before
+    the decision itself (0270: triggers)."""
 
     __tablename__ = USES
     __table_args__ = (
@@ -129,7 +136,8 @@ class VnaControlUseRow(Base):
 class VnaReferenceCurveRow(Base):
     """What the weekly check compares with. The composite keys make a foreign or unproven curve impossible: the file is of
     the appointed adapter's card; the session, the kit check and the calibration are this VNA's own, the checks of their kind
-    and passed; a curve in force is of an appointment in force."""
+    and passed; a curve in force is of an appointment in force. A curve only gives way to the next one, nothing else in its
+    row changes (0270: triggers)."""
 
     __tablename__ = CURVES
     __table_args__ = (
@@ -249,6 +257,12 @@ class VnaControlRepository:
         active = self.active(vna_id)
         if (None if active is None else (active.id, active.version)) != current:
             raise ConcurrentProductionUpdate(CHANGED)
+        vna = self.session.get(ProductionInstrumentRow, vna_id)
+        if vna is None:
+            raise KeyError("ВАЦ не найден")
+        if vna.vna_app != VNA_APP:
+            raise ProductionValidationError(f"{vna.inventory_number}: контрольный переход назначают только ВАЦ с программой "
+                                            f"{VNA_APP} — поле «Программа ВАЦ» его карточки")
         if stand_use not in STAND_USES:
             raise ProductionValidationError("Укажите, стоит ли контрольный переход ещё и на стенде")
         if active is not None and (active.adapter_id, active.stand_use) == (adapter_id, stand_use):
@@ -267,7 +281,7 @@ class VnaControlRepository:
         if active is not None:
             self._supersede(active.id, actor, now)
             active.retired_at, active.retired_by, active.retired_by_name = now, actor.id, actor.name
-            active.retired_reason, active.in_force = reason, None
+            active.retired_reason, active.in_force, active.vna_app = reason, None, None
             self.session.flush()   # one appointment in force: the old one is closed before the new row goes in
         row = VnaControlStandardRow(id=uuid4(), version=1, vna_id=vna_id, adapter_id=adapter_id, stand_use=stand_use,
                                     appointed_at=now, appointed_by=actor.id, appointed_by_name=actor.name, reason=reason)

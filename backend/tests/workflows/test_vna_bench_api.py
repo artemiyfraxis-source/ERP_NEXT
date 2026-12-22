@@ -912,6 +912,7 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         view = state(env)
         assert view["calibration"]["valid"] and not view["session"]["error"], view["session"]
         assert view["session"]["items"][-1]["verdict"]["code"] == "pass"
+        assert [d["status"] for d in view["due"]] == ["due", "due"]   # no weekly or monthly record at all warns, never stops
     env["stub"].acm_serial, env["stub"].temps = ACM_SERIAL, dict(TEMPS)
     with env["sessions"]() as session:
         curve = stored_curve(session, session.get(VnaSessionRow, UUID(view["session"]["id"])), env["ids"]["standard"],

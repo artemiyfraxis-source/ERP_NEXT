@@ -1,9 +1,9 @@
 """0270_vna_control_standard on SQLite and, opt-in (`ERP_TEST_POSTGRES_URL`, CI job migrations-pg), on PostgreSQL.
 
-The migration keeps every row; the database refuses a second control adapter, a foreign curve, a curve without this VNA's
-passed kit check or without an appointment in force, and a change of use nobody explained — one case per constraint, on
-plain rows of the tables exactly as the migration made them (reflected, so a later migration cannot break these tests).
-Every case runs in a transaction that is rolled back."""
+The migration keeps every row; the database refuses a second control adapter, an appointment to anything but a VNA, a
+foreign curve, a curve without this VNA's passed kit check or without an appointment in force, a change of use nobody
+explained and a record rewritten afterwards — one case per rule, on plain rows of the tables exactly as the migration made
+them (reflected, so a later migration cannot break these tests). Every case runs in a transaction that is rolled back."""
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -21,25 +21,32 @@ import pytest
 from sqlalchemy import MetaData, create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.db_integrity import take_snapshot
 from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
-from tests.production.test_vna_control_infrastructure import NO_WMI
+from tests.production.test_vna_control_infrastructure import NO_WMI, Stand
 
 REVISION = "0270_vna_control_standard"
 STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
                            "production_vna_reference_curves")
 JOURNAL, ITEMS, FILES, SESSIONS = ("production_vna_checks", "production_vna_bench_items", "production_instrument_files",
                                    "production_vna_sessions")
-NEW, TOUCHED = (STANDARDS, USES, CURVES), (JOURNAL, ITEMS, SESSIONS)
+CARDS = "production_instruments"
+NEW, TOUCHED = (STANDARDS, USES, CURVES), (JOURNAL, ITEMS, SESSIONS, CARDS)
 USE_KEY = "fk_vna_control_standards_use"   # checked at COMMIT: the appointment and its history point at each other
 AT = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
 RETIRED = dict(retired_at=AT, retired_by="@user", retired_by_name="Контролёр", retired_reason="куплен второй переход",
-               in_force=None)
+               in_force=None, vna_app=None)
 SUPERSEDED = dict(superseded_at=AT, superseded_by="@user", superseded_by_name="Контролёр", in_force=None)
+# The columns a row may still change: it is closed, or its use moves on.
+MOVING = {STANDARDS: {*RETIRED, "version", "stand_use"}, CURVES: {*SUPERSEDED}}
+KEPT = {STANDARDS: "Назначение контрольного перехода не переписывают", USES: "История применения контрольного перехода не меняется",
+        CURVES: "Эталонную кривую не переписывают и не удаляют"}
+OTHER = {bool: False, float: 0.5, str: "иначе", datetime: datetime(2026, 12, 23, tzinfo=timezone.utc)}
 # What each kind of journal row must hold; the verdict follows the numbers (0195, 0221).
 PASSED = {"session": {}, "kit_standards": dict(standard_inventory="СИ.003", kit_ratio=0.5),
           "control_standard": dict(standard_inventory="ВО.004", vswr_dev=0.004, vswr_limit=0.015, s21_dev_db=0.01,
@@ -93,9 +100,10 @@ class Bench:
 
     def card(self, connection, number: str, **changes):
         measuring = number.startswith("СИ")
-        return self.insert(connection, "production_instruments", **{**dict(
+        return self.insert(connection, CARDS, **{**dict(
             version=1, inventory_number=number, name=f"Карточка {number}", instrument_type="Оснастка",
             kind="Средство измерений" if measuring else "Принадлежность", category="СИ" if measuring else "ВО",
+            vna_app="S2VNA" if measuring else "",
             status="Поверка не подтверждена" if measuring else "Действует", serial_number=f"N-{number}"), **changes})
 
     def file(self, connection, card: str, **changes):
@@ -178,16 +186,29 @@ class Bench:
             connection.exec_driver_sql("COMMIT")
 
     @contextmanager
-    def history_open(self, connection):
-        """For the clean-up after a committed case: nothing else may delete the history."""
+    def rewritten(self, table: str):
+        """The refusal of a trigger: the row is a record."""
+        with pytest.raises(DBAPIError, match=KEPT[table]):
+            yield
+
+    def another(self, column):
+        """A value of the column's type that no row here has."""
+        kind = column.type.python_type
+        return self.new() if kind is UUID else OTHER[kind]
+
+    @contextmanager
+    def records_open(self, connection):
+        """For the clean-up after a committed case: nothing else may delete these records."""
         if self.postgresql:
-            connection.execute(text(f"ALTER TABLE {USES} DISABLE TRIGGER USER"))
+            for table in (USES, CURVES):
+                connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
             yield
             self.commit(connection)   # no ALTER TABLE over keys still waiting for COMMIT
-            connection.execute(text(f"ALTER TABLE {USES} ENABLE TRIGGER USER"))
+            for table in (USES, CURVES):
+                connection.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
             return
-        triggers = connection.exec_driver_sql(f"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = '{USES}'")
-        triggers = triggers.all()
+        triggers = connection.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                                              f"AND tbl_name IN ('{USES}', '{CURVES}')").all()
         for name, _sql in triggers:
             connection.exec_driver_sql(f"DROP TRIGGER {name}")
         yield
@@ -273,6 +294,8 @@ def bench(request, tmp_path_factory):
             ids = stand.ids
             ids["user"] = connection.execute(select(stand.tables["identity_users"].c.id).limit(1)).scalar_one()
             ids["vna"], ids["vna2"] = stand.card(connection, "СИ.902"), stand.card(connection, "СИ.901")
+            ids["meter"] = stand.card(connection, "СИ.903", vna_app="")
+            ids["arinst"] = stand.card(connection, "СИ.904", vna_app="Arinst VL")
             for name, number in (("port1", "ВО.901"), ("port2", "ВО.902"), ("other", "ВО.903"), ("adapter", "ВО.904")):
                 ids[name] = stand.card(connection, number)
             ids["file"] = stand.file(connection, "@adapter", is_reference=True)
@@ -336,13 +359,18 @@ def test_a_control_adapter_its_curves_and_the_weekly_check_are_stored(bench):
     ("ck_vna_control_standards_pair", dict(adapter_id="@vna")),
     ("ck_vna_control_standards_appointed", dict(appointed_by_name=" ")),
     ("ck_vna_control_standards_appointed", dict(reason="")),
-    *(("ck_vna_control_standards_retired", {**RETIRED, name: None}) for name in RETIRED if name != "in_force"),
+    *(("ck_vna_control_standards_retired", {**RETIRED, name: None}) for name in RETIRED if RETIRED[name] is not None),
     ("ck_vna_control_standards_retired", {**RETIRED, "retired_by_name": " "}),
     ("ck_vna_control_standards_retired", {**RETIRED, "retired_reason": " "}),
-    ("ck_vna_control_standards_retired", {**RETIRED, "in_force": True}),    # closed and still in force
-    ("ck_vna_control_standards_retired", dict(in_force=None)),              # neither closed nor in force
+    ("ck_vna_control_standards_retired", {**RETIRED, "in_force": True, "vna_app": "S2VNA"}),   # closed and still in force
+    ("ck_vna_control_standards_retired", dict(in_force=None, vna_app=None)),   # neither closed nor in force
     ("ck_vna_control_standards_retired", dict(in_force=False)),
-    *((f"{STANDARDS}_{name}_fkey", {name: "@nobody"}) for name in ("vna_id", "adapter_id", "appointed_by")),
+    ("ck_vna_control_standards_vna", dict(vna_app=None)),                   # in force and not said to be a VNA
+    ("ck_vna_control_standards_vna", dict(vna_id="@arinst", vna_app="Arinst VL")),
+    ("ck_vna_control_standards_vna", {**RETIRED, "vna_app": "S2VNA"}),
+    *(("fk_vna_control_standards_vna", dict(vna_id=f"@{card}")) for card in ("meter", "arinst", "other")),   # no such VNA
+    (f"{STANDARDS}_vna_id_fkey", {**RETIRED, "vna_id": "@nobody"}),
+    *((f"{STANDARDS}_{name}_fkey", {name: "@nobody"}) for name in ("adapter_id", "appointed_by")),
     (f"{STANDARDS}_retired_by_fkey", {**RETIRED, "retired_by": "@nobody"}),
 ])
 def test_an_appointment_that_breaks_a_rule_is_refused(bench, constraint, changes):
@@ -360,31 +388,89 @@ def test_an_appointment_that_breaks_a_rule_is_refused(bench, constraint, changes
     (f"{USES}_set_by_fkey", dict(set_by="@nobody")),
 ])
 def test_a_decision_about_the_use_that_breaks_a_rule_is_refused(bench, constraint, changes):
-    with bench.attempt(standard=True) as connection, bench.refused(constraint):
-        bench.use(connection, **changes)
+    with bench.attempt(standard=True) as connection:
+        bench.update(connection, STANDARDS, "standard", version=2, stand_use="control_only")
+        with bench.refused(constraint):
+            bench.use(connection, **changes)
 
 
-@pytest.mark.parametrize("unexplained", ["new", "use", "version", "other"])
+@pytest.mark.parametrize("unexplained", ["new", "version", "other"])
 def test_the_use_never_changes_without_the_row_that_explains_it(bench, unexplained):
     with bench.attempt() as connection, bench.refused(USE_KEY):
         if unexplained == "new":
             bench.standard(connection, history=False)
         else:
             bench.ids["standard"] = bench.standard(connection)
-            changes = dict(use=dict(stand_use="control_only"), version=dict(version=2),
-                           other=dict(version=2, stand_use="control_only"))[unexplained]
-            bench.update(connection, STANDARDS, "standard", **changes)
+            bench.update(connection, STANDARDS, "standard", version=2,
+                         **(dict(stand_use="control_only") if unexplained == "other" else {}))
         if unexplained == "other":
             bench.use(connection, stand_use="shared")   # the row says another use
         bench.commit(connection)
 
 
+def test_the_history_never_runs_ahead_of_the_use(bench):
+    """«Only for the check» in the history while «on the stand too» is in force — and no next decision could be written."""
+    with bench.attempt(standard=True) as connection, pytest.raises(DBAPIError, match="появляется только вместе с его сменой"):
+        bench.use(connection)
+
+
 @pytest.mark.parametrize("statement", ["UPDATE {} SET reason = 'иначе'", "DELETE FROM {}"])
 def test_the_history_of_the_use_is_never_rewritten_so_an_appointment_is_never_deleted(bench, statement):
-    with bench.attempt(standard=True) as connection, pytest.raises(DBAPIError, match="История применения"):
+    with bench.attempt(standard=True) as connection, bench.rewritten(USES):
         connection.execute(text(statement.format(USES)))
     with bench.attempt(standard=True) as connection, bench.refused(f"{USES}_standard_id_fkey"):
         connection.execute(bench.tables[STANDARDS].delete())
+
+
+@pytest.mark.parametrize("back", [
+    f"UPDATE {STANDARDS} SET version=1, stand_use='shared'",   # its old row of history is there: the key alone lets it
+    f"UPDATE {STANDARDS} SET version=1",
+    f"UPDATE {STANDARDS} SET stand_use='shared'",              # another use without the next version
+    f"UPDATE {STANDARDS} SET version=4, stand_use='shared'",
+])
+def test_the_use_only_moves_on_with_the_next_version(bench, back):
+    with bench.attempt(standard=True) as connection:
+        bench.update(connection, STANDARDS, "standard", version=2, stand_use="control_only")
+        bench.use(connection)
+        with bench.rewritten(STANDARDS):
+            connection.execute(text(back))
+
+
+@pytest.mark.parametrize("table", [STANDARDS, CURVES])
+def test_what_an_appointment_and_a_curve_say_is_never_rewritten(bench, table):
+    """Column by column, so a column added to the table and forgotten in its trigger is found here."""
+    rows = bench.tables[table]
+    for column in rows.columns:
+        if column.name not in MOVING[table]:
+            with bench.attempt(curve=True) as connection, bench.rewritten(table):
+                connection.execute(rows.update().values({column.name: bench.another(column)}))
+
+
+@pytest.mark.parametrize("changes", ["reopened", "reworded"])
+@pytest.mark.parametrize(("table", "closed", "words"), [(STANDARDS, RETIRED, "retired_reason"),
+                                                        (CURVES, SUPERSEDED, "superseded_by_name")])
+def test_a_closed_appointment_or_curve_stays_closed_as_it_was(bench, table, closed, words, changes):
+    """Opened again, it would lose who closed it, when and why."""
+    opened = {**dict.fromkeys(closed), "in_force": True, **({"vna_app": "S2VNA"} if table == STANDARDS else {})}
+    with bench.attempt() as connection:
+        bench.ids["standard"] = bench.standard(connection, **RETIRED)
+        bench.ids["curve"] = bench.curve(connection, **SUPERSEDED)
+        with bench.rewritten(table):
+            bench.update(connection, table, "standard" if table == STANDARDS else "curve",
+                         **(opened if changes == "reopened" else {words: "иначе"}))
+
+
+def test_a_curve_is_never_deleted(bench):
+    with bench.attempt(curve=True) as connection, bench.rewritten(CURVES):
+        connection.execute(bench.tables[CURVES].delete())
+
+
+def test_the_card_stays_a_vna_while_its_control_adapter_is_in_force(bench):
+    with bench.attempt(standard=True) as connection, bench.refused("fk_vna_control_standards_vna"):
+        bench.update(connection, CARDS, "vna", vna_app="")
+    with bench.attempt(standard=True) as connection:
+        bench.update(connection, STANDARDS, "standard", **RETIRED)
+        bench.update(connection, CARDS, "vna", vna_app="")   # the history does not hold the card
 
 
 @pytest.mark.parametrize(("constraint", "changes"), [
@@ -436,7 +522,7 @@ def test_a_second_appointment_in_force_is_refused(bench, constraint, changes):
     ("ck_vna_reference_curves_hash", dict(file_sha256="b" * 63)),
     ("ck_vna_reference_curves_taken", dict(taken_by_name=" ")),
     ("ck_vna_reference_curves_taken", dict(reason=" ")),
-    *(("ck_vna_reference_curves_superseded", {**SUPERSEDED, name: None}) for name in SUPERSEDED if name != "in_force"),
+    *(("ck_vna_reference_curves_superseded", {**SUPERSEDED, name: None}) for name in SUPERSEDED if SUPERSEDED[name] is not None),
     ("ck_vna_reference_curves_superseded", {**SUPERSEDED, "superseded_by_name": " "}),
     ("ck_vna_reference_curves_superseded", {**SUPERSEDED, "in_force": True}),
     ("ck_vna_reference_curves_superseded", dict(in_force=None)),
@@ -548,7 +634,7 @@ def test_the_downgrade_refuses_to_lose_records(bench, what):
             command.downgrade(_config(bench.url), bench.parent)
         assert inspect(bench.engine).has_table(CURVES)
     finally:
-        with bench.engine.begin() as connection, bench.history_open(connection):
+        with bench.engine.begin() as connection, bench.records_open(connection):
             connection.execute(bench.tables[USES].delete())
             for table, key in made:
                 connection.execute(bench.tables[table].delete().where(bench.tables[table].c.id == key))
@@ -580,6 +666,27 @@ def fresh(bench, tmp_path, monkeypatch):
     engine = create_engine(url, poolclass=NullPool)
     yield lambda revision: command.upgrade(_config(url), revision) or engine
     engine.dispose()
+
+
+def test_every_step_of_the_repository_passes_the_guards(bench):
+    """The triggers live in the migration only, and the tests of the repository build their tables from the model."""
+    command.upgrade(_config(bench.url), "head")   # what the model states
+    with Session(bench.engine, expire_on_commit=False) as session:
+        stand = Stand(session)
+        stand.check("kit_standards")
+        standard = stand.appoint()
+        first = stand.take(standard)
+        for use in ("control_only", "shared"):
+            stand.appoint(stand_use=use, reason="второй переход", current=(standard.id, standard.version))
+        second = stand.take(standard, reason="переход упал")
+        stand.appoint(stand.spare, reason="переход упал", current=(standard.id, standard.version))
+        assert [use for _version, use, _who, _why in stand.uses(standard)] == ["shared", "control_only", "shared"]
+        assert (standard.in_force, first.in_force, second.in_force) == (None, None, None)
+        if bench.postgresql:
+            session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))   # what COMMIT checks
+        else:
+            assert not session.execute(text("PRAGMA foreign_key_check")).all()
+        session.rollback()
 
 
 def test_the_seeder_fills_a_database_at_0270_for_the_next_migration(fresh):
