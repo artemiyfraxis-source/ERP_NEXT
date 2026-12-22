@@ -26,10 +26,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.identity.domain import IdentityUser, hash_password
-from app.modules.identity.infrastructure import provision_user
+from app.modules.identity.application import _principal_for
+from app.modules.identity.domain import LEVEL_SEED, AccessMode, IdentityUser, hash_password
+from app.modules.identity.import_staff import SourceEmployee, import_staff
+from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork, provision_user
 from app.modules.references.application import RecordArchiveCommand, set_record_archived
-from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab
+from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab, archive_key
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
 from app.modules.techcards import application, etk_derive
@@ -55,8 +57,9 @@ from app.modules.techcards.infrastructure import (
 )
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset
 from app.modules.techcards.operation_cards import normalize_record_edit, parse_operation_library
-from app.modules.techcards.project_cards import OperationSketch, ProjectTechcard, operation_key
+from app.modules.techcards.project_cards import OperationSketch, ProjectTechcard, TechcardStatus, operation_key
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
+from app.shared.http_auth import section_allowed
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import techcards_all
@@ -77,7 +80,7 @@ NORMS = {
     "PRINT_MARK": ("600", "2", "2"), "STRIP_WIRE": ("120", "5", "2"), "PRS_TERMINAL_auto": ("1800", "6", "3"),
     "INS_terminal_2,54-6,3": ("120", "8", "0"), "INS_TUT": ("120", "3", "0"), "HEAT_TYT_short": ("120", "9", "5"),
     "HEAT_TTK_short": ("600", "15", "10"), "PRS_TERMINAL_press": ("1800", "6", "3"), "CUT_CABLE+2strip": ("1200", "10", "10"),
-    "CUT_WIRE_auto": ("180", "3", "3"),
+    "CUT_WIRE_auto": ("180", "3", "3"), "SEAL": ("60", "1", "0"),
 }
 
 
@@ -455,12 +458,36 @@ def test_a_card_is_held_while_a_td_set_of_its_project_is_on_signature(shop, tmp_
     assert roll_back(shop, old, ONE, tool.Writing("назад"))[1] == 0
 
 
-def test_a_td_set_sent_for_signature_after_the_plan_stops_the_write(shop, tmp_path):
+def after_the_build(monkeypatch, happens: Callable[[], None], item: str = "КБ1") -> None:
+    """Somebody acts when the write has built the new document of the card and has not saved it yet."""
+    real = application._auto_built
+
+    def slow(command, uow, current):
+        built = real(command, uow, current)
+        if command.before_save is not None and current.item_index == item:  # the write, not a preview
+            happens()
+        return built
+    monkeypatch.setattr(application, "_auto_built", slow)
+
+
+@pytest.mark.parametrize("moment", ["planned", "built"])
+@pytest.mark.parametrize("way", ["patch", "rollback"])
+def test_a_td_set_sent_for_signature_after_the_plan_stops_the_write(shop, tmp_path, monkeypatch, way, moment):
+    """Two transactions that really run at once: test_techcards_rebuild_postgres.py."""
     issue(shop)
-    text, code = patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "old.jsonl"),
-                       say=lambda line: set_td(shop, "signing") if line.startswith("Касается карт") else None)
-    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: держит: ТД на подписи — КБ1" in text and stored(shop).revision == 1
-    assert [row.status for row in notices(shop)] == ["signing"] and not (tmp_path / "old.jsonl").exists()
+    old = tmp_path / "old.jsonl"
+    if way == "rollback":
+        patch(shop, "press", ONE, tool.Writing("правила", old))
+    before = stored(shop)
+    if moment == "built":
+        after_the_build(monkeypatch, lambda: set_td(shop, "signing"))
+    else:
+        write = tool._write
+        monkeypatch.setattr(tool, "_write", lambda *args: (set_td(shop, "signing"), write(*args))[1])
+    text, code = patch(shop, "press", ONE, tool.Writing("правила", old)) if way == "patch" else roll_back(shop, old, ONE, tool.Writing("назад"))
+    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: держит: ТД на подписи — КБ1" in text and "Записано: 0 из 1" in text, text
+    assert stored(shop) == before and [(row.status, row.etk_revision) for row in notices(shop)] == [("signing", before.revision)]
+    assert old.exists() is (way == "rollback")  # nothing was written — nothing to return
 
 
 def test_the_patches_follow_one_another_and_find_nothing_the_second_time(shop, tmp_path):
@@ -547,11 +574,67 @@ def test_two_cards_of_one_name_are_told_apart_in_words(name, said):
     assert change.said == said and " → " in change.what  # the report of the command keeps the codes
 
 
-def test_a_warning_of_the_builder_goes_into_the_journal_without_its_code():
-    assert LIBRARY.in_words("Операция 5 (PRS_TERMINAL_auto): нет нормы; вместо HEAT_TTK_short") == (
-        "Операция 5 «Опрессовка терминалов»: нет нормы; вместо «Усадка трубки с клеем»")
-    assert LIBRARY.in_words("Операция 7 (GONE_CARD+2x): нет нормы") == "Операция 7: нет нормы"  # not in the library any more
-    assert LIBRARY.in_words("разъём INS_TUT-2 (папа), провод 0,5") == "разъём INS_TUT-2 (папа), провод 0,5"
+@pytest.mark.parametrize(("warning", "words"), [
+    ("Операция 5 (PRS_TERMINAL_auto): нет нормы; вместо HEAT_TTK_short", "Операция 5 «Опрессовка терминалов»: нет нормы; вместо «Усадка трубки с клеем»"),
+    ("Операция 5 (SEAL): число мест не задано", "Операция 5 «Герметизация»: число мест не задано"),
+    ("Операция 7 (GONE_CARD+2x): нет нормы", "Операция 7: нет нормы"),  # not in the library any more
+    # an operation without a code: the builder writes its type there
+    ("Операция 5 (prsTerm): не задана норма времени", "Операция 5: не задана норма времени"),
+    ("Операция 5 (prsTerm): нет карточки PRS_NEW — заведите карточку операции", "Операция 5: нет карточки — заведите карточку операции"),
+    ("Операция 5 (): нет карточки шаблон не выбран", "Операция 5: нет карточки шаблон не выбран"),
+    ("Операция 6 (PRINT_MARK): нет нормы времени «Нарезка трубок» (MARK_CUT) — неполное",
+     "Операция 6 «Печать маркировки на трубке и ленте»: нет нормы времени «Нарезка трубок» — неполное"),
+    ("Операция 2 (cutTut): а\nОперация 3 (heatTut): б", "Операция 2: а\nОперация 3: б"),
+    # what people named stays: the name of an operation of «Ручная сборка», an article, a mark
+    *[(text, text) for text in ("Операция 3 (Обжим пробный): не задана норма времени", "разъём INS_TUT-2 (папа), провод 0,5",
+                                "у метки «SEAL» нет места, у TWIST и «INS_TUT» — тоже", "Монтаж X1 (ПР-2F): провода без номеров гнёзд (1 из 2)")],
+])
+def test_a_warning_of_the_builder_goes_into_the_journal_without_its_code(warning, words):
+    assert LIBRARY.in_words(warning) == words
+
+
+def test_a_card_the_library_has_no_name_for_is_not_named_by_its_code():
+    unnamed = replace(LIBRARY, names={**LIBRARY.names, archive_key("CUT_COAX+2strip"): "", archive_key("PRS_TERMINAL_auto"): ""})
+    assert tool._card_change(unnamed, 0, "CUT_COAX+2strip", "CUT_CABLE+2strip").said == (
+        "операция 1: вместо «коаксиальный кабель» — «Резка многожильного кабеля с разделкой (многожильный кабель)»")
+    assert tool._card_change(unnamed, 0, "GONE_CARD", "PRS_TERMINAL_press").said == "операция 1: «Опрессовка терминалов на прессе (пресс, конец уже зачищен)»"
+
+
+def test_the_reason_and_a_mark_keep_a_word_that_is_an_operation_code_too(shop, tmp_path):
+    """SEAL is «Герметизация» in the library, and a mark of the customer; what people typed is printed as they typed it."""
+    recipe = harness()
+    for item in recipe["ops"]:
+        item.update({name: json.loads(json.dumps(item[name], ensure_ascii=False).replace("ПИТ", "SEAL 1")) for name in ("marks", "markTexts", "label", "branch")
+                     if name in item})
+    issue(shop, recipe)
+    assert patch(shop, "mark-places", ONE, tool.Writing("TWIST и SEAL по КД", tmp_path / "old.jsonl"))[1] == 0
+    line = journal(shop)[1]
+    assert line.reason.startswith("TWIST и SEAL по КД: названы места меток — операция 10: «SEAL 1» — 20 мм от конца; на листе изменилось: операция 10 — ")
+    shown = "".join(item[name] for item in line.diff["changes"] for name in ("label", "field", "old", "new"))
+    assert "текст SEAL 1" in shown and "Герметизация" not in shown + line.reason, shown
+
+
+def test_an_accepted_warning_reads_in_words_in_the_journal_and_goes_back_as_it_was(shop, tmp_path, monkeypatch):
+    """The builder names the operation by its code; the reason of the acceptance is what the technologist wrote."""
+    real = application.build_etk
+
+    def build(config, *args, **kwargs):
+        built = real(config, *args, **kwargs)
+        automatic = config["ops"][4]["opNum"] == "PRS_TERMINAL_auto"
+        return {**built, "warnings": [*built["warnings"], *(["Операция 5 (PRS_TERMINAL_auto): конец уже зачищен"] if automatic else [])]}
+    monkeypatch.setattr(application, "build_etk", build)
+    monkeypatch.setattr(etk_derive, "build_etk", build)
+    issued = issue(shop, accept="на PRS_TERMINAL_auto пока можно")
+    old, words = tmp_path / "old.jsonl", "Операция 5 «Опрессовка терминалов»: конец уже зачищен"
+    assert patch(shop, "press", ONE, tool.Writing("правила", old))[1] == 0
+    assert roll_back(shop, old, ONE, tool.Writing("назад"))[1] == 0
+    for line, (was, now) in ((journal(shop)[1], ("на PRS_TERMINAL_auto пока можно", "")), (journal(shop)[2], ("", "на PRS_TERMINAL_auto пока можно"))):
+        [taken] = [item for item in line.diff["changes"] if item["label"] == "Принято как есть" and "зачищен" in item["field"]]
+        assert (taken["field"], taken["old"], taken["new"]) == (words, was, now)
+        [warned] = [item for item in line.diff["changes"] if item["field"] == "Предупреждения сборки"]
+        assert words in warned["old"] + warned["new"] and "PRS_" not in warned["old"] + warned["new"]
+    assert f"«{words}» — причина «на PRS_TERMINAL_auto пока можно», Технолог, 01.12.2026" in line.reason
+    assert stored(shop).document["accepted_warnings"] == issued.document["accepted_warnings"]  # the card itself keeps the text it had
 
 
 def test_the_only_marking_operation_of_a_card_takes_all_the_printed_marks():
@@ -790,9 +873,8 @@ def test_two_writers_the_card_changed_after_the_plan_stays_with_its_new_revision
     first, second = stored(shop), stored(shop, "КБ2")
     assert (first.revision, codes(first)[4]) == (2, "PRS_TERMINAL_auto") and [row.reason[:6] for row in journal(shop)] == ["Первая", "Правка"]
     assert (second.revision, codes(second)[4]) == (2, "PRS_TERMINAL_press")
-    # the file has both old recipes; the card that was not written has nothing to return
-    text, code = roll_back(shop, old, writing=tool.Writing("назад"))
-    assert code == 0 and "Записано: 1 из 1" in text and "Без изменений: 1 — 100К. КБ1" in text and stored(shop).revision == 2
+    text, code = roll_back(shop, old, writing=tool.Writing("назад"))  # the file has only the card that was written
+    assert code == 0 and "карт в файле 1," in text and "Записано: 1 из 1" in text and stored(shop).revision == 2
 
 
 def test_a_write_that_fails_leaves_the_card_as_it_was_and_goes_on(shop, tmp_path, monkeypatch):
@@ -809,24 +891,31 @@ def test_a_write_that_fails_leaves_the_card_as_it_was_and_goes_on(shop, tmp_path
     assert code == 1 and text.count("НЕ ЗАПИСАНА: нет места на диске") == 2 and "Записано: 0 из 2" in text and dump(shop) == before
 
 
-def test_two_writers_a_save_between_the_read_and_the_update_wins(shop, tmp_path, monkeypatch):
-    """The version was right when the card was read and is not when the row is updated: the update matches nothing."""
+@pytest.mark.parametrize("moment", ["built", "checked"])
+def test_two_writers_a_save_between_the_read_and_the_update_wins(shop, tmp_path, monkeypatch, moment):
+    """The version was right when the card was read and is not when the row is updated: the last check sees it, and a writer that
+    asks for no lock and comes after it — the update matches nothing."""
     issue(shop)
     issue(shop, item="КБ2")
-    real = application._auto_built
+    old = tmp_path / "old.jsonl"
 
-    def slow(command, uow, current):
-        built = real(command, uow, current)
-        if command.reason.startswith("правила") and current.item_index == "КБ1":
-            uow.session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.id == current.id).values(version=current.version + 1)
-                                .execution_options(synchronize_session=False))
-        return built
-    monkeypatch.setattr(application, "_auto_built", slow)
-    text, code = patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", tmp_path / "old.jsonl"))
+    def saved_by_another() -> None:
+        with shop.sessions() as session:
+            session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.item_index == "КБ1").values(version=ProjectTechcardRow.version + 1))
+            session.commit()
+    if moment == "built":
+        after_the_build(monkeypatch, saved_by_another)
+    else:
+        keep = tool._keep
+        monkeypatch.setattr(tool, "_keep", lambda path, line: (keep(path, line), saved_by_another() if '"КБ1"' in line else None))
+    text, code = patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", old))
     assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: карту изменили одновременно с этой записью" in text and "Записано: 1 из 2" in text, text
     assert [(stored(shop, item).revision, codes(stored(shop, item))[4]) for item in ("КБ1", "КБ2")] == [
         (1, "PRS_TERMINAL_auto"), (2, "PRS_TERMINAL_press")]
     assert len(journal(shop)) == 1
+    # a line of a card that was not written after all has nothing to return
+    text, code = roll_back(shop, old, writing=tool.Writing("назад"))
+    assert code == 0 and "Записано: 1 из 1" in text and ("Без изменений: 1 — 100К. КБ1" in text) is (moment == "checked"), text
 
 
 def test_a_held_card_of_the_scope_makes_the_write_fail_loudly_and_the_others_are_written(shop, tmp_path):
@@ -1005,9 +1094,32 @@ def test_the_rollback_takes_one_card_of_the_file_and_names_a_deleted_one(shop, t
         file.write(json.dumps(gone, ensure_ascii=False) + "\n")
     text, code = roll_back(shop, old, tool.Scope.of([], ["100К./КБ2"]), tool.Writing("назад"))
     assert code == 0 and "карт в файле 3, выбрано выданных ЭТК: 1 — карта 100К./КБ2" in text and "── 100К. КБ8 · карты больше нет" in text
-    assert [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [2, 3]
+    assert [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [2, 3] and "Не возвращаются" not in text  # not asked for
     with pytest.raises(tool.RebuildRefused, match="В файле отката нет: 100К. КБ9"):
         roll_back(shop, old, tool.Scope.of([], ["100К. КБ9"]))
+
+
+def test_a_card_of_the_file_with_nothing_to_go_back_to_is_named_and_the_rollback_fails_loudly(shop, tmp_path):
+    """Deleted since, or its ETK is not issued any more: the others go back, the exit code says that not everything did."""
+    for item in ("КБ1", "КБ2"):
+        issue(shop, item=item)
+    old = tmp_path / "old.jsonl"
+    patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", old))
+    gone = {**json.loads(old.read_text(encoding="utf-8").splitlines()[0]), "card_id": str(uuid4()), "item_index": "КБ8"}
+    with old.open("a", encoding="utf-8", newline="\n") as file:
+        file.write(json.dumps(gone, ensure_ascii=False) + "\n")
+    with shop.sessions() as session:
+        session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.item_index == "КБ2").values(status=TechcardStatus.DRAFT.value))
+        session.commit()
+    named = ("── 100К. КБ2 · ЭТК сейчас не выдана — прежний рецепт возвращать некуда", "── 100К. КБ8 · карты больше нет — прежний рецепт возвращать некуда")
+
+    text, code = roll_back(shop, old)
+    assert code == 0 and all(line in text for line in named) and "Не возвращаются: 100К. КБ2, 100К. КБ8" in text, text
+    text, code = roll_back(shop, old, writing=tool.Writing("назад"))
+    assert code == 1 and all(line in text for line in named) and "Записано: 1 из 1" in text and text.endswith("Не возвращаются: 100К. КБ2, 100К. КБ8")
+    assert [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [3, 2]
+    text, code = roll_back(shop, old, tool.Scope.of([], ["100К. КБ8"]), tool.Writing("назад"))  # it is in the file: no «В файле отката нет»
+    assert code == 1 and "выбрано выданных ЭТК: 0 — карта 100К. КБ8" in text and text.endswith("Не возвращаются: 100К. КБ8")
 
 
 @pytest.mark.parametrize("text", [
@@ -1165,7 +1277,7 @@ def test_the_journal_line_names_what_is_on_the_sheet_and_stays_short():
         "предупреждения сборки, минуты в схеме ПФ; операция 1 — ход операции, ОТК")
     assert tool._on_sheet(steps, {"operations": ops}).endswith("; операция 4 — ход операции, ОТК и ещё 2")
     plan = tool.Plan(SimpleNamespace(), tool.CHANGE, said="х" * 5000)
-    assert len(tool._journal(plan, "правила", LIBRARY)) == 2000  # a longer reason could not be edited in the ТД window
+    assert len(tool._journal(plan, "правила")) == 2000  # a longer reason could not be edited in the ТД window
 
 
 @pytest.mark.parametrize(("change", "what"), [
@@ -1403,6 +1515,33 @@ def test_the_command_line_refuses_a_write_nobody_could_take_back(tmp_path, monke
     assert stopped.value.code == 2 and (tmp_path / "taken.jsonl").read_text(encoding="utf-8") == "прежние рецепты"
 
 
+def test_only_somebody_the_api_would_let_revise_an_issued_card_answers_for_the_write(shop):
+    """The right decides, not the login: the staff import gives one to everybody, a fitter who has only a PIN too."""
+    def identity() -> SqlAlchemyIdentityUnitOfWork:
+        return SqlAlchemyIdentityUnitOfWork(shop.sessions)
+    roles = ("staff", "master", "prodhead", "buyer", "management")
+    import_staff([SourceEmployee(email=f"{role}{number}@example.test", name=f"{role.title()} {number}", department="Цех", role=role)
+                  for role in roles for number in (1, 2)], identity(), NOW, apply=True, reset_pins=False)
+    with identity() as uow:
+        for level, cells in LEVEL_SEED.items():
+            uow.identity.replace_level_access(level, cells)
+        people = {person.login: person for person in uow.identity.all_users()}
+        uow.identity.replace_user_level_access(people["staff2@example.test"].id, {"techcards": AccessMode.EDIT})  # exceptions of a person
+        uow.identity.replace_user_level_access(people["buyer2@example.test"].id, {"techcards": AccessMode.VIEW})
+        uow.commit()
+    state, may = SimpleNamespace(identity_uow_factory=identity), set()
+    for login, person in people.items():
+        with identity() as uow:
+            principal = _principal_for(uow, person)
+        if section_allowed(principal, ("techcards",), "edit"):  # the line of the API: `may_revise`
+            assert tool._employee(state, login) == principal.actor
+            may.add(login.partition("@")[0])
+        else:
+            with pytest.raises(tool.RebuildRefused, match=f"{person.name}.* не может быть автором ревизий. {application.REVISE_DENIED[:40]}"):
+                tool._employee(state, login)
+    assert may == {"staff2", "prodhead1", "prodhead2", "buyer1", "management1", "management2"}
+
+
 def test_the_command_end_to_end(seed, tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     assert tool.main(["patch", "press"]) == 2 and "ERP_DATABASE_URL" in capsys.readouterr().err
@@ -1419,14 +1558,19 @@ def test_the_command_end_to_end(seed, tmp_path, monkeypatch, capsys):
     with sessions() as session:
         provision_user(session, anna, hash_password("anna-password"))
         provision_user(session, replace(anna, id=uuid4(), login="gone", email="gone@example.test", active=False), hash_password("gone-password"))
+        provision_user(session, replace(anna, id=uuid4(), login="petr", email="petr@example.test", name="Пётр", role="staff"), hash_password("petr-password"))
         session.commit()
+    with SqlAlchemyIdentityUnitOfWork(sessions) as uow:
+        uow.identity.replace_level_access("tech_lead", LEVEL_SEED["tech_lead"])
+        uow.commit()
     monkeypatch.setenv("ERP_DATABASE_URL", f"sqlite+pysqlite:///{path.as_posix()}")
     old = str(tmp_path / "old.jsonl")
 
     assert tool.main(["patch", "press"]) == 0 and "Изменить: 1 — 100К. КБ1" in capsys.readouterr().out
-    for login in ("nobody", "gone"):  # no such employee, or one who may not sign in any more
+    for login, why in (("nobody", "Сотрудника с логином «nobody» нет или вход ему закрыт"), ("gone", "Сотрудника с логином «gone» нет или вход ему закрыт"),
+                       ("petr", "--actor petr (Пётр) не может быть автором ревизий. Ревизию выданной ЭТК выпускает сотрудник с правом")):
         assert tool.main(["patch", "press", "--card", "100К./КБ1", *[login if word == "anna" else word for word in APPLY], old]) == 2
-        assert f"Сотрудника с логином «{login}» нет или вход ему закрыт" in capsys.readouterr().err and stored(shop).revision == 1
+        assert why in capsys.readouterr().err and stored(shop).revision == 1 and not Path(old).exists()
     assert tool.main(["patch", "press", "--card", "100К./КБ1", *APPLY, old]) == 0
     assert "записана ревизия 2" in capsys.readouterr().out and codes(stored(shop))[4] == "PRS_TERMINAL_press"
     with sessions() as session:  # who answers for the write: the author of the revision and of the audit event

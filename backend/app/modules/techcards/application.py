@@ -133,12 +133,15 @@ class AutoBuildProjectTechcardCommand(ChangeProjectTechcardCommand):
     # May this person write a revision of an issued card (the issue right, «Техкарты проектов» on edit)? A draft build
     # stays under the generator right.
     may_revise: bool = True
-    # The next two only for the rebuild command of issued cards (workflows/techcards_rebuild), which checks every card
+    # The next three only for the rebuild command of issued cards (workflows/techcards_rebuild), which checks every card
     # itself; no request schema has them. None — the build and its journal are as without them.
     # What the revision changes, in the shape of `build_changes`: its «Что изменилось». The reason stays the command's.
     changes: tuple[Mapping[str, str], ...] | None = None
     # «Принято как есть» of the revision a rollback returns to, as saved: why, who and when (`_with_restored`).
     restored_warnings: tuple[Mapping[str, Any], ...] | None = None
+    # The last check, in the transaction of the build right before the card is saved: what it locks stays locked until the
+    # commit, and when it raises nothing is written.
+    before_save: Callable[[UnitOfWork], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -608,6 +611,8 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
             if not changes:
                 return current  # nothing to issue: the issued revision stays, nothing is written
             _refuse_open_warnings(updated.document)
+        if command.before_save is not None:
+            command.before_save(uow)
         uow.techcards.save(updated)
         revised = updated.revision > current.revision
         if revised:

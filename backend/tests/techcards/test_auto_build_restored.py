@@ -1,6 +1,6 @@
-"""Two fields of the auto-build command that only the rebuild of issued cards fills (app/workflows/techcards_rebuild.py): the
-change list of its revision, and the acceptances («Принято как есть») a rollback brings back as they were — why, who and when.
-Without them a batch build is what it was; no request can send them."""
+"""Three fields of the auto-build command that only the rebuild of issued cards fills (app/workflows/techcards_rebuild.py): the
+change list of its revision, the acceptances («Принято как есть») a rollback brings back as they were — why, who and when — and
+its last check before the card is saved. Without them a batch build is what it was; no request can send them."""
 
 from __future__ import annotations
 
@@ -105,6 +105,25 @@ def test_a_warning_accepted_again_since_is_not_overwritten(drafts_api):  # noqa:
     with pytest.raises(TechcardValidationError, match="не вернуть таким, каким было"):
         _run(issued["id"], restored_warnings=({**was[0], "reason": "прежняя причина"},))
     assert _card(issued["id"])[0].document["accepted_warnings"] == was
+
+
+def test_the_last_check_comes_before_the_save_and_what_it_refuses_leaves_no_trace(drafts_api):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    issued, _accepted = _issued(admin)
+    before, seen = _card(issued["id"]), []
+
+    def look(uow: Any) -> None:
+        seen.append(uow.techcards.get(UUID(issued["id"])).revision)
+
+    def refuse(uow: Any) -> None:
+        look(uow)
+        raise TechcardValidationError("комплект ТД на подписи")
+    preview_project_techcard_changes(_command(issued["id"], before_save=refuse), app.state.techcards_uow_factory())
+    assert seen == []  # a preview saves nothing: nothing to check, nothing to lock
+    with pytest.raises(TechcardValidationError, match="комплект ТД на подписи"):
+        _run(issued["id"], before_save=refuse)
+    assert _card(issued["id"]) == before and seen == [1]
+    assert _run(issued["id"], before_save=look)[0].revision == 2 and seen == [1, 1]
 
 
 def test_no_request_can_send_the_fields(drafts_api):  # noqa: F811
