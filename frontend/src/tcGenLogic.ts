@@ -574,11 +574,10 @@ export function withEndNames_(S: GenState, ab = endLettersAB_(S)): GenState {
 
 /** «По разъёмам» второй раз: строка разъёма без обозначения, у которого метка с именем конца уже есть («В1» или «Б1» — карта
  *  могла сменить правила, а надпись остаться), не дописывается — иначе на разъём напечатают две трубки. */
-export function newMarkRows_(current: MarkRow[], rows: MarkRow[], connectors: Array<{ key: string; name: string }>): MarkRow[] {
+export function newMarkRows_(current: MarkRow[], rows: MarkRow[], connectors: Array<{ key?: string; name: string }>): MarkRow[] {
   return rows.filter((row) => {
-    // Только разъём без обозначения: его имя — ключ «В1» или «Б1» из него.
-    const end = connectors.find((c) => [c.key, endNameOf_(c.key, true)].includes(c.name) && markTargetIs(row.target, c.name));
-    const names = end ? [end.key, endNameOf_(end.key, true)] : [];
+    const end = connectors.find((c) => markTargetIs(row.target, c.name)), key = end ? end.key ?? end.name : "";
+    const names = end ? [key, endNameOf_(key, true)] : [];
     return !names.includes(row.text.trim()) || !current.some((have) => have.target.trim() === row.target.trim() && names.includes(have.text.trim()));
   });
 }
@@ -6854,7 +6853,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
       // Имя для людей (метка печатается в ЭТК: «Разъём Б1»); поиск конца по метке понимает и ключ, и имя (kdMarkEp_).
-      return { key: endKey_(e), name: (e.label || "").trim() || endName_(e), art: conn ? conn.art || conn.name || "" : "" };
+      // `key` — ключ конца, когда имя без обозначения по чертежу отличается от него («Б1» при ключе «В1», правила 7).
+      const own = (e.label || "").trim(), name = own || endName_(e), key = endKey_(e);
+      return { ...(!own && key !== name ? { key } : {}), name, art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,
     wireQtyFromTerms_: (wires: Comp[]) => {
       // Кабель в оболочке (жил больше одной по наименованию или по записи БД.ПРОВ): терминалы — по жилам, не по кабелям.
