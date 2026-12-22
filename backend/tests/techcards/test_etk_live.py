@@ -127,8 +127,9 @@ def test_a_template_reloaded_under_another_id_is_found_by_its_code():
 
 def test_write_back_keeps_the_placeholders_of_what_was_left_as_shown():
     card = _parsed(_cut_template())
-    shown = build_etk(_config(), [card], operation_library_commit="lib")["operations"][0]["card"]
-    edited = deepcopy(shown)
+    document = build_etk(_config(), [card], operation_library_commit="lib")
+    shown = fresh_card(document, operation_key(document["operations"][0]), [card])
+    edited = deepcopy(document["operations"][0]["card"])
     edited["steps"][1]["text"] = "Проверить длину рулеткой"
 
     record = template_record(card, shown, edited)

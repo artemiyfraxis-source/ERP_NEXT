@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import re
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from dataclasses import replace as _replace
 
@@ -20,8 +21,8 @@ from .domain.route import (
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
 from .etk_wording import (
-    END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, card_texts, end_b as _end_b, end_letters, end_letters_of,
-    end_label, end_name, end_phrases, end_title, left_end_letter, put_on_context,
+    END_KEY, END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, card_texts, end_b as _end_b, end_letters, end_letters_of,
+    end_name, end_phrases, end_title, left_end_letter, put_on_context,
 )
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP, KD_PRINT_CONNECTOR
@@ -97,23 +98,15 @@ def _kind(op: Mapping[str, Any]) -> str:
     return {"prsTerm": "prs", "insTerm": "ins", "solderConn": "sdr"}.get(str(op.get("type")), "")
 
 
-def _named(endpoint: dict[str, Any]) -> dict[str, Any]:
-    """An end whose label is only fallback key names reads with the card's letter («В1» → «Б1» in a card with
-    `endLetters`, `end_label`); the ETK key (`_typed_connector`) is built under the old letters, so it keeps «В1»."""
-    if isinstance(endpoint.get("label"), str):
-        endpoint["label"] = end_label(endpoint["label"])
-    return endpoint
-
-
 def _endpoint(op: Mapping[str, Any]) -> dict[str, Any]:
     value = op.get("ep")
-    return _named(dict(value)) if isinstance(value, Mapping) else {}
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _endpoint_b(op: Mapping[str, Any]) -> dict[str, Any]:
     """Side В of a cut that crimps both ends on the machine (`epB`, generator «Обе стороны»); {} for any other op."""
     value = op.get("epB") if op.get("type") == "cutWireCrimp" else None
-    return _named(dict(value)) if isinstance(value, Mapping) else {}
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _side_b_op(op: Mapping[str, Any]) -> dict[str, Any]:
@@ -2116,7 +2109,7 @@ def _housing_steps(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[d
     counts: dict[tuple[str, str], int] = {}
     for part in parts:
         counts[(part["art"], part["end"])] = counts.get((part["art"], part["end"]), 0) + 1
-    listed = "; ".join(f"{art} — {count} шт. на конец {end_name(end) or NOT_SET}" for (art, end), count in counts.items())
+    listed = "; ".join(f"{art} — {count} шт. на конец {end or NOT_SET}" for (art, end), count in counts.items())
     lines = [
         f"Надеть на кабель до пайки детали корпуса из комплекта операции: {listed}.",
         "Каждую деталь надеть стороной, обращённой к разъёму, к своему концу кабеля — ориентация по чертежу разъёма.",
@@ -3282,7 +3275,7 @@ def _machine_tooling(tooling: list[dict[str, Any]], machine: Mapping[str, str]) 
     chosen = {
         "section": "Оборудование", "number": "", "name": " | ".join(part for part in (machine["model"], machine["name"]) if part),
         "inventory_number": machine["inventory"], "program": "", "parameters": "", "norm": "", "unit": "",
-        **({EQUIPMENT_ID: model_id} if model_id else {}),
+        **({EQUIPMENT_ID: model_id} if model_id else {}), **_origin(PICKED_LINE),
     }
     has_own = any(own(tool) for tool in tooling)
     result: list[dict[str, Any]] = []
@@ -3820,7 +3813,7 @@ def _resolve_card(
     height_named = not calculated_heights
     filled: set[str] = set()
     parts_fields = fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
-    for step in card.steps:
+    for place, step in enumerate(card.steps):
         text = substitute(step.text)
         if card.code.startswith("CUT_COAX") and fields.get("lengthKd"):
             length = re.sub(r"\s*мм$", "", str(fields["lengthKd"])) + " мм"
@@ -3912,7 +3905,8 @@ def _resolve_card(
             # Контроль КСВН: полоса и норма по комплектующим, не общая «≤1,3» (владелец 22.10).
             text, tolerance = vswr_step(fields["coaxVswrNorm"], fields.get("coaxVswrControl"))
             vswr_checked = True
-        steps.append({"number": step.number, "kind": step.kind, "text": text, "tolerance": "" if tolerance in {"-", "—"} else tolerance})
+        steps.append({"number": step.number, "kind": step.kind, "text": text, "tolerance": "" if tolerance in {"-", "—"} else tolerance,
+                      **_origin(place)})
     tooling = []
     applicator_set = False
     for position, tool in enumerate(card.tooling):
@@ -3927,7 +3921,7 @@ def _resolve_card(
         tooling.append(_linked_tool(tool, {
             "section": tool.section, "number": tool.number, "name": name,
             "inventory_number": tool.inventory_number, "program": program,
-            "parameters": substitute(tool.parameters), "norm": tool.norm, "unit": tool.unit,
+            "parameters": substitute(tool.parameters), "norm": tool.norm, "unit": tool.unit, **_origin(position),
         }, (equipment or {}).get(position), substitute))
     if isinstance(fields.get("machine"), Mapping):
         tooling = _machine_tooling(tooling, fields["machine"])
@@ -6468,8 +6462,62 @@ def build_etk(
     own = [str(item) for item in document.get("warnings") or []]
     if letters:
         _with_end_letters(document, letters, own)
+        with end_letters(letters):
+            own.extend(_end_name_collisions(config))
     document["warnings"] = [*own, *(text for text in form if text not in own)]
     return document
+
+
+# «Сохранить также в шаблон» asks which line of the template every filled line came from (`etk_live.fresh_card`): while
+# `traced_lines` is on, a step and a tooling line carry their place in the template under this key. A line without it the
+# builder wrote itself. Never in a built document.
+TEMPLATE_LINE = "template_line"
+PICKED_LINE = -1  # the machine chosen for this card, standing in place of the template's machines
+_TRACED: ContextVar[bool] = ContextVar("etk_traced_lines", default=False)
+
+
+@contextmanager
+def traced_lines() -> Iterator[None]:
+    token = _TRACED.set(True)
+    try:
+        yield
+    finally:
+        _TRACED.reset(token)
+
+
+def _origin(place: int) -> dict[str, int]:
+    return {TEMPLATE_LINE: place} if _TRACED.get() else {}
+
+
+_END_OPERATION = re.compile(r"^[a-z][A-Za-z]*?([AB])(\d+)$")
+
+
+def _end_name_collisions(config: Mapping[str, Any]) -> list[str]:
+    """A drawing designation spelled like the fallback name of another end («Б1» typed for one, «Б1» for the end В1 that has
+    none): two different ends read the same. The ends — the connector operations (`epKey`, else `opKey`) and the pin table."""
+    names: dict[str, str] = {}
+
+    def end(key: object, label: object) -> None:
+        if END_KEY.match(str(key or "").strip()):
+            key = str(key).strip()
+            names[key] = names.get(key) or str(label or "").strip()
+
+    for op in _list(config.get("ops")):
+        if not isinstance(op, Mapping) or not isinstance(op.get("ep"), Mapping) or len(_list(op.get("epIds"))) > 1:
+            continue
+        found = _END_OPERATION.match(str(op.get("opKey") or "")) if op.get("type") in _END_OPERATION_TYPES else None
+        end(op.get("epKey") or (f"{_SIDE_RU[found.group(1)]}{found.group(2)}" if found else ""), op["ep"].get("label"))
+    for row in _list(config.get("connections")):
+        for side in ("from", "to"):
+            if isinstance(row, Mapping) and isinstance(row.get(side), Mapping):
+                end(row[side].get("end"), row[side].get("label"))
+    unnamed = {end_name(key): key for key, label in names.items() if not label}
+    return [f"Обозначение «{label}» совпадает с именем другого конца без обозначения — задайте обозначение второму"
+            for label in dict.fromkeys(label for key, label in names.items() if unnamed.get(label, key) != key)]
+
+
+# The operations of one connector end: the end's number is in the opKey («insTermB1»), its designation in `ep.label`.
+_END_OPERATION_TYPES = frozenset({"prsTerm", "insTerm", "solderConn", "insHousing"})
 
 
 def end_letter_warning(code: str) -> str:

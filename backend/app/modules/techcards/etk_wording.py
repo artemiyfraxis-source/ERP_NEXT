@@ -24,7 +24,6 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
-from difflib import SequenceMatcher
 import re
 from typing import Any
 
@@ -65,7 +64,7 @@ def end_b() -> str:
 # An END KEY «А1» / «В1» (the generator's key of a connector end: links, pinout, the ETK key) stays an identifier. The NAME
 # of an end in a text for people is its drawing designation when there is one, otherwise the key's fallback name with the
 # card's letter: «Б1» in a card with the letters А/Б (owner via the coordinator, 22.12.2026), «В1» as before otherwise.
-_END_KEY = re.compile(r"^([АВ])(\d+)$")
+END_KEY = re.compile(r"^([АВ])(\d+)$")
 
 
 def end_name(key: object, label: object = "") -> str:
@@ -75,21 +74,10 @@ def end_name(key: object, label: object = "") -> str:
     if designation:
         return designation
     text = str(key or "").strip()
-    match = _END_KEY.match(text)
+    match = END_KEY.match(text)
     if match and match.group(1) == LEGACY_B:
         return end_b() + match.group(2)
     return text
-
-
-_KEY_LIST = re.compile(r"^[АВ]\d+(?:\s*,\s*[АВ]\d+)*$")
-
-
-def end_label(label: object) -> object:
-    """An end's label that is only fallback key names («В1», «В1, В2» — the generator's name of an end without a drawing
-    designation) takes the letter of the build in progress; a real designation («X5», «XP1») is returned as is."""
-    if not isinstance(label, str) or end_b() == LEGACY_B or not _KEY_LIST.match(label.strip()):
-        return label
-    return re.sub(r"В(?=\d)", end_b(), label)
 
 
 # Template step texts name the end in the shop's words («конца В», «сторон А и В»). The templates are not edited (an edit
@@ -127,9 +115,9 @@ def left_end_letter(text: str) -> bool:
 # What a card with the letters А/Б writes back into a shared template («Сохранить также в шаблон», review #1568 round 3).
 # The templates differ: most name the second end «В», CTRL_VSWR_coax and the bundled CUT_COAX+2strip («для сторон А и Б»)
 # — «Б»; one template may come to say both. A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`)
-# and differs from the template's own text T only where the technologist changed something: with as many end phrases as T,
-# phrase k takes the letter of phrase k; with one added or removed, a phrase still standing in its unchanged place keeps
-# its letter, and a new one is «Б» for a template that names the end «Б» itself (or a field whose T did), else «В».
+# and differs from the template's own text T only where the technologist changed something: a phrase that is still there
+# keeps the letter it has in T, wherever it stands now (`_letters_for`); a phrase T never had is «Б» for a template that
+# names the end «Б» itself (or a field whose T did), else «В».
 END_PHRASE_ANY = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?(?P<letter>[ВБ])(?![\w-])")
 NATIVE_B = re.compile(r"(?<![\w-])(?:" + _END_NOUNS + r") (?:А и )?Б(?![\w-])")
 
@@ -139,20 +127,42 @@ def end_phrase_letters(text: object) -> list[str]:
     return [match.group("letter") for match in END_PHRASE_ANY.finditer(text)] if isinstance(text, str) else []
 
 
-def _kept_letters(typed: str, original: str, found: list[re.Match[str]]) -> list[str | None]:
-    """For each end phrase of `typed` the letter of the same phrase of `original`, None — a phrase it did not have: the
-    phrase and its place in the text are matched, the letters themselves left out of the comparison."""
-    letters = {match.start("letter"): match for match in END_PHRASE_ANY.finditer(original)}
-    shown = END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", original)
-    typed = END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", typed)
-    blocks = SequenceMatcher(None, shown, typed, autojunk=False).get_matching_blocks()
-    kept: list[str | None] = []
-    for match in found:
-        first, last = match.start(), match.start("letter")
-        source = next((block.a + last - block.b for block in blocks
-                       if block.b <= first and last < block.b + block.size), None)
-        kept.append(letters[source].group("letter") if source in letters else None)
-    return kept
+def _around(text: str, match: re.Match[str]) -> tuple[str, str]:
+    return text[max(0, match.start() - _NEIGHBOURS):match.start()][::-1], text[match.end():match.end() + _NEIGHBOURS]
+
+
+_NEIGHBOURS = 60  # characters on either side by which a phrase is told from another of the same words
+
+
+def _common(left: str, right: str) -> int:
+    return next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+
+
+def _letters_for(typed: str, original: str) -> list[str | None]:
+    """For each end phrase of `typed` the letter its own phrase has in `original`, None — a phrase `original` never had.
+    A phrase is recognised by its words and what stands around it, wherever it has moved to; a phrase reworded together
+    with its neighbours takes what is left, in order."""
+    shown, text = (END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", item) for item in (original, typed))
+    own, found = list(END_PHRASE_ANY.finditer(shown)), list(END_PHRASE_ANY.finditer(text))
+    likeness = []
+    for index, new in enumerate(found):
+        for number, old in enumerate(own):
+            words = new.group(0).casefold() == old.group(0).casefold()
+            around = sum(_common(a.casefold(), b.casefold()) for a, b in zip(_around(text, new), _around(shown, old)))
+            if words or around >= _ALIKE:
+                likeness.append((-(around + (_ALIKE if words else 0)), abs(index - number), index, number))
+    letters, kept = end_phrase_letters(original), {}
+    for _, _, index, number in sorted(likeness):
+        if index not in kept and number not in kept.values():
+            kept[index] = number
+    left = [number for number in range(len(own)) if number not in kept.values()]
+    for index in range(len(found)):
+        if index not in kept and left:
+            kept[index] = left.pop(0)
+    return [letters[kept[index]] if index in kept else None for index in range(len(found))]
+
+
+_ALIKE = 8  # so many equal characters beside two phrases of different words make them one phrase reworded
 
 
 def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> object:
@@ -164,15 +174,11 @@ def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> ob
     if not found:
         return typed
     own = end_phrase_letters(original)
-    if len(own) == len(found):
-        letters: list[str] = own
-    else:
-        default = "Б" if native_b or "Б" in own else LEGACY_B
-        kept = _kept_letters(typed, str(original), found) if own else [None] * len(found)
-        letters = [letter or default for letter in kept]
+    default = "Б" if native_b or "Б" in own else LEGACY_B
+    letters = _letters_for(typed, str(original)) if own else [None] * len(found)
     parts, last = [], 0
     for match, letter in zip(found, letters):
-        parts += [typed[last:match.start("letter")], letter]
+        parts += [typed[last:match.start("letter")], letter or default]
         last = match.end("letter")
     return "".join(parts) + typed[last:]
 

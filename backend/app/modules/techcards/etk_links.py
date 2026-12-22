@@ -38,9 +38,7 @@ FREE_END = "хвост"
 _CONNECTOR_OP = re.compile(r"^(?:prsTerm|insTerm|solderConn)([AB])(\d+)$")
 _OP_PRIORITY = {"insTerm": 0, "solderConn": 1, "prsTerm": 2}
 _SIDE_RU = {"A": "А", "B": "В"}
-# An end key's side by its head. Keys are «А1» / «В1» (they stay identifiers in a card with `endLetters` too); «Б» is read as
-# side B as well, so a key written with the name's letter is never dropped or a KeyError.
-_SIDE_OF_KEY = {"А": "A", "В": "B", "Б": "B"}
+_SIDE_OF_KEY = {"А": "A", "В": "B"}
 _SPLICE_LABEL = re.compile(
     r"^Сростки\s+(?!—)(.+?)(?:\s+(?:опрессовкой гильзой|ленточным обжимом|ультразвуковой сваркой))?\s+—\s")
 _REST_BRANCH = "остальные"
@@ -181,6 +179,8 @@ class _Links:
         if self.pinout:
             for end in _list(self.pinout.get("ends")):
                 key = _text(_map(end).get("end"))
+                if key.startswith("Б"):
+                    key = "В" + key[1:]  # an end KEY says «В» in every card: a name «Б1» written as one is the same end
                 if not key or key[0] not in _SIDE_OF_KEY:
                     continue
                 for wire in _list(_map(end).get("wires")):
