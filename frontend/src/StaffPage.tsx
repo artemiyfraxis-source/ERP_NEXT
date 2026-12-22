@@ -67,7 +67,7 @@ const draftChanged = (draft: Draft, initial: Draft) => (Object.keys(draft) as (k
 /** Tooltips that keep the two things apart: the access level drives permissions, the position is a personnel fact. */
 const LEVEL_HINT = "что сотрудник может открывать и править в ERP; должность — в блоке «Кадры»";
 const LEVEL_LOCKED_HINT = "Уровень «Суперадминистратор» выдаёт и снимает только суперадминистратор";
-const SECRETS_LOCKED_HINT = "меняет только суперадминистратор";
+const SECRETS_LOCKED_HINT = "меняет суперадминистратор";
 const SITE_HINT = "ЦАР / ЖУК — площадка, на которой работает сотрудник; пусто — все площадки";
 const SHOP_WORKER_HINT = "Исполнитель операций в цеху: ему назначают задания производства";
 const SITE_MASTER_HINT = "Руководит монтажниками площадки: они видны в его личной карточке";

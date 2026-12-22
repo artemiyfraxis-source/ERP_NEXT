@@ -5,10 +5,11 @@
 .staff-credentials { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .staff-credentials > span { flex: 1 1 auto; user-select: all; }
 /* «Вход: закрыт для новых до 12:22» на ширине ноутбука и планшета — одно слово («частично» / «закрыт»), остальное в
-   подсказке и в вопросе перед снятием: иначе «⋯» с «Снять блокировку входа» уходит за край таблицы. На телефоне строки —
-   карточки, места хватает. */
+   подсказке и в вопросе перед снятием, и поля ячеек на 2 px уже: иначе «⋯» с «Снять блокировку входа» уходит за край
+   таблицы. На телефоне строки — карточки, места хватает. */
 .staff-lock-short { display: none; }
 @media (min-width: 721px) and (max-width: 1500px) {
   .staff-lock-text { display: none; }
   .staff-lock-short { display: inline; }
+  .staff-page .data-table .grid th, .staff-page .data-table .grid td { padding-left: 10px; padding-right: 10px; }
 }

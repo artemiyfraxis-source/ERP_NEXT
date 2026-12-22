@@ -602,8 +602,8 @@ it("in «Режим админа» the password and PIN of a superadministrator 
   expect(screen.getByLabelText("Новый пароль")).toBeDisabled();
   expect(screen.getByLabelText("Новый PIN")).toBeDisabled();
   // The field itself says why: a tooltip is not there on a touch screen.
-  expect(screen.getByLabelText("Новый пароль")).toHaveAttribute("placeholder", "меняет только суперадминистратор");
-  expect(screen.getByLabelText("Новый PIN")).toHaveAttribute("placeholder", "меняет только суперадминистратор");
+  expect(screen.getByLabelText("Новый пароль")).toHaveAttribute("placeholder", "меняет суперадминистратор");
+  expect(screen.getByLabelText("Новый PIN")).toHaveAttribute("placeholder", "меняет суперадминистратор");
   cleanup();
   vi.restoreAllMocks();
   serve(DIRECTORY, () => undefined, ME_SUPERADMIN);
