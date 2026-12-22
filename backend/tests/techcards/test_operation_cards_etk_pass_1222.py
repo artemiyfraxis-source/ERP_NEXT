@@ -1,14 +1,16 @@
 """Карты резки многожильного кабеля CUT_CABLE+1strip / +2strip (docs/data/operation-cards-etk-pass-1222): что видит сборщик
-в ЭТК, строки БД.ОП — копии CUT_COAX, запись, повтор, отказ, откат, ни одной новой ревизии. Кабели и изделия выдуманные."""
+в ЭТК, строки БД.ОП — станок и нормы из CUT_COAX, запись, повтор, отказ, откат, ни одной новой ревизии. Кабели и изделия выдуманные."""
 
 from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -17,11 +19,13 @@ from sqlalchemy import select
 
 from app.modules.references.application import FieldEdit, _edit_in, operation_code
 from app.modules.references.domain import TechOperationTab
-from app.modules.references.infrastructure import EquipmentTemplateToolRow, SqlAlchemyReferencesUnitOfWork
+from app.modules.references.infrastructure import (
+    EquipmentModelRow, EquipmentRecordRow, EquipmentTemplateToolRow, SqlAlchemyReferencesUnitOfWork,
+)
 from app.modules.techcards.etk_builder import EQUIPMENT_ID, build_etk
 from app.modules.techcards.infrastructure import OperationCardTemplateRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import normalize_record_edit
-from app.modules.techcards.td_grades import FITTER, default_grade
+from app.modules.techcards.td_grades import FITTER, default_grade, operation_grade, reference_grades
 from app.modules.techcards.td_sto import sto_defect, sto_section
 from app.shared.persistence import AuditEventRow, Base
 from app.workflows.etk_refresh import run_refresh
@@ -189,12 +193,13 @@ def test_dry_run_writes_nothing_apply_adds_two_cards_and_two_rows_and_touches_no
     assert set(now_rows) - set(rows) == set(CODES) == set(now_cards) - set(cards)
     assert {code: row.fields for code, row in now_rows.items() if code in rows} == {code: row.fields for code, row in rows.items()}
     assert {code: card for code, card in now_cards.items() if code in cards} == cards
-    # Нормы (и все прочие ячейки) — строки CUT_COAX: патч пересборки требует их равенства.
+    # Нормы, станок и узлы — строки CUT_COAX: патч пересборки требует их равенства.
     seconds = {"CUT_CABLE+1strip": ("8,00", "1200", "8,00"), "CUT_CABLE+2strip": ("10,50", "1200", "10,50")}
     for code in CODES:
         fields, coax = now_rows[code].fields, rows[COAX[code]].fields
         assert tuple(fields[key] for key in ("Время Операции", "Время подготовки, сек", "Время машины, сек/оп; сек/м")) == seconds[code]
-        assert {key for key in fields if fields[key] != coax[key]} == {"Номер", "Название", "opNumber", "opName"}
+        assert {key for key in fields if fields[key] != coax[key]} == {"Номер", "Название", "opNumber", "opName", "Инструкция", "Отказы"}
+        assert fields["Инструкция"] == fields["Отказы"] == ""
         assert fields["opName"] == "Резка с разделкой многожильного кабеля"
         assert [fields[key] for key in ("tOp", "tPrep", "tMachine")] == [coax[key] for key in ("tOp", "tPrep", "tMachine")]
     with shop() as session:
@@ -223,6 +228,66 @@ def test_no_issued_card_gets_a_revision(shop):
     report = run_refresh(shop, now=T1, everything=True)
     assert report.count("revised", "refreshed", "conflict", "failed") == 0, report.text()
     assert _row(shop).document == before and _row(shop).revision == 1
+
+
+def _refused_as_it_was(sessions, match: str) -> None:  # noqa: F811
+    before = _snapshot(sessions)
+    with pytest.raises(SCRIPT.Refused, match=match):
+        _run(sessions)
+    assert _snapshot(sessions) == before
+
+
+@pytest.mark.parametrize("card_left", [True, False])
+def test_an_archived_code_refuses_even_when_its_row_is_the_one_the_script_writes(shop, card_left):
+    from app.workflows.operation_archive import ArchiveCommand, set_archived
+    _run(shop)
+    if not card_left:  # карту удалили, строка — та самая: без сверки с архивом карта встала бы рядом с ней
+        with _uow(shop) as uow:
+            uow.session.delete(uow.session.get(OperationCardTemplateRow, _cards(shop)[CODES[1]][0]))
+            uow.commit()
+    set_archived(ArchiveCommand(CODES[1], "не режем", SCRIPT.actor("Технолог"), T0, archive=True), _uow(shop))
+    _refused_as_it_was(shop, re.escape(CODES[1]) + ": операция в архиве")
+
+
+def test_only_the_machine_and_the_norms_come_from_the_coax_row(shop):
+    """Профессия, разряд и свои столбцы владельца в строке CUT_COAX — не многожильного кабеля: не берутся и названы в прогоне."""
+    with _uow(shop) as uow:
+        row = next(row for row in uow.tech_operations.list(tab=OP, query="", limit=100_000) if operation_code(row.fields) == "CUT_COAX+2strip")
+        uow.tech_operations.save(replace(row, fields={**row.fields, "Профессия": "Радиомонтажник", "opProfession": "Радиомонтажник",
+                                                      "Разряд": "4", "opGrade": "4", "Программа": "RG-316"}))
+        uow.commit()
+    result = _run(shop)
+    fields = _rows(shop)[CODES[1]].fields
+    assert [fields.get(key) or "" for key in ("Профессия", "opProfession", "Разряд", "opGrade", "Программа")] == [""] * 5
+    assert operation_grade(CODES[1], reference_grades([fields])) == {"profession": FITTER, "grade": "2", "source": "по умолчанию"}
+    taken, left = next(line for line in result["said"] if line.startswith(CODES[1])).split("\n")
+    for cell in ("Машина = BZW-50X/", "Время Операции = 10,50", "Время подготовки, сек = 1200", "Скорость проката, сек/м = 3"):
+        assert cell in taken
+    assert "Разряд = 4" in left and "Профессия = Радиомонтажник" in left and "Программа = RG-316" in left
+
+
+@pytest.mark.parametrize("number", ["ОБ.094", "ОБ.095"])
+def test_another_model_under_the_inventory_number_refuses(shop, number):
+    with _uow(shop) as uow:
+        unit = next(unit for unit in uow.session.scalars(select(EquipmentRecordRow)) if unit.fields.get("Инв. номер") == number)
+        uow.session.get(EquipmentModelRow, unit.equipment_model_id).article = "BZW-60"
+        unit.fields = {**unit.fields, "Артикул": "BZW-60"}
+        uow.commit()
+    _refused_as_it_was(shop, f"{re.escape(number)} в БД.ОБ — «BZW-60")
+
+
+def test_links_added_alone_are_rolled_back_too(shop):
+    _run(shop)
+    with _uow(shop) as uow:
+        for link in uow.session.scalars(select(EquipmentTemplateToolRow).where(
+                EquipmentTemplateToolRow.template_id == _cards(shop)[CODES[0]][0])):
+            uow.session.delete(link)
+        uow.commit()
+    before = (_rows(shop), _cards(shop), _links(shop))
+    result = _run(shop)
+    assert result["machines"] == [CODES[0]] and result["cards"] == result["rows"] == [] and result["kept"] == [CODES[1]]
+    assert _rollback(shop, result["rollback"]) == {"cards_deleted": [], "rows_deleted": [], "machines_deleted": [CODES[0]]}
+    assert (_rows(shop), _cards(shop), _links(shop)) == before
 
 
 @pytest.mark.parametrize("case", ["norm", "card", "row", "machine"])
@@ -256,9 +321,9 @@ def test_an_unexpected_base_refuses_the_whole_write(shop, case):
 def test_rollback_removes_what_was_written_and_nothing_else(shop):
     rows, cards, links = _rows(shop), _cards(shop), _links(shop)
     data = _run(shop)["rollback"]
-    assert _rollback(shop, data) == {"cards_deleted": CODES, "rows_deleted": CODES}
+    assert _rollback(shop, data) == {"cards_deleted": CODES, "rows_deleted": CODES, "machines_deleted": CODES}
     assert (_rows(shop), _cards(shop), _links(shop)) == (rows, cards, links)
-    assert _rollback(shop, data) == {"cards_deleted": [], "rows_deleted": []}
+    assert _rollback(shop, data) == {"cards_deleted": [], "rows_deleted": [], "machines_deleted": []}
 
 
 @pytest.mark.parametrize("case", ["edited card", "edited row", "used in a card"])
@@ -296,6 +361,8 @@ def test_the_command_dry_apply_repeat_and_rollback(shop, tmp_path, monkeypatch, 
     def counted() -> str:
         return subprocess.run([sys.executable, str(FOLDER / "check.py")], capture_output=True, encoding="utf-8", check=True).stdout
 
+    assert SCRIPT.main(["--apply", "--rollback-out", str(tmp_path / "нет" / "rb.json")]) == 2  # некуда писать — отказ до записи
+    assert "в эту папку нельзя записать" in capsys.readouterr().out
     before = counted()
     assert "CUT_CABLE+2strip: карт 0, = payload: нет, станков 0" in before
     code, said = run()
@@ -309,10 +376,41 @@ def test_the_command_dry_apply_repeat_and_rollback(shop, tmp_path, monkeypatch, 
     after = counted()
     assert "CUT_CABLE+1strip: карт 1, = payload: да, станков 2" in after and "CUT_CABLE+2strip: карт 1, = payload: да, станков 2" in after
     assert after.splitlines()[1] == before.splitlines()[1]  # хеши прежних карт и строк
+    assert re.search(r"запросов пересчёта ЭТК в очереди: [1-9]", after)  # запись ставит пересчёт
     assert "уже есть: 2" in run()[1]
+    assert run("--apply", "--rollback-out", str(saved))[0] == 2  # прежний файл отката не перезаписывается
+    with sqlite3.connect(tmp_path / "copy.db") as database:  # пропали только привязки станков: пишется и файл отката
+        database.execute("delete from equipment_template_tools where inventory_number = 'ОБ.095' and template_id in "
+                         "(select id from techcard_operation_templates where code = 'CUT_CABLE+1strip')")
+    code, said = run("--apply", "--rollback-out", str(tmp_path / "links.json"))
+    links = json.loads((tmp_path / "links.json").read_text(encoding="utf-8"))
+    assert code == 0 and "станки привязаны: 1 — CUT_CABLE+1strip" in said
+    assert links["cards"] == links["rows"] == {} and len(links["machines"]["CUT_CABLE+1strip"]) == 1
+    assert counted() == after
     assert run("--rollback", str(saved))[0] == 0 and counted() == after  # откат тоже сначала пробный
     code, said = run("--rollback", str(saved), "--apply")
     assert code == 0 and "карт удалено: 2" in said and counted() == before
+
+
+def test_in_a_container_the_rollback_file_goes_only_to_a_mounted_folder(tmp_path, monkeypatch):
+    mounted = tmp_path / "import"
+    (mounted / "sub").mkdir(parents=True)
+    monkeypatch.setattr(SCRIPT.os.path, "ismount", lambda path: Path(path) == mounted)
+    real = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, **more: True if self == Path("/.dockerenv") else real(self, **more))
+    assert "пропадёт вместе с контейнером" in SCRIPT.path_problem(tmp_path / "rb.json")
+    assert SCRIPT.path_problem(mounted / "rb.json") == SCRIPT.path_problem(mounted / "sub" / "rb.json") == ""
+
+
+def test_a_rollback_file_that_cannot_be_written_stops_the_write(shop, tmp_path, monkeypatch, capsys):
+    with shop.kw["bind"].connect() as source:
+        source.connection.driver_connection.execute(f"VACUUM INTO '{(tmp_path / 'copy.db').as_posix()}'")
+    monkeypatch.setenv("ERP_DATABASE_URL", f"sqlite+pysqlite:///{(tmp_path / 'copy.db').as_posix()}")
+    monkeypatch.setattr(SCRIPT, "path_problem", lambda path: "")  # папка была, а при записи её уже нет
+    assert SCRIPT.main(["--apply", "--rollback-out", str(tmp_path / "нет" / "rb.json")]) == 2
+    assert "ОТКАЗ: файл отката" in capsys.readouterr().out
+    with sqlite3.connect(tmp_path / "copy.db") as database:
+        assert database.execute("select count(*) from techcard_operation_templates where code like 'CUT_CABLE%'").fetchone() == (0,)
 
 
 def test_files_have_lf_line_endings():

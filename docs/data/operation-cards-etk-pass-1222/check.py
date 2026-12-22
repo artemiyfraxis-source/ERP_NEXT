@@ -4,7 +4,7 @@
 
 Записано верно: карт и строк стало на 2 больше, оба хеша прежних — те же, что до записи, у обеих карт «= payload: да» и станков 2,
 нормы новых строк равны строкам CUT_COAX, ЭТК с новыми кодами — 0 (до патча «cable-card» пересборки выданных ЭТК).
-«Многожильный кабель на карте коаксиала» — сколько операций ждут этого патча.
+«Многожильный кабель на карте коаксиала» — сколько операций ждут этого патча. «Запросов пересчёта ЭТК в очереди» — патч запускать, когда 0.
 """
 
 import hashlib
@@ -70,3 +70,5 @@ with create_engine(os.environ["ERP_DATABASE_URL"]).connect() as db:
             waiting += sum(str(op.get("code") or "").startswith("CUT_COAX+") and source.get("type") == "cutWireStrip" and _cores(source)
                            for op, source in zip(operations, recipe))
     print(f"ЭТК с новыми картами: {new} | многожильный кабель на карте коаксиала: {waiting} операций")
+    queue = db.execute(text("select count(*) from techcard_refresh_requests where processed_at is null")).scalar()
+    print(f"запросов пересчёта ЭТК в очереди: {queue}")
