@@ -45,6 +45,7 @@ them by absolute path.
   D days to the reset, today's budget is N/D. Measured 10.12: 8–9 agents (several on Opus) burn ~5 % of the week per
   hour; 08.12 ~40 concurrent agents burnt the 5-hour limit in 1 h 45 min. Start lanes while the day's budget holds;
   when it is tight, Opus only where a mistake is expensive. Tell the owner the forecast when the burn rate changes.
+  When the budget is tight: at most 3 agents, and no walk or polish lanes while the owner's priority lane needs the budget.
 - Batch notifications instead of a tool round each. Long waits (CI, release) run in the background.
 - CI is one shared queue (17 jobs; the gate moves to self-hosted runners under a separate restricted account once the
   repo variable `CI_RUNNER` is set — until then the hosted queue): drafts run nothing; ready PRs in the order you will
@@ -103,7 +104,7 @@ them by absolute path.
   old type (`string → null` broke «Данные отправок», release 92).
 - Screen PRs: open every after-shot yourself and judge «how would a person work here» — distance from data to its
   action, below the fold, vague names, cut text; send findings to the worker. Reviewer approval does not replace it
-  (owner 10.12: «нейрослоп заменится на нейрослоп»).
+  (owner 10.12: «нейрослоп заменится на нейрослоп»). Give the owner a gallery link per window.
 - Before a release that changes a read model or a screen:
   `bash <main checkout>/../erp-tools/look/stand/look-pr.sh <PR> <section>…` on a production copy (shots stay outside
   the repo), open EVERY tab that reads a changed field, collect page errors (pattern
@@ -113,8 +114,8 @@ them by absolute path.
 
 ## Merge and release
 1. Review clean → `gh pr ready <N>` → wait in the background → `scripts/ops/pr-gate.sh <N>` (exit 0 only when every
-   job of the newest `check.yml` run on the current head is SUCCESS; skipped is not green — a draft's run is all
-   SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
+   job of the newest `pull_request` run of `check.yml` on the current head is SUCCESS; manual runs do not count;
+   skipped is not green — a draft's run is all SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
    carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
 2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
    from memory. The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.

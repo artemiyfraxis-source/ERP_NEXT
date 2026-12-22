@@ -571,7 +571,7 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
   // `frame` (a list of 20 rows and more): a column empty in every row is neither shown nor offered in «Колонки», a column
   // filled in less than 5 % of the rows is hidden by default (still in «Колонки»); supply columns (поставщик, цена,
-  // ссылка) only go when empty (owner 23.10, sparse-columns-are-junk). Measured once per rows and column set; the
+  // ссылка) only go when empty (owner 23.10, memory module-reference-db). Measured once per rows and column set; the
   // record's name column and action columns (`export: false`) always stay. A short list says little by its gaps.
   const columnSig = columnsIn.map((column) => `${column.key}\u0001${column.title}\u0001${column.hidden ? 1 : 0}`).join("\u0002");
   const sparse = useMemo(() => {

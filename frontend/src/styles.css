@@ -5717,7 +5717,11 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-halves p { margin: 0; }
 .vna-bench-fmax input { width: 120px; font-variant-numeric: tabular-nums; }
 .vna-bench-chain label.vna-bench-check { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-bottom: 8px; font-size: 13px; color: var(--foreground); }
-.vna-bench-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.vna-bench-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.vna-label-failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 0; }
+.vna-label-failed > span { min-width: 0; }
+.vna-label-failed > button { flex: none; }
+.vna-bench .vna-bench-recorded > button, .vna-bench .vna-label-failed > button { min-height: 44px; }
 .vna-bench-body { display: grid; gap: 12px; min-width: 0; }
 .vna-bench-target > button, .vna-bench-result > button, .vna-bench-start > button { justify-self: start; }
 @media (max-width: 1100px) { .vna-bench-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; } .vna-bench-steps li:nth-child(3) { border-left: 0; padding-left: 0; } }
