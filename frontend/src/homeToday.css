@@ -2,7 +2,10 @@
 .home-today .home-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 0 16px; }
 .home-today .home-head h1 { margin: 0; font-size: 22px; }
 .home-today .home-head .muted { font-size: 14px; }
-.home-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 16px; align-items: start; }
+/* 27": дела — до 1440px (кнопка не уезжает от предмета), уведомления — до 500px; ноутбук — уведомлениям меньше. */
+.home-grid { display: grid; grid-template-columns: minmax(0, 1440px) minmax(320px, 500px); gap: 16px; align-items: start; }
+@media (max-width: 2100px) { .home-grid { grid-template-columns: minmax(0, 1fr) 400px; } }
+@media (max-width: 1500px) { .home-grid { grid-template-columns: minmax(0, 1fr) 280px; } }
 .home-main, .home-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .home-today .panel + .panel { margin-top: 0; }
 .home-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
@@ -11,19 +14,34 @@
 .home-panel-head .link-button { padding: 0; font-size: 13px; }
 .home-count { padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 
-.home-deeds-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.home-deeds-table th, .home-deeds-table td { padding: 8px 12px; text-align: left; vertical-align: middle; }
+.home-deeds-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.home-deeds-table th, .home-deeds-table td { padding: 6px 12px; border-bottom: 0; text-align: left; vertical-align: middle; white-space: normal; }
 .home-deeds-table thead th { color: var(--muted-foreground); font-size: 12px; font-weight: 500; border-bottom: 1px solid var(--border); }
-.home-deeds-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.home-deeds-table thead th:nth-child(1) { width: 200px; }
+.home-deeds-table thead th:nth-child(2) { width: 27%; }
+.home-deeds-table thead th:nth-child(4) { width: 66px; }
+.home-deeds-table thead th:nth-child(5) { width: 156px; }
 .home-deeds-table .home-group th { padding: 6px 12px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; background: var(--accent); border-top: 1px solid var(--border); }
-.home-deed { cursor: pointer; border-top: 1px solid var(--border); }
+.home-deed { cursor: pointer; }
+.home-deed td { border-top: 1px solid var(--border); }
 .home-deed:hover { background: color-mix(in srgb, var(--primary) 6%, transparent); }
-.home-deed-label { font-weight: 600; white-space: nowrap; }
-.home-deed-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.home-deed-hint { max-width: 0; width: 45%; color: var(--fg-gray-7); }
-.home-deed-hint-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: normal; line-height: 1.3; }
-.home-deed-action { width: 1%; text-align: right; }
-.home-deed-action button { min-width: 96px; }
+.home-deed-label { font-weight: 600; }
+/* Второй и третий предмет того же дела: слово уже сказано строкой выше (для чтения с экрана оно остаётся). */
+.home-deed.again .home-deed-label { border-top-color: transparent; }
+.home-deed.again .home-deed-label span { opacity: 0; }
+.home-deed-object { font-weight: 600; overflow-wrap: anywhere; }
+.home-deeds-table .home-deed-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.home-deed-detail { color: var(--fg-gray-7); }
+.home-deed-detail span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.35; }
+/* «Ждём»: делать нечего — тише остальных и без кнопки. */
+.home-deed.waits .home-deed-label, .home-deed.waits .home-deed-object { color: var(--muted-foreground); font-weight: 400; }
+.home-deed.waits .link-button { padding: 0; color: inherit; font-size: inherit; text-align: left; }
+.home-deed-action { text-align: right; }
+.home-deed-action button { width: 100%; padding-inline: 8px; }
+.home-deed-all td { border: 0; padding-top: 0; padding-bottom: 6px; }
+.home-deed-all .link-button { padding: 2px 0; font-size: 12px; }
+.home-deeds > .error-banner { margin: 12px 16px; }
+.home-group-failed .error-banner { margin: 4px 0; }
 .home-deeds-foot { margin: 0; padding: 8px 16px 12px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; }
 .home-deeds-help { margin: 0; padding: 14px 16px 6px; border-top: 1px solid var(--border); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .home-deeds-pending { margin: 0; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 13px; }
@@ -51,33 +69,40 @@
 .home-notes-list li.read .home-note-title { font-weight: 400; }
 .home-note-time { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .home-note-link { grid-column: 1 / -1; color: var(--primary); font-size: 12px; }
+.home-note-more { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 12px; }
 .home-note-body { grid-column: 1 / -1; color: var(--fg-gray-7); font-size: 12px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
+@media (max-width: 1500px) {
+  .home-deeds-table th, .home-deeds-table td, .home-deeds-table .home-group th { padding-inline: 8px; }
+  .home-deeds-table thead th:nth-child(1) { width: 170px; }
+  .home-deeds-table thead th:nth-child(2) { width: 22%; }
+  .home-deeds-table thead th:nth-child(4) { width: 54px; }
+  .home-deeds-table thead th:nth-child(5) { width: 136px; }
+}
 @media (max-width: 1100px) {
   .home-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
-  .home-deeds-table thead { display: none; }
-  .home-deed-hint { display: none; }
   .home-op { flex-direction: column; align-items: stretch; }
 }
 @media (pointer: coarse) {
-  .home-deed-action button, .home-notes-list button { min-height: 44px; }
+  .home-deed-action button, .home-notes-list button, .home-deeds-table .link-button { min-height: 44px; }
   .home-op-actions button { min-height: 48px; }
 }
 
-/* Телефон: строка дела читается без боковой прокрутки — «Что сделать» и «Сколько» в первой строке, «Срок» и «Что именно»
-   ниже, кнопка строки на всю ширину (≥44 px). Действие остаётся в строке. */
+/* Телефон: строка дела — «что сделать» и срок в первой строке, предмет и подробности ниже, кнопка на всю ширину (≥44px). */
 @media (max-width: 640px) {
   .home-deeds-table, .home-deeds-table tbody, .home-deeds-table tr, .home-deeds-table th, .home-deeds-table td { display: block; }
   .home-deeds-table thead { display: none; }
-  .home-deeds-table .home-group th { padding: 6px 12px; }
-  .home-deeds-table .home-deed { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 12px; }
-  .home-deeds-table .home-deed td { padding: 0; border: 0; }
-  .home-deed-label { white-space: normal; }
-  .home-deeds-table .home-deed .num { text-align: right; }
-  .home-deed-date, .home-deed-hint, .home-deed-action { grid-column: 1 / -1; }
-  .home-deed-hint { max-width: none; width: auto; }
-  .home-deed-action { width: auto; margin-top: 8px; }
+  .home-deeds-table .home-deed { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 12px; border-top: 1px solid var(--border); }
+  .home-deeds-table .home-deed td, .home-deeds-table .home-deed-all td { padding: 0; border: 0; }
+  .home-deeds-table .home-deed.again .home-deed-label span { opacity: 1; }
+  .home-deed-label { grid-area: 1 / 1; font-weight: 400; color: var(--muted-foreground); }
+  .home-deed-date { grid-area: 1 / 2; }
+  .home-deed-object, .home-deed-detail, .home-deed-action { grid-column: 1 / -1; }
+  .home-deed-detail:has(span:empty) { display: none; }
+  .home-deed-action { margin-top: 8px; }
   .home-deed-action button { width: 100%; min-height: 44px; }
+  .home-deeds-table .home-deed-all { padding: 0 12px 8px; }
+  .home-deed-all .link-button { min-height: 44px; }
 }
