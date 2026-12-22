@@ -16,7 +16,8 @@ The machine card («Настройки» part):
 - `POST /api/production/machines/card/{ОБ}/correction` (edit) — after a trial Слава says which case it is (owner 19.11):
   `machine` «станок режет не так» → the machine's stored offset of that parameter (ETK unchanged); `etk` «размер в ЭТК
   неверный» → a new revision of every issued ETK of the job with reason «правка наладчика: …», the technologist is
-  notified (not asked); `both`. Each correction is journaled on the machine. `measured` without `offset` → the server
+  notified (not asked); `both` — the machine part first; an ETK someone else saved at that moment → 409, any other fault
+  → 500, both saying what is saved. Each correction is journaled on the machine. `measured` without `offset` → the server
   computes the offset from the machine's live value (offset = на станке − получилось); `seen` — the live value the card
   showed: 409 when the machine holds another one now, 409 while a parameter write is open on the machine; response
   `{offset, etk, written, measured}`. Length instead requires measured + seen and queues D658 / D600.6, returning
@@ -39,7 +40,9 @@ The command runner on the machine PC (`tools/machine-agent/ob019-writer.ps1`, to
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from hashlib import sha256
@@ -51,6 +54,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.equipment_setup.recipe_infrastructure import SqlAlchemyRecipes
 from app.modules.equipment_setup.recipes import (OB019_SPEED_PARAMETERS, EtkNominal, latest_for_wire, ob019_proposal, recipe_holds, recipe_wire,
@@ -76,6 +80,7 @@ from .machines_api import Bridge, Reader, _inventory, machine_site
 from .ob019_marking import group_laser_mark, marking_plan
 from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choices, group_nominal, wire_label
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
@@ -792,12 +797,39 @@ def _etk_targets(factory, card_ids: list[UUID], parameter: str) -> list[tuple]:
     return found
 
 
+ETK_FAILED = "При записи размера в ЭТК произошла ошибка сервера — повторите; если не поможет, сообщите администратору ERP."
+
+
+@contextmanager
+def _saved_before_the_etk(results: list[dict | None]):
+    """The machine part is committed before the ETK revisions. When an ETK then fails, for whatever reason, the answer says
+    what of this request is saved: else the setter takes it for «nothing saved» and measures the trial again."""
+    try:
+        yield
+    except Exception as error:
+        items = [item for item in results if item]
+        saved = ["поправка станка сохранена"] if any(item["offset"] is not None for item in items) else []
+        if any("command" in item for item in items):  # the length pulse waits for the machine PC
+            saved.append("поправка длины в очереди на станок")
+        saved += [f"ЭТК {entry['project']} исправлена (ревизия {entry['revision']})" for item in items for entry in item["etk"]]
+        if not saved:
+            raise
+        status, detail = 500, ETK_FAILED
+        if isinstance(error, HTTPException):
+            status, detail = error.status_code, error.detail
+        else:
+            log.error("machine correction: the ETK failed after the machine part was saved", exc_info=error)
+        text = ", ".join(saved)
+        raise HTTPException(status, f"{text[0].upper()}{text[1:]}. {detail}") from error
+
+
 def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, value: Decimal, note: str,
-                 principal: Principal, inventory: str, equipment_id: UUID, now: datetime) -> list[dict]:
+                 principal: Principal, inventory: str, equipment_id: UUID, now: datetime, done: list[dict]) -> None:
+    """The setter's size as a revision of every ETK of the job. `done` is filled as it goes: what is saved stays known
+    when a later card refuses."""
     factory = _etk_factory(request)
     side = ETK_SIDES[parameter]
     label = rules.OB019_FIELDS[parameter].label.lower()
-    done = []
     for card, operation in _etk_targets(factory, card_ids, parameter):
         strip = dict(operation["fields"]["strip"])
         old = str(strip.get("len" + side.upper()) or "")
@@ -820,8 +852,15 @@ def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, valu
                 journal=(journal,)), factory())
         except TechcardValidationError as error:
             raise HTTPException(409, f"ЭТК {card.project}: {error}") from error
+        except (StaleDataError, IntegrityError) as error:
+            from .manual_job_stock import is_unique_violation  # here: that module imports this one
+
+            if isinstance(error, IntegrityError) and not is_unique_violation(error):
+                raise  # a CHECK / FK refusal is a fault, not someone's edit
+            # A technologist saved the same ETK at the same moment: its version or its next revision number is taken.
+            raise HTTPException(409, f"ЭТК {card.project} только что изменена другим сотрудником — размер в неё не "
+                                     "записан. Исправьте размер в ЭТК ещё раз.") from error
         done.append({"card_id": str(updated.id), "project": updated.project, "revision": updated.revision})
-    return done
 
 
 STALE_LIVE = "Нет свежих данных со станка — повторите, когда станок на связи"
@@ -946,18 +985,19 @@ def correction(inventory: str, payload: CorrectionPayload, request: Request, pri
     what the machine holds now: it cuts with a constant error e = M − W, the wanted value is W' = N − e = N + (W − M),
     and W' = N + offset' → offset' = W − M — independent of the nominal and of the old offset, so a hand edit on the
     panel or a repeated trial without a new transfer give the right offset, not a doubled one. An explicit `offset`
-    (manual entry) wins. The ETK size and the job's cards are checked before anything is committed, as in the batch:
-    a refused ETK never leaves the machine's offset changed on its own."""
+    (manual entry) wins. The ETK size and the job's cards are checked before anything is committed, as in the batch: an
+    ETK that cannot take the size never leaves the machine's offset changed on its own. An ETK someone saved at the same
+    moment does — the offset is committed by then — and the refusal says so (`_saved_before_the_etk`)."""
     _check_etk(request, factory, [payload])
     with factory() as uow:
         link = _link(uow.session, inventory)
         result, card_ids = _apply_correction(uow, link, payload, principal, now)
         uow.commit()
     if card_ids:
-        result["etk"] = _correct_etk(request, card_ids=card_ids, parameter=payload.parameter,
-                                     value=_etk_value(payload), note=_note(payload, _measured(payload)),
-                                     principal=principal, inventory=link.inventory_number,
-                                     equipment_id=link.equipment_id, now=now)
+        with _saved_before_the_etk([result]):
+            _correct_etk(request, card_ids=card_ids, parameter=payload.parameter, value=_etk_value(payload),
+                         note=_note(payload, _measured(payload)), principal=principal, inventory=link.inventory_number,
+                         equipment_id=link.equipment_id, now=now, done=result["etk"])
     return result
 
 
@@ -989,7 +1029,7 @@ def corrections(inventory: str, payload: CorrectionsPayload, request: Request, p
     card showed, fresh machine data, no open write, the ETK sizes and cards — inside one unit of work before anything
     is committed; one refusal (the single route's code and text) saves none. Strip and other offsets first, the length
     pulse last (a queued pulse is an open write the offsets would refuse); the ETK revisions are built after the commit and
-    can fail on their own without undoing the saved corrections."""
+    can fail on their own without undoing the saved corrections — the refusal names what is saved."""
     items = payload.items
     if len({item.parameter for item in items}) != len(items):
         raise HTTPException(422, ONE_PER_PARAMETER)
@@ -1004,11 +1044,12 @@ def corrections(inventory: str, payload: CorrectionsPayload, request: Request, p
             if card_ids:
                 etk.append((index, card_ids, _etk_value(items[index])))
         uow.commit()
-    for index, card_ids, value in etk:
-        item = items[index]
-        results[index]["etk"] = _correct_etk(request, card_ids=card_ids, parameter=item.parameter, value=value,
-                                             note=_note(item, _measured(item)), principal=principal,
-                                             inventory=link.inventory_number, equipment_id=link.equipment_id, now=now)
+    with _saved_before_the_etk(results):
+        for index, card_ids, value in etk:
+            item = items[index]
+            _correct_etk(request, card_ids=card_ids, parameter=item.parameter, value=value,
+                         note=_note(item, _measured(item)), principal=principal, inventory=link.inventory_number,
+                         equipment_id=link.equipment_id, now=now, done=results[index]["etk"])
     return {"items": results}
 
 

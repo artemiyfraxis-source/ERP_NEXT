@@ -31,7 +31,8 @@ from tests.production.test_arinst_session_protocol import receipt
 from tests.production.test_rf_kit_characterization import provenance
 from tests.workflows.test_arinst_bench_api import action as arinst_action, env as arinst_env, poll, ready, send  # noqa: F401
 from tests.workflows.test_arinst_bench_api import post as arinst_post, state as arinst_state
-from tests.workflows.test_vna_bench_api import Agent, env as bench_env, grid, port, post, session_path, state, touchstone  # noqa: F401
+from tests.workflows.test_vna_bench_api import (Agent, env as bench_env, grid, port, post, retry, session_path, state,  # noqa: F401
+                                                touchstone)
 from tests.workflows.test_vna_bench_api import calibrate as calibrate_adapter_session
 from tests.workflows.test_vna_bench_failures import HUNG, NOT_SENT, fail, heal
 
@@ -453,12 +454,40 @@ def test_a_kit_connection_is_counted_once(env, subject, failure, then):
         env["stub"].drive()
         assert state(env)["session"] is None
     else:
-        view = sweep(env, view, network, body) if then == "again" else act(env, view, "/retry")
+        view = sweep(env, view, network, body) if then == "again" else retry(env, view)
         env["stub"].drive()
         view = state(env)
         assert view["session"]["state"] == "ready" and not view["session"]["error"], view["session"]["error"]
         assert len(labels(env, view)[1]["characterization"]["captures"]) == (3 if subject == "piece on a fixture" else 1)
     assert delta() == once
+
+
+def test_a_lost_piece_is_repeated_only_while_the_screen_shows_it_through_the_same_fixture(env):
+    """The next piece is screwed on and «Повторить» pressed: its curve would become the characteristic of the lost one."""
+    view = open_kit_session(env)
+    fa, fb = str(env["ids"]["fa"]), str(env["ids"]["fb"])
+    for key in ("fa", "fb"):
+        view = sweep(env, view, fixture_networks()[key], {"fixture_id": str(env["ids"][key])})
+    (network, body), _ = connected(env, view, "piece on a fixture")
+    label = {p["id"]: p["label"] for p in view["session"]["characterization"]["pieces"]}
+    lost, other = body["standard_id"], env["pieces"][("SHORT", "male")]
+    fail(env, "capture", HUNG, times=1)
+    view = sweep(env, view, network, body)
+    heal(env)
+    failure = view["session"]["failure"]
+    number = next(f["number"] for f in view["session"]["characterization"]["fixtures"] if f["instrument_id"] == fa)
+    assert failure["name"] == f"{label[lost]} через {number}" and failure["target"] is None and failure["check_id"] is None
+    assert failure["capture"] == dict(standard_id=lost, fixture_id=None, fixtures=[dict(instrument_id=fa, reversed=False)])
+    before = ends(env)
+    for chosen in (dict(standard_id=other, fixtures=[dict(instrument_id=fa)]), dict(standard_id=lost, fixtures=[dict(instrument_id=fb)]),
+                   dict(standard_id=lost, fixtures=[dict(instrument_id=fa, reversed=True)]), dict(fixture_id=fa)):
+        assert retry(env, view, 409, capture=chosen)["detail"]["code"] == "other_target", chosen
+    assert retry(env, view, 409, capture=None)["detail"]["code"] == "page_outdated"
+    assert ends(env) == before and env["stub"].poll() is None
+    retry(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
 
 
 @pytest.mark.parametrize("refusal", ["temperature", "correction"])
@@ -484,7 +513,7 @@ def test_a_reading_that_refuses_before_the_sweep_does_not_lose_the_connection(en
         view = sweep(env, view, network, body)
         heal(env)
         spoil()
-        act(env, view, "/retry")
+        retry(env, view)
         env["stub"].drive()
         view = state(env)
     # A sweep that never left ERP's PC is repeated without a reading before it — it brings the temperatures itself.

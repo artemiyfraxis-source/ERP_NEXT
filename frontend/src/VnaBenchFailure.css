@@ -7,6 +7,6 @@
 .vna-failure-text summary { width: fit-content; min-height: 24px; cursor: pointer; }
 .vna-failure-text code { display: block; padding: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .vna-failure-act { display: flex; flex-wrap: wrap; gap: 8px 12px; }
-.vna-failure-act button { min-height: 48px; padding: 6px 28px; font-size: 16px; font-weight: 600; }
+.vna-failure-act button { min-height: 48px; max-width: 440px; padding: 6px 28px; font-size: 16px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .vna-failure-act button.secondary { padding: 6px 16px; font-size: 14px; font-weight: 500; }
-@media (max-width: 640px) { .vna-failure-act, .vna-failure-act button { width: 100%; } }
+@media (max-width: 640px) { .vna-failure-act, .vna-failure-act button { width: 100%; max-width: none; } }
