@@ -69,6 +69,7 @@ def by_name(refusal, text):
     (10_000, None, ""), (None, 5, ""), (0, None, ""), (None, None, "")])
 def test_the_limit_th_mating_is_allowed_and_the_next_is_not(used, limit, text):
     assert resource_problem(used, limit) == text
+    assert (limit is None) == (resource_text(used, limit) == "ресурс: предел не задан")   # marked, never refused
     # The registry list («Ресурс исчерпан»), the engines and the stand mean the same thing by the same numbers.
     assert bool(text) == (status_for(used or 0, limit) == "exhausted")
     adapter = vna_stand.Adapter(instrument_id="1", number="ВО.1", faces=(), resource_used=used, resource_limit=limit)
@@ -229,17 +230,6 @@ def test_the_last_allowed_mating_is_measured_and_the_next_one_is_not(bench):  # 
     assert refused == dict(code="adapter_uncharacterized", message="ВО.050: ресурс исчерпан: 5 из 5")
     # Nothing stored is read anew by the rule: the item, its verdict and its sweep are what they were.
     assert state(bench)["session"]["items"][-1] == {**before, "version": state(bench)["session"]["version"]}
-
-
-def test_an_adapter_without_a_stated_resource_is_never_refused(bench):  # noqa: F811
-    with bench["sessions"]() as session:   # no norm of its own, and 3,5 мм has no series norm either
-        bare = RfDetails((port(), port()), "adapter", True, "Паспорт", version=1)
-        RfRepository(session).save(UUID(bench["adapters"]["Y"]), bare)
-        session.commit()
-    worn_to(bench, bench["adapters"]["Y"], 100_000)
-    chain = {**TARGET, "chain1": [bench["adapters"]["Y"]], "chain2": [], "chain_confirmed": True}
-    found = shown(bench, chain)
-    assert found["refusal"] is None and "resource_warnings" not in found
 
 
 def test_a_mating_posted_between_the_plan_and_the_start_is_caught(bench):  # noqa: F811
@@ -474,6 +464,63 @@ def test_an_exhausted_ff_is_captured_itself_but_never_holds_a_piece(kit_env):  #
     assert "low" in pieces(view)[("OPEN", "male")]["captures"]
 
 
+# ---- a card without a limit (coordinator 22.12.2026) -----------------------------------------------------------------
+# Neither its own figure nor a norm's: not judged by its resource, marked for the technical department, never refused.
+
+def _without_limit(env, card_id, *faces, norm_id=""):  # noqa: F811
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        registry.save(card_id, replace(registry.get(card_id), interfaces=faces, norm_id=norm_id, mating_resource=None))
+        session.commit()
+    worn_to(env, card_id, 100_000)
+
+
+def _marked(env, target, number, card_id, port_no):  # noqa: F811
+    """The plan is not refused and marks the link; it is measured, and nothing about the mark is stored."""
+    found = shown(env, target)
+    assert found["refusal"] is None, found["refusal"]
+    assert found["resource_warnings"] == [dict(instrument_id=str(card_id), number=number, port=port_no, used=100_000, limit=None,
+                                               status="unknown", text=f"{number}: ресурс: предел не задан")]
+    press(env, target, found["chain_token"])
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"] and matings(env, UUID(str(card_id))) > 100_000
+    assert "resource_warnings" not in item["plan"] and "предел не задан" not in str(stored(env))
+
+
+def test_an_own_assembly_link_without_a_limit_is_marked_and_measured(bench):  # noqa: F811
+    y = UUID(bench["adapters"]["Y"])
+    _without_limit(bench, y, port(), port())   # no norm at all, and 3,5 мм has no series norm either
+    _marked(bench, {**TARGET, "chain1": [str(y)], "chain2": [], "chain_confirmed": True}, "ВО.050", y, 1)
+    link = declare(bench, 1, [y])["stand"]["links"][0]["links"][0]   # the stand says the same words and stops nothing
+    assert (link["status"]["resource_text"], link["status"]["resource_left"]) == ("ресурс: предел не задан", None)
+
+
+def test_a_si_fixture_without_a_limit_is_marked_and_measured(env):  # noqa: F811
+    """The norm of Планар C50SMNM.2 gives the VSWR and names no cycle count: its file corrects, its matings judge nothing."""
+    calibrate(env)
+    dut = env["ids"]["dut"]
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        rf = registry.get(dut)
+        registry.save(dut, replace(rf, interfaces=(rf.interfaces[0], port("N", male=False)), norm_id="adp1a-n-35"))
+        session.commit()
+    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    _without_limit(env, fixture, port("N"), port("SMA"), norm_id="planar-c50smnm-2")
+    target = dict(kind="instrument", instrument_id=str(dut))
+    suggested = shown(env, target)
+    assert suggested["fixture_suggestion"]["right"] == [dict(instrument_id=str(fixture), reversed=False)]
+    assert suggested["resource_warnings"][0]["status"] == "unknown"
+    _marked(env, {**target, "right": [dict(instrument_id=str(fixture))]}, "СИ.061", fixture, 2)
+
+
+def test_a_kb_adapter_without_a_limit_is_marked_and_measured(env, monkeypatch):  # noqa: F811
+    task_id, adapter_id, _, _, _ = _adapter_assembly(env, monkeypatch)
+    _without_limit(env, adapter_id, port("SMA", male=False), port("N"), norm_id="planar-c50smnm-2")
+    _kb_session(env, task_id)
+    _marked(env, dict(kind="assembly", task_id=str(task_id), position=1), "СИ.020", adapter_id, 1)
+
+
 # ---- the 80 % warning ------------------------------------------------------------------------------------------------
 
 def test_the_warning_comes_with_the_plan_from_80_percent_and_is_never_stored(bench):  # noqa: F811
@@ -482,7 +529,8 @@ def test_the_warning_comes_with_the_plan_from_80_percent_and_is_never_stored(ben
     assert "resource_warnings" not in shown(bench, TARGET)
     mate_on_the_card(bench, adapters["Y"])
     assert shown(bench, TARGET)["resource_warnings"] == [dict(
-        instrument_id=adapters["Y"], number="ВО.050", port=1, used=8, limit=10, text="ВО.050: ресурс: осталось 2 из 10")]
+        instrument_id=adapters["Y"], number="ВО.050", port=1, used=8, limit=10, status="warning",
+        text="ВО.050: ресурс: осталось 2 из 10")]
     press(bench, TARGET)
     bench["stub"].drive()
     assert "resource_warnings" not in str(stored(bench)[2:4])
@@ -494,7 +542,8 @@ def test_the_warning_covers_a_suggested_and_a_chosen_fixture(env):  # noqa: F811
     fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
     worn_to(env, fixture, 4, resource=5)
     target = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
-    text = dict(instrument_id=str(fixture), number="СИ.061", port=2, used=4, limit=5, text="СИ.061: ресурс: осталось 1 из 5")
+    text = dict(instrument_id=str(fixture), number="СИ.061", port=2, used=4, limit=5, status="warning",
+                text="СИ.061: ресурс: осталось 1 из 5")
     assert shown(env, target)["resource_warnings"] == [text]   # the program's own suggestion
     assert shown(env, {**target, "right": [dict(instrument_id=str(fixture))]})["resource_warnings"] == [text]
 

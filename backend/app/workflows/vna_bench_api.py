@@ -3941,16 +3941,19 @@ def _refuse_changed_chain(uow, row, meta: dict, token: str | None) -> None:
 
 
 def _resource_warnings(uow, links) -> list[dict]:
-    """The links of the shown chain that have used 80 % of their mating resource or more (`status_for`): «ВО.050: ресурс:
-    осталось 60 из 500». For the `/plan` answer only — a stored run never carries them."""
+    """The links of the shown chain whose mating resource wants attention, by `status_for`: `warning` — 80 % or more is used
+    («ВО.050: ресурс: осталось 60 из 500»), `unknown` — no limit is set, so nothing judges the link («ВО.009: ресурс: предел
+    не задан», for the technical department). Neither stops a measurement. For the `/plan` answer only — a stored run
+    never carries them."""
     usage = MatingRepository(uow.session).usage([UUID(one["instrument_id"]) for one in links])
     found = []
     for one in links:
         used, limit = usage[UUID(one["instrument_id"])]
-        if status_for(used, limit) == "warning":
+        status = status_for(used, limit)
+        if status in ("warning", "unknown"):
             number = uow.session.get(ProductionInstrumentRow, UUID(one["instrument_id"])).inventory_number
             found.append(dict(instrument_id=one["instrument_id"], number=number, port=one["port"], used=used, limit=limit,
-                              text=f"{number}: {resource_text(used, limit)}"))
+                              status=status, text=f"{number}: {resource_text(used, limit)}"))
     return found
 
 

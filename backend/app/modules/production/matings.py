@@ -22,9 +22,11 @@ def resource_problem(used: int | None, resource: int | None) -> str:
 
 
 def resource_text(used: int | None, resource: int | None) -> str:
-    """The resource of a stand link in words, whatever its state: «ресурс: осталось 60 из 500»."""
+    """The resource of a stand link in words, whatever its state: «ресурс: осталось 60 из 500». No limit, neither on the card
+    nor in a norm — the link is not judged by its resource: a mark for the technical department to fill the card, never a
+    refusal (coordinator 22.12.2026)."""
     if resource is None:
-        return "ресурс не указан"
+        return "ресурс: предел не задан"
     return resource_problem(used, resource) or f"ресурс: осталось {resource - (used or 0)} из {resource}"
 
 
