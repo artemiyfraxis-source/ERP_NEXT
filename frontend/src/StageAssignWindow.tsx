@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ProductionMachinePicker, type MachineSelection } from "./ProductionMachinePicker";
-import { type ProductionAbsence, type ProductionOperation, type ProductionOperator, type ProductionSkill, type ProductionTask } from "./api";
-import { Gantt, parseMoment, weekStart, type GanttBar, type GanttRow } from "./Gantt";
+import { type ProductionAbsence, type ProductionOperation, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask } from "./api";
+import { Gantt, parseMoment, shiftSpan, weekStart, type GanttBar, type GanttRow } from "./Gantt";
 import { formatMoment } from "./format";
 import { addDays, daysBetween, shopMidnight, shopNow, shopWallMoment, toServerWall } from "./serverTime";
 import { PageWindow } from "./PageWindow";
@@ -23,17 +23,15 @@ function SkillTag({ skills, code, operatorId }: { skills: ProductionSkill[]; cod
   return <small className="sa-skill">{"★".repeat(skill.stars)}{coefficient !== 1 ? ` ×${String(coefficient).replace(".", ",")}` : ""}</small>;
 }
 
-const SHIFT_FROM = 9 * 60;
-const SHIFT_TO = 17.5 * 60;
-
 /** Занятость человека на показанной неделе (понедельник «2026-12-14»), секунды: окна чужих этапов по дням в пределах
- *  смены 9:00–17:30 по часам цеха. */
-export function weekLoadSeconds(bars: GanttBar[], monday: string): number {
+ *  смены из «Календаря цеха» (от начала до конца, перерыв не вычитается — как видна полоса). */
+export function weekLoadSeconds(bars: GanttBar[], monday: string, shift?: ProductionShift | null): number {
+  const span = shiftSpan(shift);
   let minutes = 0;
   for (let index = 0; index < 7; index += 1) {
     const day = addDays(monday, index);
-    const from = shopWallMoment(day, SHIFT_FROM);
-    const to = shopWallMoment(day, SHIFT_TO);
+    const from = shopWallMoment(day, span.from);
+    const to = shopWallMoment(day, span.to);
     for (const bar of bars) {
       const start = parseMoment(bar.start)?.getTime();
       const finish = parseMoment(bar.finish)?.getTime();
@@ -45,7 +43,7 @@ export function weekLoadSeconds(bars: GanttBar[], monday: string): number {
 }
 
 /** Окно «Назначить этап»: люди с загрузкой недели, плановый старт, Гант недели с новым окном, предупреждения сервера. */
-export function StageAssignWindow({ task, operation, tasks, operators, skills, absences = [], holidays, week, busy, mutate, close }: {
+export function StageAssignWindow({ task, operation, tasks, operators, skills, absences = [], holidays, shift, week, busy, mutate, close }: {
   task: ProductionTask;
   operation: ProductionOperation;
   tasks: ProductionTask[];
@@ -53,6 +51,8 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
   skills: ProductionSkill[];
   absences?: ProductionAbsence[];
   holidays: string[];
+  /** Смена из того же календаря; нет — смена по умолчанию. */
+  shift?: ProductionShift | null;
   week: number;
   busy: boolean;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
@@ -136,7 +136,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
     if (checked && preview?.start) {
       bars.push({ start: preview.start, finish: preview.finish, tone: "new", text: "этот этап", short: "новый", title: `Этот этап: ${formatMoment(preview.start)} – ${formatMoment(preview.finish)}` });
     }
-    const load = weekLoadSeconds(busyBars, monday);
+    const load = weekLoadSeconds(busyBars, monday, shift);
     rows.push({
       key: operator.id,
       selected: checked,
@@ -165,7 +165,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
         <button type="button" className="win-x sa-x" aria-label="Закрыть" onClick={leave}>×</button>
       </div>
       <div className="sa-body">
-        <Gantt rows={rows} labelHead={<><span>Люди</span><span className="sa-head-load">за неделю</span></>} week={shown} onWeekChange={setShown} holidays={holidays} days={7} mergeDay
+        <Gantt rows={rows} labelHead={<><span>Люди</span><span className="sa-head-load">за неделю</span></>} week={shown} onWeekChange={setShown} holidays={holidays} shift={shift} days={7} mergeDay
           lead={<>
             <label className="sa-start">Плановый старт<input aria-label={`Старт этапа ${operation.position}`} type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label>
             <span className="sa-hint" role="status">{start

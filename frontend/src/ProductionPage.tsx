@@ -278,6 +278,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       skills={skills}
       absences={absences}
       holidays={holidays}
+      shift={shift}
       week={week}
       setWeek={setWeek}
       canEdit={canEdit}

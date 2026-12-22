@@ -234,6 +234,21 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
   expect(bodies.some((body) => (body as { dry: boolean }).dry)).toBe(true);
 });
 
+it("the task card draws its stages in the shift of the shop calendar", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-22T08:00:00+02:00"));
+  try {
+    const early: ProductionTask = { ...task, operations: [{ ...task.operations[0], planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00" }] };
+    masterFetch((path) => path === "/api/production/calendar" ? json({ holidays: [], absences: [],
+      shift: { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" } }) : null, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    const bar = await screen.findByTitle(/22\.09 07:00.09:00/);
+    expect(parseFloat(bar.style.left)).toBeCloseTo((1 / 7) * 100, 2);
+    expect(Number(/([\d.]+)%\)?$/.exec(bar.style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+  } finally { vi.useRealTimers(); }
+});
+
 it("asks before saving a past or overlapping start, one problem per line, and resends with confirm", async () => {
   const bodies: Array<Record<string, unknown>> = [];
   masterFetch((path, init) => {

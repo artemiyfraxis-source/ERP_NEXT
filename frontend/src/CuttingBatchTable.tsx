@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
 import { PageWindow } from "./PageWindow";
 import { formatNumber } from "./format";
-import { addDays, localInputMoment, shopToday } from "./serverTime";
+import { addDays, shopMidnight, shopToday, toServerWall } from "./serverTime";
 import { batchItems, type CuttingAssignOptions, type CuttingGroup, type CuttingKind, type CuttingLine, type CuttingStrip } from "./cuttingGroups";
 
 const mm = (value: number | null | undefined) => value == null ? "—" : formatNumber(value);
@@ -164,7 +164,7 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
     setBusy(true); setError("");
     try {
       const answer = await productionApi.assignCuttingGroup(group.id, { version: group.version, operator_ids: [operator],
-        requested_start: localInputMoment(`${date}T08:00`), ...(needMachine && machine ? { machine_id: machine } : {}) });
+        requested_start: toServerWall(shopMidnight(date)), ...(needMachine && machine ? { machine_id: machine } : {}) });
       onAssigned(answer.group); close();
     } catch (reason) { setError(failureText(reason, "Группа не назначена")); setBusy(false); }
   }

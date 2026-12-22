@@ -126,6 +126,33 @@ it("counts only the shift hours of the shown week", () => {
   expect(weekLoadSeconds(bars, "2026-12-14")).toBe(9.5 * 3600);
 });
 
+const berlinShift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]] as [string, string][], effective_hours: "7" };
+
+it("counts the week by the shift of the calendar: a full 07:00–15:30 day is 8,5 h, not 6,5", () => {
+  const full = [{ start: "2026-12-14T07:00:00", finish: "2026-12-14T15:30:00" }];
+  expect(weekLoadSeconds(full, "2026-12-14", berlinShift)).toBe(8.5 * 3600);
+  // Два часа до 9:00 не теряются, время после 15:30 — уже не смена.
+  expect(weekLoadSeconds([{ start: "2026-12-14T07:00:00", finish: "2026-12-14T09:00:00" }], "2026-12-14", berlinShift)).toBe(2 * 3600);
+  expect(weekLoadSeconds([{ start: "2026-12-14T15:00:00", finish: "2026-12-15T08:00:00" }], "2026-12-14", berlinShift)).toBe(1.5 * 3600);
+  // Перерыв 11:00–11:30 внутри окна не вычитается: как и прежний 13:00–13:30, число — длина полосы в смене.
+  expect(weekLoadSeconds([{ start: "2026-12-14T10:00:00", finish: "2026-12-14T12:00:00" }], "2026-12-14", berlinShift)).toBe(2 * 3600);
+  // Те же моменты до и после перевода календаря — та же загрузка.
+  expect(weekLoadSeconds(full, "2026-12-14", berlinShift)).toBe(weekLoadSeconds([{ start: "2026-12-14T09:00:00", finish: "2026-12-14T17:30:00" }], "2026-12-14"));
+});
+
+it("previews an early stage inside the calendar's shift: the new bar and the week load are visible", async () => {
+  assign.mockResolvedValue(plan({ start: "2026-12-17T07:00:00+01:00", finish: "2026-12-17T09:00:00+01:00" }));
+  const early = task("t-3", "ПЗ-0003", [stage(1, "Обжим", ["op-2"], "2026-12-15T07:00:00+01:00", "2026-12-15T15:30:00+01:00")]);
+  render(<StageAssignWindow task={target} operation={target.operations[6]} tasks={[target, early]} operators={operators} skills={[]}
+    holidays={[]} shift={berlinShift} week={0} busy={false} mutate={vi.fn()} close={vi.fn()} />);
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByLabelText("Назначить Иванов Пётр"));
+  const bar = await screen.findByTitle(/^Этот этап: 17\.12 07:00/, {}, { timeout: 2000 });
+  expect(Number(/([\d.]+)%\)?$/.exec(bar.style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+  expect(parseFloat(bar.style.left)).toBeCloseTo((3 / 7) * 100, 2);
+  expect(within(screen.getAllByTestId("gantt-row")[2]).getByTitle("Занято на этой неделе")).toHaveTextContent("8,5 ч");
+});
+
 it("closes with × at once when nothing is chosen, and asks first when there are unsaved choices", async () => {
   assign.mockResolvedValue(plan());
   const first = open();
