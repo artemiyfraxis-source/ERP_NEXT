@@ -6279,7 +6279,7 @@ def _journal(uow, repository, row, command, kind, values: dict, temperatures: di
         profile=_profile_text(row)[:300], vna_temperature_c=_celsius((temperatures.get("vna_c") or [None])[0]),
         acm_temperature_c=_celsius(temperatures.get("acm_c")),
         **{name: values.get(name) for name in VALUE_FIELDS if name != "reference"},
-        reference=values.get("reference") or "", note=note[:2000]))
+        reference=values.get("reference") or "", note=note))   # whole: what was out of tolerance is never cut off
     uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.instrument_id, event_type="production.vna_check_recorded",
                              actor=_actor(row.snapshot), occurred_at=now,
                              details={"check_id": str(record_row.id), "kind": kind, "passed": passed,

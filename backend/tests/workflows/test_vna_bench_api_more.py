@@ -19,6 +19,7 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
+from app.workflows.vna_bench_checks import KIT_AGENT
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
@@ -59,6 +60,7 @@ def test_refused_phases_are_retaken_in_flex_and_monthly_checks(env):
         post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
         stub.drive()
     assert state(env)["session"]["checks"][0]["status"] == "passed"
+    control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
     stub.drive()
@@ -130,6 +132,7 @@ def run_monthly(env, check_id, standard_for=lambda kind: kind, stop=None):
 
 
 def start_monthly(env):
+    control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
     env["stub"].drive()

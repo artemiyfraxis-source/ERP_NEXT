@@ -3,10 +3,11 @@ calibration planes, how S2VNA's descriptions are matched to them, the 21 connect
 alone, then the bench itself with the stub agent, from what today's window sends."""
 
 from datetime import timedelta
+import re
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
@@ -15,6 +16,7 @@ from app.modules.production.rf_interfaces import RfInterface
 from app.modules.production.vna_check_infrastructure import VnaCheckAnnulmentRow, VnaCheckRow
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.shared.clock import as_utc, MOSCOW
 from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
@@ -201,6 +203,29 @@ def test_the_journal_says_the_share_of_each_piece_and_both_series_of_a_repeated_
     assert note.endswith("; перемычка 0,5. Причина повтора: грязь на разъёме")
 
 
+@pytest.mark.parametrize(("results", "words"), [
+    ([dict(ratio=0.4), dict(ratio=1.31, deviation=0.8, limit=0.61)], "ХХ п.2 — Δ отражения 0,8 дБ при пределе 0,61 дБ"),
+    ([dict(ratio=1.31, deviation=0.8, limit=0.61, again=True)], "ХХ п.2, повтор — Δ отражения 0,8 дБ при пределе 0,61 дБ"),
+    ([dict(ratio=1.0, deviation=0.61, limit=0.61)], ""),
+    # Before #1616 the first two connections kept their words alone.
+    ([dict(result_text="Δ отражения 0,8 ≤ 0,61 дБ — не годен"), dict(result_text="Δ отражения 0,1 ≤ 0,61 дБ — годен")],
+     "ХХ п.2 — Δ отражения 0,8 ≤ 0,61 дБ — не годен"),
+    ([dict(result_text="Δ отражения 0,1 ≤ 0,61 дБ — годен"), {}], ""),
+])
+def test_a_series_out_of_tolerance_is_told_in_words_whole_or_not(results, words):
+    assert checks.out_text([SimpleNamespace(target="port2", standard="OPEN", result=result) for result in results]) == words
+
+
+def test_the_words_of_a_series_follow_what_is_compared():
+    out = dict(ratio=2.0, deviation=0.5, limit=0.25)
+    said = [checks.out_text([SimpleNamespace(target=target, standard=standard, result=out)])
+            for target, standard in (("port1", "LOAD"), ("thru", "THRU"))]
+    assert said == ["СН п.1 — |Г| 0,5 при пределе 0,25", "перемычка — ΔS21 0,5 дБ при пределе 0,25 дБ"]
+    assert checks.journal_note([], "", said) == (
+        "Доля допуска √(U²+δ²) по мерам: . Вне допуска до этой проверки: СН п.1 — |Г| 0,5 при пределе 0,25; "
+        "перемычка — ΔS21 0,5 дБ при пределе 0,25 дБ")
+
+
 # ---- on the bench ----------------------------------------------------------------------------------------------------
 
 def plugs(env, series="SMA"):  # noqa: F811
@@ -231,6 +256,7 @@ def measuring(env):  # noqa: F811
 
 def begin(env, expect=200):  # noqa: F811
     """What today's window sends: the kind of the check and nothing else."""
+    control_heartbeat(env["agent"], version=checks.KIT_AGENT)
     view = state(env)
     answer = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"}, expect)
     if expect == 200:
@@ -267,6 +293,23 @@ def repeat(env, measure_, reason="грязь на разъёме", expect=200): 
                 {"version": view["session"]["version"], "measure": measure_, "reason": reason}, expect)
 
 
+def recalibrate(env):  # noqa: F811
+    """«Калибровать АКМ» again, five minutes later in the same session."""
+    env["clock"].now += timedelta(minutes=5)
+    control_heartbeat(env["agent"], version=checks.KIT_AGENT)
+    calibrate_from_waiting(env, state(env))
+
+
+def shop(moment) -> str:
+    return f"{as_utc(moment).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+
+
+def left_out(note: str) -> list[str]:
+    """What the row names of earlier checks, the measured numbers masked."""
+    _own, *tail = note.split(". Вне допуска до этой проверки: ")
+    return re.sub(r"(отражения|\|Г\||пределе|ΔS21) \d+(?:,\d+)?", r"\1 N", tail[0]).split("; ") if tail else []
+
+
 def journal(env):  # noqa: F811
     with env["sessions"]() as session:
         return [(row.passed, row.note) for row in session.scalars(select(VnaCheckRow).where(
@@ -284,6 +327,7 @@ def test_a_kit_of_both_connectors_passes_from_what_todays_window_sends(env, plan
     elif planes == "bare cables":
         plugs(env)
     calibrate(env)
+    control_heartbeat(env["agent"], version=checks.KIT_AGENT)
     view = state(env)
     begun = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
     waiting = begun["session"]["checks"][-1]   # the agent has not read the kit yet
@@ -321,6 +365,44 @@ def test_a_plane_without_a_described_connector_is_refused_before_anything_is_mov
     refusal = begin(monthly, expect=422)["detail"]
     assert "не указаны разъёмы — неизвестно, какую меру 6650F27 на него ставить" in str(refusal)
     assert state(monthly)["session"]["checks"] == []
+
+
+def test_an_agent_that_drops_the_short_is_to_update_before_anything_is_connected(monthly):
+    """S2VNA calls it «SHOR» and an agent before 2.16.1 drops it: the kit would look broken. It updates itself between sessions."""
+    control_heartbeat(monthly["agent"], version="2.16.0")
+    view, before = state(monthly), matings(monthly, monthly["ids"]["kit"])
+    refusal = post(monthly, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"}, 409)
+    assert refusal["detail"] == {"code": "agent_update", "message": (
+        "На ПК с ВАЦ агент 2.16.0, ежемесячной проверке нужен 2.16.1 или новее. Закройте сеанс — агент обновится, затем начните "
+        "проверку заново")}
+    after = state(monthly)
+    assert (after["session"]["version"], after["session"]["checks"]) == (view["session"]["version"], [])
+    assert matings(monthly, monthly["ids"]["kit"]) == before
+    begin(monthly)
+    assert check_of(monthly)["status"] == "pending"
+
+
+def test_a_card_changed_in_the_middle_of_a_check_is_named_and_the_check_goes_on_once_it_is_right(monthly):
+    """The window would wait for the kit forever: «Агент читает описания мер…»."""
+    def connector(series):   # of the cable's end at port 2
+        with monthly["sessions"]() as session:
+            session.get(RfInterfaceRow, (monthly["ids"]["cable2"], 2)).series = series
+            session.commit()
+    begin(monthly)
+    press(monthly, times=2)
+    connector("N")
+    check = check_of(monthly)
+    assert (check["status"], check["phases"]) == ("refused", [])
+    assert check["refusal"]["code"] == "kit_choice" and re.fullmatch(
+        r"Порт 2: у \S+ разъём N, меры 6650F27 — 3,5 мм, к нему они не подходят\. Исправьте карточку или закройте сеанс",
+        check["refusal"]["message"])
+    view, before = state(monthly), matings(monthly, monthly["ids"]["kit"])
+    refused = post(monthly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)
+    assert refused["detail"]["code"] == "kit_choice" and matings(monthly, monthly["ids"]["kit"]) == before
+    connector("SMA")
+    assert [p["status"] for p in check_of(monthly)["phases"][:3]] == ["passed", "passed", "pending"]
+    press(monthly)
+    assert check_of(monthly)["status"] == "passed"
 
 
 def test_a_piece_connected_wrong_is_taken_once_more_before_the_next_one(monthly):
@@ -478,7 +560,8 @@ def as_written_before(env):  # noqa: F811
         row.steps = [{**step, "item": {key: value for key, value in (step.get("item") or {}).items()
                                        if key not in ("piece", "again")} or None} for step in row.steps]
         for item in session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "kit_standards")):
-            result = {key: value for key, value in item.result.items() if key not in ("within", "again", "check_text")}
+            result = {key: value for key, value in item.result.items() if key not in ("within", "again", "check_text", *(
+                ("ratio", "deviation", "limit") if item.connection_no < bench.REPEATS else ()))}
             if "check_text" in item.result:
                 result["result_text"] = item.result["check_text"]
             item.result = result
@@ -517,22 +600,97 @@ def test_a_check_failed_before_the_release_reads_the_same_and_its_piece_may_be_r
     assert [passed for passed, _note in journal(monthly)] == [False, True]
 
 
-@pytest.mark.parametrize("finished", [True, False])
-def test_a_new_calibration_ends_the_repeat(monthly, finished):
+def test_a_new_calibration_ends_the_repeat_of_a_finished_check(monthly):
     """One calibration for all the connections of a decision (11.5): asked for under the old one, the repeat goes with it."""
     begin(monthly)
-    press(monthly, wrong={"thru" if finished else "open_p1"}, times=21 if finished else 3)
-    repeat(monthly, "thru" if finished else "open_p1")
+    press(monthly, wrong={"thru"})
+    repeat(monthly, "thru")
     press(monthly, times=1)
-    monthly["clock"].now += timedelta(minutes=5)
-    control_heartbeat(monthly["agent"])
-    calibrate_from_waiting(monthly, state(monthly))
+    recalibrate(monthly)
+    check = check_of(monthly)   # the row of the journal stands; a new check is needed
+    assert (check["status"], len(check["phases"]), check["repeated"], check["can_repeat"]) == ("failed", 21, None, None)
+    assert "Калибровка сменилась" in repeat(monthly, "thru", expect=409)["detail"]["message"]
+
+
+@pytest.mark.parametrize("repeated", [3, 1])
+def test_calibrating_until_the_kit_passes_leaves_every_failure_in_the_journal(monthly, repeated):
+    """A new calibration is a new basis: the check starts again from its first piece, its repeat unspent. What was out of tolerance
+    before it — the piece, its repeat, whole or not — the row of the journal names: nothing measured in a check disappears."""
+    clock = monthly["clock"]
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=3)
+    failed = [("ХХ п.1 — Δ отражения N дБ при пределе N дБ", clock.now)]
+    repeat(monthly, "open_p1")
+    clock.now += timedelta(minutes=1)
+    press(monthly, wrong={"open_p1"}, times=repeated)
+    failed.append(("ХХ п.1, повтор — Δ отражения N дБ при пределе N дБ", clock.now))
+    if repeated == 3:   # on to the next pieces: the short is right, the load is out by its first connection
+        assert check_of(monthly)["can_repeat"] is None
+        clock.now += timedelta(minutes=1)
+        press(monthly, wrong={"load_p1"}, times=4)
+        failed.append(("СН п.1 — |Г| N при пределе N", clock.now))
+    recalibrate(monthly)
+    calibrated = clock.now
     check = check_of(monthly)
-    assert (len(check["phases"]), check["repeated"], check["can_repeat"]) == (21, None, None)
-    if finished:   # the row of the journal stands; a new check is needed
-        assert check["status"] == "failed"
-        assert "Калибровка сменилась" in repeat(monthly, "thru", expect=409)["detail"]["message"]
-    else:          # the check starts again from its first piece, with its repeat unspent
-        assert [p["status"] for p in check["phases"]] == ["pending"] * 21
-        press(monthly, wrong={"open_p1"}, times=3)
-        assert check_of(monthly)["can_repeat"]["measure"] == "open_p1"
+    assert (check["repeated"], check["can_repeat"], [p["status"] for p in check["phases"]]) == (None, None, ["pending"] * 21)
+    press(monthly, wrong={"open_p1"}, times=3)
+    repeat(monthly, "open_p1", "мера стояла не до конца")
+    press(monthly)
+    assert check_of(monthly)["status"] == "passed"
+    [(passed, note)] = journal(monthly)
+    assert passed and note.count("(повтор, первая серия ") == 1 and ". Причина повтора: мера стояла не до конца. " in note
+    assert left_out(note) == [f"{said}, {shop(at)}, до калибровки от {shop(calibrated)}" for said, at in failed]
+
+
+@pytest.mark.parametrize("where", ["the same session", "another session", "another VNA"])
+def test_a_failure_left_in_an_unfinished_check_is_named_by_the_next_one_and_only_once(monthly, where):
+    """Another check instead of the one that goes wrong: in the same session, or after it. Another VNA's is not this one's."""
+    clock = monthly["clock"]
+    begin(monthly)
+    press(monthly, wrong={"short_p1"}, times=6)
+    at, calibrated = clock.now, None
+    if where != "the same session":
+        view = state(monthly)
+        post(monthly, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+        monthly["stub"].drive()
+        if where == "another VNA":
+            with monthly["sessions"]() as session:
+                session.execute(update(VnaSessionRow).values(instrument_id=monthly["ids"]["kit"]))   # any card but the VNA
+                session.commit()
+        clock.now += timedelta(minutes=5)
+        control_heartbeat(monthly["agent"], version=checks.KIT_AGENT)
+        post(monthly, "/sessions")
+        monthly["stub"].drive()
+        calibrate_from_waiting(monthly, state(monthly))
+        calibrated = clock.now
+    begin(monthly)
+    press(monthly)
+    [(passed, note)] = journal(monthly)
+    before = f"до калибровки от {shop(calibrated)}" if calibrated else "в незаконченной проверке"
+    assert passed and left_out(note) == ([] if where == "another VNA" else [
+        f"КЗ п.1 — Δ отражения N дБ при пределе N дБ, {shop(at)}, {before}"])
+    begin(monthly)
+    press(monthly)
+    assert left_out(journal(monthly)[1][1]) == []   # the row before has said it
+
+
+def test_the_row_of_the_journal_is_never_cut_however_much_it_has_to_name(monthly, monkeypatch):
+    named = [f"ХХ п.1 — Δ отражения {number} дБ при пределе 0,4 дБ" for number in range(60)]
+    monkeypatch.setattr(checks, "_left_out", lambda *_rest: named)
+    begin(monthly)
+    press(monthly)
+    [(_passed, note)] = journal(monthly)
+    assert len(note) > 2500 and note.endswith("; ".join(named))
+
+
+def test_a_failure_left_before_the_release_is_named_in_its_own_words(monthly):
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=2)
+    at = monthly["clock"].now
+    as_written_before(monthly)
+    recalibrate(monthly)
+    press(monthly)
+    [(passed, note)] = journal(monthly)
+    [said] = left_out(note)
+    assert passed and re.fullmatch(r"ХХ п\.1 — Δ отражения N ≤ [\d,]+ дБ — не годен, " + re.escape(
+        f"{shop(at)}, до калибровки от {shop(monthly['clock'].now)}"), said)

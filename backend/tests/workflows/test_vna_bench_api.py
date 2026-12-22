@@ -39,6 +39,7 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
+from app.workflows.vna_bench_checks import KIT_AGENT
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_vna_control_infrastructure import stored_curve
@@ -1263,6 +1264,7 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     refused = state(env)["session"]["checks"][1]
     assert (refused["status"], refused["refusal"]["message"]) == ("refused", NO_REFERENCE)
     # Monthly: 6650F27 read from S2VNA, each standard three times.
+    control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
     stub.drive()

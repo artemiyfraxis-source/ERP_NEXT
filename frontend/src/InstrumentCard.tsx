@@ -299,7 +299,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
 
           {production && measurementRows.length > 0 && <section aria-label="Замеры на ВАЦ">
             <div className="instrument-card-section-head"><h3>Замеры на ВАЦ</h3>
-              <span className="muted-text">{reference?.auto === false ? "эталон выбран вручную" : "эталон — последний годный замер, выбирается сам"}</span>
+              <span className="muted-text">{reference?.auto === false ? "эталон отмечен в карточке" : "эталон — последний годный замер, выбирается сам"}</span>
             </div>
             <div className="instrument-bands-wrap"><table className="instrument-measurements" aria-label="Замеры на ВАЦ">
               <thead><tr><th scope="col">Дата</th><th scope="col">Эталон</th><th scope="col">ВАЦ</th><th scope="col" className="num">КСВН наиб.</th>

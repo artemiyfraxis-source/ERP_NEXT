@@ -875,6 +875,18 @@ it("lists the weekly and monthly checks with due dates and guides a monthly chec
   await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "c1", 2));
 });
 
+it("says which card stopped a monthly check instead of waiting for the kit forever", async () => {
+  const message = "Порт 2: у ВО.091 разъём N, меры 6650F27 — 3,5 мм, к нему они не подходят. Исправьте карточку или закройте сеанс";
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
+    id: "c1", version: 9, kind: "monthly", status: "refused", result_text: null, refusal: { code: "kit_choice", message }, phases: [],
+    started_at: "2026-12-23T10:00:00+01:00", finished_at: null }] }) }));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const list = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })).getByRole("table", { name: "Проверки ВАЦ" });
+  expect(within(list).getByText(message)).toBeInTheDocument();
+  expect(screen.queryByText(/Агент читает описания мер/)).not.toBeInTheDocument();
+});
+
 it("starts a check by kind", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
   const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(state());
