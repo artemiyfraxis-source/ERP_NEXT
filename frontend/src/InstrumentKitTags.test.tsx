@@ -29,7 +29,7 @@ function stage(answer: unknown, status = 200) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
-    if (path === `${base}/label-agent`) return json({ online: true, qr_link_enabled: true });
+    if (path === `${base}/label-agent`) return json({ online: true, qr_link_enabled: false });
     if (path === `${base}/kit/label-forms`) return json(answer, status);
     if (init?.method === "POST") { posts.push({ path, body: JSON.parse(String(init.body)) }); return json({ status: "queued", job_ids: ["job"] }); }
     throw new Error(`Unexpected request ${path}`);
@@ -44,6 +44,7 @@ it("prints the case label by default and the lid sheet when chosen, naming the r
   expect(await screen.findByText("Рулон 58 × 40 мм")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "В крышку кейса" }));
   expect(screen.getByRole("img")).toHaveAttribute("src", expect.stringContaining("form=lid"));
+  expect(screen.queryByText(/QR содержит только/)).not.toBeInTheDocument();   // the sheet has no QR
   expect(screen.getByRole("button", { name: "Печатать 1 этикетку" })).toBeDisabled();   // its preview has not loaded
   expect(screen.getByText(/Нужен рулон 100 × 50 мм, а в настройках печати — 58 × 40 мм/)).toBeInTheDocument();
   fireEvent.load(screen.getByRole("img"));

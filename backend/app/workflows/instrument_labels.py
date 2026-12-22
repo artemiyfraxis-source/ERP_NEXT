@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 
-from app.modules.production.api import production_uow_factory
+from app.modules.production.api import production_read_uow_factory, production_uow_factory
 from app.modules.production.infrastructure import (
     ProductionInstrumentRow, SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository,
 )
@@ -54,6 +54,7 @@ from app.shared.public_url import instrument_card_url, passport_qr_warning, publ
 
 router = APIRouter(prefix="/api/production/instruments", tags=["production"])
 UowFactory = Annotated[Callable, Depends(production_uow_factory)]
+ReadUowFactory = Annotated[Callable, Depends(production_read_uow_factory)]
 MAX_LABELS = 200
 AGENT_TIMEOUT = timedelta(minutes=2)
 OFFLINE = "Принтер склада не на связи"
@@ -285,6 +286,8 @@ def label_in(session, item, today=None, form: str = CARD):
 
 def _one_roll(session, ids: list[UUID]) -> None:
     """One batch — one roll: labels of different sizes would run across the gaps of the roll in the printer."""
+    if len(ids) < 2:
+        return
     details, settings = RfRepository(session).list(), _settings(session)
     sizes: dict[str, list[UUID]] = {}
     for item_id in ids:
@@ -439,12 +442,13 @@ def print_instrument_label(
 @router.get("/{instrument_id}/label-forms")
 def instrument_label_forms(
     instrument_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: UowFactory,
+    uow_factory: ReadUowFactory,
 ) -> dict:
     """The labels this card prints besides the shared one: their sizes, the tags of a kit's measures and the roll the
     settings say is in the printer (null — never set)."""
     def build():
-        with uow_factory().session_factory() as session:
+        with uow_factory() as uow:
+            session = uow.session
             item = SqlAlchemyInstrumentRepository(session).get(instrument_id)
             if item is None:
                 raise KeyError("СИ не найдено")

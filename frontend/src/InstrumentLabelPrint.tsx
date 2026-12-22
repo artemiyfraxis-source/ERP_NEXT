@@ -108,7 +108,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
         {checking && <p className="empty" role="status">Проверка связи с принтером…</p>}
         {!checking && online === false && <div className="error-banner" role="alert">Принтер склада не на связи</div>}
         {error && <div className="error-banner" role="alert">{error}</div>}
-        {qrLink === false && <p className="warning-inline" role="status">{qrWarning || "QR содержит только инвентарный номер. Публичная ссылка на паспорт не настроена."}</p>}
+        {qrLink === false && tab !== "lid" && <p className="warning-inline" role="status">{qrWarning || "QR содержит только инвентарный номер. Публичная ссылка на паспорт не настроена."}</p>}
         {!checking && online !== true && <button className="secondary small" type="button" disabled={busy} onClick={() => void refreshAgent()}>Проверить связь</button>}
         {uncertain && <p className="warning-inline" role="status">Результат отправки неизвестен. Проверьте очередь принтера перед повторной печатью.</p>}
         {queued !== null && <div className="success-banner" role="status">Добавлено в очередь: {formatNumber(queued)} шт.</div>}
