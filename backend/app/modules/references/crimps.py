@@ -130,6 +130,7 @@ def change_target(tool_id: UUID, target: dict[str, str], *, add: bool, actor: Ac
     if not target.get("key") or not target.get("kind"):
         raise ReferenceValidationError("Не указано, что обжимает инструмент")
     with uow:
+        open_tables(uow)
         tool = _tool(uow, tool_id)
         items = [item for item in parse_targets(tool.fields.get(TARGETS_KEY, ""))
                  if (item["kind"], item["key"]) != (target["kind"], target["key"])]
