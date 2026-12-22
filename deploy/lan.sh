@@ -35,7 +35,8 @@ env_value() {  # variable → its value in config/.env (last one wins, quotes an
       -e "s/^[\"']//" -e "s/[\"']\$//"
 }
 load_config() {  # → bind, name, dns; 1 and $problem when they cannot be used
-  local ipv4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+  local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  local ipv4="^($octet\\.){3}$octet\$"
   bind=$(env_value ERP_LAN_BIND) name=$(env_value ERP_LAN_NAME) dns=$(env_value ERP_LAN_DNS)
   export ERP_LAN_BIND=$bind ERP_LAN_NAME=$name
   if [ -z "$bind" ] || [ -z "$name" ]; then problem="в config/.env не заданы ERP_LAN_BIND и ERP_LAN_NAME"; return 1; fi
@@ -204,7 +205,8 @@ write_status() {  # ok(true|false) message — our own words only: no quotes, ad
   mv -f "$status_file.tmp" "$status_file"
   [ "$1" = true ] || say "$2"
 }
-update_running() { pgrep -f '/deploy/(auto-)?update\.sh' >/dev/null 2>&1; }
+# update.sh or auto-update.sh run by bash, however started (timer, erp-update now, push.ps1); not an editor or a pager.
+update_running() { pgrep -f '(^|[/ ])bash ([^ ]*/)?(auto-)?update\.sh' >/dev/null 2>&1; }
 main_site_ok() { curl -fsS --noproxy '*' --max-time 5 -o /dev/null http://127.0.0.1/api/health 2>/dev/null; }
 
 # --- commands --------------------------------------------------------------------------------------------------------
@@ -235,6 +237,9 @@ cmd_up() {
   fi
   load_config || die "$problem"
   lock -w 120 || die "занято другим запуском lan.sh"
+  # Again under the lock: a `down` we waited for has just switched it off. (The check above keeps an update of a server
+  # without the listener from creating even the lock file.)
+  installed || { say "только что выключен (lan.sh down) — ничего не сделано"; return 0; }
   write_units || say "таймеры не обновлены"
   start || die "не обновлён"
   say "работает, ответ за $ms мс"
@@ -243,6 +248,7 @@ cmd_cert() {
   installed || die "не установлен (lan.sh install)"
   load_config || die "$problem"
   lock -w 300 || die "занято другим запуском lan.sh"
+  installed || { say "только что выключен (lan.sh down) — ничего не сделано"; return 0; }
   renew || die "сертификат не обновлён, работает прежний"
   # Caddy does not watch certificate files. Reload every day, also with the same pair: that repairs a reload that failed.
   if running; then
@@ -294,17 +300,25 @@ cmd_status() {
   systemctl list-timers --no-pager "${timers[@]}" 2>/dev/null || true
 }
 cmd_down() {  # [--force]
-  # With the router's record alive the shop would be left without the ERP.
-  if load_config && [ "$(dns_state)" = lan ] && [ "${1:-}" != --force ]; then
-    die "роутер ещё направляет имя сюда: сначала удалить запись на роутере (или lan.sh down --force)"
+  # With the router's record alive the shop would be left without the ERP: go on only when it is surely gone, or was
+  # never there (ERP_LAN_DNS empty).
+  local record=unknown
+  if load_config || [ -z "$dns" ]; then record=$(dns_state); fi
+  if [ "${1:-}" != --force ]; then
+    case "$record" in
+      lan) die "роутер ещё направляет имя сюда: сначала удалить запись на роутере (или lan.sh down --force)" ;;
+      unknown) die "не удалось узнать у роутера (ERP_LAN_DNS), удалена ли запись: он не ответил, нет команды dig или" \
+        "неверны переменные. Если запись жива, цех останется без ERP. Проверить на роутере, затем lan.sh down --force" ;;
+    esac
   fi
   systemctl disable --now "${timers[@]}" >/dev/null 2>&1 || true
   lock -w 300 || die "занято другим запуском lan.sh"
   rm -f "${unit_dir:?}/erp-lan-watch.timer" "${unit_dir:?}/erp-lan-watch.service" \
     "${unit_dir:?}/erp-lan-cert.timer" "${unit_dir:?}/erp-lan-cert.service"
   systemctl daemon-reload || true
-  # The compose file refuses empty variables; to stop the container any value will do.
-  ERP_LAN_BIND=${bind:-127.0.0.1} ERP_LAN_NAME=${name:-off.invalid} compose down >&2 || die "контейнер не удалён"
+  # Compose refuses empty or malformed values, and removes by project name: fixed ones, so a typo in config/.env cannot
+  # stop `down` halfway.
+  ERP_LAN_BIND=127.0.0.1 ERP_LAN_NAME=off.invalid compose down >&2 || die "контейнер не удалён"
   rm -f "$status_file" "$fails_file"
   say "выключен"
 }

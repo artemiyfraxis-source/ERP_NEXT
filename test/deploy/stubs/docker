@@ -45,7 +45,7 @@ if [ "$project" = erp-lan ]; then
       case "$*" in *--force-recreate*) rm -f "$STUB_STATE/lan_running" "$STUB_STATE/lan_broken" ;; esac
       [ -e "$STUB_STATE/lan_running" ] || cp "$lan_dir/Caddyfile.lan" "$STUB_STATE/lan_caddyfile"
       : > "$STUB_STATE/lan_running" ;;
-    down) rm -f "$STUB_STATE/lan_running" ;;
+    down) echo "lan values $ERP_LAN_BIND $ERP_LAN_NAME" >> "$STUB_LOG"; rm -f "$STUB_STATE/lan_running" ;;
   esac
   exit 0
 fi

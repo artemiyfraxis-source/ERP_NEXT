@@ -78,7 +78,10 @@ free_port() {
     (exec 3<> "/dev/tcp/127.0.0.1/$p") 2>/dev/null || { echo "$p"; return; }
   done
 }
+# Below the system's ephemeral ports (32768+): a port Docker picks there may already belong to an outgoing connection.
 port=$(free_port)
+api_port=$port
+while [ "$api_port" = "$port" ]; do api_port=$(free_port); done
 export ERP_HOME=$work/lan ERP_LAN_UNIT_DIR=$work/units ERP_LAN_TEST_PORT=$port STUB_CERT=$work/first
 mkdir -p "$ERP_HOME/app" "$ERP_HOME/config" "$ERP_HOME/status" "$work/units" "$work/bin"
 cp -R "$repo/deploy" "$ERP_HOME/app/deploy"
@@ -112,9 +115,8 @@ cat > "$work/api.Caddyfile" <<'S'
 }
 S
 docker network create "$id" >> "$work/out.log" 2>&1
-docker run -d --name "$id-api" --network "$id" --network-alias api -p 127.0.0.1::8000 \
+docker run -d --name "$id-api" --network "$id" --network-alias api -p "127.0.0.1:$api_port:8000" \
   -v "$work/api.Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 >> "$work/out.log" 2>&1
-api_port=$(docker port "$id-api" 8000/tcp | head -n 1 | sed 's/.*://')
 
 lan() { PATH="$work/bin:$PATH" bash "$ERP_HOME/app/deploy/lan.sh" "$@" >> "$work/out.log" 2>&1; }
 get() { curl -sS --max-time 10 --noproxy '*' --resolve "$name:$port:127.0.0.1" "$@" 2>> "$work/out.log"; }

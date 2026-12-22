@@ -12,7 +12,9 @@ bin=$work/bin; mkdir -p "$bin"
 real_openssl=$(command -v openssl); export real_openssl
 
 stub() { { echo '#!/usr/bin/env bash'; cat; } > "$bin/$1"; chmod +x "$bin/$1"; }
+# down_first: the lock was held by `lan.sh down`, which has just finished.
 stub flock <<'S'
+[ ! -e "$STUB_STATE/down_first" ] || rm -f "$ERP_LAN_UNIT_DIR"/erp-lan-*
 [ ! -e "$STUB_STATE/lock_busy" ]
 S
 stub sleep <<'S'
@@ -21,8 +23,9 @@ S
 stub systemctl <<'S'
 echo "systemctl $*" >> "$STUB_LOG"
 S
+# pgrep -f <pattern>: an extended regular expression over whole command lines ($STUB_STATE/processes, one per line).
 stub pgrep <<'S'
-[ -e "$STUB_STATE/update_running" ]
+[ "$1" = -f ] && [ $# = 2 ] && grep -q -E -e "$2" "$STUB_STATE/processes" 2>/dev/null
 S
 stub dig <<'S'
 echo "dig $*" >> "$STUB_LOG"
@@ -61,6 +64,7 @@ while [ $# -gt 0 ]; do
 done
 S
 
+update_process="bash /opt/erp/app.new/deploy/update.sh"
 name=erp.example.test bind=192.0.2.10 router=192.0.2.1
 new_cert() {  # file name days
   MSYS2_ARG_CONV_EXCL='/CN=' "$real_openssl" req -x509 -newkey rsa:2048 -nodes -days "$3" -subj "/CN=$2" \
@@ -166,9 +170,28 @@ check "exit 1" [ "$rc" = 1 ]
 check "removed again" has "docker-compose.lan.yml down"
 check "no units" absent "$ERP_LAN_UNIT_DIR/erp-lan-watch.service"
 
+case_name="install again"
+installed again; lan install
+check "exit 0" [ "$rc" = 0 ]
+check "container kept" hasnt "--force-recreate"
+export STUB_LAN_VALIDATE_RC=1; : > "$STUB_LOG"; lan install; unset STUB_LAN_VALIDATE_RC
+check "failed: exit 1" [ "$rc" = 1 ]
+check "failed: the container keeps running" [ -e "$STUB_STATE/lan_running" ]
+check "failed: compose down not called" hasnt "docker-compose.lan.yml down"
+check "failed: units kept" [ "$(find "$ERP_LAN_UNIT_DIR" -name 'erp-lan-*' | wc -l)" -eq 4 ]
+check "failed: timers not switched off" hasnt "systemctl disable"
+
+case_name="queued behind down"
+for verb in up cert; do
+  installed "behind-$verb"; : > "$STUB_STATE/down_first"; rm "$STUB_STATE/lan_running"; lan "$verb"
+  check "$verb: exit 0" [ "$rc" = 0 ]
+  check "$verb: nothing brought back" [ ! -s "$STUB_LOG" ]
+  check "$verb: no units" [ -z "$(ls -A "$ERP_LAN_UNIT_DIR")" ]
+done
+
 case_name="bad variables"
 for line in ERP_LAN_BIND=0.0.0.0 ERP_LAN_BIND=server ERP_LAN_BIND= ERP_LAN_NAME=https://erp.example.test ERP_LAN_NAME= \
-  ERP_LAN_NAME=192.0.2.10 ERP_LAN_DNS=router; do
+  ERP_LAN_BIND=192.0.2.999 ERP_LAN_NAME=192.0.2.10 ERP_LAN_DNS=router; do
   setup badvars; echo "$line" >> "$ERP_HOME/config/.env"; lan install
   check "$line refused" [ "$rc" = 1 ]
   check "$line: nothing started" [ ! -s "$STUB_LOG" ]
@@ -241,7 +264,7 @@ installed stopped; rm "$STUB_STATE/lan_running"; lan watch
 check "started at once" has "up -d"
 check "not recreated" hasnt "--force-recreate"
 check "ok" json_has '"ok": true'
-rm "$STUB_STATE/lan_running"; : > "$STUB_STATE/port80_down"; : > "$STUB_STATE/update_running"; : > "$STUB_LOG"; lan watch
+rm "$STUB_STATE/lan_running"; : > "$STUB_STATE/port80_down"; echo "$update_process" > "$STUB_STATE/processes"; : > "$STUB_LOG"; lan watch
 check "started also during an update with port 80 down" has "up -d"
 rm "$STUB_STATE/lan_running"; export STUB_LAN_UP_RC=1; lan watch; unset STUB_LAN_UP_RC
 check "cannot start: exit 0" [ "$rc" = 0 ]
@@ -273,11 +296,19 @@ check "not counted" [ "$(fails)" = 0 ]
 check "reported" json_has "порт 80 тоже не отвечает"
 
 case_name="watch: an update is running"
-installed updating; lan watch; before=$(json); echo "0 502 0.01" > "$STUB_STATE/lan_broken"; : > "$STUB_STATE/update_running"
-: > "$STUB_LOG"; lan watch; lan watch; lan watch
-check "nothing restarted" hasnt "up -d"
-check "not counted" [ "$(fails)" = 0 ]
-check "the last status stays" [ "$(json)" = "$before" ]
+installed updating; lan watch; before=$(json); echo "0 502 0.01" > "$STUB_STATE/lan_broken"
+# As auto-update.sh and push.ps1 start it, the timer's own process (it also rolls back), and by hand from deploy/.
+for process in "$update_process" "/bin/bash /opt/erp/app/deploy/auto-update.sh" "bash ./update.sh" \
+  "sh -c set -e; bash /opt/erp/app.new/deploy/update.sh"; do
+  echo "$process" > "$STUB_STATE/processes"; : > "$STUB_LOG"; lan watch; lan watch; lan watch
+  check "$process: nothing restarted" hasnt "up -d"
+  check "$process: not counted" [ "$(fails)" = 0 ]
+  check "$process: the last status stays" [ "$(json)" = "$before" ]
+done
+printf '%s\n' "/bin/bash /opt/erp/app/deploy/update-request.sh" "less /opt/erp/app/deploy/update.sh" \
+  "tail -f /opt/erp/status/update-last.log" "/bin/bash /opt/erp/app/deploy/lan.sh watch" > "$STUB_STATE/processes"
+lan watch; lan watch
+check "unrelated processes: repaired" has "up -d --force-recreate"
 
 case_name="watch: certificate not accepted"
 installed badcert; echo "60 000 0" > "$STUB_STATE/lan_broken"; lan watch; lan watch; lan watch
@@ -306,6 +337,11 @@ case_name="down"
 rm "$STUB_STATE/dig_rc"; echo "$bind" > "$STUB_STATE/dig"; : > "$STUB_LOG"; lan down
 check "refused while the router's record is alive" [ "$rc" = 1 ]
 check "refused: container kept" hasnt "compose"
+echo 9 > "$STUB_STATE/dig_rc"; lan down
+check "refused while the router does not answer" [ "$rc" = 1 ]
+check "refused: says why" out_has "не удалось узнать у роутера"
+check "refused: timers and container kept" [ "$(grep -c -v '^dig ' "$STUB_LOG")" = 0 ]
+rm "$STUB_STATE/dig_rc"
 echo 198.51.100.7 > "$STUB_STATE/dig"; echo 1 > "$ERP_HOME/status/lan-watch.fails"; lan down
 check "exit 0" [ "$rc" = 0 ]
 check "timers off" has "systemctl disable --now erp-lan-watch.timer erp-lan-cert.timer"
@@ -316,6 +352,14 @@ check "status removed: /lan-status.json is 404" absent "$ERP_HOME/status/lan-sta
 check "the next release does not bring it back" [ ! -s "$STUB_LOG" ]
 installed forced; echo "ERP_LAN_DNS=$router" >> "$ERP_HOME/config/.env"; echo "$bind" > "$STUB_STATE/dig"; lan down --force
 check "--force skips the router check" has "docker-compose.lan.yml down"
+for line in ERP_LAN_BIND=server ERP_LAN_NAME=https://x; do
+  installed badvalue; echo "$line" >> "$ERP_HOME/config/.env"; lan down
+  check "$line: completes" [ "$rc" = 0 ]
+  check "$line: compose gets values it accepts" has "lan values 127.0.0.1 off.invalid"
+  check "$line: container removed" [ ! -e "$STUB_STATE/lan_running" ]
+  installed badvalue-dns; printf '%s\n' "$line" "ERP_LAN_DNS=$router" >> "$ERP_HOME/config/.env"; lan down
+  check "$line with a router set: refused before anything is switched off" [ ! -s "$STUB_LOG" ]
+done
 installed novars; : > "$ERP_HOME/config/.env"; lan down
 check "works without the variables" [ "$rc" = 0 ]
 
