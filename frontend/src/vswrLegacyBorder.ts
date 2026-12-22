@@ -60,3 +60,6 @@ export function verdictBig(verdict: { code: string; final: boolean; decision_nee
   const state = benchBorderState(verdict) ?? "open";
   return { word: LEGACY_BORDER[state].word.toUpperCase(), tone: LEGACY_BORDER[state].tone };
 }
+
+/** Замер изделия, который в счёт: сделанный до доработки (`vswr_gap`) — нет, ни в «измерено», ни для паспорта. */
+export const countedMeasure = <T,>(serial: { latest: T | null; vswr_gap?: string }): T | null => (serial.vswr_gap ? null : serial.latest);

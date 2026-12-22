@@ -203,8 +203,8 @@ Every success result contains `serial`. Additional fields are:
 | `acm_calibrate` | `ports:[1,2]`, corresponding two unique `kit_ports`, `module_serial` from the registry, required `start_hz` and `stop_hz` | `acquired:true`, live `module_serial`, `module_min_hz`, `module_max_hz` after the blocking ECAL call has completed |
 | `save_calibration` | `method`, `traces` | matching `method`, `correction:{<each required trace>:"COR"}` |
 | `capture` | `profile`, `orientation`, `port_to_end` (e.g. `{"1":"А","2":"Б"}`) | exact readback `profile`, `correction` for every required trace, `artifacts` |
-| `abort` | `{}` | `stopped:true`, `calibration_cleared:true` |
-| `restore` | `{}` | `restored:true`, only after state/kit restoration and readback succeed |
+| `abort` | `{}` | `stopped:true`, `calibration_cleared` — agent ≥ 2.16.0 reads it back when the envelope carries `read_back:true`: `true` — no calibration is active on the instrument, `false` — it still is (`COLLect.CLEar` drops only half-collected standards), `null` — not read; an older agent, or an envelope without the key: always `true` |
+| `restore` | `{}` | `restored:true`, only after state/kit restoration and readback succeed; asked with `read_back:true` (agent ≥ 2.16.0) also `correction_active` — the state of before the session brought its own calibration back |
 
 Calibration `standards` use the same standard schema; an ACM standard has `kind:"ACM"` and the explicit `kit_ports`
 permutation. Ports are only 1 or 2; at most 8 standards. Labels are display/manifest matching data, never COM paths.

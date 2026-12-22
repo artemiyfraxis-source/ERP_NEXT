@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
-import type { Principal, ProductionTask } from "./api";
+import type { Principal, ProductionTask, ProductionWorkSession } from "./api";
+import type { CuttingGroup } from "./cuttingGroups";
 import type { NavItem } from "./navigation";
-import { DEEDS, deedGroups, helpDeeds, moscowDayEnd, myDeeds, overdueDays, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { DEEDS, deedGroups, failedGroups, groupVerb, helpDeeds, moscowDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayCuttingGroups, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 import { requestMatches } from "./fulfillmentBoardModel";
 import type { FulfillmentRequest } from "./api";
@@ -20,6 +21,36 @@ it("groups the deeds, earliest date first, and lists the empty kinds once", () =
   expect(view.empty).toEqual(["дело b"]);
   expect(deedGroups([row("b", "Приёмка", 0)]).groups).toEqual([]);
   expect(deedGroups([{ ...row("x", "Техкарты", 0), label: "Выпустить ЭТК" }]).empty).toEqual(["выпустить ЭТК"]);
+});
+
+const item = (title: string, date: string | null = null): TodayItem => ({ title, detail: "", date, overdue: false, section: "kitting", params: { request: title } });
+
+it("a deed with its objects counts objects, sorts by the nearest due date inside the group and keeps «ждём» last", () => {
+  const view = deedGroups([
+    { ...row("wait", "Комплектация", 1), action: "", items: [item("скоро", "2026-12-01")], more: 0 },
+    { ...row("pick", "Комплектация", 5), items: [item("A", "2027-01-03"), item("B"), item("C")], more: 2 },
+    { ...row("issue", "Комплектация", 1), items: [item("D", "2026-12-30")], more: 0 },
+    { ...row("done", "Комплектация", 0), action: "", items: [], more: 0 },
+  ]);
+  expect(view.groups[0].rows.map((entry) => entry.key)).toEqual(["issue", "pick", "wait"]);
+  // «Ждём» — не дело: в числе группы и меню его нет.
+  expect(view.groups[0].count).toBe(6);
+  expect(sectionCounts([{ ...row("wait", "Комплектация", 1), action: "", items: [item("скоро", "2026-12-01")], more: 0 }])).toEqual({ receiving: 0 });
+  expect(view.empty).toEqual([]);
+  // Главная кнопка — у ближайшего срока, а не у первой строки сервера; «ждём» кнопки не имеет.
+  expect(urgentKey(view.groups, 3)).toBe("issue:0");
+});
+
+it("an answer without objects (an older server) stays one row that opens its section", () => {
+  const old = { ...row("receiving_wait", "Приёмка", 2, "2026-12-11"), hint: "ЧипДип, Компэл", extra: "сегодня 1" };
+  expect(rowItems(old)).toEqual([{ title: "ЧипДип, Компэл", detail: "2\u00a0позиции · сегодня 1", date: "2026-12-11", overdue: false, section: "receiving", params: {} }]);
+  expect(deedGroups([old]).groups[0].count).toBe(1);
+});
+
+it("shows no number at «Снабжение»: three menu items share the section", () => {
+  expect(sectionCounts([row("buy_rfq", "Снабжение", 4, null, "procurement")])).toEqual({});
+  // Пункт меню считает те же дела, что главная: шесть операций одного задания — одно дело.
+  expect(sectionCounts([{ ...row("shop_late", "Цех", 6, null, "production"), items: [item("614К.1")], more: 0 }])).toEqual({ production: 1 });
 });
 
 it("counts deeds per section for the menu", () => {
@@ -53,6 +84,51 @@ it("keeps today's open operations: running, planned up to today, unplanned; not 
   ])], "2026-12-10");
   expect(result.open.map((item) => item.operation.id)).toEqual(["running", "today", "late", "unplanned"]);
   expect(result.done).toBe(1);
+});
+
+it("the operation says the same verb as «Задания»", () => {
+  const entry = (extra: Partial<ProductionTask["operations"][number]>) => { const operation = op("o1", extra); return { task: task([operation]), operation }; };
+  const session = (id: string, status: string) => ({ task_id: "t1", operation_id: id, status }) as ProductionWorkSession;
+  // «в работе» этапа — не моя начатая работа: у меня её ещё только начать.
+  expect(operationVerb(entry({ state: "в работе" }), null)).toBe("Начать");
+  expect(operationVerb(entry({}), session("o1", "В работе"))).toBe("Сдать…");
+  expect(operationVerb(entry({}), session("o1", "Пауза"))).toBe("Продолжить");
+  expect(operationVerb(entry({}), session("other", "В работе"))).toBe("");
+  expect(operationVerb(entry({ readiness: { state: "waiting_stage", text: "" } as never }), null)).toBe("");
+});
+
+const cutting = (extra: Partial<CuttingGroup> = {}): CuttingGroup => ({
+  id: "g1", number: "ГР-0001", version: 1, recipe_version: 2, recipe_key: "k", kind: "cut", project: "614К.1", site: "ЦАР", state: "open", membership_frozen: false,
+  planned_start: "2026-12-10T08:00:00", planned_finish: "2026-12-10T10:00:00", norm_seconds: 0, session: null,
+  rows: [{ id: "m1", task_id: "t1", operation_id: "o1", position: 1, state: "waiting", membership_state: "active" }] as never, ...extra });
+
+it("a cutting group is today's work of the fitter", () => {
+  const ids = (...groups: CuttingGroup[]) => todayCuttingGroups(groups, "2026-12-10").map((group) => group.id);
+  expect(ids(cutting())).toEqual(["g1"]);
+  expect(ids(cutting({ planned_start: "2026-12-11T08:00:00" }), cutting({ rows: [{ ...cutting().rows[0], state: "done" }] as never }))).toEqual([]);
+  const run = (operator: string, status: string) => ({ operator_id: operator, status, cutting_group_id: "g1" }) as ProductionWorkSession;
+  expect(groupVerb(cutting(), null, "me")).toBe("Начать");
+  expect(groupVerb(cutting({ session: run("me", "В работе") }), null, "me")).toBe("Сдать…");
+  expect(groupVerb(cutting({ session: run("me", "Пауза") }), null, "me")).toBe("Продолжить");
+  expect(groupVerb(cutting({ session: run("other", "В работе") }), null, "me")).toBe("");
+  expect(groupVerb(cutting({ partial_view: true }), null, "me")).toBe("");
+});
+
+it("a group the server could not count keeps its place and goes to the person it belongs to", () => {
+  const failed = [{ group: "Приёмка", sections: ["receiving"] }, { group: "Цех", sections: ["production"] }];
+  const groups = deedGroups([row("a", "Приёмка", 1)], failed).groups;
+  expect(groups.map((group) => [group.title, group.count, Boolean(group.failed)])).toEqual([["Приёмка", 1, true], ["Цех", 0, true]]);
+  const master: Principal = { user: { id: "1", email: "", name: "", department: "Производство" }, roles: ["foreman"], access_level: "foreman",
+    permissions: { production: "edit", myops: "edit", receiving: "edit" } };
+  expect(failedGroups(failed, master, myWork(master))).toEqual({ own: [failed[1]], help: [failed[0]] });
+});
+
+it("collapses the same event about the same project into one line with all its unread ids", () => {
+  const note = (id: string, title: string, read = false, reference = title) => ({ id, title, read, created_at: `2026-12-08T17:1${id}:00`, type: "ship", body: id, reference }) as never;
+  const groups = noteGroups([note("1", "Разрешения: 614К.1"), note("2", "Разрешения: 614К.1"), note("3", "Трек", true), note("4", "Разрешения: 591К.3", true)]);
+  expect(groups.map((group) => [group.item.id, group.ids, group.unread])).toEqual([["2", ["2", "1"], true], ["4", [], false], ["3", [], false]]);
+  // Один заголовок о разных заданиях — разные события.
+  expect(noteGroups([note("1", "Можно начинать", false, "ПЗ-0001"), note("2", "Можно начинать", false, "ПЗ-0003")])).toHaveLength(2);
 });
 
 it("keeps the deeds of the person's own screens; full access keeps all", () => {
