@@ -5,6 +5,8 @@
 // src/etkMainReference.test.ts`, перенести json в ветку и закоммитить. С ветки эталон не снимать: он потеряет main, поэтому запись
 // отказывает, когда HEAD не лежит на origin/main или файлы репозитория правлены. Осознанное исключение — ETK_REF_REASON="почему":
 // причина пишется в json рядом с SHA.
+// Сейчас эталон переснят с ветки etk-s1-sheet-1222 с такой причиной (REASON ниже): у операций усадки в «Числах» и чипах шапки
+// появились трубка и температура; прочие виды — как на main.
 // Эталон временный: после репетиции букв концов на копии прода задача T5 заменит его обычным снимком.
 // @ts-ignore — типы node в проекте не подключены: хеш, запись эталона и SHA копии
 import { createHash } from "node:crypto";
@@ -20,6 +22,9 @@ type Reference = { main: string; /** Почему снят не с main (ETK_REF
 
 /** Сколько видов в эталоне: 8 документов и «оглавление и Э4». Лишний или пропавший вид — красный тест, а не тихий пропуск. */
 const VIEW_COUNT = 142;
+
+/** Единственное осознанное отличие от main, с которым эталон переснят: снятый с другой причиной не проходит. */
+const REASON = "S1: трубка и температура усадки в «Числах» и чипах";
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const WRITE = env.ETK_REF_WRITE;
@@ -65,8 +70,8 @@ describe("документ без endLetters — как на main, байт в �
   it("эталон снят на main при тех же замороженных часах", () => {
     if (WRITE) return;
     expect(reference.main).toMatch(/^[0-9a-f]{40}$/);
-    // Снятый не с main (ETK_REF_REASON) — для разбора, не для коммита: под этим названием он не проходит.
-    expect(reference.reason).toBeUndefined();
+    // Снятый не с main (ETK_REF_REASON) — для разбора, не для коммита: проходит только с причиной из REASON.
+    expect([undefined, REASON]).toContain(reference.reason);
     expect(reference.now).toBe(ETK_REF_NOW);
     expect(Object.keys(reference.views).sort()).toEqual([...Object.keys(etkRefDocs()), "оглавление и Э4"].sort());
     expect(Object.values(reference.views).reduce((sum, views) => sum + Object.keys(views).length, 0)).toBe(VIEW_COUNT);
