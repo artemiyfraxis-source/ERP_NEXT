@@ -34,6 +34,9 @@ export interface DataColumn<T> {
   hidden?: boolean;
   /** Колонка попадает в Excel, даже когда скрыта (остальные — как видны); `false` — никогда (кнопка действия, не данные). */
   export?: boolean;
+  /** Ключ сортировки, когда `value` (фильтр, поиск) — слово группы: число, сравнивается как число («Просрочена на 9 дн.»
+      раньше «на 29 дн.» по дням, а не по буквам). Необязательно; без него сортировка по `value`. */
+  sortValue?: (row: T) => number | null;
   /** Значение ячейки в Excel, когда `value` (сортировка, поиск) — сырое: «годно» вместо «ok», «08.12.2026» вместо ISO,
       «1,22» с запятой. По умолчанию — `value`. */
   exportValue?: (row: T) => CellValue;
@@ -791,9 +794,11 @@ export function DataTable<T>({
     const result = searched.filter((row) => !activePreset || activePreset.test(row));
     const column = sort ? columns.find((item) => item.key === sort.key) : undefined;
     if (!sort || !column) return result;
+    const key = column.sortValue ?? column.value;
+    const numeric = column.sortValue ? true : column.numeric;
     if (!groupSort) return result.sort((a, b) => (emptiesLast
-      ? directed(column.value(a), column.value(b), sort.direction, column.numeric)
-      : sort.direction * compareCells(column.value(a), column.value(b), column.numeric)));
+      ? directed(key(a), key(b), sort.direction, numeric)
+      : sort.direction * compareCells(key(a), key(b), numeric)));
     if (!grouping) return result;
     // A sort inside groups: the groups stay in the screen's order (of their first row), the rows sort inside each —
     // before the page is cut, so a list shown in pages is sorted as a whole.
@@ -802,7 +807,7 @@ export function DataTable<T>({
       const name = groupParent ? JSON.stringify([groupParent(row), grouping(row)]) : grouping(row);
       if (!rank.has(name)) rank.set(name, rank.size);
       return { row, group: rank.get(name)!, index };
-    }).sort((a, b) => a.group - b.group || directed(column.value(a.row), column.value(b.row), sort.direction, column.numeric) || a.index - b.index)
+    }).sort((a, b) => a.group - b.group || directed(key(a.row), key(b.row), sort.direction, numeric) || a.index - b.index)
       .map((item) => item.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `grouping` is `groupBy`, or the list's one block
   }, [searched, columns, sort, activePreset, groupSort, groupBy, groupParent, blocks, label, emptiesLast]);

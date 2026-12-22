@@ -242,3 +242,160 @@ def test_the_713k4_config_is_stable_on_a_second_pass(factory):
     refs = load_refs(make)
     once, _ = with_technology(config, refs=refs)
     assert with_technology(once, refs=refs)[0] == once
+
+
+# ── БД.ОП time norms in issued ETKs (walkthrough 21.12.2026, TC-03) ──
+
+from types import MappingProxyType  # noqa: E402
+
+from app.modules.techcards.etk_derive import NORM_UPDATES_KEY  # noqa: E402
+from app.workflows.techcard_build import enrich_operation_norms, generator_number  # noqa: E402
+
+
+def _norm_refs(**rows: dict[str, str]) -> Refs:
+    norms = tuple(MappingProxyType({"key": code, "code": code, "name": "Пайка", "record_id": f"id-{code}",
+                                    "tPrep": "", "tOp": "", "tMachine": "", **fields}) for code, fields in rows.items())
+    reads = []
+
+    def reader(rows):
+        reads.append(sorted(rows))
+        return {"id-SDR_X": {"tPrep": {"at": "2026-12-21T10:00:00", "by": "Иванов И."}}}
+    refs = Refs(snapshot=None, operation_norms=norms, archived_operations=("ins_tut_long",), edit_reader=reader)
+    object.__setattr__(refs, "reads", reads)  # what the journal was asked for
+    return refs
+
+
+def _norm_config(*ops: dict, times: dict | None = None) -> dict:
+    return {"mode": "", "ops": [dict(op) for op in ops], "gen_state": {"v": 1, "S": {"times": times or {}}}}
+
+
+def test_reference_norms_replace_untouched_stored_ones_as_the_form_writes_them():
+    config = _norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25.00", "tMachine": "3"})
+    refs = _norm_refs(SDR_X={"tPrep": "1 500", "tOp": "25,00", "tMachine": "3,5"})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    op = enriched["ops"][0]
+    assert (op["tPrep"], op["tOp"], op["tMachine"]) == ("1500", "25.00", "3.5")  # «25,00» = 25.00: as stored
+    assert [(item["field"], item["old"], item["new"], item["by"]) for item in enriched[NORM_UPDATES_KEY]] == [
+        ("tPrep", "120", "1500", "Иванов И."), ("tMachine", "3", "3.5", "")]
+    assert enrich_operation_norms(enriched, refs)["ops"] == enriched["ops"]  # refreshing: a re-run gives the same ops
+    assert config["ops"][0]["tPrep"] == "120"  # the inputs are not touched
+    assert refs.reads == [["id-SDR_X"]]  # the journal: read once, only for the row whose norm differs
+
+
+def test_the_journal_is_not_read_when_no_norm_differs():
+    refs = _norm_refs(SDR_X={"tPrep": "120"})
+    enrich_operation_norms(_norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120"}), refs)
+    assert refs.reads == []
+
+
+def test_a_linear_operation_takes_only_the_setup():
+    """«Погонная»: time per piece and machine time come from the nodes (`linearTiming`) — tOp / tMachine not brought."""
+    op = {"opKey": "cut", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "3.5", "tMachine": "3.5",
+          "linearTiming": {"rollSpeed": "3"}}
+    enriched = enrich_operation_norms(_norm_config(op), _norm_refs(SDR_X={"tPrep": "180", "tOp": "9", "tMachine": "9"}))
+    assert (enriched["ops"][0]["tPrep"], enriched["ops"][0]["tOp"], enriched["ops"][0]["tMachine"]) == ("180", "3.5", "3.5")
+    assert [item["field"] for item in enriched[NORM_UPDATES_KEY]] == ["tPrep"]
+
+
+def test_accepted_norms_are_applied_with_the_pass_off_and_on():
+    from app.workflows.techcard_build import accept_norms, apply_accepted_norms
+    config = _norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25"})
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "25"})
+    document = {"build_config": enrich_operation_norms(config, refs)}
+    inputs = accept_norms(config, document)
+
+    assert apply_accepted_norms(inputs)["ops"][0]["tPrep"] == "150"  # the pass off: the issued norm stays
+    assert NORM_UPDATES_KEY not in enrich_operation_norms(apply_accepted_norms(inputs), refs)  # nothing new to bring
+    other = {**inputs, "ops": [{**inputs["ops"][0], "opNum": "SDR_Y"}]}  # the operation got another code: not its norm
+    assert apply_accepted_norms(other)["ops"][0]["tPrep"] == "120"
+
+
+NUMBERS = __import__("json").loads((ROOT.parent / "frontend" / "src" / "fixtures" / "opNormNumbers.json").read_text(
+    encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("value, written", NUMBERS)
+def test_a_reference_norm_is_written_as_the_generator_form_writes_it(value, written):
+    """`opRow` (`nt`: the first comma → point) and `canonNumber_`: the same table pins the frontend
+    (`opNormNumbers.test.ts`) — a card built today and one refreshed today agree."""
+    assert generator_number(value) == written
+
+
+def test_empty_values_archived_and_unknown_codes_and_the_manual_tab_keep_stored_times():
+    config = _norm_config(
+        {"opKey": "tube", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": ""},  # no norm per piece (noNorm)
+        {"opKey": "long", "templateId": "t", "opNum": "INS_TUT_long", "tPrep": "120", "tOp": "5"},  # archived
+        {"opKey": "gone", "templateId": "t", "opNum": "SDR_MR30", "tPrep": "120", "tOp": "5"},  # merged away
+        {"opKey": "blank", "templateId": "t", "opNum": "SDR_Y", "tPrep": "120", "tOp": "5"},  # reference norm empty
+    )
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "9"}, INS_TUT_long={"tPrep": "1", "tOp": "1"}, SDR_Y={})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    assert [(op["tPrep"], op["tOp"]) for op in enriched["ops"]] == [("150", ""), ("120", "5"), ("120", "5"), ("120", "5")]
+    assert enrich_operation_norms({**config, "mode": "manual"}, refs)["ops"] == config["ops"]
+    without_snapshot = {key: value for key, value in config.items() if key != "gen_state"}
+    assert enrich_operation_norms(without_snapshot, refs) == without_snapshot
+
+
+def test_the_technologists_times_stay_own_and_borrowed():
+    config = _norm_config(
+        {"opKey": "own", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "40"},
+        {"opKey": "borrow", "templateId": "t2", "opNum": "SDR_X", "tPrep": "200", "tOp": "33"},
+        {"opKey": "free", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25"},
+        times={"own": {"tmpl": "t", "tPrep": "120", "tOp": "40", "tMachine": "", "fp": "x"},
+               "sideA": {"tmpl": "t2", "tPrep": "200", "tOp": "33,0", "tMachine": ""}})  # `tmplFrom`: no operation of its own
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "30"})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    assert [(op["tPrep"], op["tOp"]) for op in enriched["ops"]] == [("120", "40"), ("200", "33"), ("150", "30")]
+    assert {item["opKey"] for item in enriched[NORM_UPDATES_KEY]} == {"free"}
+
+
+def test_the_code_is_matched_exactly_as_the_nodes_are():
+    """`enrich_linear_timing` matches the code exactly: so does the norm pass (a code in another case gets neither the
+    nodes nor the norms — never tOp / tMachine without the nodes)."""
+    op = {"opKey": "a", "templateId": "t", "opNum": "sdr_x", "tPrep": "120", "tOp": "25", "tMachine": "3"}
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "30", "tMachine": "9"})
+    enriched = enrich_operation_norms(enrich_linear_timing(_norm_config(op), [
+        {"opNumber": "SDR_X", "Тип операции": "Погонный", "Скорость проката, сек/м": "3"}]), refs)
+    assert "linearTiming" not in enriched["ops"][0] and NORM_UPDATES_KEY not in enriched
+    assert enriched["ops"][0]["tOp"] == "25"
+
+
+def test_an_issued_norm_is_not_applied_to_reordered_twins_without_opkey():
+    from app.workflows.techcard_build import accept_norms, apply_accepted_norms
+    twins = [{"type": "insTut", "templateId": "t", "opNum": "SDR_X", "tPrep": "120"},
+             {"type": "insTut", "templateId": "t", "opNum": "SDR_X", "tPrep": "120"}]
+    config = _norm_config(*twins)
+    refs = _norm_refs(SDR_X={"tPrep": "150"})
+    document = {"build_config": enrich_operation_norms(config, refs)}
+    inputs = accept_norms(config, document)
+    # Two operations of one code and type, no opKey: which is which after a reorder cannot be told — not applied.
+    assert [op["tPrep"] for op in apply_accepted_norms(inputs)["ops"]] == ["120", "120"]
+    # The pass brings the reference norm again (the same number): the card does not change because of the ambiguity.
+    assert [op["tPrep"] for op in enrich_operation_norms(apply_accepted_norms(inputs), refs)["ops"]] == ["150", "150"]
+    single = _norm_config(twins[0], {"type": "heatTut", "templateId": "t", "opNum": "SDR_X", "tPrep": "120"})
+    accepted = accept_norms(single, {"build_config": enrich_operation_norms(single, refs)})
+    assert [op["tPrep"] for op in apply_accepted_norms(accepted)["ops"]] == ["150", "150"]
+
+
+def test_a_time_typed_by_hand_wins_over_an_issued_norm():
+    from app.workflows.techcard_build import accept_norms, apply_accepted_norms
+    op = {"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25"}
+    config = _norm_config(op)
+    inputs = accept_norms(config, {"build_config": enrich_operation_norms(config, _norm_refs(SDR_X={"tPrep": "150"}))})
+    typed = {**inputs, "ops": [{**op, "tPrep": "90"}],
+             "gen_state": {"v": 1, "S": {"times": {"a": {"tmpl": "t", "tPrep": "90", "tOp": "25", "tMachine": ""}}}}}
+    assert apply_accepted_norms(typed)["ops"][0]["tPrep"] == "90"
+
+
+def test_the_stamp_with_the_pass_off_is_the_one_before_it():
+    """With the pass off the norms are not in the stamp: `derived_hash` of every card stays what main gave it."""
+    norms = _norm_refs(SDR_X={"tPrep": "150"})
+    bare = Refs(snapshot=None)
+    assert Refs(snapshot=None, operation_norms=norms.operation_norms, archived_operations=("x",)).stamp == bare.stamp
+    assert Refs(snapshot=None, operation_norms=norms.operation_norms, norms=True).stamp != bare.stamp

@@ -60,7 +60,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
 from .otk_sample import ETK_UNREAD_REFUSAL, OtkState, context_vswr_rule, etk_unread, vswr_requirement
-from .qc_plan_api import ELECTRIC_SECTION, build_plan
+from .qc_plan_api import CHECK_TITLES, ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 # Окно только читает (build_plan, очередь, замеры) — без замка ресурсов производства (prod 23.11).
@@ -78,6 +78,8 @@ def _warehouse(request: Request) -> Callable[[], Any] | None:
 
 Warehouse = Annotated[Callable[[], Any] | None, Depends(_warehouse)]
 
+# Вид проверки чек-листа — одним словом в «Контроль ОТК по ЭТК» (у размеров строка на каждый пункт ЭТК — их не перечисляем).
+KIND_NAMES = {**CHECK_TITLES, "marking": "Маркировка", "insulation": "Изоляция", "passport": "Паспорт"}
 COLUMNS = (("vswr", "КСВН"), ("continuity", "Прозвонка"), ("insulation", "Изоляция"))
 # Частые дефекты вида изделия — быстрые кнопки окна (только те, что есть в списке задания), не больше QUICK_MAX.
 QUICK_MAX = 12
@@ -118,13 +120,14 @@ def quick_codes(plan: Mapping[str, Any], coax: bool, continuity: bool) -> set[st
     return set(_quick(coax, continuity, {row["code"] for row in defect_catalogue(plan)}))
 
 
-def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkState) -> str:
-    """«КСВН ≤ 1,70 в 1–6 000 МГц — 1 из 10 · ОТК 1 шт. на партию · внешний осмотр, прозвонка»; не известно — ""."""
+def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkState, checks: Sequence[Any] | None = None) -> str:
+    """«КСВН ≤ 1,70 в 1–6 000 МГц — 1 из 10 · ОТК 1 шт. на партию · внешний осмотр, прозвонка»; не известно — "".
+    Виды проверки — из чек-листа изделия (`checks`, тот же, что в карточке изделия, обход 21.12 Q8); нет изделий — план."""
     parts = []
     vswr = plan.get("vswr")
     if vswr is not None:
         control = context.get("control") or {}
-        how = {"all": "каждое", "none": "не проверять"}.get(control.get("mode"), f"1 из {control.get('every')}")
+        how = {"all": "у каждого изделия", "none": "не проверять"}.get(control.get("mode"), f"1 из {control.get('every')}")
         band = vswr.get("band_mhz")
         if vswr.get("norm_vswr_max") is not None and band and len(band) == 2 and None not in band:
             parts.append(f"КСВН ≤ {vswr_text(vswr['norm_vswr_max'])} в {number_text(band[0], 0)}–"
@@ -133,7 +136,9 @@ def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkS
             parts.append(f"КСВН — {how}")
     if otk.sampled:
         parts.append(f"ОТК {otk.text}")
-    others = [str(check["title"]).lower() for check in plan.get("checks") or () if check["kind"] != "vswr"]
+    rows = ([(check.kind, check.title) for check in checks] if checks
+            else [(check["kind"], check["title"]) for check in plan.get("checks") or ()])
+    others = [KIND_NAMES.get(kind, str(title)).lower() for kind, title in rows if kind != "vswr"]
     if others:
         parts.append(", ".join(dict.fromkeys(others)))
     return " · ".join(parts)
@@ -235,8 +240,11 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
         })
-    if not candidates and serials:
-        kinds |= {check.kind for check in checklist_of(min(serials, key=lambda serial: serial.position))}
+    # Чек-лист первого изделия окна (или задания) — и колонки, и «Контроль ОТК по ЭТК» (как карточка изделия).
+    first = min(candidates or serials, key=lambda serial: serial.position) if (candidates or serials) else None
+    first_checks = tuple(checklist_of(first)) if first is not None else ()
+    if not candidates:
+        kinds |= {check.kind for check in first_checks}
     columns = [{"key": key, "title": title} for key, title in COLUMNS if key in kinds]
     continuity = "continuity" in kinds or any(check["kind"] == "continuity" for check in plan["checks"])
     quick = set(_quick(bool(context["coax"]), continuity, codes))
@@ -244,7 +252,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     return {
         "task": {"id": str(task.id), "number": task.number, "version": task.version, "project": task.project,
                  "kb": task.item, "name": task.name or plan["etk"]["product_name"]},
-        "control_text": _control_text(plan, context, otk),
+        "control_text": _control_text(plan, context, otk, first_checks),
         "not_handed": not_handed(serials, queue),
         # Текст отказа POST (409), если принять как есть (отсеяны только `blocked`); None — «Принять можно».
         "accept_refusal": ETK_UNREAD_REFUSAL if etk_unread(context) else vswr_gaps_message(gaps) if gaps else None,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { PageWindow } from "./PageWindow";
 import { defectLabel, QcDefectPicker, type DefectRow } from "./QcDefectPicker";
+import "./qcDecision.css";
 import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcDecisionDefect, type QcDisposition, type QcItemCard } from "./qualityApi";
 
 const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание", "Использовать как есть"];
@@ -9,6 +10,40 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Списание": "номер закрыт навсегда, изделие уходит из тиража КБ",
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
+
+/** Брак коробки ОТК — штуками. Пояснения говорят, что программа делает сегодня (координатор 22.12): решение только
+ *  записывается; сдать доработанные штуки коробки снова в ОТК пока нельзя (отдельная дорожка), «как есть» штуки не
+ *  принимает и паспорта не даёт. */
+export const BOX_HINTS: Record<QcDisposition, string> = {
+  "Доработка": "штуки возвращаются монтажнику. Повторная сдача в ОТК по коробке пока не ведётся: такие штуки считаются выбывшими из тиража КБ",
+  "Списание": "штуки списаны и выбывают из тиража КБ",
+  "Использовать как есть": "решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно",
+};
+/** Брак цеха: «Доработка» открывает монтажнику «Сдать после доработки» той же операции (`hand_in_rework`). */
+export const SHOP_HINTS: Record<QcDisposition, string> = {
+  "Доработка": "штуки — монтажнику; после доработки он сдаёт их той же операцией («Сдать после доработки»)",
+  "Списание": "штуки списаны и выбывают из тиража КБ",
+  "Использовать как есть": "решение записывается; дальше по маршруту штуки оформляются отдельно",
+};
+const MINOR_CLASS = "Малозначительный";
+/** Основание запрета «как есть» — раскрывается по нажатию под короткой причиной. */
+export const USE_AS_IS_CLAUSE = "СТО ФРАК-001-2026, п. 5.3.7: «Допускается» — только малозначительный дефект, прямо указанный в разделе 4 (критический и значительный — не допускаются, п. 3.2)";
+const STO_CODE = /(?<![\d.])(\d+\.\d+(?:\.\d+)+)(?![\d.])/;
+
+/** Почему «Использовать как есть» нельзя — то же правило, что у сервера (`defect_class_refusal`, `box_use_as_is_refusal`);
+ *  "" — можно или решает сервер. Изделие: каждый дефект с кодом и классом «Малозначительный». Коробка: класс берётся
+ *  по коду СТО в тексте брака — кода нет, класс не определён. Брак цеха правила нет. */
+export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string {
+  if (item) {
+    const heavy = (item.defects ?? []).filter((defect) => !defect.code || (defect.class ?? "").trim() !== MINOR_CLASS);
+    if (!heavy.length) return "";
+    return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
+  }
+  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
+    return "Нельзя: нет кода дефекта СТО";
+  }
+  return "";
+}
 
 type PlanDefectRow = { code: string; section: string; designation?: string };
 
@@ -97,18 +132,27 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
     : `${item.defect_character} — ${item.defect_description}`)
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;
-  const ready = Boolean(disposition && act.trim());
+  const refusal = useAsIsRefusal(group, item);
+  const ready = Boolean(disposition && act.trim()) && !(disposition === "Использовать как есть" && refusal);
   return <PageWindow label={`Решение по браку ${number}`} size="m" close={close} replace>
     <form className="panel qc-reject" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) submit(disposition as QcDisposition, act.trim()); }}>
       <div className="manual-stock-head"><h2>Решение по браку · <span className="tabular">{number}</span></h2><span className="qc-window-head">{subject}</span></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <p className="qc-reject-what">{what}</p>
-      <fieldset className="qc-dispositions">
+      {/* Строка «радио · название», пояснение — второй строкой под ним, при любой ширине (обход 21.12). */}
+      <fieldset className="qc-dispositions qcd-options">
         <legend>Решение</legend>
-        {DISPOSITIONS.map((value) => <label key={value}>
-          <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy} onChange={() => setDisposition(value)} />
-          <span><b>{value}</b> <small className="muted">{item ? DISPOSITION_HINTS[value] : ""}</small></span>
-        </label>)}
+        {DISPOSITIONS.map((value) => {
+          const refused = value === "Использовать как есть" ? refusal : "";
+          return <div key={value} className="qcd-option">
+            <label className="qcd-choice">
+              <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy || Boolean(refused)} onChange={() => setDisposition(value)} />
+              <b>{value}</b>
+            </label>
+            <small className={refused ? "tone-danger qcd-hint" : "muted qcd-hint"}>{refused || (item ? DISPOSITION_HINTS : group.defect ? SHOP_HINTS : BOX_HINTS)[value]}</small>
+            {refused && <details className="qcd-why"><summary>Основание</summary>{USE_AS_IS_CLAUSE}</details>}
+          </div>;
+        })}
       </fieldset>
       <label>Акт / основание<input name="act" autoComplete="off" aria-label={`Акт для ${number}`} disabled={busy} value={act} onChange={(event) => setAct(event.target.value)} /></label>
       <div className="form-actions">
