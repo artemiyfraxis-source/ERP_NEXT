@@ -8,7 +8,7 @@
 import { wireColorKnown } from "./connectorArt";
 import { coreName, coreParts } from "./coreSchemes";
 import { EARTH, PALETTE, canonicalColor, customHex, setCustomColors, splitPair } from "./wireColors";
-import { doubledPinsOf_, endJoined, formatCorePins_, makeGen, NO_WIRES, parseCorePins_, parsePinList_, sameWireEnd, sideRu_, endLetterRu_, endLettersAB_, updateWire, type Branch, type Connection, type Endpoint, type Gen, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
+import { doubledPinsOf_, endJoined, formatCorePins_, makeGen, NO_WIRES, parseCorePins_, parsePinList_, sameWireEnd, sideRu_, endLetterRu_, endLettersAB_, endNameOf_, updateWire, type Branch, type Connection, type Endpoint, type Gen, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
 /** Цвет жилы по названию палитры: одноцветная, двухцветная («белый/синий» — основной белый, полоса синяя; старое
  *  «бело-синий» — то же) или чёрная с номером («чёрный №3», `label` — номер). `name` — название как записано: выданная
@@ -118,7 +118,8 @@ export type PinoutWire = { idx: number; name: string; qty: number; text: string;
   /** Экранов у кабеля (экранированный кабель в оболочке — по одному на кабель) и их контакты на этом разъёме. */
   shields: number; shieldPins: number[] };
 export type PinoutEnd = {
-  id: string; key: string; side: Side; conn: string; double: boolean;
+  /** `key` — КЛЮЧ конца («А1», «В1»: связи, распиновка, ПФ; не меняется); `name` — имя для людей («Б1» по правилам 7). */
+  id: string; key: string; name?: string; side: Side; conn: string; double: boolean;
   /** Одна из нескольких разъёмов стороны: провод идёт сюда, только если у него здесь есть контакт. */
   multi: boolean;
   /** Проводов в один контакт: 1, при двойном/групповом обжиме — 2 и больше. */
@@ -180,7 +181,7 @@ export function syncRoutes(D: GenData, S: GenState): GenState {
   return changed ? { ...S, endpoints } : S;
 }
 
-function summaryOf(end: Omit<PinoutEnd, "summary" | "checked" | "sig">): string {
+function summaryOf(end: Omit<PinoutEnd, "summary" | "checked" | "sig">, nameOf: (key: string) => string = (key) => key): string {
   const all = end.wires.reduce((n, w) => n + w.pins.length, 0);
   if (!all) return "контакты не заданы";
   // Жилы кабеля в оболочке — «жил», отдельные провода — «проводов»; экран на контакте — отдельно.
@@ -191,7 +192,7 @@ function summaryOf(end: Omit<PinoutEnd, "summary" | "checked" | "sig">): string 
   // Жилы разведены на несколько разъёмов (жилы 1–5 → В1, 6–10 → В2) — сколько куда, а не «перекрёст 6→1».
   const peers = [...new Set(end.links.map((l) => (l.from.end === end.key ? l.to.end : l.from.end)))];
   if (peers.length > 1) {
-    parts.push(`по разъёмам: ${peers.map((key) => `${key} — ${end.links.filter((l) => !l.shield && (l.from.end === key || l.to.end === key)).length}`).join(", ")}`);
+    parts.push(`по разъёмам: ${peers.map((key) => `${nameOf(key)} — ${end.links.filter((l) => !l.shield && (l.from.end === key || l.to.end === key)).length}`).join(", ")}`);
   } else if (end.links.length) {
     const cross = end.links.filter((l) => l.from.pin !== l.to.pin).map((l) => `${l.from.pin}→${l.to.pin}`);
     parts.push(cross.length ? `перекрёст ${cross.slice(0, 8).join(", ")}${cross.length > 8 ? ` … ещё ${cross.length - 8}` : ""}` : "прямой порядок");
@@ -240,10 +241,10 @@ export function pinoutEnds(gen: Gen, S: GenState): PinoutEnd[] {
     const doubled = doubledPinsOf_(ep);
     const dups = ep.double ? [] : Object.keys(count).map(Number).filter((p) => count[p] > 1 && !(doubled.includes(p) && count[p] === 2)).sort((a, b) => a - b);
     const conn = compName(gen, ep.connId);
-    const base = { id: ep.id, key, side: ep.side, conn, multi, double: !!ep.double, per: ep.double ? gen.epPer_(ep) : 1, wires, links: own, missing: wires.filter((w) => !w.pins.length).map((w) => w.name), dups, doubled };
+    const base = { id: ep.id, key, name: gen.endName_(ep), side: ep.side, conn, multi, double: !!ep.double, per: ep.double ? gen.epPer_(ep) : 1, wires, links: own, missing: wires.filter((w) => !w.pins.length).map((w) => w.name), dups, doubled };
     const sig = JSON.stringify([conn, wires.map((w) => [w.name, w.qty, w.pins.join(",")]),
       own.map((l) => `${l.wire}:${l.from.end}.${l.from.pin}>${l.to.end}.${l.to.pin}`)]);
-    return [{ ...base, sig, checked: ep.pinChecked === sig, summary: summaryOf(base) }];
+    return [{ ...base, sig, checked: ep.pinChecked === sig, summary: summaryOf(base, (k) => endNameOf_(k, endLettersAB_(S))) }];
   });
 }
 
@@ -648,7 +649,7 @@ export function autoFillPinout(D: GenData, S0: GenState, counts: Record<string, 
     }));
     const parts = eps.flatMap((ep) => {
       const nums = all.filter((u) => assigned.get(ep.id)!.has(u.key)).map((u) => u.num);
-      return nums.length ? [`${endKey(gen, ep)}: ${nums.join(", ")}`] : [];
+      return nums.length ? [`${gen.endName_(ep)}: ${nums.join(", ")}`] : [];
     });
     if (parts.length) notes.push(`${title}: провода разведены по разъёмам — ${parts.join("; ")}.`);
     if (left.length) warnings.push(`${title}: контактов разъёмов не хватает — не назначены: ${left.map((u) => `${u.num} · ${u.name}`).join(", ")}.`);
@@ -697,7 +698,7 @@ export function autoFillPinout(D: GenData, S0: GenState, counts: Record<string, 
     // Последний занятый контакт: жилами (по порядку, в обход экранов) или экраном.
     const used = Math.max(Math.ceil(slot / per), ...kept);
     const conn = compName(gen, ep.connId);
-    const title = `${endKey(gen, ep)}${conn ? ` (${conn})` : ""}`;
+    const title = `${gen.endName_(ep)}${conn ? ` (${conn})` : ""}`;
     if (left.length) warnings.push(`${title}: ${contacts(n)}, а ${wiresCount(mine.length)} — без контакта: ${left.map((u) => `${u.num} · ${u.name}`).join(", ")}.`);
     else if (!n) notes.push(`${title}: число контактов разъёма неизвестно — ${wiresCount(mine.length)} по порядку на ${range(1, Math.max(1, used))}.`);
     else if (used < n) notes.push(`${title}: ${wiresCount(mine.length)} на ${contacts(n)}, свободны ${range(used + 1, n)}.`);
@@ -809,7 +810,7 @@ export function pinFitWarnings(ends: PinoutEnd[], counts: Record<string, number 
   return ends.flatMap((end) => {
     const n = counts[end.id] || 0;
     if (!n) return [];
-    const title = `${end.key}${end.conn ? ` (${end.conn})` : ""}`;
+    const title = `${end.name ?? end.key}${end.conn ? ` (${end.conn})` : ""}`;
     const out: string[] = [];
     const total = end.wires.reduce((s, w) => s + Math.max(1, Math.round(w.qty || 1)) + w.shieldPins.length, 0);
     if (Math.ceil(total / end.per) > n) out.push(`${title}: ${contacts(n)}, а ${wiresCount(total)} — всем контакта не хватит.`);

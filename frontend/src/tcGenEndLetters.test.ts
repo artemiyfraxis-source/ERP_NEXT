@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { harness663, harness663Wrap, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
-import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, GEN_RULES_,
+import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, endNameOf_, GEN_RULES_,
   GEN_RULES_LETTERS_, initState, jacketCoreText_, makeGen, sideRu_, updateEndpoint, type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
 import { pickData, pickHarness, REF_NOW } from "./tcGenOpsPick.fixture";
 import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
@@ -330,7 +330,26 @@ function toAB(text: string): string {
     .replace(/((?:[Сс]торон[аеуы]?|конец|конца|конце|ст\.|обжимом|зачисткой)\s?)(?:В|B)(?![\p{L}\d])/gu, "$1Б")
     .replace(/(разделки (?:А, )*)В(?![\p{L}\d])/gu, "$1Б")
     .replace(/(мм, )В( (?:\d|\?))/gu, "$1Б$2")
-    .replace(/(на сторону: А — \d+, )В( —)/gu, "$1Б$2");
+    .replace(/(на сторону: А — \d+, )В( —)/gu, "$1Б$2")
+    // Имя конца без обозначения по чертежу: «В1» → «Б1» (ключ «В1» в данных — нет, см. KEY_FIELD).
+    .replace(/(?<![\p{L}\d])В(\d)/gu, "Б$1");
+}
+/** Поля сборки, где лежит КЛЮЧ конца («А1»/«В1»): связи, распиновка, ключ операции. Они не меняются ни в какой версии правил. */
+const KEY_FIELD = /(?:^|\.)(?:from|to)\.end$|(?:^|\.)epKey$|(?:^|\.)ends\[\d+\]\.end$/;
+/** Сборка по правилам 7 против той же формы по правилам 6: ключи — байт в байт, тексты — с «Б» (toAB). Отличия — списком путей. */
+function compareCfg(a: unknown, b: unknown, path = "", keys: string[] = [], out: string[] = []): { diffs: string[]; keys: string[] } {
+  if (typeof a === "string" && typeof b === "string") {
+    if (KEY_FIELD.test(path)) { keys.push(b); if (a !== b) out.push(`${path}: ключ ${a} → ${b}`); }
+    else if (toAB(a) !== b) out.push(`${path}: «${a}» → «${b}»`);
+  } else if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) out.push(`${path}: длина ${a.length} → ${b.length}`);
+    a.forEach((x, i) => compareCfg(x, b[i], `${path}[${i}]`, keys, out));
+  } else if (a && b && typeof a === "object" && typeof b === "object") {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.join() !== kb.join()) out.push(`${path}: поля ${ka.join(",")} → ${kb.join(",")}`);
+    ka.forEach((k) => compareCfg((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], path ? `${path}.${k}` : k, keys, out));
+  } else if (a !== b) out.push(`${path}: ${String(a)} → ${String(b)}`);
+  return { diffs: out, keys };
 }
 /** «В» / «B» как буква конца в закреплённом обороте — того, чего по правилам 7 быть не должно. */
 const OLD_END_LETTER = /\((?:В|B|A)\)|А и В(?![\p{L}\d])|(?:[Сс]торон[аеуы]?|конец|конца|конце|ст\.|обжимом|зачисткой|разделки(?: А,)?)\s?(?:В|B)(?![\p{L}\d])|мм, В (?:\d|\?)/u;
@@ -367,7 +386,10 @@ describe("правила 7: концы провода «А» / «Б» во вс�
     const { genRules: _r6, ...cfg6 } = old.cfg;
     const { genRules: _r7, endLetters, ...cfg7 } = now.cfg;
     expect(endLetters).toBe("АБ");
-    expect(JSON.stringify(cfg7)).toBe(toAB(JSON.stringify(cfg6)));
+    const cmp = compareCfg(cfg6, cfg7);
+    expect(cmp.diffs).toEqual([]);
+    // Ключи концов — «А<n>» / «В<n>», не «Б<n>».
+    cmp.keys.forEach((key) => expect(key).toMatch(/^[АВ]\d+$/));
   });
 
   it("по правилам 7 буквы и правда меняются: резка с обжимом, коаксиал, FAKRA, ствол, доработка", () => {
@@ -396,9 +418,10 @@ describe("правила 7: концы провода «А» / «Б» во вс�
     expect(toAB("Резка — МПО 1,0 600 В, РШ-6В, ПВ-3, НВ4, SMA-C58P-B")).toBe("Резка — МПО 1,0 600 В, РШ-6В, ПВ-3, НВ4, SMA-C58P-B");
   });
 
-  it("ключ конца «В1» (endKey_) не меняется: подпись без обозначения и таблица соединений", () => {
+  it("ключ конца «В1» (endKey_) не меняется в связях; имя для людей без обозначения — «Б1»", () => {
     const now = builtAt(FORMS.find((f) => f.name === "real-splices")!.build(), 7);
-    expect(now.ops.map((o) => String(o.label))).toContain("Опрессовка терминалов В1");
+    expect(now.ops.map((o) => String(o.label))).toContain("Опрессовка терминалов Б1");
+    expect(now.ops.map((o) => String(o.label))).not.toContain("Опрессовка терминалов В1");
     const ends = JSON.stringify(now.cfg.connections ?? now.cfg.pinout ?? "");
     expect(ends).toMatch(/"end":"В\d"/);
     expect(ends).not.toMatch(/"end":"Б\d"/);
@@ -472,5 +495,39 @@ describe("правила 7: подпись с «Б», справочник с «
     const D = generatorData(refsFromRecords(refs), FAKRA_BOMS["fakra-kb1"]);
     const S = initState(D);
     expect(picked(builtAt({ D, S }, 7))).toEqual(picked(builtAt({ D, S }, 6)));
+  });
+});
+
+describe("правила 7: имя конца для людей — «А<n>» / «Б<n>», ключ в данных — «А<n>» / «В<n>»", () => {
+  /** Все строки сборки, кроме ключей концов (KEY_FIELD), — с путём. */
+  const strings = (value: unknown, path = "", out: Array<[string, string]> = []): Array<[string, string]> => {
+    if (typeof value === "string") { if (!KEY_FIELD.test(path)) out.push([path, value]); }
+    else if (Array.isArray(value)) value.forEach((x, i) => strings(x, `${path}[${i}]`, out));
+    else if (value && typeof value === "object") Object.entries(value).forEach(([k, v]) => strings(v, path ? `${path}.${k}` : k, out));
+    return out;
+  };
+  const OLD_NAME = /(?<![\p{L}\d])В\d+/u;
+  it.each(["713k4", "713k4-sleeve", "real-splices", "pick", "663", "coax", "coax-separate", "fakra-kb1", "fakra-kb3", "trunk-both", "trunk-sideB"])(
+    "%s: ни в подписях, категориях, именах ПФ, таблицах концов и предупреждениях нет «В<n>»; ключи — «А<n>»/«В<n>»", (name) => {
+      const form = FORMS.find((f) => f.name === name)!.build();
+      const now = builtAt(form, 7);
+      const texts7 = [...strings(now.cfg), ...now.ops.flatMap((op, i) => [[`op${i}.label`, String(op.label ?? "")], [`op${i}.cat`, String(op.cat ?? "")]] as Array<[string, string]>),
+        ...now.warnings.map((w, i) => [`warning${i}`, w] as [string, string])];
+      expect(texts7.filter(([, text]) => OLD_NAME.test(text))).toEqual([]);
+      const keys = compareCfg(builtAt(form, 6).cfg, now.cfg).keys;
+      keys.forEach((key) => expect(key).toMatch(/^[АВ]\d+$/));
+    });
+  it("по правилам 6 имена — прежние «В<n>» (выданные карты не меняются)", () => {
+    const old = builtAt(FORMS.find((f) => f.name === "real-splices")!.build(), 6);
+    expect(old.ops.map((o) => String(o.label))).toContain("Опрессовка терминалов В1");
+  });
+  it("ключи связей в сборке по правилам 7 есть и стоят на «В<n>»", () => {
+    const form = FORMS.find((f) => f.name === "713k4")!.build();
+    const keys = compareCfg(builtAt(form, 6).cfg, builtAt(form, 7).cfg).keys;
+    expect(keys.some((key) => /^В\d+$/.test(key))).toBe(true);
+    expect(keys.some((key) => /^Б/.test(key))).toBe(false);
+  });
+  it("имя из ключа: endNameOf_", () => {
+    expect([endNameOf_("В12", true), endNameOf_("В12", false), endNameOf_("А3", true)]).toEqual(["Б12", "В12", "А3"]);
   });
 });

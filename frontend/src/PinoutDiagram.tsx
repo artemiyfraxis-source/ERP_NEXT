@@ -52,8 +52,8 @@ export function PinoutChip({ ends, short = false }: { ends: PinoutEnd[]; short?:
   if (!open.length) return <span className="pin-chip is-ok">Распиновка проверена</span>;
   const empty = open.every((end) => !end.wires.some((w) => w.pins.length));
   const text = empty ? "Распиновка не задана" : "Распиновка не проверена";
-  return <span className="pin-chip" title={open.map((end) => `${end.key} ${end.conn}: ${end.summary}`).join("\n")}>
-    {short || ends.length === 1 ? text : `${text}: ${open.map((end) => end.key).join(", ")}`}</span>;
+  return <span className="pin-chip" title={open.map((end) => `${end.name ?? end.key} ${end.conn}: ${end.summary}`).join("\n")}>
+    {short || ends.length === 1 ? text : `${text}: ${open.map((end) => end.name ?? end.key).join(", ")}`}</span>;
 }
 
 /** Контакты разъёма в его карточке: открыто, пока не проверено; после проверки — строка итога и «Изменить». */
@@ -176,8 +176,8 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
     const face = end.conn ? housingFace(hs, Object.fromEntries(Object.entries(byPin).map(([p, list]) => [p, list[0].baseName ?? list[0].name]))) : null;
     const target = !!handUnit && (end.id in handUnit.at || end.multi);
     const designation = scheme?.designations?.[end.id];
-    const head = <div className="pin-end-head" title={`${end.key} — позиция разъёма: сторона ${letter(end.side)}, по порядку${designation ? `; ${designation} — обозначение на схеме` : ""}`}>
-      <span className="pin-end-key">{end.key}</span>{designation ? <span className="pin-end-des">{designation}</span> : null}
+    const head = <div className="pin-end-head" title={`${end.name ?? end.key} — позиция разъёма: сторона ${letter(end.side)}, по порядку${designation ? `; ${designation} — обозначение на схеме` : ""}`}>
+      <span className="pin-end-key">{end.name ?? end.key}</span>{designation ? <span className="pin-end-des">{designation}</span> : null}
       <span className="pin-end-conn">{end.conn || "разъём не выбран"}</span></div>;
     if (face) {
       return <section key={end.id} className={target ? "pin-end is-target" : "pin-end"} data-end={end.key} aria-label={`Схема разъёма ${end.key}`}>
@@ -222,7 +222,7 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
   // «А1·4 → В1·4 + В2·2»: источник — первый разъём с контактом; ответвление добавляет свои выводы (у двойного обжима
   // его источник тот же контакт — не повторяем).
   const extraIdx = new Set(branches.map((b) => b.extra));
-  const pinned = (u: PinUnit, skip?: string) => ends.filter((e) => e.id !== skip && u.at[e.id] != null).map((e) => `${e.key}·${u.at[e.id]}`);
+  const pinned = (u: PinUnit, skip?: string) => ends.filter((e) => e.id !== skip && u.at[e.id] != null).map((e) => `${e.name ?? e.key}·${u.at[e.id]}`);
   const routes = free ? [] : units.filter((u) => !extraIdx.has(u.idx)).flatMap((u) => {
     const own = pinned(u);
     if (!own.length) return [];
@@ -249,7 +249,7 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
         return <li className="pin-free" key={u.key} data-free={kind}>
           <Swatch color={u.color} stripe={u.stripe} />
           <span className="pin-free-name">{`${unitText(u)}${u.length ? ` · длина ${u.length} мм` : ""}`}</span>
-          <span className="muted pin-free-at">{Object.entries(u.at).map(([id, p]) => `${ends.find((e) => e.id === id)?.key ?? ""}·${p ?? "—"}`).join(" ")}</span>
+          <span className="muted pin-free-at">{Object.entries(u.at).map(([id, p]) => `${(() => { const e = ends.find((x) => x.id === id); return e ? e.name ?? e.key : ""; })()}·${p ?? "—"}`).join(" ")}</span>
           <span className={`pin-free-label is-${kind}`}>{fe?.text ?? "без обработки"}</span>
         </li>;
       })}</ul>
@@ -388,7 +388,8 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
   /** Провод с палитры — на контакт, где уже есть другой провод: поставить вместо или вторым (двойной обжим). */
   const [busy, setBusy] = useState<{ key: string; epId: string; pin: number } | null>(null);
   const handUnit = hand ? units.find((u) => u.key === hand.key) ?? null : null;
-  const keyOf = (epId: string) => ends.find((end) => end.id === epId)?.key ?? "";
+  /** Имя разъёма для подписи (ключ — только для поиска). */
+  const keyOf = (epId: string) => { const end = ends.find((x) => x.id === epId); return end ? end.name ?? end.key : ""; };
 
   useEffect(() => {
     if (!hand) return;
@@ -491,7 +492,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
 
   // Только те разъёмы, куда провод идёт: «А1·4 → В1·4 + В2·2» (ответвление — после «+»).
   const extraSet = new Set(branches.map((b) => b.extra));
-  const at_ = (u: PinUnit, skip?: string) => ends.filter((e) => e.id in u.at && e.id !== skip).map((e) => `${e.key}·${u.at[e.id] ?? "—"}`);
+  const at_ = (u: PinUnit, skip?: string) => ends.filter((e) => e.id in u.at && e.id !== skip).map((e) => `${e.name ?? e.key}·${u.at[e.id] ?? "—"}`);
   const place_ = (u: PinUnit) => {
     const extra = branches.filter((b) => b.main === u.idx).flatMap((b) => {
       const x = units.find((v) => v.idx === b.extra);

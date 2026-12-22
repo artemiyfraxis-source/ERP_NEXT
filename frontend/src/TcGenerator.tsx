@@ -1291,7 +1291,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const { cfg, error, field, fieldKey } = gen.validate();
     if (error) { showProblem(error, field, fieldInput(fieldKey)); return; }
     // Русское название операции — как её назвал генератор (в конфиге его нет); порядок тот же, что у операций с шаблоном.
-    const ops = (cfg.ops as Array<Record<string, unknown>>).map((op, index) => (routeSpecs[index]?.label ? { ...op, label: routeSpecs[index].label } : op));
+    // Правила 7: каждая операция несёт `endLetters` — «Ручная сборка» пишет по ней букву стороны («сторона Б»).
+    const letters = cfg.endLetters ? { endLetters: cfg.endLetters } : {};
+    const ops = (cfg.ops as Array<Record<string, unknown>>).map((op, index) => ({ ...op, ...(routeSpecs[index]?.label ? { label: routeSpecs[index].label } : {}), ...letters }));
     setStatus({ text: "Открываю в ручной сборке…", error: false });
     try {
       const typical = routeOverride ? { ...cfg, route: routePayload(routeOverride) } : cfg;
@@ -1424,14 +1426,15 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const n = Math.floor(parseDecimal_(copyAsk?.n ?? "")) || 0;
     const ok = n >= 1 && n <= 200;
     const first = S.endpoints.filter((e) => e.side === ep.side).length + 1;
-    const keys = ok ? rangeText_(Array.from({ length: n }, (_x, i) => `${sideRu_(ep.side)}${first + i}`)) : "";
+    // Новые разъёмы — именами («Б3…Б5» по правилам 7); ключи («В3») остаются в данных и в aria-label.
+    const keys = ok ? rangeText_(Array.from({ length: n }, (_x, i) => `${endRu(ep.side)}${first + i}`)) : "";
     const names = ok ? nextDesignations_(ep.label || "", S.endpoints.filter((e) => e.side === ep.side).map((e) => e.label || ""), n).filter(Boolean) : [];
     const go = () => { if (!ok) return; update((current) => copyEndpoint_(current, ep.id, n)); setCopyAsk(null); };
     return <div className="ep-copy" style={COPY_STRIP_STYLE} role="group" aria-label={`Копировать разъём ${name}`}>
       <Field label="Количество копий" className="short"><span className="gunit" data-unit="шт"><input type="text" inputMode="numeric" autoComplete="off"
         aria-label={`Количество копий разъёма ${name}`} aria-invalid={!ok || undefined} value={copyAsk?.n ?? ""}
         onChange={(event) => setCopyAsk({ id: ep.id, n: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") go(); }} /></span></Field>
-      <span className="opt-note" style={{ flex: "1 1 180px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${name}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
+      <span className="opt-note" style={{ flex: "1 1 180px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${gen.endName_(ep)}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
       <button type="button" className="primary small" disabled={!ok} onClick={go}>Копировать разъём</button>
       <button type="button" className="secondary small" onClick={() => setCopyAsk(null)}>Отмена</button>
     </div>;
@@ -1441,7 +1444,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       чипами, распиновка — свёрнута. */
   function endpointCard(ep: Endpoint) {
     const ord = gen.endpointOrdinal_(ep);
+    // Ключ разъёма («В1») — в aria-label полей (по ним форма находит поле); на экране — имя («Б1» по правилам 7).
     const name = sideRu_(ep.side) + ord;
+    const shown = gen.endName_(ep);
     const crimp = ep.method === "crimp";
     const routedList = pinRouted(gen, S, ep);
     const conn = gen.getCompById(ep.connId);
@@ -1487,7 +1492,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Концы кабелей в оболочке у этого разъёма: сколько жил здесь, куда остальные, экран и незадействованные жилы.
     const cableLines = gen.cableEnds_(ep.side).filter((x) => x.eps.includes(ep)).map((x) => {
       const total = gen.unitCount_(x.w);
-      const others = x.eps.filter((o) => o !== ep).map((o) => `${sideRu_(o.side)}${gen.endpointOrdinal_(o)}: ${gen.endUnits_(o, x.w)}`);
+      const others = x.eps.filter((o) => o !== ep).map((o) => `${gen.endName_(o)}: ${gen.endUnits_(o, x.w)}`);
       const first = x.eps[0] === ep;
       // Подряд идущие жилы — диапазоном: «1.11–1.19», а не девять номеров.
       const idleUnits = first ? pinUnitList.filter((u) => u.idx === x.w.idx && x.unused.includes(u.unit)) : [];
@@ -1504,7 +1509,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     });
     return <div className="ep-card" key={ep.id}>
       <div className="ep-head">
-        <b className="ep-badge">{name}</b>
+        <b className="ep-badge">{shown}</b>
         <span className="ep-title">{conn ? conn.art || conn.name : "разъём не выбран"}</span>
         <span className="ep-kind">{crimp ? "обжим" : "пайка"}{ep.methodAuto ? " · авто" : ""}</span>
         {pinEnd && !pinEnd.checked && <PinoutChip ends={[pinEnd]} />}
@@ -1806,8 +1811,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // «Жил» видно всегда: кабель без записи в БД.ПРОВ и без «4x0,5» в названии иначе нельзя сделать многожильным.
   const anyCores = S.wires.length > 0;
   /** Ветви с оплёткой «Сложной сборки»: позиционное обозначение разъёма и его собственный отрезок (пусто — поровну). */
-  const braidCuts = complex ? S.endpoints.filter(gen.braidEp_).map((ep) => ({ name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: (ep.braidLen || "").trim().replace(",", ".") })) : [];
-  const braidBranches = complex && S.wrap.enabled ? S.endpoints.filter((ep) => gen.braidEp_(ep) || (ep.side === gen.branchSide_() && !!ep.connId && (ep.braidLen ?? "").trim() === "0")).map((ep) => ({ id: ep.id, key: sideRu_(ep.side) + gen.endpointOrdinal_(ep), name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: ep.braidLen ?? "", placeholder: gen.braidLenDefault_() })) : [];
+  const braidCuts = complex ? S.endpoints.filter(gen.braidEp_).map((ep) => ({ name: ep.label || gen.endName_(ep), own: (ep.braidLen || "").trim().replace(",", ".") })) : [];
+  const braidBranches = complex && S.wrap.enabled ? S.endpoints.filter((ep) => gen.braidEp_(ep) || (ep.side === gen.branchSide_() && !!ep.connId && (ep.braidLen ?? "").trim() === "0")).map((ep) => ({ id: ep.id, key: sideRu_(ep.side) + gen.endpointOrdinal_(ep), name: ep.label || gen.endName_(ep), own: ep.braidLen ?? "", placeholder: gen.braidLenDefault_() })) : [];
   const braidSummary = (() => {
     const first = S.wrap.slots.find((slot) => slot.kind === "braid" && slot.mat && !(trunkOn && slot.where === "trunk"));
     if (!braidCuts.length || !first) return "";
@@ -1867,7 +1872,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Без права выпуска: у черновика есть «Сохранить черновик ЭТК»; у выданной ЭТК кнопок записи нет — форма
   // сохраняется сама (черновик формы), ревизию выпускает другой.
   // Оплётки на контакты без способа (G4): способ решает заказчик — черновик сохраняется, выпуск закрыт и принятием не открывается.
-  const braidOpen = manualTab ? [] : gen.shieldMethodOpen_().map((ep) => (ep.label || "").trim() || `${sideRu_(ep.side)}${gen.endpointOrdinal_(ep)}`);
+  const braidOpen = manualTab ? [] : gen.shieldMethodOpen_().map((ep) => (ep.label || "").trim() || gen.endName_(ep));
   const why = busy ? "" : blocking ? `Выпуск закрыт: исправьте ${blocking} ${plural(blocking, "блокирующую строку", "блокирующие строки", "блокирующих строк")}`
     : braidOpen.length && canIssue ? `Выпуск закрыт: не задан способ присоединения оплёток к контактам (${braidOpen.join(", ")})`
     : !canIssue ? (issuedCard ? "Ревизию выпускает сотрудник с правом выпуска ЭТК" : "Выпускает технолог с правом «Техкарты проектов» — сохраните черновик")
@@ -2066,7 +2071,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <div className="gfield span-all"><span className="gfield-label">Какие концы залить<small>по разъёму</small></span>
           <div className="chip-row">{[...byConn.entries()].map(([art, eps]) => {
             const on = eps.some((e) => chosen.has(e.id));
-            const names = rangeText_(eps.map((e) => (e.label || "").trim() || `${sideRu_(e.side)}${gen.endpointOrdinal_(e)}`));
+            const names = rangeText_(eps.map((e) => (e.label || "").trim() || gen.endName_(e)));
             return <Chip key={art} checked={on} onChange={(value) => setPot({ conns: value
               ? [...new Set([...[...chosen].map((id) => artOfConn(S.endpoints.find((e) => e.id === id)!)), art])]
               : [...new Set([...chosen].map((id) => artOfConn(S.endpoints.find((e) => e.id === id)!)))].filter((x) => x !== art) })}>
@@ -2734,7 +2739,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
                 </div>}
                 {ops.map((spec, i) => opItem(spec, i + 1))}
               </div>
-              {reworkTab ? <GenPfScheme preview={pf} /> : <RouteEditor key="typical" ops={routeOps} finalName={finalName} quantity={docMinutes?.quantity ?? 1} value={routeOverride}
+              {reworkTab ? <GenPfScheme preview={pf} /> : <RouteEditor key="typical" ops={routeOps} endB={endRu("B")} finalName={finalName} quantity={docMinutes?.quantity ?? 1} value={routeOverride}
                 onChange={(route) => { setRouteError(""); setRouteEdit({ route, sig: routeSig }); }} error={routeError}
                 notice={routeStale ? "Операции изменились — схема собрана заново, ручные правки не применены." : ""}
                 skipped={ops.filter((spec) => !routeSpecs.includes(spec)).map((spec) => ops.indexOf(spec) + 1)}

@@ -180,7 +180,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
         const q = quick[c.id];
         const name = connName(c);
         return <div className="pt-conn" key={c.id} id={`pinout-table-${c.id}`} style={onQuickPins ? { flexBasis: "100%", flexWrap: "wrap" } : undefined}>
-          <b className="ep-badge">{c.key}</b>
+          <b className="ep-badge">{c.name ?? c.key}</b>
           <input aria-label={`Обозначение разъёма ${c.key}`} autoComplete="off" spellCheck={false} value={c.designation} placeholder="XS1, XP1…" onChange={(event) => onLabel(c.id, event.target.value)} />
           <span className="pt-conn-art" title={c.conn}>{c.conn || "разъём не выбран"}</span>
           {connectorActions?.(c.id)}
