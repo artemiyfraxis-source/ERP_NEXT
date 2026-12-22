@@ -789,6 +789,12 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     expect(rows([mark("Разъём В3 (РШ-6В)", "Насос")])).toEqual([]);
   });
 
+  it("окно перевода не обещает, что «правила недоступны» уйдёт: без INS_TUT_long недоступны и новые", () => {
+    const { D, S } = form("713k4");
+    expect(makeGen(D, at(S, 6)).validate().warnings.some((w) => /недоступны/.test(w))).toBe(true);
+    expect(makeGen(D, at(S, 6)).rulesDiff_().filter((r) => /недоступны/.test(r.before + r.after))).toEqual([]);
+  });
+
   it("доработка открывается из сборки с её правилами и буквами (stateFromConfig → rulesFromConfig)", () => {
     const { D, S } = form("rework");
     const config = makeGen(D, at(S, 7)).buildConfig();

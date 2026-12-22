@@ -6765,7 +6765,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label && plainLabel.get(o.opKey) !== names.get(o.opKey))
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
     let unusedBefore: string[] = [];
-    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
+    try { const v = validate(); warnBefore = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unused = v.unusedOther || []; } catch { /* то же */ }
     // Предупреждения, отличные только буквой конца (тот же порядок у сборки с прежними буквами), — в строке букв.
     if (lettersBefore !== lettersAfter) {
