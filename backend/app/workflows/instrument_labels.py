@@ -317,8 +317,8 @@ def _named(numbers: list[str]) -> str:
 
 def _one_roll(session, ids: list[UUID]) -> None:
     """A list prints on the roll in the printer: labels of different sizes, or of another size than the settings name
-    (their defaults while nobody has saved them), would run across its gaps. The refusal names the cards of every size
-    but the biggest group: the registry shows no «Назначение» to find them by."""
+    (their defaults while nobody has saved them), would run across its gaps. The refusal names the roll and
+    every card that does not fit it, as the window does: the registry shows no «Назначение» to find them by."""
     details, settings = RfRepository(session).list(), _settings(session)
     roll = format_key(settings.width_mm, settings.height_mm)
     numbers = dict(session.execute(select(ProductionInstrumentRow.id, ProductionInstrumentRow.inventory_number)
@@ -327,15 +327,14 @@ def _one_roll(session, ids: list[UUID]) -> None:
     for item_id in ids:
         own = ROLE_FORMS.get(details[item_id].role) if item_id in details else None
         sizes.setdefault(FORM_FORMATS[own] if own else roll, []).append(numbers.get(item_id, str(item_id)))
-    # The biggest group first; of equal ones the roll's.
-    groups = sorted(sizes.items(), key=lambda group: (-len(group[1]), group[0] != roll, group[0]))
-    if len(groups) > 1:
-        (main, found), *others = groups
-        raise ValueError(f"В списке этикетки разных размеров: {_mm(main)} — {len(found)} шт. Другой размер: "
-                         + "; ".join(f"{_named(cards)} — {_mm(size)}" for size, cards in others)
-                         + ". Печатайте каждый размер отдельно: в принтере один рулон")
-    if groups[0][0] != roll:
-        raise ValueError(f"Этикетки в списке — {_mm(groups[0][0])}, а в настройках печати рулон {_mm(roll)}. "
+    if len(sizes) > 1:
+        unfit = sorted((group for group in sizes.items() if group[0] != roll), key=lambda group: (-len(group[1]), group[0]))
+        raise ValueError(f"В списке этикетки разных размеров, а в настройках печати рулон {_mm(roll)}. Не подходят к нему: "
+                         + "; ".join(f"{_named(cards)} — {_mm(size)}" for size, cards in unfit)
+                         + ". Печатайте каждый размер отдельно на своём рулоне")
+    size = next(iter(sizes))
+    if size != roll:
+        raise ValueError(f"Этикетки в списке — {_mm(size)}, а в настройках печати рулон {_mm(roll)}. "
                          "Поставьте нужный рулон и укажите его в настройках печати")
 
 

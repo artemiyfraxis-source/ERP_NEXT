@@ -353,7 +353,7 @@ def test_a_batch_of_different_sizes_is_refused_whole(production_api):
     module = card(client, sessions, "ВО.901", "Модуль ACM2520-111", ACM_RF)
     refused = client.post(f"{BASE}/labels", json={"ids": [adapter["id"], kit_card["id"]]})
     assert refused.status_code == 422
-    assert "разных размеров: 58 × 30 мм — 1 шт. Другой размер: ВО.902 — 58 × 40 мм." in refused.json()["detail"]
+    assert "рулон 58 × 30 мм. Не подходят к нему: ВО.902 — 58 × 40 мм." in refused.json()["detail"]
     assert jobs_and_audit(sessions) == ([], [])
     assert client.post(f"{BASE}/labels", json={"ids": [adapter["id"], module["id"]]}).status_code == 200  # both 58 × 30
 
@@ -384,17 +384,21 @@ def test_a_list_of_another_size_than_the_roll_is_refused_and_the_sizes_are_told_
     assert client.get(f"{BASE}/label-sizes").status_code == 403
 
 
-def test_a_mixed_list_names_the_cards_of_every_size_but_the_biggest_group(production_api, monkeypatch):
+def test_a_mixed_list_names_the_roll_and_the_cards_that_do_not_fit_it(production_api, monkeypatch):
     client, _ = production_api
     adapter, sessions = setup(client)
     kits = [card(client, sessions, f"ВО.90{n}", "Набор мер 6650F27", K6650)["id"] for n in (2, 3, 4)]
     detail = lambda ids: client.post(f"{BASE}/labels", json={"ids": ids}).json()["detail"]  # noqa: E731
-    assert "58 × 40 мм — 3 шт. Другой размер: СИ.034 — 58 × 30 мм." in detail([*kits, adapter["id"]])
-    assert "58 × 30 мм — 1 шт. Другой размер: ВО.902 — 58 × 40 мм." in detail([kits[0], adapter["id"]])  # equal: the roll's
+    # The kits are the biggest group and still the ones that do not fit.
+    assert "рулон 58 × 30 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм." in detail([*kits, adapter["id"]])
+    assert "СИ.034" not in detail([*kits, adapter["id"]])
     with sessions.begin() as session:
         SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=100, height_mm=50), NOW, "ОТК")
     module = card(client, sessions, "ВО.901", "Модуль ACM2520-111", ACM_RF)["id"]
-    assert "58 × 40 мм — 3 шт. Другой размер: СИ.034 — 100 × 50 мм; ВО.901 — 58 × 30 мм." in detail([*kits, adapter["id"], module])
+    both = detail([*kits, adapter["id"], module])
+    assert "рулон 100 × 50 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм; ВО.901 — 58 × 30 мм." in both
+    nothing = detail([*kits, module])  # not one fits: all are named
+    assert "рулон 100 × 50 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм; ВО.901 — 58 × 30 мм." in nothing
     monkeypatch.setattr(instrument_labels, "NAMED_MAX", 2)
     assert instrument_labels._named(["А", "Б", "В", "Г"]) == "А, Б и ещё 2" and instrument_labels._named(["А", "Б"]) == "А, Б"
     assert jobs_and_audit(sessions) == ([], [])
@@ -532,8 +536,8 @@ def test_a_name_that_repeats_nothing_is_left_as_it_was():
 
 
 # Everything a print of the shared label is made of — every value, the stamp, the QR link, the template and all print settings
-# (roll, code type, density, offsets …) — as computed on main at 2858973a5 and, with the same result, at 887ec87fa: before the
-# labels of 22.12.2026. The renderer itself is not touched by them. Not pixels: Pillow lays text out by Raqm on Linux and
+# (roll, code type, density, offsets …) — as computed on main at 887ec87fa, the last commit before the labels of
+# 22.12.2026 (#1599), and with the same result at 2858973a5, its merge. The renderer itself is not touched by them. Not pixels: Pillow lays text out by Raqm on Linux and
 # without it on Windows. A pin changes only with a decision to change that label.
 SHARED_PINS = {
     "adapter default": "e648cb3e7aee802b2eac085debb32f9c",

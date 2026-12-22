@@ -190,10 +190,32 @@ it("offers to print only the labels of the roll and names the rest", async () =>
   await waitFor(() => expect(print).toBeEnabled());
   fireEvent.change(screen.getByLabelText("Копий каждой этикетки"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "Печатать только 58 × 30 (4)" }));
+  expect(screen.getByRole("img").nextElementSibling).toContainElement(screen.getByLabelText("Копий каждой этикетки"));
   await screen.findByText("Добавлено в очередь: 4 шт.");
+  expect(screen.getByRole("img").nextElementSibling).toContainElement(screen.getByLabelText("Копий каждой этикетки"));   // stays put
   expect(screen.getByText("Не напечатаны — другой размер: ВО.902, ВО.903 — 58 × 40 мм")).toBeInTheDocument();
   expect(posts).toEqual([{ path: `${base}/labels`, body: { ids: ["adapter", "acm"], copies: 2 } }]);
 });
+
+it.each([["an answer", 200, "Печатать только 58 × 30 (1)"], ["a refusal of an older server", 404, "Печатать 2 этикетки"]])(
+  "waits for the sizes of a list before printing is possible: %s", async (_name, status, name) => {
+    let answer: (response: Response) => void = () => undefined;
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "POST") posts.push(String(input));
+      if (String(input) === `${base}/label-sizes`) return new Promise<Response>((resolve) => { answer = resolve; });
+      return new Response(JSON.stringify({ online: true, qr_link_enabled: true }), { headers: { "Content-Type": "application/json" } });
+    });
+    render(<InstrumentLabelPrint instruments={[adapter, kit]} bulk close={vi.fn()} />);
+    fireEvent.load(screen.getByRole("img"));
+    await waitFor(() => expect(screen.queryByText("Проверка связи с принтером…")).not.toBeInTheDocument());
+    const print = screen.getByRole("button", { name: "Печатать 2 этикетки" });
+    expect(print).toBeDisabled();
+    fireEvent.submit(print.closest("form") as HTMLFormElement);
+    answer(new Response(JSON.stringify(status === 200 ? sizes : { detail: "Not Found" }), { status, headers: { "Content-Type": "application/json" } }));
+    await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+    expect(posts).toEqual([]);
+  });
 
 it("shows the roll of a list that fits it and refuses one that does not", async () => {
   list([adapter, acm]);

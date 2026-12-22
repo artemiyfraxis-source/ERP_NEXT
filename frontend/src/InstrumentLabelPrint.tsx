@@ -51,6 +51,8 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
   const [own, setOwn] = useState<InstrumentLabelForms | null>(null);
   const [tab, setTab] = useState<"card" | "lid" | "tags">("card");
   const [sizes, setSizes] = useState<InstrumentLabelSizes | null>(null);
+  // Пока размеры списка не известны, печатать рано: кнопка обещала бы весь список. Не ответили — решит сервер.
+  const [sizing, setSizing] = useState(bulk);
   const plan = bulk && sizes && instruments.length ? listPlan(instruments, sizes) : null;
   // Печатаются подходящие к рулону; когда их нет, предпросмотр показывает первую этикетку списка.
   const printed = plan && !plan.problem ? plan.print : instruments;
@@ -85,7 +87,8 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
     if (!bulk) return;
     let active = true;
     productionApi.instrumentLabelSizes().then((answer) => { if (active && answer?.shared && answer.own) setSizes(answer); })
-      .catch(() => undefined);   // старый сервер или обрыв: решит ответ на печать
+      .catch(() => undefined)   // старый сервер или обрыв: решит ответ на печать
+      .finally(() => { if (active) setSizing(false); });
     return () => { active = false; };
   }, [bulk]);
 
@@ -106,7 +109,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
 
   async function print(event: FormEvent) {
     event.preventDefault();
-    if (busy || !first || !valid || count > 200 || !online || queued !== null || uncertain || plan?.problem || preview !== "ready") return;
+    if (busy || sizing || !first || !valid || count > 200 || !online || queued !== null || uncertain || plan?.problem || preview !== "ready") return;
     setBusy(true); setError("");
     let submitted = false;
     try {
@@ -148,6 +151,16 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       <div className="label-print">
         {first && <img className="label-preview" key={previewKey} src={productionApi.instrumentLabelUrl(first.id, first.version, tab === "lid" ? "lid" : "card")}
           alt={`Предпросмотр этикетки ${first.inventory_number}`} onLoad={() => setShown({ key: previewKey, state: "ready" })} onError={() => setShown({ key: previewKey, state: "failed" })} />}
+        {/* Сразу за этикеткой: сообщения ниже появляются и уходят, кнопка остаётся на месте. */}
+        <form className="label-print-form" onSubmit={(event) => void print(event)}>
+          <label className="label-copies">Копий<input aria-label="Копий каждой этикетки" name="instrument_label_copies" type="number" autoComplete="off" min="1" max="5" step="1" value={copies}
+            disabled={busy || queued !== null || uncertain} onChange={(event) => setCopies(event.target.value)} /></label>
+          <button className="primary small" type="submit" disabled={busy || checking || sizing || online !== true || !first || !valid || count > 200 || queued !== null || uncertain || !!plan?.problem || preview !== "ready"}>
+            {busy ? "Отправка…" : plan?.others ? `Печатать только ${formatSize(plan.size)} (${formatNumber(Number.isFinite(count) ? count : 0)})`
+              : `Печатать ${formatNumber(Number.isFinite(count) ? count : 0)} ${labelWord(count)}`}
+          </button>
+          <button className="secondary small" type="button" disabled={busy} onClick={requestClose}>{queued !== null ? "Готово" : "Отмена"}</button>
+        </form>
         {preview === "loading" && <p className="empty" role="status">Загрузка предпросмотра…</p>}
         {preview === "failed" && <div className="error-banner" role="alert">Не удалось загрузить предпросмотр этикетки</div>}
         {checking && <p className="empty" role="status">Проверка связи с принтером…</p>}
@@ -157,15 +170,6 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
         {!checking && online !== true && <button className="secondary small" type="button" disabled={busy} onClick={() => void refreshAgent()}>Проверить связь</button>}
         {uncertain && <p className="warning-inline" role="status">Результат отправки неизвестен. Проверьте очередь принтера перед повторной печатью.</p>}
         {queued !== null && <div className="success-banner" role="status">Добавлено в очередь: {formatNumber(queued)} шт.</div>}
-        <form className="label-print-form" onSubmit={(event) => void print(event)}>
-          <label className="label-copies">Копий<input aria-label="Копий каждой этикетки" name="instrument_label_copies" type="number" autoComplete="off" min="1" max="5" step="1" value={copies}
-            disabled={busy || queued !== null || uncertain} onChange={(event) => setCopies(event.target.value)} /></label>
-          <button className="primary small" type="submit" disabled={busy || checking || online !== true || !first || !valid || count > 200 || queued !== null || uncertain || !!plan?.problem || preview !== "ready"}>
-            {busy ? "Отправка…" : plan?.others ? `Печатать только ${formatSize(plan.size)} (${formatNumber(Number.isFinite(count) ? count : 0)})`
-              : `Печатать ${formatNumber(Number.isFinite(count) ? count : 0)} ${labelWord(count)}`}
-          </button>
-          <button className="secondary small" type="button" disabled={busy} onClick={requestClose}>{queued !== null ? "Готово" : "Отмена"}</button>
-        </form>
       </div>
       <p role="status">Этикеток: {formatNumber(Number.isFinite(count) ? count : 0)}</p>
       {count > 200 && <div className="error-banner" role="alert">Не более 200 этикеток за один раз</div>}
