@@ -519,20 +519,30 @@ def _check_store(templates: list[list[str]]) -> tuple[int, int]:
     an edited variant — a word appended, an end phrase added, one removed — is stored so a keyed card shows it again as
     typed. (templates naming the end «Б» themselves, texts with an end phrase)."""
     native_count = phrases = 0
+    seen: set[tuple[str, bool]] = set()
     for texts in templates:
         native = any(NATIVE_B.search(text) for text in texts)
         native_count += native
         for original in texts:
+            if (original, native) in seen:
+                continue
+            seen.add((original, native))
             shown = _shown(original)
-            assert stored_end_phrases(shown, original, native_b=native) == original, original
-            assert stored_end_phrases(shown + " Повторить.", original, native_b=native) == original + " Повторить."
-            variants = [shown + " Проверить конец Б.", "Сторона Б: " + shown]
+            stored = lambda typed: stored_end_phrases(typed, original, native_b=native)  # noqa: B023, E731
+            assert stored(shown) == original, original
+            assert stored(shown + " Повторить.") == original + " Повторить."
+            added, before = shown + " Проверить конец Б.", "Сторона Б: " + shown
+            # What the technologist did not touch keeps its own letters, whatever phrase he adds or removes beside it.
+            assert stored(added).startswith(original) and stored(before).endswith(original), original
+            variants = [added, before]
             first = END_PHRASE_ANY.search(shown)
             if first:
                 phrases += 1
-                variants.append(shown[:first.start()] + shown[first.end():])
+                removed = shown[:first.start()] + shown[first.end():]
+                assert stored(removed) == original[:first.start()] + original[first.end():], original
+                variants.append(removed)
             for typed in variants:
-                assert _shown(stored_end_phrases(typed, original, native_b=native)) == typed, (original, typed)
+                assert _shown(stored(typed)) == typed, (original, typed)
     return native_count, phrases
 
 
@@ -556,6 +566,7 @@ def test_a_write_back_keeps_every_production_template_text():
     ("Сторона Б: 2–4 мм", "Сторона В: 2–3 мм", False, "Сторона В: 2–4 мм"),
     ("для сторон А и Б, ножи проверить", "для сторон А и Б", True, "для сторон А и Б, ножи проверить"),
     ("концов А и Б; для сторон А и Б", "концов А и В; для сторон А и Б", True, "концов А и В; для сторон А и Б"),
+    ("ступени концов А и Б. Проверить конец Б.", "ступени концов А и В.", True, "ступени концов А и В. Проверить конец Б."),
     ("Новый шаг: конец Б зачистить.", None, False, "Новый шаг: конец В зачистить."),
     ("Новый шаг: конец Б зачистить.", None, True, "Новый шаг: конец Б зачистить."),
     ("Разъём Б7, ПВ-3, 12 В, прил. Б", "Разъём В7", False, "Разъём Б7, ПВ-3, 12 В, прил. Б"),
@@ -949,3 +960,75 @@ def test_a_pinout_end_key_written_with_b_is_read_as_side_b():
                 "operations": [{"type": "splice", "opKey": "splice", "operation_key": "PRS::op:splice::", "fields": {}}]}
     rows = attach_links(document)["connections"]
     assert any(row["from"].get("end") == "Б1" or row["to"].get("end") == "Б1" for row in rows)
+
+
+# ── The write-back pairs fields by what they say, not by their place or number ──
+
+def _coax_strip_card(cards: Any, machine: bool = True) -> tuple[Any, dict[str, Any]]:
+    """CUT_COAX+2strip on a keyed card as the generator sends it with the rotary machine chosen: the builder adds two steps
+    before the template's, leaves BZW-886 out (BZW-50X becomes line 1) and adds a caliper."""
+    template = next(card for card in cards if card.code == "CUT_COAX+2strip")
+    op = {"type": "coaxCut", "opKey": "coaxCutStrip", "templateId": template.source_id, "stripSides": ["A", "B"],
+          **({"machine": {"model": "BZW-50X", "inventory": "ОБ.095", "name": "Станок"}} if machine else {})}
+    config = {"mode": "coax", "partQty": 1, **AB, "coax": {"cableArt": "RG-316", "sideA": {"article": "MMCX-male"},
+                                                           "sideB": {"article": "N-male"}}, "ops": [op]}
+    return template, _card_of(build_etk(config, cards), template.code)
+
+
+def _mixed_cards() -> list[Any]:
+    """CUT_COAX+2strip as production has it: «концов А и В» in one step beside its own «для сторон А и Б»."""
+    return [replace(card, steps=tuple(replace(step, text=step.text + " Проверить ступени концов А и В.") if index == 5 else step
+                                      for index, step in enumerate(card.steps))) if card.code == "CUT_COAX+2strip" else card
+            for card in CARDS]
+
+
+@pytest.mark.parametrize("letters", ["", END_LETTERS_AB])
+def test_the_chosen_machine_stays_itself_when_another_line_is_edited(letters):
+    template, filled = _coax_strip_card(CARDS)
+    [shown] = [tool for tool in filled["tooling"] if tool["section"] == "Оборудование"]
+    assert shown["name"].startswith("BZW-50X") and shown["number"] == "1"  # renumbered by the builder
+    edited = deepcopy(filled)
+    edited["tooling"][0]["parameters"] = "300 мм"
+    record = template_record(template, filled, edited, letters=letters)
+    [stored] = [tool for tool in record["tooling"] if tool["section"] == "Оборудование"]
+    assert stored == next(tool for tool in template.tooling if tool.name.startswith("BZW-50X")).__dict__
+
+
+def test_deleting_or_adding_a_tooling_line_rewrites_no_other_line():
+    template, filled = _coax_strip_card(CARDS, machine=False)
+    own = [tool.__dict__ for tool in template.tooling]
+    edited = deepcopy(filled)
+    del edited["tooling"][0]
+    assert template_record(template, filled, edited, letters=END_LETTERS_AB)["tooling"][:3] == own[1:]
+    edited = deepcopy(filled)
+    edited["tooling"].insert(1, {**filled["tooling"][0], "name": "Щуп для конца Б", "parameters": "0,1 мм"})
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert [record["tooling"][0], *record["tooling"][2:5]] == own
+    assert record["tooling"][1]["name"] == "Щуп для конца Б"  # new on a template that says «Б» itself
+
+
+def test_steps_the_builder_added_do_not_shift_the_template_steps():
+    """The card has more steps than the template: every untouched step still goes back as the template has it."""
+    cards = _mixed_cards()
+    template, filled = _coax_strip_card(cards)
+    extra = len(filled["steps"]) - len(template.steps)
+    assert extra == 2 and "концов А и Б" in filled["steps"][5 + extra]["text"]
+    edited = deepcopy(filled)
+    edited["steps"][2 + extra]["text"] += " Ножи проверить."
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    own = [{"kind": step.kind, "text": step.text, "tolerance": step.tolerance} for step in template.steps]
+    own[2]["text"] += " Ножи проверить."
+    assert record["steps"][extra:] == own  # «концов А и В» and «для сторон А и Б» each keep their letter
+
+
+def test_an_inserted_step_takes_nothing_from_the_step_it_pushed_down():
+    template = next(card for card in CARDS if card.code == "CUT_WIRE+2strip+tin")
+    document = build_etk({**deepcopy(CONFIG), **AB}, CARDS)
+    filled = _card_of(document, template.code)
+    edited = deepcopy(filled)
+    edited["steps"].insert(1, {"number": "", "kind": "Операция", "text": "Проверить бирку бухты.", "tolerance": ""})
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["steps"][1] == {"kind": "Операция", "text": "Проверить бирку бухты.", "tolerance": ""}
+    assert [step["text"] for index, step in enumerate(record["steps"]) if index != 1] == [step.text for step in template.steps]
+    assert [step["tolerance"] for index, step in enumerate(record["steps"]) if index != 1] == [
+        step.tolerance for step in template.steps]

@@ -18,12 +18,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+from difflib import SequenceMatcher
 import hashlib
 import json
 from typing import Any
 
 from .etk_builder import COMBINED_DEFECTS, build_etk, with_coax_connectors
-from .etk_wording import END_LETTERS_AB, NATIVE_B, stored_end_phrases
+from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
 
@@ -280,6 +281,13 @@ def _tool_key(tool: Mapping[str, Any]) -> tuple[str, ...]:
         "section", "name", "inventory_number", "program", "parameters", "norm", "unit"))
 
 
+_TOOL_TEXTS = ("name", "parameters", "norm")
+# How alike two texts must be to be one field: a step the technologist edited and the step it was, a line the builder
+# filled and the template's line it came from (closer: the builder adds lines and steps of its own).
+_EDITED_LIKE = 0.6
+_FILLED_LIKE = 0.75
+
+
 def _template_texts(template: OperationCardTemplate) -> list[str]:
     texts = [template.name, template.safety, template.defects]
     texts += [text for step in template.steps for text in (step.text, step.tolerance)]
@@ -287,7 +295,29 @@ def _template_texts(template: OperationCardTemplate) -> list[str]:
     return texts
 
 
-_TOOL_TEXTS = ("name", "parameters", "norm")
+def _paired(items: Sequence[str], sources: Sequence[str], alike: float, *, by_place: bool = False) -> dict[int, int]:
+    """{item: its source}, one to one: equal texts first, then the most alike ones, then (`by_place`, both lists of one
+    length) what is left at the same place — a text rewritten whole. An item without a source is new."""
+    pairs: dict[int, int] = {}
+    free = dict(enumerate(sources))
+    for index, text in enumerate(items):
+        same = next((number for number, source in free.items() if source == text), None)
+        if same is not None:
+            pairs[index] = same
+            del free[same]
+    ratios = sorted(((SequenceMatcher(None, source, text, autojunk=False).ratio(), index, number)
+                     for index, text in enumerate(items) if index not in pairs and text
+                     for number, source in free.items() if source), key=lambda item: (-item[0], item[1], item[2]))
+    for ratio, index, number in ratios:
+        if ratio >= alike and index not in pairs and number in free:
+            pairs[index] = number
+            del free[number]
+    if by_place and len(items) == len(sources):
+        for index in range(len(items)):
+            if index not in pairs and index in free:
+                pairs[index] = index
+                del free[index]
+    return pairs
 
 
 def template_record(
@@ -323,55 +353,62 @@ def template_record(
             if defects.endswith(added):
                 defects = defects[: len(defects) - len(added)]
         defects = typed(defects, template.defects)
+    def words(value: object) -> str:
+        return str(value or "").strip()
+
+    def shown_by(text: str) -> str:
+        """A template text with the letters the card shows — to find the line a filled one came from."""
+        if not keyed:
+            return words(text)
+        with end_letters(letters):
+            return words(end_phrases(text))
+
+    # Steps: the edited step ← the step the card showed ← the template's step.
     filled_steps = [step for step in filled.get("steps") or [] if isinstance(step, Mapping)]
-    mapped = len(filled_steps) == len(template.steps)
+    edited_steps = [step for step in edited.get("steps") or [] if isinstance(step, Mapping)]
+    shown_steps = _paired([words(step.get("text")) for step in edited_steps], [words(step.get("text")) for step in filled_steps],
+                          _EDITED_LIKE, by_place=True)
+    if len(filled_steps) == len(template.steps):
+        own_steps = {index: index for index in range(len(filled_steps))}
+    else:  # the builder put steps of its own among the template's
+        own_steps = _paired([words(step.get("text")) for step in filled_steps], [shown_by(step.text) for step in template.steps],
+                            _FILLED_LIKE)
     steps = []
-    used: set[int] = set()
-    for position, step in enumerate(item for item in edited.get("steps") or [] if isinstance(item, Mapping)):
-        twin = next((index for index, item in enumerate(filled_steps)
-                     if mapped and index not in used and _same(item.get("text"), step.get("text"))), None)
-        if twin is None:
-            # The same field of the template: the step at this place, when the card keeps the template's steps.
-            source = template.steps[position] if mapped and position < len(template.steps) else None
-            tolerance = (source.tolerance if source is not None and _same(step.get("tolerance"), filled_steps[position].get("tolerance"))
-                         else typed(step.get("tolerance"), source.tolerance if source else None))
-            steps.append({"kind": step.get("kind"), "text": typed(step.get("text"), source.text if source else None),
-                          "tolerance": tolerance})
-            continue
-        used.add(twin)
-        source = template.steps[twin]
-        tolerance = (source.tolerance if _same(step.get("tolerance"), filled_steps[twin].get("tolerance"))
-                     else typed(step.get("tolerance"), source.tolerance))
-        steps.append({"kind": step.get("kind"), "text": source.text, "tolerance": tolerance})
+    for index, step in enumerate(edited_steps):
+        shown = filled_steps[shown_steps[index]] if index in shown_steps else None
+        number = own_steps.get(shown_steps[index]) if index in shown_steps else None
+        source = template.steps[number] if number is not None else None
+        steps.append({"kind": step.get("kind"), **{
+            key: getattr(source, key) if source is not None and _same(step.get(key), shown.get(key))
+            else typed(step.get(key), getattr(source, key) if source is not None else None) for key in ("text", "tolerance")}})
     filled_tooling = [tool for tool in filled.get("tooling") or [] if isinstance(tool, Mapping)]
     edited_tooling = [tool for tool in edited.get("tooling") or [] if isinstance(tool, Mapping)]
     if [_tool_key(tool) for tool in edited_tooling] == [_tool_key(tool) for tool in filled_tooling]:
         tooling = [tool.__dict__ for tool in template.tooling]
     else:
-        # Line by line: a line left as shown keeps the template's own texts; a changed one is stored as typed (from a keyed
-        # card its end phrases lettered from the template's line at that place).
-        # A line is the template's by its section and number (the builder adds its own lines — step tools, machines —
-        # with numbers of their own); the shown line by its place, while the technologist kept the number of lines.
-        own = {}
-        for line in template.tooling:
-            own.setdefault((line.section, line.number), []).append(line)
-        same_count = len(edited_tooling) == len(filled_tooling)
+        # Line by line, by section and name — never by the number: the builder renumbers the lines when it leaves the
+        # machine that was not chosen out. A line left as shown keeps the template's own; a changed one is stored as typed.
+        def named(section: object, name: object) -> str:
+            return f"{words(section)} | {words(name)}"
+
+        shown_lines = _paired([named(tool.get("section"), tool.get("name")) for tool in edited_tooling],
+                              [named(tool.get("section"), tool.get("name")) for tool in filled_tooling], _EDITED_LIKE,
+                              by_place=True)
+        own_lines = _paired([named(tool.get("section"), tool.get("name")) for tool in filled_tooling],
+                            [named(tool.section, shown_by(tool.name)) for tool in template.tooling], _FILLED_LIKE)
         tooling = []
         for index, tool in enumerate(edited_tooling):
-            shown = filled_tooling[index] if same_count else None
-            place = shown if shown is not None else tool
-            matches = own.get((str(place.get("section") or ""), str(place.get("number") or "")), [])
-            source = matches[0] if len(matches) == 1 else None
-            if source is not None and shown is not None and _tool_key(tool) == _tool_key(shown):
+            shown = filled_tooling[shown_lines[index]] if index in shown_lines else None
+            number = own_lines.get(shown_lines[index]) if index in shown_lines else None
+            source = template.tooling[number] if number is not None else None
+            if source is not None and _tool_key(tool) == _tool_key(shown):
                 tooling.append(dict(source.__dict__))
                 continue
             line = dict(tool)
             for key in _TOOL_TEXTS:
-                original = getattr(source, key, None) if source is not None else None
-                if shown is not None and source is not None and _same(tool.get(key), shown.get(key)):
-                    line[key] = original
-                else:
-                    line[key] = typed(tool.get(key), original)
+                original = getattr(source, key) if source is not None else None
+                line[key] = (original if source is not None and _same(tool.get(key), shown.get(key))
+                             else typed(tool.get(key), original))
             tooling.append(line)
     return {
         "name": template.name, "safety": safety, "defects": defects, "revision": template.revision,

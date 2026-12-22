@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
 import re
 from typing import Any
 
@@ -125,10 +126,10 @@ def left_end_letter(text: str) -> bool:
 
 # What a card with the letters А/Б writes back into a shared template («Сохранить также в шаблон», review #1568 round 3).
 # The templates are mixed on main: most name the second end «В», CTRL_VSWR_coax and the coax strip «для сторон А и Б» —
-# «Б». A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`) and differs from the template's own
-# text T only where the technologist changed something: phrase k takes the letter of phrase k of T when both have as many
-# end phrases; otherwise (a new field, a phrase added or removed) the letter is «Б» for a template that names the end «Б»
-# itself (or a field whose T did), else «В».
+# «Б», production's CUT_COAX+2strip both. A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`)
+# and differs from the template's own text T only where the technologist changed something: with as many end phrases as T,
+# phrase k takes the letter of phrase k; with one added or removed, a phrase still standing in its unchanged place keeps
+# its letter, and a new one is «Б» for a template that names the end «Б» itself (or a field whose T did), else «В».
 END_PHRASE_ANY = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?(?P<letter>[ВБ])(?![\w-])")
 NATIVE_B = re.compile(r"(?<![\w-])(?:" + _END_NOUNS + r") (?:А и )?Б(?![\w-])")
 
@@ -136,6 +137,22 @@ NATIVE_B = re.compile(r"(?<![\w-])(?:" + _END_NOUNS + r") (?:А и )?Б(?![\w-])
 def end_phrase_letters(text: object) -> list[str]:
     """The letters of the closed-list end phrases of `text`, in order («В» / «Б»)."""
     return [match.group("letter") for match in END_PHRASE_ANY.finditer(text)] if isinstance(text, str) else []
+
+
+def _kept_letters(typed: str, original: str, found: list[re.Match[str]]) -> list[str | None]:
+    """For each end phrase of `typed` the letter of the same phrase of `original`, None — a phrase it did not have: the
+    phrase and its place in the text are matched, the letters themselves left out of the comparison."""
+    letters = {match.start("letter"): match for match in END_PHRASE_ANY.finditer(original)}
+    shown = END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", original)
+    typed = END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", typed)
+    blocks = SequenceMatcher(None, shown, typed, autojunk=False).get_matching_blocks()
+    kept: list[str | None] = []
+    for match in found:
+        first, last = match.start(), match.start("letter")
+        source = next((block.a + last - block.b for block in blocks
+                       if block.b <= first and last < block.b + block.size), None)
+        kept.append(letters[source].group("letter") if source in letters else None)
+    return kept
 
 
 def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> object:
@@ -146,11 +163,15 @@ def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> ob
     found = list(END_PHRASE_ANY.finditer(typed))
     if not found:
         return typed
-    kept = end_phrase_letters(original)
-    if len(kept) != len(found):
-        kept = ["Б" if native_b or "Б" in kept else LEGACY_B] * len(found)
+    own = end_phrase_letters(original)
+    if len(own) == len(found):
+        letters: list[str] = own
+    else:
+        default = "Б" if native_b or "Б" in own else LEGACY_B
+        kept = _kept_letters(typed, str(original), found) if own else [None] * len(found)
+        letters = [letter or default for letter in kept]
     parts, last = [], 0
-    for match, letter in zip(found, kept):
+    for match, letter in zip(found, letters):
         parts += [typed[last:match.start("letter")], letter]
         last = match.end("letter")
     return "".join(parts) + typed[last:]
