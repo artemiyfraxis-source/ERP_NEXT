@@ -8,7 +8,7 @@ import {
   addEndpoint, coaxSerialPatch, complexByHand, CRIMP_BOTH_, initState, makeGen, REF_TUBE_, switchGenTab, updateEndpoint, withCoaxVswrFromConfig,
   type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
 } from "./tcGenLogic";
-import { MARK_KIND_TP80E, newMarkRow } from "./tcGenMarks";
+import { MARK_KIND_TP80E, newMarkRow, type MarkRow } from "./tcGenMarks";
 
 // Работа этих проверок задана числом форм и построений, а не временем: на занятой машине они дольше, но не краснеют.
 vi.setConfig({ testTimeout: 300_000 });
@@ -24,7 +24,7 @@ const CARDS: Array<[string, string]> = [
   ["STRIP_CABLE", "Разделка"], ["STRIP_CABLE_usb_2.0", "Разделка"], ["TWST_SHILED", "Разделка"], ["INS_END_CAP", "Подготовка"], ["PRS_TERMINAL_auto", "Опрессовка терминалов"],
   ["INS_terminal_2,54-6,3", "Монтаж терминалов"], ["PRS_НКИ/НВИ/РПИ", "Опрессовка наконечников"], ["PRS_НШВИ", "Опрессовка наконечников"], ["SDR_USB_A_2.0", "Пайка"], ["SDR_XT60", "Пайка"], ["SDR_XT90", "Пайка"], ["SDR_DB", "Пайка"],
   ["SDR_BANANA", "Пайка"], ["SDR_W_W", "Пайка"], ["SDR_tin", "Лужение"], ["TWIST", "Свивка"], ["CUT_TUT_short", "Резка"], ["INS_TUT", "Монтаж"], ["HEAT_TYT_short", "Усадка"],
-  ["HEAT_TTK_short", "Усадка"], ["CUT_NEYLON", "Резка линейных материалов"], ["INS_BRAID", "Монтаж оплётки"], ["PRINT_MARK", "Маркировка"], ["SEAL", "Герметизация"], ["INS_housing_DB", "Монтаж корпуса"],
+  ["HEAT_TTK_short", "Усадка"], ["CUT_NEYLON", "Резка линейных материалов"], ["INS_BRAID", "Монтаж оплётки"], ["PRINT_MARK", "Маркировка"], ["PRINT_MARK_TUBE", "Маркировка"], ["INS_MARK", "Монтаж маркировки"], ["SEAL", "Герметизация"], ["INS_housing_DB", "Монтаж корпуса"],
 ];
 const TEMPLATES = CARDS.map(([code, category]) => ({ id: `t-${code}`, title: `${code} | ${category}`, category }));
 const part = (id: string, type: string, art: string, qty = 1): Comp => ({ id, type, name: art, art, qty });
@@ -445,6 +445,24 @@ describe("tubes, sleeves, splices, marks", () => {
     expect(restoreLosses(heat("Трубка 8/4 белая", "ТУТ Трубка 8/4", 2), heat("ТУТ 8/4мм чёрная", "ТУТ 8/4", 3))[1]).toBe("операция «Усадка ТУТ на разъёме X1 — ТУТ 8/4, 3 шт»: теперь — «Усадка ТУТ на разъёме X1 — ТУТ Трубка 8/4, 2 шт»");
   });
 
+  // Новые карты пакета — без снимка формы: метки у них только в операциях (трубки состава с 10.12 — у «Надеть метки», а не у печати).
+  it("marks of every kind come back once each and in their order: kit tubes, TP80E tubes, tags — on the item and at connectors", () => {
+    const D = data([RED, BLACK, HUB, PLUG, PIN, SOCKET, part("mk1", "Маркировка", 'Маркировка "К1" 4/2мм'), part("mk2", "Маркировка", 'Маркировка "К2" 4/2мм')]);
+    const row = (text: string, material: string, own: Partial<MarkRow> = {}) => newMarkRow({ target: "", text, material, place: "kd", qty: "1", len: "15", ...own });
+    const kit = (text: string, own: Partial<MarkRow> = {}) => row(text, "ТУТ 4/2 белая", { kit: `Маркировка "${text}" 4/2мм`, ...own }), tp = (text: string, own: Partial<MarkRow> = {}) => row(text, MARK_KIND_TP80E, own);
+    const tag = (text: string) => row(text, "Хлястик", { len: undefined }), at = (label: string): Partial<MarkRow> => ({ target: `Разъём ${label}`, place: "conn" });
+    const cases: MarkRow[][] = [
+      [kit("К1"), kit("К2")], [kit("К2"), tp("М1"), kit("К1")], [tag("Б1"), kit("К1"), tp("М1"), kit("К1"), tp("М2")], [kit("К2", at("X5")), tp("М1", at("X1")), kit("К1", at("X1")), tag("Б1"), kit("К1")],
+    ];
+    for (const markRows of cases) for (const braid of [false, true]) {
+      const S = form(D, "complex", [{ compId: "red", length: 300 }, { compId: "black", length: 300 }], [{ side: "A", connId: "hub", termId: "pin", label: "X1" }, { side: "B", connId: "plug", termId: "sock", label: "X5" }], { mark: true, markRows,
+        ...(braid ? { spl: { ...initState(D).spl, enabled: false }, twist: { ...initState(D).twist, enabled: true, mode: "pairs", pairs: [{ a: "0", b: "1" }], pitch: "20", dia: "1", diaManual: true } } : {}) });
+      const config = issued(D, S), back = open(D, config);
+      expect({ lost: back.lost, texts: back.S.markRows.map((r) => [r.text, r.target, r.kit || r.material]).sort() }).toEqual({ lost: [], texts: markRows.map((r) => [r.text, r.target, r.kit || r.material]).sort() });
+      expect(comparableConfig(back.again)).toEqual(comparableConfig(without(config, "pinout")));
+    }
+  });
+
   it("a material that left the kit is named once, next to the operations that went with it", () => {
     const D = data([RED, XT, XT9, TUBE, WIDE]);
     const config = issued(D, form(D, "complex", [{ compId: "red", length: 300 }], [{ side: "A", connId: "xt", tutLen: "8" }, { side: "B", connId: "xt9", tutLen: "8" }],
@@ -506,10 +524,20 @@ describe("what is not a loss", () => {
  * то, чего сборка и правда не хранит. Новое поле генератора, которое восстановление не читает, роняет эту проверку.
  */
 describe("any form comes back from its own card", () => {
-  const KIT = data([RED, BLACK, CABLE, part("cab2", "Кабель", "LiYCY 3x0,5"), HUB, PLUG, PIN, SOCKET, XT, XT9, part("db", "Соед", "DB-9F"), LUG, TUBE, WIDE, GLUE, part("net", "Др", "Оплётка ОП-3"), part("seal", "Др", "Герметик Г-1")]);
+  const KIT = data([RED, BLACK, CABLE, part("cab2", "Кабель", "LiYCY 3x0,5"), HUB, PLUG, PIN, SOCKET, XT, XT9, part("db", "Соед", "DB-9F"), LUG, TUBE, WIDE, GLUE, part("net", "Др", "Оплётка ОП-3"), part("seal", "Др", "Герметик Г-1"),
+    part("mk1", "Маркировка", 'Маркировка "К1" 4/2мм'), part("mk2", "Маркировка", 'Маркировка "К2" 4/2мм')]);
   const UNKNOWN = [/^зачистка у конца .* мм по карте, в БД\.ТЕР у /, /^трубка на срезе оболочки .* в карте не записано$/, /^ТУТ на чашки концов .* в карте не записано$/, /^отрезки трубок .* в карте не записано/,
     /^зачистка у конца .* какие из них его, не записано$/, /^провода .* в карте не записано/];
   const random = (seed: number) => { let n = seed; return () => { n = (n + 0x6d2b79f5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+  /** Одна–три метки разных видов: на трубке TP80E, бирка, трубка из состава; на изделии или у разъёма с обозначением. */
+  function randomMarks(seed: number, ends: End[]): MarkRow[] {
+    const rnd = random(seed * 31 + 7), pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)], named = ends.filter((end) => end.label);
+    return Array.from({ length: 1 + Math.floor(rnd() * 3) }, (_, i) => {
+      const kind = pick(["tp80e", "tag", "kit"] as const), kit = pick(["К1", "К2"]), end = named.length && rnd() < 0.5 ? pick(named) : null;
+      return newMarkRow({ target: end ? `Разъём ${end.label}` : "", place: end ? "conn" : pick(["free", "kd"] as const), where: "у торца", qty: pick(["1", "2"]), ...(kind === "kit"
+        ? { text: kit, material: "ТУТ 4/2 белая", kit: `Маркировка "${kit}" 4/2мм`, len: "15" } : { text: `М${i + 1}`, material: kind === "tag" ? "Хлястик" : MARK_KIND_TP80E }) });
+    });
+  }
   function randomForm(seed: number): GenState {
     const rnd = random(seed), pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)], chance = (p: number) => rnd() < p;
     const tab = pick(["inter", "complex", "complex"] as const), cable = chance(0.35), count = 1 + Math.floor(rnd() * (cable ? 2 : 4));
@@ -530,11 +558,13 @@ describe("any form comes back from its own card", () => {
     });
     const S = form(KIT, tab, list, ends, { rotor: !chance(0.25), ...(chance(0.3) ? { crimpCut: true, crimpCutManual: true, crimpCutSide: pick(["A", "B", CRIMP_BOTH_]) } : {}),
       ...(chance(0.3) ? { hs: { enabled: true, manual: true, rows: [{ compId: pick(["tube", "glue"]), len: "50", cnt: pick(["1", "2"]), auto: false }] } } : {}),
-      ...(chance(0.3) ? { mark: true, markRows: [newMarkRow({ target: "", text: "М1", material: MARK_KIND_TP80E, place: "free", where: "у торца", qty: "1" })] } : {}),
+      ...(chance(0.3) ? { mark: true, markRows: randomMarks(seed, ends) } : {}),
       ...(tab === "complex" && chance(0.3) ? { wrap: { enabled: true, slots: initState(KIT).wrap.slots.map((slot, i) => (i ? { ...slot, mat: "" } : { mat: "net", kind: "braid", len: "120" })) } } : {}),
       ...(tab === "complex" && chance(0.2) ? { seal: { enabled: true, mat: "seal", places: "2" } } : {}) });
     return chance(0.35) ? { ...S, genRules: 7, endLetters: "АБ" } : S;
   }
+  /** Порядок стрелок в схеме ПФ ничего не значит. */
+  const arrows = (config: Row): Row => (config.route ? { ...config, route: { ...(config.route as Row), edges: [...(config.route as { edges: Row[] }).edges].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) } } : config);
   it.each([1, 2, 3, 4, 5, 6])("25 random forms, set %i", (block) => {
     let whole = 0;
     for (let i = 0; i < 25; i += 1) {
@@ -544,7 +574,7 @@ describe("any form comes back from its own card", () => {
       // Ничего не названо — значит, сборка та же целиком, до последнего поля: сверяет не то сравнение, что составляет список.
       if (back.lost.length) continue;
       const again = formConfig(KIT, back.S)!;
-      expect({ seed, config: i % 2 ? without(again, "pinout", "connections") : again }).toEqual({ seed, config: comparableConfig(old) });
+      expect({ seed, config: arrows(i % 2 ? without(again, "pinout", "connections") : again) }).toEqual({ seed, config: arrows(comparableConfig(old)) });
       whole += 1;
     }
     expect(whole).toBeGreaterThan(10);
@@ -562,7 +592,7 @@ describe("any form comes back from its own card", () => {
       for (let k = 0; k < 4; k += 1) {
         const path = paths[Math.floor(rnd() * paths.length)], changed = inPlace(config, path, other) as Row, back = open(KIT, changed);
         if (back.lost.length) { told += 1; continue; }
-        expect({ seed, path, config: formConfig(KIT, back.S) }).toEqual({ seed, path, config: comparableConfig(changed) });
+        expect({ seed, path, config: arrows(formConfig(KIT, back.S)!) }).toEqual({ seed, path, config: arrows(comparableConfig(changed)) });
         silent += 1;
       }
     }

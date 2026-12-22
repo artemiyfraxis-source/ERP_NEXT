@@ -4,7 +4,7 @@ import {
   initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
   type Endpoint, type Gen, type GenData, type GenState, type HsRow, type Side, type WireEntry, type WireEnd,
 } from "./tcGenLogic";
-import { markRowsFromConfig, seedMarks } from "./tcGenMarks";
+import { KD_PRINT_KEY, markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
 import type { TwistRow } from "./twistGroups";
 import ENRICHED from "./genEnrichedKeys.json";
@@ -953,10 +953,7 @@ function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): 
     const own = wires.find((x) => x.idx === w.idx)?.coreColors;
     return own ? { ...w, coreColors: own } : w;
   }) });
-  // Метки на разъёмах (надевание onMark…, печать cutMark) — строки меток формы, как у меток по КД.
-  const tubeMarks = ops.filter((op) => /^onMark[AB]\d+$/.test(text(op.opKey)) || op.opKey === "printMarks").flatMap((op) => rows(op.marks));
-  const markConfig = markRowsFromConfig(config).length || !tubeMarks.length ? config : { ...config, ops: [{ type: "insMark", marks: tubeMarks }] };
-  S = withOtkFromConfig({ ...restorePinout(D, seedMarks(S, markConfig), config), opOrder: opOrderFromConfig(config) }, config);
+  S = withOtkFromConfig({ ...restorePinout(D, seedMarks(S, markSource(config)), config), opOrder: opOrderFromConfig(config) }, config);
   // Маркировка в карте есть или её нет — по операциям: бирка состава в карту без маркировки не добавляется, метки карты не пропадают.
   S = colors({ ...S, mark: S.markRows.length > 0 || has((op) => op.type === "insMark" || (op.markTube === true && op.wireMarks !== true)) });
 
@@ -1009,6 +1006,43 @@ function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): 
   }
   return { S, notes: [...endNotes, ...cables, ...strips.notes, ...twinNotes(config, ends, S), ...splices.notes, ...tails.notes, ...wraps.notes, ...tubes.notes],
     choices: [...strips.choices, ...unseen, ...tubes.choices], target };
+}
+
+/** Операции, по которым читаются строки меток, — каждая метка один раз. Бирки — у «Маркировки» (в жгуте — у печати: установка по местам их повторяет),
+ *  трубки TP80E — у своей печати (`row` — место среди строк формы), трубки состава — только у надевания, в том порядке, в каком их печатают. */
+function markSource(config: Row): Row {
+  const ops = rows(config.ops), of = (key: string) => ops.find((op) => op.opKey === key), cut = of("cutMark"), tp80e = of(KD_PRINT_KEY);
+  const content = (mark: Row) => JSON.stringify([mark.art, mark.text, mark.target, mark.placeKind, mark.placeMm, mark.place]);
+  const rowOf = new Map(rows(tp80e?.marks).map((mark) => [content(mark), Number.isInteger(mark.row) ? Number(mark.row) : -1]));
+  // Место в названии печати: одинаковые надписи — по очереди.
+  const seen = new Map<string, number>();
+  const printed = (mark: Row) => {
+    const title = `«${text(mark.text) || text(mark.target)}»`, at = text(cut?.label).indexOf(title, seen.get(title) ?? 0);
+    if (at >= 0) seen.set(title, at + 1);
+    return at < 0 ? Infinity : at;
+  };
+  const tubes: Array<{ mark: Row; after: number; order: number }> = [];
+  ops.filter((op) => /^onMark(?:[AB]\d+)?$/.test(text(op.opKey))).forEach((op) => {
+    let after = -1; // трубка состава стоит после тех трубок TP80E, что надевают в этой операции раньше неё
+    rows(op.marks).forEach((mark) => {
+      const row = rowOf.get(content(mark));
+      if (row === undefined) tubes.push({ mark, after, order: printed(mark) }); else after = Math.max(after, row);
+    });
+  });
+  if (!tubes.length) return config;
+  // Свободные строки формы: трубкам — по порядку печати, остальные — биркам.
+  const taken = new Set(rowOf.values()), own = new Map<number, Row>();
+  let last = -1;
+  tubes.sort((a, b) => a.order - b.order || 0).forEach(({ mark, after }) => {
+    do last = Math.max(last, after) + 1; while (taken.has(last));
+    own.set(last, mark);
+  });
+  const tags = [...rows((of("printMarks") || ops.find((op) => op.type === "insMark"))?.marks)], marks: Row[] = [];
+  for (let i = 0; i <= last || tags.length; i += 1) {
+    const mark = own.get(i) || (taken.has(i) ? undefined : tags.shift());
+    if (mark) marks.push(mark);
+  }
+  return { ops: [{ type: "insMark", marks }, ...[tp80e, cut].filter(isRow)] };
 }
 
 /** Трубки, рукава, ленты, гильзы и герметик операций, которых в составе больше нет: по этой строке понятны пропавшие операции ниже. Трубка меток —
@@ -1199,7 +1233,7 @@ const COAX_FIELDS: Record<string, string> = {
 
 const WIRE_FIELDS: Record<string, string> = {
   length: "длина", art: "артикул", name: "наименование", qty: "количество", cores: "жилы", coreColors: "цвета жил",
-  outerDiameter: "Ø изоляции", conductorDiameter: "Ø жилы",
+  outerDiameter: "Ø изоляции", conductorDiameter: "Ø жилы", idx: "номер кабеля",
 };
 
 const END_FIELDS: Record<string, string> = {
