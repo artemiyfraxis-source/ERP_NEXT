@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionPlanPage } from "./ProductionPlanPage";
 import {
   MIN_VISIBLE_DAYS, MIN_VISIBLE_WEEKS, autoHiddenColumns, deadlineSpan, groupSheetRows, markText, orderStatuses, periodWords, projectColor, sheetDays,
@@ -397,6 +397,64 @@ function mockLoad(tasks: unknown[], operators: unknown[], absences: unknown[] = 
     return json(plan);
   });
 }
+
+describe("«Календарь цеха» не пришёл", () => {
+  // Смена после перевода календаря: полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
+  const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+  const answers = (calendar: () => Response | Promise<Response>) => mockFetch(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/production/calendar") return calendar();
+    if (path === "/api/production/tasks") return json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
+    if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
+    if (path === "/api/production/plan/events" && init?.method === "POST") return json({ event: plan.rows[0].events[0] }, 201);
+    return json(plan);
+  });
+  const good = () => json({ holidays: [], absences: [], shift });
+  const people = () => screen.findByRole("region", { name: "Загрузка по людям" });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00")); });
+  afterEach(() => vi.useRealTimers());
+
+  it("ни разу: сетки говорят об этом, а не рисуют смену по умолчанию; «Повторить» считает по смене цеха", async () => {
+    let ok = false;
+    answers(() => ok ? good() : json({ detail: "сбой" }, 500));
+    render(<ProductionPlanPage principal={principal} />);
+    const banner = (await screen.findByText(/Календарь цеха не загружен — загрузку/)).closest("[role=alert]") as HTMLElement;
+    const load = await people(), machines = screen.getByRole("region", { name: "Загрузка станков" });
+    expect(within(load).getByText("Календарь цеха не загружен")).toBeInTheDocument();
+    expect(within(machines).getByText("Календарь цеха не загружен")).toBeInTheDocument();
+    expect(load.querySelector(".pl-table")).toBeNull();
+    ok = true;
+    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(load.querySelector(".pl-table")).not.toBeNull());
+    expect(load.textContent).toContain("7/7");
+    expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
+  });
+
+  it("пока календарь в пути, сетка ждёт, а не считает по смене по умолчанию", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    answers(async () => { await gate; return good(); });
+    render(<ProductionPlanPage principal={principal} />);
+    await screen.findByText("708К.4");
+    const load = await people();
+    expect(load.querySelector(".pl-table")).toBeNull();
+    expect(within(load).getByText("Загрузка…")).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(load.textContent).toContain("7/7"));
+  });
+
+  it("обрыв при перечитывании: остаётся прежний календарь, и об этом сказано", async () => {
+    let reads = 0;
+    answers(() => ++reads === 1 ? good() : json({ detail: "сбой" }, 500));
+    render(<ProductionPlanPage principal={principal} />);
+    const load = await people();
+    await waitFor(() => expect(load.textContent).toContain("7/7"));
+    fireEvent.click(await screen.findByLabelText("Комплект проверен · 708К.4"));  // запись перечитывает лист и календарь
+    expect(await screen.findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(reads).toBe(2);
+    expect(load.textContent).toContain("7/7");
+  });
+});
 
 it("shows people load as hours per shift: tone by load, late marker, absence, free people compact, unassigned", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });

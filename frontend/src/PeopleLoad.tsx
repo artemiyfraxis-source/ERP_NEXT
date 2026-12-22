@@ -214,7 +214,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   tasks: ProductionTask[];
   absences: ProductionAbsence[];
   holidays: string[];
-  shift?: ProductionShift;
+  shift?: ProductionShift | null;
   week: number;
   onWeekChange: (week: number) => void;
 }) {

@@ -39,6 +39,8 @@ export interface ResourceBoardProps {
   skills: ProductionSkill[];
   absences: ProductionAbsence[];
   shift?: ProductionShift | null;
+  /** «Календарь цеха» не загружен ни разу: доска только смотрится, свободные часы не пишутся. */
+  calendarMissing?: boolean;
   holidays?: string[];
   projectDeadlines?: ProjectDeadlines;
   canEdit: boolean;
@@ -116,7 +118,7 @@ function hhmm(moment: number) {
   return formatServerClock(moment);
 }
 
-export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {
+export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, calendarMissing = false, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {
   const workShift = shift ?? DEFAULT_SHIFT;
   const [now, setNow] = useState(() => shopNow().getTime());
   const [scale, setScale] = useState<GanttScale>("week");
@@ -896,7 +898,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           <button type="button" className="secondary small" aria-label="Вперёд" onClick={() => setAnchor(addDays(scale === "day" ? anchor : mondayOf(anchor), step))}>›</button>
         </div>
         <ResourceGantt
-          people={people} tasks={live} days={days} now={now} shift={workShift} holidays={holidays} absences={absences} skills={skills}
+          people={people} tasks={live} days={days} now={now} shift={workShift} hideFree={calendarMissing} holidays={holidays} absences={absences} skills={skills}
           states={states} colors={colors} ghosts={ghostsForGantt} canEdit={canEdit} busy={Boolean(busy)} pickMode={pickMode}
           focusTaskId={kb?.task.id} focusPf={focusPf} focusSeq={focusSeq} compact={Boolean(kb)}
           onPlace={(personId, moment) => { if (selectedPf) placePf(selectedPf, personId, moment); }}

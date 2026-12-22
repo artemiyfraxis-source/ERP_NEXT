@@ -52,6 +52,8 @@ export interface ResourceGanttProps extends BarActions {
   days: string[];
   now: number;
   shift?: ProductionShift | null;
+  /** Календарь цеха не загружен: свободные часы по смене умолчания — неправда, их не пишем. */
+  hideFree?: boolean;
   holidays: string[];
   absences: ProductionAbsence[];
   skills: ProductionSkill[];
@@ -450,7 +452,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
             <div className="rb-name">
               <b title={person.name}>{person.name}</b>
               <small className={free < capacity && days.length <= 7 ? "lo" : ""}>
-                {dense ? "" : "свободно "}{oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
+                {props.hideFree ? "" : `${dense ? "" : "свободно "}${oneDecimal(free)} ч`}{state && state !== "свободен" ? <>{props.hideFree ? "" : " · "}<span className={`rb-state s-${state}`}>{state}</span></> : null}
               </small>
             </div>
             <div className="rb-lane" data-lane={rowIndex} style={{ height: row.height }} onClick={(event) => laneClick(event, person.id)}>

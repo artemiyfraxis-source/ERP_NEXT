@@ -325,9 +325,11 @@ describe("«Календарь цеха» и шкала дня", () => {
     const banner = (await screen.findByText(/Календарь цеха не загружен/)).closest("[role=alert]") as HTMLElement;
     await waitFor(() => expect(bar()).not.toBeNull());
     expect(bar().draggable).toBe(false);
+    expect(document.querySelector(".rb-row[data-person]")?.textContent).not.toContain("свободно");
     ok = true;
     fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
     await waitFor(() => expect(bar().draggable).toBe(true));
+    expect(document.querySelector(".rb-row[data-person]")?.textContent).toMatch(/свободно [\d,]+ ч/);
     expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
   });
 });
