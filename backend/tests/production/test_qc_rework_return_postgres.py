@@ -1,5 +1,5 @@
 """Opt-in real PostgreSQL races of the box-reject rework return (`qc_pieces`, шаг T2); isolated schema in loopback
-erp_stock_test only (CI job migrations-pg).
+erp_stock_test only (CI job migrations-pg — in its pytest list in check.yml).
 
 Every command takes the task lock and checks the reject's version under it (READ COMMITTED: the second transaction
 waits on the task row and then reads what the first committed). Each race runs in both orders — the first command

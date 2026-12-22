@@ -17,7 +17,8 @@ from .application import ConcurrentProductionUpdate, ProductionRepository
 from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
-from .qc_pieces import close_rework_box, decide_pieces, locked_reject, recheck_view, rework_box_released
+from .qc_pieces import (check_by_box, close_rework_box, decide_pieces, locked_reject, recheck_view,
+                        rework_box_released)
 from .traceability import (
     DefectDisposition,
     InstrumentCategory,
@@ -93,6 +94,8 @@ class QcRepository(Protocol):
     def close_rework_pieces(self, box_id: UUID, serial_ids: Sequence[UUID], outcome: Any, closed_at: datetime,
                             closed_by: str) -> int: ...
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool: ...
+    # Последняя выдача изделия в доработку по любой его строке журнала — отсечка замера КСВН (приёмка R, «как есть»).
+    def latest_release(self, serial_ids: Sequence[UUID]) -> dict[UUID, datetime | None]: ...
 
 
 class QualityUnitOfWork(Protocol):
@@ -655,6 +658,7 @@ def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWor
     коробки; `version` — сверка с тем, что видел человек."""
     with uow:
         reject = locked_reject(uow, command.inspection_id)
+        check_by_box(uow, reject.task)
         inspection = reject.inspection
         if inspection.rejected <= 0:
             raise ProductionValidationError("В проверке ОТК нет забракованных изделий")

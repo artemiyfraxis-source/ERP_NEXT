@@ -241,6 +241,8 @@ it("reads the return of box-reject rework and a replaced box-reject decision wit
     + "штук: 2 · коробка допуска: 730К.1·КБ1·221226·М01·3");
   expect(auditDetails({ number: "000123-4", accepted: 2, rejected: 0, concession: "Б-000012-3" }, "production.qc_accepted"))
     .toBe("№: 000123-4 · принято: 2 · отклонено: 0 · допуск по браку: Б-000012-3");
+  expect(auditDetails({ number: "000124-2", accepted: 1, rejected: 0, after_rework: true }, "production.qc_accepted"))
+    .toBe("№: 000124-2 · принято: 1 · отклонено: 0 · после доработки: да");
   expect(auditEventName("production.qc_rework_hand_in_cancelled")).toBe("Сдача после доработки брака коробки ОТК отменена");
   expect(auditDetails({
     defect_number: "Б-000012-3", box: "730К.1·КБ1·221226·М01·2", task_number: "ПЗ-0007", numbers: ["FRX.730К.1.КБ1.4"],
