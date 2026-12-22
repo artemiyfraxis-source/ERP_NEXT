@@ -149,7 +149,8 @@
 .qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
 .qcb-rework th.nw { white-space: nowrap; }
 .qcb-rework td.decision, .qcb-rework td.control { white-space: normal; }
-.qcb-rework td.control { min-width: 120px; max-width: 220px; line-height: 1.3; }
+.qcb-rework td.control { min-width: 120px; max-width: 220px; padding-top: 2px; padding-bottom: 2px; line-height: 1.2; }
+@media (min-width: 2200px) { .qcb-rework td.control { max-width: none; white-space: nowrap; } }
 .qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
 /* «2 шт [действие]»: число и единица — слева, на одном месте во всех строках, действие сразу за ними. */
 .qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
@@ -591,7 +592,7 @@
 }
 /* Телефон: таблица КБ и выбранное — друг под другом (рядом правая часть 420 px не оставляла таблице места). */
 @media (max-width: 760px) {
-  .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; overflow: auto; }
+  .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(3, max-content); overflow: auto; }
   .qcwp-list .qcwp-table { flex: none; max-height: 45dvh; }
   .qcwp-after { max-height: none; }
   .qcwp-pane { overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
