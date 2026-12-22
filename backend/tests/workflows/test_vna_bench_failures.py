@@ -611,6 +611,7 @@ def test_the_retry_goes_only_through_the_adapters_of_the_lost_step(env):  # noqa
     """A through X is lost, the operator puts Y on the port and on the screen: the sweep would be corrected by the file of X and
     recorded as A's (review of #1610)."""
     from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)   # both cable ends are sockets: the plugs of the adapters mate on either port
     calibrate(env)
     x, y = (str(card(env, number, (face(), face()), data=network(profile_points(env), seed))) for number, seed in (("СИ.061", 1.0), ("СИ.062", 2.0)))
     item = str(card(env, "СИ.063", (face(male=False), face(male=False))))
