@@ -9,6 +9,9 @@ SQLite copy first (`ERP_DATABASE_URL=sqlite:///<copy> alembic upgrade head`; dep
 With --yes every PostgreSQL table is emptied and refilled in ONE transaction — foreign keys are DEFERRABLE on
 PostgreSQL (migrations/env.py), so table order does not matter — and the row counts are compared before COMMIT:
 any difference rolls everything back. Sequences are moved past the copied ids afterwards.
+A server that already has issued ЭТК or ТД is refused: they are kept five years (owner 26.10.2026).
+    python ../scripts/sqlite_to_postgres.py --check                                    # may this server be replaced at all?
+--check only reads and takes no lock: deploy/move-local-db.ps1 asks it while everything still runs.
 """
 
 from __future__ import annotations
@@ -20,6 +23,9 @@ import sqlite3
 import sys
 from datetime import date, datetime, time
 from decimal import Decimal
+
+# Run by path: the server image has no PYTHONPATH, and `app` is not next to this file.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "backend"))
 
 from sqlalchemy import MetaData, create_engine, func, select, text
 from sqlalchemy import types as sqltypes
@@ -62,23 +68,56 @@ def converter(column):
     return lambda v: v
 
 
+def refuse_to_drop_documents(conn) -> None:
+    """Issued ЭТК and ТД are never emptied. What is issued — by the rule of «Удалить проект…»: a draft of either is not."""
+    from app.modules.techcards.infrastructure import ProjectTechcardRow, TdIssueRow, TechcardRevisionRow, etk_issued, td_issued
+
+    def count(row, *where) -> int:
+        return conn.execute(select(func.count()).select_from(row).where(*where)).scalar_one()
+
+    cards, revisions = count(ProjectTechcardRow, etk_issued()), count(TechcardRevisionRow)
+    issues = count(TdIssueRow, td_issued())
+    if cards or revisions or issues:
+        raise SystemExit(f"На сервере есть документы, которые хранят 5 лет: выданных ЭТК {cards}, ревизий ЭТК {revisions}, "
+                         f"выпусков ТД {issues}. Замена данных стёрла бы их — ничего не записано.")
+
+
 def revision(rows) -> str:
     return ",".join(sorted(r[0] for r in rows))
 
 
+def server_engine():
+    """The target, always PostgreSQL. None — it is not, and the reason is printed."""
+    url = os.environ.get("ERP_DATABASE_URL", "")
+    if url.startswith("postgresql"):
+        return create_engine(url)
+    print(f"ERP_DATABASE_URL is not PostgreSQL: {url!r}", file=sys.stderr)
+    return None
+
+
+def check() -> int:
+    engine = server_engine()
+    if engine is None:
+        return 2
+    with engine.connect() as conn:
+        refuse_to_drop_documents(conn)
+    print("На сервере нет выданных документов — его данные можно заменить.")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--check"]:
+        return check()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sqlite", required=True)
     parser.add_argument("--yes", action="store_true", help="replace the PostgreSQL data (without it: report only)")
     args = parser.parse_args()
 
-    url = os.environ.get("ERP_DATABASE_URL", "")
-    if not url.startswith("postgresql"):
-        print(f"ERP_DATABASE_URL is not PostgreSQL: {url!r}", file=sys.stderr)
+    engine = server_engine()
+    if engine is None:
         return 2
     source = sqlite3.connect(f"file:{args.sqlite}?mode=ro", uri=True)
     source.text_factory = lambda b: b.decode("utf-8", errors="replace")
-    engine = create_engine(url)
 
     with engine.connect() as conn:
         target_rev = revision(conn.execute(text("SELECT version_num FROM alembic_version")))
@@ -111,6 +150,9 @@ def main() -> int:
         return 0
 
     with engine.begin() as conn:
+        # Held until the end: nothing is issued between the count and the TRUNCATE.
+        conn.execute(text("LOCK TABLE techcard_projects, techcard_revisions, td_issues IN ACCESS EXCLUSIVE MODE"))
+        refuse_to_drop_documents(conn)
         names = ", ".join(f'"{t.name}"' for t in tables)
         conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
         for table in tables:

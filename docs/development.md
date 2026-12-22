@@ -15,6 +15,7 @@
 | `ERP_GOOGLE_SERVICE_ACCOUNT_JSON` | ключ Google только на чтение (расчёты, импорты) | ниже, «Google» |
 | `ERP_WAREHOUSE_RACK_LAYOUT` | раскладка стеллажей склада (JSON) | [warehouse-notes](architecture/warehouse-notes.md) |
 | `ERP_PUBLIC_BASE_URL`, `ERP_PASSPORT_SECRET` | QR-ссылки публичных паспортов СИ | [production-notes](architecture/production-notes.md) |
+| `ERP_LAN_BIND`, `ERP_LAN_NAME`, `ERP_LAN_DNS` | HTTPS сервера прямо в сети цеха: его адрес, имя, роутер; пусто — выключено | [deploy](../deploy/README.md#https-в-сети-цеха) |
 | `ERP_NEW_USER_PASSWORD` | пароль `app.identity_admin create-user` без вопроса (демо-стенд) | `scripts/demo/run-demo.ps1` |
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
@@ -88,6 +89,22 @@ gh run cancel <id>                                                              
 Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на свободный порт loopback из 20000–29999 (адрес job берёт из
 `job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
 `actions/checkout`; у каждого исполнителя свои временный каталог, пакеты pip и кеши.
+
+## Тесты на своём ПК с Windows: прогон завис
+
+Тесты стоят на месте, процессор свободен, а в стеке (`-o faulthandler_timeout=120`) — `socket._fallback_socketpair` → `accept`. Это не
+тест: `TestClient` на каждый запрос заводит новый цикл событий, а на Windows цикл открывает пару сокетов на 127.0.0.1, и порты закрытой
+пары заняты ещё две минуты (`TIME_WAIT`). 44 теста оставляют около 5 тысяч таких сокетов, портов всего 16 384 — двум-трём прогонам сразу
+их не хватает. На Linux пара сокетов портов не занимает, в CI этого не бывает.
+
+Прогон с одним циклом событий на процесс (портов не тратит и идёт быстрее):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -p tests.plugins.one_portal tests/workflows/test_vna_bench_api.py -q -n 4
+```
+
+Включается только этим ключом: ни по умолчанию, ни в CI `tests/plugins/one_portal.py` не загружается. Если с ним тест ведёт себя иначе,
+чем без него, верно то, что без него, — так гоняет CI.
 
 ## Из прежнего README
 

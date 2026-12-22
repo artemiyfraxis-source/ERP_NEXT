@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Iterable, Literal, Sequence
 
+from app.modules.production.matings import resource_text
+
 MAX_LINKS = 3           # removable links per port: 3,5 F–F + a simple SMA adapter + one spare (owner 03.12.2026)
 PRECISION = "3.5mm"     # the real series of a precision face (the permanent port adapters' outer end)
 NOT_USED = "Не используется"
@@ -157,13 +159,17 @@ class DeclaredRefusal:
 # ---- faces ------------------------------------------------------------------------------------------------------------
 
 def mating_key(series: str) -> str:
-    """The mating key of a series: 3,5 мм mates SMA (as `vna_bench_api._series_key`). Never printed."""
+    """The mating key of a series, one for the stand and the engines: SMA, 3,5 мм and 2,92 мм screw together, every other
+    series only with itself. Never printed."""
     key = " ".join(str(series or "").upper().split())
-    return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
+    plain = key.replace(",", ".").replace("ММ", "MM").replace(" ", "")   # «3,5 мм» of a person is «3.5mm» of the registry
+    return "SMA" if plain in ("3.5MM", "2.92MM") else key
 
 
 def series_text(series: str) -> str:
-    return "3,5 мм" if mating_key(series) == "SMA" and str(series).upper() != "SMA" else str(series)
+    """The series as a person reads it: «3,5 мм», «2,92 мм», «SMA» — never the mating key."""
+    plain = str(series or "").upper().replace(",", ".").replace("ММ", "MM").replace(" ", "")
+    return {"3.5MM": "3,5 мм", "2.92MM": "2,92 мм"}.get(plain, str(series))
 
 
 def face_text(face: Face) -> str:
@@ -215,13 +221,9 @@ def link_status(adapter: Adapter, top_hz: float, today: date) -> LinkStatus:
         frequency = f"годен до {_number(adapter.f_max_ghz)} ГГц, а норма до {_number(top_ghz)} ГГц"
     else:
         frequency_ok, frequency = True, f"годен до {_number(adapter.f_max_ghz)} ГГц"
-    if adapter.resource_limit is None:
-        left, resource = None, "ресурс не указан"
-    else:
-        used = adapter.resource_used or 0
-        left = max(0, adapter.resource_limit - used)
-        resource = (f"ресурс исчерпан: {used} из {adapter.resource_limit}" if left == 0
-                    else f"ресурс: осталось {left} из {adapter.resource_limit}")
+    # The engines refuse by the same rule and in the same words (`matings.resource_problem`): 0 left — never used.
+    left = None if adapter.resource_limit is None else max(0, adapter.resource_limit - (adapter.resource_used or 0))
+    resource = resource_text(adapter.resource_used, adapter.resource_limit)
     if adapter.control_due is not None and adapter.control_due < today:
         overdue, control = True, f"контроль просрочен с {_day(adapter.control_due + timedelta(days=1))}"
     elif adapter.control_reason:

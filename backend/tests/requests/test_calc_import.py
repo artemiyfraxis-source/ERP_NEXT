@@ -299,3 +299,29 @@ def test_parse_endpoint_prefills_units_and_numbers(write_api):  # noqa: F811
     assert client.post(
         "/api/requests/import/parse", json={"grid": GRID, "project": " 48К.13 ", "title": "Расчёт 1"}
     ).json()["project"] == "48К.13"
+
+
+def test_calc_drafts_leave_out_what_the_marking_printer_uses_up_and_name_it(write_api):  # noqa: F811
+    """Owner 22.12.2026: printed marks and the printer's tape are not bought; a bought tag is."""
+    from tests.requests.test_calc_link import URL, CalcSpreadsheet, FakeReader, app
+
+    client, _engine, _sessions = write_api
+    grid = [
+        *GRID, ["4", "Др", "Лента Vell VL-S641", "0,9", "", "", "", ""],
+        ["5", "ТУТ", "Маркировка 2/1мм", "6928", "", "", "", ""],
+        ["6", "Др", "Маркировка клемм WAGO 248-501", "10", "", "", "", ""],
+    ]
+    note = "расходник маркиратора — в заявку не идёт: 2 строки (Лента Vell VL-S641, Маркировка 2/1мм)"
+
+    parsed = client.post("/api/requests/import/parse", json={"grid": grid, "title": "Расчёт 591К.3"}).json()
+    app.state.calc_spreadsheet_reader = FakeReader(CalcSpreadsheet(title="Расчёт 591К.3", zpk_grid=grid))
+    try:
+        linked = client.post("/api/requests/import/calc", json={"url": URL}).json()
+    finally:
+        del app.state.calc_spreadsheet_reader
+    plain = client.post("/api/requests/import/parse", json={"grid": GRID, "title": "Расчёт 591К.3"}).json()
+
+    for body in (parsed, linked):
+        assert [item["name"] for item in body["items"]] == ["МГТФ 0,35", "DB-9M", "Маркировка клемм WAGO 248-501"]
+        assert body["warnings"] == [note]
+    assert "warnings" not in plain  # nothing left out: the pasted range answers as before

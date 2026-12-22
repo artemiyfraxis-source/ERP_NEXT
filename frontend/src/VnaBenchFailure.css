@@ -1,0 +1,12 @@
+/* Полоса неудачной команды ВАЦ: слева что случилось, справа одна кнопка (≥ 44 px, у прибора в перчатках). */
+.vna-failure { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 16px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); }
+.vna-failure[data-tone="danger"] { border-color: var(--tone-danger); background: var(--danger-soft); }
+.vna-failure-text { display: grid; gap: 4px; flex: 1 1 420px; min-width: 0; max-width: 900px; font-size: 14px; line-height: 1.4; }
+.vna-failure-text strong { font-size: 15px; }
+.vna-failure-text details { font-size: 13px; color: var(--muted-foreground); }
+.vna-failure-text summary { width: fit-content; min-height: 24px; cursor: pointer; }
+.vna-failure-text code { display: block; padding: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.vna-failure-act { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.vna-failure-act button { min-height: 48px; max-width: 440px; padding: 6px 28px; font-size: 16px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.vna-failure-act button.secondary { padding: 6px 16px; font-size: 14px; font-weight: 500; }
+@media (max-width: 640px) { .vna-failure-act, .vna-failure-act button { width: 100%; max-width: none; } }

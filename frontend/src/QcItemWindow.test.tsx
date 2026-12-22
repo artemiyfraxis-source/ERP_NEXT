@@ -553,10 +553,12 @@ it("an item the warehouse took without an ОТК decision is marked «без О�
 });
 
 it("an item the registry calls accepted by a box is not marked «без ОТК»", async () => {
-  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false }));
+  // Принятое коробкой сервер теперь отдаёт как «Годен» (T2, 22.12), а не «Ждёт ОТК».
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false, state: "accepted", state_name: "Годен", decided_at: "2026-12-04T10:00:00+03:00", inspector: "Соколова Е." }));
   render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
-    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "", noQc: false }} />);
-  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026/);
+    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "ГРН-1042", noQc: false }} />);
+  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026 · ГРН ГРН-1042/);
+  expect(screen.getByText(/Изделие принято .* · Соколова Е\./)).toBeInTheDocument();
   expect(tag).toHaveClass("state-accepted");
   expect(tag.textContent).not.toMatch(/без ОТК/);
 });
@@ -586,6 +588,54 @@ it("an unread ETK is said on the screen once and «Годно» is not offered a
   expect(await screen.findByText(text)).toHaveClass("warning-inline");
   expect(screen.queryByText(/^Паспорта нет:/)).toBeNull();
   expect(screen.getByRole("button", { name: "Годно — следующее изделие" })).toBeDisabled();
+});
+
+const witness = (over: Partial<NonNullable<QcItemCard["item"]["vswr_witness"]>> = {}) => ({ position: 3, number: "FRX.831К.КБ1.3", own: true, outcome: "fail",
+  incomplete: false, other_attempt: false, passes: false, ...over });
+// `vswr_gap` называет любую причину: негодный замер забракованного изделия — действующий, а не «до доработки».
+it("shows the bad measurement of a rejected piece as «не годен» with the server's reason, not as one made before the rework", async () => {
+  const bad = { ...vswr, max_vswr: 2.15, verdict: "fail" as const, verdict_name: "Не годно", loss_verdict: "fail" as const };
+  const gap = "последний замер КСВН негоден";
+  open(card({ vswr: null, measurements: [bad] }, { state: "rejected", state_name: "Брак", can_check: false, vswr_missing: true, vswr_gap: gap, vswr_witness: witness() }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("2,15", { selector: ".qci-value" })).toHaveClass("tone-danger");
+  expect(within(dialog).getByText(/^не годно · /, { selector: ".qci-note" })).toBeInTheDocument();
+  expect(within(dialog).getByText(gap.replace("последний", "Последний"))).toBeInTheDocument();
+  expect(within(dialog).queryByText(/замер до доработки/)).toBeNull();
+});
+
+it("keeps the current measurement with its verdict when the server names another reason, also without the witness (old answer)", async () => {
+  const gap = "последний замер КСВН ждёт подтверждения контролёра";
+  open(card({ vswr }, { vswr_missing: true, vswr_gap: gap }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("1,27", { selector: ".qci-value" })).toHaveClass("tone-ok");
+  expect(within(dialog).getByText(gap.replace("последний", "Последний"))).toBeInTheDocument();
+  expect(within(dialog).queryByText(/замер до доработки/)).toBeNull();
+});
+
+// Штука сдана после доработки в коробку R (T2): решает коробка — отказ словами сервера; замер ей нужен новый, и записать его можно.
+it("shows the server's reason and the measuring buttons for a piece waiting in a rework box, without its old measurement as good", async () => {
+  const blocked = "Изделие сдано после доработки по браку коробки — решение принимается по коробке";
+  const gap = "нужен новый замер после доработки";
+  open(card({ vswr: null, measurements: [vswr] }, { state_name: "Ждёт ОТК в коробке 831К·КБ1·R", can_check: false, blocked, can_measure: true, vswr_missing: true, vswr_gap: gap,
+    vswr_witness: witness({ outcome: null, other_attempt: true }) }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("Ждёт ОТК в коробке 831К·КБ1·R")).toBeInTheDocument();
+  expect(within(dialog).getByText(blocked)).toBeInTheDocument();
+  expect(within(dialog).getByText(`КСВН: ${gap}`)).toBeInTheDocument();
+  // Прежние 1,27 «годно» видны, но не как годные.
+  expect(within(dialog).getByText("1,27", { selector: ".qci-value" })).toHaveClass("muted");
+  expect(within(dialog).getByText(/^замер до доработки — не в счёт · /)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Измерить КСВН на ВАЦ" })).toBeInTheDocument();
+  for (const name of [/^Годно/, /^Брак/, /^На доработку/]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
+});
+
+it("offers no measuring for a piece on rework: the server would not record it", async () => {
+  open(card({}, { state: "rework", state_name: "На доработке — сдать коробкой", can_check: false, can_measure: false,
+    blocked: "Изделие на доработке по браку коробки — решение принимается по коробке" }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("Изделие на доработке по браку коробки — решение принимается по коробке")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: /на ВАЦ/ })).toBeNull();
 });
 
 it("groups repeated rows in the «осталось» line and warns beside a value out of tolerance without blocking", () => {

@@ -1,4 +1,4 @@
-"""Permanent port adapters of a VNA (owner, 03.12.2026).
+"""Permanent port adapters of a VNA (owner, 03.12.2026) and the calibration plane of each port.
 
 The port cables are no longer mated directly: one permanent adapter stays on port 1, the other on port 2 (3.5 mm male -
 3.5 mm female; the female side sits on the cable's SMA male end, the outer end is 3.5 mm male). They are INSIDE the
@@ -8,10 +8,13 @@ Pure functions over (key, inventory number, RfDetails); no persistence.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
-from .rf_interfaces import RfDetails
+from .rf_interfaces import RfDetails, RfInterface
 
 
 def port_order(number: str) -> tuple:
@@ -32,22 +35,113 @@ def port_adapter_sides(rf: RfDetails) -> tuple[int, int] | None:
     return (female[0], male[0]) if len(male) == 1 and len(female) == 1 else None
 
 
-def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]]) -> tuple[list, str | None]:
+def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]], without: Collection[int] = (),
+                         idle: Iterable[tuple[object, str, RfDetails]] = ()) -> tuple[list, str | None]:
     """Keys of the permanent adapters of ports 1 and 2 among the children of one VNA, plus a problem text.
 
     `children` are (key, inventory number, rf) of the VNA's usable child cards. Port 1 gets the lower inventory
     number (as for the cables) by `port_order`: numeric part, then prefix. No candidates -> ([], None): the old
-    behaviour (cable end is the plane) applies. Exactly one candidate cannot serve two ports -> a problem."""
+    behaviour (cable end is the plane) applies. Exactly one candidate cannot serve two ports -> a problem.
+    `without` — the ports (1, 2) the operator opened the session without an adapter on: None stands there. The adapter of
+    the other port stays the one it always is: a single candidate is enough for it, but never the card of the port that
+    goes without. Whose card it is, the ones out of use tell (`idle`, as `children`): they keep their places
+    (`port_adapter_places`), and a port whose own card is broken works without only -> a problem."""
+    children, idle = list(children), list(idle)
     found = sorted(((number, str(key), key) for key, number, rf in children if port_adapter_sides(rf)),
                    key=lambda entry: (port_order(entry[0]), entry[1]))
     if not found:
         return [], None
-    if len(found) == 1:
+    if len(found) == 1 and not without:
         return [], (f"У ВАЦ найден один постоянный переход порта ({found[0][0]}); нужны два — по одному на порт")
-    return [found[0][2], found[1][2]], None
+    chosen = [None if port in without else entry[2] for port, entry in zip((1, 2), (found[0], found[:2][-1]))]
+    places = port_adapter_places([*((*one, True) for one in children), *((*one, False) for one in idle)])
+    for port, (key, own) in enumerate(zip(chosen, places), start=1):
+        if key is not None and key != own:
+            number = next(number for one, number, _ in idle if one == own)
+            return [], f"{number} отмечен «Не используется» — откройте сеанс без перехода на порту {port}"
+    return chosen, None
+
+
+def port_adapter_places(children: Iterable[tuple[object, str, RfDetails, bool]]) -> list:
+    """The card that belongs to port 1 and to port 2, for the choice before a session: [key | None, key | None]. `children` —
+    (key, inventory number, rf, in use). Two in use — as `select_port_adapters`. Otherwise a card out of use keeps its
+    place by number (the screen says why that port has none), and a card that is alone stands for either port."""
+    found = sorted(((number, str(key), key, usable) for key, number, rf, usable in children if port_adapter_sides(rf)),
+                   key=lambda entry: (port_order(entry[0]), entry[1]))
+    in_use = [entry[2] for entry in found if entry[3]]
+    first = [entry[2] for entry in found[:2]]
+    if len(in_use) >= 2:
+        return in_use[:2]
+    if len(in_use) == 1 and in_use[0] not in first:
+        first = in_use
+    return first * 2 if len(first) == 1 else first or [None, None]
 
 
 def outer_interface(rf: RfDetails):
     """The outer (3.5 mm male) interface of a port adapter, where the calibration plane is."""
     sides = port_adapter_sides(rf)
     return rf.interfaces[sides[1]] if sides else None
+
+
+# ---- the calibration plane of each port ------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PortPlane:
+    """The connector the АКМ sits on when the port is calibrated: everything behind it is inside the calibration."""
+    instrument_id: str   # the permanent port adapter, else the port cable
+    number: str
+    end: str   # «A» / «B»: which interface of that card
+    interface: RfInterface | None   # None — the registry does not describe it
+
+
+def _joins(a: RfInterface, b: RfInterface) -> bool:
+    """Two connectors screw together: the same series (3,5 мм mates SMA), a plug on a socket. Impedance is not asked: a
+    card that does not state it still tells which end of the cable sits on the VNA."""
+    return (a.series == b.series or {a.series, b.series} == {"SMA", "3.5mm"}) and a.body != b.body
+
+
+def free_end(cable: RfDetails, vna_port: RfInterface | None, stated: str) -> str:
+    """The end of a port cable that is not on the VNA: the one that does not mate its port. Both ends or neither do (the
+    same connector twice, an undescribed card) — the stated end."""
+    if vna_port is None or len(cable.interfaces) != 2:
+        return stated
+    on_vna = [_joins(vna_port, end) for end in cable.interfaces]
+    return stated if on_vna[0] == on_vna[1] else "AB"[on_vna.index(False)]
+
+
+def port_planes(cables: Iterable[Mapping], vna_ports: Sequence[RfInterface],
+                rf_of: Callable[[str], RfDetails | None]) -> list[PortPlane]:
+    """THE plane of ports 1 and 2, one rule for every engine of the bench: the outer end of the permanent adapter that
+    stays on the port, else the free end of its cable. `cables` — a session's `cables` ({instrument_id,
+    inventory_number, end, port_adapter?}); `rf_of` — the RF data of a card by its id."""
+    planes = []
+    for index, cable in enumerate(cables):
+        if adapter := cable.get("port_adapter"):
+            planes.append(PortPlane(adapter["instrument_id"], adapter.get("inventory_number") or "", adapter["end"],
+                                    outer_interface(rf_of(adapter["instrument_id"]) or RfDetails())))
+            continue
+        rf = rf_of(cable["instrument_id"]) or RfDetails()
+        end = free_end(rf, vna_ports[index] if len(vna_ports) > index else None, cable["end"])
+        position = "AB".index(end)
+        planes.append(PortPlane(cable["instrument_id"], cable.get("inventory_number") or "", end,
+                                rf.interfaces[position] if len(rf.interfaces) > position else None))
+    return planes
+
+
+def plane_record(plane: PortPlane) -> dict:
+    """The plane as a session keeps it (`cables[i]["plane"]`): what a reference curve of the VNA is bound to."""
+    connector = plane.interface
+    return dict(instrument_id=plane.instrument_id, inventory_number=plane.number, end=plane.end,
+                series=connector.series if connector else None, body=connector.body if connector else None,
+                center=connector.center if connector else None)
+
+
+def calibrated_part_hash(cables: Iterable[Mapping]) -> str:
+    """What the calibration of a session holds, port by port (`cables` with their `plane` records): the cable, the
+    permanent adapter on it or none, and the connector of the plane. Another session may go on with a kept calibration
+    only under the same hash. The cable is named beside the plane: a permanent adapter alone does not say which cable is
+    behind it. Not here, compared separately: the VNA, the АКМ, the profile. The same hash says the same parts, not that
+    nobody unscrewed them."""
+    part = [[cable["instrument_id"], (cable.get("port_adapter") or {}).get("instrument_id"),
+             *(cable["plane"][key] for key in ("end", "series", "body", "center"))] for cable in cables]
+    return hashlib.sha256(json.dumps(part, ensure_ascii=False).encode()).hexdigest()

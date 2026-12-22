@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import type { ProductionPlanRow, ProductionPlanSheetCell, ProductionPlanSheetField } from "./api";
+import type { ProductionPlanEvent, ProductionPlanRow, ProductionPlanSheetCell, ProductionPlanSheetField, ProjectStatusAction } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { matchesWords } from "./DataTable";
-import { formatDate, formatDayMonth } from "./format";
-import { ProjectStatus, planStatusApi } from "./ProjectStatus";
+import { formatDate, formatDayMonth, formatMoment } from "./format";
+import { PROJECT_TERMINALS, ProjectStatus, planStatusApi, type ProjectStatusApi } from "./ProjectStatus";
+import { STAGE_AUTO } from "./StageChangeDialog";
 import { statusLabel, statusTone, type Tone } from "./statusTone";
 import { ColumnChooserMenu } from "./WarehouseColumns";
 import { loadPersonalViews, savePersonalView } from "./personalViews";
@@ -132,8 +133,9 @@ export function groupSheetRows(rows: ProductionPlanRow[], stages: string[], quer
     if (!stages.includes(row.stage) && !extra.includes(row.stage)) extra.push(row.stage);
     byKey.set(row.stage, [...(byKey.get(row.stage) ?? []), row]);
   }
+  const days = (row: ProductionPlanRow & Reordered) => row.days_left ?? row.days_before ?? 1e9;
   const order = (a: ProductionPlanRow, b: ProductionPlanRow) =>
-    (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.project.localeCompare(b.project, "ru", { numeric: true });
+    days(a) - days(b) || a.project.localeCompare(b.project, "ru", { numeric: true });
   const result: SheetGroupData[] = [...stages, ...extra]
     .map((stage) => ({ key: stage, label: stage || "Без этапа", closed: false, rows: (byKey.get(stage) ?? []).sort(order) }))
     .filter((group) => group.rows.length > 0);
@@ -155,6 +157,79 @@ export function markText(event: { field?: string; value: string; text: string })
   if (!value || value === "авто") return `${label}: ${field === "comment" || field.startsWith("day:") ? "очищено" : "расчёт ERP"}`;
   return `${label}: ${/^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : field === "status" ? statusList(value).map(statusLabel).join(", ") : value}`;
 }
+
+/** Что записали в журнал — столько, сколько нужно, чтобы показать это в строке без перечитывания плана. */
+export interface SheetWrite { project: string; kind: string; field?: string; value?: string; text?: string; blocker?: string; deadline?: string | null }
+
+/** Запись из меню статуса в тех же словах, что и запись журнала. */
+export function statusWrite(project: string, action: ProjectStatusAction): SheetWrite {
+  if (action.action === "marker") return { project, kind: "mark", field: action.field, value: action.value };
+  if (action.action === "block") return { project, kind: "block", blocker: action.value, text: action.text };
+  if (action.action === "unblock") return { project, kind: "unblock" };
+  return { project, kind: PROJECT_TERMINALS.includes(action.value) ? "status" : "stage", value: action.value };
+}
+
+/** Всё, что меняет меню статуса: после неперечитанной записи из него эти ячейки помечены, а само меню закрыто. */
+export function statusKeys(project: string) {
+  return ["status", "blocker", "tc_ready", "kit_picked"].map((field) => `${project}|${field}`);
+}
+
+/** Неперечитанная запись не переставляет строку: `days_before` держит место в группе, пока сервер не посчитал дни до
+ *  нового дедлайна; `shown_stage` — записанное «Отменён», хотя в «Закрытые» строка уйдёт только после перечитывания. */
+type Reordered = { days_before?: number | null; shown_stage?: string };
+
+/** Ячейки, записанные, но не перечитанные: ключи «проект|колонка» (дни — «day:ГГГГ-ММ-ДД»). */
+export function writtenKeys(write: SheetWrite) {
+  const fields = write.kind === "deadline" ? ["deadline", "days_left"] : write.field ? [write.field] : [];
+  return fields.map((field) => `${write.project}|${field}`);
+}
+
+/** Запись прошла, а план не перечитан: строка показывает записанное (расчёт ERP остаётся прежним). `event` — запись
+ *  журнала из ответа сервера: по ней окно отметки говорит, кто и когда. */
+export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?: ProductionPlanEvent): ProductionPlanRow[] {
+  return rows.map((row) => {
+    if (row.project !== write.project) return row;
+    if (write.kind === "deadline") {
+      const { deadline_fallback: fallback } = row as ProductionPlanRow & DeadlineFrom;
+      // Дни до срока считает сервер: старое число рядом с новой датой врало бы, поэтому пусто.
+      return { ...row, deadline: write.deadline ?? fallback?.date ?? null, days_left: null, work_days_left: null, days_before: row.days_left ?? (row as Reordered).days_before };
+    }
+    if (write.kind === "block" || write.kind === "unblock" || write.kind === "stage" || write.kind === "status") return withStatus(row, write);
+    const field = write.field ?? "";
+    if (!field) return row;
+    if (field.startsWith("day:")) {
+      const calendar = row.calendar ?? { work: [], starts: {}, notes: {} };
+      const notes = { ...calendar.notes };
+      if (write.value) notes[field.slice(4)] = write.value;
+      else delete notes[field.slice(4)];
+      return { ...row, calendar: { ...calendar, notes } };
+    }
+    const auto = row.sheet?.[field as ProductionPlanSheetField]?.auto ?? "";
+    const given = (field === "comment" ? write.text : write.value) ?? "";
+    const manual = given !== "" && given !== "авто";
+    const events = event?.kind === "Отметка плана" && event.field === field ? [event, ...(row.events ?? [])] : row.events;
+    const next = { ...row, events, sheet: { ...row.sheet, [field]: { value: manual ? given : auto, auto, manual } } };
+    // Отметки «ТК» / «КБ» читают ещё меню статуса и знаки у этапа — они показывают то же, что ячейка.
+    const marked = manual ? given as "да" | "нет" : null;
+    if (field === "tc_ready") return { ...next, tc_manual: marked, tc_ready: (manual ? given : auto) === "да" };
+    if (field === "kit_picked") return { ...next, kit_manual: marked, kit_picked: (manual ? given : auto) === "да" };
+    return next;
+  });
+}
+
+/** Этап, блокер или отмена из меню статуса. «Авто» и «Вернуть в работу» — этап по фактам знает только сервер. */
+function withStatus(row: ProductionPlanRow, write: SheetWrite): ProductionPlanRow {
+  const staged = write.kind === "stage" && write.value !== STAGE_AUTO;
+  const stage = staged ? write.value ?? row.stage : row.stage;
+  const blocker = write.kind === "block" ? { type: write.blocker ?? "", text: write.text ?? "", since: new Date().toISOString(), who: "" }
+    : write.kind === "unblock" ? null : row.blocker;
+  const closed = write.kind === "status" ? write.value : undefined;
+  const status = [blocker?.type, closed ?? stage].filter(Boolean).join(", ");
+  return { ...row, ...(closed ? { shown_stage: closed } : {}), stage, stage_manual: staged || row.stage_manual, blocker,
+    sheet: { ...row.sheet, status: { value: status, auto: status, manual: false } } };
+}
+
+const UNREAD_TITLE = "не перечитано";
 
 export function statusList(value: string) {
   return value.split(",").map((item) => item.trim()).filter(Boolean);
@@ -325,6 +400,11 @@ export const MIN_VISIBLE_DAYS_TOUCH = 28;
 export const MIN_VISIBLE_WEEKS = 8;
 const PERSONAL_VIEW = "production-plan.load";
 const columnsKey = (userId: string) => `erp-zg-columns:user:${userId}`;
+const isFlag = (field: string) => COLUMNS.some((column) => column.key === field && column.flag);
+/** Колонки-отметки, которые ERP не считает: значение бывает только ручным. */
+const MANUAL_ONLY = new Set(["kit_checked", "test_sb"]);
+/** Высота окошка выбора отметки с запасом: не помещается под ячейкой — встаёт над ней и саму ячейку не накрывает. */
+const FLAG_POP_HEIGHT = 200;
 const SCALE_KEY = "erp-zg-scale";
 const COLLAPSED_KEY = "erp-zg-collapsed";
 
@@ -466,7 +546,7 @@ export function columnsWord(count: number) {
   return `${count} ${word}`;
 }
 
-type Editing = { project: string; field: string; top: number; left: number };
+type Editing = { project: string; field: string; top?: number; bottom?: number; left: number };
 
 export function PlanLoadSheet(props: PlanLoadSheetProps) {
   return <PersonalPlanLoadSheet key={props.userId} {...props} />;
@@ -487,8 +567,12 @@ interface PlanLoadSheetProps {
   /** Отмена проекта и возврат в работу — право «Проекты: правка» (меню статуса без «Закрыть проект»). По умолчанию есть. */
   canCloseProjects?: boolean;
   busy: boolean;
-  /** Статус проекта сменили в меню ячейки «Статус» — перечитать план. */
-  onStatusChanged: () => void;
+  /** Ячейки, записанные, но не перечитанные (`writtenKeys`): помечены «не перечитано». */
+  unread?: ReadonlySet<string>;
+  /** Статус проекта сменили в меню ячейки «Статус» — перечитать план; `write` — что именно записано. */
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
+  /** Меню статуса начинает запись: возвращает «запись кончилась». Пока она идёт, другие записи не отправляются. */
+  onStatusWriting?: () => () => void;
   /** `inline` — запись из окна правки: ошибка не уходит плашкой наверх страницы, а отказом обещания — окно её покажет
    *  и останется открытым. */
   onMark: (mark: SheetMark, inline?: boolean) => Promise<void>;
@@ -499,12 +583,14 @@ interface PlanLoadSheetProps {
   /** Есть ли у проекта карточка в «Проектах» (подсказка к №); по умолчанию — есть КБ. */
 }
 
-function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, onStatusChanged, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
+function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, unread, onStatusChanged, onStatusWriting, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
   const [query, setQuery] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [showShipped, setShowShipped] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>(readCollapsed);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [columns, setColumns] = useState(() => readPersonalColumns(userId));
   const columnEdits = useRef(0);
   const [scale, setScale] = useState<SheetScale>(readScale);
@@ -595,16 +681,36 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
 
   // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.
   const opener = useRef<HTMLElement | null>(null);
+  // Фокус ставится после отрисовки: после записи строка могла переехать в другую группу, и прежний узел уходит из DOM.
+  const refocus = useRef<{ project: string; field: string; from: HTMLElement | null } | null>(null);
   // Набранное в окне правки не пропадает молча: Esc, ✕ и щелчок мимо с изменениями сначала спрашивают.
   const dirty = useRef(false);
   const [asking, setAsking] = useState(false);
   function closeEditor() {
     dirty.current = false;
     setAsking(false);
-    setEditing(null);
-    const cell = opener.current;
+    const now = editingRef.current;
+    refocus.current = now && { project: now.project, field: now.field, from: opener.current };
     opener.current = null;
-    if (cell?.isConnected) cell.focus({ preventScroll: true });
+    setEditing(null);
+  }
+  useLayoutEffect(() => {
+    const target = refocus.current;
+    const menu = target?.field === "status";
+    // После меню статуса ждём конца перечитывания: до этого на месте его кнопки стоит чип.
+    if (editing || !target || (menu && busy)) return;
+    refocus.current = null;
+    // Человек уже ушёл в другое место — фокус у него не отбираем.
+    if (menu && document.activeElement && document.activeElement !== document.body) return;
+    const cell = sheetCell(wrapRef.current, target.project, target.field);
+    // Неперечитанный «Статус» кнопки не имеет — фокус берёт сама ячейка.
+    if (menu && cell?.tagName === "TD") cell.tabIndex = -1;
+    cell?.focus({ preventScroll: true });
+    if (cell && cell !== target.from) cell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [editing, busy]);
+  function statusChanged(project: string, write?: SheetWrite) {
+    refocus.current = { project, field: "status", from: null };
+    onStatusChanged(project, write);
   }
   const popRef = useRef<HTMLDivElement>(null);
   /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
@@ -624,9 +730,20 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
 
   useEffect(() => {
     if (!editing) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") closeRef.current(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeRef.current();
+      if (event.key !== "Tab") return;
+      // Tab и Shift+Tab ходят по кругу внутри окна: под затемнением — живые кнопки («Зафиксировать»), Enter их нажал бы.
+      const pop = popRef.current;
+      const items = [...(pop?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]") ?? [])];
+      if (!items.length) return;
+      const edge = event.shiftKey ? items[0] : items[items.length - 1];
+      if (pop!.contains(document.activeElement) && document.activeElement !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? items[items.length - 1] : items[0]).focus();
+    };
+    window.addEventListener("keydown", keys);
+    return () => window.removeEventListener("keydown", keys);
   }, [editing]);
 
   /** Открыть окно правки у ячейки `cell` (щелчком или с клавиатуры); окно запоминает её, чтобы вернуть фокус. */
@@ -636,10 +753,10 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     dirty.current = false;
     setAsking(false);
     const rect = cell.getBoundingClientRect();
-    setEditing({
-      project, field, top: Math.min(rect.bottom + 2, window.innerHeight - 260),
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
-    });
+    // Выбор отметки не накрывает свою ячейку: второй щелчок по тому же месту не должен попасть в «Да» или «Нет».
+    const place = !isFlag(field) ? { top: Math.min(rect.bottom + 2, window.innerHeight - 260) }
+      : rect.bottom + FLAG_POP_HEIGHT > window.innerHeight ? { bottom: window.innerHeight - rect.top + 2 } : { top: rect.bottom + 2 };
+    setEditing({ project, field, ...place, left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)) });
   }
 
   async function mark(project: string, field: string, value: string, text = "") {
@@ -653,7 +770,10 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   async function saveFromEditor(write: () => Promise<void>) {
     if (busy || saving.current) throw new Error(BUSY_TEXT);
     saving.current = true;
+    const mine = editingRef.current;
     try { await write(); } finally { saving.current = false; }
+    // Пока шла запись, окно закрыли или открыли другое — ответ его не трогает.
+    if (editingRef.current !== mine) return;
     closeEditor();
   }
 
@@ -713,7 +833,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <button type="button" className={scale === "day" ? "on" : undefined} aria-pressed={scale === "day"} onClick={() => pickScale("day")}>Дни</button>
         <button type="button" className={scale === "week" ? "on" : undefined} aria-pressed={scale === "week"} onClick={() => pickScale("week")}>Недели</button>
       </div>
-      <span className="zg-legend" role="list" aria-label="Обозначения">
+      <SheetLegend>
         <span role="listitem" title="Плановые работы по проекту; цвет полосы — цвет проекта, как полоска у №"><i className="zg-key-bar" />работы, цвет — проект</span>
         <span role="listitem" title="Срок: от сегодня (или первого рабочего дня) до дедлайна в цвете проекта; просрочка — красным от дедлайна до сегодня"><i className="zg-key-span" />срок до дедлайна</span>
         <span role="listitem" title="Количество запуска в штуках — на первом рабочем дне полосы"><i className="zg-key-qty">12</i>запуск, шт</span>
@@ -728,7 +848,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
           <i className="zg-mark zg-key-mark">ТК</i><i className="zg-mark zg-key-mark">КБ</i>нет или вручную</span>}
         <span role="listitem" title="Значение поставлено вручную поверх расчёта ERP"><i className="zg-key-manual" />вручную</span>
         {layout.hidden.has("comment") && <span role="listitem" title="У проекта есть комментарий — текст в подсказке к №"><i className="zg-key-note" />комментарий</span>}
-      </span>
+      </SheetLegend>
       <ColumnChooserMenu keys={columns.order} hidden={hidden} requiredKey="project" fixedKey="project"
         titleOf={(key) => {
           const name = COLUMNS.find((column) => column.key === key)!.name;
@@ -778,8 +898,8 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <tbody>
           {visible.map((group) => <SheetGroupRows key={group.key} group={group} showSpan={!group.closed && group.key !== lastStage}
             folded={collapsed.includes(group.key)} onToggle={() => toggleGroup(group.key)}
-            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged}
-            open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} />)}
+            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={statusChanged} onStatusWriting={onStatusWriting}
+            open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} unread={unread} />)}
           {!shown && <tr className="zg-empty-row"><td colSpan={span} className="zg-empty">
             <span className="zg-empty-text">{query ? "Под этот поиск проектов нет." : "Проектов в плане нет — заведите проект в «Проектах»."}</span>
           </td></tr>}
@@ -789,7 +909,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     </div>
     {editing && row && <>
       <div className="zg-scrim" onClick={leaveEditor} />
-      <div ref={popRef} className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
+      <div ref={popRef} className="zg-pop" role="dialog" aria-modal="true" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, bottom: editing.bottom, left: editing.left }}>
         <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
           save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
           saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
@@ -811,6 +931,13 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   </div>;
 }
 
+/** Ячейка проекта и колонки (или дня) там, где она стоит сейчас; у отметки — её кнопка. */
+function sheetCell(wrap: HTMLElement | null, project: string, field: string): HTMLElement | null {
+  const line = Array.from(wrap?.querySelectorAll<HTMLElement>("tr[data-project]") ?? []).find((item) => item.dataset.project === project);
+  const cell = line?.querySelector<HTMLElement>(field.startsWith("day:") ? `td[data-day="${field.slice(4)}"]` : `td.zg-col-${field}`);
+  return cell?.querySelector<HTMLElement>("button.zg-flag, button.proj-status-btn") ?? cell ?? null;
+}
+
 /** Неделя открывает новый месяц строки месяцев (месяц недели — по её первому дню в листе). */
 function weekMonthStart(weeks: SheetWeek[], index: number) {
   return index > 0 && weeks[index - 1].iso.slice(0, 7) !== weeks[index].iso.slice(0, 7);
@@ -828,7 +955,9 @@ function dayClass(day: SheetDay, today: string, base: string) {
   return [base, day.off && "zg-off", day.iso === today && "zg-today", day.monthStart && "zg-month"].filter(Boolean).join(" ");
 }
 
-function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers }: {
+function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, onStatusWriting, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+  onStatusWriting?: () => () => void;
+  unread?: ReadonlySet<string>;
   /** Имя заказчика в ячейке по полному имени (`sheetCustomers`). */
   customers: Map<string, string>;
   group: SheetGroupData;
@@ -849,7 +978,7 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
-  onStatusChanged: () => void;
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
 }) {
   const { rows } = group;
   return <>
@@ -859,16 +988,34 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
     {!folded && rows.map((row) => <tr key={row.project} className={`zg-row${group.closed ? " zg-row-closed" : ""}`} data-project={row.project}
       style={{ "--zg-color": `var(--zg-c${projectColor(row.project)})` } as CSSProperties}>
       {layout.columns.map((column, index) => <SheetCellView key={column.key} column={column} index={index} layout={layout} row={row} today={today}
-        canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} open={open} mark={mark}
-        onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} />)}
-      {weeks ? <WeekCells row={row} weeks={weeks} today={today} showSpan={showSpan} /> : <CalendarCells row={row} days={days} today={today} showSpan={showSpan} canEdit={canEdit} open={open} />}
+        canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} onStatusWriting={onStatusWriting} open={open} mark={mark}
+        onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} unread={unread} />)}
+      {weeks ? <WeekCells row={row} weeks={weeks} today={today} showSpan={showSpan} /> : <CalendarCells row={row} days={days} today={today} showSpan={showSpan} canEdit={canEdit} open={open} unread={unread} />}
     </tr>)}
   </>;
 }
 
-function manualTitle(cell: ProductionPlanSheetCell | undefined, shown: (value: string) => string = (value) => value) {
+function manualTitle(cell: ProductionPlanSheetCell | undefined, shown: (value: string) => string = (value) => value, author = "") {
   if (!cell?.manual) return undefined;
-  return `Отмечено вручную. Расчёт ERP: ${shown(cell.auto) || "пусто"}`;
+  return `Отмечено вручную${author ? ` — ${author}` : ""}. Расчёт ERP: ${shown(cell.auto) || "пусто"}`;
+}
+
+/** Кто и когда поставил отметку колонки — из журнала строки (записи новыми вперёд; сервер отдаёт не больше 30, у старой
+ *  отметки — пусто). */
+export function markAuthor(row: Partial<Pick<ProductionPlanRow, "events">>, field: string): string {
+  const event = (row.events ?? []).find((item) => item.kind === "Отметка плана" && item.field === field);
+  return event ? [event.who, formatMoment(event.occurred_at)].filter(Boolean).join(", ") : "";
+}
+
+/** Подсказка ячейки-отметки: откуда значение — ручная отметка (кто и когда), другая отметка или расчёт ERP. */
+function flagTitle(row: ProductionPlanRow, column: Column, cell: ProductionPlanSheetCell | undefined) {
+  const author = markAuthor(row, column.key);
+  if (cell?.manual && MANUAL_ONLY.has(column.key)) return `Отмечено вручную${author ? ` — ${author}` : ""}. ERP это не считает`;
+  if (cell?.manual) return manualTitle(cell, undefined, author);
+  if (cellSource(cell) === "mark") return `${column.name} — ${MARK_SOURCE_HINT}`;
+  if (MANUAL_ONLY.has(column.key)) return `${columnTitle(column)} — только ручная отметка, ERP это не считает`;
+  const note = (column.key === "kit_present" && kitSupplyNote(row)) || columnTitle(column);
+  return cell ? `${note}. Расчёт ERP: ${cell.auto || "нет"}` : note;
 }
 
 function suppliedTone(value: string) {
@@ -922,7 +1069,9 @@ export function kitSupplyNote(row: Pick<ProductionPlanRow, "kit_supply" | "suppl
   return "";
 }
 
-function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers }: {
+function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, onStatusWriting, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+  onStatusWriting?: () => () => void;
+  unread?: ReadonlySet<string>;
   customers: Map<string, string>;
   column: Column;
   index: number;
@@ -937,8 +1086,27 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
-  onStatusChanged: () => void;
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
 }) {
+  // Что меню статуса только что записало: сам чип об этом не сообщает, а при неперечитанном плане строке это нужно.
+  const statusWritten = useRef<SheetWrite | undefined>(undefined);
+  // Своя запись идёт: меню и окно этой строки не убираются (в окне этапа — отказ и подтверждения сервера).
+  const [sending, setSending] = useState(false);
+  const statusApi: ProjectStatusApi = {
+    stagePreview: planStatusApi.stagePreview,
+    setStatus: async (project, action) => {
+      const release = onStatusWriting?.();
+      setSending(true);
+      try {
+        const card = await planStatusApi.setStatus(project, action);
+        statusWritten.current = statusWrite(project, action);
+        return card;
+      } finally {
+        release?.();
+        setSending(false);
+      }
+    },
+  };
   const key = column.key;
   const cell = key in (row.sheet ?? {}) ? row.sheet?.[key as ProductionPlanSheetField] : undefined;
   // Ячейка комплекта без своей отметки, но набранная ручной «Комплект набран»: тот же уголок «вручную».
@@ -946,7 +1114,8 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   const manual = (key === "status" ? row.stage_manual : cell?.manual || fromMark) ? "zg-manual" : "";
   const editable = canEdit ? "zg-edit" : "";
   const td = (content: ReactNode, extra = "", props: Record<string, unknown> = {}) => {
-    const base = frozen(layout, index, [`zg-col-${key}`, manual, extra].filter(Boolean).join(" "));
+    const stale = Boolean(unread?.has(`${row.project}|${key}`));
+    const base = frozen(layout, index, [`zg-col-${key}`, manual, extra, stale && "zg-unread"].filter(Boolean).join(" "));
     // Правимая ячейка доступна с клавиатуры: Tab — к ней, Enter или пробел — правка (`edit` получает саму ячейку).
     const { edit, ...rest } = props as { edit?: (cell: HTMLElement) => void } & Record<string, unknown>;
     const keys = canEdit && edit ? {
@@ -958,7 +1127,8 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
         edit(event.currentTarget);
       },
     } : edit ? { onClick: (event: MouseEvent<HTMLElement>) => edit(event.currentTarget) } : {};
-    return <td {...base} {...rest} {...keys}>{content}</td>;
+    const title = stale ? [rest.title, UNREAD_TITLE].filter(Boolean).join(" · ") : rest.title;
+    return <td {...base} {...rest} {...keys} title={title as string | undefined}>{content}</td>;
   };
   const dash = <span className="zg-empty-mark">—</span>;
 
@@ -992,7 +1162,8 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   }
   if (key === "days_left") {
     const days = workDays(row);
-    return td(days ?? "", `zg-days ${daysTone(days)}`, { title: days === null ? "Без дедлайна" : `Рабочих дней до дедлайна: ${days}${row.days_left !== null ? ` (календарных ${row.days_left})` : ""}` });
+    const none = unread?.has(`${row.project}|${key}`) ? "Дни до нового дедлайна не посчитаны" : "Без дедлайна";
+    return td(days ?? "", `zg-days ${daysTone(days)}`, { title: days === null ? none : `Рабочих дней до дедлайна: ${days}${row.days_left !== null ? ` (календарных ${row.days_left})` : ""}` });
   }
   if (key === "deadline") {
     // Колонка «Дн.» скрыта — светофор дедлайна переезжает в «Дедлайн».
@@ -1003,15 +1174,10 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   const value = cell?.value ?? "";
   if (column.flag) {
     const checked = value === "да";
-    return td(<button type="button" role="checkbox" aria-checked={checked} aria-label={`${column.name} · ${row.project}`}
-      className={`zg-flag ${checked ? "on" : "off"}`} disabled={!canEdit || busy}
-      onClick={() => {
-        const next = checked ? "нет" : "да";
-        // Вернули расчётное значение — ручная отметка снимается.
-        void mark(row.project, key, next === cell?.auto ? "авто" : next);
-      }}>{checked ? "✓" : "—"}</button>, "zg-center", {
-      title: manualTitle(cell) ?? (fromMark ? `${column.name} — ${MARK_SOURCE_HINT}` : (key === "kit_present" && kitSupplyNote(row)) || columnTitle(column)),
-    });
+    // Щелчок только открывает выбор (критика 22.12, P1): отметка поверх расчёта ERP — вторым, явным нажатием.
+    return td(<button type="button" aria-haspopup="dialog" aria-label={`${column.name} · ${row.project}: ${checked ? "да" : "нет"}${unread?.has(`${row.project}|${key}`) ? `, ${UNREAD_TITLE}` : ""}`}
+      className={`zg-flag ${checked ? "on" : "off"}`} disabled={!canEdit}
+      onClick={(event) => open(event.currentTarget, row.project, key)}>{checked ? "✓" : "—"}</button>, "zg-center", { title: flagTitle(row, column, cell) });
   }
   if (key === "customer_supplied") {
     const shownValue = <span className={`zg-supplied s-${suppliedTone(value)}`} aria-hidden={canEdit || undefined}>{value && value !== "НЕТ" ? value : "—"}</span>;
@@ -1023,7 +1189,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
         {suppliedValues.filter((item) => item !== cell?.auto).map((item) => <option key={item} value={item}>{item}</option>)}
       </select></>
       : shownValue,
-    "zg-center", { title: manualTitle(cell) ?? `${columnTitle(column)}: ${value || "НЕТ"}` });
+    "zg-center", { title: manualTitle(cell, undefined, markAuthor(row, key)) ?? `${columnTitle(column)}: ${value || "НЕТ"}` });
   }
   const click = { edit: (target: HTMLElement) => open(target, row.project, key) };
   if (key === "status") {
@@ -1033,9 +1199,9 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // Меню чипа по-прежнему ставит и снимает блокер и отметки.
     // Колонка отметки скрыта (человеком или по ширине) — отметка «нет» или ручная видна знаком «ТК» / «КБ» у этапа.
     const signs = statusMarks(row, { tc: layout.hidden.has("tc_ready"), kit: layout.hidden.has("kit_picked") });
-    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy} canClose={canClose}
+    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={(row as Reordered).shown_stage ?? row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && (!busy || sending) && !unread?.has(`${row.project}|status`)} canClose={canClose}
       tcManual={row.tc_manual} kitManual={row.kit_manual} showBlocker={layout.hidden.has("blocker")}
-      api={planStatusApi} floating onChanged={onStatusChanged} />
+      api={statusApi} floating onChanged={() => onStatusChanged(row.project, statusWritten.current)} />
       {signs.map((sign) => <i key={sign.key} className={`zg-mark${sign.value ? " on" : ""}${sign.manual ? " manual" : ""}`} role="img"
         aria-label={statusMarkTitle(sign)} title={statusMarkTitle(sign)}>{sign.label}</i>)}</span>,
     "", { title: [words, row.stage_manual ? "Этап поставлен вручную" : "", row.blocker ? `${row.blocker.type}: ${row.blocker.text}` : ""].filter(Boolean).join(" — ") || undefined });
@@ -1069,16 +1235,13 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   return td(<span className="zg-ellipsis">{value}</span>, editable, { title: value || undefined, ...click });
 }
 
-/** Значок блокера — кнопка: на планшете подсказки нет, поэтому нажатие (и Enter с клавиатуры) открывает окошко со словом,
- *  причиной, кем и с какого числа (ревью #1526). Esc, щелчок мимо или прокрутка закрывают его, фокус — обратно на значок. */
-function BlockerSign({ project, blocker }: { project: string; blocker: NonNullable<ProductionPlanRow["blocker"]> }) {
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
-  const word = statusLabel(blocker.type);
+/** Окошко у кнопки: Esc, щелчок мимо, прокрутка и смена размера окна закрывают его; после Esc фокус — на кнопке. */
+function useDismiss(open: boolean, hide: () => void, button: RefObject<HTMLButtonElement | null>, pop: RefObject<HTMLDivElement | null>) {
+  const hideRef = useRef(hide);
+  hideRef.current = hide;
   useEffect(() => {
-    if (!place) return;
-    const close = (focus: boolean) => { setPlace(null); if (focus) button.current?.focus({ preventScroll: true }); };
+    if (!open) return;
+    const close = (focus: boolean) => { hideRef.current(); if (focus) button.current?.focus({ preventScroll: true }); };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(true); } };
     const outside = (event: Event) => {
       const target = event.target as Node;
@@ -1098,7 +1261,37 @@ function BlockerSign({ project, blocker }: { project: string; blocker: NonNullab
       window.removeEventListener("scroll", scroll, true);
       window.removeEventListener("resize", resize);
     };
-  }, [place]);
+  }, [open, button, pop]);
+}
+
+/** Обозначения листа — за кнопкой «?» (критика 22.12, P8): панель листа в одну строку, строки проектов выше. */
+function SheetLegend({ children }: { children: ReactNode }) {
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  useDismiss(Boolean(place), () => setPlace(null), button, pop);
+  function toggle() {
+    if (place) { setPlace(null); return; }
+    const rect = button.current?.getBoundingClientRect();
+    setPlace({ top: (rect?.bottom ?? 0) + 4, left: Math.max(8, Math.min(rect?.left ?? 0, window.innerWidth - 248)) });
+  }
+  return <>
+    <button ref={button} type="button" className="secondary small zg-legend-btn" aria-haspopup="dialog" aria-expanded={Boolean(place)}
+      aria-label="Обозначения" title="Обозначения листа" onClick={toggle}>?</button>
+    {place && createPortal(<div ref={pop} className="zg-block-pop zg-legend-pop" role="dialog" aria-label="Обозначения листа" style={place}>
+      <span className="zg-legend" role="list" aria-label="Обозначения">{children}</span>
+    </div>, document.body)}
+  </>;
+}
+
+/** Значок блокера — кнопка: на планшете подсказки нет, поэтому нажатие (и Enter с клавиатуры) открывает окошко со словом,
+ *  причиной, кем и с какого числа (ревью #1526). Esc, щелчок мимо или прокрутка закрывают его, фокус — обратно на значок. */
+function BlockerSign({ project, blocker }: { project: string; blocker: NonNullable<ProductionPlanRow["blocker"]> }) {
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const word = statusLabel(blocker.type);
+  useDismiss(Boolean(place), () => setPlace(null), button, pop);
   function toggle() {
     if (place) { setPlace(null); return; }
     const rect = button.current?.getBoundingClientRect();
@@ -1145,7 +1338,8 @@ export function overdueTitle(late: ReturnType<typeof overdueWork>) {
   return [lateWords(worst), ...late.map((item) => `${item.task}${item.stage ? ` · ${item.stage}` : ""}: план ${formatDate(item.planned_start.slice(0, 10))} – ${formatDate(item.planned_finish.slice(0, 10))}, опоздание ${item.days_late} дн`)].join("; ");
 }
 
-function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
+function CalendarCells({ row, days, today, showSpan, canEdit, open, unread }: {
+  unread?: ReadonlySet<string>;
   row: ProductionPlanRow;
   days: SheetDay[];
   today: string;
@@ -1174,16 +1368,18 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
     if (row.deadline === day.iso) classes.push("zg-deadline");
     if (arrival === day.iso) classes.push("zg-arrival");
     if (canEdit) classes.push("zg-edit");
+    const stale = Boolean(unread?.has(`${row.project}|day:${day.iso}`));
+    if (stale) classes.push("zg-unread");
     const titles = [
       `${row.project} · ${day.weekday} ${formatDate(day.iso)}${day.off ? " · выходной" : ""}`,
       inSpan && row.deadline && `срок до ${formatDayMonth(row.deadline)}${span!.late ? " · просрочен" : ""}`,
       day.iso === today && late.length > 0 && overdueTitle(late),
       busy && "плановые работы", starts[day.iso] && `запуск ${starts[day.iso]} шт`,
-      row.deadline === day.iso && "дедлайн", arrival === day.iso && "приход комплектующих", notes[day.iso],
+      row.deadline === day.iso && "дедлайн", arrival === day.iso && "приход комплектующих", notes[day.iso], stale && UNREAD_TITLE,
     ].filter(Boolean);
     const note = notes[day.iso];
     const quantity = !note && labels[day.iso] ? String(labels[day.iso]) : "";
-    return <td key={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
+    return <td key={day.iso} data-day={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
       {...(canEdit ? { tabIndex: day.iso === entry ? 0 : -1, "aria-label": titles.join(" · "),
         onKeyDown: (event: ReactKeyboardEvent<HTMLTableCellElement>) => calendarKey(event, () => open(event.currentTarget, row.project, `day:${day.iso}`)) } : {})}
       onClick={(event) => open(event.currentTarget, row.project, `day:${day.iso}`)}>
@@ -1329,6 +1525,25 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   const head = (title: string) => <div className="zg-pop-head"><strong>{title}</strong><span>{row.project}</span><button className="link-button" aria-label="Закрыть" onClick={close}>✕</button></div>;
   const failed = error ? <div className="error-banner" role="alert">{error}</div> : null;
 
+  const flag = COLUMNS.find((column) => column.key === field && column.flag);
+  if (flag) {
+    const value = cell?.value === "да" ? "да" : "нет";
+    const manualOnly = MANUAL_ONLY.has(field);
+    const from = cell?.manual ? "отмечено вручную" : cellSource(cell) === "mark" ? MARK_SOURCE_HINT : manualOnly ? "ERP это не считает"
+      : cell ? "расчёт ERP" : "расчёт не получен";
+    return <>{head(flag.name)}
+      <div>Сейчас <b>{value}</b> — {from}</div>
+      {cell?.manual && <div className="muted">{markAuthor(row, field) || "Кто и когда — в истории проекта"}{manualOnly ? "" : ` · расчёт ERP: ${cell.auto || "нет"}`}</div>}
+      {failed}
+      <div className="zg-pop-acts" role="group" aria-label="Отметка">
+        {["да", "нет"].map((option) => <button key={option} className="secondary small" disabled={busy || option === value} aria-pressed={option === value}
+          onClick={() => mark(option === cell?.auto ? "авто" : option)}>{option === "да" ? "Да" : "Нет"}</button>)}
+        {cell?.manual && <button className="secondary small" disabled={busy} onClick={() => mark("авто")}>Убрать отметку</button>}
+        {/* Фокус — на «Отмена»: повторный Enter или пробел ничего не запишет. */}
+        <button className="secondary small zg-pop-cancel" autoFocus onClick={close}>Отмена</button>
+      </div>
+    </>;
+  }
   if (field === "deadline") {
     const past = Boolean(text) && text < today;
     const ready = Boolean(text) && text !== row.deadline && !busy;
