@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
@@ -32,6 +32,7 @@ from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, 
 from app.modules.production.vna_sessions import Profile
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow
 from app.modules.warehouse.label_jobs import LabelAgentRow, LabelJobRow
+from app.shared.clock import as_utc
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
@@ -596,16 +597,20 @@ def label_jobs(env):
 
 
 def test_final_instrument_verdict_prints_its_new_label_once(env):
-    """Owner 04.12.2026: the label prints by itself after the record — once; «Повторить печать» queues it again."""
+    """Owner 04.12.2026: the label prints by itself after the record — once; «Напечатать ещё раз» queues it again."""
     label_agent(env)
     view = calibrate(env)
     measure(env, view)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["recorded_at"] is not None and item["label_status"] == "queued"
-    assert item["label_message"] == "Этикетка напечатана"
+    # In the queue is not «напечатана»: the card says so only after the agent's word.
+    assert item["recorded_at"] is not None and item["label_status"] == "waiting"
+    assert item["label_message"] == "Этикетка в очереди принтера"
     jobs = label_jobs(env)
     assert len(jobs) == 1
+    finish_label_jobs(env, "printed")
+    printed = state(env)["session"]["items"][0]
+    assert (printed["label_status"], printed["label_message"]) == ("queued", "Этикетка напечатана")
     with env["sessions"]() as session:
         stored = session.scalar(select(VnaBenchItemRow)).result["label"]
         assert stored["job_ids"] == [str(jobs[0])]
@@ -613,21 +618,147 @@ def test_final_instrument_verdict_prints_its_new_label_once(env):
     post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
     assert len(label_jobs(env)) == 1   # recording again prints nothing
     view = post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]})
-    assert view["session"]["items"][0]["label_status"] == "queued" and len(label_jobs(env)) == 2
+    assert view["session"]["items"][0]["label_status"] == "waiting" and len(label_jobs(env)) == 2
 
 
-def test_printer_offline_keeps_the_record_and_retry_prints(env):
+def finish_label_jobs(env, status, error=None):
+    with env["sessions"]() as session:
+        for job in session.scalars(select(LabelJobRow)):
+            job.status, job.taken_at, job.finished_at, job.error = status, env["clock"].now, env["clock"].now, error
+        session.commit()
+
+
+def test_printer_off_line_keeps_the_label_waiting_in_the_queue_once(env):
+    """22.12.2026: a registered but silent printer gets the label later — queued, no refusal, never doubled."""
     label_agent(env, online=False)
     view = calibrate(env)
     measure(env, view)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["recorded_at"] is not None and item["label_status"] == "offline" and label_jobs(env) == []
+    assert item["recorded_at"] is not None and item["label_status"] == "waiting"
+    assert item["label_message"] == "Этикетка в очереди — напечатается, когда принтер выйдет на связь"
+    jobs = label_jobs(env)
+    assert len(jobs) == 1
+    view = state(env)
+    view = post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]})
+    again = view["session"]["items"][0]
+    assert again["label_status"] == "waiting" and label_jobs(env) == jobs
+    assert again["label_message"] == "Этикетка уже в очереди — напечатается, когда принтер выйдет на связь"
+    finish_label_jobs(env, "printed")
+    item = state(env)["session"]["items"][0]
+    assert (item["label_status"], item["label_message"]) == ("queued", "Этикетка напечатана")
     label_agent(env)
     view = state(env)
     view = post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]})
-    item = view["session"]["items"][0]
-    assert item["label_status"] == "queued" and len(label_jobs(env)) == 1
+    again = view["session"]["items"][0]
+    assert (again["label_status"], again["label_message"]) == ("waiting", "Этикетка в очереди принтера")
+    assert len(label_jobs(env)) == 2
+
+
+def label_press(env, item, expect=200):
+    view = state(env)
+    return post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]}, expect)
+
+
+def test_a_press_while_the_label_prints_is_refused(env):
+    label_agent(env)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    with env["sessions"]() as session:
+        job = session.scalar(select(LabelJobRow))
+        job.status, job.taken_at, job.lease_until = "taken", env["clock"].now, env["clock"].now + timedelta(minutes=2)
+        session.commit()
+    detail = label_press(env, item, expect=409)["detail"]
+    assert (detail["code"], detail["message"]) == ("label_printing", "Этикетка уже печатается — подождите минуту")
+    assert len(label_jobs(env)) == 1 and state(env)["session"]["items"][0]["label_status"] == "waiting"
+
+
+def test_a_label_waiting_over_twelve_hours_says_it_is_outdated(env):
+    label_agent(env, online=False)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    with env["sessions"]() as session:   # queued 12 hours and a minute ago
+        early = env["clock"].now - timedelta(hours=12, minutes=1)
+        session.scalar(select(LabelJobRow)).created_at = early
+        row = session.scalar(select(VnaBenchItemRow))
+        row.result = {**row.result, "label": {**row.result["label"], "at": as_utc(early).isoformat()}}
+        session.commit()
+    outdated = ("failed", "Этикетка не напечатана: устарела — напечатайте заново")
+    item = state(env)["session"]["items"][0]
+    assert (item["label_status"], item["label_message"]) == outdated
+    with env["sessions"]() as session:   # the agent is back: its claim deletes the job
+        session.execute(delete(LabelJobRow))
+        session.commit()
+    item = state(env)["session"]["items"][0]
+    assert (item["label_status"], item["label_message"]) == outdated
+
+
+def test_the_card_of_a_replaced_label_never_says_printed(env, monkeypatch):
+    """Review #1583: run 1's label waited, run 2 replaced it — printing run 2's label is not run 1's «напечатана»."""
+    import app.workflows.instrument_labels as labels
+    label_agent(env, online=False)
+    view = calibrate(env)
+    monkeypatch.setattr(labels, "tspl_job", lambda *args: b"PASS")
+    measure(env, view)
+    env["stub"].drive()
+    monkeypatch.setattr(labels, "tspl_job", lambda *args: b"FAIL")
+    measure(env, state(env))
+    env["stub"].drive()
+    assert len(label_jobs(env)) == 1
+    finish_label_jobs(env, "printed")
+    first, second = state(env)["session"]["items"]
+    assert (second["label_status"], second["label_message"]) == ("queued", "Этикетка напечатана")
+    assert first["label_status"] == "failed"
+    assert first["label_message"] == "Этикетка не напечатана: снята с очереди — по СИ был новый замер или новая печать"
+
+
+@pytest.mark.parametrize("broken", ["_record_series", "queue_instrument_labels_in"])
+def test_an_earlier_verdict_leaves_the_queue_when_the_new_one_is_not_recorded_or_drawn(env, monkeypatch, broken):
+    """Review #1583: ГОДЕН waits for the printer, the СИ is measured again and its record (or label) fails."""
+    import app.workflows.vna_bench_api as bench_api
+
+    def fail(*_args, **_kwargs):
+        raise ValueError("сбой")
+    label_agent(env, online=False)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    assert len(label_jobs(env)) == 1
+    monkeypatch.setattr(bench_api, broken, fail)
+    measure(env, state(env))
+    env["stub"].drive()
+    first, second = state(env)["session"]["items"]
+    assert label_jobs(env) == []
+    assert second["label_status"] == ("record_failed" if broken == "_record_series" else "failed")
+    assert first["label_status"] == "failed" and "снята с очереди" in first["label_message"]
+
+
+def test_heartbeat_later_than_the_request_is_a_printer_on_line(env):
+    """22.12.2026 10:09: the agent polled while the server judged and recorded the sweep, so its heartbeat was later
+    than the request's `now` — read as «не на связи», with the printer alive."""
+    label_agent(env)
+    with env["sessions"]() as session:
+        session.get(LabelAgentRow, 1).last_seen = env["clock"].now + timedelta(seconds=5)
+        session.commit()
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["label_message"] == "Этикетка в очереди принтера" and len(label_jobs(env)) == 1
+
+
+def test_a_label_the_printer_refused_says_why(env):
+    label_agent(env)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    finish_label_jobs(env, "failed", "Принтер TSC: нет бумаги")
+    item = state(env)["session"]["items"][0]
+    assert item["label_status"] == "failed"
+    assert item["label_message"] == "Этикетка не напечатана: Принтер TSC: нет бумаги"
 
 
 def test_failed_label_render_keeps_the_record(env, monkeypatch):

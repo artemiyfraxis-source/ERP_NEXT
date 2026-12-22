@@ -49,7 +49,8 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
-from app.workflows.instrument_labels import LabelAgentOffline, queue_instrument_labels_in
+from app.workflows.instrument_labels import (LabelAgentOffline, LabelPrinting, queue_instrument_labels_in,
+                                             withdraw_instrument_labels_in)
 from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
@@ -95,6 +96,8 @@ from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
+from app.modules.warehouse.label_jobs import (EXPIRED, FAILED, KEEP_FINISHED, OPEN_STATUSES, WAITING_MAX,
+                                              instrument_job_states)
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed
 from app.modules.warehouse import document_print
@@ -1502,7 +1505,7 @@ def _unit_name(target: dict) -> str:
     return str(target.get("serial") or f"изделие № {target.get('position')}")
 
 
-def _item_view(uow, repository, row, run, all_runs, items, commands):
+def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs, now):
     run_rows = [it for it in items if str(it.run_id) == run["run_id"]]
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
     rows = _last_group(run_rows) if run["kind"] in ("instrument", "adhoc") else run_rows
@@ -1607,8 +1610,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     pair = run.get("pair") if run["kind"] == "instrument" else None
     labels = ([run["instrument_id"]] + ([pair["instrument_id"]] if pair else [])
               if recorded and run["kind"] == "instrument" else None)
-    # The automatic print after the record (owner 04.12.2026): queued / offline / failed / record_failed.
-    label = next((it.result["label"] for it in reversed(rows) if (it.result or {}).get("label")), None)
+    # The automatic print after the record (owner 04.12.2026): queued / waiting / offline / failed / record_failed.
+    label = _label_now(next((it.result["label"] for it in reversed(rows) if (it.result or {}).get("label")), None), label_jobs, now)
     extra = {}
     if run["kind"] == "adhoc":
         issued = _passport_issued(run_rows)
@@ -1628,6 +1631,41 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                 # T6: a split pair is labelled on both cards.
                 label_instrument_ids=labels,
                 label_status=label["status"] if label else None, label_message=label["message"] if label else None)
+
+
+LABEL_TEXTS = {   # one label, a pair's two
+    "printed": ("Этикетка напечатана", "Этикетки напечатаны"),
+    "queue": ("Этикетка в очереди принтера", "Этикетки в очереди принтера"),
+    "failed": ("Этикетка не напечатана: ", "Этикетки не напечатаны: "),
+    "expired": ("устарела — напечатайте заново", "устарели — напечатайте заново"),
+    "removed": ("снята с очереди — по СИ был новый замер или новая печать",
+                "сняты с очереди — по СИ был новый замер или новая печать"),
+}
+
+
+def _label_text(count: int, key: str) -> str:
+    return LABEL_TEXTS[key][count > 1]
+
+
+def _label_now(label: dict | None, jobs: dict, now) -> dict | None:
+    """The stored print outcome as its jobs stand now (`instrument_job_states`). «Напечатана» only when the agent said
+    so. A finished job stays KEEP_FINISHED, so a younger label without its job left the queue unprinted: past
+    WAITING_MAX it expired, earlier a newer label replaced it or a newer measurement withdrew it."""
+    if not label or label["status"] not in ("queued", "waiting") or not label.get("job_ids"):
+        return label
+    count = len(label["job_ids"])
+
+    def failed(reason: str) -> dict:
+        return {**label, "status": "failed", "message": _label_text(count, "failed") + reason}
+    states = [jobs.get(job, (None, None)) for job in label["job_ids"]]
+    if error := next((error for status, error in states if status == FAILED), None):
+        return failed(error)
+    age = as_utc(now) - as_utc(datetime.fromisoformat(label["at"])) if label.get("at") else KEEP_FINISHED
+    if any(status == EXPIRED or (status is None and age < KEEP_FINISHED) for status, _ in states):
+        return failed(_label_text(count, "expired" if age >= WAITING_MAX else "removed"))
+    if any(status in OPEN_STATUSES for status, _ in states):
+        return label if label["status"] == "waiting" else {**label, "status": "waiting", "message": _label_text(count, "queue")}
+    return {**label, "status": "queued", "message": _label_text(count, "printed")}
 
 
 def _instrument_check_view(check: dict | None) -> dict | None:
@@ -1722,6 +1760,9 @@ def _state(uow, principal, now, vna=None, row=None):
         repository = VnaSessionRepository(uow.session)
         items = repository.items(row.id)
         runs = _runs(row)
+        # Every queued label of the session in one read: the state is asked every 2 s.
+        label_jobs = instrument_job_states(uow.session, {job for it in items if it.kind == "instrument" for job in (
+            ((it.result or {}).get("label") or {}).get("job_ids") or [])}, now)
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
@@ -1735,7 +1776,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        view_screen_id=_view_screen_id(row),
                        profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
-                       items=[_item_view(uow, repository, row, r, runs, items, commands) for r in runs if r["kind"] in ITEMS],
+                       items=[_item_view(uow, repository, row, r, runs, items, commands, label_jobs, now) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
                        characterization=_kit_view(uow, row, commands)
                        if row.snapshot.get("profile_kind") == "characterization" else None)
@@ -4276,7 +4317,7 @@ def record(session_id: UUID, item_id: str, payload: Version, principal: Person, 
 
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/label")
 def print_label(session_id: UUID, item_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
-    """«Повторить печать» / «Напечатать ещё раз»: the recorded СИ's label (both cards of a pair) into the printer queue
+    """«Напечатать этикетку» / «Напечатать ещё раз»: the recorded СИ's label (both cards of a pair) into the printer queue
     again; the outcome replaces the stored one, so the screen stops showing «не напечатана» after a good retry."""
     def action(uow, repository, row):
         _planar_only(row)
@@ -4287,7 +4328,7 @@ def print_label(session_id: UUID, item_id: str, payload: Version, principal: Per
         rows = _last_group(repository.items(row.id, item_id))
         if not rows or rows[-1].recorded_at is None:
             raise Refusal("not_recorded", "Этикетка — после записи замера в карточку")
-        _print_labels(uow, repository, run, rows[-1], principal.actor, now)
+        _print_labels(uow, repository, run, rows[-1], principal.actor, now, press=True)
     return _act(factory, session_id, principal, now, action)
 
 
@@ -4310,28 +4351,43 @@ def _auto_record(uow, repository, row, command, item: dict, now) -> None:
     except Exception as error:   # noqa: BLE001 — the verdict stays; «Записать в карточку» by hand
         LOG.exception("VNA bench auto-record failed for command %s", command.id)
         reason = getattr(error, "message", "") or str(error) or type(error).__name__
+        withdraw_instrument_labels_in(uow.session, _label_cards(run), now)   # an earlier verdict must not print later
         _store_label(repository, rows[-1], "record_failed", [], f"Замер не записан в карточку: {reason}", now)
         return
     _print_labels(uow, repository, run, rows[-1], actor, now)
 
 
-def _print_labels(uow, repository, run, last, actor: Actor, now) -> None:
-    """The СИ's new label (a pair — both cards) into the warehouse printer queue; a printer off line or a failed print
-    is stored on `last` (`result.label`), never raised: the record stands either way."""
-    ids = [UUID(run["instrument_id"])] + ([UUID(run["pair"]["instrument_id"])] if run.get("pair") else [])
+def _label_cards(run) -> list[UUID]:
+    return [UUID(run["instrument_id"])] + ([UUID(run["pair"]["instrument_id"])] if run.get("pair") else [])
+
+
+def _print_labels(uow, repository, run, last, actor: Actor, now, *, press: bool = False) -> None:
+    """The СИ's new label (a pair — both cards) into the warehouse printer queue; an off-line printer keeps the job
+    until it returns («waiting»). No label agent at all or a failed print is stored on `last` (`result.label`), never
+    raised: the record stands either way. Only a `press` during the print itself is refused."""
+    ids = _label_cards(run)
     try:
         with uow.session.begin_nested():
             queued = queue_instrument_labels_in(uow.session, ids, 1, actor, now,
-                                                today=as_utc(now).astimezone(SHOP_TZ).date())
+                                                today=as_utc(now).astimezone(SHOP_TZ).date(), wait_for_printer=True, press=press)
+    except LabelPrinting as error:
+        raise Refusal("label_printing", str(error)) from error
     except LabelAgentOffline as error:
         _store_label(repository, last, "offline", [], f"{error} — этикетка не напечатана", now)
         return
     except Exception as error:   # noqa: BLE001 — a label that cannot be drawn must not undo the record
         LOG.exception("VNA bench label print failed for run %s", run["run_id"])
+        withdraw_instrument_labels_in(uow.session, ids, now)   # an earlier verdict must not print later
         _store_label(repository, last, "failed", [], f"Этикетка не напечатана: {str(error) or type(error).__name__}", now)
         return
-    text = "Этикетки напечатаны" if len(ids) > 1 else "Этикетка напечатана"
-    _store_label(repository, last, "queued", queued["job_ids"], text, now)
+    if queued["status"] == "waiting":
+        # A second press adds no second label — the answer says so.
+        already = "уже " if ((last.result or {}).get("label") or {}).get("job_ids") == queued["job_ids"] else ""
+        what = (f"Этикетки {already}в очереди — напечатаются" if len(ids) > 1
+                else f"Этикетка {already}в очереди — напечатается")
+        _store_label(repository, last, "waiting", queued["job_ids"], f"{what}, когда принтер выйдет на связь", now)
+        return
+    _store_label(repository, last, "queued", queued["job_ids"], _label_text(len(ids), "queue"), now)
 
 
 def _store_label(repository, last, status: str, job_ids: list, message: str, now) -> None:
