@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } from "./ProductionPage";
 import { removalChanges } from "./masterBoardModel";
 import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction } from "./api";
@@ -247,6 +247,89 @@ it("the task card draws its stages in the shift of the shop calendar", async () 
     expect(parseFloat(bar.style.left)).toBeCloseTo((1 / 7) * 100, 2);
     expect(Number(/([\d.]+)%\)?$/.exec(bar.style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
   } finally { vi.useRealTimers(); }
+});
+
+const berlinShift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+const early: ProductionTask = { ...task, operations: [{ ...task.operations[0], planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00" }] };
+const failed = () => new Response(JSON.stringify({ detail: "сбой" }), { status: 500, headers: { "Content-Type": "application/json" } });
+const stageBar = () => screen.findByTitle(/22\.09 07:00.09:00/);
+
+describe("«Календарь цеха» и шкала дня", () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T08:00:00+02:00")); });
+  afterEach(() => vi.useRealTimers());
+
+  it("не загрузился ни разу: сообщение с «Повторить», «Назначить этап» закрыт; после повтора — открыт и по смене цеха", async () => {
+    let ok = false;
+    masterFetch((path) => path === "/api/production/calendar" ? (ok ? json({ holidays: [], absences: [], shift: berlinShift }) : failed()) : null, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    const banner = (await screen.findByText(/Календарь цеха не загружен/)).closest("[role=alert]") as HTMLElement;
+    fireEvent.click(await stageBar());
+    expect(screen.queryByRole("dialog", { name: /Назначить этап/ })).toBeNull();
+    ok = true;
+    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull());
+    expect(parseFloat((await stageBar()).style.left)).toBeCloseTo((1 / 7) * 100, 2);
+    fireEvent.click(await stageBar());
+    expect(await screen.findByRole("dialog", { name: /Назначить этап/ })).toBeInTheDocument();
+  });
+
+  it("обрыв при перечитывании: прежняя смена остаётся, назначать можно", async () => {
+    let reads = 0;
+    const width = async () => Number(/([\d.]+)%\)?$/.exec((await stageBar()).style.width)?.[1]);
+    masterFetch((path, init) => {
+      if (path === "/api/production/calendar") return ++reads === 1 ? json({ holidays: [], absences: [], shift: berlinShift }) : failed();
+      if (path.endsWith("/cancel") && init?.method === "POST") return json({ task: early });
+      return null;
+    }, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    expect(await width()).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+    // Любое действие перечитывает страницу; календарь в этот раз не отвечает.
+    fireEvent.click(screen.getByRole("button", { name: "Отменить задание" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Отменить задание?" })).getByRole("button", { name: "Отменить задание" }));
+    expect(await screen.findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(reads).toBe(2);
+    expect(await width()).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+    fireEvent.click(await stageBar());
+    expect(await screen.findByRole("dialog", { name: /Назначить этап/ })).toBeInTheDocument();
+  });
+
+  it("карточка не рисуется на смене по умолчанию, пока календарь в пути", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetch = masterFetch(() => null, [early]);
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (String(input) !== "/api/production/calendar") return answer(input, init);
+      await gate;
+      return json({ holidays: [], absences: [], shift: berlinShift });
+    });
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url) === "/api/production/calendar")).toBe(true));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(screen.queryByTitle(/22\.09 07:00.09:00/)).toBeNull();
+    release();
+    expect(Number(/([\d.]+)%\)?$/.exec((await stageBar()).style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+  });
+
+  it("доска без календаря только смотрится, с ним — полосы переносятся", async () => {
+    let ok = false;
+    masterFetch((path) => path === "/api/production/calendar" ? (ok ? json({ holidays: [], absences: [], shift: berlinShift }) : failed()) : null,
+      [{ ...early, operations: [{ ...early.operations[0], shares: [{ operator_id: "10000000-0000-0000-0000-000000000002", quantity: null,
+        planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00", started_at: null, finished_at: null }] }] }]);
+    window.history.replaceState({}, "", "/?view=plan");
+    render(<ProductionPage principal={principal} />);
+    const bar = () => document.querySelector(".rb-bar") as HTMLElement;
+    const banner = (await screen.findByText(/Календарь цеха не загружен/)).closest("[role=alert]") as HTMLElement;
+    await waitFor(() => expect(bar()).not.toBeNull());
+    expect(bar().draggable).toBe(false);
+    ok = true;
+    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(bar().draggable).toBe(true));
+    expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
+  });
 });
 
 it("asks before saving a past or overlapping start, one problem per line, and resends with confirm", async () => {

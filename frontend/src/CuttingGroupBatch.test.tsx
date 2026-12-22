@@ -124,6 +124,26 @@ it("assign window sends the operator, the date and machine_id", async () => {
   expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 5, operator_ids: ["op1"], machine_id: "mach1", requested_start: "2026-12-08T00:00:00+01:00" });
 });
 
+it.each([
+  // Весной +01:00 ещё до перевода, осенью +02:00 — тоже до него; назавтра смещение уже другое.
+  ["2027-03-28", "28.03", "2027-03-28T00:00:00+01:00"], ["2027-03-29", "29.03", "2027-03-29T00:00:00+02:00"],
+  ["2027-10-31", "31.10", "2027-10-31T00:00:00+02:00"], ["2027-11-01", "01.11", "2027-11-01T00:00:00+01:00"],
+])("assign window around a clock change: %s goes as the shop's midnight of that day", async (date, short, sent) => {
+  const fresh = { ...group, session: null, machine: null };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("assign-options")
+    ? json({ operators: [{ id: "op1", name: "Макарова Полина" }], machines: [], default_machine_id: null }) : json({ group: fresh }));
+  render(<CuttingGroupCard group={fresh} readOnly={false} master renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Назначить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Назначить группу" });
+  await within(dialog).findByRole("option", { name: "Макарова Полина" });
+  fireEvent.change(within(dialog).getByLabelText("Дата"), { target: { value: date } });
+  fireEvent.change(within(dialog).getByLabelText("Оператор"), { target: { value: "op1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: `Назначить на ${short}` }));
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/assign"))).toBe(true));
+  const call = fetch.mock.calls.find(([url]) => String(url).endsWith("/assign"))!;
+  expect(JSON.parse(String(call[1]?.body)).requested_start).toBe(sent);
+});
+
 it("«Вернуть» gives back only what is above the handed-in sets and says why it is gone", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group }));
   const handed = [{ ...lines[0], returnable: 0 }, { ...lines[1], done: 4, left: 0, returnable: 2 }, lines[2]];

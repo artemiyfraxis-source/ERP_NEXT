@@ -35,7 +35,7 @@ function factText(task: ProductionTask, operation: ProductionOperation) {
 }
 
 // Задание (prodRenderTask_): Гант операций с фактом, авторасчёт, отмена; клик по операции — карточка назначения.
-export function TaskDetail({ task, project, initialOperationId = "", tasks, operators, skills, absences, holidays, shift, week, setWeek, canEdit, busy, mutate, back }: {
+export function TaskDetail({ task, project, initialOperationId = "", tasks, operators, skills, absences, holidays, shift, week, setWeek, canEdit, canAssign = true, busy, mutate, back }: {
   task: ProductionTask;
   project?: ProjectDeadlines[string];
   initialOperationId?: string;
@@ -48,6 +48,8 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
   week: number;
   setWeek: (value: number) => void;
   canEdit: boolean;
+  /** «Назначить этап» открывается: календарь цеха загружен (без него шкала дня и занятость неверны). */
+  canAssign?: boolean;
   busy: string;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
   back: () => void;
@@ -73,7 +75,7 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
     const idle = !item.state || item.state === "не начата";
     return {
       key: item.id,
-      onClick: edit ? () => setOperationId(item.id) : undefined,
+      onClick: edit && canAssign ? () => setOperationId(item.id) : undefined,
       label: <>
         <div className="tk-stage" title={item.code || undefined}><b>{item.position}</b>{" "}<span>{item.stage}</span></div>
         <div className={`tk-stage-sub${item.operator_ids.length ? "" : " none"}`}>
@@ -133,7 +135,7 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
     {closingShort && <ShortCloseWindow task={task as ShortTask} close={() => setClosingShort(false)} refresh={refresh} />}
     <div className="tk-stages"><Gantt rows={rows} labelHead="Этап" days={7} week={week} onWeekChange={setWeek} holidays={holidays} shift={shift} /></div>
     {!cancelled && <JobPanel task={task} operators={operators} canEdit={canEdit} busy={Boolean(busy)} mutate={mutate} />}
-    {operation && edit && <StageAssignWindow
+    {operation && edit && canAssign && <StageAssignWindow
       task={task} operation={operation} tasks={tasks} operators={operators} skills={skills} absences={absences}
       holidays={holidays} shift={shift} week={week} busy={Boolean(busy)} mutate={mutate}
       close={() => setOperationId("")}
