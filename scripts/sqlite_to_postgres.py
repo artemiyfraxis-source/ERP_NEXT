@@ -12,6 +12,7 @@ SQLite copy first (`ERP_DATABASE_URL=sqlite:///<copy> alembic upgrade head`; dep
 With --yes every PostgreSQL table is emptied and refilled in ONE transaction — foreign keys are DEFERRABLE on
 PostgreSQL (migrations/env.py), so table order does not matter — and the row counts are compared before COMMIT:
 any difference rolls everything back. Sequences are moved past the copied ids afterwards.
+A server that already has ЭТК revisions or ТД issues is refused: they are kept five years (owner 26.10.2026).
 """
 
 from __future__ import annotations
@@ -72,6 +73,17 @@ def converter(column, zone: ZoneInfo):
     return lambda v: v
 
 
+def refuse_to_drop_documents(conn) -> None:
+    """Issued ЭТК and ТД are never emptied. The lock holds until the end of the transaction: nothing is issued between
+    this count and the TRUNCATE."""
+    conn.execute(text("LOCK TABLE techcard_revisions, td_issues IN ACCESS EXCLUSIVE MODE"))
+    revisions, issues = (conn.execute(text(f"SELECT count(*) FROM {name}")).scalar_one()
+                         for name in ("techcard_revisions", "td_issues"))
+    if revisions or issues:
+        raise SystemExit(f"На сервере есть документы, которые хранят 5 лет: ревизий ЭТК {revisions}, выпусков ТД {issues}. "
+                         "Замена данных стёрла бы их — ничего не записано.")
+
+
 def revision(rows) -> str:
     return ",".join(sorted(r[0] for r in rows))
 
@@ -123,6 +135,7 @@ def main() -> int:
         return 0
 
     with engine.begin() as conn:
+        refuse_to_drop_documents(conn)
         names = ", ".join(f'"{t.name}"' for t in tables)
         conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
         for table in tables:

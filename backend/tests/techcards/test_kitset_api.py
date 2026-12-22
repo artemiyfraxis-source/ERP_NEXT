@@ -1679,7 +1679,8 @@ def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statemen
         now_reads, card_reads, now = measure()
         assert now["kbs"][0]["kit"] == "отправлена"
         assert now_reads <= 14, statements
-        assert card_reads <= 12, statements
+        # 12 — факты карточки; ещё один — что держит проект от удаления: тем же SQL, которым решает сам DELETE.
+        assert card_reads <= 13, statements
         _load(client, number="709К.1")
         assert client.post("/api/techcards/kitsets/709К.1/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
         assert measure()[:2] == (now_reads, card_reads)
