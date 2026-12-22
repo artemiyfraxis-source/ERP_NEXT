@@ -1273,6 +1273,17 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         (Invoke-AgentUpdate 'http://test' @{ version = '99.0.0'; sha256 = ('a' * 64) } -AgentPath (Join-Path $TestDrive 'agent.ps1') -NoRestart) | Should Be $false
         Assert-MockCalled Invoke-WebRequest -Times 0 -Exactly -Scope It
     }
+    It 'обновление ждёт и между командами открытого сеанса: остался один owner.json (<Worker>)' -TestCases @(
+        @{ Worker = 'процесса нет' }, @{ Worker = 'процесс без команды' }) {
+        param($Worker)
+        $script:VnaWorker = if ($Worker -eq 'процесс без команды') { @{ command = $null } } else { $null }
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{ session_id = $script:command.session_id }
+        Mock Stop-VnaWorker { throw 'must not stop during session' }
+        Mock Invoke-WebRequest { throw 'must not download during session' }
+        (Invoke-AgentUpdate 'http://test' @{ version = '99.0.0'; sha256 = ('a' * 64); path = '/agent.ps1' } -AgentPath (Join-Path $TestDrive 'agent.ps1') -NoRestart) | Should Be $false
+        Assert-MockCalled Invoke-WebRequest -Times 0 -Exactly -Scope It
+        Assert-MockCalled Stop-VnaWorker -Times 0 -Exactly -Scope It
+    }
     It 'фоновая проверка прибора не мешает самообновлению' {
         $script:VnaWorker = @{ command = $null }
         Mock Stop-VnaWorker { $script:VnaWorker = $null }

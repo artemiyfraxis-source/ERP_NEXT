@@ -868,6 +868,7 @@ function Get-VnaKitStandards {
         for ($index = 1; $index -le 12; $index++) {
             try { $type = ([string](Invoke-VnaComIo $Connection "$prefix.STAN($index).TYPE")).Trim().ToUpperInvariant() } catch { break }
             if (-not $type) { break }
+            if ($type -ceq 'SHOR') { $type = 'SHORT' }   # S2VNA answers with the short SCPI form (РЭ ч. 2, вер. 26.1, с. 1804-1805)
             if ($type -notin @('OPEN','SHORT','LOAD','THRU')) { continue }
             $standard = [ordered]@{ Index = $index; Type = $type; Label = ([string](Invoke-VnaComIo $Connection "$prefix.STAN($index).LABel")).Trim() }
             foreach ($name in 'C0','C1','C2','C3','L0','L1','L2','L3') { $standard[$name] = 0.0 }
