@@ -167,7 +167,7 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
     {!error && lots === null && <div className="empty">Загрузка…</div>}
     {lots !== null && <>
       <input className="search" type="search" aria-label={`Поиск партий для ${position.name}`} placeholder="поиск: вилка usb · 3B4 · ГРН-2026 …" value={query} onChange={(event) => setQuery(event.target.value)} />
-      {!found.length && !held.length && <div className="empty">{lots.length ? `По запросу ничего нет. Сотри слова — покажется весь склад (${lots.length} строк).` : "На складе нет ни одной строки с остатком."}</div>}
+      {!found.length && !held.length && <div className="empty">{lots.length ? `По запросу ничего нет. Сотрите слова — покажется весь склад (${lots.length} строк).` : "На складе нет ни одной строки с остатком."}</div>}
       {(found.length > 0 || held.length > 0) && <table className="grid lot-grid"><thead><tr><th /><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th></tr></thead><tbody>
         {found.slice(0, 200).map((lot) => { const other = unitConflict(lot.unit, position.unit); return <tr key={lot.id} className={other ? "lot-other-unit" : undefined}>
           <td><input type="checkbox" aria-label={`ГРН ${lot.grn}`} checked={chosen.includes(lot.id) && !other} disabled={other} title={other ? `Партия в ${lot.unit}, потребность в ${position.unit}` : undefined} onChange={() => toggle(lot.id)} /></td>
@@ -182,7 +182,7 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
           <td className="num lot-avail">{formatQty(0, lot.unit)}<small>резерв {formatQty(lot.reserved)}</small></td>
         </tr>)}
       </tbody></table>}
-      {found.length > 200 && <p className="page-sub">Показаны первые 200 из {found.length} — уточни поиск.</p>}
+      {found.length > 200 && <p className="page-sub">Показаны первые 200 из {found.length} — уточните поиск.</p>}
       {selected.length > 0 && <table className="grid lot-grid" aria-label="Предварительная раскладка"><caption>Предварительно, окончательно разложит сервер</caption>
         <thead><tr><th>КБ</th><th className="num">Нужно</th><th>ГРН</th><th className="num">Не хватает</th></tr></thead><tbody>
           {preview.map((row) => <tr key={row.kb.request.id}>
@@ -208,7 +208,7 @@ const isPieces = (unit: string) => /^шт/i.test(unit.trim());
 /** «Сколько есть?»: the error for what was typed, "" — fine. A comma is a decimal point; шт of a whole need — whole. */
 export function offBookQtyError(text: string, max: number, unit: string) {
   const raw = text.trim().replace(",", ".");
-  if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || qtyText(Number(raw)) === "0") return "Укажи число больше нуля";
+  if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || qtyText(Number(raw)) === "0") return "Укажите число больше нуля";
   const value = Number(raw);
   if (value > Math.round(max * 1e6) / 1e6) return `Больше, чем ждут: не больше ${qtyText(max)} ${unit}`.trimEnd();
   if (isPieces(unit) && !Number.isInteger(value)) return "В штуках — целое число";

@@ -154,6 +154,9 @@ export function useFound(project: string, versionKey: string, enabled: boolean) 
   const [found, setFound] = useState<FulfillmentFound | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const key = `${project}|${versionKey}|${attempt}`;
+  // На какой вопрос склад уже ответил (и отказом): пока не на этот — «ищем», прежний ответ устарел.
+  const [settled, setSettled] = useState("");
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -164,23 +167,29 @@ export function useFound(project: string, versionKey: string, enabled: boolean) 
         if (Array.isArray(result?.positions)) setFound(result);
         else { setFound(null); setError("Сервер ответил не так, как ждали"); }
       })
-      .catch((reason) => { if (alive) { setFound(null); setError(failureText(reason, "Не удалось прочитать, что найдено на складе")); } });
+      .catch((reason) => { if (alive) { setFound(null); setError(failureText(reason, "Не удалось прочитать, что найдено на складе")); } })
+      .finally(() => { if (alive) setSettled(key); });
     return () => { alive = false; };
-  }, [project, versionKey, enabled, attempt]);
-  return { found, error, retry: () => setAttempt((value) => value + 1) };
+  }, [project, versionKey, enabled, attempt]);  // eslint-disable-line react-hooks/exhaustive-deps
+  return { found, loading: enabled && settled !== key, error, retry: () => setAttempt((value) => value + 1) };
 }
 
+const NOTHING_FOUND: Map<string, FulfillmentFoundPosition> = new Map();
 /** Строки одной заявки с группами «найдено / похоже / нет / набрано» (окно заявки: «есть на складе: место, ГРН»). Ошибка —
-    пусто: строка пишет прежнее «Ждём поставки», выбор ГРН работает и без этого. */
+    пусто: строка пишет «ждёт ГРН», выбор ГРН работает и без этого. */
 export function useRequestFound(requestId: string, versionKey: string, enabled: boolean) {
-  const [found, setFound] = useState<Map<string, FulfillmentFoundPosition>>(() => new Map());
+  const key = `${requestId}|${versionKey}`;
+  const [answer, setAnswer] = useState<{ key: string; found: Map<string, FulfillmentFoundPosition> }>(() => ({ key: "", found: new Map() }));
   useEffect(() => {
-    if (!enabled) { setFound(new Map()); return; }
+    if (!enabled) return;
     let alive = true;
+    const settle = (found: Map<string, FulfillmentFoundPosition>) => { if (alive) setAnswer({ key, found }); };
     Promise.resolve().then(() => fulfillmentApi.requestFound(requestId))
-      .then((result) => { if (alive && Array.isArray(result?.positions)) setFound(new Map(result.positions.map((item) => [item.line_id, item]))); })
-      .catch(() => { if (alive) setFound(new Map()); });
+      .then((result) => settle(Array.isArray(result?.positions) ? new Map(result.positions.map((item) => [item.line_id, item])) : new Map()))
+      .catch(() => settle(new Map()));
     return () => { alive = false; };
-  }, [requestId, versionKey, enabled]);
-  return found;
+  }, [key, enabled]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const found = answer.key === key ? answer.found : NOTHING_FOUND;
+  // `loading` — ответа по этой версии заявки ещё нет: строка не предлагает действие, которое ответ заменит другим.
+  return { found, loading: enabled && answer.key !== key };
 }
