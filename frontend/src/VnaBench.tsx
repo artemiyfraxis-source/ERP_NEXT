@@ -940,8 +940,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
   // Страницу открыли заново: на неудачном шаге на экране потерянное, с его переходами; на фазе проверки на кабелях её мера.
-  const [target, showTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.failure?.target
-    ?? (session?.failure?.check_id || openCheck(session)?.status === "running" ? null : session?.items.at(-1)?.target ?? null); return last ? pairLinks(withoutPorts(last), state) : null; });
+  const [target, showTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.failure?.target ? withLinks(session.failure.target, session.failure.target)
+    : (session?.failure?.check_id || openCheck(session)?.status === "running" ? null : session?.items.at(-1)?.target ?? null); return last ? pairLinks(withoutPorts(last), state) : null; });
   // Что на схеме СЕЙЧАС: пока сервер отвечает, оператор уже мог отсканировать другое изделие — поздний ответ его не возвращает.
   const failedStep = session?.state === "recovery_required" && !session.command;
   const [ask, askWindow] = useConfirm();
@@ -1033,21 +1033,28 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const unlikeLost = (next: VnaBenchTarget, live: VnaBenchSession) => { const lost = live.failure?.target;
     return Boolean(lost && sameObject(numbered(next), lost) && linksKey(next) !== linksKey(lost) && (next.kind === "instrument" || !linksNamed(next))); };
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
-  async function loadPlan(next: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
+  async function loadPlan(asked: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
     const newest = after ?? latest.current ?? state, live = newest.session?.status === "open" ? newest.session : session;
     setPlanError(""); setPlanned(null);
     const request = ++planRequest.current;   // и для набора: поздний план прежнего изделия ему не достанется
-    if (next.kind === "instrument" && next.kit) { setPlan(null); return null; }   // a kit has no adapter plan
+    if (asked.kind === "instrument" && asked.kit) { setPlan(null); return null; }   // a kit has no adapter plan
     // Сеанс мог открыться, пока сервер искал изделие: берём его из последнего ответа, а не из этого рендера.
     const sid = newest.session?.status === "open" ? newest.session.id : sessionId;
     if (!sid) return null;
-    planStand.current = standSign(newest);
+    const stand = standSign(newest), failure = live?.state === "recovery_required" ? live.failure?.target : null;
+    // Стороны одиночного СИ назвал прежний стенд — новому они не указ: спрашиваем план без них, сервер возьмёт те, что стоят сейчас.
+    const single = asked.kind === "instrument" && !asked.pair_with && !(failure && sameObject(numbered(asked), failure));
+    const next = single && linksNamed(asked) && planStand.current !== null && planStand.current !== stand ? followStand(asked, newest) : asked;
+    if (next !== asked) { setSuggested(null); setTarget(next); }
+    planStand.current = stand;
     setPlan(null); setError("");
     const paired = next.kind === "instrument" && Boolean(next.pair_with);
     if (paired) setSuggested(null);   // подбор до выбора пары к ней не относится
     try {
       const result = settledPlan(await vnaBenchApi.plan(sid, next));
       if (request !== planRequest.current) return null;
+      // Пока план считался, стенд сменился: его ответ — о прежних сторонах. Не берём, читаем заново.
+      if (single && latest.current && standSign(latest.current) !== stand) { const again = followStand(next, latest.current); setSuggested(null); setTarget(again); return await loadPlan(again); }
       const suggestion = result.fixture_suggestion;
       if (next.kind === "instrument" && suggestion && !paired) {
         setSuggested((current) => ({ instrumentId: next.instrument_id, choices: suggestion.choices,
@@ -1097,7 +1104,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   useEffect(() => {
-    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false || unlikeLost(planned.target, session)) return;
+    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false || unlikeLost(planned.target, session) || planOld) return;   // стенд сменился — экран уйдёт с новым планом
     setPlanned(null);
     void act("preview", () => vnaBenchApi.preview(session.id, session.version, planned.target));
   }, [planned, planSession, ready, canEdit, busy, session]);

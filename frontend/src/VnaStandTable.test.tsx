@@ -1124,3 +1124,87 @@ it("the session was opened while the number was being searched: the plan is read
   await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", expect.objectContaining({ instrument_id: "x1" })));
   await lamp("Готов к замеру");
 });
+
+/* Стенд и чужая команда приходят одним ответом: окно занято, но прежнюю сторону всё равно не берёт. */
+const busyWith = { state: "running", command: { label: "развёртка", state: "running", since: "2026-12-21T12:00:00+03:00" } };
+const never = async (planned: ReturnType<typeof byStand>, measure: ReturnType<typeof vi.spyOn>, session_: string) => {
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith(session_, right(true)));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(1));
+  expect(measure.mock.calls[0][2]).toEqual(right(true));
+};
+
+it("a new session of another tab comes already turned and busy: the СИ is planned by the new side, not by the one it was named with", async () => {
+  let now = state([], [even(false)]);
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const planned = byStand(() => now), measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => now), preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await scanAlone();
+    expect(planned).toHaveBeenLastCalledWith("s1", right(false));
+    preview.mockClear();
+    now = state([], [even(true)], { session: session({ id: "s2", version: 7, ...busyWith } as never) });
+    await vi.advanceTimersByTimeAsync(40000);
+    await waitFor(() => expect(planned.mock.calls.some((call) => call[0] === "s2")).toBe(true));
+    now = state([], [even(true)], { session: session({ id: "s2", version: 8 }) });
+    await vi.advanceTimersByTimeAsync(40000);
+  } finally { vi.useRealTimers(); }
+  expect(planned.mock.calls.filter((call) => call[0] === "s2").every((call) => JSON.stringify((call[1] as { right?: unknown }).right ?? null) !== JSON.stringify([{ instrument_id: "a7", reversed: false }]))).toBe(true);
+  await never(planned, measure as never, "s2");
+  expect(preview.mock.calls.every((call) => (call[2] as { right?: { reversed: boolean }[] }).right?.[0].reversed === true)).toBe(true);
+});
+
+it.each([["the first plan", false], ["the plan with the sides named", true]])("%s was on its way when the turn and a foreign command came: its answer is not taken, the plan is read again at once", async (_name, held) => {
+  let now = state([], [even(false)]);
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => now);
+  const answers: (() => void)[] = [];
+  const suggestion = (reversed: boolean) => ({ ...plan, adapters: [], fixture_suggestion: { left: [], right: [{ instrument_id: "a7", reversed }], choices: { left: [], right: [] } } }) as unknown as VnaBenchPlan;
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation((_id, target) => { const side = now.stand!.links![1].links[0].reversed as boolean, said = (target as { right?: unknown }).right !== undefined;
+    return new Promise((resolve) => { const send = () => resolve(said ? { ...plan, adapters: [] } as VnaBenchPlan : suggestion(side)); if (answers.length || said !== held) send(); else answers.push(send); }); });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [alone] });
+    fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "СИ.050" } });
+    fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    now = state([], [even(true)], { session: session({ version: 6, ...busyWith } as never) });
+    await vi.advanceTimersByTimeAsync(40000);
+    await waitFor(() => expect(document.body).toHaveTextContent("Прибор занят"));   // the turn is on the screen before the answer
+    answers[0]();   // the answer about the old side
+    await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", right(true)));
+    now = state([], [even(true)], { session: session({ version: 7 }) });
+    await vi.advanceTimersByTimeAsync(40000);
+  } finally { vi.useRealTimers(); }
+  expect(planned.mock.calls.filter((call) => JSON.stringify((call[1] as { right?: unknown }).right) === JSON.stringify([{ instrument_id: "a7", reversed: false }]))).toHaveLength(held ? 1 : 0);
+  await never(planned as never, measure as never, "s1");
+});
+
+it("before a session: an АКМ nobody has polled is «не опрошен», not «не подключён»", async () => {
+  const cold = expired({ acm: null }, []);
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...cold, session: null } as unknown as VnaBenchState);
+  render(<VnaBench canEdit />);
+  const facts = await screen.findByRole("region", { name: "Для калибровки" });
+  expect(facts).toHaveTextContent("АКМне опрошен");
+});
+
+it("the reason typed for a re-measurement does not go over to a new session", async () => {
+  const items = [{ ...failedItem(alone), connections: [] }];
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [], { session: session({ items } as never) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перемерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Перемерить" }));
+  fireEvent.change(await screen.findByLabelText("Причина повторного измерения"), { target: { value: "затяжка" } });
+  const next = state([], [], { session: session({ id: "s2", items } as never) });
+  vi.spyOn(vnaBenchApi, "close").mockImplementation(async () => { read.mockResolvedValue(next); return next; });
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс", hidden: true }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс?" })).getByRole("button", { name: "Закрыть сеанс" }));
+  await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перемерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Перемерить" }));
+  expect(await screen.findByLabelText("Причина повторного измерения")).toHaveValue("");
+});
