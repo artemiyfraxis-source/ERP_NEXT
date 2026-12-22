@@ -206,9 +206,10 @@
 
 ## Сеанс рабочего места (S3/S4) — что делает сервер
 
-Реализация: `production/vna_bench.py` (шаги, экраны, проверки 11.5, выбор мер), `vna_session_infrastructure.py`
+Реализация: `production/vna_bench.py` (шаги, экраны, проверки 11.5), `vna_session_infrastructure.py`
 (состояния, квитанции, `production_vna_bench_items`), `workflows/vna_bench_api.py` (HTTP для экрана S5 и решение по
-каждой квитанции). Экран S5 — `frontend/src/vnaBenchApi.ts`; пути — `/api/production/vna-bench/*`, ответ любого POST —
+каждой квитанции), `workflows/vna_bench_checks.py` (проверки самого ВАЦ: какая мера куда, повтор, строка журнала).
+Экран S5 — `frontend/src/vnaBenchApi.ts`; пути — `/api/production/vna-bench/*`, ответ любого POST —
 полное состояние (`state`), команды асинхронные, отказ — `detail: {code, message}`.
 
 - **Открытие** (`POST /sessions`): станция по умолчанию — карточка S2VNA с серийным номером и её принадлежности
