@@ -1303,7 +1303,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     scanRef.current?.focus();
   }
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
-    : confirmationNeeded ? "Требует подтверждения контролёра: паспорт и приёмка — после подтверждения с причиной."
+    : confirmationNeeded ? "Паспорт и приёмка — после подтверждения с причиной."
     : decisionNeeded ? (verdict?.code === "not_assessed" ? "Норма КСВН не определена — решите: годен или брак." : "Перемер тоже на границе допуска — решите: принять или брак.")
       : item && verdict?.code === "border" && !verdict.final ? (connectionPrompt(item) ?? "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова.")
         : null;
@@ -1464,7 +1464,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo });
   // Причина недоступной клавиши, если её не сказало состояние.
   const buttonReason = !canEdit || !actionReason || calibrationAction && !cleaned && !blockedStart && !busy || actionReason === standStatus.detail || standStatus.tone === "danger" || block || (!target && action.kind === "measure") ? "" : actionReason;
-  const standLocked = !session ? "" : inProgress || running ? "Идёт замер — переходы на портах не меняются"
+  const standLocked = !session ? "" : inProgress || running ? "Идёт замер"
     : session.command || (session.state && session.state !== "ready") ? "Прибор выполняет команду — переходы можно будет менять, когда она закончится" : "";
   const recentKey = `${item?.id ?? ""}:${verdict?.code ?? ""}:${verdict?.final ?? ""}:${session?.id ?? ""}`;
   // Итог (окончательный или ждущий решения) стоит на пульте, пока не начат следующий замер. Замер, который прибор не выполнил, итога
@@ -1524,7 +1524,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {gridText && <p className="cap">Сетка {gridText}</p>}<p className={freshReadings && state.device.acm ? "cap" : "vb-hint tone-warn"}>{!freshReadings ? "АКМ: нет свежих данных" : state.device.acm ? "АКМ на связи" : "Подключите АКМ по USB"}</p>{detail}{tail}</>;
     if (action.kind === "open") return <>{plan?.refusal && <p className="vb-hint">{refusalText(plan.refusal)}</p>}<p className="vb-hint">Сеанс откроется заново {plan?.grid_step_mhz ? `на сетке с шагом не крупнее ${formatNumber(plan.grid_step_mhz, { digits: 2 })} МГц` : "под этот объект"}, затем калибровка АКМ.</p>{tail}</>;
     if (todo && canEdit) { const plannedNumbers = ([1, 2] as const).flatMap((port) => (standChain.views?.[port - 1].proposal ? standChain.views[port - 1].rows.filter((row) => row.state === "proposed") : [])).map((row) => row.number);
-      return <><TodoTable todo={todo} />{detail}{todo.kind === "swap" && plannedNumbers.length > 0 && <p className="cap">{todo.ports.some((one) => one.remove.length) ? `«Измерить» до замены возьмёт поправку ${plannedNumbers.join(" и ")}, а не того, что стоит.` : `«Измерить» уже берёт поправку ${plannedNumbers.join(" и ")}: поставьте до замера.`}</p>}{tail}</>; }
+      return <><TodoTable todo={todo} />{detail}{tail}{todo.kind === "swap" && plannedNumbers.length > 0 && <p className="vb-hint vb-before-keys">{todo.ports.some((one) => one.remove.length) ? `«Измерить» до замены возьмёт поправку ${plannedNumbers.join(" и ")}, а не того, что стоит.` : `«Измерить» уже берёт поправку ${plannedNumbers.join(" и ")}: поставьте до замера.`}</p>}</>; }
     if (!target) return <>{detail ?? <p className="vb-hint">Отсканируйте изделие или СИ либо выберите его под схемой.</p>}{tail}</>;
     if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && <p className="cap">{plan.connection_hint}</p>}
       {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}</p>}{tail}</>;

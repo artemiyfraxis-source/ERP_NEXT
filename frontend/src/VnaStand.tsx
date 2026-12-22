@@ -231,7 +231,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
       {([1, 2] as const).map(calibratedPart)}
       {one.map((row, index) => linkCells(row, `a${index}`, placed[1][index]))}{two.map((row, index) => linkCells(row, `b${index}`, placed[2][index]))}
       {item && calibrated ? <>{roomy && <div className="ends" style={at("item", 1)}><span>сторона {marks[0]}</span><span>сторона {marks[1]}</span></div>}
-        <h4 className="visually-hidden-text">{item.title}</h4>
+        <h3 className="visually-hidden-text">{item.title}</h3>
         {item.kind === "instrument" ? <div className="c" style={at("item", 3)}>{item.article}</div>
           : roomy ? <div className="c pair" style={at("item", 3)}>{item.ends.map((article, index) => <span key={index}>{article}</span>)}</div>
             : item.ends.map((article, index) => article && <div key={index} className="c" style={at("item", 3 + index)} title={`сторона ${marks[index]}: ${article}`}>{article}</div>)}
@@ -246,7 +246,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
       {fold > 0 && ([1] as const).map((port) => <div key="more" className="act" style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label="Данные кабелей и постоянных переходов" onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
     {(lines.length > 0 || unnamed.length > 0) && <div className="vb-lines">{lines.map((text) => <p key={text}>{text}</p>)}{unnamed.length > 0 && <p>ГРН не задан: {unnamed.map((part) => part.number).join(", ")}</p>}</div>}
-    {locked && can && <p className="vb-locked" role="status">{locked}</p>}
+    {/* «Идёт замер» уже сказано на лампе: вторая строка только сдвигала бы график. */}
+    {locked && locked !== "Идёт замер" && can && <p className="vb-locked" role="status">{locked}</p>}
     {pick && chain.views && <LinkWindow chain={chain} pick={pick} view={chain.views[pick.port - 1]} locked={locked} declare={declare} find={find} close={() => setPick(null)} />}
     {parts && <PageWindow label="Внутри калибровки" size="l" close={() => setParts(false)}><div className="panel vna-window"><div className="vna-window-head"><h2>Внутри калибровки</h2><button type="button" className="secondary" onClick={() => setParts(false)} aria-label="Закрыть">×</button></div>
       <div className="vb-list"><table><thead><tr>{["Порт", "Номер", "Что это", "Артикул", "Зав. №", "ГРН"].map((text) => <th key={text} scope="col">{text}</th>)}</tr></thead>

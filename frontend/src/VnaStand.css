@@ -1,9 +1,9 @@
 /* Окно стенда ВАЦ, вариант Б «панель прибора» (docs/screens/vna-stand-1222/designs). Токены — из styles.css. Слева пульт, который не
    двигается; справа изделие, тракт, график. Три ступени размеров: ноутбук, 1920, 27". Текст стенда не мельче 13 px, кнопки не ниже 44. */
 .vb { --fs-cap: 13px; --fs-row: 13px; --fs-body: 13px; --fs-tag: 13px; --fs-val: 15px; --fs-item: 20px; --fs-lamp: 22px; --fs-read: 96px; --fs-key: 16px; --fs-sub: 17px;
-  --row: 17px; --pad: 14px; --gap: 8px; --nut: 22px; --console: 304px; --h-ends: 32px; --h-draw: 46px; --btn: 44px; --key: 58px; --h-lamp: 50px; --foot: 6px; --line: 26px; }
+  --row: 17px; --pad: 14px; --gap: 8px; --nut: 22px; --console: 304px; --h-ends: 32px; --h-draw: 46px; --btn: 44px; --key: 58px; --h-lamp: 50px; --foot: 6px; --line: 26px; --batch: 4; }
 @media (min-width: 1600px) { .vb { --fs-row: 14px; --fs-body: 14px; --fs-tag: 16px; --fs-val: 17px; --fs-item: 25px; --fs-lamp: 30px; --fs-read: 140px; --fs-key: 19px; --fs-sub: 22px;
-  --row: 21px; --pad: 20px; --gap: 12px; --nut: 29px; --console: 404px; --h-ends: 38px; --h-draw: 62px; --key: 72px; --h-lamp: 68px; --foot: 14px; --line: 32px; } }
+  --row: 21px; --pad: 20px; --gap: 12px; --nut: 29px; --console: 404px; --h-ends: 38px; --h-draw: 62px; --key: 72px; --h-lamp: 68px; --foot: 14px; --line: 32px; --batch: 6; } }
 @media (min-width: 2200px) { .vb { --fs-cap: 15px; --fs-row: 16px; --fs-body: 17px; --fs-tag: 21px; --fs-val: 21px; --fs-item: 34px; --fs-lamp: 42px; --fs-read: 196px; --fs-key: 25px; --fs-sub: 30px;
   --row: 27px; --pad: 28px; --gap: 16px; --nut: 39px; --console: 548px; --h-ends: 46px; --h-draw: 84px; --btn: 48px; --key: 100px; --h-lamp: 92px; --foot: 20px; --line: 41px; } }
 
@@ -19,7 +19,7 @@
 .vb .tone-warn { color: var(--chip-warning-fg); font-weight: 600; }
 .vb :is(.vb-top, .vb-display, .vb-keys) button.secondary { min-height: var(--btn); font-size: var(--fs-body); }
 .vb .vb-top button.secondary { padding: 0 calc(var(--pad) * .85); }
-.vb :is(.vb-log, .vna-queue-table, .vb-batch ol) { margin: 0; }
+.vb :is(.vb-log, .vna-queue-table) { margin: 0; }
 
 .vb-top { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px var(--gap); padding: calc(var(--pad) * .5) var(--pad); border-bottom: 1px solid var(--border); }
 .vna-bench.vb .vb-top h2 { margin: 0; font-size: var(--fs-val); font-weight: 600; white-space: nowrap; }
@@ -48,15 +48,18 @@
 .vb-lamp[data-tone="danger"] { background: var(--tone-danger); color: var(--on-accent); }
 [data-theme="dark"] .vb-lamp:is([data-tone="ok"], [data-tone="danger"]) { color: var(--card); }   /* тёмная тема: фон лампы светлый */
 .vb-lamp[data-tone="warn"] { background: var(--warn-border); }
-.vb-read { display: grid; align-content: start; gap: calc(var(--pad) * .5); min-height: calc(var(--fs-read) * 1.5 + var(--pad) * 1.6); padding: calc(var(--pad) * .9) var(--pad) 0; overflow-wrap: anywhere; }
+.vb-read { display: flex; flex-direction: column; gap: calc(var(--pad) * .5); min-height: calc(var(--fs-read) * 1.5 + var(--pad) * 1.6); padding: calc(var(--pad) * .9) var(--pad) 0; overflow-wrap: anywhere; }
 .vb-read output { display: block; margin: -.1em 0 0 -.045em; font-size: var(--fs-read); line-height: 1.12; letter-spacing: -.03em; }
 .vb-read .vna-outcome-numbers { display: block; }
 .vna-outcome-numbers dl { display: flex; flex-wrap: wrap; gap: 4px calc(var(--pad) * 1.6); }
 .vna-outcome-numbers dd { font-size: var(--fs-sub); line-height: 1.25; }
 .vb-hint { font-size: var(--fs-val); line-height: 1.4; text-wrap: pretty; }
+.vb-read :is(.vna-verdict-reason, .vna-verdict-hint) { font-size: var(--fs-body); } .vb-read .vna-verdict-hint { font-weight: 400; }
+.vb-keys .vna-confirm { display: grid; gap: calc(var(--gap) * .5); } .vb-keys .vna-confirm label { font-size: var(--fs-cap); } .vb-keys .vna-confirm input { font-size: var(--fs-body); }
+.vb-read > .vb-before-keys { margin-top: auto; }
 .vb-big { font-size: calc(var(--fs-item) * 1.55); font-weight: 600; line-height: 1.15; }
 .vb .vna-bench-result { display: grid; gap: 6px; } .vb-read > :is(.vna-bench-result, .vna-outcome-numbers) + .vna-bench-result:not(:has(> :not(.vna-bench-recorded))) { margin-top: calc(var(--pad) * -.5); }
-.vb .vna-bench-result .vna-label-failed { flex-wrap: wrap; } .vb .vna-bench-recorded, .vb .vna-bench-result .vna-bench-recorded > button, .vb .vna-bench-result .vna-label-failed > button { font-size: var(--fs-body); }
+.vb .vna-bench-result .vna-label-failed { flex-wrap: wrap; } .vb .vna-bench-recorded, .vb .vna-bench-result .vna-label-failed, .vb .vna-bench-result .vna-bench-recorded > button, .vb .vna-bench-result .vna-label-failed > button { font-size: var(--fs-body); }
 /* Записанный замер КБ: время — в лампе, строка остаётся чтецу экрана. */
 .vb-front[data-kind="assembly"] .vna-bench-recorded:not(:has(button, [role="status"])) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .vb-keys { display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: var(--gap); min-height: calc(var(--key) * 1.68 + var(--gap) + var(--pad) * 1.9); padding: calc(var(--pad) * .9) var(--pad) var(--pad); }
@@ -84,17 +87,26 @@
 .vb-steps li::before { content: counter(step); }
 .vb-steps li[aria-current] { color: var(--foreground); font-weight: 600; }
 
-.vb-tape { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--pad); overflow-y: auto; padding: calc(var(--pad) * .8) var(--pad); border-top: 1px solid var(--border); }
-.vb-batch ol { position: relative; max-height: calc(44px * 6.6); padding: 0; list-style: none; overflow-y: auto; }
-.vb-batch li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--sheet-line); }
-.vb-batch li[data-now] { background: var(--bg-teal-7); box-shadow: -6px 0 var(--bg-teal-7), 6px 0 var(--bg-teal-7); }
+.vb-tape { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: calc(var(--pad) * .7) var(--pad) 0; border-top: 1px solid var(--border); }
+/* Списки пульта — в своей прокрутке, целыми строками. Места мало — первыми уходят прошлые замеры: они есть в журнале. */
+.vb-batch { flex: none; }
+.vb-batch ol { position: relative; max-height: calc(45px * var(--batch)); margin: 0 -6px; padding: 0 6px; list-style: none; overflow-y: auto; scroll-snap-type: y mandatory; }
+.vb :is(.vb-batch ol, .vb-log-scroll, .vb-tape, .vb-front, .vb-display, .vb-scroll) { scrollbar-width: thin; overscroll-behavior: contain; }
+.vb-recent { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+.vna-bench.vb * + .vb-recent > h3 { padding-top: var(--pad); } .vb-recent:first-child { min-height: 100px; }
+.vb-log-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.vna-bench.vb .vb-log thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+@container (max-height: 80px) { .vb-recent > * { display: none; } }
+.vb-batch li { box-sizing: border-box; height: 45px; scroll-snap-align: start; content-visibility: auto; contain-intrinsic-size: auto 45px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--sheet-line); }
+.vb-batch li[data-now] { margin: 0 -6px; padding: 0 6px; background: var(--bg-teal-7); }
 .vb .vb-batch-pick { flex: 1; min-width: 0; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 6em; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: var(--fs-row); font-weight: 400; text-align: left; }
 .vb-batch-pick > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vb-batch-pick i { width: 10px; height: 10px; border: 1.5px solid var(--chip-box); border-radius: 50%; }
 .vb-batch-pick i[data-tone] { border: 0; background: var(--tone-warn); } .vb-batch-pick i[data-tone="success"] { background: var(--tone-ok); } .vb-batch-pick i[data-tone="danger"] { background: var(--tone-danger); }
 .vb-batch li[data-now] .vb-batch-pick span:nth-of-type(1) { font-weight: 600; color: var(--fg-teal-2); }
 .vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
-.vb .vb-batch .link-button { display: inline-flex; align-items: center; min-height: 44px; padding: 0; font-size: var(--fs-cap); }
+.vb .vb-batch .vb-batch-pick:disabled { opacity: 1; cursor: default; }   /* идёт замер: прошлые итоги читаются как раньше */
+.vb .vb-batch .link-button { color: var(--fg-teal-2); display: inline-flex; align-items: center; min-height: 44px; padding: 0; font-size: var(--fs-cap); }
 .vb table.vb-log { width: 100%; border-collapse: collapse; font-size: var(--fs-row); }
 .vna-bench.vb .vb-log :is(th, td) { height: var(--line); padding: 0 calc(var(--gap) * .4); border: 0; border-bottom: 1px solid var(--sheet-line); background: none; text-align: left; vertical-align: middle; white-space: nowrap; }
 .vna-bench.vb .vb-log :is(th, td):first-child { padding-left: 0; }
@@ -104,7 +116,7 @@
 .vna-bench.vb .vb-log :is(th, td):nth-child(2) { width: 100%; }
 .vna-bench.vb .vb-log :is(th, td):nth-child(4) { padding: 0 0 0 var(--gap); } .vna-bench.vb .vb-log td:nth-child(4) { font-weight: 400; line-height: 1.15; }
 @media (max-width: 1599px) {
-  .vb-batch ol { max-height: calc(44px * 4.6); } .vb .vb-batch-pick { grid-template-columns: 10px minmax(0, 1fr) auto auto; }
+  .vb .vb-batch-pick { gap: 6px; grid-template-columns: 10px minmax(0, 1fr) auto auto; }
   .vb-batch-pick .word.ok { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .vna-bench.vb .vb-log td:is(:nth-child(2), :nth-child(4)) { white-space: normal; } .vna-bench.vb .vb-log td:nth-child(2) { line-height: 1.15; overflow-wrap: anywhere; } .vna-bench.vb .vb-log td:nth-child(4) { min-width: 78px; }
 }
@@ -155,7 +167,7 @@
 .vb-scheme .adds { z-index: 2; align-self: end; display: flex; justify-content: space-between; gap: 4px; padding: 0 calc(var(--gap) * .4) calc(var(--foot) - 2px); }
 .vb .vb-scheme .add { min-height: 44px; min-width: 44px; padding: 0 calc(var(--gap) * .5); white-space: nowrap; border: 1px dashed var(--chip-box); border-radius: 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; }
 .vb .vb-scheme .choice { z-index: 2; align-self: center; justify-self: end; margin: 0; padding: 3px; flex-wrap: nowrap; } .vb .vb-scheme .choice[data-port="2"] { justify-self: start; } .vb .vb-scheme .choice-label { align-self: center; }
-.vb-scheme .taken-off { opacity: .32; }
+.vb-scheme .taken-off { opacity: .45; }
 .vb .vb-scheme .choice button:disabled { opacity: 1; color: var(--disabled-fg); } .vb .vb-scheme .choice button.on:disabled { color: var(--foreground); }
 .vb .vb-scheme .choice button { min-height: 44px; padding: 0 calc(var(--gap) * 1.1); font-size: var(--fs-row); white-space: nowrap; }
 .vb-scheme .choice-note { z-index: 2; align-self: center; padding: 0 12px; text-align: center; font-size: var(--fs-row); }
@@ -199,16 +211,18 @@
 .vb .vna-settings-row summary b { font-weight: 600; }
 .vb-more { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--pad); padding: 0 var(--pad) 6px; }
 .vb-more > * { flex: 1 1 100%; } .vb-more > .vna-adapters { flex: 0 0 auto; order: 1; margin: 0; }
-.vb-more > .vna-view-switch { order: 2; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; } .vb-more .vna-view-hint { display: none; } .vb-more .vna-view-switch .seg-tabs { padding: 2px; flex-wrap: nowrap; } .vb-more .vna-view-switch .seg-tabs button { min-width: 0; padding: 0 12px; white-space: nowrap; } .vb-more > .vna-settings-row:not([open]) > summary { align-items: center; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; } .vb-more > .vna-settings-row > summary .machine-muted { overflow: hidden; text-overflow: ellipsis; }
+.vb-more > .vna-view-switch { order: 2; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; } .vb-more .vna-view-hint { display: none; } .vb-more :is(.vna-view-label, .seg-tabs button, .vna-settings-row > summary, .vna-settings-row > summary .machine-muted, .vna-adapters *) { font-size: var(--fs-cap); } .vb-more .vna-view-switch .seg-tabs { padding: 2px; flex-wrap: nowrap; } .vb-more .vna-view-switch .seg-tabs button { min-width: 0; padding: 0 12px; white-space: nowrap; } .vb-more > .vna-settings-row:not([open]) > summary { align-items: center; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; } .vb-more > .vna-settings-row > summary .machine-muted { overflow: hidden; text-overflow: ellipsis; }
 .vb-more > .vna-settings-row { flex: 1 1 200px; min-width: 0; border-top: 0; padding-top: 0; }
 
 /* ---- выбор изделия и очередь ---- */
+.vna-bench.vb .seg-tabs button.on { color: var(--fg-teal-2); } .vna-bench.vb .vb-scheme .choice button.on:disabled { color: var(--foreground); } .vb button { touch-action: manipulation; }
 .vb-choose { flex: 1; min-height: 0; display: grid; align-content: start; gap: var(--pad); padding: calc(var(--pad) * .8) var(--pad); }
 .vb .vna-queue { padding: 0; border: 0; background: none; } .vb .vna-queue td button.secondary { min-height: 44px; }
 .vna-bench.vb .vna-queue :is(.vna-queue-title, .vna-queue-subtitle) { margin: 0; font-size: var(--fs-body); font-weight: 600; }
 .vb .vna-queue-table { width: 100%; font-size: var(--fs-row); } .vna-bench.vb .vna-queue-table :is(th, td) { padding: 0 calc(var(--gap) * .4); border-bottom: 1px solid var(--sheet-line); border-top: 0; vertical-align: middle; font-size: var(--fs-row); }
 .vna-bench.vb .vna-queue-table th { height: var(--line); font-size: var(--fs-cap); font-weight: 400; } .vna-bench.vb .vna-queue-table td { height: 46px; } .vna-bench.vb .vna-queue-si td { height: var(--line); } .vb .vna-queue-si td:last-child { font-weight: 600; }
 .vna-bench.vb .vna-queue-si :is(th, td):first-child { padding-left: 0; }
+.vb .vna-queue-chevron { width: 32px; height: 44px; }
 .vb .vna-queue-name { display: table-cell; }
 .vb-facts-list dl > div { display: grid; grid-template-columns: 9em 1fr; min-height: 2.4em; align-items: center; border-bottom: 1px solid var(--sheet-line); } .vna-bench.vb .vb-facts-list dt { font-size: var(--fs-body); font-weight: 600; color: var(--foreground); }
 @media (min-width: 1300px) {
@@ -228,8 +242,8 @@
 .vb-window :is(.vb-window-acts, .vb-window-find, .vb-list) button { min-height: 44px; }
 .vb-window-find input { width: 280px; height: 44px; }
 .vb-list { overflow-x: auto; }
-.vb-list table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.vb-list th { padding: 4px 8px; font-size: 12px; font-weight: 500; text-align: left; color: var(--muted-foreground); background: none; }
+.vb-list table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.vb-list th { padding: 4px 8px; font-size: 13px; font-weight: 500; text-align: left; color: var(--muted-foreground); background: none; }
 .vb-list td { height: 46px; padding: 1px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; }
 
 /* Планшет и телефон: пульт сверху, поле под ним, окно прокручивается целиком; схема — в своей прокрутке. */
@@ -237,6 +251,6 @@
   .page-window[data-size="table"]:has(.vb) { overflow: auto; }
   .page-window:has(.vb) > *, .page-window:has(.vb) .panel:has(> .vb) { height: auto; }
   .vna-bench.vb { display: block; height: auto; }
-  .vb-console { border-right: 0; } .vb-front { max-height: none; } .vb-tape { max-height: 320px; border-bottom: 1px solid var(--border); }
+  .vb-console { border-right: 0; } .vb-front { max-height: none; } .vb-tape { max-height: none; padding-bottom: var(--pad); border-bottom: 1px solid var(--border); } .vb-recent { flex: none; container-type: normal; } .vb-log-scroll { max-height: 260px; }
   .vb-read { min-height: 0; } .vb-display { overflow: visible; } .vb-chart { min-height: 340px; }
 }

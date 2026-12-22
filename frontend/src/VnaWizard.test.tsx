@@ -287,7 +287,7 @@ it("holds a pass through an unconfirmed adapter: «Требует подтвер
   const confirmPass = vi.spyOn(vnaBenchApi, "confirmPass").mockImplementation(async () => { read.mockResolvedValue(confirmed); return confirmed; });
   render(<VnaBench canEdit />);
   await lamp("Ждёт контролёра");
-  expect(screen.getByText("Требует подтверждения контролёра: паспорт и приёмка — после подтверждения с причиной.")).toBeInTheDocument();
+  expect(screen.getByText("Паспорт и приёмка — после подтверждения с причиной.")).toBeInTheDocument();
   expect(screen.getByText(`Годен по замеру, но ${why}`)).toBeInTheDocument();
   const action = screen.getByRole("region", { name: "Замер" });
   expect(screen.queryByRole("button", { name: "Открыть паспорт" })).not.toBeInTheDocument();

@@ -134,7 +134,7 @@ const overview = (count, fail = false) => ({ task: { id: TASK, number: "ПЗ-041
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
 const sizes = (process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [2560, 1920, 1366, 1024, 390]).map((width) => [width, { 2560: 1440, 1920: 1080, 390: 844 }[width] ?? 768]);
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-const browser = await chromium.launch();
+const browser = await chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });   // полосы прокрутки занимают место, как у оператора
 let bad = 0;
 for (const [width, height] of sizes) {
   const context = await browser.newContext({ viewport: { width, height } });

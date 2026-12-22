@@ -61,7 +61,7 @@ export function schemeColumns(width: number, row: number, one: number, two: numb
   const steps: Step[] = [
     { fold: 0, cable: nut * 5.5, adapter: Math.max(own, nut * 4.3), least: nut * 6.2, item: room },
     { fold: 0, cable: nut * 4.6, adapter: Math.max(own, nut * 3.7), least: links > 2 ? nut * 4.6 : nut * 6.2, item: room },
-    { fold: 1, cable: nut * 2.35, adapter: Math.max(own, nut * 3.6), least: 98 * unit, item: Math.max(144 * unit, nut * 5) },
+    { fold: 1, cable: nut * 2.35, adapter: Math.max(own, nut * 3.6), least: 98 * unit, item: Math.max(144 * unit, nut * 5.6) },
     { fold: 2, cable: 0, adapter: nut * 2.8, least: 98 * unit, item: nut * 5 }];
   const needs = (step: Step) => base.label + base.end + 2 * (step.cable + step.adapter + base.plane) + links * step.least + step.item;
   const step = width > 0 ? steps.find((one) => needs(one) <= width) ?? steps[3] : steps[0];

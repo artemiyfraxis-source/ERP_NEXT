@@ -127,7 +127,7 @@ export function RecentMeasures({ refresh, limit = 16, without }: { refresh: stri
     {error ? <p className="tone-warn" role="status">{error}</p>
       : rows === null ? <p className="cap" role="status">Загрузка…</p>
         : shown.length === 0 ? <p className="cap">Других замеров на этом приборе пока нет.</p>
-          : <table className="vb-log"><thead><tr><th scope="col">Время</th><th scope="col">Изделие</th><th scope="col" className="n">КСВН</th><th scope="col">Итог</th></tr></thead>
+          : <div className="vb-log-scroll"><table className="vb-log"><thead><tr><th scope="col">Время</th><th scope="col">Изделие</th><th scope="col" className="n">КСВН</th><th scope="col">Итог</th></tr></thead>
             <tbody>{shown.flatMap((row, index) => {
               const word = VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" }, day = dayOf(row.measured_at);
               // Прежний день — своей строкой над его замерами.
@@ -136,7 +136,7 @@ export function RecentMeasures({ refresh, limit = 16, without }: { refresh: stri
                 <td title={[row.product, row.item].filter(Boolean).join(", ")}>{row.factory_number || row.serial_number || row.product || "—"}</td>
                 <td className={`n no${word.tone === "danger" ? " tone-danger" : ""}`}>{vswr(row.max_vswr) || "—"}</td>
                 <td className={word.tone === "ok" ? undefined : `tone-${word.tone}`}>{word.word}</td></tr>];
-            })}</tbody></table>}
+            })}</tbody></table></div>}
   </section>;
 }
 

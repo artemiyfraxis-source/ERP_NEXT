@@ -200,6 +200,8 @@ it("a stand that differs from the plan: what to take off and put on, one key for
   await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
   expect(screen.getByRole("button", { name: "Измерить" })).toHaveClass("secondary");
   expect(console_()).toHaveTextContent("«Измерить» до замены возьмёт поправку СИ.055 и СИ.008, а не того, что стоит.");
+  // the last thing read before the two keys, in the size of the readout
+  expect(document.querySelector(".vb-read")!.lastElementChild).toHaveClass("vb-hint", "vb-before-keys");
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить замену" }));
   await waitFor(() => expect(declared).toHaveBeenCalledTimes(2));
   expect(declared.mock.calls.map((call) => [call[1], call[2], call[3].map((one) => one.instrument_id)])).toEqual([[3, 1, ["a5"]], [4, 2, ["a1"]]]);
