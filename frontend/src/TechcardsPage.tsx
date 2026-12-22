@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { PageWindow } from "./PageWindow";
 import { hasUnsaved } from "./EditSection";
-import { deadlineText, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
+import { deadlineText, NOT_BUILT, statusOf, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
 import "./techcards.css";
 import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
@@ -466,6 +466,21 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   // ID-3: the matrix alone decides — «Техкарты проектов» edit for cards, «Генератор техкарт» (tcgen) for the builder.
   const canEditTemplates = principal.permissions.erptctpl === "edit";
   const canGenerate = Boolean(principal.permissions.tcgen);
+  const canEditCards = principal.permissions.techcards === "edit";
+  const [removing, setRemoving] = useState<TechcardRow | null>(null);
+  const [removeError, setRemoveError] = useState("");
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removePreview, setRemovePreview] = useState<{ holds: string[]; steps: string[]; lost: string[]; drafts: string[] } | null>(null);
+  useEffect(() => {
+    setRemovePreview(null);
+    if (!removing) return;
+    let live = true;
+    techcardsListApi.deletePreview(removing.id).then(
+      (view) => { if (live) setRemovePreview({ holds: view.holds ?? [], steps: view.steps ?? [], lost: view.lost ?? [], drafts: view.drafts ?? [] }); },
+      (reason) => { if (live) setRemoveError(failureText(reason, "Не удалось проверить, можно ли удалить карточку ТК")); },
+    );
+    return () => { live = false; };
+  }, [removing]);
   const shownCards = useMemo(() => {
     const project = projectFilter.trim().toLocaleUpperCase("ru-RU");
     const rows = cards ?? [];
@@ -474,16 +489,26 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   const anyDeadline = shownCards.some((card) => card.deadline);
   const cardColumns: DataColumn<TechcardRow>[] = [
     { key: "project", title: "Проект", value: (card) => card.project },
-    { key: "item", title: "Изделие", value: (card) => `${card.item_index} · ${card.product_name}`, grow: true },
-    { key: "status", title: "Статус", value: (card) => card.status, render: (card) => <StatusChip status={card.status} /> },
+    { key: "kb", title: "КБ", value: (card) => card.item_index },
+    { key: "item", title: "Изделие", value: (card) => card.product_name, wrap: true, minWidth: 240, maxWidth: 480 },
+    { key: "status", title: "Статус", value: statusOf, render: (card) => <StatusChip status={statusOf(card)} /> },
     { key: "revision", title: "Ревизия", value: (card) => card.revision || "", numeric: true },
     { key: "operations", title: "Операций", value: (card) => card.operations || "", numeric: true },
     // ЭТК со схемой «по ПФ на операцию» — технолог проходит их в «Править ПФ» (владелец 13.10).
     { key: "pf", title: "ПФ", value: (card) => (card.pf_pending ? "не настроены" : card.has_document ? "настроены" : ""),
-      render: (card) => (card.pf_pending ? <StatusChip status="ПФ не настроены" tone="warning" /> : card.has_document ? <span className="muted">настроены</span> : <span className="cell-empty">—</span>) },
+      render: (card) => (card.pf_pending ? <StatusChip status="не настроены" tone="warning" /> : card.has_document ? <span className="muted">настроены</span> : <span className="cell-empty">—</span>) },
     // «Срок» карточки; на проде у карточек его нет — пустой столбец не показываем (правило: колонки с данными).
-    ...(anyDeadline ? [{ key: "deadline", title: "Срок", value: (card: TechcardRow) => card.deadline ?? "",
+    ...(anyDeadline ? [{ key: "deadline", title: "Срок сдачи", value: (card: TechcardRow) => card.deadline ?? "",
       render: (card: TechcardRow) => (card.deadline ? deadlineText(card.deadline) : <span className="cell-empty">—</span>) }] : []),
+    // Действие строки — в её последней ячейке, всегда видно; только там, где удаление пройдёт: сервер вместе со списком
+    // присылает, что держит каждую не собранную карточку («delete_holds»), и ячейка говорит это словами.
+    ...(canEditCards ? [{ key: "__delete", title: "", value: () => "", export: false, width: 150,
+      render: (card: TechcardRow) => {
+        if (statusOf(card) !== NOT_BUILT || !card.delete_holds) return null;
+        if (card.delete_holds.length) return <span className="muted" title="Карточку держит — удалить нельзя">держит: {card.delete_holds.slice(0, 2).join(", ")}</span>;
+        return <button type="button" className="secondary small tc-row-del" aria-label={`Удалить карточку ТК ${card.project} · ${card.item_index}`}
+          onClick={(event) => { event.stopPropagation(); setRemoving(card); setRemoveError(""); }}>Удалить</button>;
+      } }] : []),
   ];
   // Одна запись на код операции — один шаблон (миграция 0192).
   const records = templates;
@@ -652,6 +677,24 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     setCards((current) => current && current.map((card) => (card.id === updated.id ? rowOf(updated) : card)));
   }
 
+  async function removeCard() {
+    if (!removing) return;
+    setRemoveBusy(true);
+    setRemoveError("");
+    try {
+      await techcardsListApi.remove(removing.id, removing.version);
+      setCards((current) => current && current.filter((card) => card.id !== removing.id));
+      setNotice(`Карточка ТК ${removing.project} · ${removing.item_index} удалена`);
+      setRemoving(null);
+    } catch (reason) {
+      setRemoveError(failureText(reason, "Не удалось удалить карточку ТК"));
+      // Сервер отказал: окно перечитывает, что держит карточку, и убирает кнопку удаления, а не оставляет её под отказом.
+      techcardsListApi.deletePreview(removing.id).then((view) => setRemovePreview({ holds: view.holds ?? [], steps: view.steps ?? [], lost: view.lost ?? [], drafts: view.drafts ?? [] }), () => undefined);
+    } finally {
+      setRemoveBusy(false);
+    }
+  }
+
   const openRow = cards?.find((card) => card.id === openId);
   const listEmpty = projectFilter ? `Карточек проекта ${projectFilter} нет.` : cards?.length ? "Ничего не найдено." : "Техкарт пока нет: их заводит «Генератор» в карточке проекта.";
 
@@ -673,8 +716,9 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       label="Техкарты проектов"
       exportName="Техкарты проектов"
       presets={[
-        { label: "Черновики", test: (card) => card.status === "Черновик" },
-        { label: "Выданные", test: (card) => card.status === "Выдана" },
+        { label: "Черновик", test: (card) => statusOf(card) === "Черновик" },
+        { label: NOT_BUILT, test: (card) => statusOf(card) === NOT_BUILT },
+        { label: "Выдана", test: (card) => card.status === "Выдана" },
         // Тот же признак, что в столбце «ПФ» (и у черновика).
         { label: "ПФ не настроены", test: (card) => card.pf_pending },
       ]}
@@ -684,6 +728,24 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       loading={cards === null && !listError}
       emptyText={cards === null ? (listError ? "Список не загрузился — нажмите «Повторить»." : "Загрузка…") : listEmpty}
     />
+    {removing && <PageWindow label="Удалить карточку ТК" size="confirm" close={() => { if (!removeBusy) setRemoving(null); }}><div className="panel">
+      <h2>{removePreview && removePreview.holds.length > 0 ? "Карточку ТК" : "Удалить карточку ТК"} {removing.project} · {removing.item_index}{removePreview && removePreview.holds.length > 0 ? " сейчас удалить нельзя" : "?"}</h2>
+      {removePreview === null && !removeError && <p className="empty" role="status">Проверяю, что держит карточку…</p>}
+      {removePreview && removePreview.holds.length > 0 && <>
+        <div className="error-banner" role="alert">{removePreview.holds.join("; ")}</div>
+        {removePreview.steps.length > 0 && <p>{removePreview.steps.join(" ")}</p>}
+      </>}
+      {removePreview && removePreview.holds.length === 0 && <>
+        <p>ЭТК по ней не собиралась. Карточка исчезнет из списка. Если КБ остаётся в составе проекта, она появится снова при открытии генератора. Запись об удалении останется в журнале.</p>
+        {removePreview.lost.length > 0 && <p>Будут удалены: {removePreview.lost.join(", ")}.</p>}
+        {removePreview.drafts.length > 0 && <p>Вместе с карточкой уйдут старые черновики: {removePreview.drafts.join("; ")}.</p>}
+      </>}
+      {removeError && <div className="error-banner" role="alert">{removeError}</div>}
+      <div className="form-actions">
+        <button type="button" className="secondary" disabled={removeBusy} onClick={() => setRemoving(null)}>{removePreview && removePreview.holds.length > 0 ? "Закрыть" : "Отмена"}</button>
+        {!(removePreview && removePreview.holds.length > 0) && <button type="button" className="primary danger" disabled={removeBusy || removePreview === null} onClick={() => void removeCard()}>Удалить карточку ТК</button>}
+      </div>
+    </div></PageWindow>}
     {openId && <TechcardWindow key={openId} row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
       canGenerate={canGenerate} onChange={replaceCard} close={closeCard} />}
     </> : <>

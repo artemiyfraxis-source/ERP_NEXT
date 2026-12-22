@@ -49,26 +49,38 @@ export function ServesEditor({ model, records, canEdit, busy, save }: {
 }
 
 /** «Без привязки»: what the report could not link by id, and the roles nobody confirmed. */
-export function EquipmentUnlinked({ report, canEdit, busy, records, confirm, openModel }: {
+export function EquipmentUnlinked({ report, canEdit, busy, records, confirm, openModel, filtered = false }: {
   report: EquipmentLinksReport | null; canEdit: boolean; busy: boolean; records: TechOperationRecord[];
   confirm: (info: EquipmentModelInfo) => Promise<void>; openModel: (info: EquipmentModelInfo) => void;
+  /** Один вид проблемы выбран подчипом: пустой список — «разбирать нечего», а не «всё привязано». */
+  filtered?: boolean;
 }) {
   if (!report) return <div className="empty">Отчёт о связях недоступен.</div>;
   const unitOf = (id: string) => records.find((record) => record.id === id);
   const total = report.operations.length + report.tools.length + report.templates.length + report.models_without_units.length
     + report.models_units_disagree.length + report.roles_unconfirmed.length;
+  if (!total && filtered) return <div className="empty">По этому виду разбирать нечего.</div>;
   if (!total) return <div className="empty">Всё привязано: непривязанных ячеек и неподтверждённых видов нет.</div>;
-  const modelRow = (info: EquipmentModelInfo, withConfirm: boolean) => <tr key={info.id} className={info.unit_ids.length ? "clickable" : undefined}
+  // Name first, the article is secondary; a column that is the same in every row is said once above the table.
+  const modelRow = (info: EquipmentModelInfo, withConfirm: boolean, withRole: boolean) => <tr key={info.id} className={info.unit_ids.length ? "clickable" : undefined}
     onClick={() => openModel(info)}>
-    <td><b>{info.display || info.name}</b></td><td>{ROLE_LABELS[info.role]}</td><td className="num tnum">{info.operations}</td>
-    <td className="tnum">{info.inventory_numbers.filter(Boolean).join(", ") || "—"}</td>
+    <td className="eq-name"><b>{info.name || info.display}</b></td><td className="tnum">{info.article || "—"}</td>
+    {withRole && <td>{ROLE_LABELS[info.role]}</td>}<td className="num tnum">{info.operations}</td>
+    <td className="tnum eq-inv">{info.inventory_numbers.filter(Boolean).join(", ") || "—"}</td>
     {withConfirm && canEdit && <td className="eq-act"><button type="button" className="secondary small" disabled={busy}
-      onClick={(event) => { event.stopPropagation(); void confirm(info); }}>Подтвердить «{ROLE_LABELS[info.role].toLowerCase()}»</button></td>}
+      title={`Подтвердить: ${ROLE_LABELS[info.role].toLowerCase()}`}
+      onClick={(event) => { event.stopPropagation(); void confirm(info); }}>Подтвердить вид</button></td>}
   </tr>;
-  const modelsTable = (title: string, items: EquipmentModelInfo[], withConfirm = false) => items.length > 0 && <div className="tr-block eq-unlinked">
-    <h4>{title} <span>{items.length}</span></h4>
-    <table className="eq-table"><thead><tr><th>Модель</th><th>Вид</th><th className="num">Операций</th><th>Инв. №</th>{withConfirm && canEdit && <th />}</tr></thead>
-      <tbody>{items.map((info) => modelRow(info, withConfirm))}</tbody></table></div>;
+  const modelsTable = (title: string, items: EquipmentModelInfo[], withConfirm = false) => {
+    if (!items.length) return false;
+    const roles = new Set(items.map((info) => info.role));
+    const withRole = roles.size > 1;
+    return <div className="tr-block eq-unlinked">
+      <h4>{title} <span>{items.length}</span></h4>
+      {!withRole && <p className="eq-hint">Вид у всех: {ROLE_LABELS[items[0].role].toLowerCase()}</p>}
+      <table className="eq-table"><thead><tr><th>Наименование</th><th>Артикул</th>{withRole && <th>Вид</th>}<th className="num">Операций</th><th>Инв. №</th>{withConfirm && canEdit && <th />}</tr></thead>
+        <tbody>{items.map((info) => modelRow(info, withConfirm, withRole))}</tbody></table></div>;
+  };
   return <div className="eq-unlinked-wrap">
     {report.operations.length > 0 && <div className="tr-block eq-unlinked"><h4>Ячейки операций без модели <span>{report.operations.length}</span></h4>
       <table className="eq-table"><thead><tr><th>Операция</th><th>Столбец</th><th>Текст в ячейке</th><th>Причина</th><th>Подходят</th></tr></thead>

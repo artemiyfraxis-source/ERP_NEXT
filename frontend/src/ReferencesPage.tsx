@@ -714,6 +714,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     setFocusTool("");
     const url = new URL(window.location.href);
     url.searchParams.delete("equipment");
+    url.searchParams.delete("series");
     window.history.replaceState(window.history.state, "", url);
     setTab(next);
     setStockLog(false);

@@ -872,3 +872,19 @@ it("«Расходники»: «+ Запись» from the toolbar fills «Гру
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
   await waitFor(() => expect(created?.fields).toEqual({ Наименование: "Трубка", Группа: "припой/флюс" }));
 });
+
+it("takes the opened connector series out of the address when another tab is picked", async () => {
+  window.history.replaceState({}, "", "/?section=references&tab=suppliers&series=jst-gh&equipment=u1");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [], can_edit: {} });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="suppliers" />);
+  await screen.findByText("Поставщик", { selector: "th, td, button, span" }).catch(() => undefined);
+  openDbTab("Изготовитель → страна");
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("series")).toBeNull();
+  expect(params.get("equipment")).toBeNull();
+});

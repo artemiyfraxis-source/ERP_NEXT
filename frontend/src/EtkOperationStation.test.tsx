@@ -191,12 +191,16 @@ describe("числа этого изделия", () => {
     expect(table).not.toHaveTextContent("по КД");
   });
 
+  // Режим пайки — чипами в шапке (ETK-MACHINE): «подпись: значение», значение ERP вместо карты — с пометкой «типовое».
+  const chips = (container: HTMLElement) => [...container.querySelectorAll(".etk-st-chip")]
+    .map((chip) => `${chip.firstElementChild?.textContent}: ${chip.querySelector("b")?.textContent}`);
+
   it("значение ERP вместо карты (температура лужения) помечено «типовое»", () => {
     const { container } = station(tinOp());
-    const solder = container.querySelector(".etk-st-solder") as HTMLElement;
-    expect(solder).toHaveTextContent(/^Лужение погружением в ваннуТемпература ванны: 240 °CтиповоеДопуск: ±10 °Cтиповое$/);
-    expect(solder).not.toHaveTextContent("Паяльник");
-    // Режим пайки — только строкой: в «Числах» его нет, «по умолчанию» нигде.
+    expect(chips(container)).toEqual(expect.arrayContaining(["лужение: в ванне", "температура ванны: 240 °Cтиповое", "допуск: ±10 °Cтиповое"]));
+    expect(container.querySelector(".etk-st-chips")).not.toHaveTextContent(/Паяльник|жало/i);
+    // Режим известен — строки «не задано» нет; в «Числах» его нет, «по умолчанию» нигде.
+    expect(container.querySelector(".etk-st-solder")).toBeNull();
     expect(container.querySelector(".etk-st-numbers")?.textContent ?? "").not.toMatch(/Температура|Ванна/);
     expect(container).not.toHaveTextContent(/по умолчанию/);
   });
@@ -205,11 +209,11 @@ describe("числа этого изделия", () => {
     const operation = tinOp();
     (operation.card as { steps: Row[] }).steps.push({ number: "4", kind: "Операция", text: "Нагреть ванну до 260 °C.", tolerance: "" });
     const { container } = station(operation);
-    expect(container.querySelector(".etk-st-solder")).toHaveTextContent(/Температура ванны: 260 °CДопуск: ±10 °Cтиповое$/);
+    expect(chips(container)).toEqual(expect.arrayContaining(["температура ванны: 260 °C", "допуск: ±10 °Cтиповое"]));
     cleanup();
     (operation.card as { steps: Row[] }).steps[3].tolerance = "(+/-) 5 °C";
     const { container: own } = station(operation);
-    expect(own.querySelector(".etk-st-solder")).toHaveTextContent(/Температура ванны: 260 °CДопуск: ±5 °C$/);
+    expect(chips(own)).toEqual(expect.arrayContaining(["температура ванны: 260 °C", "допуск: ±5 °C"]));
   });
 });
 
@@ -287,7 +291,8 @@ describe("доступность", () => {
     const { container } = station(wireOps[1], wireDoc, wireOps);
     expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Монтаж терминалов");
     expect(screen.getAllByRole("heading", { level: 4 }).map((item) => item.textContent))
-      .toEqual(["Числа этого изделия", "Присоединения I-DS1071-SCB01X3", expect.stringMatching(/^Как делать\s3\sшага$/), "Проверить"]);
+      // Порядок СТО (erp-screens §6): Ход (шаги, присоединения, проверки) → Эскиз (рисунок и «Числа этого изделия»).
+      .toEqual([expect.stringMatching(/^Как делать\s3\sшага$/), "Присоединения I-DS1071-SCB01X3", "Проверить", "Эскиз", "Числа этого изделия"]);
     container.querySelectorAll("table").forEach((table) => expect(table.querySelectorAll("thead th[scope=col]").length).toBeGreaterThan(1));
     const zoom = screen.getByRole("button", { name: "Увеличить рисунок" });
     fireEvent.click(zoom);
