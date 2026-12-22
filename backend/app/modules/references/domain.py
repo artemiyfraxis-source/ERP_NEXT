@@ -97,9 +97,6 @@ SCREEN_GROUPS: dict[str, str] = {
 CABLE_TABS = (TechOperationTab.CAB_COAX, TechOperationTab.WIRE, TechOperationTab.CAB_MULTI, TechOperationTab.CAB_LAN)
 MATERIAL_TABS = (TechOperationTab.MATERIAL, TechOperationTab.HEAT_SHRINK, TechOperationTab.COVERING)
 MATERIAL_CATALOG_TABS = MATERIAL_TABS[1:]
-# The bases a person may delete a mistaken record from, when nothing uses it (owner 21.12.2026); the operations,
-# the equipment (its own delete) and the D-tables of the generator are not among them.
-USER_DELETABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS, *MATERIAL_TABS)
 # The cable kind (`cables.CableKind`, the API's «список кабелей») ↔ its base; the БД.ТЕР kind (contact / lug) ↔ its base.
 CABLE_TAB_BY_KIND: dict[str, TechOperationTab] = dict(zip(("coax", "wire", "multi", "lan"), CABLE_TABS))
 CABLE_KIND_BY_TAB: dict[TechOperationTab, str] = {tab: kind for kind, tab in CABLE_TAB_BY_KIND.items()}

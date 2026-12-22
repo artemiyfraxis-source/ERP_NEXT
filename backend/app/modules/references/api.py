@@ -1156,54 +1156,12 @@ def delete_material_record(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
-    from app.workflows.reference_usage import reference_usages
     from .application import delete_record
-    uow = uow_factory()
-
-    def usages(record, ids, names):  # read inside the transaction of the delete: the answer cannot go stale
-        return reference_usages(uow.session, record.id, record.tab.value, ids=ids, names=names)
-
     try:
-        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow, user_delete=True, find_usages=usages))
+        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow_factory(), catalog_only=True))
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Запись связана с другими документами") from error
     return {"id": str(record.id)}
-
-
-class RestoreRecordBody(BaseModel):
-    event_id: UUID
-
-
-@router.get("/tech-operations/deleted")
-def deleted_records(
-    _principal: Annotated[Principal, Depends(references_edit_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
-) -> dict:
-    """Удалённые записи, которые ещё можно вернуть: новые сверху, страницами (`has_more` — есть ещё)."""
-    with uow_factory() as uow:
-        events = uow.tech_operations.deleted_events(limit + 1, offset)
-    has_more, events = len(events) > limit, events[:limit]
-    return {"has_more": has_more, "items": [{"event_id": str(event_id), "occurred_at": when.isoformat() if when else None, "actor": actor,
-                       "tab": details["tab"], "display_text": details.get("display_text", ""), "reason": details.get("reason", ""),
-                       "title": next((str(value) for name, value in (details.get("fields") or {}).items()
-                                      if str(value or "").strip() and any(word in str(name).lower() for word in ("артикул", "article", "марка", "наименование"))),
-                                     details.get("display_text", ""))}
-                      for event_id, when, actor, details in events]}
-
-
-@router.post("/tech-operations/restore", dependencies=[Depends(refuse_api_tokens("Токен API не возвращает строки справочника."))])
-def restore_deleted_record(
-    body: RestoreRecordBody,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
-) -> dict:
-    """«Вернуть запись» из журнала удаления: строка встаёт заново с тем же номером и ячейками."""
-    from .application import restore_record
-    record = _run_edit(lambda: restore_record(body.event_id, principal.actor, now, uow_factory()))
-    return {"id": str(record.id), "tab": record.tab.value}
 
 
 @router.get("/tech-operations/crimp-codes")

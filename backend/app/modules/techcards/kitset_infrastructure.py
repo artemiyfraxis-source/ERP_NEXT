@@ -13,7 +13,6 @@ from uuid import UUID
 from sqlalchemy import JSON, CheckConstraint, DateTime, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, select, text, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.text_key import lock_text_keys
 from app.shared.persistence import Base
 from app.shared.advisory_lock import lock_project_run
 
@@ -224,8 +223,6 @@ class SqlAlchemyKitsetRepository:
         between this read and our commit; on SQLite the database write lock serialises writers. The mapper's version
         column (`UPDATE … WHERE version = <read>`) backs it up either way."""
         lock_project_run(self.session, kitset.project)
-        # the components name «База данных» records by article: serialised with their delete (app/shared/text_key.py)
-        lock_text_keys(self.session, [part.article for assembly in kitset.assemblies for part in assembly.components])
         statement = select(KitsetRow).where(KitsetRow.project_key == project_key(kitset.project))
         if expected_version is not None:
             statement = statement.execution_options(populate_existing=True)

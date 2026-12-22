@@ -905,26 +905,3 @@ def test_the_last_date_of_a_project_is_the_last_issue_only():
     issued = _register_item(document=SimpleNamespace(issued_at=datetime(2026, 12, 3, 9, 0)), position=2)
     assert api._last([(measured, "unmeasured", None)]) is None
     assert api._last([(measured, "unmeasured", None), (issued, "issued", None)]) == "2026-12-03"
-
-
-def test_a_reprint_still_serves_the_issued_passport_when_the_reference_records_are_gone(production_api):  # noqa: F811
-    """«База данных»: a record named only by an issued item is deletable (history); the reprint comes from the archive and
-    the public page from the issued document — an empty reference base changes neither (L15)."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
-
-    from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
-    from app.shared.persistence import create_schema
-    client, _ = production_api
-    task, _passport, first, _instrument_row = _measured(client)
-    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    create_schema(engine)
-    sessions = sessionmaker(bind=engine, expire_on_commit=False)
-    app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)  # no record of any base
-    try:
-        again = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
-    finally:
-        _drop_refs()
-        engine.dispose()
-    assert again.status_code == 200 and again.content == first.content
