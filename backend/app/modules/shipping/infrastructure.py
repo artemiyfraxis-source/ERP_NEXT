@@ -1328,6 +1328,21 @@ class SqlAlchemyItemCorrectionRepository:
         row.version = row.version + 1
         self.session.flush()
 
+    def raised_with_acts(self, shipment_id: UUID, project_key: str, item_index: str) -> dict[str, Decimal]:
+        """ГРН акта, который эта КБ получила исправлением, → сколько из поднятого отправкой лимита пришло со штуками этого
+        акта и ещё осталось при них (ушло дальше исправлением — вычтено). Из событий исправлений в этой отправке."""
+        events = [details for details in self.session.scalars(select(AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == shipment_id,
+            AuditEventRow.event_type.in_((SHIPMENT_CORRECTED, SHIPMENT_CORRECTION_UNDONE)),
+        )) if isinstance(details, dict)]
+        found = {details["to_grn"]: Decimal("0") for details in events if details.get("to") == item_index}
+        for details in events:
+            grn = details.get("to_grn") if details.get("to") == item_index else details.get("from_grn")
+            if grn in found and item_index in (details.get("to"), details.get("from")):
+                found[grn] += sum((Decimal(amount) for project, item, amount in details.get("pack_raised") or []
+                                   if project == project_key and item == item_index), Decimal("0"))
+        return found
+
     def lock_shipments(self, shipment_ids) -> None:
         """Строки отправок под блокировкой записи до конца транзакции (по порядку id), перечитанные из базы. До замка
         отправку читали, только чтобы узнать, что запирать: сверяется версия, прочитанная под замком, — по ней и решают."""

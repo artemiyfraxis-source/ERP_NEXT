@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.production.infrastructure import SqlAlchemyPlanProjectRepository
+from app.modules.shipping import api as shipping_api
 from app.modules.production.plan import PlanProjectSnapshot
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
@@ -296,6 +297,23 @@ def test_another_database_failure_is_not_called_a_race(shown, monkeypatch):
     monkeypatch.setattr(goods_item_correction_api, "correct", broken)
     with pytest.raises(OperationalError):
         client.post(f"{URL}/preview", json=_body(client, case))
+
+
+@pytest.mark.parametrize("sqlstate", ["40P01", "40001"])
+def test_a_shipping_rollback_that_lost_the_race_is_told_to_repeat(shown, monkeypatch, sqlstate):
+    """Откат отгрузки и исправление ждали друг друга, PostgreSQL снял откат: человеку — «повторите», а не сбой сервера."""
+    client, case = shown
+
+    def killed(*_args, **_options):
+        raise OperationalError("UPDATE", {}, _Refused(sqlstate))
+
+    url, body = f"/api/shipping/shipments/{case.shipment.id}/unship", {"version": case.shipment.version, "reason": "не уехала"}
+    monkeypatch.setattr(shipping_api, "rollback_shipped", killed)
+    answer = client.post(url, json=body)
+    assert (answer.status_code, answer.json()["detail"]) == (409, "Эти данные сейчас меняет другая операция — повторите действие")
+    sqlstate = "57P01"  # сервер базы остановлен — это не гонка, прятать нельзя
+    with pytest.raises(OperationalError):
+        client.post(url, json=body)
 
 
 def test_correction_time_does_not_move_the_shipping_date(shown):

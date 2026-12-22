@@ -26,9 +26,10 @@ from app.modules.shipping.domain import FinishedGood, Shipment, ShippingValidati
 from app.modules.shipping.item_correction import shipment_title
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, require_full_access
+from app.shared.persistence import lost_race
 
 from .goods_item_correction import (
-    REASON_LIMIT, Change, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, lost_race, undo, window,
+    REASON_LIMIT, Change, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, undo, window,
 )
 
 router = APIRouter(prefix="/api/shipping/item-corrections", tags=["shipping"])

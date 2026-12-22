@@ -1,5 +1,6 @@
 """«Исправить позицию» на PostgreSQL: тот же случай 22.12.2026 с ключами, которые проверяются при COMMIT (как на сервере),
-и две сессии сразу — два исправления одного акта, исправление против отката отгрузки (кто первый — в обе стороны) и против правки коробов; миграция
+и две сессии сразу — два исправления одного акта, исправление и его отмена против отката отгрузки (кто первый — в обе
+стороны), исправление против правки коробов; миграция
 0272 вверх и вниз. Своя схема в loopback-базе erp_stock_test (CI, migrations-pg); без ERP_TEST_POSTGRES_URL пропускается."""
 
 from __future__ import annotations
@@ -30,9 +31,10 @@ from app.modules.shipping.domain import ShipmentStatus, ShippingValidationError
 from app.modules.shipping.infrastructure import (
     FinishedGoodMoveRow, FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow, SqlAlchemyShippingUnitOfWork,
 )
+from app.shared.clock import MOSCOW
 from app.shared.persistence import create_schema
 from app.workflows import goods_item_correction
-from app.workflows.goods_item_correction import correct, window
+from app.workflows.goods_item_correction import CorrectionConflict, UndoCommand, correct, undo, window
 from app.workflows.production_registry_api import _goods_by_kb
 from tests.migrations.check_seeded_downgrade import evidence
 from tests.workflows import item_correction_case
@@ -77,8 +79,8 @@ def case(database, monkeypatch):
     with database.begin() as connection:
         for statement in connection.execute(text(_DEFER)).scalars().all():
             connection.execute(text(statement))
-    # Время сервера — с поясом, как у `moscow_now`.
-    monkeypatch.setattr(item_correction_case, "DAY", item_correction_case.DAY.replace(tzinfo=UTC))
+    # Время сервера — московское, с поясом (`moscow_now`); сам PostgreSQL отдаёт его в своём поясе.
+    monkeypatch.setattr(item_correction_case, "DAY", item_correction_case.DAY.replace(tzinfo=MOSCOW))
     return real_case(database, sessionmaker(bind=database, expire_on_commit=False, class_=Session))
 
 
@@ -109,7 +111,7 @@ def _consistent(shop) -> None:
 def test_check_apply_undo_apply_on_postgresql(case):
     """Порядок репетиции на копии: проверка, запись, отмена, запись — и строки после отмены те же, что до."""
     shop = case.shop
-    before, counts = shop.rows(), shop.counts()
+    before, counts, limits = shop.rows(), shop.counts(), shop.limit_rows("КБ5", "КБ7")
     shown = shop.correct(case.wrong, "КБ5", 58, apply=False)
     assert shop.rows() == before and shop.counts() == counts
     done = shop.correct(case.wrong, "КБ5", 58, token=shown.token)
@@ -127,6 +129,8 @@ def test_check_apply_undo_apply_on_postgresql(case):
     assert shipped["КБ5"] == shipped["КБ1"]
     shop.undo(done)
     assert shop.rows() == before
+    # Разрешения упаковки — по полям: сколько, кто и когда — прежние, версия +1 за исправление и +1 за отмену.
+    assert shop.limit_rows("КБ5", "КБ7") == {item: {**row, "version": row["version"] + 2} for item, row in limits.items()}
     _consistent(shop)
     again = shop.correct(case.wrong, "КБ5", 58, key="again")
     assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((60, 60, 60), (2, 2, 2)) and again.target_grn != done.target_grn
@@ -193,10 +197,8 @@ def _corrected(shop, shipment_id, status: ShipmentStatus) -> None:
     _consistent(shop)
 
 
-def test_a_correction_first_refuses_the_shipping_rollback_that_waited(case, monkeypatch):
-    """Исправление уже держит КБ и отправку, откат «Отгружено» начат по прежней версии: ждёт и получает отказ. Записано
-    только исправление, отправка осталась закрытой."""
-    shop, shipment = case.shop, case.shipment
+def _hold_under_locks(monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """Команда исправления или отмены останавливается, когда уже держит КБ и отправку, но ещё ничего не записала."""
     reached, release = threading.Event(), threading.Event()
     real = goods_item_correction.discrepancies
 
@@ -207,6 +209,26 @@ def test_a_correction_first_refuses_the_shipping_rollback_that_waited(case, monk
         return real(*args)
 
     monkeypatch.setattr(goods_item_correction, "discrepancies", held)
+    return reached, release
+
+
+def _holding_commit(sessions, reached: threading.Event, release: threading.Event) -> SqlAlchemyShippingUnitOfWork:
+    """Единица работы отгрузки: всё записала, но транзакцию ещё держит."""
+    class Held(SqlAlchemyShippingUnitOfWork):
+        def commit(self):
+            self.session.flush()
+            reached.set()
+            release.wait(20)
+            super().commit()
+
+    return Held(sessions)
+
+
+def test_a_correction_first_refuses_the_shipping_rollback_that_waited(case, monkeypatch):
+    """Исправление уже держит КБ и отправку, откат «Отгружено» начат по прежней версии: ждёт и получает отказ. Записано
+    только исправление, отправка осталась закрытой."""
+    shop, shipment = case.shop, case.shipment
+    reached, release = _hold_under_locks(monkeypatch)
     fix = shop.command(case.wrong, "КБ5", 58, key="fix")
     back = RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "не уехала", True)
     done, refused = _after_another(lambda: correct(fix, shop.sessions, apply=True), lambda: rollback_shipped(back, shop.factory()),
@@ -220,18 +242,10 @@ def test_a_shipping_rollback_first_is_what_the_correction_then_sees(case):
     её такой. Записано и то и другое."""
     shop, shipment = case.shop, case.shipment
     reached, release = threading.Event(), threading.Event()
-
-    class Held(SqlAlchemyShippingUnitOfWork):
-        def commit(self):
-            self.session.flush()
-            reached.set()
-            release.wait(20)
-            super().commit()
-
     fix = shop.command(case.wrong, "КБ5", 58, key="fix")
     back = RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "не уехала", True)
-    rolled, done = _after_another(lambda: rollback_shipped(back, Held(shop.sessions)), lambda: correct(fix, shop.sessions, apply=True),
-                                  reached, release)
+    rolled, done = _after_another(lambda: rollback_shipped(back, _holding_commit(shop.sessions, reached, release)),
+                                  lambda: correct(fix, shop.sessions, apply=True), reached, release)
     assert rolled.status is ShipmentStatus.PACKED and type(done).__name__ == "CorrectionResult", (rolled, done)
     assert [change.before.status for change in done.shipments] == [ShipmentStatus.PACKED]
     _corrected(shop, shipment.id, ShipmentStatus.PACKED)
@@ -258,21 +272,46 @@ def test_a_correction_and_a_shipping_rollback_at_once_never_mix(case):
     _consistent(shop)
 
 
+def test_an_undo_first_refuses_the_shipping_rollback_that_waited(case, monkeypatch):
+    """Отмена исправления держит КБ и отправку, откат «Отгружено» ждёт и получает отказ: всё снова как до исправления,
+    отправка закрыта."""
+    shop, shipment = case.shop, case.shipment
+    before = shop.rows()
+    done = shop.correct(case.wrong, "КБ5", 58)
+    reached, release = _hold_under_locks(monkeypatch)
+    command = UndoCommand(done.id, done.version, "выбрали не ту КБ", HEAD, shop.tick(hours=1))
+    back = RollbackShippedCommand(shipment.id, shop.shipment(shipment.id).version, HEAD, shop.tick(), "не уехала", True)
+    undone, refused = _after_another(lambda: undo(command, shop.sessions, apply=True), lambda: rollback_shipped(back, shop.factory()),
+                                     reached, release)
+    assert getattr(undone, "undone", False) is True and isinstance(refused, (ConcurrentShippingUpdate, StaleDataError)), (undone, refused)
+    assert shop.shipment(shipment.id).status is ShipmentStatus.CLOSED and shop.rows() == before
+    assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((2, 2, 2), (60, 60, 60))
+    _consistent(shop)
+
+
+def test_a_shipping_rollback_first_refuses_the_undo_that_waited(case):
+    """Откат «Отгружено» первый: дождавшаяся отмена видит, что отправка уже не уехала, и отказывает словами — точного
+    прежнего состояния больше нет. Исправление остаётся, отправка «Упакована»."""
+    shop, shipment = case.shop, case.shipment
+    done = shop.correct(case.wrong, "КБ5", 58)
+    reached, release = threading.Event(), threading.Event()
+    command = UndoCommand(done.id, done.version, "выбрали не ту КБ", HEAD, shop.tick(hours=1))
+    back = RollbackShippedCommand(shipment.id, shop.shipment(shipment.id).version, HEAD, shop.tick(), "не уехала", True)
+    rolled, refused = _after_another(lambda: rollback_shipped(back, _holding_commit(shop.sessions, reached, release)),
+                                     lambda: undo(command, shop.sessions, apply=True), reached, release)
+    assert rolled.status is ShipmentStatus.PACKED and isinstance(refused, CorrectionConflict), (rolled, refused)
+    assert "отправка с тех пор стала «Упакована» — отменить нельзя, исправьте обратно новым исправлением" in str(refused)
+    _corrected(shop, shipment.id, ShipmentStatus.PACKED)
+    with shop.sessions() as session:
+        assert session.scalar(select(FinishedGoodsItemCorrectionRow.undone_at)) is None
+
+
 def test_boxes_changed_while_the_correction_holds_the_shipment_are_refused(case, monkeypatch):
     """Другая сессия правит короба, пока исправление уже прочитало отправку: правка ждёт и получает отказ — её короба
     составлены по прежним КБ."""
     shop, shipment = case.shop, case.shipment
     current = rollback_shipped(RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "правим короба", True), shop.factory())
-    reached, release = threading.Event(), threading.Event()
-    real = goods_item_correction.discrepancies
-
-    def held(*args):
-        if not reached.is_set():
-            reached.set()
-            release.wait(20)
-        return real(*args)
-
-    monkeypatch.setattr(goods_item_correction, "discrepancies", held)
+    reached, release = _hold_under_locks(monkeypatch)
     command = shop.command(case.wrong, "КБ5", 58, key="held")
     outcome: dict[str, object] = {}
 

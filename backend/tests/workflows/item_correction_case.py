@@ -183,6 +183,12 @@ class Shop:
         with self.sessions() as session:
             return {row.item_index: Decimal(row.quantity) for row in session.scalars(select(PackPermissionRow))}
 
+    def limit_rows(self, *items: str) -> dict[str, dict]:
+        """Строки разрешений упаковки этих КБ целиком: сколько, кто и когда разрешил, версия."""
+        with self.sessions() as session:
+            return {row.item_index: {column.name: getattr(row, column.name) for column in PackPermissionRow.__table__.columns}
+                    for row in session.scalars(select(PackPermissionRow)) if row.item_index in items}
+
     def lines(self, shipment_id: UUID, *items: str) -> dict[str, tuple[int, int, list[tuple[str, int]]]]:
         """КБ → (заказано, набрано, партии ГРН)."""
         return {line.item_index: (int(line.requested), int(line.picked), [(lot.grn, int(lot.quantity)) for lot in line.lots])

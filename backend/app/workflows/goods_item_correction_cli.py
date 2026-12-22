@@ -10,7 +10,9 @@
 показывает обе КБ, строки и короба отправок до и после, лимиты, ходы журнала ГП и события — и ничего не пишет.
 Приёмку находят по `--receipt-date` или по её ГРН (`--grn`). Короба — с последнего к первому или названные:
 `--boxes 5=15,6=15,7=14,8=14` (отправка одна или `--shipment PL…`). Повтор `--apply` с теми же числами второй раз не
-пишет; отменили именно это исправление — та же команда исправляет заново (новым актом и новым ГРН).
+пишет; отменили именно это исправление — та же команда исправляет заново (новым актом и новым ГРН). Нужно исправить ещё
+столько же штук того же акта на ту же КБ — назовите другую причину: с прежней это повтор. Приёмок в этот день было
+несколько, даже если в одной уже ничего не осталось, — команда просит `--grn`, а не выбирает сама.
 
 Выход: 0 — сделано или проверка прошла, 1 — отказ словами (ничего не записано), 2 — неверные параметры."""
 
@@ -41,11 +43,12 @@ from app.modules.shipping.infrastructure import (
 from app.modules.shipping.item_correction import plain, shipment_title
 from app.shared.clock import moscow_now
 from app.shared.identity import Actor
+from app.shared.persistence import lost_race
 from app.shared.project_number import normalize_project_number
 
 from .goods_item_correction import (
     EVENT, UNDO_EVENT, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, correction_id,
-    good_by_index, lost_race, recorded, undo, window,
+    good_by_index, recorded, undo, window,
 )
 
 CHECKER = Actor(id=UUID(int=0), name="Проверка без записи", department="ERP")
@@ -54,6 +57,9 @@ EVENT_TITLES = {
     EVENT: "позиция исправлена", UNDO_EVENT: "исправление позиции отменено",
     SHIPMENT_CORRECTED: "позиция исправлена в отправке", SHIPMENT_CORRECTION_UNDONE: "исправление отменено в отправке",
 }
+
+
+SECOND_ONE = "Нужно исправить ещё столько же штук этого акта — та же команда с другой причиной (--reason)."
 
 
 class Usage(ValueError):
@@ -96,14 +102,14 @@ def person(session: Session, wanted: str) -> Actor:
 
 
 def receipt(session: Session, source: FinishedGood, day: date | None, grn: str) -> AcceptanceAct:
-    """Акт приёмки КБ, в котором остались штуки: по дате приёмки или ГРН; несколько — просим уточнить."""
+    """Акт приёмки КБ по дате или ГРН; несколько — просим уточнить. Считаются и акты, где штук уже не осталось: иначе
+    повтор команды после исправления взял бы следующую приёмку того же дня и исправил ещё раз."""
     acts = SqlAlchemyFinishedGoodsRepository(session).acts([source.id]).get(source.id, ())
     found = [act for act in acts if (not grn or act.grn == grn) and (day is None or act.received_at == day)]
-    left = [act for act in found if act.net > 0] or found
-    if len(left) == 1:
-        return left[0]
-    shown = "; ".join(f"{act.grn} от {act.received_at:%d.%m.%Y} — {plain(act.net)} {source.unit}" for act in (left or acts)) or "актов нет"
-    raise Usage(f"{source.item_index}: {'приёмок несколько' if left else 'такой приёмки нет'}, укажите --grn ({shown})")
+    if len(found) == 1:
+        return found[0]
+    shown = "; ".join(f"{act.grn} от {act.received_at:%d.%m.%Y} — {plain(act.net)} {source.unit}" for act in (found or acts)) or "актов нет"
+    raise Usage(f"{source.item_index}: {'приёмок несколько' if found else 'такой приёмки нет'}, укажите --grn ({shown})")
 
 
 def places_of(seen: CorrectionWindow, boxes: dict[int, Decimal], shipment: str) -> tuple[Share, ...] | None:
@@ -267,10 +273,12 @@ def run(args: argparse.Namespace, sessions: Callable[[], Session]) -> str:
             key = _key(session, act, target, quantity, " ".join(args.reason.split()), boxes, args.shipment or "")
     if args.undo:
         return report(undo(UndoCommand(UUID(args.undo), version, args.reason, actor, now), sessions, apply=args.apply))
-    # Повтор записанной команды — ответ из записи: её короба прежней КБ уже не держат, искать их нельзя.
-    done = recorded(correction_id(key), sessions) if args.apply else None
+    # Повтор записанной команды — ответ из записи: её короба прежней КБ уже не держат, искать их нельзя. Проверка говорит
+    # то же, что ответит запись, а не показывает перенос, которого не будет.
+    done = recorded(correction_id(key), sessions)
     if done is not None:
-        return report(done)
+        head = "" if args.apply else "Проверка: такое исправление уже записано — повтор ничего не изменит.\n"
+        return f"{head}{report(done)}\n\n{SECOND_ONE}"
     places = places_of(window(act.grn, sessions), boxes, args.shipment or "")
     return report(correct(CorrectCommand(
         grn=act.grn, to_good_id=target.id, quantity=quantity, reason=args.reason, actor=actor, now=now,

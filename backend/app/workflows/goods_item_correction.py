@@ -36,9 +36,7 @@ from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
@@ -78,7 +76,6 @@ REASON_LIMIT = 1000
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
 UPD_NOTE = "УПД — вложенный файл, не меняется: проверьте его"
-RETRY_SQLSTATES = {"40P01", "40001"}  # deadlock_detected, serialization_failure
 
 
 class CorrectionConflict(ShippingConflict):
@@ -92,16 +89,6 @@ class CorrectionStale(ConcurrentShippingUpdate):
 
 class CorrectionBroken(CorrectionConflict):
     """Сверка после записи не сошлась — транзакция откачена целиком."""
-
-
-def lost_race(error: Exception) -> bool:
-    """Две операции сразу, и эту остановила сама база: уникальность, версия строки или взаимная блокировка. Ничего не
-    записано, повтор поможет."""
-    if isinstance(error, (IntegrityError, StaleDataError)):
-        return True
-    origin = getattr(error, "orig", None)
-    return isinstance(error, DBAPIError) and (
-        getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)) in RETRY_SQLSTATES
 
 
 class _UnitOfWork:
@@ -474,6 +461,7 @@ def _correct(session: Session, command: CorrectCommand, operation_id: UUID, appl
         return _replayed(uow, done, command)
     before = _locate(uow, grn, source_id)
     source, act, target = before.source, before.act, uow.goods.get(wanted.id)
+    check_pair(source, target)  # проект и единица — ещё раз, уже под замком
     if {holding.shipment.id for holding in before.held} != {holding.shipment.id for holding in found.held}:
         raise CorrectionStale("Отправки с этими штуками изменились — обновите окно")
     if not act.released:
@@ -550,7 +538,7 @@ def _correct(session: Session, command: CorrectCommand, operation_id: UUID, appl
         actor_id=command.actor.id, created_at=command.now,
     ), [(share.shipment_id, share.quantity) for share in allocation.shipments])
     events = _write_events(uow, operation_id, command.actor, command.now, reason, source, target, act.grn, new_act.grn,
-                           allocation, changes, _raised(uow, project_key, source, target, allocation, limits), undo=False)
+                           allocation, changes, _raised(uow, project_key, source, target, act.grn, allocation, limits), undo=False)
     warnings, left = _warnings(session, uow, source, source_after, target, target_after, allocation, changes, command.now)
     if left is not None:
         publish_shipped_out(target_after, left.shipment, command.actor, command.now, uow, at=left.at)
@@ -640,17 +628,22 @@ def _limit_event(uow: _UnitOfWork, project_key: str, item_index: str, before: De
 
 
 def _raised(
-    uow: _UnitOfWork, project_key: str, source: FinishedGood, target: FinishedGood, allocation: Allocation,
+    uow: _UnitOfWork, project_key: str, source: FinishedGood, target: FinishedGood, grn: str, allocation: Allocation,
     limits: dict[UUID, PackPermission | None],
 ) -> dict[UUID, list[list[str]]]:
     """Насколько каждая отправка подняла лимиты упаковки — переходит вместе со штуками [[проект, КБ, ± штук]]: иначе
     отмена этой отправки отдала бы чужое (`shipping.application._return_raised`). Разрешение, которое на эти штуки дал
     человек, отправка не поднимала — после её отмены оно остаётся у верной КБ. У прежней КБ лимита не было — верной его
-    подняло само исправление под эту отправку, и отмена отправки его отдаёт."""
+    подняло само исправление под эту отправку, и отмена отправки его отдаёт.
+
+    Поднятое считается по акту `grn`: штуки, пришедшие исправлением, уносят дальше ровно то, с чем пришли, а поднятое под
+    собственные штуки КБ остаётся у неё — исправили туда и обратно, и лимиты снова у тех, чьи были."""
     found = {}
     for share in allocation.shipments:
-        raised = sum((Decimal(amount) for project, item, amount in uow.shipments.pack_raises(share.shipment_id)
-                      if project == project_key and item == source.item_index), ZERO)
+        came_with = uow.corrections.raised_with_acts(share.shipment_id, project_key, source.item_index)
+        raised = came_with[grn] if grn in came_with else sum((
+            Decimal(amount) for project, item, amount in uow.shipments.pack_raises(share.shipment_id)
+            if project == project_key and item == source.item_index), ZERO) - sum(came_with.values(), ZERO)
         given = min(share.quantity, max(raised, ZERO))
         came = given if limits[source.id] is not None else share.quantity
         found[share.shipment_id] = [
@@ -1056,5 +1049,5 @@ def good_by_index(session: Session, project: str, item_index: str) -> FinishedGo
 __all__ = [
     "Change", "CorrectCommand", "CorrectionBroken", "CorrectionConflict", "CorrectionRefused", "CorrectionResult",
     "CorrectionStale", "CorrectionWindow", "Share", "UndoCommand", "correct", "correction_id", "discrepancies",
-    "good_by_index", "lost_race", "recorded", "undo", "window",
+    "good_by_index", "recorded", "undo", "window",
 ]

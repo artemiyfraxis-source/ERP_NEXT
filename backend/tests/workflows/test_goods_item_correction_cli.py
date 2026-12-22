@@ -143,6 +143,44 @@ def test_undoing_another_correction_does_not_let_a_repeat_write_twice(case, caps
     assert case.shop.counters("КБ6") == (20, 20, 20) and len(_corrections(case)) == 3 and case.shop.broken() == {}
 
 
+def test_a_later_receipt_of_the_same_day_is_not_taken_by_a_repeat(case, capsys):
+    """Акт исправили целиком, потом в тот же день приняли ещё столько же КБ7. Прежняя команда просит `--grn`, а не берёт
+    новую приёмку: второй раз ничего не уходит."""
+    from tests.workflows.item_correction_case import DAY
+
+    shop = case.shop
+    assert _run(capsys, *BASE, "--apply", "--actor", ACTOR)[0] == 0
+    shop.clock = DAY.replace(day=15, hour=20)
+    shop.accept(("КБ7", 58))
+    later = shop.acts("КБ7")[-1]
+    assert (later.received_at.isoformat(), int(later.net)) == ("2026-12-15", 58)
+    before = shop.rows()
+    code, out, err = _run(capsys, *BASE, "--apply", "--actor", ACTOR)
+    assert (code, out) == (2, "") and "приёмок несколько, укажите --grn" in err
+    assert f"{case.wrong} от 15.12.2026 — 0 шт" in err and f"{later.grn} от 15.12.2026 — 58 шт" in err
+    assert shop.rows() == before and len(_corrections(case)) == 1
+    # С номером акта — тот же повтор, что и был.
+    code, out, _ = _run(capsys, *BASE, "--grn", case.wrong, "--apply", "--actor", ACTOR)
+    assert code == 0 and out.startswith("Уже записано раньше") and len(_corrections(case)) == 1
+
+
+def test_a_second_identical_correction_is_named_a_repeat_before_it_is_written(case, capsys):
+    """Проверка не обещает переноса, которого запись не сделает, и говорит, как исправить ещё столько же."""
+    twenty = ("--project", PROJECT, "--from", "КБ7", "--to", "КБ5", "--quantity", "20", "--receipt-date", "2026-12-15", "--reason")
+    assert _run(capsys, *twenty, "первые двадцать", "--apply", "--actor", ACTOR)[0] == 0
+    before = case.shop.rows()
+    hint = "Нужно исправить ещё столько же штук этого акта — та же команда с другой причиной (--reason)."
+    code, out, _ = _run(capsys, *twenty, "первые двадцать", "--dry-run")
+    assert code == 0 and out.startswith("Проверка: такое исправление уже записано — повтор ничего не изменит.") and out.strip().endswith(hint)
+    code, out, _ = _run(capsys, *twenty, "первые двадцать", "--apply", "--actor", ACTOR)
+    assert code == 0 and out.startswith("Уже записано раньше — повтор ничего не изменил.") and out.strip().endswith(hint)
+    assert case.shop.rows() == before and case.shop.counters("КБ5") == (22, 22, 22)
+    code, out, _ = _run(capsys, *twenty, "ещё двадцать", "--dry-run")
+    assert code == 0 and out.startswith("Проверка: ничего не записано.") and "принято 22 → 42" in out
+    assert _run(capsys, *twenty, "ещё двадцать", "--apply", "--actor", ACTOR)[1].startswith("Записано.")
+    assert case.shop.counters("КБ5") == (42, 42, 42) and case.shop.broken() == {}
+
+
 def test_the_integrity_command_names_every_finished_goods_finding(case, capsys, monkeypatch):
     """`python -m app.db_integrity goods`: 0 — сходится, 1 — расхождения словами, 2 — нет базы. Каждую проверку портим
     одной строкой мимо команд приложения."""

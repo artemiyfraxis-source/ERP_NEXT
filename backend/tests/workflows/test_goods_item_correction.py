@@ -10,7 +10,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, delete, event, func, select
+from sqlalchemy import create_engine, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -204,6 +204,22 @@ def test_undo_returns_every_row_exactly_and_only_once(case):
     with pytest.raises(CorrectionConflict, match="уже отменено"):
         shop.undo(done, reason="другая причина")
     assert _everything(shop.sessions) == everything
+
+
+def test_undo_returns_both_packing_permissions_field_by_field(case):
+    """Разрешения упаковки обеих КБ после отмены — те же: сколько, кто и когда разрешил. Отличается одна версия: +1 за
+    исправление и +1 за отмену."""
+    shop = case.shop
+    before = shop.limit_rows("КБ5", "КБ7")
+    assert {item: int(row["quantity"]) for item, row in before.items()} == {"КБ5": 2, "КБ7": 60}
+    done = shop.correct(case.wrong, "КБ5", 58)
+    corrected = shop.limit_rows("КБ5", "КБ7")
+    assert {item: (int(row["quantity"]), row["updated_by"]) for item, row in corrected.items()} == {
+        "КБ5": (60, HEAD.name), "КБ7": (2, HEAD.name)}
+    shop.undo(done)
+    after = shop.limit_rows("КБ5", "КБ7")
+    for item in ("КБ5", "КБ7"):
+        assert after[item] == {**before[item], "version": before[item]["version"] + 2}, item
 
 
 def test_a_repeated_undo_answers_with_the_undo_itself(case):
@@ -442,6 +458,39 @@ def test_a_permission_given_by_a_person_outlives_the_cancelled_shipment(shop):
     assert shop.limits() == {"КБ5": 60, "КБ7": 2}
     shop.cancel(shipment)
     assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((60, 0, 0), (2, 0, 0), {"КБ5": 60, "КБ7": 2})
+
+
+@pytest.mark.parametrize(("allowed", "after_cancel"), [
+    ({"КБ7": 60}, {"КБ5": 0, "КБ7": 60}),  # 60 КБ7 разрешил человек, 2 КБ5 подняла отправка
+    ({"КБ5": 2}, {"КБ5": 2, "КБ7": 0}),  # наоборот: 2 КБ5 разрешил человек, 60 КБ7 подняла отправка
+])
+def test_corrected_there_and_back_every_limit_is_with_its_own_kb(shop, allowed, after_cancel):
+    """58 шт исправили на КБ5 и обратно новым исправлением, отправку отменили: поднятое отправкой уходит с той КБ, под чьи
+    штуки его подняли, а разрешение человека остаётся."""
+    shop.accept(("КБ5", 2), ("КБ7", 60))
+    shop.allow(allowed)
+    shipment = shop.pack(("КБ5", 2), ("КБ7", 60))
+    there = shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    assert shop.limits() == {"КБ5": 60, "КБ7": 2}
+    shop.correct(there.target_grn, "КБ7", 58, key="back", reason="всё-таки КБ7")
+    assert shop.limits() == {"КБ5": 2, "КБ7": 60}
+    shop.cancel(shipment)
+    assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((2, 0, 0), (60, 0, 0), after_cancel)
+    assert shop.broken() == {}
+
+
+def test_part_of_what_came_with_a_correction_goes_on_with_its_pieces(shop):
+    """КБ7 → КБ5 → КБ6: дальше уходит часть пришедших штук, и с ней — её часть поднятого отправкой. По одной штуке КБ5 и
+    КБ6 разрешил человек — это остаётся."""
+    shop.register("КБ6", 60)
+    shop.accept(("КБ7", 60))
+    shop.allow({"КБ5": 1, "КБ6": 1})
+    shipment = shop.pack(("КБ7", 60))
+    first = shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    shop.correct(first.target_grn, "КБ6", 20, key="onward")
+    assert shop.limits() == {"КБ5": 39, "КБ6": 21, "КБ7": 2}
+    shop.cancel(shipment)
+    assert shop.limits() == {"КБ5": 1, "КБ6": 1, "КБ7": 0} and shop.broken() == {}
 
 
 def test_a_limit_the_correction_itself_raised_goes_with_the_shipment(shop):
@@ -711,6 +760,29 @@ def test_a_preview_older_than_the_data_is_stale(shop):
     assert shop.counters("КБ5") == (0, 0, 0) and shop.shipment(shipment.id) == changed
     shop.correct(grn, "КБ5", 10, token=shop.correct(grn, "КБ5", 10, apply=False).token)
     assert shop.counters("КБ5") == (10, 6, 0)
+
+
+@pytest.mark.parametrize(("change", "words"), [
+    ({"unit": "м"}, "количество не переносится"), ({"project": "901К.1", "project_key": "901К.1"}, "внутри одного проекта"),
+])
+def test_the_pair_is_checked_again_once_it_is_locked(shop, monkeypatch, change, words):
+    """КБ сменили единицу или проект, пока команда ждала замок: проверка пары повторяется по перечитанному."""
+    from app.workflows.goods_item_correction import _UnitOfWork
+
+    shop.accept(("КБ7", 10))
+    [act] = shop.acts("КБ7")
+    real = _UnitOfWork.lock
+
+    def after_somebody(self, projects, good_ids, shipment_ids):
+        self.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ5").values(**change))
+        self.session.expire_all()
+        return real(self, projects, good_ids, shipment_ids)
+
+    monkeypatch.setattr(_UnitOfWork, "lock", after_somebody)
+    with pytest.raises(CorrectionRefused, match=words):
+        shop.correct(act.grn, "КБ5", 10)
+    monkeypatch.undo()
+    assert shop.counters("КБ7") == (10, 0, 0) and shop.get("КБ5").unit == "шт"
 
 
 def test_undo_refuses_once_the_pieces_went_on_and_a_correction_back_works(shop):

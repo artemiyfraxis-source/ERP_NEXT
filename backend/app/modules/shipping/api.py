@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.clock import moscow_now
@@ -18,6 +18,7 @@ from app.shared.http_auth import (
     Principal, require_full_access, require_section, section_allowed, shipping_manager_principal, shipping_view_principal,
     shipping_warehouse_principal,
 )
+from app.shared.persistence import lost_race
 from app.shared.stored_files import decode_upload, file_response
 
 from app.workflows.ship_no_upd import ApproveNoUpd, NoUpdRefused, approve_shipment_without_upd, client_key, no_upd_approvers
@@ -533,6 +534,11 @@ def _run(operation, *, structured_beyond_order: bool = False):
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите данные") from error
+    except DBAPIError as error:
+        # PostgreSQL снял одну из двух операций, ждавших друг друга (40P01 / 40001): она откачена целиком, повтор поможет.
+        if not lost_race(error):
+            raise
+        raise HTTPException(status_code=409, detail="Эти данные сейчас меняет другая операция — повторите действие") from error
 
 
 @router.get("/goods")
