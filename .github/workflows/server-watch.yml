@@ -1,0 +1,31 @@
+# Off-server watch of the shop ERP: every 30 minutes a GitHub-hosted runner asks the server's public address whether it
+# is alive and reads the LAN listener's status file (scripts/ops/server-watch.mjs). A failed run makes GitHub send mail.
+# Never on our own runners: they live on the watched server. Setup, once: repository variable ERP_WATCH_URL
+# (`gh variable set ERP_WATCH_URL --body https://<server>`); without it the run is green and only says so.
+# Manual run: Actions → Проверка сервера → Run workflow.
+name: Проверка сервера
+
+on:
+  schedule:
+    # Every 30 minutes, off the top of the hour, where GitHub delays and drops scheduled runs most.
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Сервер и локальная сеть
+        env:
+          ERP_WATCH_URL: ${{ vars.ERP_WATCH_URL }}
+        run: node scripts/ops/server-watch.mjs
