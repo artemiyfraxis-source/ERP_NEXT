@@ -1,0 +1,376 @@
+{
+ "rotorOff": {
+  "tab": "inter",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Кабель USB 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "Кабель USB 4x0,1",
+    "art": "Кабель USB 4x0,1",
+    "qty": 1,
+    "length": 180,
+    "cores": 4
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": false,
+   "b": false,
+   "lenA": "",
+   "lenB": ""
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "CUT_WIRE+2strip",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "4",
+     "b": true,
+     "lenB": "4"
+    }
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCableA1",
+    "templateId": "STRIP_CABLE_usb_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 1
+   },
+   {
+    "type": "solderConn",
+    "opKey": "solderConnA1",
+    "templateId": "SDR_USB_A_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "USB-AM",
+     "connName": "USB-AM",
+     "termArt": "",
+     "termName": "",
+     "sdrTmpl": "SDR_USB_A_2.0",
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCableB1",
+    "templateId": "STRIP_CABLE_usb_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 1
+   },
+   {
+    "type": "solderConn",
+    "opKey": "solderConnB1",
+    "templateId": "SDR_USB_A_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "USB-AF",
+     "connName": "USB-AF",
+     "termArt": "",
+     "termName": "",
+     "sdrTmpl": "SDR_USB_A_2.0",
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     }
+    ],
+    "wireSources": [
+     "USB-AM"
+    ]
+   }
+  ]
+ },
+ "mixedWire": {
+  "tab": "inter",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Кабель USB 180мм",
+  "partQty": 10,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "Кабель USB 4x0,1",
+    "art": "Кабель USB 4x0,1",
+    "qty": 1,
+    "length": 180,
+    "cores": 4
+   },
+   {
+    "name": "МГТФ 0,12 красный",
+    "art": "МГТФ 0,12 красный",
+    "qty": 1,
+    "length": 180
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0,
+    1
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0,
+    1
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": false,
+   "b": false,
+   "lenA": "",
+   "lenB": ""
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "CUT_COAX+2strip",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "15",
+     "b": true,
+     "lenB": "10"
+    },
+    "cardWant": "CUT_CABLE+2strip"
+   },
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire1",
+    "templateId": "CUT_WIRE+2strip",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "wires": [
+     {
+      "name": "МГТФ 0,12 красный",
+      "art": "МГТФ 0,12 красный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "4",
+     "b": true,
+     "lenB": "4"
+    }
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCoresA1",
+    "templateId": "STRIP_CABLE_usb_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 4,
+    "strip": {
+     "a": true,
+     "lenA": "",
+     "b": false,
+     "lenB": "",
+     "coreA": "4"
+    }
+   },
+   {
+    "type": "solderConn",
+    "opKey": "solderConnA1",
+    "templateId": "SDR_USB_A_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "side": "A",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "USB-AM",
+     "connName": "USB-AM",
+     "termArt": "",
+     "termName": "",
+     "sdrTmpl": "SDR_USB_A_2.0",
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     },
+     {
+      "name": "МГТФ 0,12 красный",
+      "art": "МГТФ 0,12 красный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "",
+     ""
+    ]
+   },
+   {
+    "type": "stripCable",
+    "opKey": "stripCoresB1",
+    "templateId": "STRIP_CABLE_usb_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 4,
+    "strip": {
+     "a": false,
+     "lenA": "",
+     "b": true,
+     "lenB": "",
+     "coreB": "4"
+    }
+   },
+   {
+    "type": "solderConn",
+    "opKey": "solderConnB1",
+    "templateId": "SDR_USB_A_2.0",
+    "opNum": "",
+    "tPrep": "",
+    "tOp": "",
+    "tMachine": "",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "USB-AF",
+     "connName": "USB-AF",
+     "termArt": "",
+     "termName": "",
+     "sdrTmpl": "SDR_USB_A_2.0",
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": ""
+    },
+    "wires": [
+     {
+      "name": "Кабель USB 4x0,1",
+      "art": "Кабель USB 4x0,1",
+      "qty": 1,
+      "length": 180,
+      "cores": 4
+     },
+     {
+      "name": "МГТФ 0,12 красный",
+      "art": "МГТФ 0,12 красный",
+      "qty": 1,
+      "length": 180
+     }
+    ],
+    "wireSources": [
+     "USB-AM",
+     "USB-AM"
+    ]
+   }
+  ]
+ }
+}

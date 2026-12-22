@@ -1971,12 +1971,20 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (byName > 1) return byName;
     return rec && rec.cores > 1 ? rec.cores : byName;
   }
-  /** Паяный USB-разъём на кабеле в оболочке: жилы зачищает своя операция, и длина у неё — диапазон «3–4 мм» (владелец 26.10; seedUsbStrip_).
-   *  Диапазон принимает только это поле формы: остальные длины уходят станку или в расчёт — там нужно одно число. */
-  const usbCores_ = (e: Endpoint) => e.method === "solder" && !!e.connId && /^SDR_USB_/.test(e.sdrTmpl || "")
+  /** Паяный USB-разъём, к которому идёт кабель в оболочке: засев даёт концу 15 / 10 мм оболочки и «3–4 мм» жил (владелец 26.10; seedUsbStrip_). */
+  const usbEnd_ = (e: Endpoint) => e.method === "solder" && !!e.connId && /^SDR_USB_/.test(e.sdrTmpl || "")
     && activeWires_().some((w) => isJacketedCable_(w) && routedWireIdxs_(e).includes(w.idx));
-  /** Зачистка паяного конца; диапазон — записью засева, как бы его ни набрали. */
-  const solderStripMm_ = (e: Endpoint) => { const own = (e.solderStrip || "").trim(); return numberRange_(own) || own || DEFAULT_LEN_MM_; };
+  /** Зачистка этого конца — вправе быть диапазоном: резка берёт только оболочку (роторный станок), а жилы ВСЕХ проводов конца зачищает своя
+   *  операция. Без роторного станка и у отдельного провода на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
+  const usbCores_ = (e: Endpoint) => S.rotor && usbEnd_(e)
+    && activeWires_().every((w) => isJacketedCable_(w) || !routedWireIdxs_(e).includes(w.idx));
+  /** Зачистка паяного конца, как её показывает поле и берёт сборка: диапазон — записью засева, как бы его ни набрали; когда нужно одно число —
+   *  большее из диапазона, как в резах 07.12 («5–6» под наконечник → 6): 4 мм — в тех же «3–4 мм» владельца. */
+  const solderStripText_ = (e: Endpoint) => {
+    const range = usbEnd_(e) ? numberRange_(e.solderStrip) : "";
+    return !range ? e.solderStrip || "" : usbCores_(e) ? range : range.split("–")[1];
+  };
+  const solderStripMm_ = (e: Endpoint) => solderStripText_(e).trim() || DEFAULT_LEN_MM_;
   /** Коаксиальный кабель (G4, правила 3): запись в списке «Коаксиальные» БД.ПРОВ или марка «РК 50-…», «RG…» в составе.
    *  По этим правилам он — кабель в оболочке с экраном (оплёткой): резка с разделкой на роторе, оплётка своей операцией. */
   function isCoaxWire_(w: WireEntry) {
@@ -6646,7 +6654,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const name = endKey_(ep);
         if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
         else {
-          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, ep.solderStrip, usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
+          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
           if (!ep.tutOff) add(`Длина ТУТ ${name}`, ep.tutLen);
         }
         if (ep.shrinkOn) add(`Длина термоусадки поверх разъёма ${name}`, ep.shrinkLen);
@@ -6890,7 +6898,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
-    cableRecOf_, cableSimilarOf_, usbCores_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
+    cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
@@ -7080,7 +7088,7 @@ export function seedUsbStrip_(D: GenData, S: GenState): GenState {
   let changed = false;
   const endpoints = S.endpoints.map((e) => {
     const conn = e.method === "solder" && e.connId ? g.getCompById(e.connId) : null;
-    if (!conn || !g.usbCores_(e)) return e;
+    if (!conn || !g.usbEnd_(e)) return e;
     const jacket = e.jacket || usbJacketMm_(conn.art, conn.title);
     if (!jacket) return e; // USB-C и разъём без признака пола — прежние размеры
     const next = { ...e, jacket, solderStrip: e.solderStrip || USB_CORE_STRIP_ };
