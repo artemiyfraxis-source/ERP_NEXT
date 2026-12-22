@@ -392,11 +392,10 @@ def declared_turns(snapshot: dict, details: dict) -> dict[tuple[int, str], bool]
 
 
 def side_view(rf: RfDetails | None, port: int, reversed_: bool | None) -> dict:
-    """What the window says of an adapter on a port: `turnable` — it can stand either way, the operator says how;
-    `side_to_port` — its side (1 — the marked one, toward port 1 when it was measured) that faces the VNA port: None — not
-    said, or its connectors tell by themselves."""
-    can = turnable(rf)
-    return dict(turnable=can, side_to_port=cable_side(port, reversed_) if can and reversed_ is not None else None)
+    """What the window says of an adapter on a port: `turnable` — it can stand either way, so only a person can say how;
+    `side_to_port` — its side (1 — the marked one, toward port 1 when it was measured) that faces the VNA port, None — not
+    said."""
+    return dict(turnable=turnable(rf), side_to_port=cable_side(port, reversed_) if reversed_ is not None else None)
 
 
 def declared_orientation(uow, snapshot: dict) -> dict[str, bool]:
@@ -809,7 +808,8 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
             views.append(dict(order=order, instrument_id=link.instrument_id,
                               number=card.inventory_number if card else "", name=card.name if card else "",
                               **_ident(card), text=" – ".join(_face_text(f) for f in faces if f[0]),
-                              reversed=link.reversed, **side_view(rf, port, link.reversed),
+                              reversed=link.reversed,   # an adapter that can stand one way only: its connectors tell, not the word
+                              **side_view(rf, port, link.reversed if turnable(rf) else None),
                               source=link.source, set_at=_when(link.set_at),
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
                               status=(asdict(link_status(adapter, top, today))
