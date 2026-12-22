@@ -153,14 +153,14 @@
 .qcb-rework td.cellact .in { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .qcb-rework tr.quiet > td { color: var(--muted-foreground); }
 .qcb-rework .qcr-elsewhere { font-size: 12px; }
-@media (max-width: 640px) { .qcb-rework :is(th, td):first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
+@media (max-width: 640px) { .qcb-rework th:first-child, .qcb-rework td:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
 /* Окна доработки: список изделий с отметкой, скан, итог «сдаётся k из n». */
 .qcr-picks { border: 1px solid var(--border); border-radius: 8px; overflow: auto; }
 .qcr-picks table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .qcr-picks th { height: 30px; padding: 0 8px; text-align: left; font-size: 12px; font-weight: 600; color: var(--table-head-fg); background: var(--table-head); }
 .qcr-picks td { height: 32px; padding: 0 8px; border-top: 1px solid var(--sheet-line); }
-.qcr-picks :is(th, td).num { text-align: right; }
-.qcr-picks :is(th, td).chk { width: 32px; }
+.qcr-picks th.num, .qcr-picks td.num { text-align: right; }
+.qcr-picks th.chk, .qcr-picks td.chk { width: 32px; }
 .qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
 .qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcr-picks input[type=checkbox] { width: auto; margin: 0; }
@@ -186,7 +186,7 @@
   .qcr-window > .manual-stock-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
   .qcr-window > .manual-stock-head .qc-window-head { grid-row: 2; grid-column: 1 / -1; margin: 0; text-align: left; font-size: 14px; }
   .qcr-boxes thead { display: none; }
-  .qcr-boxes :is(table, tbody, tr) { display: block; }
+  .qcr-boxes table, .qcr-boxes tbody, .qcr-boxes tr { display: block; }
   .qcr-boxes tr { padding: 8px; border-top: 1px solid var(--sheet-line); }
   .qcr-boxes tr:first-child { border-top: 0; }
   .qcr-picks.qcr-boxes td, .qcr-picks.qcr-boxes td.num, .qcr-picks.qcr-boxes td.act, .qcr-picks.qcr-boxes td.qcr-numbers { display: flex; justify-content: space-between; gap: 12px; width: auto; max-width: none; height: auto; padding: 4px 0;
@@ -195,10 +195,11 @@
   .qcr-boxes td.act button { flex: 1; min-height: 44px; }
 }
 /* Планшет 1024: таблица «Доработка» помещается целиком, вместе с «Исправить…». */
-@media (max-width: 1100px) { .qcb-rework :is(th, td):not(:first-child) { padding-left: 4px; padding-right: 4px; } }
+@media (max-width: 1100px) { .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; } }
 @media (pointer: coarse) { .qcr-picks td { height: 44px; } }
 
-/* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок. */
+/* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок.
+   Селекторы — без `:is()`: сборка дублирует его как `:-webkit-any()`, у того вес класса, и правила телефона ниже проигрывали. */
 .mo-rework { min-width: 0; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--card); overflow: hidden; }
 .mo-rework > h2 { margin: 0; padding: 8px 12px; font-size: 16px; font-weight: 600; background: var(--warn-soft); border-bottom: 1px solid var(--warn-border); }
 .mo-rework > h2 b { color: var(--tone-warn); font-variant-numeric: tabular-nums; }
@@ -206,15 +207,15 @@
 .mo-rework th { padding: 6px 12px; font-size: 12px; font-weight: 500; text-align: left; color: var(--table-head-fg); background: var(--table-head); border-bottom: 1px solid var(--border); }
 .mo-rework td { height: 44px; padding: 4px 12px; white-space: normal; border-bottom: 1px solid var(--border); }
 .mo-rework tbody tr:last-child td { border-bottom: 0; }
-.mo-rework :is(th, td).num { text-align: right; white-space: nowrap; }
+.mo-rework th.num, .mo-rework td.num { text-align: right; white-space: nowrap; }
 .mo-rework .rw-no { font-weight: 600; white-space: nowrap; }
 .mo-rework .rw-why { width: 30%; overflow-wrap: anywhere; }
 .mo-rework .rw-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .mo-rework .rw-cell b { min-width: 2ch; }
-@media (max-width: 1100px) { .mo-rework :is(th, td) { padding-left: 8px; padding-right: 8px; } .mo-rework .rw-why { width: 20%; } }
+@media (max-width: 1100px) { .mo-rework th, .mo-rework td { padding-left: 8px; padding-right: 8px; } .mo-rework .rw-why { width: 20%; } }
 @media (max-width: 760px) {
   .mo-rework thead { display: none; }
-  .mo-rework :is(table, tbody, tr, td) { display: block; width: auto; }
+  .mo-rework table, .mo-rework tbody, .mo-rework tr, .mo-rework td { display: block; width: auto; }
   .mo-rework tbody tr { padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .mo-rework tbody tr:last-child { border-bottom: 0; }
   .mo-rework td, .mo-rework td.num, .mo-rework .rw-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: auto; height: auto; padding: 4px 0; border: 0; text-align: left; white-space: normal; }
