@@ -5,7 +5,7 @@ import { rangeDays } from "./masterBoardModel";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 import { ResourceGantt, type ResourceGanttProps } from "./ResourceGantt";
 
-const NOW = new Date("2026-12-07T14:20:00").getTime();
+const NOW = new Date("2026-12-07T14:20:00+01:00").getTime();
 const people: ProductionOperator[] = [
   { id: "p1", name: "Иванов Иван", site: "ЦАР" },
   { id: "p2", name: "Петров Пётр", site: "ЦАР" },
@@ -116,7 +116,7 @@ describe("Гант по людям", () => {
     const running = operation({ id: "o4", position: 4, stage: "Маркировка", operator_ids: ["p1"], planned_start: "2026-12-07T13:00:00", planned_finish: "2026-12-07T16:00:00",
       shares: [share("p1", "2026-12-07T13:00:00", "2026-12-07T16:00:00", { started_at: "2026-12-07T13:05:00" })] });
     const ghost = { key: "k", taskId: null, techcardId: "t", position: 1, isNew: true, operatorId: "p2", operatorName: "Петров Пётр", quantity: null,
-      start: new Date("2026-12-09T09:00:00").getTime(), finish: new Date("2026-12-09T12:00:00").getTime() };
+      start: new Date("2026-12-09T09:00:00+01:00").getTime(), finish: new Date("2026-12-09T12:00:00+01:00").getTime() };
     render(<ResourceGantt {...props({ tasks: [task("2", "BBB", [late, finished, running])], ghosts: [ghost] })} />);
     expect(screen.getByRole("button", { name: /Пайка/ })).toHaveClass("late");
     expect(screen.getByRole("button", { name: /Сборка/ })).toHaveClass("done");
@@ -129,13 +129,13 @@ describe("Гант по людям", () => {
     const onPlace = vi.fn();
     const { rerender } = render(<ResourceGantt {...props({ onDropPf })} />);
     fireEvent.drop(rowOf("Петров Пётр"), dt({ [DRAG_PF]: "tc-1:2" }));
-    expect(onDropPf).toHaveBeenCalledWith("p2", new Date("2026-12-07T09:00:00").getTime(), "tc-1:2");
+    expect(onDropPf).toHaveBeenCalledWith("p2", new Date("2026-12-07T09:00:00+01:00").getTime(), "tc-1:2");
     // Без выбранного ПФ щелчок по строке ничего не назначает.
     fireEvent.click(rowOf("Петров Пётр").querySelector(".rb-lane")!);
     expect(onPlace).not.toHaveBeenCalled();
     rerender(<ResourceGantt {...props({ pickMode: true, onPlace })} />);
     fireEvent.click(rowOf("Петров Пётр").querySelector(".rb-lane")!);
-    expect(onPlace).toHaveBeenCalledWith("p2", new Date("2026-12-07T09:00:00").getTime());
+    expect(onPlace).toHaveBeenCalledWith("p2", new Date("2026-12-07T09:00:00+01:00").getTime());
   });
 
   it("перенос полосы: бросок на другого человека зовёт перенос с исходным исполнителем; зрителю нельзя", () => {
@@ -383,10 +383,10 @@ describe("Гант по людям — walk 08.12 (PB-A)", () => {
     fireEvent.click(within(made).getByRole("button", { name: "Записать готовыми 25 шт" }));
     expect(onMade).toHaveBeenCalledWith(base, planned, "p1", 25, false);
   });
-  it("«сейчас» и полосы — одни часы: сделанное в 17:19 МСК левее линии 18:01 МСК, подпись линии — время смотрящего", () => {
+  it("«сейчас» и полосы — одни часы: сделанное в 17:19 цеха левее линии 18:01 цеха, подпись линии — время цеха", () => {
     const doneOp = operation({ id: "o5", position: 5, stage: "Сборка", operator_ids: ["p1"], state: "выполнена",
       shares: [share("p1", "2026-12-08T17:19:00", "2026-12-08T17:19:00", { finished_at: "2026-12-08T17:19:00" })] });
-    render(<ResourceGantt {...props({ now: Date.parse("2026-12-08T18:01:00+03:00"), tasks: [task("5", "AAA", [doneOp])], days: rangeDays("day", "2026-12-08") })} />);
+    render(<ResourceGantt {...props({ now: Date.parse("2026-12-08T18:01:00+01:00"), tasks: [task("5", "AAA", [doneOp])], days: rangeDays("day", "2026-12-08") })} />);
     expect(screen.getByText("18:01")).toBeInTheDocument();
     const nowLeft = parseFloat(screen.getByTestId("gantt-now").style.left);
     const barLeft = parseFloat(barOf(/Сборка/).style.left.replace("calc(", ""));
@@ -444,7 +444,7 @@ describe("свободное время — только впереди (walk 17
   });
   it("план впереди вычитается, план позади — нет", () => {
     const behind = task("8", "AAA", [shortOp("b1", 1, 9, 59)]);
-    render(<ResourceGantt {...props({ tasks: [{ ...behind, operations: behind.operations.map((op) => ({ ...op, state: "выполнена" })) }], now: new Date("2026-12-09T12:00:00").getTime(), days: ["2026-12-09"] })} />);
+    render(<ResourceGantt {...props({ tasks: [{ ...behind, operations: behind.operations.map((op) => ({ ...op, state: "выполнена" })) }], now: new Date("2026-12-09T12:00:00+01:00").getTime(), days: ["2026-12-09"] })} />);
     expect(rowOf("Иванов Иван").querySelector("small")?.textContent).toContain("свободно 4,4 ч");
   });
 });
@@ -480,7 +480,7 @@ describe("неделя коротких работ — одна подписан
     const restore = withLaneWidth(1000);
     try {
       const ops = [9, 10, 11, 12, 13, 14].map((hour, index) => shortOp(`s${index}`, index + 1, hour));
-      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", ops)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", ops)], now: new Date("2026-12-07T08:00:00+01:00").getTime() })} />);
       const group = screen.getByRole("button", { name: "AAA · КБ1 · 6 работ" });
       expect(group).toHaveClass("group", "p1");
       expect(group).toHaveTextContent("AAA · КБ1");
@@ -495,7 +495,7 @@ describe("неделя коротких работ — одна подписан
     try {
       const mine = [9, 10, 11].map((hour, index) => shortOp(`m${index}`, index + 1, hour));
       const other = [15, 16].map((hour, index) => shortOp(`o${index}`, index + 1, hour));
-      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00+01:00").getTime() })} />);
       expect(screen.getByRole("button", { name: "AAA · КБ1 · 3 работы" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "BBB · КБ1 · 2 работы" })).toBeInTheDocument();
     } finally { restore(); }
@@ -505,7 +505,7 @@ describe("неделя коротких работ — одна подписан
     try {
       const mine = [9, 10].map((hour, index) => shortOp(`m${index}`, index + 1, hour, 59));
       const other = [11, 12].map((hour, index) => shortOp(`o${index}`, index + 1, hour, 59));
-      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00+01:00").getTime() })} />);
       const pile = screen.getByRole("button", { name: "4 работы в одно время" });
       expect(pile).toHaveClass("rb-cluster", "mix");
       // Одиночная короткая полоса: «AAA» целиком или пусто, но не «AA…».

@@ -123,6 +123,13 @@ export function weekdayOf(day: string): number {
   return new Date(dayUtc(day)).getUTCDay();
 }
 
+const SHORT_WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+
+/** Короткое имя дня недели дня «2026-12-22» → «вт». */
+export function shortWeekday(day: string): string {
+  return SHORT_WEEKDAYS[weekdayOf(day)] ?? "";
+}
+
 /** Понедельник недели дня. */
 export function mondayOf(day: string): string {
   return addDays(day, -((weekdayOf(day) + 6) % 7));
@@ -273,6 +280,17 @@ export function viewerDay(value: MomentInput, timeZone?: string): string {
  *  на ПК в другом поясе срок «сегодня» не становится «завтра». */
 export function serverDay(value: MomentInput): string {
   return viewerDay(value);
+}
+
+/** Календарный день, который сервер хранит моментом (срок и дата поверки прибора): новый сервер отдаёт дату
+ *  («2026-12-09») — она как есть; прежний отдавал полночь своего пояса (UTC+3) моментом (в UTC —
+ *  «2026-12-08T21:00:00Z»), новый может хранить полночь или полдень цеха. День цеха момента + 6 ч даёт записанный день
+ *  для всех трёх (полночь на 1–2 ч восточнее — 22:00–23:00 цеха накануне, полдень — 18:00). Нераспознанное — "". */
+export function recordedDay(value: string | null | undefined): string {
+  const date = parseServerTime(value);
+  if (!date) return "";
+  if (isDateOnly(value)) return String(value).trim();
+  return serverDay(date.getTime() + 6 * 3_600_000);
 }
 
 /** Момент для поля `datetime-local` («2026-12-10T08:00») по часам цеха: обратное к `localInputMoment`. */

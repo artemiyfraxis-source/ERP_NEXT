@@ -15,7 +15,7 @@ const OB019: MachineRow = {
   key: "machine:u19", kind: "machine", equipment_id: "u19", inventory: "ОБ.019",
   name: "Автомат резки и зачистки провода с лазерной маркировкой", pc: "PC-TEST", ip: "192.0.2.8",
   service: "Агент ERP · станок", version: "1.0.0", link: { code: "ok", text: "На связи", tone: "ok" },
-  last_seen: "2026-11-18T10:00:00+03:00", device: "ПЛК линии резки", state: { text: "Аварийный стоп", tone: "danger" }, card: true,
+  last_seen: "2026-11-18T10:00:00+01:00", device: "ПЛК линии резки", state: { text: "Аварийный стоп", tone: "danger" }, card: true,
   others: "", article: "EW-3185+L", site: "ЦАР", operations: ["Резка", "Резка с разделкой"], family: "Резка",
   controlled: true, setup: { code: "full", label: "полная" }, pending_setup: 1,
 };
@@ -29,7 +29,7 @@ const TSC: MachineRow = {
 const PLANAR: MachineRow = {
   key: "device:instrument:si2", kind: "device", equipment_id: null, inventory: "СИ.002", name: "Planar S50180", pc: "DESKTOP-PTA57QF",
   ip: "192.168.1.121", service: "Агент ERP · печать", version: "2.9.4", link: { code: "ok", text: "На связи", tone: "ok" },
-  last_seen: "2026-11-18T10:00:00+03:00", device: "Planar, S50180, 26030095, 26.2.2/2", state: { text: "Подключён", tone: "ok" },
+  last_seen: "2026-11-18T10:00:00+01:00", device: "Planar, S50180, 26030095, 26.2.2/2", state: { text: "Подключён", tone: "ok" },
   card: false, others: "DESKTOP-5O46RH6 — не найден", article: "VNA S50180", site: "", operations: [],
   family: "Анализаторы цепей", controlled: true,
 };
@@ -38,7 +38,7 @@ function card(overrides: Partial<MachineCard> = {}): MachineCard {
   return {
     equipment_id: "u19", inventory: "ОБ.019", name: OB019.name, pc: "PC-TEST", ip: "192.0.2.8",
     service: "Агент ERP · станок", service_version: "mbd 1", bridge_version: "1.0.0",
-    link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T10:00:00+03:00", age_seconds: 2, error: "",
+    link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T10:00:00+01:00", age_seconds: 2, error: "",
     live: {
       state: { code: 105, text: "Аварийный стоп", tone: "danger" }, alarm: { code: 0, text: "Аварий нет", tone: "neutral" },
       mode: { code: 2, text: "Автомат" },
@@ -74,9 +74,9 @@ const FAMILIES = ["Резка", "Резка и опрессовка", "Зачи�
 const SETUP: UnitSetup = {
   unit_id: "u05", inventory: "ОБ.005", name: TWISTER.name, model: "SR-W01", requires_setup: { code: "simple", label: "простая" }, reason: "",
   parameters: [{ key: "twist_pitch_mm", label: "Шаг скрутки", unit: "мм", source: "ЭТК", source_field: "Шаг", register: "" }],
-  configuration: { values: { twist_pitch_mm: "20" }, wire: "", contact: "", set_by: "Слава", set_at: "2026-11-18T09:00:00+03:00", version: 3 },
+  configuration: { values: { twist_pitch_mm: "20" }, wire: "", contact: "", set_by: "Слава", set_at: "2026-11-18T09:00:00+01:00", version: 3 },
   references: [], history: [], online: false,
-  open_tasks: [{ id: "t1", version: 1, status: "Назначена", operation: "П-104 · Жгут · Свивка · ЭТК 4", planned_start: "2026-11-19T08:00:00+03:00", planned_finish: null, mine: true, can_confirm: true },
+  open_tasks: [{ id: "t1", version: 1, status: "Назначена", operation: "П-104 · Жгут · Свивка · ЭТК 4", planned_start: "2026-11-19T08:00:00+01:00", planned_finish: null, mine: true, can_confirm: true },
     { id: "t2", version: 2, status: "В работе", operation: "П-105 · Жгут · Свивка · ЭТК 1", planned_start: null, planned_finish: null, mine: false, can_confirm: false }],
 };
 
@@ -90,7 +90,7 @@ function machines(calls: string[] = [], rows = [OB019, NOT_INSTALLED, TWISTER, S
     if (url.endsWith("/card/ОБ.019")) return json({ inventory: "ОБ.019", settings: [{ title: "Провод и зачистка", fields: [
       { label: "Длина провода", value: 325, unit: "мм", read: true, key: "length_mm", kind: "u32" }] }] });
     if (url.includes("/setup-model/")) return json(SETUP);
-    return json({ now: "2026-11-18T10:00:02+03:00", rows, families: FAMILIES });
+    return json({ now: "2026-11-18T10:00:02+01:00", rows, families: FAMILIES });
   });
 }
 
@@ -247,7 +247,7 @@ it("«Только подключённые» keeps only what is on line now, no
   const seen: MachineRow = { ...TSC, key: "printer:pc:seen", device: "TSC TE200", pc: "Склад-2",
     link: { code: "ok", text: "На связи", tone: "ok" }, state: { text: "Принтер виден", tone: "ok" } };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    json({ now: "2026-11-18T10:00:02+03:00", rows: [OB019, stale, lost, seen, PLANAR], families: FAMILIES }));
+    json({ now: "2026-11-18T10:00:02+01:00", rows: [OB019, stale, lost, seen, PLANAR], families: FAMILIES }));
   render(<MachinesPage />);
   const only = await screen.findByRole("checkbox", { name: /Только подключённые/ });
   expect(only.closest("label")!.textContent).toBe("Только подключённые3");
@@ -266,7 +266,7 @@ it("hides an МФУ-or-scanner tile the agent has not seen for a day until «П�
   const gone: MachineRow = { ...mfp, key: "device:pc-b:scan:sg", name: "Сканер Color Network ScanGear 2 USB", device: "Color Network ScanGear 2 USB",
     pc: "OLD-PC", station: { kind: "mfp", machine_id: "pc-b", scanners: ["sg"], printers: [] }, stale: true };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    json({ now: "2026-12-02T10:00:00+03:00", rows: [mfp, gone], families: FAMILIES }));
+    json({ now: "2026-12-02T10:00:00+01:00", rows: [mfp, gone], families: FAMILIES }));
   render(<MachinesPage />);
   expect(await screen.findByText("МФУ Canon iR C3326")).toBeTruthy();
   expect(screen.queryByText("Сканер Color Network ScanGear 2 USB")).toBeNull();
@@ -284,7 +284,7 @@ it("«Принтеры и МФУ»: one Canon is one tile that tells the printer
     link: { code: "stale", text: "Нет связи с ПК", tone: "danger" }, state: { text: "Принтер не найден", tone: "warn" },
     station: { kind: "mfp", machine_id: "pc-o", scanners: [], printers: ["Canon iR C3326 ( )"], aliases: [] }, stale: true };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    json({ now: "2026-12-03T10:00:00+03:00", rows: [canon, removed], families: FAMILIES }));
+    json({ now: "2026-12-03T10:00:00+01:00", rows: [canon, removed], families: FAMILIES }));
   render(<MachinesPage />);
   const tile = (await screen.findByText("МФУ Canon iR C3326")).closest("button")!;
   expect(within(tile).getByText("Принтер виден · Сканер не найден")).toBeTruthy();
@@ -297,7 +297,7 @@ it("a row whose group the API does not list stands in its own group before «П�
   const odd: MachineRow = { ...TWISTER, key: "machine:u12", equipment_id: "u12", inventory: "ОБ.012", family: "Плазма" };
   const other: MachineRow = { ...TWISTER, key: "machine:u13", equipment_id: "u13", inventory: "ОБ.013", family: "Прочее" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    json({ now: "2026-11-18T10:00:02+03:00", rows: [other, odd, OB019], families: FAMILIES }));
+    json({ now: "2026-11-18T10:00:02+01:00", rows: [other, odd, OB019], families: FAMILIES }));
   render(<MachinesPage />);
   expect(await screen.findByRole("region", { name: "Плазма" })).toBeTruthy();
   expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Резка", "Плазма", "Прочее"]);
@@ -415,7 +415,7 @@ it("no link to the machine PC: one red line with the time and the length, no fac
 it("names the open operator panel in operator words: PC is up, the machine is silent; the raw error stays in «Подключение»", () => {
   const text = "Открыт пульт станка на ПК — закройте его, чтобы ERP могла управлять станком";
   render(<Ob019CardView card={card({ link: { code: "port_busy", text, tone: "warn" },
-    error: "mbd: busy: PXS_HMI is running, bus refused", live: null, plc_seen_at: "2026-11-18T09:30:00+03:00" })} />);
+    error: "mbd: busy: PXS_HMI is running, bus refused", live: null, plc_seen_at: "2026-11-18T09:30:00+01:00" })} />);
   const status = screen.getByRole("status", { name: "Состояние станка" });
   expect(status.className).toContain("is-warn");
   expect(within(status).getByText(/^ПК на связи, станок молчит с \d\d:\d\d$/)).toBeTruthy();

@@ -3,7 +3,7 @@ import { ApiError, failureText } from "./api";
 import { etkFailure } from "./machinesApi";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
-import { formatServerClock, formatServerMoment, serverDay } from "./serverTime";
+import { formatServerClock, formatServerMoment, serverDay, shopToday } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
 import { identityVerdict, lastRecord, lineNeeds, nextLine, plus, queueLines, setupVerdict, verdictText, verdictWord, type LineEtk, type QueueLine } from "./machineWorkModel";
@@ -30,7 +30,7 @@ const marking = (row: CuttingQueueRow) => (row.marking_mode ? MARKING[row.markin
 
 /** 403: раздела нет у сотрудника — не «ошибка загрузки» и не «очередь пуста». */
 const denied = (reason: unknown) => reason instanceof ApiError && reason.status === 403;
-const today = () => serverDay(new Date());
+const today = () => shopToday();
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 }) || EMPTY;
 const pieces = (value: string | number | null | undefined) => Math.max(0, Math.trunc(Number(value) || 0));
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);

@@ -21,13 +21,13 @@ const stage = (position: number, stageName: string, ids: string[], start: string
   operator_ids: ids, planned_start: start, planned_finish: finish, assigned_by: null,
 });
 const task = (id: string, number: string, operations: ProductionOperation[]): ProductionTask => ({
-  id, number, version: 3, created_at: "2026-12-14T09:00:00+03:00", project: "716К.1", item: "716К.1.КБ1", name: "Кабель", quantity: 12,
+  id, number, version: 3, created_at: "2026-12-14T09:00:00+01:00", project: "716К.1", item: "716К.1.КБ1", name: "Кабель", quantity: 12,
   fulfillment_request_id: null, deadline: null, status: "Запущено", launched_by: "Мастер", planned_start: null, planned_finish: null, assigned: 0, operations,
 });
 const target = task("t-4", "ПЗ-0004", Array.from({ length: 12 }, (_, index) => stage(index + 1, index === 6 ? "Монтаж терминалов (А)" : `Этап ${index + 1}`, [], null, null)));
-const other = task("t-2", "ПЗ-0002", [stage(3, "Обжим", ["op-0"], "2026-12-15T09:00:00+03:00", "2026-12-15T17:00:00+03:00")]);
+const other = task("t-2", "ПЗ-0002", [stage(3, "Обжим", ["op-0"], "2026-12-15T09:00:00+01:00", "2026-12-15T17:00:00+01:00")]);
 
-const plan = (extra: object = {}) => ({ task: target, warnings: [], dry: true, plan: { start: "2026-12-17T14:20:00+03:00", finish: "2026-12-17T17:30:00+03:00", warnings: [], ...extra } });
+const plan = (extra: object = {}) => ({ task: target, warnings: [], dry: true, plan: { start: "2026-12-17T14:20:00+01:00", finish: "2026-12-17T17:30:00+01:00", warnings: [], ...extra } });
 
 function open(mutate = vi.fn(async (_key: string, run: () => Promise<unknown>) => { await run(); }), close = vi.fn()) {
   render(<StageAssignWindow task={target} operation={target.operations[6]} tasks={[target, other]} operators={operators} skills={[]}
@@ -38,7 +38,7 @@ function open(mutate = vi.fn(async (_key: string, run: () => Promise<unknown>) =
 
 // Окно считает «эту неделю» от текущей даты, а данные теста лежат в неделе 14–20.12.2026: часы закреплены,
 // подменяется только Date — таймеры остаются настоящими, иначе findBy* не дождётся.
-beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-16T10:00:00+03:00")); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-16T10:00:00+01:00")); });
 afterEach(() => { assign.mockReset(); vi.useRealTimers(); });
 
 it("opens as a window named after the stage with every person on one line next to their checkbox", async () => {
@@ -96,7 +96,7 @@ it("counts only the shift hours of the shown week", () => {
     { start: "2026-12-20T09:00:00", finish: "2026-12-21T12:00:00" },
   ];
   // Пн 9–10 = 1 ч; вс 9:00–17:30 = 8,5 ч; пн следующей недели в неделю не входит.
-  expect(weekLoadSeconds(bars, new Date(2026, 11, 14))).toBe(9.5 * 3600);
+  expect(weekLoadSeconds(bars, "2026-12-14")).toBe(9.5 * 3600);
 });
 
 it("closes with × at once when nothing is chosen, and asks first when there are unsaved choices", async () => {

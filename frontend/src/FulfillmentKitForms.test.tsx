@@ -18,19 +18,19 @@ const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unkno
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null, ...extra,
 });
 const bound = (id: string, extra: Partial<FulfillmentLine> = {}) => line(id, { reserved: "4", lot, ...extra });
-const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+03:00", absent_by: "Кладовщик" });
+const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+01:00", absent_by: "Кладовщик" });
 
 let seq = 0;
 const kit = (project: string, kb: string, status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => {
   seq += 1;
   return {
-    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
     purpose: `${project} · ${kb} · Жгут`, project, deadline: null, status, kind: "main", handout_location: null, return_location: null,
     fully_reserved: false, lines, ...extra,
   };
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const NOW = new Date(2026, 11, 7, 12, 0);
+const NOW = new Date("2026-12-07T12:00:00+01:00");
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -260,7 +260,7 @@ it("the archive lives in the address; a cancelled request waits for nothing and 
 it("the archive opens again after a reload (`&archive=1`)", async () => {
   tableOn();
   window.history.replaceState({}, "", "/?section=kitting&archive=1");
-  serve([kit("621К.2", "КБ1", "Готово", [bound("1", { issued: "4", reserved: "0" })], { at_closed: "2026-12-01T10:00:00+03:00" })]);
+  serve([kit("621К.2", "КБ1", "Готово", [bound("1", { issued: "4", reserved: "0" })], { at_closed: "2026-12-01T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await screen.findByRole("button", { name: "Активные" })).toBeInTheDocument();
 });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { parseServerTime } from "./serverTime";
+import { addDays, daysBetween, mondayOf, parseServerTime, serverDay, shopMidnight, shopMinutes, shopNow, weekdayOf } from "./serverTime";
 import { textPx } from "./textPx";
 import "./stageAssign.css";
 
@@ -7,7 +7,8 @@ import "./stageAssign.css";
 // Monday of the shown week, a working day 9:00–17:30 fills its whole cell, weekends and holidays are
 // shaded, today has a left edge. Used by the production plan; the resource-planning task and
 // operation Gantts reuse it with their own rows. The scale stretches to the width of the screen (a day is at
-// least `dayWidth` px, then the grid scrolls sideways).
+// least `dayWidth` px, then the grid scrolls sideways). Days, hours and «now» are the shop's (serverTime.SHOP_ZONE) on any
+// PC: a day column is a calendar day of the shop, a day of 23 or 25 hours (clock change) still fills one column.
 
 export type GanttTone = "default" | "late" | "partial" | "busy" | "new" | "done" | "absent";
 
@@ -56,44 +57,37 @@ export interface GanttProps {
 }
 
 const DAY_NAMES = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
-const dayMonth = (day: Date) => `${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}`;
+/** «2026-12-08» → «08.12». */
+const dayMonth = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const DAY_START_MIN = 540;
 const DAY_LENGTH_MIN = 510;
 
+/** A server string as a moment; a plain date («2026-12-08») is the start of that shop day. */
 export function parseMoment(value: string | null | undefined): Date | null {
-  if (!value) return null;
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (dateOnly) return new Date(+dateOnly[1], +dateOnly[2] - 1, +dateOnly[3]);
-  return parseServerTime(value);
+  return value ? parseServerTime(value) : null;
 }
 
-function midnight(value: Date) {
-  return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+/** The shop's calendar day of a moment: «2026-12-08». */
+export function isoDay(value: Date | number) {
+  return serverDay(value);
 }
 
-export function isoDay(value: Date) {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+/** Monday («2026-12-07») of the shop's current week shifted by `week` weeks (prodDay0_). */
+export function weekStart(now: Date | number, week: number): string {
+  return addDays(mondayOf(serverDay(now)), 7 * week);
 }
 
-/** Monday of the current week shifted by `week` weeks (prodDay0_). */
-export function weekStart(now: Date, week: number) {
-  const day = midnight(now);
-  day.setDate(day.getDate() - ((day.getDay() + 6) % 7) + 7 * week);
-  return day;
-}
-
-/** Moment → fractional day on the scale (prodX_). */
-export function dayOffset(moment: Date, day0: Date) {
-  const days = Math.round((midnight(moment).getTime() - day0.getTime()) / 86_400_000);
-  const minutes = moment.getHours() * 60 + moment.getMinutes();
+/** Moment → fractional day on the scale (prodX_): the shop day's column, inside it the shift's hours. */
+export function dayOffset(moment: Date | number, day0: string) {
+  const days = daysBetween(day0, serverDay(moment));
+  const minutes = shopMinutes(moment);
   return days + Math.min(1, Math.max(0, (minutes - DAY_START_MIN) / DAY_LENGTH_MIN));
 }
 
-/** End of the deadline day: the moment after which a finish is «позже дедлайна». */
+/** End of the deadline day — the next shop midnight: the moment after which a finish is «позже дедлайна». */
 export function deadlineEnd(deadline: string | null | undefined) {
   const day = parseMoment(deadline);
-  return day ? new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1) : null;
+  return day ? new Date(shopMidnight(addDays(serverDay(day), 1))) : null;
 }
 
 export function finishesLate(bar: GanttBar, deadline: string | null | undefined) {
@@ -108,7 +102,12 @@ const TONE_RANK: Record<string, number> = { late: 3, partial: 2, new: 2, busy: 1
  *  («9 оп. · 2 ч · …», worst tone wins), so a day of short operations is readable; the exact windows stay
  *  in the tooltip. Multi-day bars and absences are kept as they are. */
 function timeRange(bar: GanttBar) {
-  const hm = (value: string | null) => { const moment = parseMoment(value); return moment ? `${moment.getHours()}:${String(moment.getMinutes()).padStart(2, "0")}` : ""; };
+  const hm = (value: string | null) => {
+    const moment = parseMoment(value);
+    if (!moment) return "";
+    const minutes = shopMinutes(moment);
+    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`;
+  };
   return `${hm(bar.start)}–${hm(bar.finish)}`;
 }
 
@@ -123,8 +122,7 @@ export function mergeDayBars(bars: GanttBar[]): GanttBar[] {
     days.get(key)!.push(bar);
   }
   for (const [key, group] of days) {
-    const day = parseMoment(key)!;
-    const next = isoDay(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1));
+    const next = addDays(key, 1);
     const tone = group.reduce<GanttTone>((worst, bar) => (TONE_RANK[bar.tone ?? ""] > TONE_RANK[worst] ? bar.tone ?? "default" : worst), "done");
     const texts = [...new Set(group.map((bar) => bar.text).filter(Boolean))];
     const minutes = group.reduce((sum, bar) => sum + (parseMoment(bar.finish)!.getTime() - parseMoment(bar.start)!.getTime()) / 60_000, 0);
@@ -145,14 +143,11 @@ export function Gantt({
   const [ownWeek, setOwnWeek] = useState(0);
   const shown = week ?? ownWeek;
   const setWeek = (next: number) => { if (week === undefined) setOwnWeek(next); onWeekChange?.(next); };
-  const clock = now ?? new Date();
+  const clock = now ?? shopNow();
+  const today = serverDay(clock);
   const day0 = weekStart(clock, shown);
   const off = new Set(holidays);
-  const scale = Array.from({ length: days }, (_, index) => {
-    const day = new Date(day0);
-    day.setDate(day.getDate() + index);
-    return day;
-  });
+  const scale = Array.from({ length: days }, (_, index) => addDays(day0, index));
   const width = days * dayWidth;
   // Ширина дорожки: подпись полосы — целиком или никакой.
   const lane = useRef<HTMLDivElement>(null);
@@ -171,10 +166,10 @@ export function Gantt({
   // Positions in % of the track: the track fills the free width, never narrower than days × dayWidth.
   const pct = (value: number) => `${(value / days) * 100}%`;
   const background = scale.map((day, index) => {
-    const holiday = day.getDay() === 0 || day.getDay() === 6 || off.has(isoDay(day));
+    const holiday = weekdayOf(day) === 0 || weekdayOf(day) === 6 || off.has(day);
     if (!holiday) return null;
     return <i key={index} className="gantt-bg off"
-      data-day={isoDay(day)} style={{ left: pct(index), width: pct(1) }} />;
+      data-day={day} style={{ left: pct(index), width: pct(1) }} />;
   });
 
   function drawBar(bar: GanttBar, index: number, deadline: string | null | undefined) {
@@ -197,15 +192,16 @@ export function Gantt({
 
   // «Сейчас» — по часам внутри дня, в той же шкале, что и полосы (смена 9:00–17:30 на всю ширину дня).
   const nowAt = dayOffset(clock, day0);
-  const nowLine = nowAt >= 0 && nowAt <= days && midnight(clock).getTime() >= day0.getTime() && midnight(clock).getTime() < day0.getTime() + days * 86_400_000
-    ? <i className="gantt-now" data-testid="gantt-now" title={`Сейчас ${String(clock.getHours()).padStart(2, "0")}:${String(clock.getMinutes()).padStart(2, "0")}`} style={{ left: pct(nowAt) }} /> : null;
+  const nowMinutes = shopMinutes(clock);
+  const nowLine = nowAt >= 0 && nowAt <= days && daysBetween(day0, today) >= 0 && daysBetween(day0, today) < days
+    ? <i className="gantt-now" data-testid="gantt-now" title={`Сейчас ${String(Math.floor(nowMinutes / 60)).padStart(2, "0")}:${String(nowMinutes % 60).padStart(2, "0")}`} style={{ left: pct(nowAt) }} /> : null;
 
   function drawDeadline(deadline: string | null | undefined) {
     const end = deadlineEnd(deadline);
     if (!end) return null;
     const x = dayOffset(end, day0);
     if (x <= 0 || x > days) return null;
-    return <span className="gantt-mark" data-testid="gantt-deadline" title={`Дедлайн ${dayMonth(parseMoment(deadline)!)}`} style={{ left: `calc(${pct(x)} - 2px)` }} />;
+    return <span className="gantt-mark" data-testid="gantt-deadline" title={`Дедлайн ${dayMonth(serverDay(parseMoment(deadline)!))}`} style={{ left: `calc(${pct(x)} - 2px)` }} />;
   }
 
   return <div className="gantt">
@@ -220,8 +216,8 @@ export function Gantt({
       <div className="gantt-row gantt-head">
         <div className="gantt-label">{labelHead}</div>
         <div ref={lane} className="gantt-track" style={{ minWidth: width }}>{background}{scale.map((day, index) => (
-          <span key={index} className={`gantt-day${scale[index].getTime() === midnight(clock).getTime() ? " now" : ""}`} style={{ left: pct(index), width: pct(1) }}>
-            {DAY_NAMES[day.getDay()]}<br />{dayMonth(day)}
+          <span key={index} className={`gantt-day${day === today ? " now" : ""}`} style={{ left: pct(index), width: pct(1) }}>
+            {DAY_NAMES[weekdayOf(day)]}<br />{dayMonth(day)}
           </span>
         ))}</div>
       </div>

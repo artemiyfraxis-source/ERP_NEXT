@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, failureText } from "./api";
 import { formatDay, formatDayMonth } from "./format";
-import { formatServerMoment } from "./serverTime";
+import { formatServerMoment, shopToday } from "./serverTime";
 import "./ShipDatePlan.css";
 
 interface ShipTask {
@@ -51,8 +51,7 @@ function shareText(share: number) {
 }
 
 function today() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return shopToday();
 }
 
 function lotsText(variant: ShipPlan["first_delivery"][number]) {

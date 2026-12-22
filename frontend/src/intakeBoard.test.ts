@@ -9,7 +9,7 @@ const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispat
 const manager: BoardRights = { canManage: true, canWarehouse: false, canDispatch: true };
 const both: BoardRights = { canManage: true, canWarehouse: true, canDispatch: true };
 const nobody: BoardRights = { canManage: false, canWarehouse: false, canDispatch: false };
-const now = new Date(2026, 10, 9, 12);
+const now = new Date("2026-11-09T12:00:00+01:00");
 /** Количество строки КБ держит части неразрывными пробелами — сравниваем текст с обычными. */
 const plain = (text: string) => text.replace(/\u00a0/g, " ");
 

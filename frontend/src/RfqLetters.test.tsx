@@ -18,7 +18,7 @@ const supplier = (id: string, name: string, over: Partial<RfqSupplier> = {}): Rf
 });
 
 const matrix = (suppliers: RfqSupplier[], lines: RfqLine[]): RfqMatrix => ({
-  rfq: { id: "r1", number: "КП-2610-001", title: null, created_at: "2026-10-01T10:00:00+03:00", closed_at: null, mine: true },
+  rfq: { id: "r1", number: "КП-2610-001", title: null, created_at: "2026-10-01T10:00:00+02:00", closed_at: null, mine: true },
   settings: { gate_min_quotes: 3, gate_require_non_key: true, default_vat_rate: "22", quote_wait_days: 3 },
   suppliers, lines, quotes: [],
 });

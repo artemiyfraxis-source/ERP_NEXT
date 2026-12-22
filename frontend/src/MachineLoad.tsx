@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { failureText, type ProductionShift } from "./api";
 import { formatDayMonth } from "./format";
-import { parseServerTime, toServerWall } from "./serverTime";
+import { addDays, parseServerTime, shopMidnight, shopNow, shopToday, shortWeekday, toServerWall } from "./serverTime";
 import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoadDay, type MachineLoadItem, type MachineLoadRow } from "./machineLoadApi";
 import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
-import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, isoOf, loadDays } from "./PeopleLoad";
+import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, loadDays } from "./PeopleLoad";
 import { periodWords } from "./PlanLoadSheet";
 import { windowText } from "./productionGraph";
 
@@ -19,7 +19,7 @@ const WARNINGS_SHOWN = 3;
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
 const hoursOf = (seconds: number) => oneDecimal(seconds / 3600);
-const weekdayOf = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const weekdayOf = (day: string) => shortWeekday(day);
 
 export type MachineLevel = "off" | "free" | "low" | "full" | "over";
 
@@ -84,14 +84,14 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
   const { ref, width } = useBlockWidth();
   const workShift = shift && shift.weekdays ? shift : DEFAULT_SHIFT;
   const count = width >= WIDE_FROM ? LOAD_DAYS_WIDE : LOAD_DAYS;
-  const own = useMemo(() => loadDays(week, new Date(), count), [week, count]);
+  const own = useMemo(() => loadDays(week, shopNow(), count), [week, count]);
   const days = given?.length ? given : own;
   const from = days[0];
   const to = days[days.length - 1];
   const [data, setData] = useState<MachineLoad | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<{ site: string; machine: string; day: string } | null>(null);
-  const today = isoOf(new Date());
+  const today = shopToday();
 
   useEffect(() => {
     let live = true;
@@ -172,8 +172,9 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
 
 function MachineDay({ row, day, onClose }: { row: MachineLoadRow; day: string; onClose: () => void }) {
   const value = row.days.find((item) => item.day === day);
-  const lower = new Date(`${day}T00:00:00`).getTime();
-  const upper = lower + 86_400_000;
+  // Сутки цеха: от его полуночи до следующей (в день перевода часов — 23 или 25 часов).
+  const lower = shopMidnight(day);
+  const upper = shopMidnight(addDays(day, 1));
   const items = row.items.filter((item) => (parseServerTime(item.start)?.getTime() ?? NaN) < upper && (parseServerTime(item.finish)?.getTime() ?? NaN) > lower);
   return <div className="pl-detail" role="group" aria-label={`Что на станке: ${row.machine}, ${formatDayMonth(day)}`}>
     <div className="pl-detail-head"><b>{row.label} · {weekdayOf(day)} {formatDayMonth(day)}</b>
@@ -196,7 +197,7 @@ function MachineLegend() {
   </div>;
 }
 
-/** Момент в часах цеха (Москва) «2026-10-17T10:00» — так сервер читает наивное время; из верного момента, а не из часов смотрящего. */
+/** Момент в часах цеха «2026-10-17T10:00» — так сервер читает наивное время; из верного момента, а не из часов смотрящего. */
 export const wallTime = (value: number) => toServerWall(value);
 
 /** Предупреждение для ручной постановки: станки операции в этом окне уже заняты всеми единицами. Не запрещает. */

@@ -2,9 +2,10 @@ import { expect, it } from "vitest";
 import { etkEditedAt, etkOperationTitle } from "./etkOpHead";
 import { formatServerDateTime } from "./serverTime";
 
-it("TC-04 (обход 21.12): «правлена» — the moment by the viewer's clock, as the journal shows it", () => {
-  // The edit stamp stored before is the server's Moscow wall time as text: the same moment as the ISO one.
-  expect(etkEditedAt("21.12.2026 15:25")).toBe(formatServerDateTime("2026-12-21T15:25:00+03:00"));
+it("TC-04 (обход 21.12): «правлена» — the moment by the shop's clock, as the journal shows it", () => {
+  // The edit stamp stored before 21.12.2026 is ready text: shown as written, history is not rewritten.
+  expect(etkEditedAt("21.12.2026 15:25")).toBe("21.12.2026 15:25");
+  expect(etkEditedAt("2026-12-21T14:25:00Z")).toBe("21.12.2026 15:25");
   expect(etkEditedAt("2026-12-21T15:25")).toBe(formatServerDateTime("2026-12-21T15:25"));
   expect(etkEditedAt("")).toBe("");
   expect(etkEditedAt("вчера")).toBe("вчера");

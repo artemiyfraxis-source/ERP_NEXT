@@ -4,7 +4,7 @@ import type {
 import { formatDayMonth } from "./format";
 import { operationName } from "./PfTaskBlocks";
 import { taskItemLabel, upstreamIds, windowText } from "./productionGraph";
-import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
+import { addDays as addShopDays, formatServerClock, formatServerMoment, mondayOf as mondayOfDay, parseServerTime, serverDay, shopMinutes as shopMinutesOf, shopNow, shopWallMoment, shortWeekday, weekdayOf } from "./serverTime";
 
 // Чистая модель доски «Ресурсное планирование»: окна долей, свободное время людей, правила назначения и снятия.
 // Раньше жила в MasterBoard.tsx; считает ровно то же, что сервер (dispatch.place / overrun_window).
@@ -27,16 +27,14 @@ export const formatDay = (value: string | null | undefined) => formatDayMonth(va
 /** Дедлайн проекта из производственного плана: ключ — номер проекта строчными. */
 export type ProjectDeadlines = Record<string, { deadline: string | null; days_left: number | null }>;
 
+/** Календарный день цеха момента «2026-12-08». */
 export function isoDay(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return serverDay(date);
 }
 
-// ── Часы цеха (walk 08.12, PB-A). Смена, дни Ганта и наивные времена плана с сервера — московские (+03:00, без перехода
-// на летнее). Модель считает в настоящих моментах: окно плана — момент из parseServerTime, день и смена — моменты цеха,
-// «сейчас» — Date.now(). Показ — по часам смотрящего (Берлин видит свои 07:00–15:30 той же смены 09:00–17:30 МСК).
-const SHOP_OFFSET_MS = 3 * 3_600_000;
-const SHOP_ZONE = "+03:00";
+// ── Часы цеха (walk 08.12, PB-A; Берлин с 22.12.2026). Смена, дни Ганта и наивные времена плана с сервера — время цеха
+// (serverTime.SHOP_ZONE, с летним временем: сутки перевода — 23 и 25 часов). Модель считает в настоящих моментах: окно
+// плана — момент из parseServerTime, день и смена — моменты цеха, «сейчас» — Date.now(). Показ — по часам цеха на любом ПК.
 
 /** Момент из времени сервера (наивное — время цеха); пусто или не разобралось — null. */
 export function serverMoment(value: string | null | undefined): number | null {
@@ -46,27 +44,26 @@ export function serverMoment(value: string | null | undefined): number | null {
 
 /** Календарный день цеха, в который попадает момент. */
 export function shopDay(moment: number) {
-  return new Date(moment + SHOP_OFFSET_MS).toISOString().slice(0, 10);
+  return serverDay(moment);
 }
 
 /** Минуты от полуночи цеха для момента. */
 export function shopMinutes(moment: number) {
-  const date = new Date(moment + SHOP_OFFSET_MS);
-  return date.getUTCHours() * 60 + date.getUTCMinutes();
+  return shopMinutesOf(moment);
 }
 
-// Подписи — по часам смотрящего: один помощник в serverTime (timeZone не задан — пояс браузера; задан — для проверки другого).
-/** Время момента по часам смотрящего: «14:30». */
+// Подписи — по часам цеха: один помощник в serverTime (timeZone задают только проверки другого пояса).
+/** Время момента по часам цеха: «14:30». */
 export function localClock(moment: number, timeZone?: string) {
   return formatServerClock(moment, timeZone);
 }
 
-/** Момент по часам смотрящего: «08.12 14:30». */
+/** Момент по часам цеха: «08.12 14:30». */
 export function localMoment(moment: number, timeZone?: string) {
   return formatServerMoment(moment, timeZone);
 }
 
-/** Окно плана с сервера по часам смотрящего: «08.12 09:00–12:00», «08.12 15:00 – 09.12 11:00». */
+/** Окно плана с сервера по часам цеха: «08.12 09:00–12:00», «08.12 15:00 – 09.12 11:00». */
 export function planWindowText(from: string | null | undefined, to: string | null | undefined, timeZone?: string) {
   return momentsText(serverMoment(from), serverMoment(to), timeZone);
 }
@@ -88,7 +85,7 @@ export type OpFlag = "late" | "wait" | "over";
 export const FLAG_TEXT: Record<OpFlag, string> = { late: "не начато, план истёк", wait: "ждёт ОТК", over: "позже срока задания" };
 export type OpProgress = { required: number; good: number; waiting: number; percent: number; flags: OpFlag[] };
 
-export function opProgress(task: ProductionTask, operation: ProductionOperation, now: number = Date.now()): OpProgress {
+export function opProgress(task: ProductionTask, operation: ProductionOperation, now: number = shopNow().getTime()): OpProgress {
   const required = Number(operation.required_quantity ?? task.quantity) || 0;
   const good = Number(operation.fact?.good ?? 0) || 0;
   const waiting = Number(operation.wip?.closed ?? 0) || 0;
@@ -185,9 +182,7 @@ export const WEEK_DAYS = 7;
 export const TWO_WEEKS_FROM = 1500;
 
 export function addDays(day: string, count: number) {
-  const date = new Date(`${day}T00:00:00`);
-  date.setDate(date.getDate() + count);
-  return isoDay(date);
+  return addShopDays(day, count);
 }
 
 export function minutes(value: string) {
@@ -196,7 +191,7 @@ export function minutes(value: string) {
 }
 
 export function workingDay(day: string, shift: ProductionShift, holidays: string[]) {
-  const weekday = (new Date(`${day}T00:00:00`).getDay() + 6) % 7;
+  const weekday = (weekdayOf(day) + 6) % 7;
   return shift.weekdays.includes(weekday) && !holidays.includes(day);
 }
 
@@ -323,9 +318,9 @@ export function earliestStart(operatorId: string, task: ProductionTask, operatio
   return result;
 }
 
-/** Момент цеха: день и минуты от полуночи по часам цеха. */
+/** Момент цеха: день и минуты от полуночи по часам цеха (в сутки перевода часов — по правилам пояса цеха). */
 export function dayMoment(day: string, value: number) {
-  return Date.parse(`${day}T${clock(value)}:00${SHOP_ZONE}`);
+  return shopWallMoment(day, value);
 }
 
 // Рабочий момент не раньше time в этот день: из перерыва — на его конец; после смены — null.
@@ -375,7 +370,7 @@ export function workFinish(start: number, seconds: number, shift: ProductionShif
 // «Назначить только …»: ближайший с дня from рабочий день монтажника (не отпуск), где после его работы есть место, и
 // момент начала — как «Назначить на день» (appendStart). null — за 60 дней места нет.
 export function firstFreeStart(operatorId: string, from: string, task: ProductionTask, operation: ProductionOperation,
-  tasks: ProductionTask[], shift: ProductionShift, holidays: string[], absences: ProductionAbsence[], now: Date = new Date(),
+  tasks: ProductionTask[], shift: ProductionShift, holidays: string[], absences: ProductionAbsence[], now: Date = shopNow(),
   skills: ProductionSkill[] = []) {
   const earliest = earliestStart(operatorId, task, operation, now);
   const load: LoadClock = { now: now.getTime(), holidays, absences, skills };
@@ -494,8 +489,7 @@ export const SCALE_DAYS: Record<GanttScale, number> = { day: 1, week: 7, two: 14
 export const SCALE_LABEL: Record<GanttScale, string> = { day: "День", week: "Неделя", two: "2 недели" };
 
 export function mondayOf(day: string) {
-  const weekday = (new Date(`${day}T00:00:00`).getDay() + 6) % 7;
-  return addDays(day, -weekday);
+  return mondayOfDay(day);
 }
 
 /** Дни окна Ганта: неделя и две недели начинаются с понедельника, день — с выбранного числа. */
@@ -546,7 +540,7 @@ export function requestedAt(moment: number) {
 /** Период словами: «Неделя 07.12–13.12», «День 07.12 пн». */
 export function periodLabel(scale: GanttScale, days: string[]) {
   if (!days.length) return "";
-  if (scale === "day") return `День ${formatDay(days[0])} ${new Date(`${days[0]}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" })}`;
+  if (scale === "day") return `День ${formatDay(days[0])} ${shortWeekday(days[0])}`;
   return `${SCALE_LABEL[scale]} ${formatDay(days[0])}–${formatDay(days[days.length - 1])}`;
 }
 

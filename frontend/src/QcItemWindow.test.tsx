@@ -10,14 +10,14 @@ const check = (position: number, kind: QcItemCheck["kind"], title: string, extra
   instrument_id: null, suggested_instrument_id: null, checked_by: "", checked_at: null, ...extra,
 });
 const vswr = { id: "m1", attempt: 1, max_vswr: 1.27, max_vswr_mhz: 11820, norm_vswr_max: 1.99, verdict: "pass" as const, verdict_name: "Годно",
-  measured_at: "2026-11-27T15:44:00+03:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
+  measured_at: "2026-11-27T15:44:00+01:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
 const card = (extra: Partial<QcItemCard> = {}, item: Partial<QcItemCard["item"]> = {}): QcItemCard => ({
   item: {
     serial_id: "s3", position: 3, serial_number: "ПЗ-0412-0003", factory_number: "FRX.831К.КБ1.3", short: ".КБ1.3", state: "waiting",
     state_name: "Ждёт ОТК", attempt: 1, version: 0, review_version: 0, reason: "", defect_number: null, defect_character: "",
     defect_description: "", decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
     task: { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 },
-    etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, handed_at: "2026-11-27T14:10:00+03:00",
+    etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, handed_at: "2026-11-27T14:10:00+01:00",
     status: "В работе", can_check: true, blocked: "", state_label: "Ждёт ОТК", ...item,
   },
   checks: [
@@ -108,7 +108,7 @@ it("records a check with the chosen instrument and the label scan, then reloads"
 
 it("accepts only when every required row is ok and the VSWR passed", async () => {
   const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
-  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
+  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+01:00" };
   const ready = card({ vswr, checks: card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok })) }, { version: 4, state: "open" });
   expect(acceptProblems(card())).toEqual(["«Внешний осмотр» — не проверено", "«Размеры» — не проверено", "«Маркировка» — не проверено", "КСВН не померен"]);
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual([LEGACY_BORDER]);
@@ -133,7 +133,7 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
 
 it("after «Годно» opens the next waiting item of the task, and closes the window when none is left", async () => {
   const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
-  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
+  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+01:00" };
   const checks = card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok }));
   const next = { serial_id: "s4", short: ".КБ1.4" };
   const nav = (waiting: typeof next | null) => ({ prev: null, next, index: 3, total: 4, next_waiting: waiting });
@@ -201,7 +201,7 @@ it("in the workplace reports the recorded reject before moving on", async () => 
 
 // Рабочее место ОТК (макет 01): решения в нижней строке, главная названа следующим изделием, «Брак…» слева и красным.
 it("in the workplace names the main button after the next item and keeps the decisions in one row", async () => {
-  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
+  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+01:00" };
   const checks = card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok }));
   const nav = { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 8, next_waiting: { serial_id: "s6", short: ".КБ1.6" } };
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({ vswr, checks, nav }, { version: 4, state: "open" }));
@@ -302,7 +302,7 @@ it("offers the measurement files and sends the passport of an accepted item to t
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   const queued = vi.spyOn(qualityApi, "printPassport").mockResolvedValue({ job: { id: "j1", title: "Паспорт ПС.831К.КБ1.3.pdf", pages: 2,
     printer: "Canon iR C3326", status: "pending", error: "" } });
-  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+03:00", inspector: "Контролёр" }));
+  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+01:00", inspector: "Контролёр" }));
   const history = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
   expect(within(history).getByRole("link", { name: /Файл замера/ })).toHaveAttribute("href", productionApi.vswrFileUrl("m1"));
   expect(screen.getByRole("link", { name: "Открыть PDF паспорта" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
@@ -404,7 +404,7 @@ it("takes the checklist points from the server, or splits a stored criterion", (
 });
 
 it("shows a decided row of a read-only item as the verdict and then who and when", async () => {
-  const ok = { result: "ok" as const, value: "500", checked_by: "Васильев Артемий", checked_at: "2026-12-02T17:46:00+03:00" };
+  const ok = { result: "ok" as const, value: "500", checked_by: "Васильев Артемий", checked_at: "2026-12-02T17:46:00+01:00" };
   open(card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, ...ok } : row)) }, { can_check: false }));
   const row = await screen.findByRole("row", { name: /Размеры/ });
   expect(within(row).getByText("годно · 500").tagName).toBe("B");
@@ -527,7 +527,7 @@ it("a viewer without the ОТК right sees the recorded instrument or a dash, a 
 
 it("an accepted item whose passport has no document yet says «готов к печати», and «выпущен» only with the document time", async () => {
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
-  const accepted = { state: "accepted" as const, state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+03:00", inspector: "Контролёр" };
+  const accepted = { state: "accepted" as const, state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+01:00", inspector: "Контролёр" };
   open(card({ measurements: [vswr] }, accepted));
   expect(await screen.findByText("готов к печати")).toBeInTheDocument();
   expect(screen.queryByText(/выпущен/)).toBeNull();
@@ -537,7 +537,7 @@ it("an accepted item whose passport has no document yet says «готов к п�
 it("shows «выпущен» with the document time once the passport document exists", async () => {
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true,
-    decided_at: "2026-11-27T15:50:00+03:00", passport_issued_at: "2026-11-27T16:10:00+03:00" } as Partial<QcItemCard["item"]>));
+    decided_at: "2026-11-27T15:50:00+01:00", passport_issued_at: "2026-11-27T16:10:00+01:00" } as Partial<QcItemCard["item"]>));
   expect(await screen.findByText("выпущен 27.11 16:10")).toBeInTheDocument();
   expect(screen.queryByText("готов к печати")).toBeNull();
   setRightsPrincipal(null);

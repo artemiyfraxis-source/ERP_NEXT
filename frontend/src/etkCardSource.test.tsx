@@ -31,7 +31,7 @@ function card(source: string, changedAt = ""): ProjectTechcard {
 
 function mockFetch() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const body = String(input).includes("/operations/") && init?.method === "PUT" ? { ...card("template", "2026-10-17T12:00:00+03:00"), version: 4, revision: 2 } : { items: [] };
+    const body = String(input).includes("/operations/") && init?.method === "PUT" ? { ...card("template", "2026-10-17T12:00:00+02:00"), version: 4, revision: 2 } : { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
 }
@@ -40,7 +40,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it("names where the card comes from: the template with its date, a hand edit in this ETK, the copy of the build", () => {
   // «По шаблону» — состояние по умолчанию: служебной строки нет (ЭТК-VIS-1, 11.12).
-  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+03:00" })).toBe("");
+  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+02:00" })).toBe("");
   expect(etkCardSourceNote({ card_source: "template", card_changed_at: "" })).toBe("");
   expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-10-17T09:30:00" })).toBe("правлена в ТК 17.10");
   expect(etkCardSourceNote({ card_source: "snapshot" })).toBe("копия на момент сборки");
@@ -49,7 +49,7 @@ it("names where the card comes from: the template with its date, a hand edit in 
 
 it("shows the note under the operation title and prints the same line", () => {
   mockFetch();
-  render(<EtkSheet card={card("template", "2026-10-17T12:00:00+03:00")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
+  render(<EtkSheet card={card("template", "2026-10-17T12:00:00+02:00")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
 
   expect(screen.queryByText(/по шаблону/)).not.toBeInTheDocument();  // состояние по умолчанию — без служебной строки
   expect(screen.getByText("операция 1 из 1")).toHaveAttribute("title", "CUT_WIRE");

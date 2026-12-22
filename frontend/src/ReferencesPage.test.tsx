@@ -164,8 +164,8 @@ it("shows the versioned technology snapshot as a table of its own columns", asyn
     if (path.startsWith("/api/references/tech-operations?")) return json({
       metadata: {
         schema_version: 14,
-        source_updated_at: "2026-09-20T12:00:00+03:00",
-        imported_at: "2026-09-22T10:00:00+03:00",
+        source_updated_at: "2026-09-20T12:00:00+02:00",
+        imported_at: "2026-09-22T10:00:00+02:00",
         record_count: 1,
       },
       records: [{

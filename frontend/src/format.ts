@@ -14,7 +14,7 @@ export const NBSP = " ";
 /** Пустое значение в таблице и карточке. */
 export const EMPTY = "—";
 
-/** «2026-10-01» → «01.10.2026»; момент → «01.10.2026 14:30» по часам смотрящего (наивная строка сервера — Москва).
+/** «2026-10-01» → «01.10.2026»; момент → «01.10.2026 14:30» по часам цеха (наивная строка сервера — время цеха).
  *  Иное — как есть. Календарный день в поле-моменте показывайте через `formatDay`. */
 export function formatDate(value: string | null | undefined): string {
   if (!value) return "";
@@ -26,12 +26,13 @@ export function formatDate(value: string | null | undefined): string {
 /** То же, что `formatDate`: день — без времени, момент — с временем. Имя для мест, где время важно. */
 export const formatDateTime = formatDate;
 
-/** Момент коротко по часам смотрящего: «01.10 14:30»; пусто — пустая строка. */
+/** Момент коротко по часам цеха: «01.10 14:30»; пусто — пустая строка. */
 export function formatMoment(value: string | null | undefined): string {
   return value ? formatServerMoment(value) : "";
 }
 
-/** Только день: «2026-10-01T00:00:00+03:00» → «01.10.2026»; не ISO — как есть, пусто — пустая строка. */
+/** Только день: «2026-10-01T00:00:00+01:00» → «01.10.2026» (день, как он записан в строке); не ISO — как есть, пусто —
+ *  пустая строка. */
 export function formatDay(value: string | null | undefined): string {
   const match = String(value ?? "").match(ISO_DAY_PREFIX);
   return match ? `${match[3]}.${match[2]}.${match[1]}` : String(value ?? "");

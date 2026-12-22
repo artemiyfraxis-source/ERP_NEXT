@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseServerTime } from "./serverTime";
 import type { ProductionOperation, ProductionShift, ProductionTask } from "./api";
 import {
   absenceOver, appendStart, packLanes, dayHours, opProgress, daySlots, defaultPieces, earliestStart, handOverLoss, loadWindow, localClock, overrunsOn, planWindowText,
@@ -19,28 +20,28 @@ const task = {
   handed_to: "", planned_start: null, planned_finish: null, assigned: 1,
   operations: [operation, { ...operation, id: "op-2", position: 2, code: "INS", stage: "Монтаж терминалов (А)", norm_seconds: 20160, operator_ids: [], shares: [], planned_start: null, planned_finish: null }],
 } as unknown as ProductionTask;
-const at = (value: string) => new Date(value).getTime();
-const clockOf = (value: number) => new Date(value).toTimeString().slice(0, 5);
+const at = (value: string) => parseServerTime(value)!.getTime();
+const clockOf = (value: number) => localClock(value);
 
 describe("неделя монтажников: длинная операция в частично занятый день (скрин владельца, 30.09)", () => {
   it("ставит после работы дня и уводит хвост на следующий рабочий день", () => {
-    const earliest = earliestStart(installer, task, task.operations[1], new Date("2026-09-30T09:47:00"));
+    const earliest = earliestStart(installer, task, task.operations[1], new Date("2026-09-30T09:47:00+02:00"));
     // Этап 2 не раньше своего этапа 1 у того же монтажника.
     expect(clockOf(earliest)).toBe("14:50");
     const start = appendStart(installer, "2026-09-30", [task], shift, "op-2", earliest);
     expect(start && clockOf(start)).toBe("14:50");
     // 5,6 ч чистых = 6 ч 24 мин на часах: 14:50–17:30 и хвост 01.10 9:00–12:44.
     const finish = workFinish(start!, 20160, shift, []);
-    expect(new Date(finish).getDate()).toBe(1);
+    expect(shopDay(finish)).toBe("2026-10-01");
     expect(clockOf(finish)).toBe("12:44");
   });
 
   it("округляет «сейчас» вверх до четверти часа и перепрыгивает обед и выходные", () => {
-    expect(clockOf(earliestStart(installer, task, task.operations[0], new Date("2026-09-30T09:47:00")))).toBe("10:00");
+    expect(clockOf(earliestStart(installer, task, task.operations[0], new Date("2026-09-30T09:47:00+02:00")))).toBe("10:00");
     expect(clockOf(appendStart(installer, "2026-10-01", [task], shift, "", at("2026-10-01T13:10:00"))!)).toBe("13:30");
     // Пятница 16:30 + 2 ч чистых (2 ч 18 мин на часах): до 17:30 час, остаток в понедельник 9:00–10:18.
     const finish = workFinish(at("2026-10-02T16:30:00"), 7200, shift, []);
-    expect(new Date(finish).getDay()).toBe(1);
+    expect(shopDay(finish)).toBe("2026-10-05");
     expect(clockOf(finish)).toBe("10:18");
   });
 
@@ -89,13 +90,13 @@ describe("сетевой график: свои этапы монтажника,
   } as unknown as ProductionTask;
 
   it("ждёт только свои входы: соседняя ветка с меньшим номером не задерживает", () => {
-    const now = new Date("2026-09-30T09:00:00");
+    const now = new Date("2026-09-30T09:00:00+02:00");
     expect(clockOf(earliestStart(installer, network, network.operations[2], now))).toBe("11:00");
   });
 
   it("ответ без входов операций — как цепочка: ждёт все меньшие номера", () => {
     const chain = { ...network, operations: network.operations.map((item) => ({ ...item, inputs: undefined })) } as unknown as ProductionTask;
-    expect(clockOf(earliestStart(installer, chain, chain.operations[2], new Date("2026-09-30T09:00:00")))).toBe("15:00");
+    expect(clockOf(earliestStart(installer, chain, chain.operations[2], new Date("2026-09-30T09:00:00+02:00")))).toBe("15:00");
   });
 });
 
@@ -156,7 +157,7 @@ describe("затянувшаяся доля занимает монтажник�
 });
 
 // Прогресс операции для мастера: сдано / ждёт ОТК / план истёк / позже срока задания.
-const PROGRESS_NOW = new Date("2026-10-05T12:00:00").getTime();
+const PROGRESS_NOW = new Date("2026-10-05T12:00:00+02:00").getTime();
 
 function progressOp(patch: Partial<ProductionOperation> & { id: string; position: number; stage: string }): ProductionOperation {
   return {
@@ -206,39 +207,79 @@ describe("opProgress", () => {
 });
 
 
-describe("часы цеха на Ганте (walk 08.12: Берлин видел «сейчас» левее сделанной работы)", () => {
+describe("часы цеха на Ганте (walk 08.12; Берлин с 22.12.2026) — на любом ПК", () => {
   const days = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"];
   const finishedOp = { ...operation, id: "op-9", state: "выполнена", planned_start: "2026-12-08T17:19:00", planned_finish: "2026-12-08T17:19:00",
     shares: [{ ...operation.shares[0], planned_start: "2026-12-08T17:19:00", planned_finish: "2026-12-08T17:19:00", finished_at: "2026-12-08T17:19:00" }] };
   const doneTask = { ...task, operations: [finishedOp] } as unknown as ProductionTask;
-  // Цех 18:01 МСК = 16:01 в Берлине.
-  const now = Date.parse("2026-12-08T18:01:00+03:00");
+  // Цех 18:01 (Берлин, зимой +01:00).
+  const now = Date.parse("2026-12-08T18:01:00+01:00");
 
-  // Положение на оси не зависит от пояса браузера: план — момент с +03:00, день и смена — моменты цеха (расчёт в UTC).
-  it("сделанное в 17:19 МСК — левее «сейчас» 18:01 МСК; день цеха — по московскому календарю", () => {
+  // Положение на оси не зависит от пояса браузера: план — время цеха, день и смена — моменты цеха (Intl, пояс цеха).
+  it("сделанное в 17:19 цеха — левее «сейчас» 18:01 цеха; день цеха — по календарю цеха", () => {
     const window = loadWindow(doneTask, finishedOp as never, finishedOp.shares[0] as never, shift)!;
-    expect(window.start).toBe(Date.parse("2026-12-08T17:19:00+03:00"));
+    expect(window.start).toBe(Date.parse("2026-12-08T17:19:00+01:00"));
     expect(timeToFraction(window.start, days, shift)).toBeLessThan(timeToFraction(now, days, shift));
-    expect(timeToFraction(Date.parse("2026-12-08T09:00:00+03:00"), days, shift)).toBeCloseTo(1 / 7);
+    expect(timeToFraction(Date.parse("2026-12-08T09:00:00+01:00"), days, shift)).toBeCloseTo(1 / 7);
     expect(shopDay(now)).toBe("2026-12-08");
-    // 23:30 в Берлине 08.12 — уже 09.12 в цеху.
-    expect(shopDay(Date.parse("2026-12-08T23:30:00+01:00"))).toBe("2026-12-09");
+    // 23:30 UTC 08.12 — уже 09.12 в цеху.
+    expect(shopDay(Date.parse("2026-12-08T23:30:00Z"))).toBe("2026-12-09");
   });
 
-  it("в Берлине подписи — по часам смотрящего, а запрос серверу — по часам цеха", () => {
-    const berlin = "Europe/Berlin";
-    expect(localClock(now, berlin)).toBe("16:01");
-    expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00", berlin)).toBe("08.12 07:00–10:00");
-    expect(shiftHours("2026-12-08", shift, berlin).map((hour) => hour.label)).toEqual(["07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00"]);
-    // Бросок на «09:00 смены» — это 09:00 цеха, какой бы ни был пояс браузера.
-    expect(requestedAt(Date.parse("2026-12-08T09:00:00+03:00"))).toBe("2026-12-08T09:00");
-    expect(requestedAt(Date.parse("2026-12-08T23:30:00+01:00"))).toBe("2026-12-09T01:30");
-  });
-
-  it("в Москве всё как было: 09:00–12:00, часы смены 09–17", () => {
+  it("подписи и запрос серверу — по часам цеха; другой пояс — только явным аргументом", () => {
+    expect(localClock(now)).toBe("18:01");
     expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00")).toBe("08.12 09:00–12:00");
     expect(planWindowText("2026-12-08T15:00:00", "2026-12-09T11:00:00")).toBe("08.12 15:00 – 09.12 11:00");
-    expect(shiftHours("2026-12-08", shift)[0].label).toBe("09:00");
+    expect(shiftHours("2026-12-08", shift).map((hour) => hour.label)).toEqual(["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00"]);
+    expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00", "America/New_York")).toBe("08.12 03:00–06:00");
+    // Бросок на «09:00 смены» — это 09:00 цеха, какой бы ни был пояс браузера.
+    expect(requestedAt(Date.parse("2026-12-08T09:00:00+01:00"))).toBe("2026-12-08T09:00");
+    expect(requestedAt(Date.parse("2026-12-08T23:30:00Z"))).toBe("2026-12-09T00:30");
+  });
+});
+
+describe("сутки перевода часов: 28.03.2027 — 23 часа, 31.10.2027 — 25 часов", () => {
+  const week = (monday: string) => Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(`${monday}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + index);
+    return date.toISOString().slice(0, 10);
+  });
+
+  it("весна: день — колонка; 09:00 и 17:30 цеха — начало и конец колонки, полночь — граница; «сегодня» в своей колонке", () => {
+    const days = week("2027-03-22"); // пн 22.03 … вс 28.03
+    const sunday = days.indexOf("2027-03-28");
+    // Смена в воскресенье (не рабочий день — ось всё равно его показывает).
+    expect(timeToFraction(Date.parse("2027-03-28T07:00:00Z"), days, shift)).toBeCloseTo(sunday / 7); // 09:00 CEST
+    expect(timeToFraction(Date.parse("2027-03-28T15:30:00Z"), days, shift)).toBeCloseTo((sunday + 1) / 7); // 17:30 CEST
+    // 01:30 CET (до перевода) и 03:30 CEST (после) — тот же день, до смены: начало колонки.
+    expect(timeToFraction(Date.parse("2027-03-28T00:30:00Z"), days, shift)).toBeCloseTo(sunday / 7);
+    expect(timeToFraction(Date.parse("2027-03-28T01:30:00Z"), days, shift)).toBeCloseTo(sunday / 7);
+    expect(shopDay(Date.parse("2027-03-27T23:30:00Z"))).toBe("2027-03-28");
+    expect(shopDay(Date.parse("2027-03-28T21:59:00Z"))).toBe("2027-03-28");
+    expect(shopDay(Date.parse("2027-03-28T22:00:00Z"))).toBe("2027-03-29");
+    expect(requestedAt(Date.parse("2027-03-28T07:00:00Z"))).toBe("2027-03-28T09:00");
+    expect(shiftHours("2027-03-28", shift).map((hour) => hour.label)[0]).toBe("09:00");
+  });
+
+  it("осень: 25-часовой день — одна колонка, повторный час 02:xx остаётся в нём", () => {
+    const days = week("2027-10-25"); // пн 25.10 … вс 31.10
+    const sunday = days.indexOf("2027-10-31");
+    expect(timeToFraction(Date.parse("2027-10-31T08:00:00Z"), days, shift)).toBeCloseTo(sunday / 7); // 09:00 CET
+    expect(timeToFraction(Date.parse("2027-10-31T16:30:00Z"), days, shift)).toBeCloseTo((sunday + 1) / 7); // 17:30 CET
+    expect(shopDay(Date.parse("2027-10-31T00:30:00Z"))).toBe("2027-10-31"); // 02:30 CEST
+    expect(shopDay(Date.parse("2027-10-31T01:30:00Z"))).toBe("2027-10-31"); // 02:30 CET
+    expect(shopDay(Date.parse("2027-10-31T22:59:00Z"))).toBe("2027-10-31");
+    expect(shopDay(Date.parse("2027-10-31T23:00:00Z"))).toBe("2027-11-01");
+    expect(requestedAt(Date.parse("2027-10-31T08:00:00Z"))).toBe("2027-10-31T09:00");
+  });
+
+  it("работа через выходные с переводом: пятница 16:30 + 2 ч чистых — понедельник 10:18 цеха", () => {
+    const spring = workFinish(Date.parse("2027-03-26T15:30:00Z"), 7200, shift, []); // пт 16:30 CET
+    expect(shopDay(spring)).toBe("2027-03-29");
+    expect(localClock(spring)).toBe("10:18");
+    const autumn = workFinish(Date.parse("2027-10-29T14:30:00Z"), 7200, shift, []); // пт 16:30 CEST
+    expect(shopDay(autumn)).toBe("2027-11-01");
+    expect(localClock(autumn)).toBe("10:18");
   });
 });
 
@@ -253,10 +294,10 @@ describe("подстроки Ганта и отсутствие под рабо�
 
   it("работа в дни отгула находится, соседние дни — нет", () => {
     const absences = [{ operator_id: installer, from_date: "2026-12-09", to_date: "2026-12-09", kind: "Отгул" }];
-    expect(absenceOver(installer, Date.parse("2026-12-09T09:07:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00"), absences)?.kind).toBe("Отгул");
-    expect(absenceOver(installer, Date.parse("2026-12-08T09:00:00+03:00"), Date.parse("2026-12-08T17:00:00+03:00"), absences)).toBeUndefined();
-    expect(absenceOver(installer, Date.parse("2026-12-10T09:00:00+03:00"), Date.parse("2026-12-10T09:00:00+03:00"), absences)).toBeUndefined();
-    expect(absenceOver("other", Date.parse("2026-12-09T09:07:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00"), absences)).toBeUndefined();
+    expect(absenceOver(installer, Date.parse("2026-12-09T09:07:00+01:00"), Date.parse("2026-12-09T10:03:00+01:00"), absences)?.kind).toBe("Отгул");
+    expect(absenceOver(installer, Date.parse("2026-12-08T09:00:00+01:00"), Date.parse("2026-12-08T17:00:00+01:00"), absences)).toBeUndefined();
+    expect(absenceOver(installer, Date.parse("2026-12-10T09:00:00+01:00"), Date.parse("2026-12-10T09:00:00+01:00"), absences)).toBeUndefined();
+    expect(absenceOver("other", Date.parse("2026-12-09T09:07:00+01:00"), Date.parse("2026-12-09T10:03:00+01:00"), absences)).toBeUndefined();
   });
 });
 
@@ -278,7 +319,7 @@ describe("«Отдать в ЖУК»: что снимется", () => {
     const loss = handOverLoss(handed, [{ id: installer, name: "Волков", site: "ЦАР" }, { id: other, name: "Смирнова", site: "ЦАР" }]);
     expect(loss).toMatchObject({ shares: 3, people: ["Волков", "Смирнова"], taken: ["Волков — этап 2 «Опрессовка терминалов (В)»"],
       made: ["этап 1 — 100 из 100", "этап 2 — 60 из 100"] });
-    expect([loss.from, loss.to]).toEqual([Date.parse("2026-12-08T09:00:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00")]);
+    expect([loss.from, loss.to]).toEqual([Date.parse("2026-12-08T09:00:00+01:00"), Date.parse("2026-12-09T10:03:00+01:00")]);
     expect(handOverLoss({ ...task, operations: [] } as unknown as ProductionTask, [])).toMatchObject({ shares: 0, from: null, made: [] });
   });
 });

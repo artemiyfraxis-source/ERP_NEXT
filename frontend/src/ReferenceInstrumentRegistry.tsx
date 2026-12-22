@@ -17,7 +17,7 @@ const tableKey = "reference-instruments-v3";
 
 const isShared = (item: ProductionInstrument) => item.kind === "Принадлежность" && item.parent_id === null;
 
-/* Срок и статус считает сервер по московской дате («до» включительно): ни часы браузера, ни хранимый текст
+/* Срок и статус считает сервер по дате цеха («до» включительно): ни часы браузера, ни хранимый текст
    статуса в этом не участвуют. */
 const dueWords = { expired: "Просрочена", soon: "До 30 дней" } as const;
 
@@ -52,7 +52,7 @@ const columns: DataColumn<InstrumentRow>[] = ([
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
   { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 108 },
-  { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по московской дате, «до» включительно",
+  { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по дате цеха, «до» включительно",
     value: (item) => shownStatus(item), filter: true, width: 144,
     render: (item) => <StatusChip status={shownStatus(item)} tone={statusTones[shownStatus(item)]} title={item.status}>{shownStatus(item) === "Поверка не подтверждена" ? "Не подтверждена" : shownStatus(item)}</StatusChip> },
   { key: "mating_status", title: "Ресурс", hint: "Ресурс сочленений по худшей стороне: «Ресурс исчерпан» — заменить",

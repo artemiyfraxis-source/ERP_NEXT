@@ -19,7 +19,7 @@ const OUT = process.env.SHOTS_DIR || "/tmp/erp-shots";
 const PREFIX = process.env.SHOTS_PREFIX || "vna-config";
 mkdirSync(OUT, { recursive: true });
 
-const at = (time) => `2026-12-02T${time}:00+03:00`;
+const at = (time) => `2026-12-02T${time}:00+01:00`;
 const device = { pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
   model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
   acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: at("10:02") };
@@ -75,7 +75,7 @@ const scenarios = {
 
 const browser = await chromium.launch();
 for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "tablet", width: 1400, height: 900, touch: true }, { tag: "27", width: 2560, height: 1440 }]) {
-  const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: Boolean(vp.touch), locale: "ru-RU", timezoneId: "Europe/Moscow" });
+  const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: Boolean(vp.touch), locale: "ru-RU", timezoneId: "Europe/Berlin" });
   const login = await context.request.post(`${BASE}/api/auth/login`, { data: { login: "preview", password: "Preview-2026!" } });
   if (!login.ok()) throw new Error(`login ${login.status()}`);
   const page = await context.newPage();

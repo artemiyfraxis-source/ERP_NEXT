@@ -10,7 +10,7 @@ import type { KitsetBom, ProjectTechcard } from "./api";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000545", version: 1, project: "545К.9", item_index: "КБ1", product_name: "Кабель TC-BLS-5-BLS-5-400-RLB",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-15T10:00:00+03:00", updated_at: "2026-10-15T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-15T10:00:00+02:00", updated_at: "2026-10-15T10:00:00+02:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 

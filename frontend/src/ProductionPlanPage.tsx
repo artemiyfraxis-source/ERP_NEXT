@@ -20,6 +20,7 @@ import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
 import { PlanLoadSheet, periodWords, type SheetMark } from "./PlanLoadSheet";
+import { addDays, shopToday, weekdayOf } from "./serverTime";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -71,9 +72,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   const sheetSpan = useMemo(() => {
     // Календарь листа: сегодня −7 … +60 дней; сервер присылает границы, без них считаем сами.
-    const today = new Date();
-    const iso = (day: Date) => `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-    const shift = (days: number) => iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days));
+    const today = shopToday();
+    const shift = (days: number) => addDays(today, days);
     return { today: data.today ?? shift(0), from: data.calendar_from ?? shift(-7), to: data.calendar_to ?? shift(60) };
   }, [data.today, data.calendar_from, data.calendar_to]);
   const activeCount = data.rows.filter((row) => (row.group ?? (row.terminal ? "closed" : "active")) !== "closed" && !row.terminal && row.stage !== "Отгружено").length;
@@ -127,7 +127,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
     <section className="panel plan-projects zg-panel" aria-label="Загрузка цеха">
       <div className="plan-section-head"><h2>Загрузка цеха</h2>
-        <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[new Date(`${sheetSpan.today}T00:00:00`).getDay()]} {formatDayMonth(sheetSpan.today)}</span></div>
+        <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[weekdayOf(sheetSpan.today)]} {formatDayMonth(sheetSpan.today)}</span></div>
       {!loaded ? <div className="empty">Загрузка…</div>
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}

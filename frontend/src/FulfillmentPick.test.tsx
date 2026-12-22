@@ -18,12 +18,12 @@ const line = (id: string): FulfillmentLine => ({
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null,
 });
 const kit = (project: string, kb: string, id: string, extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => ({
-  id, number: `REQ.26.${id}`, version: 3, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер", purpose: `${project} · ${kb} · Жгут`, project,
+  id, number: `REQ.26.${id}`, version: 3, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер", purpose: `${project} · ${kb} · Жгут`, project,
   deadline: "2026-12-12", status: "Новая", kind: "main", handout_location: null, return_location: null, fully_reserved: false,
   lines: [line(`${id}-1`), line(`${id}-2`)], ...extra,
 });
 const initial = () => [
-  kit("663К.1", "КБ1", "1", { workshop_start: { planned_start: "2026-12-08T08:00:00+03:00", task_id: "t1", task_number: "ПЗ-1" }, executor: { staff_id: "staff-1", name: "Иванов С." } }),
+  kit("663К.1", "КБ1", "1", { workshop_start: { planned_start: "2026-12-08T08:00:00+01:00", task_id: "t1", task_number: "ПЗ-1" }, executor: { staff_id: "staff-1", name: "Иванов С." } }),
   kit("663К.1", "КБ2", "2", { lines: [line("2-1"), line("2-2"), line("2-3")] }),
 ];
 let requests = initial();

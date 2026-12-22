@@ -25,7 +25,7 @@ const request: FulfillmentRequest = {
   id: "50000000-0000-0000-0000-000000000001",
   number: "FRX-ISS-26-0001",
   version: 3,
-  created_at: "2026-09-22T10:00:00+03:00",
+  created_at: "2026-09-22T10:00:00+02:00",
   requester: "Инженер",
   purpose: "FRX.001",
   deadline: "2026-10-01",
@@ -449,7 +449,7 @@ it("the table shows what the board shows: «Готово» closed on issue withi
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       ...kitRequests(),
       { ...request, id: "d1", number: "FRX-ISS-26-0011", purpose: "35К.М.35 · КБ1 · Жгут", project: "35К.М.35", status: "Готово", at_issued: today, at_closed: today },
-      { ...request, id: "d2", number: "FRX-ISS-26-0012", purpose: "115К.4 · КБ1 · Жгут", project: "115К.4", status: "Готово", at_issued: "2026-01-10T10:00:00+03:00", at_closed: "2026-01-10T10:00:00+03:00" },
+      { ...request, id: "d2", number: "FRX-ISS-26-0012", purpose: "115К.4 · КБ1 · Жгут", project: "115К.4", status: "Готово", at_issued: "2026-01-10T10:00:00+01:00", at_closed: "2026-01-10T10:00:00+01:00" },
     ], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);

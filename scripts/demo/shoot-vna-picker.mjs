@@ -20,7 +20,7 @@ const PREFIX = process.env.SHOTS_PREFIX || "vna-picker";
 const LEGACY = process.env.LEGACY === "1";   // the datalist screen before this change
 mkdirSync(OUT, { recursive: true });
 
-const at = (time) => `2026-12-02T${time}:00+03:00`;
+const at = (time) => `2026-12-02T${time}:00+01:00`;
 const device = { pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
   model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null,
   acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: at("10:02") };
@@ -40,15 +40,15 @@ const targets = [
   si("СИ.009", "N8B140", "Переход ADP3 3,5 мм розетка – 3,5 мм розетка", "3.5mm розетка – 3.5mm розетка", "adapter", "3.5mm", at("18:04")),
   si("СИ.014", "B-322.1", "Переход BNC розетка – BNC розетка", "BNC розетка – BNC розетка", "adapter", "BNC"),
   si("СИ.015", "B-322.2", "Переход BNC розетка – BNC розетка", "BNC розетка – BNC розетка", "adapter", "BNC"),
-  si("СИ.034", "S-322.1", "Переход SMA розетка – SMA розетка", "SMA розетка – SMA розетка", "adapter", "SMA", "2026-12-01T16:06:00+03:00"),
-  si("СИ.035", "S-322.2", "Переход SMA розетка – SMA розетка", "SMA розетка – SMA розетка", "adapter", "SMA", "2026-12-01T16:54:00+03:00"),
+  si("СИ.034", "S-322.1", "Переход SMA розетка – SMA розетка", "SMA розетка – SMA розетка", "adapter", "SMA", "2026-12-01T16:06:00+01:00"),
+  si("СИ.035", "S-322.2", "Переход SMA розетка – SMA розетка", "SMA розетка – SMA розетка", "adapter", "SMA", "2026-12-01T16:54:00+01:00"),
   si("СИ.004", "SMA-MF06.1", "Набор мер SMA-MF06", "SMA вилка – SMA розетка", "solt_kit", "SMA"),
   si("СИ.005", null, "Комплект калибровочных мер N-тип", "Комплект калибровочных мер N-тип", "solt_kit", "N"),
 ];
 
 const browser = await chromium.launch();
 for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "tablet", width: 1400, height: 900, touch: true }]) {
-  const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: Boolean(vp.touch), locale: "ru-RU", timezoneId: "Europe/Moscow" });
+  const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: Boolean(vp.touch), locale: "ru-RU", timezoneId: "Europe/Berlin" });
   const login = await context.request.post(`${BASE}/api/auth/login`, { data: { login: "preview", password: "Preview-2026!" } });
   if (!login.ok()) throw new Error(`login ${login.status()}`);
   const page = await context.newPage();

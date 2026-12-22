@@ -16,6 +16,7 @@ import { DRAG_BAR, DRAG_PF, type GhostSlot, type PfKey } from "./resourceBoardTy
 import { pfKey } from "./pfGraph";
 import "./resourceBoard.css";
 import "./resourceGantt.css";
+import { shortWeekday } from "./serverTime";
 
 /* Гант по людям (владелец, 07.12.2026, прототип «Ресурсное планирование»): строка — монтажник, полосы — его доли ПФ по дням,
    цвет — проект, красная линия — сейчас. Бросок ПФ со схемы или полосы на строку человека — назначить/перенести.
@@ -76,7 +77,7 @@ export interface ResourceGanttProps extends BarActions {
 }
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const WEEKDAY = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const WEEKDAY = (day: string) => shortWeekday(day);
 const works = (count: number) => {
   const tens = count % 100;
   const last = count % 10;

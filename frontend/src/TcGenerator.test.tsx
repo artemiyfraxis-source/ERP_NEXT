@@ -8,7 +8,7 @@ import { pressBuild, pressIssue, toCheck } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 1, project: "P-100", item_index: "КБ1", product_name: "Жгут XHP 150мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-09-23T10:00:00+03:00", updated_at: "2026-09-23T10:00:00+03:00", issued_at: null,
+  created_at: "2026-09-23T10:00:00+02:00", updated_at: "2026-09-23T10:00:00+02:00", issued_at: null,
 };
 
 function json(body: unknown, status = 200) {
@@ -336,7 +336,7 @@ const XH_FORM = [
 
 it("RD9: принятое в выданной ЭТК — «Принято: причина — кто, когда»; принятие уходит в предпросмотр (у выданной это изменение)", async () => {
   mockApi();
-  const accepted = { key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "старая", by: "Анна Петрова", at: "2026-12-10T14:30:00+03:00" };
+  const accepted = { key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "старая", by: "Анна Петрова", at: "2026-12-10T14:30:00+01:00" };
   const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: unknown) => ({
     ...card, status: "Выдана", revision: 1, changes: [], document: { operations: [{ code: "X" }], warnings: [], build_config: config, accepted_warnings: [accepted] },
   }) as unknown as ProjectTechcard);

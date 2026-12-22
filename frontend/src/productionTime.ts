@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import type { ProductionWorkSession } from "./api";
-import { parseServerTime } from "./serverTime";
+import { parseServerTime, shopNow } from "./serverTime";
 
 const parseDate = parseServerTime;
 
-/** Текущее время, обновляемое раз в period мс: таймер начатой работы на карточке. */
+/** Текущее время по часам сервера, обновляемое раз в period мс: таймер начатой работы на карточке. */
 export function useNow(period: number): Date {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => shopNow());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), period);
+    const timer = window.setInterval(() => setNow(shopNow()), period);
     return () => window.clearInterval(timer);
   }, [period]);
   return now;

@@ -112,7 +112,7 @@ it.each(journalGrants.flatMap(production => journalGrants.flatMap(myops => journ
       const path = String(input); calls.push(path);
       if (path === "/api/auth/me") return json(person);
       if (path.includes("/manual-jobs?")) return json({ rows: [], can_edit: false, can_issue: false, can_decide: false, waiting_count: 0 });
-      if (path === "/api/production/machines") return json({ rows: [], now: "2026-11-23T10:00:00+03:00" });
+      if (path === "/api/production/machines") return json({ rows: [], now: "2026-11-23T10:00:00+01:00" });
       return json({}, 404);
     });
     window.history.replaceState({}, "", "/?section=manualjobs&equipment_id=u19&date_from=2026-10-01&date_to=2026-10-31&waiting=false&q=Проба");
@@ -180,7 +180,7 @@ it("resolves a legacy link reached through Back without pushing a new history en
 it("preserves exact equipment source parameters on reload and popstate, and clears them on menu navigation", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
     if (String(input) === "/api/auth/me") return json(as("operator", { myops: "view" }));
-    if (String(input) === "/api/production/machines") return json({ rows: [], now: "2026-11-23T10:00:00+03:00" });
+    if (String(input) === "/api/production/machines") return json({ rows: [], now: "2026-11-23T10:00:00+01:00" });
     return json({}, 404);
   });
   const action: Parameters<typeof machineLink>[0] = { equipment_id: "u19", task_id: "t1", operation_id: "o1", etk_position: 2,
@@ -728,7 +728,7 @@ it("opens «Цех сейчас» first at the production route and reads only i
     requested.push(path);
     if (path === "/api/auth/me") return json(as("tech_lead", { production: "view" }));
     if (path === "/api/production/shop-now") return json({
-      today: "2026-12-10", now: "2026-12-10T12:00:00+03:00", working_day: true, shift: { start: "09:00", finish: "18:00" },
+      today: "2026-12-10", now: "2026-12-10T12:00:00+01:00", working_day: true, shift: { start: "09:00", finish: "18:00" },
       site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: false, can: { assign: false, end_downtime: false },
       people: [], waiting: [], handed: [], machines: [], machines_offline: 0,
     });

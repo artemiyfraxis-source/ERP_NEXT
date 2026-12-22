@@ -1,5 +1,5 @@
 import type { Shipment } from "./api";
-import { serverDay } from "./serverTime";
+import { parseServerTime, serverDay } from "./serverTime";
 
 type DatedShipment = Pick<Shipment, "id" | "created_at" | "shipped_at" | "deadline">;
 
@@ -16,8 +16,8 @@ export function shipmentDateKind(shipment: DatedShipment): string {
   return shipment.shipped_at ? "факт" : shipment.deadline ? "план" : "создана";
 }
 
-const HAS_OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
-const createdTime = (value: string) => Date.parse(HAS_OFFSET.test(value) ? value : `${value.replace(" ", "T")}+03:00`);
+/** Момент создания: строка без пояса — время цеха (serverTime). */
+const createdTime = (value: string) => parseServerTime(value)?.getTime() ?? Number.NaN;
 const microseconds = (value: string) => Number((/\.(\d+)/.exec(value)?.[1] ?? "").padEnd(6, "0").slice(3, 6));
 
 /** Display order only; never use this to change stock allocation or picking order. */

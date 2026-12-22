@@ -22,7 +22,7 @@ const stageOp = (id: string, position: number, stage: string, extra: Partial<Pro
 });
 // Сетевой график: две нарезки идут в сборку, сборка — финал.
 const branched: ProductionTask = {
-  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+03:00",
+  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+02:00",
   project: "591K.3", item: "591K.3.КБ1", name: "Жгут", quantity: 10, fulfillment_request_id: null, deadline: "2026-10-01",
   status: "Запущено", launched_by: "Мастер", planned_start: null, planned_finish: null, assigned: 0,
   operations: [
@@ -41,8 +41,8 @@ const branched: ProductionTask = {
 const box = (number: string, position: number, operationId: string) => ({
   id: `74000000-0000-0000-0000-00000000010${position}`, number, version: 1, task_id: branched.id, operation_id: operationId, item: branched.item,
   operation_position: position, operator_id: "10000000-0000-0000-0000-000000000002", quantity: "5", consumed: "0", reserved: "0", rejected: "0",
-  available: "5", status: "Подтверждена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
-  confirmed_at: "2026-09-22T10:00:00+03:00", confirmed_by: "Мастер", return_reason: "",
+  available: "5", status: "Подтверждена", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null,
+  confirmed_at: "2026-09-22T10:00:00+02:00", confirmed_by: "Мастер", return_reason: "",
 });
 
 const micrometer: ProductionInstrument = {
@@ -60,12 +60,12 @@ const vna = { ...micrometer, id: "75000000-0000-0000-0000-0000000000aa", invento
 
 const rejection = {
   id: "73000000-0000-0000-0000-000000000001", box_id: "74000000-0000-0000-0000-000000000001", box_number: "000002-4", item: "591K.3.КБ1",
-  inspected_at: "2026-09-22T09:00:00+03:00", rejected: 1, defect_number: "Б-000001-7", defect_character: "Обрыв",
+  inspected_at: "2026-09-22T09:00:00+02:00", rejected: 1, defect_number: "Б-000001-7", defect_character: "Обрыв",
   defect_description: "Нет контакта", status: "Ожидает решения", decision: null,
 };
 
 const defect = {
-  id: "76000000-0000-0000-0000-000000000001", number: "Б-000009-1", version: 1, created_at: "2026-09-22T09:00:00+03:00",
+  id: "76000000-0000-0000-0000-000000000001", number: "Б-000009-1", version: 1, created_at: "2026-09-22T09:00:00+02:00",
   output_id: "77000000-0000-0000-0000-000000000001", source_box_id: "74000000-0000-0000-0000-000000000001", task_id: branched.id,
   operation_id: cutA, operator_id: "10000000-0000-0000-0000-000000000002", quantity: "2", character: "Царапина",
   description: "Повреждена изоляция", status: "Ожидает решения", replaced_by_output_id: null,

@@ -22,7 +22,7 @@ import { ResourceProjects, runProblem } from "./ResourceProjects";
 import { ResourceScheme } from "./ResourceScheme";
 import { DRAG_PF, type AutoplanScope, type KbRef, type PfCandidate, type PfKey, type PlanContext, type UndoStep } from "./resourceBoardTypes";
 import { useBoardAutoplan } from "./useBoardAutoplan";
-import { formatServerClock, serverDay } from "./serverTime";
+import { formatServerClock, serverDay, shopNow, shopToday } from "./serverTime";
 import "./resourceBoard.css";
 
 /* «Ресурсное планирование» мастера (владелец 07.12.2026, прототип): Гант по людям слева, проекты справа, схема ПФ выбранной КБ
@@ -118,9 +118,9 @@ function hhmm(moment: number) {
 
 export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {
   const workShift = shift ?? DEFAULT_SHIFT;
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => shopNow().getTime());
   const [scale, setScale] = useState<GanttScale>("week");
-  const [anchor, setAnchor] = useState(() => serverDay(new Date()));
+  const [anchor, setAnchor] = useState(() => shopToday());
   const [siteChoice, setSiteChoice] = useState("");
   const [today, setToday] = useState<ShopToday | null>(null);
   const [ready, setReady] = useState<ProductionLaunchable[]>([]);
@@ -185,7 +185,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }, []);
   useEffect(() => {
     void loadToday(viewerSite || siteChoice);
-    const timer = window.setInterval(() => { setNow(Date.now()); if (!document.hidden) void loadToday(viewerSite || siteChoice); }, REFRESH_MS);
+    const timer = window.setInterval(() => { setNow(shopNow().getTime()); if (!document.hidden) void loadToday(viewerSite || siteChoice); }, REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [loadToday, viewerSite, siteChoice, planVersion]);
 
@@ -771,8 +771,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
 
   function addShare(task: ProductionTask, op: ProductionOperation, personId: string, pieces: number) {
     if (blocked) { setNote({ refused: [assigning ? `Подождите: назначается ${assigning}` : "Подождите: идёт другое действие доски"], warnings: [] }); return; }
-    const slot = firstFreeStart(personId, todayIso, task, op, tasks, workShift, holidays, absences, new Date(), skills);
-    const start = requestedAt(slot?.start ?? Date.now());
+    const slot = firstFreeStart(personId, todayIso, task, op, tasks, workShift, holidays, absences, shopNow(), skills);
+    const start = requestedAt(slot?.start ?? shopNow().getTime());
     void chooseMachines(personId, start, [boardItem(task, op)], (bindings) =>
       write(op.id, () => productionApi.share(task.id, op.id, task.version, personId, pieces, start, false, bindings[0])));
   }

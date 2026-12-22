@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ProductionMachinePicker, type MachineSelection } from "./ProductionMachinePicker";
 import { type ProductionAbsence, type ProductionOperation, type ProductionOperator, type ProductionSkill, type ProductionTask } from "./api";
-import { Gantt, isoDay, parseMoment, weekStart, type GanttBar, type GanttRow } from "./Gantt";
+import { Gantt, parseMoment, weekStart, type GanttBar, type GanttRow } from "./Gantt";
 import { formatMoment } from "./format";
-import { toServerWall } from "./serverTime";
+import { addDays, daysBetween, shopMidnight, shopNow, shopWallMoment, toServerWall } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { feedsText, requiredNote, taskItemLabel, windowText } from "./productionGraph";
 import { hours } from "./productionShared";
@@ -26,13 +26,14 @@ function SkillTag({ skills, code, operatorId }: { skills: ProductionSkill[]; cod
 const SHIFT_FROM = 9 * 60;
 const SHIFT_TO = 17.5 * 60;
 
-/** Занятость человека на показанной неделе, секунды: окна чужих этапов по дням в пределах смены 9:00–17:30. */
-export function weekLoadSeconds(bars: GanttBar[], monday: Date): number {
+/** Занятость человека на показанной неделе (понедельник «2026-12-14»), секунды: окна чужих этапов по дням в пределах
+ *  смены 9:00–17:30 по часам цеха. */
+export function weekLoadSeconds(bars: GanttBar[], monday: string): number {
   let minutes = 0;
   for (let index = 0; index < 7; index += 1) {
-    const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
-    const from = day.getTime() + SHIFT_FROM * 60_000;
-    const to = day.getTime() + SHIFT_TO * 60_000;
+    const day = addDays(monday, index);
+    const from = shopWallMoment(day, SHIFT_FROM);
+    const to = shopWallMoment(day, SHIFT_TO);
     for (const bar of bars) {
       const start = parseMoment(bar.start)?.getTime();
       const finish = parseMoment(bar.finish)?.getTime();
@@ -78,7 +79,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
     setPlanError("");
     if (!selected.length || !machinesReady) { setPreview(null); return; }
     const timer = window.setTimeout(() => {
-      assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, { dry: true, machineBindings: machines?.bindings })
+      assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(start) : null, { dry: true, machineBindings: machines?.bindings })
         .then((result) => { if (current === sequence.current) setPreview(result.plan); })
         .catch((reason) => { if (current === sequence.current) { setPreview(null); setPlanError(reason instanceof Error ? reason.message : "План не рассчитан"); } });
     }, 350);
@@ -90,7 +91,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
     const from = parseMoment(preview?.start);
     if (!from || jumped.current) return;
     jumped.current = true;
-    const days = Math.round((weekStart(from, 0).getTime() - weekStart(new Date(), 0).getTime()) / 86_400_000);
+    const days = daysBetween(weekStart(shopNow(), 0), weekStart(from, 0));
     setShown(Math.round(days / 7));
   }, [preview]);
 
@@ -99,7 +100,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
   function save(confirm: boolean) {
     return mutate(operation.id, async () => {
       if (!machinesReady) return undefined;
-      const result = await assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null,
+      const result = await assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(start) : null,
         { confirm, machineBindings: selected.length ? machines?.bindings : undefined });
       if (result.plan.saved === false) { setAsking(startProblems(result.plan)); return undefined; }
       close();
@@ -107,7 +108,8 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
     });
   }
 
-  const monday = weekStart(new Date(), shown);
+  const monday = weekStart(shopNow(), shown);
+  const weekFrom = shopMidnight(monday), weekTo = shopMidnight(addDays(monday, 7));
   const live = tasks.filter((item) => item.status !== "Отменено");
   const sites = new Set(operators.map((operator) => operator.site));
   const rows: GanttRow[] = [];
@@ -126,9 +128,9 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
       })));
     const away = absences.filter((item) => item.operator_id === operator.id).map((item) => {
       const last = parseMoment(item.to_date);
-      return { start: item.from_date, finish: last ? isoDay(new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1)) : item.to_date,
+      return { start: item.from_date, finish: last ? addDays(item.to_date.slice(0, 10), 1) : item.to_date,
         tone: "absent" as const, text: item.kind, title: `${item.kind}: ${item.from_date.split("-").reverse().join(".")} – ${item.to_date.split("-").reverse().join(".")}` };
-    }).filter((item) => (parseMoment(item.finish)?.getTime() ?? 0) > monday.getTime() && (parseMoment(item.start)?.getTime() ?? 0) < monday.getTime() + 7 * 86_400_000);
+    }).filter((item) => (parseMoment(item.finish)?.getTime() ?? 0) > weekFrom && (parseMoment(item.start)?.getTime() ?? 0) < weekTo);
     const bars: GanttBar[] = [...busyBars, ...away];
     const checked = selected.includes(operator.id);
     if (checked && preview?.start) {

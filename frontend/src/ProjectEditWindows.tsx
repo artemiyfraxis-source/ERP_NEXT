@@ -4,7 +4,7 @@ import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectWindow } from "./ProjectWindow";
 import { message } from "./projectsShared";
-import { serverDay } from "./serverTime";
+import { serverDay, shopToday } from "./serverTime";
 import { projectEditApi, type RunPreview, type RunSaved } from "./projectsApi";
 
 /* Правки карточки проекта маленькими окнами (UX-проход 09.12.2026, макет manager 06 «Изменить тираж»): было → станет,
@@ -197,7 +197,7 @@ export function DeadlineWindow({ project, current, close, saved }: {
   const [reasonError, setReasonError] = useState("");
   // Дата раньше сегодняшней (дата цеха): проект сразу «просрочен» — просим подтвердить вторым нажатием.
   const [pastAsked, setPastAsked] = useState(false);
-  const today = serverDay(new Date());
+  const today = shopToday();
   const past = Boolean(deadline) && deadline < today;
   const first = !current;  // срока ещё не было: «почему сдвинули» нечего спрашивать
   const changed = Boolean(deadline) && deadline !== (current ?? "");

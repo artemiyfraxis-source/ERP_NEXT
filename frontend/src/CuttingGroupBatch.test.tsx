@@ -24,7 +24,7 @@ const member = (id: string, number: number): CuttingMember => ({
 });
 const group: CuttingGroup = {
   id: "g3", number: "РЗ-0021", version: 5, recipe_version: 3, recipe_key: "k", kind: "cut", project: "663К.2", site: "ЦАР", state: "open",
-  membership_frozen: false, planned_start: "2026-12-08T08:00:00+03:00", planned_finish: "2026-12-08T16:00:00+03:00", norm_seconds: 0,
+  membership_frozen: false, planned_start: "2026-12-08T08:00:00+01:00", planned_finish: "2026-12-08T16:00:00+01:00", norm_seconds: 0,
   rows: [member("m1", 4), member("m2", 9)], lines,
   machine: { model: "ОБ.019", label: "Резка и зачистка ОБ.019", unit_id: "u1", unit_label: "№ 3" },
   progress: { kb_done: 1, kb_total: 2, pieces_done: 5, pieces_total: 12 },

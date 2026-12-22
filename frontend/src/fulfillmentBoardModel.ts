@@ -1,6 +1,6 @@
 import type { FulfillmentArrival, FulfillmentLine, FulfillmentRequest } from "./api";
 import { formatDayMonth } from "./format";
-import { serverDay } from "./serverTime";
+import { serverDay, shopNow } from "./serverTime";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
 import { positionStats } from "./fulfillmentShared";
@@ -78,8 +78,7 @@ export const workshopStartOf = (requests: FulfillmentRequest[]) =>
 const DAY = /^(\d{4})-(\d{2})-(\d{2})/;
 /** «2026-12-07T…» → «2026-12-07»; не дата — пусто. */
 export const dayOf = (value?: string | null) => DAY.exec(value ?? "")?.[0] ?? "";
-/** Сегодня по часам зрителя, «ГГГГ-ММ-ДД». */
-/** Сегодня по календарю цеха: сроки заявок — московские даты. */
+/** Сегодня по календарю цеха: сроки заявок — даты цеха, а не часов ПК. */
 export const todayOf = (now: Date) => serverDay(now);
 /** Целых дней от `from` до `to` («ГГГГ-ММ-ДД»); положительное — `to` позже. */
 export function daysBetween(from: string, to: string) {
@@ -125,7 +124,7 @@ export const CLOSED_STATUSES = ["Готово", "КБ Выдана", "КБ Во�
 
 /** Одно слово состояния заявки везде — колонка доски, значок окна, архив, тексты окон (обход склада 09.12.2026):
  *  Не начата → Набирается → Ждёт поставки → К выдаче → Закрыто; отменённая — «Отменена». Хранимый статус не меняется. */
-export function stateWord(request: FulfillmentRequest, now: Date = new Date()): string {
+export function stateWord(request: FulfillmentRequest, now: Date = shopNow()): string {
   const place = columnOf(request, now);
   if (place) return COLUMNS.find((info) => info.id === place.column)?.title ?? request.status;
   if (CLOSED_STATUSES.includes(request.status)) return "Закрыто";
@@ -265,7 +264,7 @@ function betterArrival(a: FulfillmentArrival | null, b: FulfillmentArrival | nul
 }
 
 /** Подпись прихода в «Ждёт поставки»: «приход ~ДД.ММ», «план ~ДД.ММ», «срок прошёл ДД.ММ» (будущих дат нет — решает
- *  сервер по московскому дню, не браузер); нет даты — «срок не известен». */
+ *  сервер по дню цеха, не браузер); нет даты — «срок не известен». */
 export function arrivalLabel(arrival: FulfillmentArrival | null | undefined) {
   const day = dayOf(arrival?.date);
   if (!arrival || !day) return { text: "срок не известен", late: false, title: "" };

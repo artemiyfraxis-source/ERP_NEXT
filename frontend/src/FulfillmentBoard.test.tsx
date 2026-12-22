@@ -19,13 +19,13 @@ const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unkno
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null, ...extra,
 });
 const bound = (id: string) => line(id, { reserved: "4", lot });
-const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+03:00", absent_by: "Кладовщик" });
+const absent = (id: string) => line(id, { absent_at: "2026-12-05T10:00:00+01:00", absent_by: "Кладовщик" });
 
 let seq = 0;
 const kit = (project: string, kb: string, status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => {
   seq += 1;
   return {
-    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
     purpose: `${project} · ${kb} · Жгут`, project, deadline: null, status, kind: "main", handout_location: null, return_location: null,
     fully_reserved: false, lines, ...extra,
   };
@@ -51,7 +51,7 @@ const column = (title: string) => screen.getByRole("region", { name: title });
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 11, 7, 12, 0));
+  vi.setSystemTime(new Date("2026-12-07T12:00:00+01:00"));
   window.localStorage.removeItem("erp.fulfillment.view");
 });
 afterEach(() => {
@@ -157,12 +157,12 @@ it("handout columns; «Выдать в цех…» of a card with two ready КБ
   const picking = kit("663К.2", "КБ17", "Недоукомплектован", [bound("1"), line("2")], { deadline: "2026-12-08" });
   const ready = kit("789К.1", "КБ1", "Готов к выдаче", [bound("1")], { handout_location: "5F1A" });
   const sent = kit("789К.1", "КБ2", "Укомплектован", [bound("1")], { handout_place: "Зона выдачи" });
-  const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+03:00", handouts: [
-    { seq: 1, kind: "whole", pieces: null, issued_at: "2026-12-05T10:00:00+03:00", issued_by: "Кладовщик", receiver: { staff_id: "staff-1", name: "Иванов" } }] });
-  const extra = kit("713К.4", "КБ2", "КБ Выдана", [bound("1")], { kind: "extra", at_issued: "2026-12-06T10:00:00+03:00" });
-  const back = kit("115К.4", "КБ1", "КБ Возвращена", [bound("1")], { at_returned: "2026-12-06T10:00:00+03:00", return_location: "3B1" });
-  const closed = kit("503К.6", "КБ1", "Готово", [bound("1")], { at_closed: "2026-12-01T10:00:00+03:00" });
-  const old = kit("100К.1", "КБ1", "Готово", [bound("1")], { at_closed: "2026-10-01T10:00:00+03:00" });
+  const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+01:00", handouts: [
+    { seq: 1, kind: "whole", pieces: null, issued_at: "2026-12-05T10:00:00+01:00", issued_by: "Кладовщик", receiver: { staff_id: "staff-1", name: "Иванов" } }] });
+  const extra = kit("713К.4", "КБ2", "КБ Выдана", [bound("1")], { kind: "extra", at_issued: "2026-12-06T10:00:00+01:00" });
+  const back = kit("115К.4", "КБ1", "КБ Возвращена", [bound("1")], { at_returned: "2026-12-06T10:00:00+01:00", return_location: "3B1" });
+  const closed = kit("503К.6", "КБ1", "Готово", [bound("1")], { at_closed: "2026-12-01T10:00:00+01:00" });
+  const old = kit("100К.1", "КБ1", "Готово", [bound("1")], { at_closed: "2026-10-01T10:00:00+02:00" });
   serve([picking, ready, sent, inShop, extra, back, closed, old]);
   render(<FulfillmentPage principal={principal} mode="all" />);
 
@@ -194,8 +194,8 @@ it("handout columns; «Выдать в цех…» of a card with two ready КБ
 });
 
 it("legacy «КБ Выдана» sits in «Закрыто»: «Комплект вернулся…» is in «⋯»; the archive link is at the bottom", async () => {
-  const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+03:00" });
-  const other = kit("713К.4", "КБ4", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+03:00" });
+  const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+01:00" });
+  const other = kit("713К.4", "КБ4", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+01:00" });
   serve([inShop, other]);
   render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: /^Открыть 713К\.4( · |$)/ });
@@ -238,8 +238,8 @@ it("a column shows the first 20 cards and «ещё N · показать» for t
 
 it("«К выдаче»: a partly issued КБ with pieces lists each handout with its receiver, a portion with its pieces", async () => {
   serve([kit("846К.1", "КБ3", "Выдана частично", [bound("1")], { kb_quantity: 60, pieces_issued: 24, pieces_covered: 60, pieces_left: 36, handouts: [
-    { seq: 1, kind: "portion", pieces: 4, issued_at: "2026-12-05T10:00:00+03:00", issued_by: "Кладовщик", receiver: { staff_id: "staff-1", name: "Иванов" } },
-    { seq: 2, kind: "portion", pieces: 20, issued_at: "2026-12-06T10:00:00+03:00", issued_by: "Кладовщик", receiver: { staff_id: null, name: "Петров" } }] })]);
+    { seq: 1, kind: "portion", pieces: 4, issued_at: "2026-12-05T10:00:00+01:00", issued_by: "Кладовщик", receiver: { staff_id: "staff-1", name: "Иванов" } },
+    { seq: 2, kind: "portion", pieces: 20, issued_at: "2026-12-06T10:00:00+01:00", issued_by: "Кладовщик", receiver: { staff_id: null, name: "Петров" } }] })]);
   render(<FulfillmentPage principal={principal} mode="all" />);
   const shop = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(shop).findByText("выдана 05.12 · 4 шт · Иванов")).toBeInTheDocument();

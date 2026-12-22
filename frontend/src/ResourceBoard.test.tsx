@@ -77,7 +77,7 @@ function todayOf(patch: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-07T10:00:00"));
+  vi.setSystemTime(new Date("2026-12-07T10:00:00+01:00"));
   calls = []; hoisted.draft = null; hoisted.apply.mockClear(); hoisted.cancel.mockClear(); hoisted.preview.mockClear();
   todayBody = todayOf(); answers = {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -325,9 +325,9 @@ describe("доска «Ресурсное планирование»", () => {
 
   it("предпросмотр автораспределения: пунктир, «готово … успевает к ДЛ», «Применить» и «Отмена»", async () => {
     hoisted.draft = {
-      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f", machines: [],
+      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00+01:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f", machines: [],
       ghosts: [{ key: "k", taskId: "1", techcardId: null, position: 2, isNew: false, operatorId: "p2", operatorName: "Петров Пётр", quantity: null,
-        start: new Date("2026-12-09T09:00:00").getTime(), finish: new Date("2026-12-09T12:00:00").getTime() }],
+        start: new Date("2026-12-09T09:00:00+01:00").getTime(), finish: new Date("2026-12-09T12:00:00+01:00").getTime() }],
     };
     mount();
     const banner = await screen.findByText(/Автораспределение AAA/);
@@ -761,12 +761,12 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(1);
-    vi.setSystemTime(new Date("2026-12-07T10:01:00"));
+    vi.setSystemTime(new Date("2026-12-07T10:01:00+01:00"));
     fireEvent.focus(window);
     await waitFor(() => expect(reads()).toBe(2));
     fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
     fireEvent.click(await screen.findByRole("button", { name: "выбрать ПФ" }));
-    vi.setSystemTime(new Date("2026-12-07T10:02:00"));
+    vi.setSystemTime(new Date("2026-12-07T10:02:00+01:00"));
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(2);

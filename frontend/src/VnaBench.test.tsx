@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 const step = (key: VnaBenchStep["key"], status: VnaBenchStep["status"], text: string | null = null): VnaBenchStep =>
-  ({ key, status, result_text: text, refusal: null, finished_at: status === "pending" ? null : "2026-11-19T14:10:00+03:00" });
+  ({ key, status, result_text: text, refusal: null, finished_at: status === "pending" ? null : "2026-11-19T14:10:00+01:00" });
 // С 26.11.2026 калибровка — один шаг: доверительный тест и нагрузку владелец отменил.
 const allPassed: VnaBenchStep[] = [step("calibration", "passed")];
 // Сеанс, открытый до 26.11.2026: его четыре шага.
@@ -35,7 +35,7 @@ const oldPassed: VnaBenchStep[] = [
 ];
 
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-19T14:00:00+03:00",
+  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-19T14:00:00+01:00",
   operator: "Контролёр", steps: [], command: null, items: [], checks: [], ...extra,
 });
 
@@ -44,12 +44,12 @@ const state = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
     pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95,
     temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 }, acm: { model: "ACM8000T", serial: "26140008" }, refusal: null,
-    read_at: "2026-11-19T14:20:00+03:00",
+    read_at: "2026-11-19T14:20:00+01:00",
   },
-  calibration: { valid: true, calibrated_at: "2026-11-19T14:40:00+03:00", valid_until: "2026-11-19T18:40:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-11-19T14:40:00+01:00", valid_until: "2026-11-19T18:40:00+01:00", reason: null, temperatures: null },
   due: [
-    { kind: "weekly", due_at: "2026-11-23T00:00:00+03:00", last_at: "2026-11-16T10:00:00+03:00", status: "ok" },
-    { kind: "monthly", due_at: "2026-11-18T00:00:00+03:00", last_at: null, status: "overdue" },
+    { kind: "weekly", due_at: "2026-11-23T00:00:00+01:00", last_at: "2026-11-16T10:00:00+01:00", status: "ok" },
+    { kind: "monthly", due_at: "2026-11-18T00:00:00+01:00", last_at: null, status: "overdue" },
   ],
   session: session(),
   ...extra,
@@ -70,7 +70,7 @@ const item = (extra: Partial<VnaBenchItem> = {}): VnaBenchItem => ({
 });
 const instrument = (id: string, number: string, files: string[]): ProductionInstrument => ({
   id, inventory_number: number, name: `Переход ${number}`, files: files.map((file_name, index) => ({
-    id: `${id}-${index}`, kind: "Прочее", file_name, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" })),
+    id: `${id}-${index}`, kind: "Прочее", file_name, size: 1, uploaded_at: "2026-11-16T10:00:00+01:00", uploaded_by_name: "ОТК" })),
 } as unknown as ProductionInstrument);
 
 /** Шаг 3: «СИ / переходник из реестра» — список СИ появляется только за этим выбором. */
@@ -193,12 +193,12 @@ it("refreshes the measured instrument date after an accepted measurement and ret
   const target = { ...si035 as Extract<VnaBenchTarget, { kind: "instrument" }>,
     interfaces_text: "3.5mm вилка – 3.5mm розетка", last_measured_at: null };
   vi.mocked(vnaBenchApi.targets).mockResolvedValueOnce({ targets: [target] })
-    .mockResolvedValue({ targets: [{ ...target, last_measured_at: "2026-11-23T12:00:00+03:00" }] });
+    .mockResolvedValue({ targets: [{ ...target, last_measured_at: "2026-11-23T12:00:00+01:00" }] });
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(state({ session: session({ steps: allPassed, version: 4,
     items: [item({ connections: [{ no: 1, status: "passed", max_vswr: 1.04, max_mhz: 18000,
-      measured_at: "2026-11-23T12:00:00+03:00" }], verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000,
+      measured_at: "2026-11-23T12:00:00+01:00" }], verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000,
       norm_vswr: 1.06, uncertainty: 0.012, reason: "Соответствует норме", final: true } })] }) }));
   render(<VnaBench canEdit />);
   await chooseSi();
@@ -245,10 +245,10 @@ it("has no status block: PC, VNA, S2VNA, temperatures, calibration and check dat
 });
 
 it("keeps the agent online when the VNA is disconnected and shows the last PC", async () => {
-  const message = "ВАЦ не подключён. Последний раз виден 20.11 16:09 МСК на DESKTOP-PTA57QF. Включите ВАЦ, подключите USB и запустите S2VNA.";
+  const message = "ВАЦ не подключён. Последний раз виден 20.11 16:09 на DESKTOP-PTA57QF. Включите ВАЦ, подключите USB и запустите S2VNA.";
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, device: { ...state().device,
     bound_pc: "ОТК-121", vna_online: false, serial: null, s2vna_ready: null,
-    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+03:00",
+    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+01:00",
     refusal: { code: "vna_not_connected", message },
   } }));
   render(<VnaBench canEdit />);
@@ -275,7 +275,7 @@ it("says when the bound PC agent is offline", async () => {
 
 it("uses the existing transfer API only on an explicit click and refreshes state", async () => {
   const original = state({ session: null, device: { ...state().device, bound_pc: "ОТК-121", vna_online: false,
-    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+03:00",
+    last_seen_pc: "DESKTOP-PTA57QF", last_seen_at: "2026-11-20T16:09:00+01:00",
     transfer: { serial: "26030095", owner_id: "pc-1", agents: [{ id: "pc-2", pc: "DESKTOP-PTA57QF", version: "2.12.0", vna: null }] },
   } });
   const load = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(original);
@@ -406,7 +406,7 @@ it("offers only a new calibration after a failed confidence test", async () => {
 
 it("offers a new calibration when the calibration expired after all steps", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed }),
-    calibration: { valid: false, calibrated_at: "2026-11-19T10:00:00+03:00", valid_until: "2026-11-19T14:00:00+03:00",
+    calibration: { valid: false, calibrated_at: "2026-11-19T10:00:00+01:00", valid_until: "2026-11-19T14:00:00+01:00",
       reason: "Калибровка старше 4 часов — откалибруйте заново", temperatures: null } }));
   render(<VnaBench canEdit />);
   expect(await screen.findByText("Калибровка недействительна: Калибровка старше 4 часов — откалибруйте заново")).toBeInTheDocument();
@@ -565,7 +565,7 @@ it("closes the adapter session and opens one for the КБ when the plan says the
 
 it("shows an adapter above the norm but within norm + U as Годен after one connection, without «на границе»", async () => {
   const passed = item({
-    connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-12-04T15:00:00+03:00" }],
+    connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-12-04T15:00:00+01:00" }],
     trace: [{ mhz: 10, vswr: 1.01 }, { mhz: 17200, vswr: 1.065 }, { mhz: 18000, vswr: 1.04 }],
     verdict: { code: "pass", worst_vswr: 1.065, worst_mhz: 17200, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
   });
@@ -586,7 +586,7 @@ it("shows an adapter above the norm but within norm + U as Годен after one 
 it("asks a legacy adapter series on the border (before 04.12.2026) for connection 2 of 3, turned by 120°", async () => {
   const border = item({
     connections_total: 3,
-    connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-11-19T15:00:00+03:00" },
+    connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-11-19T15:00:00+01:00" },
       { no: 2, status: "pending", max_vswr: null, max_mhz: null, measured_at: null }, { no: 3, status: "pending", max_vswr: null, max_mhz: null, measured_at: null }],
     trace: [{ mhz: 10, vswr: 1.01 }, { mhz: 17200, vswr: 1.065 }, { mhz: 18000, vswr: 1.04 }],
     verdict: { code: "border", worst_vswr: 1.065, worst_mhz: 17200, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: false },
@@ -633,7 +633,7 @@ it("shows a final adapter verdict recorded and its label printed by itself; a re
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
-  const recorded = { ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" };
+  const recorded = { ...done, recorded_at: "2026-11-19T15:10:00+01:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" };
   server = state({ session: session({ steps: allPassed, items: [{ ...recorded, label_status: "offline",
     label_message: "Принтер склада не на связи — этикетка не напечатана" }] }) });
   const record = vi.spyOn(vnaBenchApi, "record");
@@ -737,7 +737,7 @@ it("names the recovery button when the server refuses a stuck session", () => {
 it("polls the state while the agent runs a command and offers to abort it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({
-    command: { label: "калибровка АКМ", state: "running", since: "2026-11-19T14:30:00+03:00" },
+    command: { label: "калибровка АКМ", state: "running", since: "2026-11-19T14:30:00+01:00" },
     steps: [step("calibration", "running")],
   }) }));
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state({ session: session() }));
@@ -760,7 +760,7 @@ it("polls the state while the agent runs a command and offers to abort it", asyn
 it("shows a stopped session that waits for the switched-off VNA instead of a calibration timer", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
     device: { ...state().device, vna_online: false },
-    session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+    session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+01:00" },
       steps: [step("calibration", "running")], vna_wait: "Прерывание ждёт ВАЦ 26030095: прибор не подключён" }),
   }));
   render(<VnaBench canEdit />);
@@ -774,7 +774,7 @@ it("shows a stopped session that waits for the switched-off VNA instead of a cal
 it("shows a close that waits for the switched-off VNA (07.12.2026) and keeps «Прервать» for it", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
     device: { ...state().device, vna_online: false },
-    session: session({ state: "releasing", command: { label: "закрытие сеанса", state: "queued", since: "2026-12-07T18:40:00+03:00" },
+    session: session({ state: "releasing", command: { label: "закрытие сеанса", state: "queued", since: "2026-12-07T18:40:00+01:00" },
       vna_wait: "Закрытие сеанса ждёт ВАЦ 26030095: прибор не подключён" }),
   }));
   render(<VnaBench canEdit />);
@@ -788,7 +788,7 @@ it("shows a close that waits for the switched-off VNA (07.12.2026) and keeps «�
 const stopped = (extra: Partial<VnaBenchSession> = {}) => state({
   device: { ...state().device, vna_online: false },
   session: session({ state: "aborting", owned: false, can_recover: true,
-    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+01:00" },
     vna_wait: "Прерывание ждёт ВАЦ 26030095: прибор не подключён", ...extra }),
 });
 
@@ -808,9 +808,9 @@ it("offers an administrator «Закрыть без ВАЦ» on the stopped-sess
 
 it("shows an administrator why «Закрыть без ВАЦ» is not available yet, and nothing to others", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false,
-    close_without_vna_reason: "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после 03.12 15:22 МСК" }));
+    close_without_vna_reason: "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после 03.12 15:22" }));
   const { unmount } = render(<VnaBench canEdit />);
-  expect(await screen.findByText(/закрыть без ВАЦ можно после 03.12 15:22 МСК/)).toBeInTheDocument();
+  expect(await screen.findByText(/закрыть без ВАЦ можно после 03.12 15:22/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
   unmount();
   // Не администратор: сервер не даёт ни флага, ни причины — на баннере только ожидание ВАЦ.
@@ -822,7 +822,7 @@ it("shows an administrator why «Закрыть без ВАЦ» is not available
 });
 
 it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets an administrator waive a lost backup", async () => {
-  const fence = { session_id: "s0", version: 7, closed_at: "2026-12-03T15:31:00+03:00", closed_by: "Артемий", pc: "ОТК-121",
+  const fence = { session_id: "s0", version: 7, closed_at: "2026-12-03T15:31:00+01:00", closed_by: "Артемий", pc: "ОТК-121",
     note: "ждёт восстановления настроек прошлого сеанса", can_waive_restore: true };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: fence }));
   const waive = vi.spyOn(vnaBenchApi, "waiveRestore").mockResolvedValue(state({ session: null, restore_fence: null }));
@@ -847,7 +847,7 @@ it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets 
 
 it("lists the weekly and monthly checks with due dates and guides a monthly check by the server's phases", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
-    id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,
+    id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+01:00", finished_at: null,
     phases: [
       { key: "load_p1", label: "Нагрузка (LOAD), порт 1", status: "passed", connection_no: 1, connections_total: 3, result_text: "0,42 допуска" },
       { key: "load_p1", label: "Нагрузка (LOAD), порт 1", status: "pending", connection_no: 2, connections_total: 3, result_text: null },
@@ -880,7 +880,7 @@ it("starts a check by kind", async () => {
 
 it("still shows a bend check started before it was dropped (old open session)", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
-    id: "c0", version: 2, kind: "flex", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,
+    id: "c0", version: 2, kind: "flex", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+01:00", finished_at: null,
     phases: [{ key: "load_p1", label: "LOAD на кабеле порта 1, кабель изгибается", status: "pending", connection_no: null, connections_total: null, result_text: null }],
   }] }) }));
   render(<VnaBench canEdit />);
@@ -1095,7 +1095,7 @@ it("says in Russian that the factory number from the ОТК link is unknown", as
 });
 
 it("shows the spread of repeated connections with four decimals, only from two measured", async () => {
-  const at = "2026-11-19T15:00:00+03:00";
+  const at = "2026-11-19T15:00:00+01:00";
   const conn = (no: number, v: number | null) => ({ no, status: (v === null ? "pending" : "passed") as "passed" | "pending", max_vswr: v, max_mhz: v === null ? null : 1000, measured_at: v === null ? null : at });
   expect(vswrSpread(item({ connections: [conn(1, 1.061472)] }))).toBeNull();
   expect(vswrSpread(item({ connections: [conn(1, 1.061472), conn(2, 1.061318), conn(3, null)] }))).toBeCloseTo(0.000154, 6);
@@ -1115,7 +1115,7 @@ it("shows the spread of repeated connections with four decimals, only from two m
 });
 
 it("keeps three decimals in the connections table when the repeats differ visibly (spread ≥ 0,001)", async () => {
-  const at = "2026-11-19T15:00:00+03:00";
+  const at = "2026-11-19T15:00:00+01:00";
   const conn = (no: number, v: number) => ({ no, status: "passed" as const, max_vswr: v, max_mhz: 1000, measured_at: at });
   const three = item({
     connections_total: 3, connections: [conn(1, 1.061), conn(2, 1.064), conn(3, 1.062)],
@@ -1165,7 +1165,7 @@ it("has no pair select when the plan offers no choices; the key carries the pair
 it("shows one verdict line per half, the muted estimate line and the server's recorded_to", async () => {
   const paired: VnaBenchTarget = { ...si035, pair_with: "si-051" };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
-    target: { ...paired, pair_number: "СИ.051" }, plan: pairPlan, recorded_at: "2026-12-04T10:00:00+03:00", recorded_to: "карточки СИ.050 и СИ.051",
+    target: { ...paired, pair_number: "СИ.051" }, plan: pairPlan, recorded_at: "2026-12-04T10:00:00+01:00", recorded_to: "карточки СИ.050 и СИ.051",
     label_instrument_ids: ["si-050", "si-051"],
     verdict: { ...pairVerdict, pair_series: "BNC", halves: [
       { instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.081, worst_mhz: 3100, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },

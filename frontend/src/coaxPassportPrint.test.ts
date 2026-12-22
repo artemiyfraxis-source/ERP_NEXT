@@ -4,12 +4,12 @@ import { buildCoaxPassportHtml } from "./coaxPassportPrint";
 
 const check: PassportCheck = {
   kind: "vswr", title: "КСВН по ВАЦ", verdict: "pass", verdict_name: "Годно", attempts: 2,
-  inspector: { id: "u", name: "Иванов <И.>" }, inspected_at: "2026-10-22T10:00:00+03:00",
+  inspector: { id: "u", name: "Иванов <И.>" }, inspected_at: "2026-10-22T10:00:00+02:00",
   instrument: { name: "Анализатор Arinst", instrument_type: "ВАЦ", inventory_number: "СИ-021", verification_number: "С-ВУ/01-2026", verified_at: "2026-03-01T00:00:00", verification_due: "2027-03-01T00:00:00" },
   measurement: {
     id: "m", serial_number: "ПЗ-1-01", attempt: 2, band_mhz: [1700, 1900], max_vswr: 1.62, max_vswr_mhz: 1812.5, norm: {}, norm_vswr_max: 2.06,
     verdict: "pass", verdict_name: "Годно", verdict_manual: false, verdict_reason: "", inspector: { id: "u", name: "Иванов" },
-    measured_at: "2026-10-22T10:00:00+03:00", file_name: "cable.s1p", points: 3, file_meta: {},
+    measured_at: "2026-10-22T10:00:00+02:00", file_name: "cable.s1p", points: 3, file_meta: {},
     trace: [{ mhz: 1700, vswr: 1.2 }, { mhz: 1800, vswr: 1.6 }, { mhz: 1900, vswr: 1.4 }],
   },
 };

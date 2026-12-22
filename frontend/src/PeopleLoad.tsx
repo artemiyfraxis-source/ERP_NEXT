@@ -5,7 +5,7 @@ import { DEFAULT_SHIFT, loadWindow, serverMoment, sharesOf, windowDayHours, work
 import { periodWords } from "./PlanLoadSheet";
 import { openPlace } from "./navigation";
 import { feedsText } from "./productionGraph";
-import { formatServerClock } from "./serverTime";
+import { addDays, formatServerClock, mondayOf, serverDay, shopNow, shopToday, shopWallMoment, shortWeekday } from "./serverTime";
 
 /** Дней в сетке: две недели, на широком блоке (27") — четыре, как шкала листа цеха над ней. */
 export const LOAD_DAYS = 14;
@@ -38,11 +38,10 @@ export type PersonLoad = {
   hoursByDay: Record<string, number>;
 };
 
-const pad = (n: number) => String(n).padStart(2, "0");
-export const isoOf = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+/** Календарный день цеха момента «2026-12-08». */
+export const isoOf = (date: Date) => serverDay(date);
 const dayMonth = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const DAY_MS = 86_400_000;
 
 /** «708К.4 · КБ1»: сборка задания отдельно от номера проекта (ПП-12). */
 function itemId(task: ProductionTask) {
@@ -50,9 +49,9 @@ function itemId(task: ProductionTask) {
   return kbLabel(task.project, glued ? task.item.slice(task.project.length) : task.item.toUpperCase());
 }
 
-export function loadDays(week: number, now = new Date(), count = LOAD_DAYS): string[] {
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7) + 7 * week);
-  return Array.from({ length: count }, (_, index) => isoOf(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index)));
+export function loadDays(week: number, now: Date = shopNow(), count = LOAD_DAYS): string[] {
+  const monday = addDays(mondayOf(serverDay(now)), 7 * week);
+  return Array.from({ length: count }, (_, index) => addDays(monday, index));
 }
 
 /* Загрузка смены — одна шкала для «Производственного плана» и «Ресурсного планирования» (аудит 10.10, ПП-9):
@@ -127,14 +126,16 @@ export function LoadLegend({ capacity, late = true, off = true }: { capacity: nu
   </div>;
 }
 
-// Полночь дня по часам цеха: окна долей — моменты из времени сервера (+03:00), граница дня — в тех же часах.
-const dayStart = (day: string) => serverMoment(`${day}T00:00:00`) ?? Number.NaN;
+// Полночь дня по часам цеха: окна долей — моменты из времени сервера, граница дня — в тех же часах (сутки перевода
+// часов — 23 или 25 часов, поэтому конец дня — следующая полночь, а не +24 ч).
+const dayStart = (day: string) => serverMoment(day) ?? Number.NaN;
+const dayEnd = (day: string) => dayStart(addDays(day, 1));
 // Конец дня ДЛ — следующая полночь цеха («позже дедлайна» сравнивает с окнами в моментах цеха).
 const deadlineEnd = (deadline: string | null | undefined) => {
   const day = /^(\d{4}-\d{2}-\d{2})/.exec(deadline ?? "")?.[1];
-  return day ? dayStart(day) + DAY_MS : null;
+  return day ? dayEnd(day) : null;
 };
-const itemsOnDay = (items: LoadItem[], day: string) => items.filter((item) => item.finish > dayStart(day) && item.start < dayStart(day) + DAY_MS);
+const itemsOnDay = (items: LoadItem[], day: string) => items.filter((item) => item.finish > dayStart(day) && item.start < dayEnd(day));
 
 /** Загрузка человека по дням: часы пересечения окон его долей со сменой (как «Монтажники» в Ресурсном планировании);
  *  с clock затянувшаяся доля идёт от «сейчас» на остаток (loadWindow — то же правило, что на доске мастера). */
@@ -178,19 +179,19 @@ const clockOf = (value: number) => formatServerClock(value);
 
 /** Часть окна операции внутри смены этого дня; «продолжение»/«с» — день, куда или откуда окно уходит за смену. */
 export function dayPart(item: LoadItem, day: string, shift: ProductionShift) {
-  const from = dayStart(day) + minuteOf(shift.start) * 60_000;
-  const to = dayStart(day) + minuteOf(shift.finish) * 60_000;
+  const from = shopWallMoment(day, minuteOf(shift.start));
+  const to = shopWallMoment(day, minuteOf(shift.finish));
   const start = Math.max(item.start, from);
   const finish = Math.min(item.finish, to);
   const ok = finish > start;
-  const weekdayOf = (value: number) => new Date(value).toLocaleDateString("ru-RU", { weekday: "short" });
+  const weekdayOf = (value: number) => shortWeekday(serverDay(value));
   return {
     start: ok ? start : item.start, finish: ok ? finish : item.finish,
     continues: item.finish > to ? weekdayOf(item.finish) : "", resumed: item.start < from ? weekdayOf(item.start) : "",
   };
 }
 
-const dayLabel = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const dayLabel = (day: string) => shortWeekday(day);
 
 /** Ширина блока: по ней сетка решает, две недели показывать или четыре. */
 function useBlockWidth() {
@@ -223,9 +224,9 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   const workShift = shift && shift.weekdays ? shift : DEFAULT_SHIFT;
   const capacity = shiftCapacity(workShift);
   const count = width >= WIDE_FROM ? LOAD_DAYS_WIDE : LOAD_DAYS;
-  const days = useMemo(() => loadDays(week, new Date(), count), [week, count]);
-  const today = isoOf(new Date());
-  const people = useMemo(() => peopleLoad(operators, tasks, days, workShift, { now: Date.now(), holidays, absences }),
+  const days = useMemo(() => loadDays(week, shopNow(), count), [week, count]);
+  const today = shopToday();
+  const people = useMemo(() => peopleLoad(operators, tasks, days, workShift, { now: shopNow().getTime(), holidays, absences }),
     [operators, tasks, days, workShift, holidays, absences]);
   // Отсутствие в периоде (отпуск, больничный) — тоже нагрузка на плане: такого человека сетка не прячет (отпуск виден в ячейках).
   const absentIds = useMemo(() => new Set(absences.filter((item) => item.from_date <= days[days.length - 1] && item.to_date >= days[0])

@@ -774,7 +774,7 @@ export interface FulfillmentPositionCandidates {
   more: number;
 }
 
-/** `overdue` — дата уже в прошлом (по Москве), а будущих нет: «срок прошёл», не ожидание. */
+/** `overdue` — дата уже в прошлом (по календарю цеха), а будущих нет: «срок прошёл», не ожидание. */
 export interface FulfillmentArrival { date: string; kind: "expected" | "planned"; source: string | null; overdue?: boolean }
 export interface FulfillmentLine {
   links?: string[];
@@ -1931,7 +1931,7 @@ export interface ProductionInstrument {
   verified_at: string | null;
   verification_due: string | null;
   status: InstrumentStatus;
-  /** Срок по дате, как его считает сервер (московская дата, «до» включительно); нет срока — null/нет поля. */
+  /** Срок по дате, как его считает сервер (дата цеха, «до» включительно); нет срока — null/нет поля. */
   validity?: "valid" | "soon" | "expired" | null;
   /** Статус для списка: у действующего — «Просрочена» / «До 30 дней» по дате; прочие состояния — как хранятся. */
   display_status?: string;
@@ -5837,7 +5837,7 @@ export type EmployeeCardPersonnel = {
   manager_name: string | null;
 };
 export type EmployeeCard = {
-  /** Дата, на которую собрана карточка (Москва). */
+  /** Дата, на которую собрана карточка (день цеха). */
   as_of: string;
   header: EmployeeCardHeader;
   personnel?: EmployeeCardPersonnel | null;
@@ -5847,7 +5847,7 @@ export type EmployeeCard = {
   skills: EmployeeCardSkill[];
   /** Текущие и будущие отсутствия по возрастанию даты; `next_vacation` — ближайший «Отпуск». */
   absences: { upcoming: EmployeeCardAbsence[]; next_vacation: EmployeeCardAbsence | null };
-  /** Отработано по закрытым рабочим сессиям за текущий месяц (Москва); hours null — сессий нет. */
+  /** Отработано по закрытым рабочим сессиям за текущий месяц (по календарю цеха); hours null — сессий нет. */
   hours_this_month: { month: string; label: string; hours: number | null; sessions: number | null };
   /** Свои открытые заявки: всего и первые 10, новые сверху. */
   requests: { count: number | null; items: EmployeeCardRequest[] };

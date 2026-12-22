@@ -22,7 +22,7 @@ const PDF = "/api/production/vswr/tasks/t1/serials/1/passport.pdf";
 const CARD: PassportProjectCard = {
   project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2,
   kbs: [{ item: "КБ1", name: "Кабель ВЧ", items: [
-    { factory_number: "FRX.591К.3.КБ1.1", status: "issued", reason: "", issued_at: "2026-12-01T10:00:00+03:00", version: 1,
+    { factory_number: "FRX.591К.3.КБ1.1", status: "issued", reason: "", issued_at: "2026-12-01T10:00:00+01:00", version: 1,
       measured_on: "2026-12-01", public_url: "https://erp.example/p/FRX.591%D0%9A.3.%D0%9A%D0%911.1?k=abc", pdf_url: PDF },
     { factory_number: "FRX.591К.3.КБ1.2", status: "ready", reason: "", issued_at: null, version: null, measured_on: "2026-12-01",
       public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/2/passport.pdf" },

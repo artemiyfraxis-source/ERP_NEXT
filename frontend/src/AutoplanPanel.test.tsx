@@ -20,13 +20,13 @@ function proposal(n: number, operator: string, name: string, setup: string, star
 }
 
 const preview: AutoplanPreview = {
-  period: { start: "2026-10-06T09:00:00+03:00", last_day: "2026-10-13" },
+  period: { start: "2026-10-06T09:00:00+02:00", last_day: "2026-10-13" },
   scope: { tasks: 1, new: 1, fitters: 2 },
   new_tasks: [{ task_id: "70000000-0000-0000-0000-000000000003", techcard_id: CARD, project: "708К", index: "КБ2", name: "Жгут", quantity: 10, deadline: "2026-10-10" }],
   proposals: [
-    proposal(1, A, "Иванов И.", "Терминал T1", "2026-10-06T09:00:00+03:00", "2026-10-06T10:00:00+03:00", 600),
-    proposal(2, A, "Иванов И.", "Терминал T1", "2026-10-06T10:00:00+03:00", "2026-10-06T11:00:00+03:00", 0),
-    proposal(3, B, "Петров П.", "Коакс 2", "2026-10-06T09:00:00+03:00", "2026-10-06T09:30:00+03:00", 0, true),
+    proposal(1, A, "Иванов И.", "Терминал T1", "2026-10-06T09:00:00+02:00", "2026-10-06T10:00:00+02:00", 600),
+    proposal(2, A, "Иванов И.", "Терминал T1", "2026-10-06T10:00:00+02:00", "2026-10-06T11:00:00+02:00", 0),
+    proposal(3, B, "Петров П.", "Коакс 2", "2026-10-06T09:00:00+02:00", "2026-10-06T09:30:00+02:00", 0, true),
   ],
   batches: [],
   unplaced: [
@@ -39,7 +39,7 @@ const preview: AutoplanPreview = {
 };
 
 const context: AutoplanContext = {
-  period: { start: "2026-10-06T09:00:00+03:00", last_day: "2026-10-13", auto: true },
+  period: { start: "2026-10-06T09:00:00+02:00", last_day: "2026-10-13", auto: true },
   max_days: 56,
   tasks: [{ id: TASK, number: "ПЗ-0001", project: "591K.3", item: "КБ1", name: "Жгут", deadline: "2026-10-09" }],
   new: [

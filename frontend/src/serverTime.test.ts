@@ -91,7 +91,7 @@ describe("показ — по часам цеха на любом ПК", () => {
     expect(formatServerMoment(NAIVE)).toBe("10.12 16:32");
     expect(formatServerClock(NAIVE)).toBe("16:32");
     expect(formatServerDateTime(NAIVE)).toBe("10.12.2026 16:32");
-    for (const same of ["2026-12-10T15:32:00Z", "2026-12-10T18:32:00+03:00", "2026-12-10T16:32:00+01:00", "2026-12-10 15:32:00.123456+00:00"]) {
+    for (const same of ["2026-12-10T15:32:00Z", "2026-12-10T20:32:00+05:00", "2026-12-10T16:32:00+01:00", "2026-12-10 15:32:00.123456+00:00"]) {
       expect(formatServerMoment(same)).toBe("10.12 16:32");
     }
     expect(formatServerMoment(Date.parse("2026-12-10T15:32:00Z"))).toBe("10.12 16:32");
@@ -135,7 +135,7 @@ describe("поле datetime-local — время цеха", () => {
   });
   it("наивное время для сервера — стенное время цеха от момента", () => {
     expect(toServerWall(Date.parse("2026-12-10T07:00:00Z"))).toBe("2026-12-10T08:00");
-    expect(toServerWall("2026-12-10T08:00:00+03:00")).toBe("2026-12-10T06:00");
+    expect(toServerWall("2026-12-10T08:00:00+05:00")).toBe("2026-12-10T04:00");
     expect(toServerWall(Date.parse("2027-03-28T09:00:00Z"))).toBe("2027-03-28T11:00");
     expect(toServerWall(Date.parse("2027-10-31T09:00:00Z"))).toBe("2027-10-31T10:00");
   });

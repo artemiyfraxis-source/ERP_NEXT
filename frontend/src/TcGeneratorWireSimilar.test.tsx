@@ -11,7 +11,7 @@ vi.setConfig({ testTimeout: 30_000 });
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000078", version: 1, project: "100К.1", item_index: "КБ1", product_name: "Кабель патч",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-12-14T10:00:00+03:00", updated_at: "2026-12-14T10:00:00+03:00", issued_at: null,
+  created_at: "2026-12-14T10:00:00+01:00", updated_at: "2026-12-14T10:00:00+01:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const PROV = [
