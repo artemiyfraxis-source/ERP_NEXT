@@ -10,7 +10,7 @@ import "./VnaBenchFailure.css";
 export const STOP_LABEL = "Прервать сеанс и вернуть прибор в состояние до сеанса";
 
 /** Старый ответ сервера (до 22.12.2026) не знает `failure`: слова — здешние, причина — как пришла. */
-function failureOf(session: VnaBenchSession): { text: string; detail: string | null } | null {
+function failureOf(session: VnaBenchSession): { text: string; detail: string | null; go_on?: boolean } | null {
   if (session.failure !== undefined) return session.failure;
   if (session.state !== "recovery_required") return null;
   return { text: session.can_retry ? "ВАЦ не выполнил шаг. Нажмите «Повторить» — калибровка сохранится, если она цела на приборе."
@@ -33,14 +33,14 @@ export function BenchFailure({ session, canRecover, busy, busyKey, onRetry, onSt
   return <div className="vna-failure" role="alert" data-tone={stuck && !session.can_retry ? "danger" : "warn"}>
     <div className="vna-failure-text">
       <strong>{what}</strong>{" "}{rest && <span>{rest}</span>}
-      {session.can_retry && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие или измерить это. Не помогает — «···», «Прервать сеанс».</span>}
+      {failure.go_on && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие или измерить это. Не помогает — «···», «Прервать сеанс».</span>}
       {failure.detail && <details><summary>Подробности</summary><code>{failure.detail}</code></details>}
     </div>
     {stuck && canRecover && <div className="vna-failure-act">
       {session.can_retry
         ? <button type="button" className="primary" disabled={busy} onClick={onRetry}>{busyKey === "retry" ? "Повторяем…" : "Повторить"}</button>
         : <>
-          <button type="button" className="primary" disabled={busy} onClick={onStop}>{STOP_LABEL}</button>
+          <button type="button" className="primary danger" disabled={busy} onClick={onStop}>{STOP_LABEL}</button>
           {onReleaseUnrestored && <button type="button" className="secondary" disabled={busy} onClick={onReleaseUnrestored}>
             {busyKey === "release-unrestored" ? "Закрываем…" : "Закрыть без восстановления"}</button>}
         </>}

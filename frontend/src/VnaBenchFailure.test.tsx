@@ -9,7 +9,7 @@ import { vnaBenchApi, type VnaBenchSession, type VnaBenchState } from "./vnaBenc
 
 const STOP = "Прервать сеанс и вернуть прибор в состояние до сеанса";
 const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не получил ответ ERP. Прибор не тронут, калибровка действует. Нажмите «Повторить».",
-  detail: "The operation has timed out." };
+  detail: "The operation has timed out.", go_on: true };
 const FROM = "2026-12-22T11:33:30+03:00", TILL = "2026-12-22T15:33:30+03:00";
 
 afterEach(() => vi.restoreAllMocks());
@@ -37,6 +37,8 @@ it("a command that never reached the VNA: what happened in Russian, the raw text
   expect(within(alert).getByText("The operation has timed out.").closest("details")).not.toHaveAttribute("open");
   // Главная кнопка одна: остановки рядом с ней нет — она в меню «···».
   expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual(["Повторить"]);
+  expect(alert).toHaveTextContent("Можно и просто продолжить");
+  expect(screen.getByText("Последний шаг не выполнен").closest(".vna-strip")).toHaveAttribute("data-tone", "warn");
   expect(screen.queryByText(/Восстановить/)).not.toBeInTheDocument();
   expect(within(screen.getByRole("group", { name: "Ещё" })).getByRole("button", { name: STOP })).toBeInTheDocument();
   fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
@@ -73,6 +75,8 @@ it("only the stop is left: it is the button of the banner, with what it does as 
   show(state({ can_retry: false, can_release_unrestored: true, failure: { text: `Шаг «возврат настроек оператора» не выполнен: копия потеряна.`, detail: null } }, false));
   const alert = await screen.findByRole("alert");
   expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual([STOP, "Закрыть без восстановления"]);
+  expect(within(alert).getByRole("button", { name: STOP })).toHaveClass("danger");   // опасное действие — красное, как в меню
+  expect(screen.getByText("Сеанс остановлен — его нужно прервать").closest(".vna-strip")).toHaveAttribute("data-tone", "danger");
   expect(alert).not.toHaveTextContent("Подробности");
   // Большая кнопка ниже не зовёт к тому, в чём сервер откажет.
   expect(screen.getByRole("region", { name: "Действие" })).toHaveTextContent("Сначала прервите сеанс — кнопка вверху окна");
@@ -82,6 +86,20 @@ it("only the stop is left: it is the button of the banner, with what it does as 
   expect(window_).not.toHaveTextContent("Калибровка");
   fireEvent.click(within(window_).getByRole("button", { name: "Прервать сеанс" }));
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 41, false));
+});
+
+it("while the session opens or closes the step can only be repeated: nothing is said about going on", async () => {
+  show(state({ failure: { ...UNSENT, go_on: false } }, false));
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByRole("button", { name: "Повторить" })).toBeEnabled();
+  expect(alert).not.toHaveTextContent("Можно и просто продолжить");
+});
+
+it("an item swept on the plain screen says why S2VNA shows no norm lines", async () => {
+  const note = "ВАЦ не принял экран изделия — замер снят на простом экране без линий нормы; на результат ERP это не влияет";
+  show(state({ state: "ready", can_retry: false, failure: null, error: null, screen_note: note }));
+  expect(await screen.findByText(note)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("a recalibration refused before it began: the reason stays on the screen, the session works on", async () => {
