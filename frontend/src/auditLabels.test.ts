@@ -202,6 +202,23 @@ it("names the events of the later lanes in advance and the shipping sections as 
     .toBe("изменения: Отгрузка — данные отправок (менеджер): закрыт → просмотр; Отгрузка — складские действия: закрыт → полный");
 });
 
+it("reads an item correction as a sentence: which КБ, how many, where and why", () => {
+  const shipment = { correction_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", project: "900К.2", from: "КБ7", to: "КБ5", reason: "приняли КБ5 как КБ7",
+    from_grn: "FRX.26.000009", to_grn: "FRX.26.000018", quantity: "58", status: "Закрыта", boxes: [[5, "15"], [6, "15"], [7, "14"], [8, "14"]],
+    lines_before: [["КБ5", "2", "2"]], lines_after: [["КБ5", "60", "60"]], removed_line: ["КБ7"], pack_raised: [["900К.2", "КБ5", "58"]] };
+  expect(auditEventName("shipping.shipment_item_corrected")).toBe("Отправка: позиция исправлена");
+  expect(auditDetails(shipment, "shipping.shipment_item_corrected")).toBe("проект: 900К.2 · КБ7 → КБ5, 58 · короба: 5 — 15, 6 — 15, 7 — 14, 8 — 14"
+    + " · ушла строка: КБ7 · новый ГРН: FRX.26.000018 (был FRX.26.000009) · причина: приняли КБ5 как КБ7");
+  expect(auditDetails({ ...shipment, boxes: [], removed_line: undefined, shipments: [["PL900К.2-1", "58"]], goods: ["a", "b"], on_stock: "0" }, "shipping.item_corrected"))
+    .toBe("проект: 900К.2 · КБ7 → КБ5, 58 · отправки: PL900К.2-1 — 58 · новый ГРН: FRX.26.000018 (был FRX.26.000009) · причина: приняли КБ5 как КБ7");
+  expect(auditModule("shipping.item_correction_undone")).toBe("Отгрузка");
+  // Отмена: какой ГРН вернулся, а не «новый ГРН» ещё раз.
+  for (const event of ["shipping.item_correction_undone", "shipping.shipment_item_correction_undone"]) {
+    expect(auditDetails({ ...shipment, boxes: [], removed_line: undefined, reason: "выбрали не ту КБ" }, event))
+      .toBe("проект: 900К.2 · КБ7 → КБ5, 58 · ГРН снова: FRX.26.000009 (акт FRX.26.000018 снят) · причина: выбрали не ту КБ");
+  }
+});
+
 it("reads the reference value correction from a maintenance script", () => {
   expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
   expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");
