@@ -100,8 +100,22 @@ def _target(port: int, adapters: tuple | list | None) -> str:
     return f"{number} на порту {port}" if number else f"кабелю порта {port}"
 
 
+def _one_side(adapters: tuple | list | None) -> bool:
+    """The session was opened with the permanent adapter on one port and without it on the other (22.12.2026): each port is
+    named by itself."""
+    return bool(adapters) and any(adapters) and not all(adapters)
+
+
+def _between(adapters: tuple | list) -> str:
+    return " и ".join(f"внешним концом {number} на порту {port}" if number else f"концом кабеля порта {port}"
+                      for port, number in enumerate(adapters, start=1))
+
+
 def fixture_hint(adapters: tuple | list | None = None) -> str:
     """How an F–F fixture is captured: this defines its sides for every later piece capture."""
+    if _one_side(adapters):
+        return (f"между {_between(adapters)}: {SIDE_NAMES[1]} — к {_target(1, adapters)}, {SIDE_NAMES[2]} — к "
+                f"{_target(2, adapters)}. SMA затягивайте ключом {TORQUE_SMA}")
     if adapters and all(adapters):
         return (f"между внешними концами {adapters[0]} (порт 1) и {adapters[1]} (порт 2): {SIDE_NAMES[1]} — к "
                 f"{_target(1, adapters)}, {SIDE_NAMES[2]} — к {_target(2, adapters)}. SMA затягивайте ключом {TORQUE_SMA}")
@@ -123,7 +137,8 @@ def connection_hint(kind: str, gender: str, label: str, fixtures: list[tuple[str
     when they stay on the cables — the piece then goes on their outer ends, not on the cable ends."""
     tighten = f"SMA затягивайте ключом {TORQUE_SMA}"
     if kind == "THRU" and gender == "female":
-        between = "внешними концами портовых переходов" if adapters and all(adapters) else "концами кабелей портов 1 и 2"
+        between = (_between(adapters) if _one_side(adapters) else "внешними концами портовых переходов"
+                   if adapters and all(adapters) else "концами кабелей портов 1 и 2")
         return f"{label} — между {between} (сторона 1 меры — к порту 1). {tighten}"
     if kind == "THRU":
         (left, left_reversed), (right, right_reversed) = (list(fixtures) + [("?", False)] * 2)[:2]
@@ -141,13 +156,19 @@ def connection_hint(kind: str, gender: str, label: str, fixtures: list[tuple[str
 
 
 def plane(kind: str, gender: str, fixtures: list[str], adapters: tuple | list | None = None) -> str:
+    """The reference plane of a measure, kept with its revision."""
     if gender == "female":
+        if _one_side(adapters):
+            text = " и ".join(f"внешний конец {number} на порту {port}" if number else f"вилка SMA кабеля порта {port}"
+                              for port, number in enumerate(adapters, start=1))
+            return f"{text[0].upper()}{text[1:]} (АКМ-калибровка)"
         if adapters and all(adapters):
             return f"Внешние концы {adapters[0]} и {adapters[1]} на портах (АКМ-калибровка)"
         return "Плоскости соединения вилок SMA тестовых кабелей (АКМ-калибровка)"
     if kind == "THRU":
         return f"Внешние розетки оснастки {fixtures[0]} (порт 1) и {fixtures[1]} (порт 2), оснастка исключена"
-    return f"Внешняя розетка оснастки {fixtures[0]} на кабеле порта 1, оснастка исключена"
+    where = f"{adapters[0]} порта 1" if _one_side(adapters) and adapters[0] else "кабеле порта 1"
+    return f"Внешняя розетка оснастки {fixtures[0]} на {where}, оснастка исключена"
 
 
 def snap(data: TwoPort, band: str, what: str) -> TwoPort:
