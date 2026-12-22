@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import type { ProductionPlanEvent, ProductionPlanRow, ProductionPlanSheetCell, ProductionPlanSheetField } from "./api";
+import type { ProductionPlanEvent, ProductionPlanRow, ProductionPlanSheetCell, ProductionPlanSheetField, ProjectStatusAction } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { matchesWords } from "./DataTable";
 import { formatDate, formatDayMonth, formatMoment } from "./format";
-import { ProjectStatus, planStatusApi } from "./ProjectStatus";
+import { PROJECT_TERMINALS, ProjectStatus, planStatusApi, type ProjectStatusApi } from "./ProjectStatus";
+import { STAGE_AUTO } from "./StageChangeDialog";
 import { statusLabel, statusTone, type Tone } from "./statusTone";
 import { ColumnChooserMenu } from "./WarehouseColumns";
 import { loadPersonalViews, savePersonalView } from "./personalViews";
@@ -132,8 +133,9 @@ export function groupSheetRows(rows: ProductionPlanRow[], stages: string[], quer
     if (!stages.includes(row.stage) && !extra.includes(row.stage)) extra.push(row.stage);
     byKey.set(row.stage, [...(byKey.get(row.stage) ?? []), row]);
   }
+  const days = (row: ProductionPlanRow & Reordered) => row.days_left ?? row.days_before ?? 1e9;
   const order = (a: ProductionPlanRow, b: ProductionPlanRow) =>
-    (a.days_left ?? 1e9) - (b.days_left ?? 1e9) || a.project.localeCompare(b.project, "ru", { numeric: true });
+    days(a) - days(b) || a.project.localeCompare(b.project, "ru", { numeric: true });
   const result: SheetGroupData[] = [...stages, ...extra]
     .map((stage) => ({ key: stage, label: stage || "Без этапа", closed: false, rows: (byKey.get(stage) ?? []).sort(order) }))
     .filter((group) => group.rows.length > 0);
@@ -157,7 +159,23 @@ export function markText(event: { field?: string; value: string; text: string })
 }
 
 /** Что записали в журнал — столько, сколько нужно, чтобы показать это в строке без перечитывания плана. */
-export interface SheetWrite { project: string; kind: string; field?: string; value?: string; text?: string; deadline?: string | null }
+export interface SheetWrite { project: string; kind: string; field?: string; value?: string; text?: string; blocker?: string; deadline?: string | null }
+
+/** Запись из меню статуса в тех же словах, что и запись журнала. */
+export function statusWrite(project: string, action: ProjectStatusAction): SheetWrite {
+  if (action.action === "marker") return { project, kind: "mark", field: action.field, value: action.value };
+  if (action.action === "block") return { project, kind: "block", blocker: action.value, text: action.text };
+  if (action.action === "unblock") return { project, kind: "unblock" };
+  return { project, kind: PROJECT_TERMINALS.includes(action.value) ? "status" : "stage", value: action.value };
+}
+
+/** Всё, что меняет меню статуса: после неперечитанной записи из него эти ячейки помечены, а само меню закрыто. */
+export function statusKeys(project: string) {
+  return ["status", "blocker", "tc_ready", "kit_picked"].map((field) => `${project}|${field}`);
+}
+
+/** Строка до записи дедлайна держит прежнее место в группе, пока сервер не посчитал дни заново. */
+type Reordered = { days_before?: number | null };
 
 /** Ячейки, записанные, но не перечитанные: ключи «проект|колонка» (дни — «day:ГГГГ-ММ-ДД»). */
 export function writtenKeys(write: SheetWrite) {
@@ -172,8 +190,10 @@ export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?
     if (row.project !== write.project) return row;
     if (write.kind === "deadline") {
       const { deadline_fallback: fallback } = row as ProductionPlanRow & DeadlineFrom;
-      return { ...row, deadline: write.deadline ?? fallback?.date ?? null };
+      // Дни до срока считает сервер: старое число рядом с новой датой врало бы, поэтому пусто.
+      return { ...row, deadline: write.deadline ?? fallback?.date ?? null, days_left: null, work_days_left: null, days_before: row.days_left };
     }
+    if (write.kind === "block" || write.kind === "unblock" || write.kind === "stage" || write.kind === "status") return withStatus(row, write);
     const field = write.field ?? "";
     if (!field) return row;
     if (field.startsWith("day:")) {
@@ -187,8 +207,24 @@ export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?
     const given = (field === "comment" ? write.text : write.value) ?? "";
     const manual = given !== "" && given !== "авто";
     const events = event?.kind === "Отметка плана" && event.field === field ? [event, ...(row.events ?? [])] : row.events;
-    return { ...row, events, sheet: { ...row.sheet, [field]: { value: manual ? given : auto, auto, manual } } };
+    const next = { ...row, events, sheet: { ...row.sheet, [field]: { value: manual ? given : auto, auto, manual } } };
+    // Отметки «ТК» / «КБ» читают ещё меню статуса и знаки у этапа — они показывают то же, что ячейка.
+    const marked = manual ? given as "да" | "нет" : null;
+    if (field === "tc_ready") return { ...next, tc_manual: marked, tc_ready: (manual ? given : auto) === "да" };
+    if (field === "kit_picked") return { ...next, kit_manual: marked, kit_picked: (manual ? given : auto) === "да" };
+    return next;
   });
+}
+
+/** Этап, блокер или отмена из меню статуса. «Авто» и «Вернуть в работу» — этап по фактам знает только сервер. */
+function withStatus(row: ProductionPlanRow, write: SheetWrite): ProductionPlanRow {
+  const staged = (write.kind === "stage" || write.kind === "status") && write.value !== STAGE_AUTO;
+  const stage = staged ? write.value ?? row.stage : row.stage;
+  const blocker = write.kind === "block" ? { type: write.blocker ?? "", text: write.text ?? "", since: new Date().toISOString(), who: "" }
+    : write.kind === "unblock" ? null : row.blocker;
+  const status = [blocker?.type, stage].filter(Boolean).join(", ");
+  return { ...row, stage, stage_manual: staged || row.stage_manual, blocker,
+    sheet: { ...row.sheet, status: { value: status, auto: status, manual: false } } };
 }
 
 const UNREAD_TITLE = "не перечитано";
@@ -531,8 +567,8 @@ interface PlanLoadSheetProps {
   busy: boolean;
   /** Ячейки, записанные, но не перечитанные (`writtenKeys`): помечены «не перечитано». */
   unread?: ReadonlySet<string>;
-  /** Статус проекта сменили в меню ячейки «Статус» — перечитать план. */
-  onStatusChanged: () => void;
+  /** Статус проекта сменили в меню ячейки «Статус» — перечитать план; `write` — что именно записано. */
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
   /** `inline` — запись из окна правки: ошибка не уходит плашкой наверх страницы, а отказом обещания — окно её покажет
    *  и останется открытым. */
   onMark: (mark: SheetMark, inline?: boolean) => Promise<void>;
@@ -639,17 +675,26 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
 
   // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.
   const opener = useRef<HTMLElement | null>(null);
+  // Фокус ставится после отрисовки: после записи строка могла переехать в другую группу, и прежний узел уходит из DOM.
+  const refocus = useRef<{ project: string; field: string; from: HTMLElement | null } | null>(null);
   // Набранное в окне правки не пропадает молча: Esc, ✕ и щелчок мимо с изменениями сначала спрашивают.
   const dirty = useRef(false);
   const [asking, setAsking] = useState(false);
   function closeEditor() {
     dirty.current = false;
     setAsking(false);
-    setEditing(null);
-    const cell = opener.current;
+    refocus.current = editing && { project: editing.project, field: editing.field, from: opener.current };
     opener.current = null;
-    if (cell?.isConnected) cell.focus({ preventScroll: true });
+    setEditing(null);
   }
+  useLayoutEffect(() => {
+    const target = refocus.current;
+    if (editing || !target) return;
+    refocus.current = null;
+    const cell = sheetCell(wrapRef.current, target.project, target.field);
+    cell?.focus({ preventScroll: true });
+    if (cell && cell !== target.from) cell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [editing]);
   const popRef = useRef<HTMLDivElement>(null);
   /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
   function returnToEditor() {
@@ -866,6 +911,13 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   </div>;
 }
 
+/** Ячейка проекта и колонки (или дня) там, где она стоит сейчас; у отметки — её кнопка. */
+function sheetCell(wrap: HTMLElement | null, project: string, field: string): HTMLElement | null {
+  const line = Array.from(wrap?.querySelectorAll<HTMLElement>("tr[data-project]") ?? []).find((item) => item.dataset.project === project);
+  const cell = line?.querySelector<HTMLElement>(field.startsWith("day:") ? `td[data-day="${field.slice(4)}"]` : `td.zg-col-${field}`);
+  return cell?.querySelector<HTMLElement>("button.zg-flag") ?? cell ?? null;
+}
+
 /** Неделя открывает новый месяц строки месяцев (месяц недели — по её первому дню в листе). */
 function weekMonthStart(weeks: SheetWeek[], index: number) {
   return index > 0 && weeks[index - 1].iso.slice(0, 7) !== weeks[index].iso.slice(0, 7);
@@ -905,7 +957,7 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
-  onStatusChanged: () => void;
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
 }) {
   const { rows } = group;
   return <>
@@ -1012,8 +1064,18 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
-  onStatusChanged: () => void;
+  onStatusChanged: (project: string, write?: SheetWrite) => void;
 }) {
+  // Что меню статуса только что записало: сам чип об этом не сообщает, а при неперечитанном плане строке это нужно.
+  const statusWritten = useRef<SheetWrite | undefined>(undefined);
+  const statusApi: ProjectStatusApi = {
+    stagePreview: planStatusApi.stagePreview,
+    setStatus: async (project, action) => {
+      const card = await planStatusApi.setStatus(project, action);
+      statusWritten.current = statusWrite(project, action);
+      return card;
+    },
+  };
   const key = column.key;
   const cell = key in (row.sheet ?? {}) ? row.sheet?.[key as ProductionPlanSheetField] : undefined;
   // Ячейка комплекта без своей отметки, но набранная ручной «Комплект набран»: тот же уголок «вручную».
@@ -1069,7 +1131,8 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   }
   if (key === "days_left") {
     const days = workDays(row);
-    return td(days ?? "", `zg-days ${daysTone(days)}`, { title: days === null ? "Без дедлайна" : `Рабочих дней до дедлайна: ${days}${row.days_left !== null ? ` (календарных ${row.days_left})` : ""}` });
+    const none = unread?.has(`${row.project}|${key}`) ? "Дни до нового дедлайна не посчитаны" : "Без дедлайна";
+    return td(days ?? "", `zg-days ${daysTone(days)}`, { title: days === null ? none : `Рабочих дней до дедлайна: ${days}${row.days_left !== null ? ` (календарных ${row.days_left})` : ""}` });
   }
   if (key === "deadline") {
     // Колонка «Дн.» скрыта — светофор дедлайна переезжает в «Дедлайн».
@@ -1105,9 +1168,9 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // Меню чипа по-прежнему ставит и снимает блокер и отметки.
     // Колонка отметки скрыта (человеком или по ширине) — отметка «нет» или ручная видна знаком «ТК» / «КБ» у этапа.
     const signs = statusMarks(row, { tc: layout.hidden.has("tc_ready"), kit: layout.hidden.has("kit_picked") });
-    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy} canClose={canClose}
+    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy && !unread?.has(`${row.project}|status`)} canClose={canClose}
       tcManual={row.tc_manual} kitManual={row.kit_manual} showBlocker={layout.hidden.has("blocker")}
-      api={planStatusApi} floating onChanged={onStatusChanged} />
+      api={statusApi} floating onChanged={() => onStatusChanged(row.project, statusWritten.current)} />
       {signs.map((sign) => <i key={sign.key} className={`zg-mark${sign.value ? " on" : ""}${sign.manual ? " manual" : ""}`} role="img"
         aria-label={statusMarkTitle(sign)} title={statusMarkTitle(sign)}>{sign.label}</i>)}</span>,
     "", { title: [words, row.stage_manual ? "Этап поставлен вручную" : "", row.blocker ? `${row.blocker.type}: ${row.blocker.text}` : ""].filter(Boolean).join(" — ") || undefined });
@@ -1285,7 +1348,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open, unread }: {
     ].filter(Boolean);
     const note = notes[day.iso];
     const quantity = !note && labels[day.iso] ? String(labels[day.iso]) : "";
-    return <td key={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
+    return <td key={day.iso} data-day={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
       {...(canEdit ? { tabIndex: day.iso === entry ? 0 : -1, "aria-label": titles.join(" · "),
         onKeyDown: (event: ReactKeyboardEvent<HTMLTableCellElement>) => calendarKey(event, () => open(event.currentTarget, row.project, `day:${day.iso}`)) } : {})}
       onClick={(event) => open(event.currentTarget, row.project, `day:${day.iso}`)}>

@@ -21,7 +21,7 @@ import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
-import { PlanLoadSheet, periodWords, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
+import { PlanLoadSheet, periodWords, statusKeys, withWritten, writtenKeys, type SheetMark, type SheetWrite } from "./PlanLoadSheet";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -150,6 +150,20 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     }
   }
 
+  /** Меню статуса уже записало: пока план перечитывается, отметки и меню не нажимаются; не перечитался — строка
+   *  показывает записанное, а меню этой строки закрыто, чтобы не нажать «Снять» или блокер второй раз. */
+  async function statusChanged(project: string, write?: SheetWrite) {
+    setBusy(true);
+    try {
+      if (await reload()) return;
+      if (write) setData((current) => ({ ...current, rows: withWritten(current.rows, write) }));
+      setUnread((current) => new Set([...current, ...statusKeys(project)]));
+      setWritten("Изменение записано");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function addMark(mark: SheetMark, inline = false) {
     await addEvent({ project: mark.project, kind: "mark", blocker: "", text: mark.text ?? "", deadline: null, field: mark.field, value: mark.value ?? "" }, inline);
   }
@@ -175,7 +189,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
           arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread}
-          onStatusChanged={() => void reload().then((read) => { if (!read) setWritten("Изменение записано"); })} onMark={addMark}
+          onStatusChanged={(project, write) => void statusChanged(project, write)} onMark={addMark}
           onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
           onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}
     </section>
