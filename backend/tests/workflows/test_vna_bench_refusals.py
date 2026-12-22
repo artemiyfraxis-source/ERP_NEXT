@@ -41,6 +41,7 @@ from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
 from tests.workflows.test_kit_characterization_bench import (act, calibrate as calibrate_band, env as kit_env,  # noqa: F401
                                                              open_kit_session)
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
+    ACM_SERIAL,
     ADHOC_ROWS,
     _legacy_border_adhoc,
     _legacy_border_assembly,
@@ -847,7 +848,7 @@ def test_opening_the_station(env):  # noqa: F811
         edit(env, change)
     acm(serial_number="")
     says("open.acm_serial", answered(env, "/sessions"))
-    acm(serial_number="26140008")
+    acm(serial_number=ACM_SERIAL)
     post(env, "/sessions")
     says("open.busy", answered(env, "/sessions"))
     acm(parent_id=None)
