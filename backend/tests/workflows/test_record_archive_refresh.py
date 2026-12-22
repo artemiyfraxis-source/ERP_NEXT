@@ -1,5 +1,7 @@
-"""«В архив» записи «Базы данных» (L15b): выданная ЭТК, которая называет архивный разъём, после архивации собирается так же —
-автоматическое обновление ЭТК не даёт ни ревизии, ни пометки «нужна проверка»; после «Вернуть из архива» — тоже."""
+"""«В архив» записи «Базы данных» (L15b). Без действующего двойника: выданная ЭТК, которая называет архивный разъём, собирается
+так же — ни запроса в очередь обновления, ни ревизии, ни пометки «нужна проверка»; после «Вернуть из архива» — тоже. С
+действующим двойником того же ключа: окно заранее называет выданные ЭТК, которые перейдут на него, и именно они получают
+обычную автоматическую ревизию."""
 
 from __future__ import annotations
 
@@ -9,11 +11,11 @@ from app.modules.references.application import RecordArchiveCommand, set_record_
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
-from app.workflows.etk_refresh import run_refresh
+from app.workflows.etk_refresh import reissue_preview, run_refresh
 from app.workflows.techcard_build import load_refs
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import (  # noqa: F401  (fixture)
-    ARTICLE, _depths, _derive, _revisions, _row, _settle, _store, base,
+    ARTICLE, DEPTH, _depths, _derive, _pending, _revisions, _row, _settle, _store, base,
 )
 
 T2 = datetime(2026, 12, 22, 10, 0)
@@ -23,6 +25,12 @@ def _connector(sessions):
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         return next(record for record in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000)
                     if str(record.fields.get("coaxArticle") or "").casefold() == ARTICLE.casefold())
+
+
+def _connectors(sessions):
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return [record for record in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000)
+                if str(record.fields.get("coaxArticle") or "").casefold() == ARTICLE.casefold()]
 
 
 def _set(sessions, record_id, archive: bool) -> None:
@@ -36,6 +44,7 @@ def test_an_issued_etk_naming_an_archived_connector_is_not_revised(base):
     connector = _connector(base)
 
     _set(base, connector.id, True)
+    assert _pending(base) == []  # the trigger queued nothing: no twin, nothing a card reads changed
     report = run_refresh(base, now=T2, everything=True)
 
     assert report.count("revised", "refreshed", "conflict") == 0, report.text()
@@ -45,4 +54,56 @@ def test_an_issued_etk_naming_an_archived_connector_is_not_revised(base):
     assert "0,5" in _depths(_derive(base))  # the build still reads the archived connector's depth
 
     _set(base, connector.id, False)
+    assert _pending(base) == []
     assert run_refresh(base, now=T2, everything=True).count("revised", "refreshed", "conflict") == 0
+
+
+def _techcards(sessions):
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    return lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
+
+
+def test_with_an_active_twin_the_window_names_the_issued_etk_that_moves_and_only_it_is_revised(base):
+    from dataclasses import replace
+    from uuid import uuid4
+    card = _store(base, _derive(base))
+    _settle(base)
+    rows = _connectors(base)
+    original = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))  # the card's cable is RG-316
+    twin = replace(original, id=uuid4(), fields={**original.fields, DEPTH: "0,9"}, sort_key=f"{original.sort_key}~",
+                   mirror_key="")
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:  # a legacy duplicate of the same article × cable …
+        uow.tech_operations.save(twin)
+        for row in rows:  # … and the article's other rows say 0,9 too: only the archived one disagrees
+            if row.id != original.id:
+                uow.tech_operations.save(replace(row, fields={**row.fields, DEPTH: "0,9"}))
+        uow.commit()
+    run_refresh(base, now=T2)  # two active rows of one key: whatever the build makes of them, the card follows now
+    revised = len(_revisions(base))
+    shelve = original.id  # archived: the build reads the twin alone (0,9)
+
+    preview = reissue_preview(shelve, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
+    assert [item["card_id"] for item in preview["cards"]] == [str(card.id)]
+    assert preview["twin"].casefold() == ARTICLE.casefold()
+
+    _set(base, shelve, True)
+    assert [item.reason for item in _pending(base)] == ["reference"]  # the archive queued the refresh itself
+    report = run_refresh(base, now=T2)
+    assert report.count("revised") == 1 and report.count("conflict") == 0, report.text()
+    revisions = _revisions(base)
+    assert len(revisions) == revised + 1 and revisions[-1].source == "auto"
+    assert revisions[-1].reason.startswith("обновлено по справочнику: ")
+    assert "0,9" in _depths(revisions[-1].document)
+
+    back = reissue_preview(shelve, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
+    assert [item["card_id"] for item in back["cards"]] == [str(card.id)]  # the return is symmetric
+    _set(base, shelve, False)
+    assert [item.reason for item in _pending(base)] == ["reference"]
+
+
+def test_without_a_twin_the_window_names_no_etk(base):
+    _store(base, _derive(base))
+    _settle(base)
+    connector = _connector(base)
+    preview = reissue_preview(connector.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
+    assert preview == {"cards": [], "twin": ""}

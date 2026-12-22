@@ -1,5 +1,6 @@
 import { formatDay } from "./format";
 import { viewerDay } from "./serverTime";
+import { REFERENCE_TAB_GROUPS } from "./referenceTabs";
 
 /* Системный журнал по-русски: тип события (`warehouse.written_off`) → «Списание со склада», детали без
    UUID и [object Object]. Код события виден только во всплывающей подсказке, в скрытом столбце «Объект» и в Excel (skill erp-screens §1). */
@@ -801,10 +802,23 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     return [`артикул: ${shown(details.article)}`, `поле: ${shown(details.field)}`,
       `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
   }
+  if (eventType === "references.record_archived" || eventType === "references.record_restored") {
+    const tab = String(details.tab ?? "");
+    const brought = Array.isArray(details.brought_up_to_date) ? details.brought_up_to_date.map(String) : [];
+    return [`таблица: ${REFERENCE_TAB_TITLES[tab] ?? "база данных"}`, `запись: ${shown(details.display_text)}`,
+      `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${brought.join(", ")}` : ""]
+      .filter(Boolean);
+  }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
 }
+
+/** Названия баз «Базы данных», как их показывают вкладки (stored «prov» — вкладка «Монтажные провода»). */
+const REFERENCE_TAB_TITLES: Record<string, string> = (() => {
+  const titles: Record<string, string> = Object.fromEntries(REFERENCE_TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.id, tab.label])));
+  return { ...titles, prov: titles.cab_wire ?? "Монтажные провода", mat: titles.mat ?? "Расходники" };
+})();
 
 /** Области ключа API, как их называет экран «Ключи API». */
 const TOKEN_SCOPES: Record<string, string> = {

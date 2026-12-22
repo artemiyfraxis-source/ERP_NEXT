@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { failureText, referencesApi, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
+import { countLabel, plural } from "./format";
 import { formatServerDateTime } from "./serverTime";
 import { WindowHead } from "./WindowHead";
 import "./OperationArchive.css";
@@ -59,11 +60,26 @@ function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: bool
   if (!usage.total && usage.complete) return <p className="oa-summary" role="status">Нигде не используется.</p>;
   const more = usage.total - usage.places.length;
   return <div className="ra-usage" role="status">
-    {usage.total > 0 && <p className="oa-summary is-used">Используется: {usage.total} {usage.total === 1 ? "место" : usage.total < 5 ? "места" : "мест"}</p>}
+    {usage.total > 0 && <p className="oa-summary is-used">Используется: {countLabel(usage.total, ["место", "места", "мест"])}</p>}
     {usage.total > 0 && <ul className="ra-places">{usage.places.map((place) => <li key={place}>{place}</li>)}
       {more > 0 && <li className="muted">и ещё {more}</li>}</ul>}
     {!usage.complete && <p className="muted">Проверка не успела пройти все места — показано найденное.</p>}
   </div>;
+}
+
+const REISSUE_SHOWN = 10;
+
+/** Выданные ЭТК, которые получат новую редакцию: у записи есть действующий двойник с тем же ключом, и сборка ЭТК перейдёт
+    на него (в архив) или обратно (из архива). Нет таких ЭТК — null: тогда обещание «находят её как раньше» верно. */
+function reissueText(usage: RecordUsage | null, back: boolean, name: string): string | null {
+  const cards = usage?.reissue ?? [];
+  if (!cards.length) return null;
+  const shown = cards.slice(0, REISSUE_SHOWN).map((card) => `${card.project} ${card.item}`.trim()).join(", ");
+  const more = cards.length > REISSUE_SHOWN ? ` и ещё ${cards.length - REISSUE_SHOWN}` : "";
+  const target = back ? `возвращаемую запись ${name}` : `действующую запись ${usage?.reissue_twin || name}`;
+  const n = cards.length;
+  return `${countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} ${plural(n, ["перейдёт", "перейдут", "перейдут"])} на ${target} `
+    + `и ${plural(n, ["получит", "получат", "получат"])} новую редакцию: ${shown}${more}.`;
 }
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
@@ -79,7 +95,6 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (back) return undefined;
     let live = true;
     referencesApi.recordUsage(target.id).then((found) => {
       if (!live) return;
@@ -87,7 +102,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
       setUsageFailed(!found.complete && !found.total);
     }, () => { if (live) setUsageFailed(true); });
     return () => { live = false; };
-  }, [back, target.id]);
+  }, [target.id]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -106,6 +121,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
 
   const title = back ? "Вернуть из архива" : "В архив";
   const facts = target.archived;
+  const reissue = reissueText(usage, back, target.name);
   return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea">
     <form className="panel oa-window" onSubmit={(event) => void submit(event)} aria-label={`${title}: ${target.name}`}>
       <WindowHead title={`${title}: ${target.name}`} close={() => { if (!busy) close(); }} />
@@ -116,9 +132,13 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
         : <UsageBlock usage={usage} failed={usageFailed} />}
+      {reissue && <p className="oa-summary is-used" role="status">{reissue}</p>}
       <p className="muted">{back
         ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
-        : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."}</p>
+        : reissue
+          ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."
+          : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."}</p>
+      {usage?.reissue_failed && <p className="muted">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>}
       <label className="oa-reason">Причина<textarea aria-label="Причина" required maxLength={500} value={reason}
         placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
         onChange={(event) => setReason(event.target.value)} /></label>
@@ -155,14 +175,15 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
 }) {
   const [rows, setRows] = useState<TechOperationRecord[] | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     setError("");
     referencesApi.techOperations(tab, "", 5000, false, true).then(
       (result) => { if (live) setRows(result.records.filter((record) => record.archived && record.tab === tab)); },
-      (reason) => { if (live) { setRows([]); setError(failureText(reason, "Архив базы не прочитан")); } });
+      (reason) => { if (live) { setRows([]); setError(failureText(reason, "")); } });
     return () => { live = false; };
-  }, [tab, revision]);
+  }, [tab, revision, attempt]);
   const columns: DataColumn<TechOperationRecord>[] = [
     // The record by what the shop calls it (the article / mark, as the «В архив» window titled it), then its full name.
     { key: "key", title: "Артикул / марка", value: (row) => recordKeyText(row), render: (row) => recordKeyText(row) || <span className="muted">—</span> },
@@ -175,8 +196,8 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
       render: (row: TechOperationRecord) => <button type="button" className="secondary small" onClick={() => onReturn(archiveTargetOf(row))}>Вернуть из архива</button> }] : []),
   ];
   if (rows === null) return <div className="empty" role="status">Загрузка…</div>;
+  if (error) return <LoadFailed what={`${label} — архив`} reason={error} retry={() => { setRows(null); setAttempt((value) => value + 1); }} />;
   return <>
-    {error && <div className="error-banner" role="alert">{error}</div>}
     <DataTable
       label={`${label} — архив`}
       rows={rows}
@@ -189,4 +210,12 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
       chips={chips}
     />
   </>;
+}
+
+/** Список базы не пришёл: честное состояние с «Повторить», а не пустая таблица (erp-screens §4). */
+export function LoadFailed({ what, reason, retry }: { what: string; reason: string; retry: () => void }) {
+  return <div className="rf-load-failed" role="alert">
+    <p><strong>Не удалось загрузить «{what}»</strong> — записи не показаны, в базе они целы.{reason ? <span className="muted"> Ответ сервера: {reason}</span> : null}</p>
+    <button type="button" className="secondary small" onClick={retry}>Повторить</button>
+  </div>;
 }

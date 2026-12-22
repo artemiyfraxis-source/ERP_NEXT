@@ -49,7 +49,8 @@ from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.references.domain import ReferenceKind
+from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import EQUIPMENT_ID, quiet_warning_identity
@@ -129,10 +130,16 @@ def _touched(session: Session) -> dict[str, set[str]]:
     changed = [*session.new, *session.deleted, *(item for item in session.dirty if session.is_modified(item))]
     for item in changed:
         table = getattr(getattr(item, "__table__", None), "name", None)
+        if isinstance(item, ReferenceEntryRow) and item.kind == ReferenceKind.RECORD_ARCHIVE.value:
+            # «В архив» of a record is bookkeeping: what the build resolves changes only with an active twin of the same
+            # key — then the archive command raises `ETK_REFRESH_FLAG` itself (references.application.set_record_archived)
+            continue
         if table in REFERENCE_TABLES:
             found[REASON_REFERENCE].add(table)
         elif table in TEMPLATE_TABLES:
             found[REASON_TEMPLATE].add(table)
+    if session.info.pop(ETK_REFRESH_FLAG, False):
+        found[REASON_REFERENCE].add("reference_entries")
     return found
 
 
@@ -594,6 +601,52 @@ def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision |
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_auto_revised",
             actor=Actor(id=uuid4(), name=ACTOR_NAME, department=""), occurred_at=now,
             details={"revision": revision.revision, "reason": revision.reason, "changes": len(result.changes)}))
+
+
+def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], techcards_factory: Callable[[], Any], *,
+                    now: datetime | None = None) -> dict[str, Any]:
+    """«В архив» / «Вернуть из архива» window (L15b): the issued ETKs that the refresh would give a new revision when this
+    record goes to the archive (or comes back) — {cards: [{card_id, project, item, product}], twin: the key text}.
+    Only a record with an active twin of the same key changes what the build resolves (`resolvable_records`); without
+    one — no card. The cards are the issued ones whose document or inputs name the record's key (`reference_usage`),
+    each evaluated by the refresh itself (`evaluate`, nothing written) with the archive as it is and as it would be: a
+    card is listed when only the second gives a revision (a change waiting for another reason is not this one's)."""
+    from app.modules.references.application import active_twins, archived_record_reasons
+    from app.workflows.reference_usage import key_text, names_record, record_keys
+    with references_factory() as uow:
+        record = uow.tech_operations.get(record_id)
+        if record is None:
+            raise LookupError("Запись справочника не найдена")
+        shelved = set(archived_record_reasons(uow))
+        twins = active_twins(record, uow, shelved - {record_id})
+    if not twins:
+        return {"cards": [], "twin": ""}
+    after = shelved - {record_id} if record_id in shelved else shelved | {record_id}
+    ids, names = record_keys(record)
+    with techcards_factory() as uow:
+        metadata = uow.operation_cards.metadata()
+        templates = tuple(uow.operation_cards.list())
+        cards = [card for card in uow.techcards.list() if card.status is TechcardStatus.ISSUED and card.inputs
+                 and card.document is not None and names_record((card.document, card.inputs), ids, names)]
+        sketches = {card.id: tuple(uow.techcards.sketches(card.id)) for card in cards}
+    if metadata is None or not cards:
+        return {"cards": [], "twin": key_text(twins[0])}
+    now = now or moscow_now()
+
+    def context(refs: Refs) -> Context:
+        return Context(refs=refs, templates=templates, commit=str(metadata.get("source_commit") or ""),
+                       snapshot=dict(refs.snapshot) if refs.snapshot is not None else None,
+                       builder=etk_derive.builder_hash(), reason=REASON_REFERENCE, now=now)
+
+    as_is, as_after = context(load_refs(references_factory)), context(load_refs(references_factory, archived=after))
+    found = []
+    for card in cards:
+        before = evaluate(card, as_is, saved_sketches=sketches[card.id])[2]
+        result = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
+        if result.status == "revised" and (before.status != "revised" or before.changes != result.changes):
+            found.append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
+                          "product": card.product_name})
+    return {"cards": found, "twin": key_text(twins[0])}
 
 
 def refresh_tick(sessions: sessionmaker[Session]) -> int:

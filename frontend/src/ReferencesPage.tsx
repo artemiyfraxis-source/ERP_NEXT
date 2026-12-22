@@ -23,7 +23,7 @@ import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
-import { ArchiveChip, ArchivedRecords, RecordArchiveWindow, type ArchiveTarget } from "./RecordArchive";
+import { ArchiveChip, ArchivedRecords, LoadFailed, RecordArchiveWindow, type ArchiveTarget } from "./RecordArchive";
 import { clearedInCopy, groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
@@ -1043,13 +1043,6 @@ export function repeatedMapKeys(tab: MapTab, rows: ReferencePair[]): Map<number,
 }
 
 /** REF-08: список базы не пришёл — так и сказано, с «Повторить», а не пустая таблица «Записей нет». */
-function LoadFailed({ what, reason, retry }: { what: string; reason: string; retry: () => void }) {
-  return <div className="rf-load-failed" role="alert">
-    <p><strong>Не удалось загрузить «{what}»</strong> — записи не показаны, в базе они целы.{reason ? <span className="muted"> Ответ сервера: {reason}</span> : null}</p>
-    <button type="button" className="secondary small" onClick={retry}>Повторить</button>
-  </div>;
-}
-
 const mostCommon = (values: string[]) => {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);

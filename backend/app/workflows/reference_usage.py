@@ -35,7 +35,7 @@ from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigur
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, FulfillmentLineRow
 from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.production.machine_history import MachineSpeedRow
-from app.modules.production.manual_jobs import ManualJobRow
+from app.modules.production.manual_jobs import ManualJobRow, number_text
 from app.modules.purchasing.infrastructure import ItemAliasRow, ItemRow, PriceRefRow, RfqLineRow, UpdLineRow
 from app.modules.receiving.infrastructure import ReceivingLineRow
 from app.modules.references.cables import cable_mark
@@ -50,6 +50,7 @@ from app.modules.techcards.harness_infrastructure import HarnessComponentTemplat
 from app.modules.techcards.infrastructure import ProjectTechcardRow
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.warehouse.infrastructure import StockLotRow, SupplierItemRuleRow
+from app.workflows.search_api import _PLAIN_TABS
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,20 @@ def record_keys(record: TechOperationRecord) -> tuple[set[str], set[str]]:
     return ids, names
 
 
+_KEY_CELLS = ("terArticle", "coaxArticle", "Артикул", "Марка")
+
+
+def key_text(record: TechOperationRecord) -> str:
+    """What the shop calls the record: its article / mark as typed, else its name."""
+    return next((str(record.fields.get(name) or "").strip() for name in _KEY_CELLS if str(record.fields.get(name) or "").strip()),
+                record.display_text)
+
+
+def names_record(value: Any, ids: set[str], names: set[str]) -> bool:
+    """A document (any JSON: dict, list, text) names the record — the same match as «Где используется»."""
+    return any(_hit(text, ids, names, True) for text in _strings(value) if text)
+
+
 # (noun of a hit, suffix, model, label column, [(column, kind)], extra criterion) — a hit reads «noun label suffix»
 READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
     ("партия", "", StockLotRow, StockLotRow.grn,
@@ -105,7 +120,7 @@ READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
     ("запрос цен", "", RfqLineRow, RfqLineRow.name, [(RfqLineRow.article, EXACT), (RfqLineRow.name, FREE)], None),
     ("строка УПД", "", UpdLineRow, UpdLineRow.name, [(UpdLineRow.article, EXACT), (UpdLineRow.name, FREE)], None),
     ("цена закупки", "", PriceRefRow, PriceRefRow.supplier_name, [(PriceRefRow.offered_part, EXACT)], None),
-    ("ручное задание", "", ManualJobRow, ManualJobRow.wire,
+    ("ручное задание", "", ManualJobRow, ManualJobRow.number,
      [(ManualJobRow.wire, EXACT), (ManualJobRow.wire_key, EXACT), (ManualJobRow.contact, EXACT), (ManualJobRow.contact_key, EXACT)], None),
     ("наладка: справка", "", SetupReferenceRow, SetupReferenceRow.wire,
      [(SetupReferenceRow.wire, EXACT), (SetupReferenceRow.wire_key, EXACT), (SetupReferenceRow.contact, EXACT),
@@ -130,14 +145,12 @@ READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
      [(AssemblyDraftRow.draft_config, JSON), (AssemblyDraftRow.final_config, JSON)], None),
 ]
 
-TAB_TITLES = {
-    "ter": "Терминалы", "lug": "Наконечники", "coax": "Коаксиальные разъёмы", "prov": "Монтажные провода",
-    "cab_coax": "Коаксиальные кабели", "cab_multi": "Многожильные кабели", "cab_lan": "Кабели Ethernet",
-    "kab_coax": "Ø коаксиальных кабелей", "kab_awg": "Ø проводов по AWG", "mat": "Расходники",
-    "heat_shrink": "Термоусадка", "cov": "Оболочки", "op": "Операции",
-    "ob": "Оборудование", "ob_measuring": "СИ", "ob_support": "Вспомогательное оборудование",
-    "ob_applicators": "Аппликаторы", "ob_dies": "Матрицы", "ob_tools": "Инструмент",
-}
+# The tab titles «Глобальный поиск» already names the bases by (one source), plus the bases it does not list.
+TAB_TITLES = {tab: label for tab, (_screen, label, _key) in _PLAIN_TABS.items()} | {
+    "mat": "Расходники", "kab_coax": "Ø коаксиальных кабелей", "kab_awg": "Ø проводов по AWG"}
+
+
+_LABELS = {ManualJobRow: number_text}  # a place named the way its own screen names it («РЗ-000012»), not by a raw column
 
 
 class _OutOfTime(Exception):
@@ -178,7 +191,7 @@ def _scan(session, reader, ids: set[str], names: set[str], deadline: float) -> I
         for (_column, kind), value in zip(columns, row[1:]):
             texts: Iterable[str] = _strings(value) if kind == JSON else (value,)
             if any(_hit(item, ids, names, kind != EXACT) for item in texts if item):
-                yield f"{noun} {row[0]}{suffix}"
+                yield f"{noun} {_LABELS.get(model, str)(row[0])}{suffix}"
                 break
 
 

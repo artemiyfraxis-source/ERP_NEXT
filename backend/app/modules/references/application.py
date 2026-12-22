@@ -6,12 +6,13 @@ from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, archiv
 from .domain import ARCHIVABLE_TABS, archived_records
 from .material_catalogs import DERIVED_COLUMN_TITLES, column_identity, prepare as prepare_material
 
+import contextlib
 import hashlib
 import re
 from collections import Counter
 from dataclasses import dataclass, field as dc_field, replace
 from datetime import datetime
-from typing import Mapping, Protocol, Sequence
+from typing import Iterator, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
@@ -451,15 +452,40 @@ def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
         raise ReferenceValidationError(f"Правок за раз: от 1 до {MAX_ROW_EDITS}")
 
 
-def _editable(record_id: UUID, uow: UnitOfWork) -> TechOperationRecord:
+def _editable(record_id: UUID, uow: UnitOfWork, *, primary: bool = True) -> TechOperationRecord:
+    """The record a writer changes. `primary` — the record the person acts on: its registry row is held first
+    (`hold`: «В архив» of it waits or is waited for) and an archived one is refused. A row an edit propagates to
+    (`primary=False`: another colour of the mark, another row of the article) is neither held nor checked — the caller
+    already left the archived ones out."""
+    if primary and (hold := getattr(uow.tech_operations, "hold", None)) is not None:
+        hold(record_id)
     record = uow.tech_operations.get(record_id)
     if record is None:
         raise LookupError("Запись справочника не найдена")
     if record.tab not in EDITABLE_TABS:
         raise ReferenceValidationError("База только для просмотра")
-    if record.tab in ARCHIVABLE_TABS and record.id in archived_record_reasons(uow):
-        raise ReferenceValidationError(ARCHIVED_EDIT_REASON)
+    if primary:
+        refuse_archived(record, uow, fresh=True)
     return record
+
+
+@contextlib.contextmanager
+def row_savepoint(uow: UnitOfWork) -> Iterator[None]:
+    """One loaded row: what it wrote is undone when it is refused, the rows before it stay (the Excel roundtrip and the
+    row import)."""
+    session = getattr(uow, "session", None)
+    if session is None:
+        yield
+        return
+    session.flush()
+    connection = session.connection()
+    raw = getattr(connection.connection, "dbapi_connection", None)
+    if connection.dialect.name == "sqlite" and not getattr(raw, "in_transaction", True):
+        # pysqlite opens its transaction only at the first write: a SAVEPOINT before it would be the transaction
+        # itself, and its RELEASE a commit — a dry run would write. Open it first (preview.db and the tests are SQLite).
+        connection.exec_driver_sql("BEGIN")
+    with session.begin_nested():
+        yield
 
 
 def _without_empty_cable_columns(tab: TechOperationTab, fields: dict[str, str]) -> dict[str, str]:
@@ -470,10 +496,11 @@ def _without_empty_cable_columns(tab: TechOperationTab, fields: dict[str, str]) 
 
 
 def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: UnitOfWork,
-             siblings: bool = True) -> tuple[TechOperationRecord, TechOperationRecord]:
+             siblings: bool = True, primary: bool = True) -> tuple[TechOperationRecord, TechOperationRecord]:
     """The row edit inside an open unit of work (nothing committed): returns the record before and after. A монтажный
-    wire's cells of the mark follow to the rows of its other colours (`siblings`, `_same_wire_mark`)."""
-    record = _editable(record_id, uow)
+    wire's cells of the mark follow to the rows of its other colours (`siblings`, `_same_wire_mark`); `primary=False` —
+    this row is such a follower (see `_editable`)."""
+    record = _editable(record_id, uow, primary=primary)
     fields = dict(record.fields)
     display = record.display_text
     refused: list[str] = []
@@ -601,11 +628,14 @@ def _same_wire_mark(before: TechOperationRecord, updated: TechOperationRecord, n
     if not names or cable_key(cable_mark(before)) != cable_key(cable_mark(updated)):
         return 0
     written = 0
+    archived = archive_of(uow)  # an archived colour keeps what it had; «Вернуть из архива» brings it up to date
     for sibling in wire_siblings(updated, uow):
+        if sibling.id in archived:
+            continue
         follow = tuple(FieldEdit(name, sibling.fields.get(name, ""), updated.fields[name]) for name in names
                        if sibling.fields.get(name, "") != updated.fields[name])
         if follow:
-            _edit_in(sibling.id, follow, now, uow, siblings=False)
+            _edit_in(sibling.id, follow, now, uow, siblings=False, primary=False)
             written += 1
     return written
 
@@ -632,13 +662,14 @@ def _same_article(updated: TechOperationRecord, edits: tuple[FieldEdit, ...], no
         return 0
     known = set(_coax_card_columns()) | set(custom_columns(updated.tab, uow))
     written = 0
+    archived = archive_of(uow)  # an archived row of the article keeps what it had; its return brings it up to date
     for sibling in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=100_000):
-        if sibling.id == updated.id or _coax_article(sibling.fields) != article:
+        if sibling.id == updated.id or _coax_article(sibling.fields) != article or sibling.id in archived:
             continue
         follow = tuple(FieldEdit(name, sibling.fields.get(name, ""), updated.fields.get(name, "")) for name in names
                        if (name in sibling.fields or name in known) and sibling.fields.get(name, "") != updated.fields.get(name, ""))
         if follow:
-            _edit_in(sibling.id, follow, now, uow)
+            _edit_in(sibling.id, follow, now, uow, primary=False)
             written += 1
     return written
 
@@ -986,6 +1017,7 @@ def set_covering_group(command: SetCoveringGroupCommand, uow: UnitOfWork) -> Tec
             raise LookupError("Запись справочника не найдена")
         if record.tab not in MATERIAL_TABS:
             raise ReferenceValidationError("Раздел оболочек есть только у материалов")
+        refuse_archived(record, uow, fresh=True)
         fields = {**record.fields, OVERRIDE_FIELD: group}
         updated = replace(record, fields=fields, edited_in_erp=True)
         updated = replace(updated, normalized_search=_search_text(updated))
@@ -1122,6 +1154,66 @@ def archived_record_reasons(uow) -> dict[UUID, str]:
     return result
 
 
+def archive_of(uow) -> dict[UUID, str]:
+    """`archived_record_reasons`, read once per unit of work (kept on its references repository, made anew on each
+    `with uow`); `set_record_archived` refreshes it."""
+    references = getattr(uow, "references", None)
+    if references is None:
+        return {}
+    cached = getattr(references, "_record_archive", None)
+    if cached is None:
+        cached = archived_record_reasons(uow)
+        try:
+            references._record_archive = cached
+        except AttributeError:
+            pass
+    return cached
+
+
+def refuse_archived(record: TechOperationRecord, uow, *, fresh: bool = False) -> None:
+    """An archived record is not changed until «Вернуть из архива». `fresh` — read its own entry now (after the record's
+    `hold`, the state a concurrent «В архив» committed), not the unit of work's cached set."""
+    if record.tab not in ARCHIVABLE_TABS:
+        return
+    own = getattr(getattr(uow, "references", None), "archived_reason", None)
+    archived = own(record.id) is not None if fresh and own is not None else record.id in archive_of(uow)
+    if archived:
+        raise ReferenceValidationError(ARCHIVED_EDIT_REASON)
+
+
+def active_twins(record: TechOperationRecord, uow, archived) -> list[TechOperationRecord]:
+    """The active records of the record's family with the same identity (`_resolution_keys`): with one, archiving or
+    returning the record changes what the ETK build resolves (`resolvable_records`)."""
+    keys = _resolution_keys(record)
+    if not keys:
+        return []
+    return [other for other in uow.tech_operations.list(tab=tab_family(record.tab), query="", limit=100_000)
+            if other.id != record.id and other.id not in archived and _resolution_keys(other) & keys]
+
+
+def _bring_up_to_date(record: TechOperationRecord, uow, archived, now: datetime) -> list[str]:
+    """«Вернуть из архива»: the record takes the mark's / the article's cells from an active row of the same mark (a wire
+    colour) or article (a БД.КОАКС connector × cable row) — they were not written into it while it was archived.
+    Returns the names of the cells brought up to date."""
+    if record.cable_kind == CableKind.WIRE.value:
+        source = next((other for other in wire_siblings(record, uow) if other.id not in archived), None)
+        own = WIRE_ROW_OWN
+    elif record.tab == TechOperationTab.COAX and _coax_article(record.fields):
+        source = next((other for other in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=100_000)
+                       if other.id != record.id and other.id not in archived
+                       and _coax_article(other.fields) == _coax_article(record.fields)), None)
+        own = COAX_ROW_OWN
+    else:
+        source, own = None, frozenset()
+    if source is None:
+        return []
+    follow = tuple(FieldEdit(name, record.fields.get(name, ""), value) for name, value in source.fields.items()
+                   if name not in own and record.fields.get(name, "") != value)
+    if follow:
+        _edit_in(record.id, follow, now, uow, siblings=False, primary=False)
+    return [edit.field for edit in follow]
+
+
 def archived_record_facts(uow) -> dict[UUID, dict[str, str]]:
     """Record id → {reason, by, at} of every archived record: the reason is the entry's, who and when come from the journal
     event of the last «В архив» of that record (one aggregate per record: its id)."""
@@ -1180,6 +1272,8 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
     if len(reason) > ARCHIVE_REASON_MAX:
         raise ReferenceValidationError(f"Причина длиннее {ARCHIVE_REASON_MAX} знаков")
     with uow:
+        if (hold := getattr(uow.tech_operations, "hold", None)) is not None:
+            hold(command.record_id)  # a concurrent edit, move or stock binding of this record waits, or is waited for
         record = uow.tech_operations.get(command.record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")
@@ -1191,18 +1285,30 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
             raise RecordArchiveConflict("Запись уже в архиве — список устарел, обновите его")
         if not command.archive and key not in current:
             raise RecordArchiveConflict("Записи уже нет в архиве — список устарел, обновите его")
+        others = {UUID(item) for item in current if item != key}
+        # With an active twin the ETK build resolves the key differently after this (`resolvable_records`): the
+        # refresh is queued. Without one nothing a card reads changes — no request, no revision.
+        twins = active_twins(record, uow, others)
+        brought: list[str] = []
         if command.archive:
-            uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)))
+            uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)),
+                               refresh=bool(twins))
         else:
-            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key)
+            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=bool(twins))
+            brought = _bring_up_to_date(record, uow, others, command.now)
+        references = getattr(uow, "references", None)
+        if references is not None and hasattr(references, "_record_archive"):
+            references._record_archive = None
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=record.id,
             event_type="references.record_archived" if command.archive else "references.record_restored",
             actor=command.actor, occurred_at=command.now,
-            details={"record_id": key, "tab": record.tab.value, "display_text": record.display_text, "reason": reason},
+            details={"record_id": key, "tab": record.tab.value, "display_text": record.display_text, "reason": reason,
+                     **({"brought_up_to_date": brought} if brought else {}),
+                     **({"active_twins": [item.display_text for item in twins[:10]]} if twins else {})},
         ))
         uow.commit()
-    return {"id": key, "tab": record.tab.value, "archived": command.archive, "reason": reason}
+    return {"id": key, "tab": record.tab.value, "archived": command.archive, "reason": reason, "brought_up_to_date": brought}
 
 
 def archived_code_message(code: str, reason: str = "") -> str:
@@ -1815,6 +1921,7 @@ def save_hookup_in(command: SaveHookupCommand, uow: UnitOfWork,
     record = uow.tech_operations.get(command.record_id)
     if record is None or record.tab not in CABLE_TABS:
         raise LookupError("Провод не найден в БД.ПРОВ")
+    refuse_archived(record, uow, fresh=True)
     mark = cable_mark(record)
     current = uow.cable_structure.hookup(normalized_cable_key(mark))
     if not _same_hookup(current, command.old):
@@ -1839,7 +1946,10 @@ def save_hookup_in(command: SaveHookupCommand, uow: UnitOfWork,
         record = replace(record, fields=fields, edited_in_erp=True)
         record = replace(record, normalized_search=_search_text(record))
         uow.tech_operations.save(record)
+    archived = archive_of(uow)
     for sibling in wire_siblings(record, uow):  # the structure is the mark's: every colour of it says the same
+        if sibling.id in archived:  # an archived colour keeps what it had; its return brings it up to date
+            continue
         follow = written_back_fields(sibling.fields, wire, gauge, gauges)
         if follow:
             moved = replace(sibling, fields={**sibling.fields, **follow}, edited_in_erp=True)

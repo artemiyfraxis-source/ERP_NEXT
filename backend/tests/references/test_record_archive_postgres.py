@@ -112,3 +112,91 @@ def test_a_slow_search_stops_at_the_budget_and_says_so(sessions):
     record = _terminal(sessions, "SLOW-1")
     found = record_usage(record.id, lambda: SqlAlchemyReferencesUnitOfWork(sessions), budget=0.0)
     assert found["complete"] is False
+
+
+# --- two sessions (review r1 of #1558): «В архив» and a writer of the same record serialise on its registry row ---
+
+def _lot_of(sessions):
+    lot = StockLot.create(
+        warehouse="ЦАР", grn="FRX.26.0000092", package="2", name="Контакт", article="RACE-1", item_type="Комплектующие",
+        purpose="FRX.001", unit="шт", quantity=Decimal("10"), storage_location="1F4",
+        source_receiving_ids=("20000000-0000-0000-0000-000000000001",))
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        uow.warehouse.add(lot)
+        uow.commit()
+    return lot
+
+
+def _writers(sessions, record_id):
+    from app.modules.references.application import (
+        EditRecordCommand, FieldEdit, LinkStockCommand, MoveRecordCommand, edit_record, link_stock_article, move_record,
+    )
+    from app.modules.references.domain import StockArticle
+    lot = _lot_of(sessions)
+    article = StockArticle(lot_id=lot.id, warehouse="ЦАР", grn=lot.grn, package=lot.package, article="RACE-1", name="Контакт")
+    return {
+        "правка": lambda: edit_record(EditRecordCommand(record_id=record_id, edits=(FieldEdit("terSeries", "Micro-Fit", "XH"),),
+                                                        actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions)),
+        "перенос": lambda: move_record(MoveRecordCommand(record_id, TechOperationTab.LUG, ACTOR, NOW),
+                                       SqlAlchemyReferencesUnitOfWork(sessions)),
+        "привязка склада": lambda: link_stock_article(LinkStockCommand(article=article, actor=ACTOR, now=NOW, record_id=record_id),
+                                                      SqlAlchemyReferencesUnitOfWork(sessions)),
+    }
+
+
+@pytest.mark.parametrize("writer", ["правка", "перенос", "привязка склада"])
+def test_a_writer_that_meets_an_archive_in_progress_waits_and_is_refused(sessions, writer):
+    import threading
+    from app.modules.references.application import ARCHIVED_EDIT_REASON
+    from app.modules.references.domain import ReferenceValidationError
+    record = _terminal(sessions, f"RACE-{writer}")
+    run = _writers(sessions, record.id)[writer]
+    archiving = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()  # «В архив» of the record, not committed yet
+    archiving.tech_operations.hold(record.id)
+    key = str(record.id)
+    archiving.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, "дубль", 0))
+    outcome: list[object] = []
+    thread = threading.Thread(target=lambda: outcome.append(_attempt(run)))
+    thread.start()
+    thread.join(1.5)
+    assert thread.is_alive()  # the writer waits for the archive's row — it did not read the record before it
+    archiving.commit()
+    archiving.__exit__(None, None, None)
+    thread.join(15)
+    [result] = outcome
+    assert isinstance(result, ReferenceValidationError) and str(result) == ARCHIVED_EDIT_REASON
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        stored = uow.tech_operations.get(record.id)
+        assert stored.tab == TechOperationTab.TERMINAL and stored.fields["terSeries"] == "Micro-Fit"
+        assert not uow.stock_links.list(record_id=record.id, limit=5)
+
+
+def test_an_archive_that_meets_an_edit_in_progress_comes_after_it(sessions):
+    import threading
+    record = _terminal(sessions, "RACE-AFTER")
+    editing = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()  # an edit of the record, not committed yet
+    editing.tech_operations.hold(record.id)
+    stored = editing.tech_operations.get(record.id)
+    from dataclasses import replace
+    editing.tech_operations.save(replace(stored, fields={**stored.fields, "terSeries": "XH"}, edited_in_erp=True))
+    outcome: list[object] = []
+    command = RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True)
+    thread = threading.Thread(target=lambda: outcome.append(_attempt(
+        lambda: set_record_archived(command, SqlAlchemyReferencesUnitOfWork(sessions)))))
+    thread.start()
+    thread.join(1.5)
+    assert thread.is_alive()
+    editing.commit()
+    editing.__exit__(None, None, None)
+    thread.join(15)
+    assert isinstance(outcome[0], dict) and outcome[0]["archived"] is True  # edited, then archived: never the other way
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert uow.tech_operations.get(record.id).fields["terSeries"] == "XH"
+        assert archived_record_reasons(uow) == {record.id: "дубль"}
+
+
+def _attempt(run):
+    try:
+        return run()
+    except Exception as error:  # noqa: BLE001 — the test reads what the writer got
+        return error

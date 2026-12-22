@@ -2754,7 +2754,9 @@ export interface WireDiaResult {
 }
 
 export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
-export type RecordUsage = { places: string[]; total: number; complete: boolean };
+export type RecordUsage = { places: string[]; total: number; complete: boolean;
+  /** Выданные ЭТК, которые получат новую редакцию (у записи есть действующий двойник того же ключа); `reissue_twin` — его артикул. */
+  reissue?: Array<{ card_id: string; project: string; item: string; product: string }>; reissue_twin?: string; reissue_failed?: boolean };
 
 export interface TechOperationResult {
   metadata: null | {

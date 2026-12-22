@@ -4,6 +4,7 @@ from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
 
 from collections.abc import Callable
 from dataclasses import replace
+import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal, Sequence
 
@@ -69,6 +70,8 @@ from .technology import (
     wire_section,
 )
 
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/references", tags=["references"])
 
@@ -263,17 +266,18 @@ def tech_operations(
             raise HTTPException(status_code=422, detail="Список «Терминалы / Наконечники» бывает только у БД.ТЕР")
         tab = ter_tab(ter_kind)
     with uow_factory() as uow:
-        records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q, limit=limit)
+        shelved = archived_record_facts(uow) if tab is None or set(tab_family(tab)) & set(ARCHIVABLE_TABS) else {}
+        # the archived records are taken out before the limit applies: a short picker search keeps its active matches
+        records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q,
+                                           limit=limit + len(shelved))
         archived = archived_operation_facts(uow) if tab == TechOperationTab.OPERATION else {}
         if archived and not include_archived:
             records = [item for item in records if archive_key(operation_code(item.fields)) not in archived]
         # A record of a base «В архив» (L15): out of the list the pickers and the screen read, unless `include_archived`;
         # then in, marked, and after every active row — a reader that takes the first match takes the active one.
-        shelved = archived_record_facts(uow) if tab is None or set(tab_family(tab)) & set(ARCHIVABLE_TABS) else {}
         archived_count = sum(1 for item in records if item.id in shelved and (not family or item.tab == tab))
-        if shelved:
-            records = ([item for item in records if item.id not in shelved]
-                       + ([item for item in records if item.id in shelved] if include_archived else []))
+        records = ([item for item in records if item.id not in shelved][:limit]
+                   + ([item for item in records if item.id in shelved] if include_archived else []))
         metadata = uow.tech_operations.metadata()
         own = custom_columns(tab, uow) if tab is not None else []
         catalog_columns = material_columns(tab, uow) if tab in MATERIAL_CATALOG_TABS else None
@@ -465,11 +469,10 @@ def bases(
     with uow_factory() as uow:
         counts = uow.tech_operations.counts()
         gauges = len(uow.cable_structure.gauges())
-        shelved = list(archived_record_facts(uow))
-        for record_id in shelved:  # an archived record counts in no list (the chip «Архив · N» says them)
-            record = uow.tech_operations.get(record_id)
-            if record is not None and counts.get(record.tab):
-                counts[record.tab] -= 1
+        shelved = set(archived_record_reasons(uow))
+        for record_tab in uow.tech_operations.tabs_of(shelved).values():  # an archived record counts in no list
+            if counts.get(record_tab):
+                counts[record_tab] -= 1
     return {
         "bases": [
             {
@@ -482,7 +485,7 @@ def bases(
         # Tab chips of «База данных»: every base (each its own table: «ter», «lug», «prov», «cab_coax»…), and the cable
         # kinds as «Кабели и провода» shows them (the coax D-table cables without a row included).
         "tabs": {tab.value: counts.get(tab, 0) for tab in TechOperationTab},
-        "cables": cable_counts(row for row in list_cables(uow_factory()) if not _shelved_row(row, set(shelved))),
+        "cables": cable_counts(row for row in list_cables(uow_factory()) if not _shelved_row(row, shelved)),
         "gauges": gauges,
     }
 
@@ -1248,14 +1251,26 @@ def unarchive_record(
 @router.get("/tech-operations/{record_id}/usage")
 def record_usage(
     record_id: UUID,
+    request: Request,
     _principal: Annotated[Principal, Depends(references_archive_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
-    """«Где используется» — information for the «В архив» window, never a gate: the first places by name, how many in
-    all, and whether the search finished (`complete`; a search over ~2 s or a failure says so — archiving is safe
-    either way). Read-only, no lock."""
+    """«Где используется» — information for the «В архив» / «Вернуть из архива» window, never a gate: the first places
+    by name, how many in all, and whether the search finished (`complete`; a search over ~2 s or a failure says so —
+    archiving is safe either way). Read-only, no lock. `reissue` — the issued ETKs that get a new revision when the
+    record goes to / comes back from the archive (only with an active twin of the same key: `etk_refresh.reissue_preview`,
+    the refresh's own evaluation of those cards); `reissue_failed` — not computed."""
+    from app.workflows.etk_refresh import reissue_preview
     from app.workflows.reference_usage import record_usage as find_usage
-    return _run_edit(lambda: find_usage(record_id, uow_factory))
+    found = _run_edit(lambda: find_usage(record_id, uow_factory))
+    techcards = getattr(request.app.state, "techcards_uow_factory", None)
+    try:
+        preview = reissue_preview(record_id, uow_factory, techcards) if callable(techcards) else None
+    except Exception:  # information only: said on screen, the action stays possible
+        _log.exception("«В архив»: выданные ЭТК для записи %s не посчитаны", record_id)
+        preview = None
+    return {**found, "reissue": (preview or {}).get("cards", []), "reissue_twin": (preview or {}).get("twin", ""),
+            "reissue_failed": preview is None}
 
 
 @router.get("/tech-operations/crimp-codes")

@@ -2387,7 +2387,8 @@ export function makeGen(D: GenData, S: GenState) {
   }
   // ── Хвосты: наконечники ──
   const tailLugOn_ = () => isComplex_() && !!S.tailLug?.enabled;
-  const lugRecs_ = () => D.lugRecords || [];
+  // «В архив» (L15b): типы наконечников на выбор — без архивных (по артикулу архивный находится, как раньше).
+  const lugRecs_ = () => (D.lugRecords || []).filter((r) => !r.archived);
   /** Типы наконечников справочника (без «ПМ» под пайку). */
   const lugTypes_ = () => lugTypes(lugRecs_());
   /** Тип наконечника хвостов: выбранный, иначе тип наконечника из состава, иначе НШВИ, иначе первый в справочнике. */

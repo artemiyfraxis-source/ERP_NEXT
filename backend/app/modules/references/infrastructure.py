@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import logging
 from decimal import Decimal
 import re
 from typing import Sequence
@@ -32,6 +33,8 @@ from .domain import (
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
 from .material_catalogs import prepare as prepare_material
+
+_log = logging.getLogger(__name__)
 
 
 class ReferenceEntryRow(Base):
@@ -598,29 +601,63 @@ class TechOperationSnapshotRow(Base):
     record_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+# `session.info` key: this transaction changes what the ETK build resolves although it writes only archive bookkeeping
+# (`reference_entries` of kind `record_archive`) — the ETK refresh trigger (workflows/etk_refresh.py) queues a request.
+ETK_REFRESH_FLAG = "references.etk_refresh"
+_KINDS = {kind.value: kind for kind in ReferenceKind}
+
+
 class SqlAlchemyReferenceRepository:
     def __init__(self, session: Session): self.session = session
     def list(self) -> list[ReferenceEntry]:
+        """Every entry of a kind this release knows. A kind it does not know (a later release wrote it, then the server
+        was rolled back) is skipped with a log line instead of failing every reader of the maps (L15b)."""
         rows = self.session.scalars(select(ReferenceEntryRow).order_by(ReferenceEntryRow.kind, ReferenceEntryRow.position, ReferenceEntryRow.id))
-        return [ReferenceEntry(row.id, ReferenceKind(row.kind), row.key, row.normalized_key, row.value, row.position) for row in rows]
-    def add(self, entry: ReferenceEntry) -> None:
-        """One entry, the others untouched (the unique index refuses a second one of the same kind and key)."""
+        entries, unknown = [], set()
+        for row in rows:
+            kind = _KINDS.get(row.kind)
+            if kind is None:
+                unknown.add(row.kind)
+                continue
+            entries.append(ReferenceEntry(row.id, kind, row.key, row.normalized_key, row.value, row.position))
+        if unknown:
+            _log.warning("reference_entries: skipped entries of unknown kind %s", ", ".join(sorted(unknown)))
+        return entries
+    def add(self, entry: ReferenceEntry, *, refresh: bool = False) -> None:
+        """One entry, the others untouched (the unique index refuses a second one of the same kind and key). `refresh` —
+        the entry changes what the ETK build resolves: the refresh trigger queues a request."""
+        if refresh:
+            self.session.info[ETK_REFRESH_FLAG] = True
         self.session.add(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position))
         self.session.flush()
 
-    def discard(self, kind: ReferenceKind, normalized_key: str) -> bool:
-        removed = self.session.execute(delete(ReferenceEntryRow).where(
-            ReferenceEntryRow.kind == kind.value, ReferenceEntryRow.normalized_key == normalized_key)).rowcount
-        return bool(removed)
+    def archived_reason(self, record_id) -> str | None:
+        """The archive reason of one record — its own entry, read now (one indexed row); None — not archived."""
+        return self.session.scalar(select(ReferenceEntryRow.value).where(
+            ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value,
+            ReferenceEntryRow.normalized_key == str(record_id).lower()))
+
+    def discard(self, kind: ReferenceKind, normalized_key: str, *, refresh: bool = False) -> bool:
+        """Through the ORM, so the session's flush listeners see the removal (the ETK refresh trigger, as for `add`)."""
+        if refresh:
+            self.session.info[ETK_REFRESH_FLAG] = True
+        rows = list(self.session.scalars(select(ReferenceEntryRow).where(
+            ReferenceEntryRow.kind == kind.value, ReferenceEntryRow.normalized_key == normalized_key)))
+        for row in rows:
+            self.session.delete(row)
+        self.session.flush()
+        return bool(rows)
 
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None:
         """Rewrites the entries it is given, as before, but never the archive of operations: that kind has its own
         `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since); nor the archive of
         records of the bases (`RECORD_ARCHIVE`), for the same reason."""
         own = (ReferenceKind.OPERATION_ARCHIVE, ReferenceKind.RECORD_ARCHIVE)
-        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind.not_in([kind.value for kind in own])))
+        # an entry of a kind this release does not know is not its to erase either
+        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind.not_in([kind.value for kind in own]),
+                                                             ReferenceEntryRow.kind.in_(list(_KINDS))))
         self.session.add_all(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position,
@@ -780,6 +817,21 @@ class SqlAlchemyTechOperationRepository:
     def get(self, record_id):
         row = self._row(record_id)
         return None if row is None else self._domain(row)
+
+    def hold(self, record_id) -> None:
+        """«В архив» and the writers of one record serialise on its registry row until the transaction ends (PostgreSQL
+        `FOR UPDATE` of that one row; SQLite has one writer): the second one reads the archive state the first committed.
+        Only reference writers of this very record take it — no stock, ETK or production path."""
+        if self.session.get_bind().dialect.name == "postgresql":
+            self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id).with_for_update())
+
+    def tabs_of(self, record_ids) -> dict:
+        """Record id → its base, one query (the registry); ids outside the registry are left out."""
+        ids = list(record_ids)
+        if not ids:
+            return {}
+        return {row.id: TechOperationTab(row.tab) for row in self.session.execute(
+            select(ReferenceRecordRow.id, ReferenceRecordRow.tab).where(ReferenceRecordRow.id.in_(ids)))}
 
     def _delete_row(self, row):
         if row.tab in {tab.value for tab in MATERIAL_TABS}:
@@ -970,10 +1022,17 @@ class SqlAlchemyTechOperationRepository:
                 *(row for model in (*MATERIAL_ROWS.values(), *RECORD_ROWS.values())
                   for row in self.session.scalars(select(model)))]
         matched = _match_stable(records, [row for row in rows if row.tab in _STABLE_TABS])
+        # «В архив» (L15b): an archived record is the ERP's decision — a reload neither deletes it (the archive is keyed by
+        # its id) nor brings its mirror row back as an active duplicate.
+        archived_ids = {str(key).lower() for key in self.session.scalars(select(ReferenceEntryRow.normalized_key).where(
+            ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value))}
+        archived_rows = {row.id for row in rows if str(row.id).lower() in archived_ids}
+        archived_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
+                         if row.id in archived_rows and row.mirror_key}
         # One mirror row may generate several wire colours. A source tombstone blocks regeneration,
         # but existing siblings must survive even if they have never been edited in ERP.
         protected = {row.id for row in rows if TechOperationTab(row.tab) in keep_tabs or
-                     (preserve_erp_edits and row.edited_in_erp) or
+                     (preserve_erp_edits and row.edited_in_erp) or row.id in archived_rows or
                      (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
         protected_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
                           if row.id in protected and row.mirror_key}
@@ -981,6 +1040,7 @@ class SqlAlchemyTechOperationRepository:
         for index, record in enumerate(records):
             row = matched.get(index)
             if ((row is not None and row.id in protected) or
+                    (family_root(record.tab), record.mirror_key) in archived_keys or
                     (preserve_erp_edits and (family_root(record.tab), record.mirror_key) in protected_keys)):
                 key = family_root(record.tab).value
                 skipped[key] = skipped.get(key, 0) + 1

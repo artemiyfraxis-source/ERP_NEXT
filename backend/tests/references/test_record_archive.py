@@ -89,7 +89,21 @@ def test_an_archived_record_leaves_the_list_keeps_its_cells_and_comes_back(stock
     assert went.details["tab"] == tab and went.actor_name
 
 
-def test_a_cable_leaves_its_list_counts_and_the_compatible_connectors(references_api):  # noqa: F811
+def test_an_archived_connector_leaves_the_compatible_connectors_of_its_cable(references_api):  # noqa: F811
+    client = references_api
+    cable = _create(client, "cab_coax", {"Марка": "RG-ARC-1"})
+    connector = _create(client, "coax", {"coaxArticle": "ARC-CONN-1", "coaxWire": "RG-ARC-1"})
+
+    def compatible() -> list[str]:
+        rows = client.get("/api/references/cables").json()["rows"]
+        return next(row.get("connector_ids", []) for row in rows if row["id"] == cable["id"])
+
+    assert connector["id"] in compatible()  # the test means something: the connector is compatible before
+    assert _archive(client, connector).status_code == 200
+    assert connector["id"] not in compatible()
+
+
+def test_a_cable_leaves_its_list_and_the_counts(references_api):  # noqa: F811
     client = references_api
     cable = _create(client, "cab_multi", {"Марка": "ШВВП 9×9"})
     other = _create(client, "cab_multi", {"Марка": "ШВВП 2×0,5"})
@@ -203,7 +217,8 @@ def test_where_used_is_bounded_in_time_and_says_so(stock_refs, monkeypatch):  # 
     def broken(*_args, **_kwargs):
         raise RuntimeError("база недоступна")
     monkeypatch.setattr(reference_usage, "_places", broken)
-    assert client.get(f"{URL}/{record['id']}/usage").json() == {"places": [], "total": 0, "complete": False}
+    found = client.get(f"{URL}/{record['id']}/usage").json()
+    assert (found["places"], found["total"], found["complete"]) == ([], 0, False)
     assert _archive(client, record).status_code == 200
 
 
@@ -234,3 +249,190 @@ def test_an_archived_record_still_resolves_and_an_active_one_of_the_same_article
     spelled = replace(twin, fields={**twin.fields, "terArticle": "ARC RES 1"})  # another spelling: both stay, as before
     assert len(resolvable_records([stored, spelled], shelved)) == 2
     assert other["id"] in _ids(client, "ter")
+
+
+# --- review r1 of #1558: the twin and the siblings, the writers that skip the window, the reload, the limit ---
+
+def _store(sessions, record) -> None:
+    """A row written straight into the base — a legacy duplicate the uniqueness check would refuse today."""
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        uow.tech_operations.save(record)
+        uow.commit()
+
+
+def _sessions(client):
+    return client.app.state.references_uow_factory().session_factory
+
+
+def _stored(sessions, record_id: str):
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return uow.tech_operations.get(UUID(record_id))
+
+
+def test_an_import_updates_the_active_twin_of_an_archived_record(references_api):  # noqa: F811
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    active = _create(client, "ter", {"terArticle": "ARC-TWIN-1", "Производитель": "Тест", "terSeries": "XH"})
+    stored = _stored(sessions, active["id"])
+    twin = replace(stored, id=uuid4(), fields={**stored.fields, "terStep": "9,9"})
+    _store(sessions, twin)
+    assert _archive(client, {"id": str(twin.id)}).status_code == 200
+
+    report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"terArticle": "ARC-TWIN-1", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
+
+    assert report.refused == [] and [item.key for item in report.updated] == ["ARC-TWIN-1"]
+    assert _stored(sessions, active["id"]).fields["terStep"] == "1,7"
+    assert _stored(sessions, str(twin.id)).fields["terStep"] == "9,9"  # the archived one is not written
+
+
+def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up_to_date(references_api):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    red = _create(client, "prov", {"Марка": "ПВАМ 7,77", "Цвет": "красный", "Масса, г/м": "1"})
+    blue = _create(client, "prov", {"Марка": "ПВАМ 7,77", "Цвет": "синий", "Масса, г/м": "1"})
+    assert _archive(client, blue).status_code == 200
+
+    edit = client.patch(f"{URL}/{red['id']}", json={"edits": [{"field": "Масса, г/м", "old": "1", "value": "2"}]})
+
+    assert edit.status_code == 200, edit.text
+    assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
+    assert _archive(client, blue, "нужен синий", back=True).status_code == 200
+    assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "2"
+    [back] = [item for item in _events(sessions, "references.record_restored") if item.aggregate_id == UUID(blue["id"])]
+    assert "Масса, г/м" in back.details["brought_up_to_date"]
+
+
+def test_an_archived_connector_row_of_the_article_neither_blocks_nor_follows_and_comes_back(references_api):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    depth = "Заглубление контакта, мм"
+    one = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-316", depth: "0,5"})
+    two = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-174", depth: "0,5"})
+    assert _archive(client, two).status_code == 200
+
+    edit = client.patch(f"{URL}/{one['id']}", json={"edits": [{"field": depth, "old": "0,5", "value": "0,9"}]})
+
+    assert edit.status_code == 200, edit.text
+    assert _stored(sessions, two["id"]).fields[depth] == "0,5"
+    assert _archive(client, two, "нужна", back=True).status_code == 200
+    assert _stored(sessions, two["id"]).fields[depth] == "0,9"
+
+
+def test_a_load_row_refused_after_its_write_leaves_its_records_byte_identical(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references import importers
+    from app.modules.references.domain import ReferenceValidationError
+    client = references_api
+    sessions = _sessions(client)
+    red = _create(client, "prov", {"Марка": "ПВАМ 6,66", "Цвет": "красный", "Масса, г/м": "1"})
+    blue = _create(client, "prov", {"Марка": "ПВАМ 6,66", "Цвет": "синий", "Масса, г/м": "1"})
+    other = _create(client, "prov", {"Марка": "МГТФ 6,66", "Цвет": "белый", "Масса, г/м": "1"})
+    before = {key: _stored(sessions, key).fields for key in (red["id"], blue["id"])}
+    original = importers._same_wire_mark
+
+    def failing(record, updated, now, uow):
+        if "ПВАМ" in str(updated.fields.get("Марка")):
+            original(record, updated, now, uow)  # the sibling is written first, then the row is refused
+            raise ReferenceValidationError("проверка после записи")
+        return original(record, updated, now, uow)
+    monkeypatch.setattr(importers, "_same_wire_mark", failing)
+
+    report = import_rows("prov", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"Марка": "ПВАМ 6,66", "Цвет": "красный", "Масса, г/м": "5"}),
+        ImportRowIn(fields={"Марка": "МГТФ 6,66", "Цвет": "белый", "Масса, г/м": "5"}),
+    ], ACTOR, NOW, dry_run=False)
+
+    assert [item.reason for item in report.refused] == ["проверка после записи"] and len(report.updated) == 1
+    assert {key: _stored(sessions, key).fields for key in (red["id"], blue["id"])} == before
+    assert _stored(sessions, other["id"]).fields["Масса, г/м"] == "5"
+
+
+def test_writers_outside_the_record_window_refuse_an_archived_record(references_api, monkeypatch):  # noqa: F811
+    from types import SimpleNamespace
+    from app.modules.references import crimps
+    from app.modules.references.equipment import CODE_KEY
+    client = references_api
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    wire = _create(client, "prov", {"Марка": "ПВАМ 5,55", "Цвет": "красный"})
+    tape = _create(client, "mat", {"Наименование": "Припой ПОС-40 тест", "Группа": "Припой"})
+    terminal = _create(client, "ter", {"terArticle": "ARC-CR-1", "Производитель": "Тест", "terSeries": "XH"})
+    for record in (wire, tape, terminal):
+        assert _archive(client, record).status_code == 200
+
+    hookup = client.put(f"/api/references/cables/{wire['id']}/hookup", json={
+        "series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "380", "old": None})
+    assert hookup.status_code == 422 and "в архиве" in hookup.json()["detail"]
+    group = client.put(f"/api/references/coverings/{tape['id']}/group", json={"group": ""})
+    assert group.status_code == 422 and "в архиве" in group.json()["detail"]
+    monkeypatch.setattr(crimps, "_tool", lambda uow, tool_id: SimpleNamespace(fields={CODE_KEY: "S5"}))
+    crimp = client.post(f"{URL}/{uuid4()}/crimps/terminals/{terminal['id']}")
+    assert crimp.status_code == 422 and "в архиве" in crimp.json()["detail"]
+
+
+def test_a_mirror_reload_keeps_an_archived_record_and_brings_no_active_duplicate():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.modules.references.application import archived_record_reasons
+    from app.modules.references.domain import TechOperationTab
+    from app.modules.references.load_mirror import load_mirror
+    from app.shared.persistence import create_schema
+    from tests.workflows.test_etk_refresh import MIRROR
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    load_mirror(MIRROR, SqlAlchemyReferencesUnitOfWork(sessions), dry_run=False, now=NOW)
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        record = next(item for item in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=10_000)
+                      if item.mirror_key and str(item.fields.get("terArticle") or "").strip())
+    from app.modules.references.application import RecordArchiveCommand, set_record_archived
+    set_record_archived(RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+                        SqlAlchemyReferencesUnitOfWork(sessions))
+
+    load_mirror(MIRROR, SqlAlchemyReferencesUnitOfWork(sessions), dry_run=False, now=NOW)
+
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert uow.tech_operations.get(record.id) is not None and record.id in archived_record_reasons(uow)
+        same = [item for item in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=10_000)
+                if item.mirror_key == record.mirror_key]
+        assert [item.id for item in same] == [record.id]  # no active row of the archived one's mirror key
+    engine.dispose()
+
+
+def test_a_short_picker_search_keeps_its_active_matches(references_api):  # noqa: F811
+    client = references_api
+    first = _create(client, "ter", {"terArticle": "ARC-LIM-1", "Производитель": "Тест", "terSeries": "XH"})
+    second = _create(client, "ter", {"terArticle": "ARC-LIM-2", "Производитель": "Тест", "terSeries": "XH"})
+    third = _create(client, "ter", {"terArticle": "ARC-LIM-3", "Производитель": "Тест", "terSeries": "XH"})
+    assert _archive(client, first).status_code == 200 and _archive(client, second).status_code == 200
+    found = _list(client, "ter", q="ARC-LIM", limit=1)["records"]
+    assert [row["id"] for row in found] == [third["id"]]
+
+
+def test_an_entry_kind_this_release_does_not_know_is_skipped_with_a_log_line(references_api, caplog):  # noqa: F811
+    from app.modules.references.infrastructure import ReferenceEntryRow
+    client = references_api
+    with _sessions(client)() as session:
+        session.add(ReferenceEntryRow(id=uuid4(), kind="future_kind", key="x", normalized_key="x", value="y", position=0))
+        session.commit()
+    assert client.get("/api/references/maps").status_code == 200
+    assert _list(client, "ter")["records"] is not None
+    assert "future_kind" in caplog.text
+    assert client.put("/api/references/maps", json={"suppliers": [], "countries": [], "gost_awg": []}).status_code == 200
+    with _sessions(client)() as session:  # a maps save does not erase what it cannot read
+        assert session.scalar(select(ReferenceEntryRow.kind).where(ReferenceEntryRow.kind == "future_kind")) == "future_kind"
+
+
+def test_the_excel_download_and_load_leave_an_archived_record_out(references_api):  # noqa: F811
+    import base64
+    from app.modules.references.xlsx_file import read_xlsx
+    client = references_api
+    kept = _create(client, "ter", {"terArticle": "ARC-XL-1", "Производитель": "Тест", "terSeries": "XH"})
+    shelved = _create(client, "ter", {"terArticle": "ARC-XL-2", "Производитель": "Тест", "terSeries": "XH"})
+    assert _archive(client, shelved).status_code == 200
+    exported = client.post("/api/references/import/ter/file/export", json={"titles": {}, "kind": ""})
+    assert exported.status_code == 200, exported.text
+    rows = read_xlsx(base64.b64decode(exported.json()["content_base64"]))[0].rows
+    ids = {str(row[0]) for row in rows[1:]}
+    assert kept["id"] in ids and shelved["id"] not in ids

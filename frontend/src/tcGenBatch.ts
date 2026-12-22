@@ -35,7 +35,7 @@ export type BatchRefs = {
   templates: Array<{ id: string; title: string; category: string }>;
   op: Fields[];
   /** БД.ТЕР; `ter_kind` "lug" — наконечник (tcGenLugs.lugRecordsOf). */
-  ter: Array<{ id: string; fields: Fields; ter_kind?: string; archived?: boolean }>;
+  ter: Array<{ id: string; fields: Fields; ter_kind?: string }>;
   coax: Fields[];
   wire_dia: Fields[];
   kab_coax: Fields[];

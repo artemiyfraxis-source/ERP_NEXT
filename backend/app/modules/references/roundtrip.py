@@ -17,7 +17,6 @@ from __future__ import annotations
 from .equipment_catalogs import CATALOG_TYPES, CATALOG_COLUMNS
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
 
-import contextlib
 import hashlib
 import json
 import re
@@ -31,7 +30,7 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
-    archived_record_reasons,
+    archived_record_reasons, row_savepoint,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -662,22 +661,7 @@ def _columns(header: list[Cell], fields: Sequence[str], service_titles: Mapping[
     return id_column, version_column, mapping, ignored, columns
 
 
-@contextlib.contextmanager
-def _savepoint(uow: UnitOfWork) -> Iterator[None]:
-    """One row: what it wrote is undone when it fails, the rows before it stay."""
-    session = getattr(uow, "session", None)
-    if session is None:
-        yield
-        return
-    session.flush()
-    connection = session.connection()
-    raw = getattr(connection.connection, "dbapi_connection", None)
-    if connection.dialect.name == "sqlite" and not getattr(raw, "in_transaction", True):
-        # pysqlite opens its transaction only at the first write: a SAVEPOINT before it would be the transaction
-        # itself, and its RELEASE a commit — a dry run would write. Open it first (preview.db and the tests are SQLite).
-        connection.exec_driver_sql("BEGIN")
-    with session.begin_nested():
-        yield
+_savepoint = row_savepoint  # one row: what it wrote is undone when it fails, the rows before it stay
 
 
 _ROW_ERRORS = (ReferenceValidationError, StaleRecordError, LookupError, ValueError)

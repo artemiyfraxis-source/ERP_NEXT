@@ -61,7 +61,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _check_wire_row, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
-    archived_record_reasons,
+    archived_record_reasons, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -1075,10 +1075,15 @@ class _TechTarget(_Target):
                 if form in self.index:
                     matches = self.index[form]
                     break
+            # «В архив» (L15b): an archived record is no candidate while an active one has the key («действующая
+            # первая»); a key only archived records have is refused «в архиве» (no second row, the archived one unwritten)
+            live = [record for record in matches if record.id not in self.shelved]
+            if matches and not live:
+                self.archived.add(key)
+                continue
+            matches = live
             if len(matches) > 1:
                 self.ambiguous.add(key)
-            elif matches and matches[0].id in self.shelved:
-                self.archived.add(key)
             elif matches:
                 record = matches[0]
                 if record.id in taken:  # «ZHR-5» and «ZHR 5» in one load: one row
@@ -1156,6 +1161,14 @@ class _TechTarget(_Target):
             fields[column] = fields["terGender"]
 
     def create(self, key, fields):
+        with row_savepoint(self.uow):  # a refused row leaves nothing it wrote
+            self._create(key, fields)
+
+    def update(self, key, changes):
+        with row_savepoint(self.uow):  # a refused row — its record and the rows it follows to are as before
+            self._update(key, changes)
+
+    def _create(self, key, fields):
         if self.table.tab in MATERIAL_CATALOG_TABS:
             removed = removed_columns(self.table.tab, self.uow)
             if any(name in removed and str(value or "").strip() for name, value in fields.items()):
@@ -1235,7 +1248,7 @@ class _TechTarget(_Target):
             raise RowRefused(str(error)) from error
         self.created |= forms
 
-    def update(self, key, changes):
+    def _update(self, key, changes):
         record = self.matched[key]
         if self.table.cables:
             if KIND_FIELD in changes:

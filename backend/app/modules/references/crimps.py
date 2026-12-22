@@ -109,6 +109,8 @@ def change_terminal(tool_id: UUID, terminal_id: UUID, *, add: bool, actor: Actor
         terminal = uow.tech_operations.get(terminal_id)
         if terminal is None or terminal.tab not in TERMINAL_TABS:
             raise LookupError("Терминал не найден")
+        from .application import refuse_archived
+        refuse_archived(terminal, uow, fresh=True)  # «В архив» (L15b): an archived terminal is not changed
         current = applicator_value(terminal.fields)
         value = add_code(current, code) if add else remove_code(current, code)
         fields = dict(terminal.fields)

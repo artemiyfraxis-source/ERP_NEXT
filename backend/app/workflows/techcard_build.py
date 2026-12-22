@@ -157,7 +157,8 @@ def _card_stamp(card: CoaxCard) -> dict[str, Any]:
     }
 
 
-def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: bool = True, norms: bool = False) -> Refs:
+def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: bool = True, norms: bool = False,
+              archived: Iterable[Any] | None = None) -> Refs:
     """Read the references once: one unit of work, every table the enrichers need. A batch calls it once and passes the
     result to every `with_technology`. `coax=False` skips the БД.КОАКС / СПР.КАБ tables (a single card without coax).
     `norms` — also who changed the БД.ОП time norms and when (the journal of the references), for a refresh that brings
@@ -167,7 +168,9 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         gauges = tuple(uow.cable_structure.gauges())
         hookups = tuple(uow.cable_structure.hookups())
         # «В архив» (L15): an archived record still resolves what names it; an active one of the same article wins.
-        shelved = archived_record_reasons(uow)
+        # `archived` — the archive to read the bases as (the «В архив» window's preview: as if the record were archived /
+        # returned); None — as it is now
+        shelved = archived_record_reasons(uow) if archived is None else set(archived)
         wire_rows = _rows(resolvable_records(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=10_000), shelved))
         equipment_models, template_tools = _equipment_identity(uow)
         heat_shrink_rows = tuple(MappingProxyType({**record.fields, "_reference_id": str(record.id)})
