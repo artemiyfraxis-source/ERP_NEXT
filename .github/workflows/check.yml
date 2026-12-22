@@ -231,6 +231,7 @@ jobs:
             tests/references/test_record_archive_postgres.py \
             tests/references/test_etk_pass_refdata_1222.py \
             tests/techcards/test_card_delete_postgres.py \
+            tests/workflows/test_techcards_rebuild_postgres.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |
