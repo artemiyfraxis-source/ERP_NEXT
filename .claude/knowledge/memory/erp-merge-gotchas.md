@@ -10,4 +10,5 @@ metadata:
 - After a conflicted merge list every unmerged file (`git diff --name-only --diff-filter=U`) and run
   `git grep -nE '^(<<<<<<<|=======|>>>>>>>)( |$)'` before staging: the gate does not read `deploy/*.sh` or `.ps1`, so
   markers there ship green (#118 broke `deploy/load-real-data.sh`). `bash -n deploy/*.sh` catches it.
+- `WarehousePage.test.tsx` «warns instead of printing…» is load-flaky — rerun before chasing.
 Related: [[worktree-symlink-removal]].

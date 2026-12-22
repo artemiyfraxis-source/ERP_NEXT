@@ -14,6 +14,7 @@ metadata:
 - One series (manufacturer + «Серия») shares all its A* codes (owner 16.10): union to every contact; an empty cell takes the
   series value when the others agree. S* and M* follow the wire range — never merge. Script `docs/data` «Терминалы —
   аппликаторы по серии 16.10 запись в прод.py»: after the 12.11 rule run it dry only and give the owner the list.
+  Run it (dry) after any terminal load or new contact in a series.
 
 ## Importing contacts (`POST /api/references/import/ter`; owner's old protocol v5.2 — input to weigh)
 - One row = one physical terminal article × base housing series (not per pin count, unless the series code changes).

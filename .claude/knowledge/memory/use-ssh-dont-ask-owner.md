@@ -29,8 +29,7 @@ ERP only knows `spooled` (Godex buffers); the shop PC's Windows queue shows what
 be seen remotely (crumpled or lost flags, physical defects).
 
 ## ОТК / VNA-bench PC
-Since 02.12.2026 it runs under a local administrator account with autologon (account, IP, password location: brain
-[[erp-next-infra]]). The owner's Microsoft account was removed at his request: never recreate a personal account.
+Since 02.12.2026 it runs under a local shop account (details: brain [[erp-next-infra]]). The owner's Microsoft account was removed at his request: never recreate a personal account.
 - SSH: the local account only, key auth only. The agent token in `C:\ProgramData\FraxisPrintAgent` is DPAPI-encrypted for
   that user. Scheduled tasks «Fraxis — печать этикеток» and «FraxisCap» run as the local user (Interactive); S2VNA is in
   its startup and keeps settings in `C:\VNA\S2VNA`.

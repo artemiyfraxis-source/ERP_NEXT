@@ -14,7 +14,8 @@ metadata:
 - Inscriptions with separate leaders onto ONE tube = one printed tube with several lines, top to bottom as drawn.
 - Mark texts exactly as on the drawing; «Зав.ном.» → `FRX.<project>.КБn.{№}`.
 - The drawing wins over calc and bom (wire type, lugs, lengths, mark texts, serial only where drawn); add missing parts to
-  the bom. The owner approves each КБ's cut + marking list before the ETK is built.
+  the bom. The owner approves each КБ's cut + marking list before the ETK is built. When cutting is the goal, don't dig into crimp
+  cards («дальше разберёмся»).
 - **How to apply:** show per wire: drawing dimension, end types, cut length, strip. Clear covers: [[marking-cover-rule]].
 
 ## Factory serial and grouped tasks

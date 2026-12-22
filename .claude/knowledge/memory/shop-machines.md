@@ -27,6 +27,7 @@ metadata:
 - PLC Xinje XLH-24A16, HMI TouchWin TGA63G-MT. HMI↔PLC line: Modbus RTU 115200 8N1, station 1. ERP access: Modbus TCP 502 (addresses: brain), works beside the HMI. No HMI
   source and the PLC program is protected → map by observation: read-only logger task «Fraxis OB094 logger (read-only)»
   writes C:\ProgramData\fraxis-ob094\changes.log; correlate with ERP cutting jobs, or tap the HMI↔PLC line (RX only).
+  ОБ.094 logger task was created for 30 days from ~26.11; check it still runs.
 - Probe (read-only, stdlib Python): `~/Downloads/BZW разбор/bzw_probe.py`.
 - **Never write a machine register** before the mapping is confirmed read-only; counters into the cutting task first, jobs
   from the ETK only after the map is verified on an idle machine.

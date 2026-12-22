@@ -14,7 +14,7 @@ metadata:
 - **Full lot names** (owner 27.11: «непонятно где папа где мама»; code `backend/app/workflows/stock_name*.py`,
   `lot_names_refresh.name_needs_full`): housings «<серия> вилка (папа)|розетка (мама) <N>pin (однорядный|двухрядный)»,
   gender by contacts; fixed-pole families (XT/QS8, USB, RJ45) without «Npin»; a row-pair series picks by rows (Connfly
-  DS1071 BLS = 1 row, BLD = 2); contacts «Контакт <серия> штырь (папа)|гнездо (мама), <сечение>»; КВТ «Наконечник НВИ
+  DS1071 BLS = 1 row, BLD = 2); contacts «Контакт <серия> штырь (папа)|гнездо (мама), <сечение>»; a contact of a series pair is written «BLS/BLD»; КВТ «Наконечник НВИ
   1,5-4», РПИ-М/П add the gender; coax keeps «SMA-male RG-58» + R/A / bulkhead / cable. Coax names carry the maker and
   «обжим/пайка» only to tell articles apart; BLS2/BLD2 for DS1071-01. Unknown → review list, never a
   guess. Two articles never share a complete name; an audit checks names ACROSS articles. Writes: dry run → prod-copy

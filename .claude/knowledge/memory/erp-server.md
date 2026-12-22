@@ -34,5 +34,5 @@ metadata:
   `--apply` import «printed nothing» and wrote nothing). One ssh call per `erp.sh cli`, or `< /dev/null`; long runs →
   `nohup … > /tmp/x.log 2>&1 &`.
 - Read-only DB access for non-developers exists (layout and users: brain). The PG role is `erp_ro`: a new table with
-  secrets → REVOKE it from `erp_ro`.
+  secrets → REVOKE it from `erp_ro`. Never give non-developers the deploy account's key.
 Related: [[google-wiring]], [[erp-local-demo]], [[staff-and-sites]], [[prod-screen-check]].

@@ -28,8 +28,8 @@ metadata:
   ОБ.040; VNA ОБ.105. PRS_COPPER = copper-tape splice; PRS_TERMINAL_multi = all cores crimped in one cycle; GX, D-Sub, СНП
   are soldered only.
 - PRS_CAP is deleted: the coax cap is PRS_CAP_COAX.
-- Signature roles, org code, release conditions and how ТД revisions are issued: brain [[erp-next-rv-goz]]. Read it before
-  any ТД print or revision work.
+- Signature roles, org code, release conditions, how ТД revisions are issued, and the limits on folding cores and
+  wire-to-wire splices: brain [[erp-next-rv-goz]]. Read it before any ТД print, revision or splice-template work.
 - In `Documents\ERP-norms\`: `maps/gost72182-map.{md,json}`, `maps/corrections.md`, `maps/figure-plan.json`,
   `maps/coax-interfaces.md` (series → IEC 61169-x + MIL figure), `figures/manifest.json`, `IPC/`, `ГОСТ-доп/`,
   `ГОСТ Р 72182-2025/`.

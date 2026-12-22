@@ -18,7 +18,8 @@ metadata:
   + Столбец / + Запись / Колонки / Excel), quick-filter chips, a block per group (heading + count + own table), rows
   «размер, затем наименование», same footer.
 - **Junk columns** (owner 23.10): a column filled in ≤ ~5 % of the list is removed from it (values may stay in JSON); so
-  are constant columns and legacy duplicates. Supply columns (Поставщик, Артикул поставщика, Ссылка, Цена, Дата цены) stay —
+  are constant columns and legacy duplicates. Before removing a constant or legacy-duplicate column, copy what the
+  structured field lacks. Supply columns (Поставщик, Артикул поставщика, Ссылка, Цена, Дата цены) stay —
   unless the owner unchecked them (25.10: «всё, что без галочки, удаляй»). Order: идентификация → конструкция → электрика →
   механика и условия → поставка → служебное; custom columns go into their group. Check fill % after any import.
 - **One article per row, cheapest seller** (owner 19.10): offers with the same materials merge into one row, different
