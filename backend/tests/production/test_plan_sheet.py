@@ -258,7 +258,7 @@ def test_kit_state_carries_open_positions_and_picked_kbs():
     ("06.10.2026", False),  # завтра
     ("", False),            # срока нет — «Ждем», просрочки нет
 ])
-def test_kit_arrival_overdue_boundary_is_today_in_moscow(eta, overdue):
+def test_kit_arrival_overdue_boundary_is_today_in_shop_time(eta, overdue):
     stage = _stage(KitStage("КБ1", "Новый"))
     kit = kit_supply(picked=False, stage=stage, supply=SupplySummary(total=1, buying=1, eta=eta), today=TODAY)
     assert kit.overdue is overdue

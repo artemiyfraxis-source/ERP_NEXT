@@ -919,7 +919,7 @@ def card_summary(card: ProjectTechcard) -> dict:
 
 @router.get("/techcards/projects", dependencies=[Depends(techcards_view_principal)])
 def project_techcards(
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """The list of project cards as summaries (`card_summary`); `GET /techcards/projects/{id}` gives one card whole."""
@@ -1142,7 +1142,7 @@ def discard_project_etk_draft(
 def project_techcard_delete_preview(
     card_id: UUID,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Окно подтверждения «Удалить карточку ТК»: что держит, что пропадёт вместе с карточкой, какие старые черновики уйдут."""
@@ -1154,7 +1154,7 @@ def delete_project_techcard_card(
     card_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """«Удалить карточку ТК»: только карточку, на которую ничего не опирается (не выдавалась, без ЭТК, ревизий, выпусков

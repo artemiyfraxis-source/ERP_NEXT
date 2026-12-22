@@ -70,12 +70,12 @@ def test_a_date_from_the_receipt_day_to_today_is_written(warehouse_api, day):  #
 
 
 @pytest.mark.parametrize(("moment", "day"), [
-    (datetime(2026, 9, 7, 22, 30, tzinfo=UTC), date(2026, 9, 8)),  # 01:30 in Moscow
+    (datetime(2026, 9, 7, 22, 30, tzinfo=UTC), date(2026, 9, 8)),  # 00:30 shop time (Berlin, summer UTC+2)
     (datetime(2026, 9, 7, 20, 30, tzinfo=UTC), date(2026, 9, 7)),
     (datetime(2026, 9, 8, 1, 30), date(2026, 9, 8)),  # SQLite keeps the wall clock it was written with
     (None, None),
 ])
-def test_the_receipt_day_is_the_moscow_day(moment, day):
+def test_the_receipt_day_is_the_shop_day(moment, day):
     uow = SimpleNamespace(warehouse=SimpleNamespace(
         arrival=lambda lot_id: None if moment is None else (moment, "warehouse.received")))
 

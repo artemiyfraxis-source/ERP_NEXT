@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.main import app
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork, TechcardRevisionRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import etk_refresh, techcard_holds
 
@@ -27,9 +27,9 @@ def env(tmp_path):
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 

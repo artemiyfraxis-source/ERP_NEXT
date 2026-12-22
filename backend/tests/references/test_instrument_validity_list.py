@@ -19,7 +19,7 @@ def measuring(client):
                 if row["kind"] == "Средство измерений" and row["category"] == "СИ" and row["status"] == "Действует")
 
 
-def test_list_status_follows_the_moscow_date_inclusively(catalog_api):  # сегодня в тесте — 23.11.2026 по Москве
+def test_list_status_follows_the_shop_date_inclusively(catalog_api):  # сегодня в тесте — 23.11.2026 по времени цеха
     item = measuring(catalog_api)
     for due, validity, shown in [("2026-11-22T00:00:00", "expired", "Просрочена"), ("2026-11-23T00:00:00", "soon", "До 30 дней"),
                                  ("2026-12-23T00:00:00", "soon", "До 30 дней"), ("2026-12-24T00:00:00", "valid", "Действует")]:

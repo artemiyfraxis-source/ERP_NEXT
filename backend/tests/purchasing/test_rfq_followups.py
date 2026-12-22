@@ -1,5 +1,5 @@
 """«Сегодня» over HTTP with the requests for quotes and the documents: «Нет ответа на запрос КП» per (request, supplier),
-«Выбрать поставщика» per project, «Ждём счёт» after the decision, Kaiten invoices on their Moscow day, UPDs to check,
+«Выбрать поставщика» per project, «Ждём счёт» after the decision, Kaiten invoices on their shop day, UPDs to check,
 and «Дожать» of «Счета и поставки» reading the same rules."""
 
 from datetime import date, datetime

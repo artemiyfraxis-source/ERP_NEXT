@@ -962,7 +962,7 @@ MOSCOW = "г. Москва, ул. 6-я Радиальная, д. 17"
 
 
 def formed_order(client, sessions, count: int = 2) -> tuple[str, dict[str, dict]]:
-    """`count` lines of one supplier order «Жду счет», formed through the API (the Moscow point: Receiving takes it)."""
+    """`count` lines of one supplier order «Жду счет», formed through the API (the Moscow delivery point: Receiving takes it)."""
     factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     created = [
         consume_procurement_requested(

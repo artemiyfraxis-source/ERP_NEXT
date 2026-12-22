@@ -336,8 +336,8 @@ def _procurement_result(details: ProcurementDetails | None) -> dict:
 def _request_result(request, stage: str | None = None, today: date | None = None) -> dict:
     """``today`` — lists: the priority follows the date (RQ-08), except for a request whose purchase is over."""
     live = today is not None and request.status.value in ("Новый", "В работе") and not stage_closed(stage)
-    # L21: how many Moscow days past the deadline — the screen says «Просрочена на N дн.» from this, never from the
-    # viewer's clock (the owner works from Berlin); null — closed or no today known.
+    # L21: how many shop days (shop_today) past the deadline — the screen says «Просрочена на N дн.» from this, never
+    # from the viewer's clock; null — closed or no today known.
     overdue = max((today - request.procurement_deadline).days, 0) if live else None
     return {
         "id": str(request.id),
@@ -713,7 +713,7 @@ def read_request(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10: one request as stored now — the window reloads it after «Заявку изменили, пока вы правили». One's own
     request with any request section, any request with «Заявки»."""
@@ -737,9 +737,9 @@ def edit_request(
     request_id: UUID,
     payload: RequestEditInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10 (walk 21.12.2026): «Сохранить» in the request window — only while the request is «Новый», against the
     version the window was opened on (409 when it changed); the same checks as a new request (422 in Russian)."""
@@ -756,9 +756,9 @@ def withdraw_request(
     request_id: UUID,
     payload: WithdrawRequestInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10: «Отозвать» — a «Новый» request becomes «Отменено» (chip «Отменено») with the reason in the journal; refused
     once handed over; no way back."""

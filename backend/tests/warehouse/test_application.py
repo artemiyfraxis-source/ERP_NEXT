@@ -742,5 +742,5 @@ def test_writeoff_can_be_dated_back_like_the_writeoff_form():
     )
 
     entry = uow.writeoffs.items[-1]
-    assert entry.occurred_at == datetime(2026, 9, 1, 12, 3, tzinfo=SHOP_TZ)  # Moscow time, not a naive wall clock
+    assert entry.occurred_at == datetime(2026, 9, 1, 12, 3, tzinfo=SHOP_TZ)  # shop time, not a naive wall clock
     assert uow.audit.items[-1].occurred_at == datetime(2026, 9, 21, 12, 3)
