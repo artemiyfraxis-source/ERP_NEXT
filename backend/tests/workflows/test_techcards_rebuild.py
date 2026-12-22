@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -25,8 +26,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.modules.identity.domain import IdentityUser, hash_password
+from app.modules.identity.infrastructure import provision_user
 from app.modules.references.application import RecordArchiveCommand, set_record_archived
-from app.modules.references.domain import TechOperationRecord, TechOperationTab
+from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
 from app.modules.techcards import application, etk_derive
@@ -45,6 +48,7 @@ from app.modules.techcards.application import (
 from app.modules.techcards.etk_builder import FORM_WARNINGS_KEY, WORDING_KEY
 from app.modules.techcards.etk_derive import comparable_document, open_warnings
 from app.modules.techcards.infrastructure import (
+    OperationCardTemplateRow,
     ProjectTechcardRow,
     SqlAlchemyTechcardsUnitOfWork,
     TechcardRevisionRow,
@@ -52,12 +56,15 @@ from app.modules.techcards.infrastructure import (
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset
 from app.modules.techcards.operation_cards import normalize_record_edit, parse_operation_library
 from app.modules.techcards.project_cards import OperationSketch, ProjectTechcard, operation_key
+from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
-from app.workflows import td_auto, techcards_all
+from app.workflows import techcards_all
 from app.workflows import techcards_rebuild as tool
 from app.workflows.etk_refresh import run_refresh
 from app.workflows.techcard_build import Refs, with_technology
+from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
+from tests.workflows.test_etk_refresh import CONFIG as COAX_CONFIG, _derive, _store, base  # noqa: F401
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 T0, NOW = datetime(2026, 12, 1, 9, 0), datetime(2026, 12, 22, 12, 0)
@@ -321,7 +328,8 @@ def patch(shop, name: str, scope: tool.Scope = tool.Scope(), writing: tool.Writi
 
 def roll_back(shop, path: Path, scope: tool.Scope = tool.Scope(), writing: tool.Writing | None = None) -> Run:
     out: list[str] = []
-    code = tool.run_rollback(opened(shop), tool.read_rollback(path), scope, writing, out.append)
+    entries, torn = tool.read_rollback(path)
+    code = tool.run_rollback(opened(shop), entries, scope, writing, out.append, torn)
     return "\n".join(out), code
 
 
@@ -399,12 +407,60 @@ def test_the_journal_reads_as_a_sentence_of_the_shop(shop, name, words):
     assert f"  в журнал: <причина>: {words}\n" in patch(shop, name)[0]
 
 
-def test_the_td_notice_gets_the_words_of_the_journal(shop, tmp_path, monkeypatch):
-    said: list[tuple[int, str]] = []
-    monkeypatch.setattr(td_auto, "on_revision", lambda _uow, card, reason, _now: said.append((card.revision, reason)))
+def set_td(shop, status: str, item: str = "КБ1") -> None:
+    """The ТД set of the card moved on by the people who sign it."""
+    with shop.sessions() as session:
+        session.scalars(select(TdIssueRow).where(TdIssueRow.project_card_id == stored(shop, item).id)).one().status = status
+        session.commit()
+
+
+def notices(shop) -> list[TdIssueRow]:
+    with shop.sessions() as session:
+        return list(session.scalars(select(TdIssueRow).order_by(TdIssueRow.change_no)))
+
+
+@pytest.mark.parametrize("name", ["press", "shrink-card", "cable-card"])
+def test_the_printed_reason_of_the_td_notice_is_the_journal_line_without_codes(shop, tmp_path, name):
+    """«Лист регистрации изменений» of the ТД set prints the reason as it is; here with one name for both cards, as in the
+    repository's library."""
+    with shop.sessions() as session:
+        for row in session.scalars(select(OperationCardTemplateRow)):
+            row.title = f"{row.code} | {row.code.split('_')[0].title()}"
+        session.commit()
     issue(shop)
-    patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
-    assert said == [(1, "Первая выдача"), (2, journal(shop)[1].reason)]
+    set_td(shop, "active")
+    patch(shop, name, ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    [_first, notice] = notices(shop)
+    line = journal(shop)[1]
+    assert notice.change_no == 1 and notice.reason == line.reason and "» — «" in notice.reason
+    # the journal shows the change list beside the reason: by its texts, the key of the operation is not one of them
+    shown = notice.reason + "".join(item[name] for item in line.diff["changes"] for name in ("label", "field", "old", "new"))
+    assert not [code for code in NORMS if code in shown], shown
+
+
+def test_a_card_is_held_while_a_td_set_of_its_project_is_on_signature(shop, tmp_path):
+    """Its new revision would take the set back to a draft, and no rollback gives the signature stage back."""
+    issue(shop)
+    issue(shop, item="КБ2")
+    old = tmp_path / "old.jsonl"
+    patch(shop, "press", ONE, tool.Writing("правила", old))
+    set_td(shop, "signing", "КБ2")
+    before = dump(shop)
+    held_by = "  ! держит: ТД на подписи — КБ2"
+    for text, code in (patch(shop, "shrink-card"), patch(shop, "shrink-card", tool.Scope.of(["100К."], []), tool.Writing("правила", tmp_path / "2.jsonl")),
+                       roll_back(shop, old), roll_back(shop, old, ONE, tool.Writing("назад"))):
+        assert held_by in text and "Изменить: 1" not in text and "Записано: 1" not in text, text
+    assert code == 1 and dump(shop) == before and not (tmp_path / "2.jsonl").exists()
+    set_td(shop, "draft", "КБ2")
+    assert roll_back(shop, old, ONE, tool.Writing("назад"))[1] == 0
+
+
+def test_a_td_set_sent_for_signature_after_the_plan_stops_the_write(shop, tmp_path):
+    issue(shop)
+    text, code = patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "old.jsonl"),
+                       say=lambda line: set_td(shop, "signing") if line.startswith("Касается карт") else None)
+    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: держит: ТД на подписи — КБ1" in text and stored(shop).revision == 1
+    assert [row.status for row in notices(shop)] == ["signing"] and not (tmp_path / "old.jsonl").exists()
 
 
 def test_the_patches_follow_one_another_and_find_nothing_the_second_time(shop, tmp_path):
@@ -478,12 +534,24 @@ def test_the_shrink_card_follows_the_tube_both_ways_and_an_unnamed_tube_says_not
     assert [result.recipe["ops"][8][name] for name in ("tPrep", "tOp", "tMachine")] == ["120", "9", "5"]
 
 
-def test_two_cards_of_one_name_are_told_apart_in_the_journal_by_their_codes():
-    same = replace(LIBRARY, names={**LIBRARY.names, "heat_ttk_short": "Усадка"})
-    [change] = tool.PATCHES["shrink-card"](given(harness(), library=same)).changes
-    assert change.said == "операция 9: вместо «Усадка» (HEAT_TYT_short) — «Усадка» (HEAT_TTK_short)"
-    [change] = tool.PATCHES["shrink-card"](given(harness())).changes
-    assert change.said == "операция 9: вместо «Усадка» — «Усадка трубки с клеем»"
+@pytest.mark.parametrize(("name", "said"), [
+    ("press", "операция 5: вместо «Опрессовка (автомат, сам зачищает конец)» — «Опрессовка (пресс, конец уже зачищен)»"),
+    ("shrink-card", "операция 9: вместо «Усадка (трубка без клея)» — «Усадка (трубка с клеем)»"),
+    ("cable-card", "операция 1: вместо «Резка (коаксиальный кабель)» — «Резка (многожильный кабель)»"),
+])
+def test_two_cards_of_one_name_are_told_apart_in_words(name, said):
+    """The reason is printed in the ТД set: a code means nothing there."""
+    word = {"PRS": "Опрессовка", "HEAT": "Усадка", "CUT": "Резка"}
+    same = replace(LIBRARY, names={key: word.get(key.split("_")[0].upper(), value) for key, value in LIBRARY.names.items()})
+    [change] = tool.PATCHES[name](given(harness(), library=same)).changes
+    assert change.said == said and " → " in change.what  # the report of the command keeps the codes
+
+
+def test_a_warning_of_the_builder_goes_into_the_journal_without_its_code():
+    assert LIBRARY.in_words("Операция 5 (PRS_TERMINAL_auto): нет нормы; вместо HEAT_TTK_short") == (
+        "Операция 5 «Опрессовка терминалов»: нет нормы; вместо «Усадка трубки с клеем»")
+    assert LIBRARY.in_words("Операция 7 (GONE_CARD+2x): нет нормы") == "Операция 7: нет нормы"  # not in the library any more
+    assert LIBRARY.in_words("разъём INS_TUT-2 (папа), провод 0,5") == "разъём INS_TUT-2 (папа), провод 0,5"
 
 
 def test_the_only_marking_operation_of_a_card_takes_all_the_printed_marks():
@@ -776,9 +844,53 @@ def test_the_rollback_file_holds_the_recipe_the_card_had(shop, tmp_path):
     card = issue(shop)
     old = tmp_path / "old.jsonl"
     patch(shop, "press", ONE, tool.Writing("правила", old))
-    [entry] = tool.read_rollback(old)
+    [entry], torn = tool.read_rollback(old)
+    assert torn == ()
     assert [entry[name] for name in ("card_id", "project", "item_index", "revision", "reason")] == [str(card.id), "100К.", "КБ1", 1, "правила"]
     assert entry["inputs"] == harness() and entry["accepted"] == []
+
+
+PASTED = "Надеть\u2028трубки\u2029на\x85жгут — 1 шт"  # a text pasted from a table
+
+
+def test_line_separators_inside_a_recipe_do_not_tear_the_rollback_file(shop, tmp_path):
+    recipe = harness()
+    recipe["ops"][7]["label"] = PASTED
+    issue(shop, recipe)
+    issue(shop, item="КБ2")
+    old = tmp_path / "old.jsonl"
+    patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", old))
+    text = old.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 2 and not {"\u2028", "\u2029", "\x85"} & set(text)
+    assert roll_back(shop, old, writing=tool.Writing("назад"))[1] == 0
+    assert stored(shop).inputs == recipe and [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [3, 3]
+    # a file of another writer that left them as they are is read too
+    raw_line = json.dumps(json.loads(text.splitlines()[0]), ensure_ascii=False)
+    old.write_text(raw_line + "\n", encoding="utf-8")
+    assert "\u2028" in raw_line and tool.read_rollback(old)[0][0]["inputs"] == recipe
+
+
+def test_a_torn_line_is_named_and_the_other_cards_still_go_back(shop, tmp_path):
+    """A full disk or a power cut in the middle of a line: the next card starts on its own line. The command says of the torn
+    one only what the card itself shows: not written — nothing to return; written since — look into its journal."""
+    for item in ("КБ1", "КБ2", "КБ3", "КБ9"):
+        issue(shop, item=item)
+    old = tmp_path / "old.jsonl"
+    patch(shop, "press", tool.Scope.of([], ["100К. КБ1"]), tool.Writing("правила", old))
+    whole = old.read_bytes()
+    old.write_bytes(whole + whole.replace("КБ1".encode(), "КБ9".encode())[:400])
+    patch(shop, "press", tool.Scope.of([], ["100К. КБ2"]), tool.Writing("правила", old))  # the same file goes on after the tear
+    patch(shop, "press", tool.Scope.of([], ["100К. КБ3"]), tool.Writing("правила", old))
+    settled = old.read_bytes().rpartition(b'{"format"')[0]
+    old.write_bytes(settled)
+    text, code = roll_back(shop, old)
+    assert code == 0 and "── строка 2 файла отката оборвана (100К. КБ9): карта осталась на ревизии 1, её не записывали — возвращать нечего" in text
+    old.write_bytes(settled + b'{"format": 1, "card_id": "' + b'\n' + whole.replace("КБ1".encode(), "КБ3".encode())[:400])  # a copy cut off
+    text, code = roll_back(shop, old, writing=tool.Writing("назад"))
+    assert "── строка 4 файла отката оборвана, карту по ней не узнать" in text
+    assert "── строка 5 файла отката оборвана (100К. КБ3): в откате этой карты нет — сверьте её журнал ревизий" in text, text
+    assert "Записано: 2 из 2" in text and code == 1  # КБ3 was written and does not go back: loud
+    assert [stored(shop, item).revision for item in ("КБ1", "КБ2", "КБ3", "КБ9")] == [3, 3, 2, 1]
 
 
 def test_a_card_built_again_since_is_not_rolled_back(shop, tmp_path):
@@ -962,17 +1074,25 @@ def test_the_form_gets_archived_rows_after_the_active_ones_and_marked(shop):
     def row(tab: TechOperationTab, article: str, **fields: str) -> TechOperationRecord:
         return TechOperationRecord(id=uuid4(), tab=tab, display_text=article, normalized_search=article.casefold(), source_sheet="",
                                    sort_key=article, fields={"Артикул": article, **fields})
+    def connector(pin: str, archived: bool) -> TechOperationRecord:
+        made = row(TechOperationTab.COAX, "КО-1", coaxArticle="КО-1", coaxWire="RG316", coaxPinType=pin, **{"Провод": "RG316"})
+        (rows if archived else active).append(made)
+        return made
+    active: list[TechOperationRecord] = []
     rows = [row(TechOperationTab.TERMINAL, "ПР-А", terArticle="ПР-А"), row(TechOperationTab.TERMINAL, "ПР-Б", terArticle="ПР-Б"),
             row(TechOperationTab.MATERIAL, "ЛН-А", Наименование="Припой А"), row(TechOperationTab.MATERIAL, "ЛН-Б", Наименование="Припой Б")]
+    connector("пайка", False), connector("обжим", True)
     with shop.references() as uow:
-        for item in rows:
+        for item in (*active, *rows):
             uow.tech_operations.save(item)
         uow.commit()
-    for item in (rows[0], rows[2]):
+    for item in (rows[0], rows[2], rows[4]):
         set_record_archived(RecordArchiveCommand(record_id=item.id, reason="дубль", actor=TECHNOLOGIST, now=T0, archive=True), shop.references())
     refs = tool.form_references(opened(shop))
     assert [(item["fields"]["terArticle"], item.get("archived", False)) for item in refs["ter"]] == [("ПР-Б", False), ("ПР-А", True)]
     assert [[item["Наименование"] for item in refs[name]] for name in ("mat", "mat_archived")] == [["Припой Б"], ["Припой А"]]
+    # the form would take the row that has the contact type; an archived one never wins over an active one of the same key
+    assert [item["coaxPinType"] for item in refs["coax"]] == ["пайка"]
 
 
 def test_a_replay_with_other_names_and_minutes_is_written_and_rolled_back(shop, tmp_path):
@@ -1045,7 +1165,7 @@ def test_the_journal_line_names_what_is_on_the_sheet_and_stays_short():
         "предупреждения сборки, минуты в схеме ПФ; операция 1 — ход операции, ОТК")
     assert tool._on_sheet(steps, {"operations": ops}).endswith("; операция 4 — ход операции, ОТК и ещё 2")
     plan = tool.Plan(SimpleNamespace(), tool.CHANGE, said="х" * 5000)
-    assert len(tool._journal(plan, "правила")) == 2000  # a longer reason could not be edited in the ТД window
+    assert len(tool._journal(plan, "правила", LIBRARY)) == 2000  # a longer reason could not be edited in the ТД window
 
 
 @pytest.mark.parametrize(("change", "what"), [
@@ -1166,6 +1286,59 @@ def test_a_generator_built_before_this_mode_is_refused_not_believed(shop, tmp_pa
     assert dump(shop) == before
 
 
+def _raise(error: Exception) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    def fail(_payload: dict[str, Any]) -> dict[str, Any]:
+        raise error
+    return fail
+
+
+@pytest.mark.parametrize(("generator", "words"), [
+    (_raise(subprocess.TimeoutExpired(["node"], 900)), "не ответил за 900 с — ничего не записано; возьмите карты частями"),
+    (_raise(json.JSONDecodeError("Expecting value", "", 0)), "не прочитан — ничего не записано"),
+    (_raise(OSError("нет памяти")), "не прочитан — ничего не записано"),
+    (lambda _payload: {}, "не прочитан — ничего не записано"), (lambda _payload: [], "не прочитан — ничего не записано"),
+], ids=["timeout", "broken-json", "no-process", "no-items", "not-an-answer"])
+def test_a_generator_that_does_not_answer_is_a_refusal_in_words(shop, tmp_path, generator, words):
+    issue(shop, with_form(harness()))
+    before = dump(shop)
+    with pytest.raises(tool.RebuildRefused, match=words):
+        tool.run_replay(opened(shop), generator, ONE, tool.Writing("правила", tmp_path / "old.jsonl"), say=lambda _line: None)
+    assert dump(shop) == before
+
+
+def test_a_card_that_used_a_now_archived_record_replays_to_the_same_text(base, node, monkeypatch):  # noqa: F811
+    """A coax card on the repository's reference mirror: its connector and cable rows go «В архив», with no active twin."""
+    _store(base, _derive(base))
+    techcards, references = lambda: SqlAlchemyTechcardsUnitOfWork(base), lambda: SqlAlchemyReferencesUnitOfWork(base)
+    coax = COAX_CONFIG["coax"]
+    parts = (KitComponent(coax["cableArt"], type="Кабель", name=coax["cableName"], per_unit=Decimal("0.1")),
+             *(KitComponent(article, type="Соед", name=article, per_unit=Decimal(1)) for article in dict.fromkeys(
+                 (coax["sideA"]["article"], coax["sideB"]["article"]))))
+    with techcards() as uow:
+        uow.kitsets.save(Kitset(project="228К.20", customer="", calc_source="", updated_at=T0, updated_by="т", created_at=T0, assemblies=(
+            KitAssembly("КБ1", COAX_CONFIG["assemblyName"], Decimal(COAX_CONFIG["partQty"]), parts, calc_ops=()),)))
+        uow.commit()
+
+    def text() -> str:
+        out: list[str] = []
+        shop = tool.Shop.open(techcards, references, ACTOR, NOW)
+        assert tool.run_replay(shop, node, tool.Scope(), say=out.append) == 0
+        return "\n".join(out)
+    before = text()
+    assert "проверяю карт: 1" in before and "проверка карты упала" not in before and "форма не собирается" not in before, before
+    used = {coax["sideA"]["article"], coax["sideB"]["article"], coax["cableArt"]}
+    with references() as uow:
+        rows = [item for tab in (TechOperationTab.COAX, *CABLE_TABS) for item in uow.tech_operations.list(tab=tab, query="", limit=100_000)
+                if used & {str(value) for value in item.fields.values()}]
+    assert rows
+    for item in rows:
+        set_record_archived(RecordArchiveCommand(record_id=item.id, reason="ошибочная", actor=TECHNOLOGIST, now=T0, archive=True), references())
+    assert text() == before
+    # not for want of looking: without the archived rows the form gives another card
+    monkeypatch.setattr(techcards_all, "resolvable_records", lambda records, shelved: [item for item in records if item.id not in shelved])
+    assert text() != before
+
+
 def test_from_recipe_measures_the_cards_without_a_form_and_never_writes(shop, tmp_path):
     issue(shop, with_form(harness()))
     issue(shop, item="КБ2")
@@ -1202,14 +1375,16 @@ def test_the_scope_names_cards_the_way_people_write_them_and_refuses_what_is_not
         tool.Scope.of([], ["КБ1"])
 
 
-APPLY = ["--apply", "--reason", "правила", "--rollback-out"]
+APPLY = ["--apply", "--actor", "anna", "--reason", "правила", "--rollback-out"]
 
 
 @pytest.mark.parametrize("argv", [
     [], ["patch"], ["patch", "всё"], ["replay", "press"], ["patch", "press", "--rollback", "x"], ["--rollback", "x", "--rollback-out", "y"],
-    ["patch", "press", "--reason", "правила"], ["patch", "press", "--card", "100К. КБ1", "--apply"],
-    ["patch", "press", "--card", "100К. КБ1", "--apply", "--reason", " ", "--rollback-out", "new.jsonl"],
-    ["patch", "press", "--card", "100К. КБ1", "--apply", "--reason", "правила"],
+    ["patch", "press", "--reason", "правила"], ["patch", "press", "--actor", "anna"], ["patch", "press", "--card", "100К. КБ1", "--apply"],
+    ["patch", "press", "--card", "100К. КБ1", "--apply", "--actor", "anna", "--reason", " ", "--rollback-out", "new.jsonl"],
+    ["patch", "press", "--card", "100К. КБ1", "--apply", "--actor", "anna", "--reason", "правила"],
+    ["patch", "press", "--card", "100К. КБ1", "--apply", "--reason", "правила", "--rollback-out", "new.jsonl"],  # nobody answers for it
+    ["--rollback", "taken.jsonl", "--card", "100К. КБ1", "--apply", "--reason", "назад"],
     ["patch", "press", *APPLY, "new.jsonl"], ["patch", "press", "--project", "1К.", "--project", "2К.", *APPLY, "new.jsonl"],
     ["replay", "--from-recipe", "--card", "100К. КБ1", *APPLY, "new.jsonl"], ["patch", "press", "--from-recipe"],
     ["patch", "press", "--card", "100К. КБ1", *APPLY, "taken.jsonl"], ["patch", "press", "--card", "100К. КБ1", *APPLY, "нет/new.jsonl"],
@@ -1218,7 +1393,7 @@ APPLY = ["--apply", "--reason", "правила", "--rollback-out"]
     ["patch", "press", "--project", "100К.", "--card", "100К. КБ1", *APPLY, "new.jsonl"],
     ["patch", "press", "--card", "1К. КБ1", "--project", "2К.", "--project", "3К.", *APPLY, "new.jsonl"],
     ["replay", "--project", "100К.", "--card", "100К. КБ1", *APPLY, "new.jsonl"],
-    ["--rollback", "taken.jsonl", "--project", "100К.", "--card", "100К. КБ1", "--apply", "--reason", "назад"],
+    ["--rollback", "taken.jsonl", "--project", "100К.", "--card", "100К. КБ1", "--apply", "--actor", "anna", "--reason", "назад"],
 ])
 def test_the_command_line_refuses_a_write_nobody_could_take_back(tmp_path, monkeypatch, argv):
     monkeypatch.chdir(tmp_path)
@@ -1239,15 +1414,29 @@ def test_the_command_end_to_end(seed, tmp_path, monkeypatch, capsys):
     shop = SimpleNamespace(sessions=sessions, techcards=lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
                            references=lambda: SqlAlchemyReferencesUnitOfWork(sessions))
     issue(shop, with_form(harness()))
+    anna = IdentityUser(id=uuid4(), login="anna", email="anna@example.test", name="Анна Петрова", department="Технологи", role="engineer",
+                        site=None, active=True)
+    with sessions() as session:
+        provision_user(session, anna, hash_password("anna-password"))
+        provision_user(session, replace(anna, id=uuid4(), login="gone", email="gone@example.test", active=False), hash_password("gone-password"))
+        session.commit()
     monkeypatch.setenv("ERP_DATABASE_URL", f"sqlite+pysqlite:///{path.as_posix()}")
     old = str(tmp_path / "old.jsonl")
 
     assert tool.main(["patch", "press"]) == 0 and "Изменить: 1 — 100К. КБ1" in capsys.readouterr().out
+    for login in ("nobody", "gone"):  # no such employee, or one who may not sign in any more
+        assert tool.main(["patch", "press", "--card", "100К./КБ1", *[login if word == "anna" else word for word in APPLY], old]) == 2
+        assert f"Сотрудника с логином «{login}» нет или вход ему закрыт" in capsys.readouterr().err and stored(shop).revision == 1
     assert tool.main(["patch", "press", "--card", "100К./КБ1", *APPLY, old]) == 0
     assert "записана ревизия 2" in capsys.readouterr().out and codes(stored(shop))[4] == "PRS_TERMINAL_press"
+    with sessions() as session:  # who answers for the write: the author of the revision and of the audit event
+        event = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_auto_built")
+                                .order_by(AuditEventRow.occurred_at.desc())).first()
+    assert journal(shop)[1].actor_name == event.actor_name == "Анна Петрова" and event.actor_id == anna.id
     assert tool.main(["patch", "press", "--card", "100К./КБ7"]) == 2 and "Выданной ЭТК нет" in capsys.readouterr().err
     assert tool.main(["--rollback", old]) == 0 and "Изменить: 1" in capsys.readouterr().out
-    assert tool.main(["--rollback", old, "--card", "100К./КБ1", "--apply", "--reason", "назад"]) == 0
+    assert tool.main(["--rollback", old, "--card", "100К./КБ1", "--apply", "--actor", "anna", "--reason", "назад"]) == 0
+    assert journal(shop)[2].actor_name == "Анна Петрова"
     assert stored(shop).revision == 3 and codes(stored(shop))[4] == "PRS_TERMINAL_auto"
     assert tool.main(["--rollback", str(tmp_path / "нет.jsonl")]) == 2
 
@@ -1259,6 +1448,8 @@ def test_the_command_end_to_end(seed, tmp_path, monkeypatch, capsys):
 
     def missing() -> None:
         raise techcards_all.GeneratorUnavailable("Node.js не найден")
+    monkeypatch.setattr(techcards_all, "node_generator", lambda: _raise(json.JSONDecodeError("Expecting value", "", 0)))
+    assert tool.main(["replay"]) == 2 and "не прочитан" in capsys.readouterr().err
     monkeypatch.setattr(techcards_all, "node_generator", missing)
     assert tool.main(["replay"]) == 2 and "Node.js не найден" in capsys.readouterr().err
     engine.dispose()

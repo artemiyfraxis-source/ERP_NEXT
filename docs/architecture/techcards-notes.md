@@ -159,9 +159,10 @@ $env:ERP_GOOGLE_SERVICE_ACCOUNT_JSON = 'C:\secrets\erp-reader.json'   # Google �
 ```powershell
 .\.venv\Scripts\python.exe -m app.workflows.techcards_rebuild patch press [--project №] [--card "№ КБn"]   # из backend, ERP_DATABASE_URL
 deploy/erp.sh cli python -m app.workflows.techcards_rebuild replay [--from-recipe]                          # на сервере
-deploy/erp.sh cli python -m app.workflows.techcards_rebuild patch press --card "№ КБn" --apply --reason "…" --rollback-out /app/data/import/rb-….jsonl
-deploy/erp.sh cli python -m app.workflows.techcards_rebuild --rollback /app/data/import/rb-….jsonl [--apply --reason "…"]
+deploy/erp.sh cli python -m app.workflows.techcards_rebuild patch press --card "№ КБn" --apply --actor <логин> --reason "…" --rollback-out /app/data/import/rb-….jsonl
+deploy/erp.sh cli python -m app.workflows.techcards_rebuild --rollback /app/data/import/rb-….jsonl [--apply --actor <логин> --reason "…"]
 ```
 
-Записать можно либо названные карты (`--card`), либо один проект (`--project`). Файл отката на сервере — только в `/app/data/import`:
+Записать можно либо названные карты (`--card`), либо один проект (`--project`); автор ревизий — сотрудник из `--actor`. Пока хоть
+один комплект ТД проекта на подписи, карты проекта держатся. Причина печатается в «Листе регистрации изменений» ТД. Файл отката на сервере — только в `/app/data/import`:
 другая папка исчезнет вместе с разовым контейнером. Что делает каждое исправление и когда карта держится — в начале модуля.
