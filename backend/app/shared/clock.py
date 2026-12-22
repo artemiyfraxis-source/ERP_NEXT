@@ -12,7 +12,7 @@ keeps its legacy rule «naive = UTC».
 """
 
 import os
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -67,6 +67,19 @@ def shop_today(now: Annotated[datetime | None, Depends(shop_now)] = None) -> dat
 def shop_midnight(day: date) -> datetime:
     """00:00 of the shop day, aware. A day is [shop_midnight(day), shop_midnight(day + 1 day)) — 23, 24 or 25 hours."""
     return datetime.combine(day, time.min, SHOP_TZ)
+
+
+# A calendar DATE kept as a moment (timestamptz): instrument verification dates, legacy write-off rows. Written before the
+# shop moved to Berlin (22.12.2026) it is the old zone's midnight — 22:00 or 23:00 of the previous shop day; written now it
+# is shop noon or shop midnight. The day of the moment SIX hours later is the written date in all three shapes.
+WRITTEN_DAY_SHIFT = timedelta(hours=6)
+
+
+def written_day(moment: datetime) -> date:
+    """The calendar date a date-as-moment value was written for. Zone-less — the date as written."""
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        return moment.date()
+    return shop_day(as_utc(moment) + WRITTEN_DAY_SHIFT)
 
 
 # Deprecated names, kept ONE release for the branches still importing them (PR #628, `vitya/hybrid`). They are the SAME

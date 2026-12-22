@@ -1678,6 +1678,9 @@ class SqlAlchemyCalendarRepository:
             id=item.id, operator_id=item.operator_id, from_date=item.from_date,
             to_date=item.to_date, kind=item.kind,
         ) for item in absences if item.leave_request_id is None)
+        self.replace_shift(shift)
+
+    def replace_shift(self, shift: WorkShift) -> None:
         def minutes(value: time) -> int:
             return value.hour * 60 + value.minute
         row = self.session.get(ProductionShiftRow, 1)

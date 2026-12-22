@@ -106,3 +106,91 @@ def test_a_planned_time_with_an_offset_becomes_shop_time_and_keeps_its_instant(s
     assert as_utc(shown) == as_utc(value)                       # тот же момент, не сдвиг на час в дни перевода
     assert shop_time(wall) == wall and shop_time(wall).tzinfo is None   # без пояса — уже время цеха на стене
     assert shop_time(None) is None
+
+
+# ── возраст и длительности: на стене через перевод часов ошибка ровно в час ──
+
+SPRING_GAP = (shop(SPRING, 1, 50), shop(SPRING, 3, 10))                       # 20 минут, на стене 1 ч 20 мин
+AUTUMN_LONG = (shop(AUTUMN, 1, 50), shop(AUTUMN, 3, 10))                      # 2 ч 20 мин, на стене 1 ч 20 мин
+GAPS = [(*SPRING_GAP, 20 * 60), (*AUTUMN_LONG, 140 * 60)]
+
+
+@pytest.mark.parametrize("then,now,seconds", GAPS)
+def test_ages_of_machine_reports_and_of_a_lot_event_are_real_time(then, now, seconds):
+    from app.modules.production.machines import since
+    from app.modules.warehouse.application import _age
+
+    assert since(then, now) == _age(now, then) == timedelta(seconds=seconds)
+
+
+def test_the_background_verdict_counts_real_silence():
+    from app.modules.operations.background import JOB_GROUPS, Heartbeat, assess
+
+    group = min(JOB_GROUPS, key=lambda item: item.max_silence)
+    beats = {item.key: Heartbeat(item.key, success_at=SPRING_GAP[1]) for item in JOB_GROUPS}
+    quiet = shop(SPRING, 3, 10) - timedelta(hours=1, minutes=0)              # 02:10 по стене — такого часа нет
+    assert quiet.hour == 2
+    # Последний успех за минуту до перевода, сейчас — минута после: тишина 2 минуты, на стене — 1 ч 2 мин.
+    beats[group.key] = Heartbeat(group.key, success_at=shop(SPRING, 1, 59))
+    fresh = assess(beats, [], shop(SPRING, 3, 1))
+    assert timedelta(minutes=2) < group.max_silence < timedelta(hours=1, minutes=2)
+    assert next(item for item in fresh.groups if item.key == group.key).status == "ok" and not fresh.problems
+    # Осенью час проходит дважды: молчание заметно, хотя по стене прошло две минуты.
+    late = {item.key: Heartbeat(item.key, success_at=shop(AUTUMN, 1, 59)) for item in JOB_GROUPS}
+    seen = assess(late, [], shop(AUTUMN, 3, 1) - timedelta(minutes=60))      # 02:01, первый проход: 2 минуты
+    assert next(item for item in seen.groups if item.key == group.key).status == "ok"
+    again = assess(late, [], (shop(AUTUMN, 2, 1)).replace(fold=1))           # 02:01, второй проход: 62 минуты
+    assert next(item for item in again.groups if item.key == group.key).status == "red"
+    assert any("1 ч 2 мин" in text for text in again.problems)
+
+
+@pytest.mark.parametrize("then,now,seconds", GAPS)
+def test_machine_speed_intervals_and_setup_time_are_real_seconds(then, now, seconds):
+    from types import SimpleNamespace
+
+    from app.modules.production import machine_speed as speed
+
+    machine, run = uuid4(), uuid4()
+
+    def row(number, at, counter, **fields):
+        return SimpleNamespace(**{"id": number, "equipment_id": machine, "recorded_at": at, "boot": "b", "counter_total": counter,
+                                  "state_code": speed.RUNNING, "alarm_code": 0, "run_write_id": run, "run_kind": "cutting",
+                                  "setup_key": "k", "reason": "run", **fields})
+
+    assert speed.interval(row(1, then, 0), row(2, now, 5), cap=1e9) == ("running", float(seconds), 5)
+    # Наладка длится до первой детали: от строки «run» до последней перед ней.
+    rows = [row(1, then, 0), row(2, now, 0), row(3, now + timedelta(seconds=10), 1)]
+    [segment] = speed.segments(rows, {(machine, "k"): Decimal(100_000)})
+    assert segment.setup_seconds == float(seconds) and segment.running_seconds == seconds + 10
+
+
+@pytest.mark.parametrize("then,now,seconds", GAPS)
+def test_a_submission_before_the_journal_counts_its_real_work_seconds(then, now, seconds):
+    from types import SimpleNamespace
+
+    from app.modules.production.norm_fact_api import _before_log
+
+    operator, operation = uuid4(), uuid4()
+    output = SimpleNamespace(operation_id=operation, operator_id=operator, good_quantity=5, defect_quantity=0, session_id=uuid4(),
+                             task_id=uuid4(), started_at=then, finished_at=now, pause_seconds=60)
+    stage = SimpleNamespace(position=1, code="OP-01", stage="Резка", seconds_per_unit=60, setup_seconds=0)
+
+    class Rows(list):
+        def all(self):
+            return self
+
+    answers = iter([Rows([(output, stage, "ПЗ-0001", "П3-0001", "КБ1")]), Rows([(operation, operator, then)])])
+    uow = SimpleNamespace(session=SimpleNamespace(execute=lambda _query: next(answers)),
+                          operators=SimpleNamespace(get=lambda _id: SimpleNamespace(name="Анна")))
+    [row] = _before_log(uow, then, now)
+    assert row.actual_seconds == seconds - 60
+
+
+def test_closed_cutting_runs_sort_by_their_instants_not_by_the_text():
+    from app.modules.production.machine_runs import _closed_instant
+
+    before, after = "2026-12-23T00:30:00+03:00", "2026-12-22T23:10:00+01:00"   # 21:30 и 22:10 UTC
+    assert before > after and _closed_instant(before) < _closed_instant(after)
+    first, second = "2027-10-31T02:40:00+02:00", "2027-10-31T02:10:00+01:00"     # повторный час осенью
+    assert first > second and _closed_instant(first) < _closed_instant(second)
+    assert _closed_instant("2026-12-22T23:10:00") == _closed_instant(after)      # SQLite: без пояса — время цеха

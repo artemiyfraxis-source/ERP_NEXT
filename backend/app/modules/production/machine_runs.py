@@ -35,7 +35,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import SHOP_TZ
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment
 
 from . import machine_writes as queue
 from . import machines as rules
@@ -552,6 +552,12 @@ def operator_count(row: queue.MachineWriteRow) -> dict | None:
             "closed_at": run["closed_at"], "closed_by": run.get("closed_by", "")}
 
 
+def _closed_instant(text: str) -> datetime:
+    """`closed_at` as an instant: its text carries the offset it was written with (summer, winter, the zone before
+    22.12.2026), so the texts of two moments do not sort by time."""
+    return as_utc(shop_moment(datetime.fromisoformat(text)))
+
+
 def cut_by_job(session: Session, equipment_id: UUID, groups: dict[str, datetime],
                now: datetime) -> dict[tuple[str, str], dict]:
     """Pieces each cutting job (group, cut length) of `groups` ({group id: created at}) has made on this machine, from
@@ -591,7 +597,7 @@ def cut_by_job(session: Session, equipment_id: UUID, groups: dict[str, datetime]
     if capped and len(rows) >= limit:
         _mark_unread(session, equipment_id, groups, rows, counts)
     for entry in counts.values():
-        entry["operator_counts"] = sorted(entry["operator_counts"], key=lambda item: item["closed_at"],
+        entry["operator_counts"] = sorted(entry["operator_counts"], key=lambda item: _closed_instant(item["closed_at"]),
                                           reverse=True)[:OPERATOR_COUNTS]
     return counts
 

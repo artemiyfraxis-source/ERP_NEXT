@@ -1,6 +1,6 @@
 """SK-16 «Журнал склада»: SUPPLYMAP Stock05.gs stock05Log_ + Portal.gs portalStock05Log."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -14,7 +14,7 @@ from app.main import app
 from app.modules.warehouse.domain import StockLot, WriteOffEntry
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.journal import JournalEvent, event_text, journal_page
-from app.shared.clock import shop_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -61,6 +61,33 @@ def test_events_and_writeoffs_merge_newest_first_and_ties_keep_events_before_wri
     ]
     assert (page.total, page.truncated) == (4, 0)
     assert page.rows[0].who == "Петров" and page.rows[1].who == "Иванов"
+
+
+@pytest.mark.parametrize("stored,shown", [
+    (datetime(2026, 6, 3, 21, tzinfo=UTC), datetime(2026, 6, 4, tzinfo=SHOP_TZ)),      # «04.06.2026» без времени, лето
+    (datetime(2026, 11, 9, 21, tzinfo=UTC), datetime(2026, 11, 10, tzinfo=SHOP_TZ)),   # то же зимой
+    (datetime(2027, 3, 27, 21, tzinfo=UTC), datetime(2027, 3, 28, tzinfo=SHOP_TZ)),    # дни перевода часов
+    (datetime(2027, 10, 30, 21, tzinfo=UTC), datetime(2027, 10, 31, tzinfo=SHOP_TZ)),
+    (datetime(2026, 6, 4, 9, 30, tzinfo=UTC), datetime(2026, 6, 4, 9, 30, tzinfo=UTC)),   # настоящее время — как есть
+    (datetime(2026, 6, 3, 21, 0, 1, tzinfo=UTC), datetime(2026, 6, 3, 21, 0, 1, tzinfo=UTC)),
+    (datetime(2026, 12, 23, tzinfo=SHOP_TZ), datetime(2026, 12, 23, tzinfo=SHOP_TZ)),  # перенесена уже по времени цеха
+    (datetime(2026, 6, 4), datetime(2026, 6, 4)),                                       # SQLite: без пояса
+])
+def test_a_carried_over_row_with_a_date_only_shows_its_written_date(stored, shown):
+    # Как отдаст PostgreSQL: момент в поясе цеха — 22:00 или 23:00 предыдущего дня.
+    value = stored.astimezone(SHOP_TZ) if stored.tzinfo else stored
+    [row] = journal_page([], [_entry(_lot(), "legacy", value)]).rows
+    assert row.occurred_at == shown and row.occurred_at.date() == (shown.astimezone(SHOP_TZ) if shown.tzinfo else shown).date()
+    # Своё списание ERP в ту же минуту — настоящий момент, его правило не касается.
+    [own] = journal_page([], [_entry(_lot(), "writeoff", value)]).rows
+    assert own.occurred_at == value
+
+
+def test_the_purchase_history_reads_the_same_date_of_a_carried_over_row():
+    from app.modules.warehouse.journal import writeoff_moment
+    from app.workflows import procurement_history
+
+    assert procurement_history.writeoff_moment is writeoff_moment
 
 
 def test_issue_rows_are_listed_as_issues_and_mirrored_audit_events_are_not_doubled():

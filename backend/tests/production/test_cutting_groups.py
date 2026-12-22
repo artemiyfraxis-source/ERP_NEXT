@@ -998,9 +998,9 @@ def test_equipment_rename_does_not_change_recipe_key():
 OLD_ZONE, SHOP_TEXT, UTC_TEXT = "2026-11-17T10:00:00.120000+03:00", "2026-11-17T08:00:00.120000+01:00", "2026-11-17T07:00:00.120000Z"
 
 
-def with_card_dates(value, *, suffix="", length="100"):
+def with_card_dates(value, *, length="100", **options):
     """An issued ETK stored with the view's `card_changed_at` text (a whole-document save keeps what the page sent)."""
-    doc = document(length=length)
+    doc = document(length=length, **options)
     for op in doc["operations"]:
         op["card_changed_at"] = value
     return doc
@@ -1046,3 +1046,95 @@ def test_a_group_stored_with_the_old_zone_text_still_takes_the_same_recipe(produ
     assert group["id"] == old["id"] and len(group["rows"]) == 2
     with app.state.production_uow_factory() as uow:
         assert uow.cutting.get(UUID(old["id"])).recipe_key == current
+
+
+@pytest.fixture
+def old_group(production_api, monkeypatch):
+    """Группа КБ1 + КБ2, записанная до перехода: ключ и снимок — по тексту «…+03:00»; карточки те же."""
+    from app.modules.production import cutting as module
+
+    client, operator = production_api
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_moment_key", lambda value: str(value or "").strip())
+        cards = [issue("КБ1", with_card_dates(OLD_ZONE)), issue("КБ2", with_card_dates(OLD_ZONE, length="120"))]
+        batch(client, cards)
+        [group] = groups(client)
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(group["id"]))
+        assert row.recipe_key != row.current_key == recipe(with_card_dates(SHOP_TEXT))[0].key
+        stored = row.recipe_key
+    return client, operator, group["id"], stored, cards
+
+
+def stored_group(identifier):
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(identifier))
+        return row.recipe_key, row.version, row.state
+
+
+def reissued(card, doc):
+    with app.state.techcards_uow_factory() as uow:
+        current = uow.techcards.get(card.id)
+        uow.techcards.save(current.rebuild(doc, NOW))
+        uow.commit()
+
+
+def test_an_old_key_does_not_make_the_group_stale_for_the_bulk_refresh(old_group):
+    from app.workflows.cutting_group_existing import refresh_etk
+
+    _client, _operator, identifier, stored, _cards = old_group
+    for dry_run in (True, False):
+        found = refresh_etk("708К.", factory=app.state.production_uow_factory, techcards_factory=app.state.techcards_uow_factory,
+                            actor=Actor(id=MASTER_ID, name="Мастер", department="Производство"), now=NOW, dry_run=dry_run)
+        assert [item["group_id"] for item in found["current"]] == [identifier], found
+        assert not found["refreshed"] and not found["refused"]
+    assert stored_group(identifier)[0] == stored
+
+
+def test_a_refresh_without_a_change_leaves_the_old_group_as_it_is(old_group):
+    client, _operator, identifier, stored, _cards = old_group
+    before = stored_group(identifier)
+    group = groups(client)[0]
+    answer = client.post(f"/api/production/cutting-groups/{identifier}/refresh-etk", json={"version": group["version"]})
+    assert answer.status_code == 200, answer.text
+    assert stored_group(identifier) == before and before[0] == stored
+
+
+def test_a_reissued_card_with_the_shop_zone_text_keeps_its_old_group(old_group):
+    client, _operator, identifier, _stored, cards = old_group
+    reissued(cards[0], with_card_dates(SHOP_TEXT, length="130"))
+    group = groups(client)[0]
+    answer = client.post(f"/api/production/cutting-groups/{identifier}/refresh-etk", json={"version": group["version"]})
+    assert answer.status_code == 200, answer.text
+    [only] = groups(client)
+    assert only["id"] == identifier and [row["membership_state"] for row in only["rows"]] == ["active", "active"]
+    assert sorted(row["cut_length_mm"] for row in only["rows"]) == ["120", "130"]
+
+
+def test_regrouping_moves_a_row_into_the_old_group_of_the_same_recipe(old_group):
+    client, _operator, identifier, _stored, _cards = old_group
+    other = issue("КБ3", with_card_dates(OLD_ZONE, cables=4))
+    batch(client, [other])
+    source = next(item for item in groups(client) if item["id"] != identifier)
+    reissued(other, with_card_dates(SHOP_TEXT, length="140"))
+    answer = client.post(f"/api/production/cutting-groups/{source['id']}/refresh-etk", json={"version": source["version"]})
+    assert answer.status_code == 200, answer.text
+    home = next(item for item in groups(client) if item["id"] == identifier)
+    assert sorted(row["item"] for row in home["rows"] if row["membership_state"] == "active") == ["КБ1", "КБ2", "КБ3"]
+
+
+def test_the_plan_preview_joins_a_new_task_to_the_old_group(old_group):
+    from types import SimpleNamespace
+
+    from app.modules.production.cutting_application import planning_groups
+
+    _client, operator, identifier, _stored, _cards = old_group
+    doc = with_card_dates(SHOP_TEXT, length="150")
+    task = SimpleNamespace(operations=launch_operations(launch_route(doc).steps, 10))
+    new = SimpleNamespace(card=SimpleNamespace(project="708К.", index="КБ4", document=doc), task=task)
+    with app.state.production_uow_factory() as uow:
+        members = [member.operation_id for member in uow.cutting.members(UUID(identifier))]
+        found, _options = planning_groups(uow, {"new": new}, {*members, *(op.id for op in task.operations)},
+                                          uow.cutting.get(UUID(identifier)).site, (operator,),
+                                          Actor(id=MASTER_ID, name="Мастер", department="Производство"))
+    assert len(found) == 1 and set(members) < set(found[0]) and len(found[0]) == 3

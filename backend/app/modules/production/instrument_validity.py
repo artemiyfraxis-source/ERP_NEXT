@@ -10,26 +10,19 @@
 Без миграции. Значение без пояса (SQLite, «2026-12-09» от клиента) — дата как записана.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import Literal
 
-from app.shared.clock import SHOP_TZ, as_utc, shop_day
+from app.shared.clock import SHOP_TZ, shop_day, written_day
 
 SOON_DAYS = 30
 Validity = Literal["valid", "soon", "expired"]
-# Сдвиг чтения дня: момент от 18:00 предыдущего дня до 17:59 этого дня по времени цеха — этот день. Полночь прежнего
-# пояса (на 1–2 ч раньше полуночи цеха) и новый полдень оба внутри; сдвиг считается по UTC, не по часам на стене.
-READ_SHIFT = timedelta(hours=6)
 STORED_AT = time(12)
 
 
 def due_day(due: datetime | date) -> date:
     """Календарный день даты поверки. С поясом — день по времени цеха от момента + 6 ч; без пояса — дата как записана."""
-    if isinstance(due, datetime):
-        if due.tzinfo is None or due.utcoffset() is None:
-            return due.date()
-        return shop_day(as_utc(due) + READ_SHIFT)
-    return due
+    return written_day(due) if isinstance(due, datetime) else due
 
 
 def stored_day(value: datetime | date | None) -> datetime | None:
