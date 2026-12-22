@@ -4,33 +4,50 @@ After the lane is released NO issued techcard may change. The probe answers, for
 project techcard (`techcard_projects`, status «Выдана»: its `document` IS the last issued revision), where the card writes
 which wire-end letter, so the coordinator sees what the release must leave alone:
 
-    python /work/etk_letters_probe.py [--limit N] [--dump-docs PATH] [--database-url URL]     (PYTHONPATH=/app/backend)
-    python -m app.workflows.etk_letters_probe [--limit N] [--dump-docs PATH]
-    python -m app.workflows.etk_letters_probe --self-check
+    python /work/etk_letters_probe.py [--limit N] [--dump-docs [NAME]] [--dump-served [NAME]] [--database-url URL]
+                                                                                         (PYTHONPATH=/app/backend)
+    python /work/etk_letters_probe.py --compare-served A B        (two served dumps from ETK_PROBE_OUT; no database)
+    python -m app.workflows.etk_letters_probe [...]      |      python -m app.workflows.etk_letters_probe --self-check
 
 The database is `ERP_DATABASE_URL` (the same variable as `etk_refresh`) or `--database-url`. Arguments only: no stdin, no
 outbox, no audit event, nothing is written to the database — every connection is read-only (PostgreSQL: `SET SESSION
 CHARACTERISTICS AS TRANSACTION READ ONLY` plus a `SHOW transaction_read_only` check; SQLite: `PRAGMA query_only`), and a
-connection that does not confirm it stops the run. The only file written is `--dump-docs` (outside the repository).
+connection that does not confirm it stops the run. A connection failure prints «нет соединения с базой» and the exception
+CLASS only (the message names the host).
 
-It is ONE file and imports nothing from `app.*` (only SQLAlchemy), so a runner that mounts a folder inside the API image of
-two commits runs the same script on both. The SQL is raw (`techcard_projects`, `techcard_operation_templates`) for the same
-reason: it reads the stored shapes, whichever commit's ORM the image has.
+Files. The script folder may be mounted read-only: dumps go into the folder named by `ETK_PROBE_OUT` (required, outside any
+repository), by bare file NAME, created new with mode 0600 — an existing file is never overwritten (O_EXCL). The names and
+the folder are checked BEFORE the database is touched and the report is printed.
+  --dump-docs    the STORED documents (`techcard_projects.document`), JSON lines {id, project, item, document}.
+  --dump-served  the SERVED documents: what `GET /api/techcards/projects/{id}` returns for every issued card — the same
+                 functions the route calls (`etk_read.card_views`: live_document, fill_generator_chain, attach_parts /
+                 housings / route, served_document) over the read-only engine, JSON-encoded as FastAPI does it. JSON lines
+                 {id, project, item, served, sha256, unstable} (sha256 of the canonical JSON; every card is served twice,
+                 `unstable` — the two answers differ). Needs the image's application code: the `app.*` imports are lazy, so
+                 the plain probe is still one file with nothing from `app.*`.
+  --compare-served A B   main's dump against the candidate's: sha256 per card, for a differing card the JSON paths (first 20,
+                 values cut to 80 characters); exit 1 on any difference, missing card or unstable card.
+
+What the probe reads is the STORED document; the shop is served the card through the read-time overlay of `etk_read`, which
+the builder lane changes too — so the rehearsal compares the SERVED dumps as well (sha256 and the frontend render digests).
 
 What counts as an END letter — ANCHORED patterns only, never a bare letter («12 В», «прил. В», cable marks, «В1»-type end
-keys, «КВВГ В» are not end letters):
-  noun        «конец/конца/концы…», «сторона/стороны/сторон…», «разъём…», «торец…» + [«А и »] + letter;
-  pair        «А/Б», «А/В», «A/B», «А и В»;
-  parens      « (В)» / « (B)» after a space — the side mark of an operation title or result name;
+keys, «КВВГ В», «Напряжение (В)», «Ток (А)» are not end letters):
+  noun        «конец/конца/концы/концами…», «сторона/сторонами…», «разъём/разъёмами…», «торец…» + [«А и »] + letter; a
+                lower-case letter («конец в») only before punctuation or the end (else it is the preposition «в»);
+  pair        «А/Б», «А/В», «A/B», «А и В», «А, В», «А-В», «А–В»;
+  parens      « (В)» / « (B)» — only in an operation / card TITLE (and not after a quantity word), or as the pair «(А) … (В)»;
   list        «А 2,5 мм, В 5 мм» (strip lengths) and «А — под …, В — под …»;
-  field       a key `side` holding a lone Cyrillic letter (stored display field);
-                a Latin «A»/«B» in `side` / `place` is the IDENTIFIER (`op.side`, `crimpEnds`, `mark.place`) — listed apart.
+  field       a leaf holding one Cyrillic letter («side»: «В», `ends: ["А","В"]`) — a stored display value;
+                a lone Latin «A»/«B» (`side`, `place`, `crimpEnds.ends`, …) is the IDENTIFIER — listed apart.
 The script is read from the character: Cyrillic А/Б/В and Latin A/B. The builder's own phrase list (#1568 `etk_wording.
 END_PHRASE`) is used as a cross-check on templates when the image has it; the report says which.
+A fallback line counts the bare «А/Б/В» tokens in titles, names and step texts that no pattern explained (after a number
+— «12 В» — they are units and skipped), with 10 examples of at most 60 characters.
 
 Places (what the letter sits in): названия операций, названия карточек, тексты шагов, поля `side`, место метки, части
-коаксиала, текст `build_config`, «операции · <поле>» (connector, result, time, fields …), «документ · <раздел>». Examples: project and item index only (no customer or staff
-names), at most 20 per category."""
+коаксиала, текст `build_config`, «операции · <поле>» (connector, result, time, fields …), «документ · <раздел>», «буква в
+поле · <ключ>». Examples: project and item index only (no customer or staff names), at most 20 per category."""
 
 from __future__ import annotations
 
@@ -45,26 +62,42 @@ import re
 import sys
 import tempfile
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.exc import ArgumentError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 ISSUED = "Выдана"
 LETTERS = "АБВAB"  # Cyrillic А Б В, Latin A B
 EXAMPLES = 20
+UNEXPLAINED_EXAMPLES = 10
+SNIPPET = 60
+OUT_ENV = "ETK_PROBE_OUT"
 
 # ── Anchored end-letter patterns ──
-_NOUN = (r"(?:[Кк]он(?:ец|ц(?:а|у|ом|ы|ов|ах|е))|[Сс]торон(?:а|ы|е|у|ой)?|[Рр]азъ[её]м(?:а|у|е|ом|ы|ов)?"
-         r"|[Тт]ор(?:ец|ц(?:а|у|ом|ы|ов)))")
+_NOUN = (r"(?:[Кк]он(?:ец|ц(?:а|у|ом|ы|ов|ах|ами|е))|[Сс]торон(?:а|ы|е|у|ой|ам|ами|ах)?"
+         r"|[Рр]азъ[её]м(?:а|у|е|ом|ы|ов|ам|ами|ах)?|[Тт]ор(?:ец|ц(?:а|у|ом|ы|ов|ам|ами|ах)))")
 _END = r"(?![\w/-])"
+# A lower-case letter after a noun is a letter only before punctuation or the end («конец в», «концы а, б»): otherwise it is
+# the preposition «в» («до конца в тару»).
+_LOW_END = r"(?=\s*(?:[,.;:)—–]|$))"
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("noun", re.compile(r"(?<![\w-])" + _NOUN + r"\s+(?:(?P<first>[АA])\s+и\s+)?(?P<letter>[АБВAB])" + _END)),
+    ("noun_low", re.compile(r"(?<![\w-])" + _NOUN + r"\s+(?P<letter>[абвab])" + _LOW_END)),
     ("pair", re.compile(r"(?<![\w/-])(?P<first>[АA])\s*/\s*(?P<letter>[БВB])" + _END)),
     ("pair_and", re.compile(r"(?<![\w/-])(?P<first>А)\s+и\s+(?P<letter>[БВ])" + _END)),
-    ("parens", re.compile(r"(?<=\s)\((?P<letter>[АБВAB])\)(?!\w)")),
+    ("pair_sep", re.compile(r"(?<![\w/-])(?P<first>А)\s*(?:,|[–—-])\s*(?P<letter>[БВ])" + _END)),
+    ("paren_pair", re.compile(r"(?<=\s)\((?P<first>[АA])\)[^()]{0,80}?\((?P<letter>[БВB])\)(?!\w)")),
     ("list_mm", re.compile(r"(?<![\w-])(?P<first>А)\s+\d[\d,.]*\s*мм,\s*(?P<letter>[БВ])\s+\d")),
     ("list_dash", re.compile(r"(?<![\w-])(?P<first>А)\s+[—–]\s+[^,;\n]{1,60},\s*(?P<letter>[БВ])\s+[—–]\s")),
 )
+# «Operation title (В)»: the side mark of an operation / card TITLE. In other strings «(В)» / «(А)» is a unit («Напряжение (В)»,
+# «Ток (А)»), so a lone parenthesised letter counts only in a title, and only after a word that is not a quantity.
+TITLE_PAREN = re.compile(r"(?<=\s)\((?P<letter>[АБВAB])\)(?!\w)")
+QUANTITIES = frozenset({"напряжение", "ток", "мощность", "сила", "сопротивление", "частота", "напряжения", "тока"})
+TITLE_PLACES = frozenset({"названия операций", "названия карточек"})
+BARE = re.compile(r"(?<![\w-])[АБВ](?![\w/-])")
 IDENTIFIER_KEYS = frozenset({"side", "place"})
 PLACES = (
     "названия операций", "названия карточек", "тексты шагов", "поля side", "место метки", "части коаксиала",
@@ -74,19 +107,32 @@ SECOND_END = ("ru:В", "ru:Б", "lat:B")
 
 
 def letter_key(char: str) -> str:
+    char = char.upper()
     return f"lat:{char}" if char in "AB" else f"ru:{char}"
 
 
-def end_letters_in(value: str) -> list[str]:
-    """Every anchored end letter of one string as `ru:В` / `ru:Б` / `ru:А` / `lat:B` / `lat:A` (one per occurrence)."""
+def anchored_letters(value: str, *, title: bool = False) -> dict[int, str]:
+    """position of the letter in `value` → its key, for every anchored end letter (two patterns reading one letter count it
+    once). `title` — `value` is an operation / card title: a lone « (В)» suffix counts there."""
+    at: dict[int, str] = {}
     if not value or len(value) > 20000:
-        return []
-    at: dict[int, str] = {}  # position of the letter → key: two patterns reading one letter count it once
+        return at
     for _name, pattern in PATTERNS:
         for match in pattern.finditer(value):
             for group in ("first", "letter"):
                 if match.groupdict().get(group):
                     at.setdefault(match.start(group), letter_key(match.group(group)))
+    if title:
+        for match in TITLE_PAREN.finditer(value):
+            words = value[:match.start()].split()
+            if not (words and words[-1].casefold().strip(",.:;") in QUANTITIES):
+                at.setdefault(match.start("letter"), letter_key(match.group("letter")))
+    return at
+
+
+def end_letters_in(value: str, *, title: bool = False) -> list[str]:
+    """Every anchored end letter of one string as `ru:В` / `ru:Б` / `ru:А` / `lat:B` / `lat:A` (one per occurrence)."""
+    at = anchored_letters(value, title=title)
     return [at[position] for position in sorted(at)]
 
 
@@ -136,17 +182,27 @@ def place_of(path: tuple[str, ...]) -> str:
     return f"документ · {path[0]}" if path else "прочее"
 
 
+def _key_of(path: tuple[str, ...]) -> str:
+    return next((item for item in reversed(path) if item != "[]"), "")
+
+
+def _snippet(value: str, position: int) -> str:
+    text_ = re.sub(r"\s+", " ", value[max(0, position - 25):position + 30]).strip()
+    return text_[:SNIPPET]
+
+
 class CardScan:
     """What one document says about end letters."""
 
     def __init__(self) -> None:
         self.by_place: dict[str, Counter[str]] = defaultdict(Counter)  # place → letter key → occurrences
-        self.identifiers: Counter[str] = Counter()  # «side=A», «place=B»: identifiers, not letters
+        self.identifiers: Counter[str] = Counter()  # «side=A», «ends=B»: identifiers, not letters
         self.end_letters: object = None  # build_config.endLetters as stored (None — absent)
         self.has_end_letters = False
         self.operations = 0
         self.operations_with_key = 0
         self.gen_rules: object = None
+        self.unexplained: list[str] = []  # a bare «А/Б/В» in a title / name / step that no anchored pattern explains
 
     def letters(self) -> Counter[str]:
         total: Counter[str] = Counter()
@@ -174,14 +230,22 @@ def scan_document(document: Any) -> CardScan:
         scan.operations_with_key = sum(1 for item in operations if isinstance(item, dict) and "endLetters" in item)
     for path, value in _leaves(document):
         place = place_of(path)
-        if path[-1] in IDENTIFIER_KEYS and value.strip() in {"A", "B"} and path[0] != "build_config":
-            scan.identifiers[f"{path[-1]}={value.strip()}"] += 1
+        lone = value.strip()
+        if len(lone) == 1 and lone in LETTERS:
+            if lone in "AB":  # Latin: the identifier (`side`, `place`, `crimpEnds.ends`, …), not a letter
+                scan.identifiers[f"{_key_of(path)}={lone}"] += 1
+            else:
+                scan.by_place["поля side" if path[-1] == "side" else f"буква в поле · {_key_of(path)}"][letter_key(lone)] += 1
             continue
-        if path[-1] == "side" and path[0] != "build_config" and value.strip() in {"А", "Б", "В"}:
-            scan.by_place[place][letter_key(value.strip())] += 1
-            continue
-        for key in end_letters_in(value):
-            scan.by_place[place][key] += 1
+        title = place in TITLE_PLACES
+        at = anchored_letters(value, title=title)
+        for position in sorted(at):
+            scan.by_place[place][at[position]] += 1
+        if title or place == "тексты шагов":
+            for match in BARE.finditer(value):
+                before = value[:match.start()].rstrip()
+                if match.start() not in at and not before[-1:].isdigit():
+                    scan.unexplained.append(_snippet(value, match.start()))
     return scan
 
 
@@ -217,16 +281,28 @@ def _read_only(engine: Engine) -> Engine:
 def open_engine(url: str) -> Engine:
     """A read-only engine, confirmed: a connection that does not report read-only stops the run."""
     engine = _read_only(create_engine(url, poolclass=NullPool))
-    with engine.connect() as connection:
-        if engine.dialect.name == "sqlite":
-            confirmed = connection.execute(text("PRAGMA query_only")).scalar() == 1
-        else:
-            confirmed = str(connection.execute(text("SHOW transaction_read_only")).scalar()).lower() == "on"
-        connection.rollback()
+    try:
+        with engine.connect() as connection:
+            if engine.dialect.name == "sqlite":
+                confirmed = connection.execute(text("PRAGMA query_only")).scalar() == 1
+            else:
+                confirmed = str(connection.execute(text("SHOW transaction_read_only")).scalar()).lower() == "on"
+            connection.rollback()
+    except Exception:
+        engine.dispose()
+        raise
     if not confirmed:
         engine.dispose()
         raise RuntimeError("соединение не подтвердило режим «только чтение» — проба остановлена")
     return engine
+
+
+def _uuid(value: Any) -> str:
+    """The id as UUID text on every database (SQLite stores 32 hex digits, PostgreSQL gives a UUID)."""
+    try:
+        return str(UUID(str(value)))
+    except ValueError:
+        return str(value)
 
 
 def _json(value: Any) -> Any:
@@ -247,7 +323,7 @@ def issued_cards(engine: Engine, limit: int | None = None) -> Iterator[dict[str,
         for number, row in enumerate(rows):
             if limit is not None and number >= limit:
                 break
-            yield {"id": str(row[0]), "project": str(row[1]), "item": str(row[2]), "revision": row[3],
+            yield {"id": _uuid(row[0]), "project": str(row[1]), "item": str(row[2]), "revision": row[3],
                    "document": _json(row[4]), "inputs": _json(row[5])}
         connection.rollback()
 
@@ -288,6 +364,9 @@ class Report:
         self.template_rows: list[dict[str, Any]] = []
         self.builder_phrase = "нет в этом образе (проба держит свои шаблоны)"
         self.template_users: dict[str, set[str]] = defaultdict(set)  # template id or code → card ids using it
+        self.unexplained = 0
+        self.unexplained_cards = 0
+        self.unexplained_examples: list[str] = []
 
     def example(self, category: str, card: dict[str, Any]) -> None:
         line = f"{card['project']} / {card['item']}"
@@ -295,13 +374,11 @@ class Report:
             self.examples[category].append(line)
 
 
-def probe(engine: Engine, *, limit: int | None = None, dump: Callable[[dict[str, Any]], None] | None = None) -> Report:
+def probe(engine: Engine, *, limit: int | None = None) -> Report:
     report = Report()
     report.statuses = counts_of_other_cards(engine)
     for card in issued_cards(engine, limit):
         report.cards += 1
-        if dump is not None:
-            dump(card)
         document = card["document"]
         if not isinstance(document, dict):
             report.no_document += 1
@@ -329,6 +406,12 @@ def probe(engine: Engine, *, limit: int | None = None, dump: Callable[[dict[str,
                     if key in SECOND_END:
                         report.example(f"{key} · {place}", card)
         report.identifiers.update(scan.identifiers)
+        if scan.unexplained:
+            report.unexplained += len(scan.unexplained)
+            report.unexplained_cards += 1
+            for snippet in scan.unexplained:
+                if len(report.unexplained_examples) < UNEXPLAINED_EXAMPLES and snippet not in report.unexplained_examples:
+                    report.unexplained_examples.append(snippet)
         for operation in document.get("operations") or []:
             if isinstance(operation, dict):
                 template_id = str(operation.get("template_id") or "") or str(operation.get("code") or "").casefold()
@@ -369,6 +452,8 @@ def render(report: Report, limit: int | None) -> str:
     out.append("карты по букве второго конца (по якорным шаблонам):")
     for klass, count in sorted(report.card_class.items(), key=lambda item: (-item[1], item[0])):
         out.append(f"  {klass}: {count}")
+    out.append(f"одиночные А/Б/В вне якорей (названия, шаги; «12 В» не в счёт): {report.unexplained} в {report.unexplained_cards} картах"
+               + (" — примеры: " + " | ".join(report.unexplained_examples) if report.unexplained_examples else ""))
     out.append("")
     out.append("== Буквы концов по местам: вхождений (карт) ==")
     keys = ["ru:А", "ru:Б", "ru:В", "lat:A", "lat:B"]
@@ -395,23 +480,182 @@ def render(report: Report, limit: int | None) -> str:
     return "\n".join(out) + "\n"
 
 
-# ── Dump for the frontend run ──
+# ── Output files (dumps for the frontend run) ──
+# The runner mounts the script folder READ-ONLY; dumps go to the writable folder named by ETK_PROBE_OUT, by file NAME only,
+# never over an existing file (a database copy, an earlier dump) and never inside a repository.
 
 def _inside_repository(path: Path) -> bool:
-    return any((parent / ".git").exists() for parent in (path.resolve().parent, *path.resolve().parent.parents))
+    return any((parent / ".git").exists() for parent in (path.resolve(), *path.resolve().parents))
+
+
+def output_folder() -> Path:
+    raw = os.getenv(OUT_ENV, "").strip()
+    if not raw:
+        raise SystemExit(f"выгрузка: задайте папку для файлов в {OUT_ENV} (на запись, вне репозитория)")
+    folder = Path(raw)
+    if not folder.is_dir():
+        raise SystemExit(f"выгрузка: {OUT_ENV} — не папка")
+    if _inside_repository(folder):
+        raise SystemExit(f"выгрузка: {OUT_ENV} внутри репозитория — писать туда нельзя")
+    return folder
+
+
+def output_path(name: str) -> Path:
+    """`<ETK_PROBE_OUT>/<name>`; the name is a bare file name and the file does not exist yet. Checked BEFORE the report."""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name or ":" in name:
+        raise SystemExit(f"выгрузка: «{name}» — нужно имя файла без пути (папка — {OUT_ENV})")
+    path = output_folder() / name
+    if path.exists():
+        raise SystemExit(f"выгрузка: файл {name} уже есть — перезаписывать не буду, назовите другой")
+    return path
+
+
+def _open_new(path: Path):
+    """A NEW file (O_EXCL: an existing one is refused, a symlink is not followed), mode 0600, UTF-8, LF."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    return os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+
+
+def canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def write_dump(path: Path, engine: Engine, limit: int | None) -> int:
-    if _inside_repository(path):
-        raise SystemExit(f"--dump-docs {path}: внутри репозитория писать нельзя — выберите папку вне его")
+    """The STORED documents of the issued cards as JSON lines {id, project, item, document}."""
     count = 0
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+    with _open_new(path) as handle:
         for card in issued_cards(engine, limit):
             if isinstance(card["document"], dict):
                 handle.write(json.dumps({"id": card["id"], "project": card["project"], "item": card["item"],
                                          "document": card["document"]}, ensure_ascii=False, separators=(",", ":")) + "\n")
                 count += 1
     return count
+
+
+# ── The SERVED document: what the API returns for a card (read-time overlay of etk_read) ──
+
+def _served_reader(engine: Engine) -> Callable[[str], dict[str, Any]]:
+    """card id → exactly what `GET /api/techcards/projects/{id}` returns: the same functions the route calls (`uow.techcards.get`,
+    `EtkCards.one` → `etk_read.card_views`: live_document, fill_generator_chain, attach_parts / housings / route,
+    served_document) over this read-only engine, then FastAPI's own JSON encoding. The `app.*` imports are lazy: only this
+    mode needs the image's application code, the plain probe stays one file."""
+    from fastapi.encoders import jsonable_encoder
+
+    from app.database import build_fulfillment_uow_factory, build_references_uow_factory, build_techcards_uow_factory
+    from app.modules.techcards.api import EtkCards, etk_part_identifier
+    from app.workflows.etk_lots import IssuedKitLots
+
+    uow_factory = build_techcards_uow_factory(engine)
+    references = build_references_uow_factory(engine)
+    fulfillment = build_fulfillment_uow_factory(engine)
+    # The route builds the identifier per request; its answer depends only on the reference tables, which cannot move during
+    # this read-only run — one for all the cards (the reference read is most of the time of a card), and so is its answer per article.
+    route_identify = etk_part_identifier(references)
+    names: dict[str, str] = {}
+
+    def identify(article: str) -> str:
+        if article not in names:  # the same article is asked of every card; the answer is a pure function of the references
+            names[article] = route_identify(article)
+        return names[article]
+
+    def read(card_id: str) -> dict[str, Any]:
+        with uow_factory() as uow:
+            card = uow.techcards.get(UUID(card_id))
+        if card is None:
+            raise KeyError(card_id)
+        return jsonable_encoder(EtkCards(uow_factory, identify, IssuedKitLots(fulfillment)).one(card))
+
+    return read
+
+
+def served_cards(engine: Engine, limit: int | None = None) -> Iterator[dict[str, Any]]:
+    """{id, project, item, served, sha256, unstable} per issued card, in the probe's order. Each card is served TWICE: a card
+    whose two answers differ (`unstable`) cannot be compared between two images and is reported as such."""
+    read = _served_reader(engine)
+    for card in issued_cards(engine, limit):
+        first, second = read(card["id"]), read(card["id"])
+        digest = hashlib.sha256(canonical(first).encode("utf-8")).hexdigest()
+        yield {"id": card["id"], "project": card["project"], "item": card["item"], "served": first, "sha256": digest,
+               "unstable": canonical(first) != canonical(second)}
+
+
+def write_served(path: Path, engine: Engine, limit: int | None) -> tuple[int, int]:
+    """JSON lines {id, project, item, served, sha256, unstable}; → (cards, unstable cards)."""
+    count = unstable = 0
+    with _open_new(path) as handle:
+        for record in served_cards(engine, limit):
+            handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+            count += 1
+            unstable += 1 if record["unstable"] else 0
+    return count, unstable
+
+
+def _short(value: Any) -> str:
+    text_ = json.dumps(value, ensure_ascii=False)
+    return text_ if len(text_) <= 80 else text_[:79] + "…"
+
+
+def diff_paths(left: Any, right: Any, path: str = "$", limit: int = 20) -> list[str]:
+    """JSON paths where two documents differ (first `limit`), each with both values cut to 80 characters."""
+    found: list[str] = []
+
+    def walk(a: Any, b: Any, where: str) -> None:
+        if len(found) >= limit:
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted({*a, *b}, key=str):
+                if key not in a or key not in b:
+                    found.append(f"{where}.{key}: " + ("нет слева → " + _short(b[key]) if key not in a else _short(a[key]) + " → нет справа"))
+                else:
+                    walk(a[key], b[key], f"{where}.{key}")
+                if len(found) >= limit:
+                    return
+        elif isinstance(a, list) and isinstance(b, list):
+            if len(a) != len(b):
+                found.append(f"{where}: длина {len(a)} → {len(b)}")
+            for index, (x, y) in enumerate(zip(a, b)):
+                walk(x, y, f"{where}[{index}]")
+                if len(found) >= limit:
+                    return
+        elif a != b or type(a) is not type(b):
+            found.append(f"{where}: {_short(a)} → {_short(b)}")
+
+    walk(left, right, path)
+    return found
+
+
+def _read_served(path: Path) -> dict[str, dict[str, Any]]:
+    records: dict[str, dict[str, Any]] = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                record = json.loads(line)
+                records[record["id"]] = record
+    return records
+
+
+def compare_served(first: Path, second: Path) -> tuple[str, bool]:
+    """Two served dumps (main image, candidate image) → (report, all identical). Identical = the sha256 of the canonical served
+    JSON is the same for every card, none is missing on a side and none was unstable."""
+    left, right = _read_served(first), _read_served(second)
+    lines: list[str] = []
+    same = 0
+    for card_id, record in left.items():
+        other = right.get(card_id)
+        label = f"{record['project']} / {record['item']}"
+        if other is None:
+            lines.append(f"НЕТ ПАРЫ справа: {label}")
+        elif record.get("unstable") or other.get("unstable"):
+            lines.append(f"НЕСТАБИЛЬНА (два ответа одного образа разошлись): {label}")
+        elif record["sha256"] == other["sha256"]:
+            same += 1
+        else:
+            lines.append(f"РАЗЛИЧИЕ {label}:")
+            lines += [f"    {item}" for item in diff_paths(record["served"], other["served"])]
+    lines += [f"НЕТ ПАРЫ слева: {record['project']} / {record['item']}" for card_id, record in right.items() if card_id not in left]
+    total = len(left)
+    ok = same == total and len(right) == total
+    return "\n".join([f"{same}/{total} карт одинаковы по sha256 отданного документа, diff {total - same + abs(len(right) - total)}", *lines]) + "\n", ok
 
 
 # ── Self-check on constructed documents ──
@@ -500,7 +744,13 @@ def self_check() -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Проба букв концов в выданных ЭТК (только чтение)")
     parser.add_argument("--limit", type=int, help="взять первые N выданных карт")
-    parser.add_argument("--dump-docs", metavar="PATH", help="записать выданные документы строками JSON (вне репозитория)")
+    parser.add_argument("--dump-docs", nargs="?", const="docs.jsonl", metavar="NAME",
+                        help=f"записать ХРАНИМЫЕ выданные документы строками JSON в {OUT_ENV}/NAME (по умолчанию docs.jsonl)")
+    parser.add_argument("--dump-served", nargs="?", const="served.jsonl", metavar="NAME",
+                        help=f"записать документы КАК ИХ ОТДАЁТ API (etk_read) в {OUT_ENV}/NAME (по умолчанию served.jsonl); "
+                             "нужен код приложения образа")
+    parser.add_argument("--compare-served", nargs=2, metavar=("A", "B"),
+                        help=f"сравнить две выгрузки --dump-served из {OUT_ENV} (база не нужна): sha256 по картам, пути отличий")
     parser.add_argument("--database-url", help="по умолчанию ERP_DATABASE_URL")
     parser.add_argument("--self-check", action="store_true", help="проверить счёт пробы на собранных документах")
     args = parser.parse_args(argv)
@@ -510,18 +760,41 @@ def main(argv: list[str] | None = None) -> int:
         problems = self_check()
         print("самопроверка: " + ("OK" if not problems else "; ".join(problems)))
         return 1 if problems else 0
+    if args.compare_served:
+        folder = output_folder()
+        report, ok = compare_served(folder / args.compare_served[0], folder / args.compare_served[1])
+        print(report, end="")
+        return 0 if ok else 1
+    # Every output is checked BEFORE the database is touched and before the report is printed.
+    docs_path = output_path(args.dump_docs) if args.dump_docs else None
+    served_path = output_path(args.dump_served) if args.dump_served else None
+    if docs_path is not None and docs_path == served_path:
+        raise SystemExit("выгрузка: --dump-docs и --dump-served — один и тот же файл")
     url = (args.database_url or os.getenv("ERP_DATABASE_URL", "")).strip()
     if not url:
         print("Задайте ERP_DATABASE_URL или --database-url", file=sys.stderr)
         return 2
-    engine = open_engine(url)
+    engine = None
     try:
+        engine = open_engine(url)
         report = probe(engine, limit=args.limit)
         print(render(report, args.limit), end="")
-        if args.dump_docs:
-            print(f"выгружено документов: {write_dump(Path(args.dump_docs), engine, args.limit)} → {args.dump_docs}")
+        if docs_path is not None:
+            print(f"выгружено хранимых документов: {write_dump(docs_path, engine, args.limit)} → {docs_path.name}")
+        if served_path is not None:
+            count, unstable = write_served(served_path, engine, args.limit)
+            print(f"выгружено отданных документов: {count} → {served_path.name}; нестабильных (два ответа разошлись): {unstable}")
+    except (OperationalError, InterfaceError) as error:
+        # Never the message: it names the host (and may name the user).
+        print(f"нет соединения с базой ({type(error).__name__})", file=sys.stderr)
+        return 2
+    except SQLAlchemyError as error:
+        print(f"база не читается ({type(error).__name__})" if not isinstance(error, ArgumentError) else "неверный адрес базы",
+              file=sys.stderr)
+        return 2
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
     return 0
 
 
