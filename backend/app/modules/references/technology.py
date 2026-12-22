@@ -100,14 +100,14 @@ class WireSection:
 
     @property
     def label(self) -> str:
+        if not self.awg and not self.mm2:
+            return ""
+        physical = WIRE_AWG_MM2.get(self.awg)
         mm2 = format(self.mm2.normalize(), "f").replace(".", ",")
         if self.wires > 1:
             # «3 мм² (два провода)»: the count in words — the press reads every number of this text as a size. No AWG: a sum
             # is no wire of a size, «0,4 мм² (22 AWG)» beside a contact for 28–22 AWG would read as a mistake.
-            return f"{UNKNOWN_JOINT_WORDS.get(self.unknown) or f'{mm2} мм²'} ({_wires_words(self.wires)})"
-        if not self.awg and not self.mm2:
-            return ""
-        physical = WIRE_AWG_MM2.get(self.awg)
+            return f"{mm2} мм² ({_wires_words(self.wires)})"
         if self.source in SOURCE_WORDS and self.awg:
             # A section equal to the AWG's nominal one adds nothing (a row with an AWG and no section).
             shown = self.mm2 and (physical is None or abs(self.mm2 - physical) > Decimal("0.005"))
@@ -117,6 +117,12 @@ class WireSection:
         if self.awg:
             return f"{self.awg} AWG"
         return f"{mm2} мм²"
+
+    @property
+    def key(self) -> str:
+        """Tells the crimps of an operation apart: the label; a joint without a section — by the reason (it has a row of
+        its own, with an empty section, as the sheets read an unknown one); "" — one wire of unknown section."""
+        return self.label or self.unknown
 
 
 SOURCE_ROW = "row"
@@ -518,8 +524,6 @@ SECTION_FROM_NAME = "section_from_name"  # the same, but the cable's name states
 SECTION_UNCONFIRMED = "section_unconfirmed"  # «сечение не подтверждено базой — норма по строке без сечения»
 PAIRING_UNKNOWN = "pairing_unknown"  # «не указано, какие провода в одном терминале»: the card does not divide them into terminals
 PAIRING_DIFFERS = "pairing_differs"  # «провода одного терминала на листе и по контактам разные» (`etk_builder._double_crimp_rows`)
-UNKNOWN_JOINT_WORDS = {NO_SECTION: "сечение не определено", PAIRING_UNKNOWN: "состав соединения не указан",
-                       PAIRING_DIFFERS: "состав соединения на листе и по контактам разный"}
 
 
 @dataclass(frozen=True)
@@ -545,6 +549,11 @@ class TerminalSectionResolution:
     pull_own_awg: int = 0
     # Neither found nor calculated: why (`NO_ROW` … `PAIRING_DIFFERS`); "" — there is a norm.
     reason: str = ""
+
+    @property
+    def key(self) -> str:
+        """`WireSection.key` of the section it is about."""
+        return self.section or self.reason
 
     @property
     def calculated(self) -> bool:
@@ -791,7 +800,7 @@ def resolve_terminal(
     match = match_terminal(records, article)
     candidates = match.rows
     sections = tuple(sections)
-    unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
+    unique_sections = tuple(dict.fromkeys(section for section in sections if section.key))
     resolved = []
     for section in unique_sections:
         if section.wires > 1:

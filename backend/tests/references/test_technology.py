@@ -453,7 +453,7 @@ def test_wires_of_one_contact_are_one_section_the_sum_of_theirs():
     # One wire is that wire; a wire of unknown section leaves the joint unknown — never the known one alone.
     assert _wires("НВ4 1,5") == wire_section("НВ4 1,5", SIZES)
     unknown = _wires("НВ4 1,5", "Жгут покупной")
-    assert (unknown.label, unknown.copper, unknown.wires, unknown.unknown) == ("сечение не определено (два провода)", 0, 2, NO_SECTION)
+    assert (unknown.label, unknown.copper, unknown.wires, unknown.key) == ("", 0, 2, NO_SECTION)
 
 
 def test_two_wires_in_one_lug_are_judged_by_their_copper_together():

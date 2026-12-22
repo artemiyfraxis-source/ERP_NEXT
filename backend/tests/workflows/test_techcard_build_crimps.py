@@ -38,8 +38,7 @@ SYM = {"terArticle": "SYM-001T-P0.6", "terManufacturer": "JST", "terApplicator":
 RECORDS = tuple(TerminalRecord.from_fields(row) for row in (LUG, WIDE, SYM))
 
 
-DOUBLE_UNSAID = "состав соединения не указан (два провода)"
-DOUBLE_DIFFERS = "состав соединения на листе и по контактам разный (два провода)"
+UNKNOWN = ""  # the section of a joint whose wires are not known: the sheets then name the wire, the builder «сечение не определено»
 
 
 def _op(article: str, *wires, pins: list[str] | None = None, **endpoint) -> dict:
@@ -158,9 +157,9 @@ def test_wires_that_do_not_divide_into_the_terminals_in_one_way_have_no_norm(wir
     norm = _norm(_op("НВИ 6,0-4", *wires, double=True, **endpoint))
     names = [wire if isinstance(wire, str) else wire[0] for wire in wires]
     [row] = norm["bySection"]
-    assert row["section"] == ("состав соединения не указан (три провода)" if endpoint else DOUBLE_UNSAID)
+    assert (row["section"], row["wires"]) == (UNKNOWN, list(dict.fromkeys(names)))
     assert (row["found"], row["pullForce"], row["strip"], norm["pullForce"], norm["applicator"]) == (False, "", "5–6", "", "M33")
-    assert norm["gaps"] == [{"section": row["section"], "reason": "pairing_unknown", "wires": list(dict.fromkeys(names))}]
+    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": list(dict.fromkeys(names))}]
 
 
 def _sheet(operation: dict) -> dict:
@@ -181,16 +180,19 @@ def test_contacts_that_pair_the_wires_otherwise_than_the_sheet_leave_no_norm():
     wires = ("НВ4 1,5 синий", "НВ4 0,5 синий", "НВ4 1,5 белый", "НВ4 0,5 белый")
     crossed = _op("НВИ 6,0-4", *wires, pins=["1", "2", "1", "2"], double=True)
     norm = _norm(crossed)
-    assert (_rows(norm), norm["pullForce"]) == ({DOUBLE_DIFFERS: list(wires)}, "")
-    assert norm["gaps"] == [{"section": DOUBLE_DIFFERS, "reason": "pairing_differs", "wires": list(wires)}]
+    assert (_rows(norm), norm["pullForce"]) == ({UNKNOWN: list(wires)}, "")
+    assert norm["gaps"] == [{"section": UNKNOWN, "reason": "pairing_differs", "wires": list(wires)}]
     built = _sheet(crossed)
     assert [row["name"].split(", обжаты")[0] for row in built["operations"][0]["result"]] == [" + ".join(wires[:2]), " + ".join(wires[2:])]
-    assert [text for text in built["warnings"] if "нет нормы терминала НВИ 6,0-4" in text]  # not in silence
+    assert [text for text in built["warnings"] if "нет нормы терминала НВИ 6,0-4 для сечение не определено" in text]  # not in silence
+    # The sheets read the row as any crimp of an unknown section: the contact's strip and the wires, no text in place of a section.
+    assert [(end["section"], end["wire"], end["pullForce"], end["strip"]) for end in built["operations"][0]["fields"]["crimpEnds"]] == [
+        ("", "НВ4", "", "5–6")]
     # A contact each: by contacts nobody meets anybody.
     assert _norm(_op("НВИ 6,0-4", *wires, pins=["1", "2", "3", "4"], double=True))["gaps"][0]["reason"] == "pairing_differs"
     # One row of two wires: together in contact 1, or apart in 1 and 2.
     assert [_rows(_norm(_op("НВИ 6,0-4", ("НВ4 0,75", 2), pins=[pins], double=True))) for pins in ("1, 1", "1, 2")] == [
-        {"1,5 мм² (два провода)": ["НВ4 0,75"]}, {DOUBLE_DIFFERS: ["НВ4 0,75"]}]
+        {"1,5 мм² (два провода)": ["НВ4 0,75"]}, {UNKNOWN: ["НВ4 0,75"]}]
     # Said as the sheet lists them — the norm; the order of the contacts is not the point, an odd wire alone in its own neither.
     for pins in (["1", "1", "2", "2"], ["2", "2", "1", "1"]):
         assert _rows(_norm(_op("НВИ 6,0-4", *wires, pins=pins, double=True))) == {"2 мм² (два провода)": list(wires)}
@@ -231,12 +233,12 @@ def test_a_doubled_contact_among_single_ones():
 def test_a_doubled_contact_whose_wires_are_not_said_gives_none_of_them_a_norm_of_its_own():
     wires = (("НВ4 0,2 красный", 2), "НВ4 0,2 чёрный")
     unsaid = _norm(_op("SYM-001T-P0.6", *wires, doublePins=[3]))
-    assert _rows(unsaid) == {DOUBLE_UNSAID: ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}
-    assert unsaid["gaps"] == [{"section": DOUBLE_UNSAID, "reason": "pairing_unknown", "wires": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}]
+    assert _rows(unsaid) == {UNKNOWN: ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}
+    assert unsaid["gaps"] == [{"section": UNKNOWN, "reason": "pairing_unknown", "wires": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}]
     assert (unsaid["crimpHeight"], unsaid["pullForce"]) == ("", "")
     # The wire said to be alone in contact 1 keeps its norm; the one said to be in contact 3 is in the joint, with one of the rest.
     part = _norm(_op("SYM-001T-P0.6", "UL1007 26AWG", "UL1007 28AWG", "НВ4 0,2 белый", "НВ4 0,2 чёрный", pins=["1", "3", "", ""], doublePins=[3]))
-    assert _rows(part) == {"26 AWG": ["UL1007 26AWG"], DOUBLE_UNSAID: ["UL1007 28AWG", "НВ4 0,2 белый", "НВ4 0,2 чёрный"]}
+    assert _rows(part) == {"26 AWG": ["UL1007 26AWG"], UNKNOWN: ["UL1007 28AWG", "НВ4 0,2 белый", "НВ4 0,2 чёрный"]}
     assert part["crimpHeight"] == "26 AWG: 0,80 - 0,90"
 
 
@@ -249,9 +251,8 @@ def test_equal_ends_in_one_operation_are_crimped_each_by_its_own_table():
                  "groupEnds": ends((thin, "1"), (thick, "1"), (thick, "2"))}
     assert _rows(_norm(operation)) == {"2,25 мм² (два провода)": [thin, thick], "1,5 мм² (16 AWG)": [thick]}
     foreign = {**operation, "groupEnds": [*operation["groupEnds"], *ends(("НВ4 9", "1"), (thick, "1"), names=("e3",))]}
-    unknown = "сечение не определено (два провода)"
-    assert _norm(foreign)["gaps"] == [{"section": unknown, "reason": "no_section", "wires": [thick]}]
-    assert _rows(_norm(foreign))[unknown] == [thick]
+    assert _norm(foreign)["gaps"] == [{"section": UNKNOWN, "reason": "no_section", "wires": [thick]}]
+    assert _rows(_norm(foreign))[UNKNOWN] == [thick]
 
     # A double crimp of each end: by its contacts, or by the order of its table — and as the sheet lists the wires.
     double = {**_op("НВИ 6,0-4", (thin, 2), (thick, 2), double=True), "epIds": ["e1", "e2"], "units": 2}
@@ -300,9 +301,8 @@ def test_a_section_read_from_a_cable_name_is_proposed_for_the_base_and_gives_no_
     assert (_rows(loaded), loaded["pullForce"], "gaps" in loaded) == ({"1,5 мм² (16 AWG по сечению)": [name]}, "135", False)
     # In a joint the cable to blame is named, not the wire beside it; the joint keeps its row, without a number.
     joint = _norm(_op("НВИ 2,5-4", "НВ4 0,75", name, double=True))
-    unknown = "сечение не определено (два провода)"
-    assert joint["gaps"] == [{**proposal, "section": unknown}]
-    assert [(row["section"], row["wires"], row["found"], row["strip"]) for row in joint["bySection"]] == [(unknown, ["НВ4 0,75", name], False, "5–6")]
+    assert joint["gaps"] == [proposal]
+    assert [(row["section"], row["wires"], row["found"], row["strip"]) for row in joint["bySection"]] == [(UNKNOWN, ["НВ4 0,75", name], False, "5–6")]
 
 
 def test_a_number_given_without_a_section_is_not_called_a_missing_norm():
