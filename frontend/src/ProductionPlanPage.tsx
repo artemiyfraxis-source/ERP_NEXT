@@ -6,6 +6,7 @@ import {
   type Principal,
   type ProductionAbsence,
   type ProductionOperator,
+  type ProductionPlanEvent,
   type ProductionShift,
   type ProductionPlanResult,
   type ProductionPlanRow,
@@ -32,6 +33,7 @@ const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
 const CALENDAR_FAILED = "Календарь не загружен — отсутствия и праздники не показаны";
 const NOTHING_UNREAD: ReadonlySet<string> = new Set();
+type Unshown = { write?: SheetWrite; event?: ProductionPlanEvent; keys: string[]; label: string };
 
 export function ProductionPlanPage({ principal, openProjectCard }: {
   principal: Principal;
@@ -56,23 +58,48 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   const [written, setWritten] = useState("");
   const [unread, setUnread] = useState(NOTHING_UNREAD);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  // Незаконченные записи (отправка и перечитывание после неё). Счётчик, а не флаг: конец одной не открывает другую.
+  const [writes, setWrites] = useState(0);
+  const writing = useRef(0);
+  const busy = writes > 0;
+  // Ответ старого чтения плана (и его отказ) не ложится поверх более нового.
+  const reads = useRef(0);
+  // Записано, а плана, прочитанного после записи, ещё не было.
+  const unshown = useRef<Unshown[]>([]);
   const [showDowntime, setShowDowntime] = useState(false);
   const canEdit = canAct(principal, "production");
 
   async function reload() {
+    const mine = ++reads.current;
     setError("");
     setPlanFailure("");
     try {
-      setData(await productionPlanApi.load());
+      const result = await productionPlanApi.load();
+      if (mine !== reads.current) return;
+      unshown.current = [];
+      setData(result);
       setLoaded(true);
       setWritten("");
       setUnread(NOTHING_UNREAD);
-      return true;
     } catch (reason) {
+      if (mine !== reads.current) return;
+      // Свежего плана нет: строки показывают записанное с пометкой «не перечитано».
+      const missed = unshown.current;
+      unshown.current = [];
+      if (missed.length) {
+        setData((current) => ({ ...current, rows: missed.reduce((rows, item) => item.write ? withWritten(rows, item.write, item.event) : rows, current.rows) }));
+        setUnread((current) => new Set([...current, ...missed.flatMap((item) => item.keys)]));
+        setWritten(missed[missed.length - 1].label);
+      }
       setPlanFailure(failureText(reason, "Производственный план не загружен"));
-      return false;
     }
+  }
+
+  /** Начата запись; возвращает «запись кончилась». */
+  function beginWrite() {
+    writing.current += 1;
+    setWrites(writing.current);
+    return () => { writing.current -= 1; setWrites(writing.current); };
   }
 
   function loadCalendar() {
@@ -125,43 +152,34 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     return { operations: operations.length, tasks: live.filter((task) => task.operations.some((operation) => !operation.operator_ids.length && operation.state !== "выполнена")).length };
   }, [tasks]);
 
-  const inflight = useRef(false);
-
   /** `inline` — запись из окна правки листа: отказ уходит окну (оно остаётся открытым), а не плашкой наверх. */
   async function addEvent(payload: Parameters<typeof productionPlanApi.addEvent>[0], inline = false) {
     // Окно правки не закрывается «как будто записано», пока идёт предыдущая запись.
     // Ссылка, а не `busy`: второе нажатие в том же такте видит прежнее состояние и прошло бы второй записью.
-    if (busy || inflight.current) { if (inline) throw new Error(BUSY_TEXT); return; }
-    inflight.current = true;
-    setBusy(true);
+    if (writing.current) { if (inline) throw new Error(BUSY_TEXT); setError(BUSY_TEXT); return; }
+    const done = beginWrite();
     setError("");
     try {
       const answer = await productionPlanApi.addEvent(payload);
-      if (!(await reload())) {
-        setData((current) => ({ ...current, rows: withWritten(current.rows, payload, answer?.event) }));
-        setUnread((current) => new Set([...current, ...writtenKeys(payload)]));
-        setWritten(payload.kind === "deadline" ? "Дедлайн записан" : "Отметка записана");
-      }
+      unshown.current.push({ write: payload, event: answer?.event, keys: writtenKeys(payload), label: payload.kind === "deadline" ? "Дедлайн записан" : "Отметка записана" });
+      await reload();
     } catch (reason) {
       if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
     } finally {
-      inflight.current = false;
-      setBusy(false);
+      done();
     }
   }
 
   /** Меню статуса уже записало: пока план перечитывается, отметки и меню не нажимаются; не перечитался — строка
    *  показывает записанное, а меню этой строки закрыто, чтобы не нажать «Снять» или блокер второй раз. */
   async function statusChanged(project: string, write?: SheetWrite) {
-    setBusy(true);
+    const done = beginWrite();
+    unshown.current.push({ write, keys: statusKeys(project), label: "Изменение записано" });
     try {
-      if (await reload()) return;
-      if (write) setData((current) => ({ ...current, rows: withWritten(current.rows, write) }));
-      setUnread((current) => new Set([...current, ...statusKeys(project)]));
-      setWritten("Изменение записано");
+      await reload();
     } finally {
-      setBusy(false);
+      done();
     }
   }
 
@@ -189,7 +207,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       {!loaded ? !planFailure && <LoadSkeleton rows={6} />
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
-          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread}
+          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread} onStatusWriting={beginWrite}
           onStatusChanged={(project, write) => void statusChanged(project, write)} onMark={addMark}
           onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
           onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}

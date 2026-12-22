@@ -174,8 +174,9 @@ export function statusKeys(project: string) {
   return ["status", "blocker", "tc_ready", "kit_picked"].map((field) => `${project}|${field}`);
 }
 
-/** Строка до записи дедлайна держит прежнее место в группе, пока сервер не посчитал дни заново. */
-type Reordered = { days_before?: number | null };
+/** Неперечитанная запись не переставляет строку: `days_before` держит место в группе, пока сервер не посчитал дни до
+ *  нового дедлайна; `shown_stage` — записанное «Отменён», хотя в «Закрытые» строка уйдёт только после перечитывания. */
+type Reordered = { days_before?: number | null; shown_stage?: string };
 
 /** Ячейки, записанные, но не перечитанные: ключи «проект|колонка» (дни — «day:ГГГГ-ММ-ДД»). */
 export function writtenKeys(write: SheetWrite) {
@@ -191,7 +192,7 @@ export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?
     if (write.kind === "deadline") {
       const { deadline_fallback: fallback } = row as ProductionPlanRow & DeadlineFrom;
       // Дни до срока считает сервер: старое число рядом с новой датой врало бы, поэтому пусто.
-      return { ...row, deadline: write.deadline ?? fallback?.date ?? null, days_left: null, work_days_left: null, days_before: row.days_left };
+      return { ...row, deadline: write.deadline ?? fallback?.date ?? null, days_left: null, work_days_left: null, days_before: row.days_left ?? (row as Reordered).days_before };
     }
     if (write.kind === "block" || write.kind === "unblock" || write.kind === "stage" || write.kind === "status") return withStatus(row, write);
     const field = write.field ?? "";
@@ -218,12 +219,13 @@ export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?
 
 /** Этап, блокер или отмена из меню статуса. «Авто» и «Вернуть в работу» — этап по фактам знает только сервер. */
 function withStatus(row: ProductionPlanRow, write: SheetWrite): ProductionPlanRow {
-  const staged = (write.kind === "stage" || write.kind === "status") && write.value !== STAGE_AUTO;
+  const staged = write.kind === "stage" && write.value !== STAGE_AUTO;
   const stage = staged ? write.value ?? row.stage : row.stage;
   const blocker = write.kind === "block" ? { type: write.blocker ?? "", text: write.text ?? "", since: new Date().toISOString(), who: "" }
     : write.kind === "unblock" ? null : row.blocker;
-  const status = [blocker?.type, stage].filter(Boolean).join(", ");
-  return { ...row, stage, stage_manual: staged || row.stage_manual, blocker,
+  const closed = write.kind === "status" ? write.value : undefined;
+  const status = [blocker?.type, closed ?? stage].filter(Boolean).join(", ");
+  return { ...row, ...(closed ? { shown_stage: closed } : {}), stage, stage_manual: staged || row.stage_manual, blocker,
     sheet: { ...row.sheet, status: { value: status, auto: status, manual: false } } };
 }
 
@@ -569,6 +571,8 @@ interface PlanLoadSheetProps {
   unread?: ReadonlySet<string>;
   /** Статус проекта сменили в меню ячейки «Статус» — перечитать план; `write` — что именно записано. */
   onStatusChanged: (project: string, write?: SheetWrite) => void;
+  /** Меню статуса начинает запись: возвращает «запись кончилась». Пока она идёт, другие записи не отправляются. */
+  onStatusWriting?: () => () => void;
   /** `inline` — запись из окна правки: ошибка не уходит плашкой наверх страницы, а отказом обещания — окно её покажет
    *  и останется открытым. */
   onMark: (mark: SheetMark, inline?: boolean) => Promise<void>;
@@ -579,12 +583,14 @@ interface PlanLoadSheetProps {
   /** Есть ли у проекта карточка в «Проектах» (подсказка к №); по умолчанию — есть КБ. */
 }
 
-function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, unread, onStatusChanged, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
+function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, unread, onStatusChanged, onStatusWriting, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
   const [query, setQuery] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [showShipped, setShowShipped] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>(readCollapsed);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [columns, setColumns] = useState(() => readPersonalColumns(userId));
   const columnEdits = useRef(0);
   const [scale, setScale] = useState<SheetScale>(readScale);
@@ -683,18 +689,29 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   function closeEditor() {
     dirty.current = false;
     setAsking(false);
-    refocus.current = editing && { project: editing.project, field: editing.field, from: opener.current };
+    const now = editingRef.current;
+    refocus.current = now && { project: now.project, field: now.field, from: opener.current };
     opener.current = null;
     setEditing(null);
   }
   useLayoutEffect(() => {
     const target = refocus.current;
-    if (editing || !target) return;
+    const menu = target?.field === "status";
+    // После меню статуса ждём конца перечитывания: до этого на месте его кнопки стоит чип.
+    if (editing || !target || (menu && busy)) return;
     refocus.current = null;
+    // Человек уже ушёл в другое место — фокус у него не отбираем.
+    if (menu && document.activeElement && document.activeElement !== document.body) return;
     const cell = sheetCell(wrapRef.current, target.project, target.field);
+    // Неперечитанный «Статус» кнопки не имеет — фокус берёт сама ячейка.
+    if (menu && cell?.tagName === "TD") cell.tabIndex = -1;
     cell?.focus({ preventScroll: true });
     if (cell && cell !== target.from) cell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [editing]);
+  }, [editing, busy]);
+  function statusChanged(project: string, write?: SheetWrite) {
+    refocus.current = { project, field: "status", from: null };
+    onStatusChanged(project, write);
+  }
   const popRef = useRef<HTMLDivElement>(null);
   /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
   function returnToEditor() {
@@ -753,7 +770,10 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   async function saveFromEditor(write: () => Promise<void>) {
     if (busy || saving.current) throw new Error(BUSY_TEXT);
     saving.current = true;
+    const mine = editingRef.current;
     try { await write(); } finally { saving.current = false; }
+    // Пока шла запись, окно закрыли или открыли другое — ответ его не трогает.
+    if (editingRef.current !== mine) return;
     closeEditor();
   }
 
@@ -878,7 +898,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <tbody>
           {visible.map((group) => <SheetGroupRows key={group.key} group={group} showSpan={!group.closed && group.key !== lastStage}
             folded={collapsed.includes(group.key)} onToggle={() => toggleGroup(group.key)}
-            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged}
+            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={statusChanged} onStatusWriting={onStatusWriting}
             open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} unread={unread} />)}
           {!shown && <tr className="zg-empty-row"><td colSpan={span} className="zg-empty">
             <span className="zg-empty-text">{query ? "Под этот поиск проектов нет." : "Проектов в плане нет — заведите проект в «Проектах»."}</span>
@@ -915,7 +935,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
 function sheetCell(wrap: HTMLElement | null, project: string, field: string): HTMLElement | null {
   const line = Array.from(wrap?.querySelectorAll<HTMLElement>("tr[data-project]") ?? []).find((item) => item.dataset.project === project);
   const cell = line?.querySelector<HTMLElement>(field.startsWith("day:") ? `td[data-day="${field.slice(4)}"]` : `td.zg-col-${field}`);
-  return cell?.querySelector<HTMLElement>("button.zg-flag") ?? cell ?? null;
+  return cell?.querySelector<HTMLElement>("button.zg-flag, button.proj-status-btn") ?? cell ?? null;
 }
 
 /** Неделя открывает новый месяц строки месяцев (месяц недели — по её первому дню в листе). */
@@ -935,7 +955,8 @@ function dayClass(day: SheetDay, today: string, base: string) {
   return [base, day.off && "zg-off", day.iso === today && "zg-today", day.monthStart && "zg-month"].filter(Boolean).join(" ");
 }
 
-function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, onStatusWriting, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+  onStatusWriting?: () => () => void;
   unread?: ReadonlySet<string>;
   /** Имя заказчика в ячейке по полному имени (`sheetCustomers`). */
   customers: Map<string, string>;
@@ -967,7 +988,7 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
     {!folded && rows.map((row) => <tr key={row.project} className={`zg-row${group.closed ? " zg-row-closed" : ""}`} data-project={row.project}
       style={{ "--zg-color": `var(--zg-c${projectColor(row.project)})` } as CSSProperties}>
       {layout.columns.map((column, index) => <SheetCellView key={column.key} column={column} index={index} layout={layout} row={row} today={today}
-        canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} open={open} mark={mark}
+        canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} onStatusWriting={onStatusWriting} open={open} mark={mark}
         onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} unread={unread} />)}
       {weeks ? <WeekCells row={row} weeks={weeks} today={today} showSpan={showSpan} /> : <CalendarCells row={row} days={days} today={today} showSpan={showSpan} canEdit={canEdit} open={open} unread={unread} />}
     </tr>)}
@@ -1048,7 +1069,8 @@ export function kitSupplyNote(row: Pick<ProductionPlanRow, "kit_supply" | "suppl
   return "";
 }
 
-function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, onStatusWriting, open, mark, onOpenProject, onOpenJournal, customers, unread }: {
+  onStatusWriting?: () => () => void;
   unread?: ReadonlySet<string>;
   customers: Map<string, string>;
   column: Column;
@@ -1068,12 +1090,21 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
 }) {
   // Что меню статуса только что записало: сам чип об этом не сообщает, а при неперечитанном плане строке это нужно.
   const statusWritten = useRef<SheetWrite | undefined>(undefined);
+  // Своя запись идёт: меню и окно этой строки не убираются (в окне этапа — отказ и подтверждения сервера).
+  const [sending, setSending] = useState(false);
   const statusApi: ProjectStatusApi = {
     stagePreview: planStatusApi.stagePreview,
     setStatus: async (project, action) => {
-      const card = await planStatusApi.setStatus(project, action);
-      statusWritten.current = statusWrite(project, action);
-      return card;
+      const release = onStatusWriting?.();
+      setSending(true);
+      try {
+        const card = await planStatusApi.setStatus(project, action);
+        statusWritten.current = statusWrite(project, action);
+        return card;
+      } finally {
+        release?.();
+        setSending(false);
+      }
     },
   };
   const key = column.key;
@@ -1168,7 +1199,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // Меню чипа по-прежнему ставит и снимает блокер и отметки.
     // Колонка отметки скрыта (человеком или по ширине) — отметка «нет» или ручная видна знаком «ТК» / «КБ» у этапа.
     const signs = statusMarks(row, { tc: layout.hidden.has("tc_ready"), kit: layout.hidden.has("kit_picked") });
-    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy && !unread?.has(`${row.project}|status`)} canClose={canClose}
+    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={(row as Reordered).shown_stage ?? row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && (!busy || sending) && !unread?.has(`${row.project}|status`)} canClose={canClose}
       tcManual={row.tc_manual} kitManual={row.kit_manual} showBlocker={layout.hidden.has("blocker")}
       api={statusApi} floating onChanged={() => onStatusChanged(row.project, statusWritten.current)} />
       {signs.map((sign) => <i key={sign.key} className={`zg-mark${sign.value ? " on" : ""}${sign.manual ? " manual" : ""}`} role="img"
