@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ApiError } from "./api";
 import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
@@ -79,14 +79,6 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
     || (right.row.decision?.decided_at ?? "").localeCompare(left.row.decision?.decided_at ?? ""));
 }
 
-/** Итог над таблицей: на доработке, сдано после доработки, брак ждёт решения — штуками по всем бракам коробок. */
-export function reworkSummary(rejections: QcRejectionRow[]): { rework: number; rechecking: number; pending: number } {
-  return rejections.reduce((sum, row) => {
-    const counts = pieceCounts(row);
-    return { rework: sum.rework + counts.rework, rechecking: sum.rechecking + counts.rechecking, pending: sum.pending + counts.pending };
-  }, { rework: 0, rechecking: 0, pending: 0 });
-}
-
 export interface ReplaceOption { disposition: QcDisposition; refusal: string; hint: string }
 
 const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание", "Использовать как есть"];
@@ -151,8 +143,13 @@ export function rowActions(entry: ReworkRow, rights: ReworkRights) {
   };
 }
 
+/** Число колонки: ноль — «—», чтобы строку несли ненулевые. */
 const Count = ({ value, tone }: { value: number; tone?: string }) =>
-  value ? <b className={`tabular ${tone ?? ""}`}>{value}</b> : <span className="qcb-zero">0</span>;
+  value ? <b className={`tabular ${tone ?? ""}`}>{value}</b> : <span className="qcb-zero">—</span>;
+
+/** Штуки перед своим действием: «2 шт [Сдать в ОТК…]»; ноль — «—». Одна ячейка и на доске, и в «Моих заданиях». */
+export const PieceCell = ({ value, tone, children }: { value: number; tone?: string; children?: ReactNode }) =>
+  <span className="qcr-cell"><span className="qcr-n tabular">{value ? <><b className={tone}>{value}</b>{"\u00a0"}шт</> : <span className="qcb-zero">—</span>}</span>{children}</span>;
 
 export type ReworkWindowKind = "handin" | "cancel" | "scrap" | "replace" | "pieces";
 type Opened = { kind: ReworkWindowKind; id: string };
@@ -169,7 +166,6 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
   const [opened, setOpened] = useState<(Opened & { entry: ReworkRow }) | null>(null);
   const [done, setDone] = useState("");
   const rows = rejections ? reworkRows(rejections, projects) : [];
-  const summary = reworkSummary(rejections ?? []);
   const rights = { canHandIn, canDecide };
   // Окно держит свежую строку (после обновления доски), а если строки больше нет — последнюю увиденную.
   const current = opened ? rows.find((entry) => entry.row.id === opened.id) ?? opened.entry : null;
@@ -180,16 +176,12 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
   return <>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {done && <p className="success-banner" role="status">{done}</p>}
-    <p className="qcb-rw-sum" aria-label="Итог доработки">
-      <span>{PIECE_WORDS.rework} <b className="tone-warn tabular">{summary.rework}</b> шт</span>
-      <span>{PIECE_WORDS.rechecking} <b className="tone-info tabular">{summary.rechecking}</b> шт</span>
-      <span>{PIECE_WORDS.pending} <b className="tone-danger tabular">{summary.pending}</b> шт — вкладка «Брак — решение»</span>
-    </p>
     <div className="qcb-table qcb-rework"><table aria-label="Доработка брака коробок">
-      {/* «Решение» — последней колонкой: исправляют его редко, а счёт штук на телефоне должен быть виден первым. */}
+      {/* Штуки — перед своим действием, действие — в колонке своего счёта; «Списать» — у «Списано», не рядом с «Сдать».
+          «Решение» — последней: исправляют его редко, а счёт штук на телефоне должен быть виден первым. */}
       <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th><th className="num nw">Забраковано</th>
-        <th className="num">{PIECE_WORDS.rework}</th><th className="num">{PIECE_WORDS.rechecking}</th><th className="num">{PIECE_WORDS.accepted}</th>
-        <th className="num">{PIECE_WORDS.rejected_again}</th><th className="num">{PIECE_WORDS.conceded}</th><th className="num">{PIECE_WORDS.scrapped}</th><th>Решение</th></tr></thead>
+        <th>{PIECE_WORDS.rework}</th><th>{PIECE_WORDS.rechecking}</th><th className="num">{PIECE_WORDS.accepted}</th>
+        <th className="num">{PIECE_WORDS.rejected_again}</th><th className="num">{PIECE_WORDS.conceded}</th><th>{PIECE_WORDS.scrapped}</th><th>Решение</th></tr></thead>
       <tbody>{rejections === null ? <tr className="qcb-empty"><td colSpan={11}>Загрузка…</td></tr>
         : rows.length ? rows.map((entry) => {
           const { row, counts } = entry;
@@ -201,21 +193,22 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td>{entry.project || "—"}</td>
             <td>{entry.kb || "—"}</td>
             <td className="num tabular">{row.rejected}</td>
-            <td className="num cellact" title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
-              <span className="in">
+            <td title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
+              <PieceCell value={counts.rework} tone="tone-warn">
                 {row.by_items && <span className="muted qcr-elsewhere">{BY_ITEMS_NOTE}</span>}
-                {can.handIn && <button type="button" className="primary small" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать…</button>}
-                {can.scrap && <button type="button" className="secondary danger small" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать…</button>}
-                <Count value={counts.rework} tone="tone-warn" /></span></td>
-            <td className="num cellact"><span className="in">
-              {can.cancel && <button type="button" className="secondary small" title="Отменить сдачу после доработки" onClick={stop(() => open("cancel", entry))}>Отменить…</button>}
-              <Count value={counts.rechecking} tone="tone-info" /></span></td>
+                {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать в ОТК…</button>}
+              </PieceCell></td>
+            <td><PieceCell value={counts.rechecking} tone="tone-info">
+              {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" title="Отменить сдачу после доработки" onClick={stop(() => open("cancel", entry))}>Отменить сдачу…</button>}
+            </PieceCell></td>
             <td className="num"><Count value={counts.accepted} tone="tone-ok" /></td>
             <td className="num"><Count value={counts.rejected_again} tone="tone-danger" /></td>
             <td className="num"><Count value={counts.conceded} tone="tone-ok" /></td>
-            <td className="num"><Count value={counts.scrapped + counts.use_as_is} tone="tone-danger" /></td>
+            <td><PieceCell value={counts.scrapped + counts.use_as_is} tone="tone-danger">
+              {can.scrap && <button type="button" className="secondary danger small" aria-haspopup="dialog" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать остаток…</button>}
+            </PieceCell></td>
             <td className="decision"><span className="in">{row.decision?.disposition}
-              {can.replace && <button type="button" className="secondary small" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
+              {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
           </tr>;
         }) : <tr className="qcb-empty"><td colSpan={11}><b>Доработки по браку коробок нет</b>
           Здесь будут штуки, которые ОТК забраковал коробкой и отправил «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
@@ -317,12 +310,14 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [scan, setScan] = useState("");
   const [scanNote, setScanNote] = useState("");
+  const rows = useRef(new Map<string, HTMLTableRowElement>());
   const chosen = list.filter((piece) => picked.has(piece.serial_id));
   const rest = list.length - chosen.length;
   const toggle = (id: string) => setPicked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   function scanned() {
     const piece = matchPiece(list, scan);
-    if (piece) { setPicked((current) => new Set(current).add(piece.serial_id)); setScan(""); setScanNote(""); }
+    if (piece) { setPicked((current) => new Set(current).add(piece.serial_id)); setScan(""); setScanNote("");
+      rows.current.get(piece.serial_id)?.scrollIntoView?.({ block: "nearest" }); }
     else setScanNote(`«${scan.trim()}» — не на доработке по браку ${label(entry)}`);
   }
   const title = "Сдать после доработки";
@@ -340,18 +335,18 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && <>
-        <p className="qcr-what">Отметьте изделия, которые вернулись с доработки. {PIECE_WORDS.rework} <b className="tabular">{list.length}</b> шт.</p>
+        <p className="qcr-what">Отметьте изделия, которые вернулись с доработки. {PIECE_WORDS.rework} <b className="tabular">{list.length}</b>{"\u00a0"}шт.</p>
         {what(entry) && <p className="qcr-what-sub muted">Брак: {what(entry)}</p>}
-        {list.length > 0 && <label className="qcr-scan">Скан<input name="rework-scan" autoComplete="off" value={scan} disabled={busy}
-          placeholder="Отсканируйте номер — изделие отметится в списке" aria-label="Скан номера изделия"
+        {list.length > 0 && <label className="qcr-scan">Скан<input name="rework-scan" autoComplete="off" spellCheck={false} value={scan} disabled={busy}
+          placeholder="Отсканируйте номер изделия…" aria-label="Скан номера изделия"
           onChange={(event) => { setScan(event.target.value); setScanNote(""); }}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); scanned(); } }} /></label>}
         {scanNote && <p className="tone-danger qcr-note" role="alert">{scanNote}</p>}
-        {list.length ? <div className="qcr-picks"><table aria-label="Изделия на доработке">
+        {list.length ? <div className="qcr-picks qcr-tick"><table aria-label="Изделия на доработке">
           <thead><tr><th className="chk"><input type="checkbox" aria-label="Отметить все" disabled={busy} checked={chosen.length === list.length}
             onChange={(event) => setPicked(event.target.checked ? new Set(list.map((piece) => piece.serial_id)) : new Set())} /></th>
             <th>Изделие</th><th>На доработке с</th></tr></thead>
-          <tbody>{list.map((piece) => <tr key={piece.serial_id} className={picked.has(piece.serial_id) ? "on" : undefined} onClick={() => !busy && toggle(piece.serial_id)}>
+          <tbody>{list.map((piece) => <tr key={piece.serial_id} ref={(node) => { if (node) rows.current.set(piece.serial_id, node); else rows.current.delete(piece.serial_id); }} className={picked.has(piece.serial_id) ? "on" : undefined} onClick={() => !busy && toggle(piece.serial_id)}>
             <td className="chk"><input type="checkbox" aria-label={piece.number} disabled={busy} checked={picked.has(piece.serial_id)}
               onClick={(event) => event.stopPropagation()} onChange={() => toggle(piece.serial_id)} /></td>
             <td className="tabular"><b>{piece.number}</b></td><td className="tabular">{formatMoment(piece.released_at) || "—"}</td>
@@ -360,8 +355,8 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
       </>}
       <div className="qcr-foot">
         <span className="left" role="status">{!chosen.length ? "Отметьте изделия, которые сдаются в ОТК"
-          : <>Сдаётся <b className="tabular">{chosen.length}</b> из <b className="tabular">{list.length}</b> шт — {rest
-            ? <><b className="tabular tone-warn">{rest}</b> шт останется на доработке</> : "на доработке ничего не останется"}</>}</span>
+          : <>Сдаётся <b className="tabular">{chosen.length}</b> из <b className="tabular">{list.length}</b>{"\u00a0"}шт — {rest
+            ? <><b className="tabular tone-warn">{rest}</b>{"\u00a0"}шт останется на доработке</> : "на доработке ничего не останется"}</>}</span>
         <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
         <button type="submit" className="primary small" disabled={busy || !chosen.length || !pieces}>{busy ? "Сдаю…" : chosen.length ? `Сдать ${chosen.length} шт в ОТК` : "Сдать в ОТК"}</button>
       </div>
@@ -431,7 +426,7 @@ function ScrapWindow({ entry, pieces, loadError, busy, error, close, run }: Wind
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && (list.length
-        ? <p className="qcr-what">{PIECE_WORDS.rework} <b className="tabular">{list.length}</b> шт — будут списаны: <span className="tabular">{list.map((piece) => piece.number).join(", ")}</span></p>
+        ? <p className="qcr-what">{PIECE_WORDS.rework} <b className="tabular">{list.length}</b>{"\u00a0"}шт — будут списаны: <span className="tabular">{list.map((piece) => piece.number).join(", ")}</span></p>
         : <p className="empty">На доработке по этому браку изделий нет — списывать нечего.</p>)}
       <label>Почему списывается<input name="scrap-reason" autoComplete="off" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
       <div className="form-actions">
@@ -465,7 +460,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
       {error && <div className="error-banner" role="alert">{error}</div>}
       {decision && <p className="qcr-fact">Сейчас: <b>{decision.disposition}</b>{decision.act_reference && <> · акт <b>{decision.act_reference}</b></>}
         {decision.decided_by && ` · ${decision.decided_by}`}{decision.decided_at && ` · ${formatMoment(decision.decided_at)}`}</p>}
-      <p className="qcr-fact">Забраковано <b className="tabular">{entry.row.rejected}</b> шт{parts.length ? `: ${parts.join(" · ")}` : ""}</p>
+      <p className="qcr-fact">Забраковано <b className="tabular">{entry.row.rejected}</b>{"\u00a0"}шт{parts.length ? `: ${parts.join(" · ")}` : ""}</p>
       <fieldset className="qc-dispositions qcd-options">
         <legend>Новое решение</legend>
         {options.map((option) => <div key={option.disposition} className="qcd-option">

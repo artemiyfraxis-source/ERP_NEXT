@@ -389,3 +389,32 @@ it("names the missing band of a set norm instead of asking for a field", async (
   expect(screen.getByText(/в норме КСВН ЭТК нет полосы замера/)).toBeInTheDocument();
   expect(screen.queryByText(/Укажите полосу/)).not.toBeInTheDocument();
 });
+
+// Коробка после доработки у КБ по изделиям (повторное ревью T2): её видно в окне КБ, а «Принять партию» её штуки не считает.
+it("shows the rework box of a КБ accepted by items and leaves its pieces out of «Принять партию»", async () => {
+  const task = { id: "t4", number: "ПЗ-0412", project: "831К.", item: "831К..КБ4", name: "", quantity: 6 };
+  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T09:00:00+03:00",
+    items: [], vswr: null, box: { id: key, code, number: key, available, rework_of } }) as unknown as QcBoard["groups"][number];
+  const boxPane = vi.fn((entry: { key: string }) => <p>приёмка {entry.key}</p>);
+  const groups = [group("box:r", "831К·КБ4·R", "2", ["Б-0047"]), group("box:plain", "831К·КБ4·Б", "1", [])];
+  const props = { board: board({ groups }), boxPane, project: project([kb({ counts: counts({ items: 6, waiting: 5, accepted: 1 }) })]) };
+  show(props);
+  const boxes = await screen.findByRole("table", { name: "Коробки КБ4" });
+  expect(within(boxes).getAllByRole("row")).toHaveLength(2);   // только коробка после доработки, не обычная
+  expect(within(boxes).getByRole("row", { name: /831К·КБ4·R/ })).toHaveTextContent("ждёт ОТК");
+  expect(await table()).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять партию · 3 шт" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3"));
+  fireEvent.click(within(boxes).getByRole("row", { name: /831К·КБ4·R/ }));
+  expect(screen.getByText("приёмка box:r")).toBeInTheDocument();
+  expect(screen.queryByTestId("pane")).toBeNull();
+});
+
+it("offers no «Принять партию» when everything that waits lies in the rework box, and opens that box", async () => {
+  vi.mocked(qualityApi.task).mockResolvedValue(card([row(1, "accepted"), row(2, "idle")]));
+  const group = { key: "box:r", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: null, items: [], vswr: null,
+    box: { id: "r", code: "R-1", number: "1", available: "1", rework_of: ["Б-0047"] } } as unknown as QcBoard["groups"][number];
+  show({ board: board({ groups: [group] }), boxPane: (entry) => <p>приёмка {entry.key}</p>, project: project([kb({ counts: counts({ items: 6, waiting: 1, accepted: 5 }) })]) });
+  expect(await screen.findByText("приёмка box:r")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Принять партию/ })).toBeNull();
+});

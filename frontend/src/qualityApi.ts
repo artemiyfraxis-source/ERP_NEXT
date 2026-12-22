@@ -60,7 +60,8 @@ export interface QcBoardGroup {
   handed_at: string | null;
   vswr: QcVswrProgress | null;
   items: QcBoardItem[];
-  box?: ProductionBox;
+  /** `rework_of` — браки коробок, штуки которых сданы сюда после доработки (коробка R); у обычной коробки пусто. */
+  box?: ProductionBox & { rework_of?: string[] };
   defect?: { id: string; number: string; version: number; quantity: number; character: string; description: string; operator: string };
   /** `inspector` — контролёр приёмки коробки («Кто зафиксировал»). */
   rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; inspector?: string; box: string };

@@ -351,7 +351,7 @@ export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, acc
 }
 
 export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done, embedded = false }: {
-  box: ProductionBox;
+  box: NonNullable<QcBoardGroup["box"]>;
   task: Pick<ProductionTask, "project" | "name"> | null | undefined;
   instruments: ProductionInstrument[];
   busy: boolean;
@@ -437,7 +437,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
     }
   }
   // Коробка после доработки брака коробки (шаг T2): «вернуть» её нельзя — сдачу отменяют, изделия снова «На доработке».
-  const reworkOf = (box as ProductionBox & { rework_of?: string[] }).rework_of ?? [];
+  const reworkOf = box.rework_of ?? [];
   const returnWord = reworkOf.length ? "Отменить сдачу после доработки" : "Вернуть монтажнику";
   async function sendBack() {
     const reason = returnReason.trim();

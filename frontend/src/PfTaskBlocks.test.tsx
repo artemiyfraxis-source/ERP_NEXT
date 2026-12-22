@@ -39,10 +39,10 @@ it("shows one row per position — a box reject and a single item — each value
   const calls = serve(() => ({ items: [single], box_rework: [listed({ pieces: { rework: 2, rechecking: 1 } })] }));
   render(<MyRework refresh={1} />);
   expect(await screen.findByRole("heading", { name: "На доработке · 3 шт" })).toBeInTheDocument();
-  expect(screen.getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Проект", "КБ", "Брак", "Изделие", "Что доработать", "На доработке, шт", "Ждёт ОТК, шт"]);
-  const texts = (name: string) => within(screen.getByRole("row", { name })).getAllByRole("cell").map((node) => node.textContent);
-  expect(texts("Брак Б-0047")).toEqual(["831К", "КБ4", "Б-0047", "—", "у разъёма X2", "Сдать после доработки…2", "Отменить сдачу…1"]);
-  expect(texts("Изделие FRX.713К.КБ3.1")).toEqual(["713К", "КБ3", "—", "FRX.713К.КБ3.1", "Скол", "Сдать после доработки1", "0"]);
+  expect(screen.getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Проект", "КБ", "Брак", "Изделие", "Что доработать", "На доработке", "Ждёт ОТК"]);
+  const texts = (name: string) => within(screen.getByRole("row", { name })).getAllByRole("cell").map((node) => node.textContent?.replace(/\u00a0/g, " "));
+  expect(texts("Брак Б-0047")).toEqual(["831К", "КБ4", "Б-0047", "—", "у разъёма X2", "2 штСдать после доработки…", "1 штОтменить сдачу…"]);
+  expect(texts("Изделие FRX.713К.КБ3.1")).toEqual(["713К", "КБ3", "—", "FRX.713К.КБ3.1", "Скол", "1 штСдать после доработки", "—"]);
   expect(calls.map((call) => call.path)).toEqual([REWORK]);
 });
 

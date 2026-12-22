@@ -375,14 +375,14 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         const sum = (field: "good" | "defects") => rows.reduce((total, row) => total + (Number(row[field]) || 0), 0);
         return <tr key={item.key} className="mo-row done" onClick={open}>
           <td className="mo-col-time">—</td>{title}<td className="mo-col-kb">{group.project}</td>
-          <td className="mo-col-qty">{sum("good")}</td><td className="mo-col-qty">{sum("defects") || "—"}</td>
+          <td className="mo-col-qty" data-label="Сдано годных, шт">{sum("good")}</td><td className="mo-col-qty" data-label="Брак, шт">{sum("defects") || "—"}</td>
         </tr>;
       }
       return <tr key={item.key} className={`mo-row${late ? " late" : ""}${done ? " done" : ""}`} onClick={open}>
         <td className="mo-col-time">{clockOf(group.planned_start)}{noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
         {title}
         <td className="mo-col-kb">{group.project}</td>
-        <td className="mo-col-qty">{done ? "—" : left}</td>
+        <td className="mo-col-qty" data-label="Осталось, шт">{done ? "—" : left}</td>
         <td className={`mo-col-state ${state.tone}`}><span className="mo-state-text">{state.text}</span></td>
         <td className="mo-col-act">{startable(item) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => {
           event.stopPropagation();
@@ -399,7 +399,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       // Время — факт «закончил» доли, с датой (обход 17.12, MYOPS-17: показывалось начало плана 08.12 без даты).
       return <tr key={item.key} className="mo-row done" onClick={open}>
         <td className="mo-col-time">{momentOf(job.share?.finished_at ?? lastHandedAt(job.operation))}</td>{title}<td className="mo-col-kb">{taskItemLabel(job.task)}</td>
-        <td className="mo-col-qty">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty">{defect || "—"}</td>
+        <td className="mo-col-qty" data-label="Сдано годных, шт">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty" data-label="Брак, шт">{defect || "—"}</td>
       </tr>;
     }
     const stateText = stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? "";
@@ -407,7 +407,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       <td className="mo-col-time">{clockOf(job.plannedStart)}{job.noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
       {title}
       <td className="mo-col-kb">{taskItemLabel(job.task)}</td>
-      <td className="mo-col-qty">{job.done ? "—" : job.left}</td>
+      <td className="mo-col-qty" data-label="Осталось, шт">{job.done ? "—" : job.left}</td>
       {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). Длинная
           причина — не больше двух строк, целиком — в подсказке и в окне ЭТК (MYOPS-10). */}
       <td className={`mo-col-state ${stopped ? "tone-warn" : session && !job.running && job.state?.tone === "tone-ok" ? "tone-neutral" : job.state?.tone ?? ""}`}>

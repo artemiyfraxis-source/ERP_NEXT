@@ -97,7 +97,6 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 }
 @media (max-width: 700px) {
   .mo-now { grid-template-columns: 1fr; }
-  .mo-table .mo-col-kb, .mo-table thead th:nth-child(3) { display: none; }
 }
 @media (pointer: coarse) {
   .mo-table button, .win-foot button, .dwn-window button, .dwn-window input, .mw-correct input, .mw-correct select { min-height: 44px; }
@@ -238,3 +237,15 @@ table.mo-table { table-layout: fixed; }
 /* Строка действий окна сдачи (обход 17.12): подсказка сжимается и переносится сама, «Отмена» и «Сдать» — вместе справа. */
 .mw-foot .win-why { flex: 1 1 0; min-width: 0; text-align: right; }
 .mw-foot > button { flex: none; }
+/* Телефон (22.12): колонки фиксированной ширины не оставляли операции места — «Операция» шла по букве в строку. Строка —
+   карточка: время слева, операция, КБ, штуки с подписью и состояние друг под другом, «Начать» справа. */
+@media (max-width: 700px) {
+  table.mo-table, .mo-table tbody, .mo-table .mo-day-row, .mo-table .mo-day-row th { display: block; }
+  .mo-table thead { display: none; }
+  .mo-table tr.mo-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--border); }
+  .mo-table tr.mo-row:last-child { border-bottom: 0; }
+  .mo-table tr.mo-row td { display: block; grid-column: 2; width: auto; height: auto; padding: 0; border: 0; text-align: left; }
+  .mo-table tr.mo-row td.mo-col-time { grid-column: 1; grid-row: 1 / span 4; padding-left: 12px; white-space: normal; }
+  .mo-table tr.mo-row td.mo-col-act { grid-column: 3; grid-row: 1 / span 4; align-self: center; }
+  .mo-table tr.mo-row td.mo-col-qty::before { content: attr(data-label) ": "; font-weight: 400; color: var(--muted-foreground); }
+}

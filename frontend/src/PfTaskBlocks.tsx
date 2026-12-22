@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ReworkWindow, reworkRowOfCard, rowActions, type ReworkRow, type ReworkWindowKind } from "./QcRework";
+import { PieceCell, ReworkWindow, reworkRowOfCard, rowActions, type ReworkRow, type ReworkWindowKind } from "./QcRework";
 import { ApiError, productionApi, type ProductionBox, type ProductionOperation, type ProjectTechcard } from "./api";
 import { parseDefects } from "./etkOperation";
 import { etkOpRuns } from "./etkRoute";
@@ -95,7 +95,7 @@ export function MyRework({ refresh, readOnly = false }: { refresh: unknown; read
     {handed && <div className="success-banner" role="status">{handed}</div>}
     {(withItems || withRejects) && <table aria-label="Доработка от ОТК">
       <thead><tr><th>Проект</th><th>КБ</th>{withRejects && <th>Брак</th>}{withItems && <th>Изделие</th>}<th className="rw-why">Что доработать</th>
-        <th className="num">На доработке, шт</th>{withRejects && <th className="num">Ждёт ОТК, шт</th>}</tr></thead>
+        <th>На доработке</th>{withRejects && <th>Ждёт ОТК</th>}</tr></thead>
       <tbody>
         {boxes.map((entry) => {
           const can = rowActions(entry, { canHandIn: !readOnly, canDecide: false });
@@ -104,21 +104,19 @@ export function MyRework({ refresh, readOnly = false }: { refresh: unknown; read
           return <tr key={entry.row.id} aria-label={`Брак ${number}`}>
             {cell("Проект", entry.project)}{cell("КБ", entry.kb)}{cell("Брак", number, "rw-no")}{withItems && cell("Изделие", "", "rw-no")}
             {cell("Что доработать", entry.row.defect_description, "rw-why")}
-            <td data-label="На доработке, шт" className={`num${entry.counts.rework ? "" : " rw-zero"}`}><span className="rw-cell">
-              {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}
-              <b>{entry.counts.rework}</b></span></td>
-            <td data-label="Ждёт ОТК, шт" className={`num${entry.counts.rechecking ? "" : " rw-zero"}`}><span className="rw-cell">
-              {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}
-              <b>{entry.counts.rechecking}</b></span></td>
+            <td data-label="На доработке" className={entry.counts.rework ? "" : "rw-zero"}><PieceCell value={entry.counts.rework} tone="tone-warn">
+              {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}</PieceCell></td>
+            <td data-label="Ждёт ОТК" className={entry.counts.rechecking ? "" : "rw-zero"}><PieceCell value={entry.counts.rechecking} tone="tone-info">
+              {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}</PieceCell></td>
           </tr>;
         })}
         {items.map((item) => <tr key={item.serial_id} aria-label={`Изделие ${item.number}`}>
           {cell("Проект", item.project ?? "")}{cell("КБ", item.item_index?.split(".").pop() ?? "")}{withRejects && cell("Брак", "", "rw-no")}{cell("Изделие", item.number, "rw-no")}
           {cell("Что доработать", item.reason || "причину спросите у ОТК", "rw-why")}
-          <td data-label="На доработке, шт" className="num"><span className="rw-cell">
+          <td data-label="На доработке"><PieceCell value={1} tone="tone-warn">
             {!readOnly && <button type="button" className="primary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
-              onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>}<b>1</b></span></td>
-          {withRejects && <td data-label="Ждёт ОТК, шт" className="num rw-zero"><span className="rw-cell"><b>0</b></span></td>}
+              onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>}</PieceCell></td>
+          {withRejects && <td data-label="Ждёт ОТК" className="rw-zero"><PieceCell value={0} /></td>}
         </tr>)}
       </tbody>
     </table>}

@@ -230,7 +230,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   }, [kb?.task_id, signature, refresh, serialKb]);
 
   const card = kb && serialKb ? cards[kb.task_id] : undefined;
-  const waitingBoxes = kb?.batch ? board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id) : [];
+  // КБ партией — все ждущие коробки; КБ по изделиям — только коробки после доработки: их штуки ОТК принимает коробкой.
+  const waitingBoxes = kb ? board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id && (kb.batch || Boolean(group.box?.rework_of?.length))) : [];
   const history = kb?.batch ? (board.batch_history ?? []).filter((entry) => entry.task_id === kb.task_id)
     .sort((left, right) => right.inspected_at.localeCompare(left.inspected_at)) : [];
 
@@ -247,10 +248,13 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
       else setPicked(null);
       return;
     }
+    if (picked?.kind === "box" && waitingBoxes.some((group) => group.key === picked.key)) return;
     if (!card) return;
     if (picked?.kind === "serial" && card.items.some((item) => item.serial_id === picked.id)) return;
     const rows = [...card.items].sort((left, right) => left.position - right.position);
-    const next = rows.find((item) => WAITING.has(item.state)) ?? rows.find((item) => item.state !== "idle") ?? rows[0];
+    const waitingRow = rows.find((item) => WAITING.has(item.state));
+    if (!waitingRow && waitingBoxes[0]) { setPicked({ kind: "box", key: waitingBoxes[0].key }); return; }
+    const next = waitingRow ?? rows.find((item) => item.state !== "idle") ?? rows[0];
     setPicked(next ? { kind: "serial", id: next.serial_id } : null);
   }, [kb?.task_id, card, board]);
 
@@ -312,7 +316,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     </div>;
   }
 
-  const waiting = kb?.counts.waiting ?? 0;
+  // «Принять партию» — изделия по номерам: штуки в коробке после доработки ждут ОТК, но принимают их коробкой.
+  const waiting = Math.max(0, (kb?.counts.waiting ?? 0) - (kb?.batch ? 0 : waitingBoxes.reduce((sum, group) => sum + (Number(group.box?.available) || 0), 0)));
   // «Загрузить замеры…» — только КБ, чья ЭТК велит мерить КСВН («не проверять» — кнопки нет) и чья норма судит файл: без
   // нормы или без её полосы окно было тупиком (повторный обход 10.12.2026) — кнопка неактивна, причина и ссылка на ЭТК под ней.
   const vswrFiles = Boolean(canQuality && serialKb && kb && kb.vswr_mode !== "none");
@@ -356,6 +361,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
           {filesRefusal && <p className="warning-inline qcwp-files-why" id="qcwp-files-why">Замеры файлами не загружаются: {filesRefusal}.{" "}
             <a className="link-button" href={etkHref(project.project)} target="_blank" rel="noopener">Открыть ЭТК {kb.kb}</a></p>}
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
+          {kb && !kb.batch && waitingBoxes.length > 0 && <div className="qcwp-after qcp-table">
+            <h3>Сдано после доработки — ждёт ОТК</h3>
+            <BatchTable kb={kb} waiting={waitingBoxes} history={[]} picked={picked} onPick={userPick} />
+          </div>}
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
               : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={userPick} />

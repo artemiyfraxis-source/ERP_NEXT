@@ -141,16 +141,19 @@
 .qc-reject .qc-dispositions label { justify-content: flex-start; text-align: left; flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 
 
-/* Доска, вкладка «Доработка» (шаг T3 22.12.2026): итог штуками, строка на брак коробки, действие — в ячейке своего счёта. */
-.qcb-rw-sum { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; font-size: 13px; color: var(--muted-foreground); }
-.qcb-rw-sum b { font-size: 14px; }
-.qcb-table.qcb-rework { overflow-x: auto; }
+/* Доска, вкладка «Доработка» (шаг T3 22.12.2026): строка на брак коробки, действие — в ячейке своего счёта.
+   Таблица — по содержимому (как `.ship-lines-compact`): на 27" число и его действие рядом, остаток строки пуст. */
+.qcb-table.qcb-rework { width: fit-content; max-width: 100%; overflow-x: auto; }
+.qcb-table.qcb-rework table { width: max-content; max-width: 100%; }
+.qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 16px; }
 .qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
 .qcb-rework th.nw { white-space: nowrap; }
 .qcb-rework td.decision { white-space: normal; }
 .qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
-.qcb-rework td.cellact { text-align: right; }
-.qcb-rework td.cellact .in { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+/* «2 шт [действие]»: число и единица — слева, на одном месте во всех строках, действие сразу за ними. */
+.qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
+.qcr-cell .qcr-n { flex: none; min-width: 40px; white-space: nowrap; }
+.qcr-cell button { flex: none; white-space: nowrap; }
 .qcb-rework tr.quiet > td { color: var(--muted-foreground); }
 .qcb-rework .qcr-elsewhere { font-size: 12px; }
 @media (max-width: 640px) { .qcb-rework th:first-child, .qcb-rework td:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
@@ -164,8 +167,13 @@
 .qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
 .qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcr-picks input[type=checkbox] { width: auto; margin: 0; }
-.qcr-picks tbody tr { cursor: default; }
-.qcr-picks tr.on > td { background: var(--sheet-dirty); }
+/* Отметка изделий пальцем: нажимается вся строка, галочка — 24 px. */
+.qcr-tick th.chk, .qcr-tick td.chk { width: 44px; line-height: 0; }
+.qcr-tick input[type=checkbox] { width: 24px; height: 24px; min-height: 0; accent-color: var(--primary); cursor: pointer; }
+.qcr-tick td { height: 40px; }
+.qcr-tick tbody tr { cursor: pointer; touch-action: manipulation; }
+.qcr-tick tbody tr:hover > td { background: var(--sheet-selected); }
+.qcr-picks tbody tr.on > td { background: var(--sheet-dirty); }
 .qc-reject label.qcr-scan { flex-direction: row; align-items: center; gap: 8px; }
 .qcr-scan input { flex: 1; max-width: 420px; height: 32px; }
 .qcr-note { margin: 0; font-size: 13px; }
@@ -194,35 +202,44 @@
   .qcr-boxes td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); }
   .qcr-boxes td.act button { flex: 1; min-height: 44px; }
 }
-/* Планшет 1024: таблица «Доработка» помещается целиком, вместе с «Исправить…». */
-@media (max-width: 1100px) { .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; } }
-@media (pointer: coarse) { .qcr-picks td { height: 44px; } }
+/* Ноутбук и планшет: таблица «Доработка» помещается целиком, вместе с «Исправить…», — подпись кнопки в две строки. */
+@media (max-width: 1700px) {
+  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 6px; padding-right: 6px; }
+  .qcb-rework .qcr-cell { gap: 8px; }
+  .qcb-rework .qcr-cell .qcr-n { min-width: 32px; }
+  .qcb-rework .qcr-cell button { width: min-content; min-width: 72px; margin: 2px 0; padding: 1px 8px; line-height: 16px; white-space: normal; }
+}
+@media (max-width: 1100px) {
+  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
+  .qcb-rework .qcr-cell, .qcb-rework td.decision .in { gap: 4px; }
+}
+@media (pointer: coarse) { .qcr-picks td { height: 48px; } }
 
 /* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок.
    Селекторы — без `:is()`: сборка дублирует его как `:-webkit-any()`, у того вес класса, и правила телефона ниже проигрывали. */
-.mo-rework { min-width: 0; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.mo-rework { width: fit-content; min-width: 0; max-width: 100%; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--card); overflow: hidden; }
 .mo-rework > h2 { margin: 0; padding: 8px 12px; font-size: 16px; font-weight: 600; background: var(--warn-soft); border-bottom: 1px solid var(--warn-border); }
-.mo-rework > h2 b { color: var(--tone-warn); font-variant-numeric: tabular-nums; }
-.mo-rework table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mo-rework > h2 b { white-space: nowrap; color: var(--tone-warn); font-variant-numeric: tabular-nums; }
+/* Итог и ошибка не растягивают блок — ширину задаёт таблица. */
+.mo-rework > .success-banner, .mo-rework > .error-banner { width: 0; min-width: 100%; margin: 0; border-radius: 0; }
+.mo-rework table { width: max-content; min-width: 100%; max-width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .mo-rework th { padding: 6px 12px; font-size: 12px; font-weight: 500; text-align: left; color: var(--table-head-fg); background: var(--table-head); border-bottom: 1px solid var(--border); }
 .mo-rework td { height: 44px; padding: 4px 12px; white-space: normal; border-bottom: 1px solid var(--border); }
 .mo-rework tbody tr:last-child td { border-bottom: 0; }
-.mo-rework th.num, .mo-rework td.num { text-align: right; white-space: nowrap; }
 .mo-rework .rw-no { font-weight: 600; white-space: nowrap; }
-.mo-rework .rw-why { width: 30%; overflow-wrap: anywhere; }
-.mo-rework .rw-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 12px; }
-.mo-rework .rw-cell b { min-width: 2ch; }
-@media (max-width: 1100px) { .mo-rework th, .mo-rework td { padding-left: 8px; padding-right: 8px; } .mo-rework .rw-why { width: 20%; } }
+.mo-rework td.rw-why { max-width: 420px; overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .mo-rework th, .mo-rework td { padding-left: 8px; padding-right: 8px; } }
 @media (max-width: 760px) {
   .mo-rework thead { display: none; }
   .mo-rework table, .mo-rework tbody, .mo-rework tr, .mo-rework td { display: block; width: auto; }
   .mo-rework tbody tr { padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .mo-rework tbody tr:last-child { border-bottom: 0; }
-  .mo-rework td, .mo-rework td.num, .mo-rework .rw-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: auto; height: auto; padding: 4px 0; border: 0; text-align: left; white-space: normal; }
+  .mo-rework { width: auto; }
+  .mo-rework td, .mo-rework td.rw-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: auto; max-width: none; height: auto; padding: 4px 0; border: 0; text-align: left; white-space: normal; }
   .mo-rework td::before { content: attr(data-label); color: var(--muted-foreground); font-size: 13px; }
   .mo-rework td.rw-none, .mo-rework td.rw-zero { display: none; }
-  .mo-rework .rw-cell { flex: 1 1 100%; justify-content: space-between; flex-direction: row-reverse; }
-  .mo-rework .rw-cell button { flex: 1; min-height: 44px; }
+  .mo-rework .qcr-cell { flex: 1 1 100%; }
+  .mo-rework .qcr-cell button { flex: 1; min-height: 44px; }
 }
 @media (pointer: coarse) { .mo-rework button { min-height: 44px; } }
 
@@ -502,6 +519,10 @@
 .qcwp-scan-note { margin: 0; padding: 6px 12px; font-size: 13px; }
 .qcwp-table { flex: 1; min-height: 0; overflow: auto; border: 0; border-radius: 0; }
 .qcwp-table table { width: 100%; }
+/* Коробки после доработки у КБ по изделиям — над таблицей изделий, той же таблицей коробок. */
+.qcwp-after { flex: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.qcwp-after h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; background: var(--warn-soft); }
+.qcwp-after tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
 .qcwp-table tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
 .qcwp-table tr[aria-selected="true"] > td:first-child { box-shadow: inset 3px 0 var(--primary); }
 .qcwp .qcp-table col.c-serial { width: 172px; }
