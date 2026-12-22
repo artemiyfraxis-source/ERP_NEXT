@@ -31,13 +31,15 @@ import re
 from types import ModuleType
 from typing import Any
 
-from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards
+from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_live import VIEW_KEYS, stamp_templates
+from .etk_wording import end_letters_of
 from .operation_cards import OperationCardTemplate
 from .project_cards import (
-    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_operation_identity, migrated_overrides,
+    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_hand_edit, hand_edit_letter_warnings,
+    migrated_overrides,
 )
 
 NO_INPUTS = "no_inputs"
@@ -48,8 +50,10 @@ ROUTE_NOT_APPLIED = "route_not_applied"
 THERMAL_OVERRIDE = "thermal_override"
 NO_INPUTS_MESSAGE = "нет входных данных для пересборки"
 
-# The modules whose code decides what `build_etk` and `stamp_templates` give.
-_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards, pf_split, route_domain)
+# The modules whose code decides what `build_etk` and `stamp_templates` give (`etk_wording` — the step words and the
+# wire-end letters of a card with `endLetters`, 22.12.2026).
+_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
+                    route_domain)
 # The modules outside techcards whose code decides what the build gets (the references enrichment: `techcard_build`, the
 # wire lookup and the section rules — review #1452). They register themselves (`register_builder_modules`): this module
 # may not import them across the module boundary.
@@ -172,6 +176,7 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
     operations = list(document["operations"])
     index_by_key = {_key(op): index for index, op in enumerate(operations)}
     versions = (document.get("source") or {}).get("templates") or {}
+    kept: list[int] = []
     for key, edit in edits.items():
         edited = edit.get("operation") if isinstance(edit, Mapping) else None
         index = index_by_key.get(resolved_operation_key(key, document))
@@ -192,11 +197,15 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
         if base_version and template_id in versions and versions[template_id] != base_version:
             conflicts.append(_conflict(
                 TEMPLATE_CHANGED, "шаблон операции изменился после правки технолога — правка оставлена как была", key))
-        operations[index] = with_operation_identity(
-            {name: value for name, value in edited.items() if name not in VIEW_KEYS}, base)
+        operations[index] = with_hand_edit({name: value for name, value in edited.items() if name not in VIEW_KEYS}, base)
+        kept.append(index)
+        previous = (edited.get("fields") or {}).get("shrinkRequirements") if isinstance(edited.get("fields"), Mapping) else None
+        if previous and isinstance(operations[index].get("fields"), dict):
+            operations[index]["fields"]["shrinkRequirements"] = deepcopy(previous)  # what the edited steps were written with
         if etk_heat_shrink.refresh_override(operations[index], base):
             conflicts.append(_conflict(THERMAL_OVERRIDE, etk_heat_shrink.THERMAL_REVIEW, key))
-    return {**document, "operations": operations}
+    left = hand_edit_letter_warnings(operations, sorted(kept))
+    return {**document, "operations": operations, **({"warnings": [*(document.get("warnings") or []), *left]} if left else {})}
 
 
 def _apply_route(document: dict[str, Any], stored: object, conflicts: list[dict[str, str]]) -> dict[str, Any]:
@@ -421,6 +430,14 @@ def _times_differ(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
     value (older documents) or the same number written otherwise («6.00» / «6») is no change."""
     left, right = _times_parts(old), _times_parts(new)
     return any(left[key] != right[key] for key in left.keys() & right.keys())
+
+
+def header_time_diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The header time of an operation where `document_diff` is silent on purpose (rows per batch the same, no norm brought in)."""
+    left, right = _time_text(old), _time_text(new)
+    if left == right or _rows(old.get("time")) != _rows(new.get("time")):
+        return []
+    return [{"operation_key": _key(new) or "", "label": _label(new), "field": TIME_FIELD, "old": left, "new": right}]
 
 
 def _step_list(card: object) -> list[str]:
@@ -653,6 +670,15 @@ def document_norm_line(document: Mapping[str, Any] | None,
     return line
 
 
+END_LETTERS_FIELD = "Буквы концов"
+
+
+def _end_letters_text(document: Mapping[str, Any] | None) -> str:
+    """«А/Б» — the card names its ends by `endLetters`; «А/В» — the old letters."""
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    return "А/Б" if end_letters_of(config if isinstance(config, Mapping) else None) else "А/В"
+
+
 def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *,
                   norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> list[dict[str, str]]:
     """What differs between two documents of one card: [{operation_key, label, field, old, new}], `field` in Russian.
@@ -705,6 +731,10 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
     left, right = _route_text(old or {}), _route_text(new or {})
     if left != right:
         changes.append({"operation_key": "", "label": "Схема ПФ", "field": "Схема ПФ", "old": left, "new": right})
+    letters_old, letters_new = _end_letters_text(old), _end_letters_text(new)
+    if letters_old != letters_new:
+        # A card moved to the letters А/Б (or back): named once, whatever its steps say.
+        changes.append({"operation_key": "", "label": "Карта", "field": END_LETTERS_FIELD, "old": letters_old, "new": letters_new})
     warnings_old = _text((old or {}).get("warnings"))
     warnings_new = _text((new or {}).get("warnings"))
     if warnings_old != warnings_new:
@@ -728,12 +758,15 @@ def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> 
         if op_old is None:
             continue
         name = lambda op: _text((op.get("card") or {}).get("name") if isinstance(op.get("card"), Mapping) else "")  # noqa: E731
-        for read in (lambda op: _text(op.get("title")), name):
+        said: list[tuple[str, str]] = []
+        for field, read in (("Название операции", lambda op: _text(op.get("title"))), ("Название карты операции", name)):
             left, right = read(op_old), read(op_new)
-            if left != right:
-                changes.append({"operation_key": key, "label": _label(op_new), "field": "Название операции",
+            # «CUT_WIRE | Резка» → «CUT_WIRE | Отрезка» and «Резка» → «Отрезка» are one change.
+            words = (left.split(" | ", 1)[-1], right.split(" | ", 1)[-1])
+            if left != right and words not in said:
+                said.append(words)
+                changes.append({"operation_key": key, "label": _label(op_new), "field": field if len(said) > 1 else "Название операции",
                                 "old": left, "new": right})
-                break
     return changes
 
 
@@ -767,7 +800,7 @@ _CONFIG_LABELS = {
     "coax": "коаксиальная сборка", "topology": "схема жгута", "topologyVersion": "версия схемы жгута",
     "strip": "разделка", "rework": "доработка", "mode": "вид сборки", "tab": "вкладка генератора",
     "manual": "ручная сборка", "wrap": "оплётка и обмотка", "twist": "свивка", "tin": "лужение",
-    "route": "схема ПФ", "genRules": "правила генератора",
+    "route": "схема ПФ", "genRules": "правила генератора", "endLetters": "буквы концов",
 }
 _TOP_LABELS = {"operations": "операции", "route": "схема ПФ", "coaxVswrNorm": "норма КСВН сборки",
                "otk_control": "контроль ОТК"}
