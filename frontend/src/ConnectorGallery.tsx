@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { urlParam } from "./navigation";
-import { CrimpCell } from "./CrimpCell";
+import { cleanCrimpValue } from "./CrimpCell";
+import { PageWindow } from "./PageWindow";
 import { cellFailure } from "./CustomColumn";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel } from "./format";
 import {
-  failureText, referencesApi, techcardsApi,
+  ApiError, failureText, referencesApi, techcardsApi,
   type ConnectorFamily, type ConnectorSeries, type ConnectorSeriesHousing, type ConnectorSeriesMatch, type ConnectorTerminal,
 } from "./api";
 import { connectorFace, connectorFaceUnits, connectorPicture, connectorSummary, type ConnectorHousing } from "./connectorArt";
 import { connectorModel } from "./connectorModel";
 import { connectorTopView } from "./connectorTopView";
 import { rfBodySection } from "./rfBodySection";
+import "./referenceCards.css";
 
 /* «База данных → Разъёмы» по сериям (владелец, 10.10.2026: «идти по сериям: серия GHR, внутри все доступные разъёмы
    и их модели»). Список серий → серия: все корпуса по каталогу производителя (модель + вид со стороны проводов),
@@ -123,7 +125,6 @@ function HousingCard({ item, hit, wide = false }: { item: ConnectorSeriesHousing
 }
 
 const contactGender = (text: string) => (/^(female|гнезд)/i.test(text) ? "Female" : /^(male|штыр)/i.test(text) ? "Male" : "");
-const terminalCrimp = (t: ConnectorTerminal) => ({ conductor: t.crimp_height, insulation: t.ins_crimp_height, pull: t.pull_force });
 
 const range = (from: string, to: string) => (from && to && from !== to ? `${from}–${to}` : from || to);
 const splitRange = (text: string): [string, string] => {
@@ -132,38 +133,146 @@ const splitRange = (text: string): [string, string] => {
 };
 const GENDERS = [{ value: "Female", label: "гнездо", aliases: ["Female", "гнездо"] }, { value: "Male", label: "штырь", aliases: ["Male", "штырь"] }];
 
+/** A row of the terminals table is one section (AWG) of one contact: the values that belong to the whole contact
+    (article, series, strip, applicator…) are shown once, on its first row. A crimp text that cannot be split into
+    sections without a guess stays ONE row with the stored text (`plain`). Display only — nothing is ever written from it. */
+export interface TerminalRow { t: ConnectorTerminal; awg: string; first: boolean; key: string; plain: boolean }
+
+const STRICT_SECTION = /^(\d+(?:–\d+)?) AWG:\s*(\S.*)$/;
+/** «26 AWG: 0,62; 28 AWG: 0,70» (or a lone value without a label) → section → value; null when the text is ambiguous:
+    label after the value, «AWG 32:», lowercase «awg», a duplicated label, a bare value next to labelled ones. */
+export function strictSections(text: string | undefined): Map<string, string> | null {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const char of text ?? "") {
+    if (char === "(") depth += 1;
+    if (char === ")") depth = Math.max(0, depth - 1);
+    if (depth === 0 && (char === ";" || char === "\n")) { parts.push(current); current = ""; } else current += char;
+  }
+  parts.push(current);
+  const items = parts.map((item) => item.trim()).filter((item) => item && item !== "—");
+  const out = new Map<string, string>();
+  for (const item of items) {
+    const match = STRICT_SECTION.exec(item);
+    const key = match ? `${match[1]} AWG` : "";
+    // a bare value is accepted only alone and only if it carries no label of its own («AWG 32: 0,38», «26 awg: …»)
+    if (out.has(key) || (!match && (items.length > 1 || /awg|:/i.test(item)))) return null;
+    out.set(key, (match ? match[2] : item).trim());
+  }
+  return out;
+}
+
+/** The three crimp texts as the record STORES them (what the editor opens on); the displayed ones only as a fallback. */
+export const crimpSource = (t: ConnectorTerminal) => ({
+  conductor: t.raw?.terCrimpHeight ?? t.crimp_height ?? "",
+  insulation: t.raw?.terInsCrimpHeight ?? t.ins_crimp_height ?? "",
+  pull: t.raw?.terPullForceMax ? t.pull_force ?? "" : t.raw?.terPullForceMin ?? t.pull_force ?? "",
+});
+
+export function terminalRows(terminals: ConnectorTerminal[]): TerminalRow[] {
+  return terminals.flatMap((t): TerminalRow[] => {
+    const source = crimpSource(t);
+    const maps = [strictSections(source.conductor), strictSections(source.insulation), strictSections(source.pull)];
+    if (maps.some((map) => map === null)) return [{ t, awg: "", first: true, key: `${t.article}|`, plain: true }];
+    const keys: string[] = [];
+    for (const map of maps) for (const key of map!.keys()) if (key && !keys.includes(key)) keys.push(key);
+    return (keys.length ? keys : [""]).map((awg, index) => ({ t, awg, first: index === 0, key: `${t.article}|${awg}`, plain: false }));
+  });
+}
+/** The crimp value of one section; a lone value without a section belongs to the only row. */
+function crimpOf(row: TerminalRow, part: keyof ReturnType<typeof crimpSource>): string {
+  const text = crimpSource(row.t)[part];
+  if (row.plain) return text.trim();
+  const map = strictSections(text);
+  return (map?.get(row.awg) ?? (row.awg ? map?.get("") : undefined) ?? "").trim();
+}
+
+/** «Править обжим»: the whole STORED text of each crimp field, exactly as stored; saved back as `{field, old, value}`,
+    one field at a time, only those the user changed. Nothing here is built from the displayed (normalised) text. */
+const CRIMP_FIELDS = [
+  { field: "terCrimpHeight", part: "conductor", title: "Обжим по жиле, мм" },
+  { field: "terInsCrimpHeight", part: "insulation", title: "Обжим по изоляции, мм" },
+  { field: "terPullForceMin", part: "pull", title: "Отрыв, Н" },
+] as const;
+function CrimpTextWindow({ t, close, save }: { t: ConnectorTerminal; close: () => void; save: (edits: Array<{ field: string; old: string; value: string }>) => Promise<void> }) {
+  const stored: Record<string, string> = { terCrimpHeight: t.raw?.terCrimpHeight ?? "", terInsCrimpHeight: t.raw?.terInsCrimpHeight ?? "", terPullForceMin: t.raw?.terPullForceMin ?? "" };
+  const [values, setValues] = useState(stored);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const edits = CRIMP_FIELDS.filter(({ field }) => values[field] !== stored[field]).map(({ field }) => ({ field, old: stored[field], value: values[field] }));
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!edits.length || busy) return;
+    setBusy(true); setError("");
+    try { await save(edits); close(); } catch (reason) {
+      setError(reason instanceof ApiError && reason.status === 409 ? "Запись уже поменяли — закройте окно и откройте его заново." : failureText(reason, "Запись не сохранена"));
+      setBusy(false);
+    }
+  }
+  return <PageWindow label={`Обжим ${t.article}`} size="m" close={() => { if (!busy) close(); }}>
+    <form className="panel conn-crimp-edit" onSubmit={(event) => void submit(event)}>
+      <h2>Обжим · {t.article}</h2>
+      <p className="muted">Текст ровно так, как он хранится в записи: по сечениям «26 AWG: 0,62; 28 AWG: 0,70».</p>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      {CRIMP_FIELDS.map(({ field, title }) => <label key={field}><small>{title}</small>
+        <textarea rows={3} aria-label={title} value={values[field]} spellCheck={false} onChange={(event) => setValues({ ...values, [field]: event.target.value })} /></label>)}
+      {t.raw?.terPullForceMax && <p className="muted">Верхняя граница отрыва «{t.raw.terPullForceMax}» хранится отдельно и здесь не меняется.</p>}
+      <div className="form-actions"><button type="submit" className="primary" disabled={busy || !edits.length}>{busy ? "Сохраняем…" : "Сохранить"}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button></div>
+    </form>
+  </PageWindow>;
+}
+
 /** Правка ячейки терминала в карточке серии — путь «Базы данных»: одна правка записи БД.ТЕР со старым значением, после
-    записи карточка перечитывается. Без права на правку колонки только для чтения. */
-function terminalColumns(save?: (t: ConnectorTerminal, edits: Array<{ field: string; value: string }>) => Promise<void>): DataColumn<ConnectorTerminal>[] {
-  const cell = (fields: (t: ConnectorTerminal, text: string) => Array<{ field: string; value: string }>, value: (t: ConnectorTerminal) => string,
-    extra: Partial<NonNullable<DataColumn<ConnectorTerminal>["edit"]>> = {}) => save
-    ? { enabled: (t: ConnectorTerminal) => Boolean(t.id), value, save: (t: ConnectorTerminal, text: string) => save(t, fields(t, text.trim())), ...extra }
+    записи карточка перечитывается. Без права на правку колонки только для чтения. Обжим правится целиком текстом
+    («Править обжим» на первой строке контакта), не по сечениям. */
+function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edits: Array<{ field: string; value: string }>) => Promise<void>,
+  editCrimp?: (t: ConnectorTerminal) => void): DataColumn<TerminalRow>[] {
+  const raw = (t: ConnectorTerminal, field: string, shown: string) => t.raw?.[field] ?? shown;
+  const cell = (fields: (r: TerminalRow, text: string) => Array<{ field: string; value: string }>, value: (r: TerminalRow) => string,
+    extra: Partial<NonNullable<DataColumn<TerminalRow>["edit"]>> = {}) => save
+    ? { enabled: (r: TerminalRow) => Boolean(r.t.id) && r.first, value, save: (r: TerminalRow, text: string) => save(r.t, fields(r, text.trim())), ...extra }
     : undefined;
-  return [
-    { key: "article", title: "Артикул контакта", value: (t) => t.article, render: (t) => <b>{t.article}</b> },
-    { key: "kind", title: "Контакт", value: (t) => t.kind,
-      edit: cell((t, text) => [{ field: "terType", value: text }, ...("terGender" in (t.raw ?? {}) ? [{ field: "terGender", value: contactGender(text) }] : [])],
-        (t) => t.raw?.terType ?? "", { options: (t) => {
-          const own = t.raw?.terType ?? "";
-          return own && !GENDERS.some((g) => g.value === own) ? [{ value: own, label: t.kind }, ...GENDERS] : GENDERS;
+  const once = (show: (r: TerminalRow) => ReactNode) => (r: TerminalRow) => r.first ? show(r) : null;
+  const crimp = (key: string, title: string, part: keyof ReturnType<typeof crimpSource>): DataColumn<TerminalRow> => ({
+    key, title, value: (r) => crimpOf(r, part), ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 120 } : { numeric: true }),
+    render: (r) => {
+      const text = crimpOf(r, part);
+      if (r.plain) return text ? <span className="conn-crimp-plain" title={text}>{text}</span> : blank;
+      const shown = text ? cleanCrimpValue(text) : "";
+      return shown ? <span title={text}>{shown}</span> : blank;
+    },
+  });
+  const columns: DataColumn<TerminalRow>[] = [
+    { key: "article", title: "Артикул контакта", value: (r) => r.t.article, render: once((r) => <b>{r.t.article}</b>) },
+    { key: "kind", title: "Контакт", value: (r) => r.t.kind, render: once((r) => r.t.kind),
+      edit: cell((r, text) => [{ field: "terType", value: text }, ...("terGender" in (r.t.raw ?? {}) ? [{ field: "terGender", value: contactGender(text) }] : [])],
+        (r) => r.t.raw?.terType ?? "", { options: (r) => {
+          const own = r.t.raw?.terType ?? "";
+          return own && !GENDERS.some((g) => g.value === own) ? [{ value: own, label: r.t.kind }, ...GENDERS] : GENDERS;
         } }) },
-    { key: "product", title: "Серия", value: (t) => t.product },
-    { key: "series", title: "Корпуса", value: (t) => t.series },
-    { key: "awg", title: "AWG", value: (t) => range(t.awg_from, t.awg_to),
-      edit: cell((_t, text) => { const [from, to] = splitRange(text); return [{ field: "awgFrom", value: from }, { field: "awgTo", value: to }]; },
-        (t) => range(t.awg_from, t.awg_to)) },
-    { key: "mm2", title: "Сечение, мм²", value: (t) => range(t.mm2_from, t.mm2_to),
-      edit: cell((_t, text) => { const [from, to] = splitRange(text); return [{ field: "mm2From", value: from }, { field: "mm2To", value: to }]; },
-        (t) => range(t.mm2_from, t.mm2_to)) },
-    { key: "strip", title: "Зачистка, мм", value: (t) => t.strip, numeric: true, edit: cell((_t, text) => [{ field: "terStrip", value: text }], (t) => t.strip) },
-    { key: "conductor", title: "Обжим по жиле, мм", value: (t) => t.crimp_height, render: (t) => <CrimpCell values={terminalCrimp(t)} only="conductor" />,
-      edit: cell((_t, text) => [{ field: "terCrimpHeight", value: text }], (t) => t.crimp_height) },
-    { key: "insulation", title: "Обжим по изоляции, мм", value: (t) => t.ins_crimp_height ?? "", render: (t) => <CrimpCell values={terminalCrimp(t)} only="insulation" />,
-      edit: cell((_t, text) => [{ field: "terInsCrimpHeight", value: text }], (t) => t.ins_crimp_height ?? "") },
-    { key: "pull", title: "Отрыв, Н", value: (t) => t.pull_force, render: (t) => <CrimpCell values={terminalCrimp(t)} only="pull" />,
-      edit: cell((t, text) => [{ field: "terPullForceMin", value: text }, ...(t.raw?.terPullForceMax ? [{ field: "terPullForceMax", value: "" }] : [])], (t) => t.pull_force) },
-    { key: "applicator", title: "Аппликатор", value: (t) => t.applicator, edit: cell((_t, text) => [{ field: "terApplicator", value: text }], (t) => t.applicator) },
+    { key: "product", title: "Серия", wrap: true, maxWidth: 80, value: (r) => r.t.product, render: once((r) => r.t.product) },
+    { key: "series", title: "Корпуса", wrap: true, maxWidth: 90, value: (r) => r.t.series, render: once((r) => r.t.series) },
+    { key: "wire", title: "Провод, AWG", value: (r) => range(r.t.awg_from, r.t.awg_to), render: once((r) => range(r.t.awg_from, r.t.awg_to)),
+      edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "awgFrom", value: from }, { field: "awgTo", value: to }]; },
+        (r) => range(raw(r.t, "awgFrom", r.t.awg_from), raw(r.t, "awgTo", r.t.awg_to))) },
+    { key: "mm2", title: "Сечение, мм²", value: (r) => range(r.t.mm2_from, r.t.mm2_to), render: once((r) => range(r.t.mm2_from, r.t.mm2_to)),
+      edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "mm2From", value: from }, { field: "mm2To", value: to }]; },
+        (r) => range(raw(r.t, "mm2From", r.t.mm2_from), raw(r.t, "mm2To", r.t.mm2_to))) },
+    { key: "strip", title: "Зачистка, мм", value: (r) => r.t.strip, numeric: true, render: once((r) => r.t.strip), edit: cell((_r, text) => [{ field: "terStrip", value: text }], (r) => raw(r.t, "terStrip", r.t.strip)) },
+    { key: "awg", title: "AWG", ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 80 } : {}), value: (r) => r.plain ? "не разобрано по сечениям" : r.awg.replace(/\s*AWG$/, ""),
+      render: (r) => r.plain ? <small className="muted" title="Текст обжима нельзя однозначно разделить по сечениям — показан как записан">не разобрано по сечениям</small>
+        : r.awg ? r.awg.replace(/\s*AWG$/, "") : blank },
+    crimp("conductor", "Обжим по жиле, мм", "conductor"),
+    crimp("insulation", "Обжим по изоляции, мм", "insulation"),
+    crimp("pull", "Отрыв, Н", "pull"),
+    { key: "applicator", title: "Аппликатор", value: (r) => r.t.applicator, render: once((r) => r.t.applicator), edit: cell((_r, text) => [{ field: "terApplicator", value: text }], (r) => raw(r.t, "terApplicator", r.t.applicator)) },
   ];
+  if (editCrimp) columns.splice(1, 0, { key: "crimpEdit", title: "Правка", width: 84, value: () => "", render: once((r) => r.t.id
+    ? <button type="button" className="secondary small" aria-label={`Править обжим ${r.t.article}`} onClick={(event) => { event.stopPropagation(); editCrimp(r.t); }}>Править</button> : null) });
+  // A column empty in every row is not shown by default («Колонки» brings it back).
+  return columns.map((column) => column.key === "crimpEdit" || rows.some((r) => String(column.value(r) ?? "").trim() !== "") ? column : { ...column, hidden: true });
 }
 
 type CatalogRow = ConnectorSeries["catalog"][number];
@@ -177,14 +286,18 @@ const CATALOG_COLUMNS: DataColumn<CatalogRow>[] = [
 function SeriesView({ series, match, onBack, canEdit, onSaved }: {
   series: ConnectorSeries; match: ConnectorSeriesMatch | null; onBack: () => void; canEdit: boolean; onSaved: () => Promise<void>;
 }) {
-  const columns = useMemo(() => terminalColumns(canEdit ? async (t, edits) => {
+  const rows = useMemo(() => terminalRows(series.terminals), [series.terminals]);
+  const [crimpOf, setCrimpOf] = useState<ConnectorTerminal | null>(null);
+  const write = useCallback(async (t: ConnectorTerminal, edits: Array<{ field: string; old: string; value: string }>) => {
+    await referencesApi.editRecord(t.id ?? "", edits);
+    await onSaved();
+  }, [onSaved]);
+  const columns = useMemo(() => terminalColumns(rows, canEdit ? async (t, edits) => {
     const raw = t.raw ?? {};
     try {
-      await referencesApi.editRecord(t.id ?? "", edits.filter((edit) => edit.value !== (raw[edit.field] ?? ""))
-        .map((edit) => ({ field: edit.field, old: raw[edit.field] ?? "", value: edit.value })));
+      await write(t, edits.filter((edit) => edit.value !== (raw[edit.field] ?? "")).map((edit) => ({ field: edit.field, old: raw[edit.field] ?? "", value: edit.value })));
     } catch (reason) { throw cellFailure(reason); }
-    await onSaved();
-  } : undefined), [canEdit, onSaved]);
+  } : undefined, canEdit ? setCrimpOf : undefined), [rows, canEdit, write]);
   const hit = match?.series === series.id ? match.article : null;
   const range = countsText(series.counts);
   // Вилка и розетка серии различаются контактами (штыри / гнёзда) — легенда рисунка, только где сторона пары известна.
@@ -246,9 +359,10 @@ function SeriesView({ series, match, onBack, canEdit, onSaved }: {
     </section>}
     {(series.terminals.length > 0 || series.catalog.length === 0) && <section className="conn-variant">
       <h3>Терминалы <span className="muted">{series.terminals.length ? `${series.terminals.length} · из вкладки «Терминалы»` : ""}</span></h3>
-      <DataTable renderAll label={`Терминалы ${series.title}`} rows={series.terminals} columns={columns} rowKey={(t) => t.article}
+      <DataTable renderAll label={`Терминалы ${series.title}`} rows={rows} columns={columns} rowKey={(r) => r.key} rowClassName={(r) => r.first ? "conn-term-first" : "conn-term-more"}
         storageKey="db:conn-terminals" exportName={`Терминалы ${series.title}`} hideSearch compactBelow={30}
         emptyText="В «Терминалы» нет контактов этой серии." />
+      {crimpOf && <CrimpTextWindow key={crimpOf.id} t={crimpOf} close={() => setCrimpOf(null)} save={(edits) => write(crimpOf, edits)} />}
     </section>}
   </div>;
 }
@@ -296,7 +410,16 @@ const seriesSearch = (item: ConnectorSeries) => [
 export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
   const [series, setSeries] = useState<ConnectorSeries[] | null>(() => techcardsApi.peekConnectorSeries()?.series ?? null);
   const [error, setError] = useState("");
-  const [openId, setOpenId] = useState<string | null>(() => urlParam("series") || null);
+  const [openId, setOpenIdState] = useState<string | null>(() => urlParam("series") || null);
+  // The opened series stays in the address (`?series=`, replaceState like `?equipment=`): reload reopens it, Back leaves the tab.
+  const setOpenId = useCallback((id: string | null) => {
+    setOpenIdState(id);
+    try {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("series", id); else url.searchParams.delete("series");
+      window.history.replaceState(window.history.state, "", url);
+    } catch { /* address is not writable */ }
+  }, []);
   const [match, setMatch] = useState<ConnectorSeriesMatch | null>(null);
   const [unknown, setUnknown] = useState<{ article: string; housing: ConnectorFamily["housing"] | null } | null>(null);
 
