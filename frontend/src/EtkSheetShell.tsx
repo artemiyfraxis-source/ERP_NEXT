@@ -108,11 +108,12 @@ export function EtkWindowHead({ card, close, children }: {
   </header>;
 }
 
-/** Нижняя полоса листа (макет): слева ревизия и что в ней изменено, справа печать. `title` — полная строка ревизии. */
+/** Нижняя полоса листа (макет): слева действия с документом (`left`: «Пересобрать») и ревизия с тем, что в ней изменено,
+ *  справа печать — пересборка не стоит рядом с кнопками печати (ETK-MACHINE). `title` — полная строка ревизии. */
 export function EtkSheetFooter({ info, title, left, hidden, children }: { info: string; title?: string; left?: ReactNode; hidden?: boolean; children?: ReactNode }) {
   return <footer className="etk-sheet-footer" hidden={hidden}>
+    {left && <span className="etk-sheet-footer-left">{left}</span>}
     <span className="etk-sheet-footer-info muted" title={title}>{info}</span>
-    {left}
     <span className="etk-sheet-footer-acts">{children}</span>
   </footer>;
 }
