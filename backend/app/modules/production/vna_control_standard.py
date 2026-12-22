@@ -23,7 +23,7 @@ from .vna_checks import due_after
 # `control_only` — the adapter is never a link of the stand; `shared` — it is one too, until a second piece is bought.
 STAND_USES = ("control_only", "shared")
 REASON_MAX = 500
-FIRST_CURVE = "первая эталонная кривая этого перехода"   # the reason of a curve that replaces nothing
+FIRST_CURVE = "первая эталонная кривая этого назначения"   # the reason of a curve that replaces nothing
 FEMALE_35 = ("3.5mm", "розетка", "гнездо")
 
 

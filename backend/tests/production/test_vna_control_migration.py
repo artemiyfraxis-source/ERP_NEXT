@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 from uuid import uuid4
 
 from alembic import command
@@ -21,7 +23,6 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.db_integrity import take_snapshot
-from app.shared.persistence import create_schema
 from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
 
@@ -463,9 +464,16 @@ def _shape(engine, table: str) -> dict:
                   str((i.get("dialect_options") or {}).get("sqlite_where", ""))) for i in look.get_indexes(table)})
 
 
-def test_the_model_states_what_the_migrations_made(fresh):
-    """The tests and the preview are built from the model, production from the migrations: one set of rules."""
-    migrated, model = fresh("head"), create_engine("sqlite://")
-    create_schema(model)
+MODEL = ("import sys; from sqlalchemy import create_engine; from app.shared.persistence import create_schema; "
+         "create_schema(create_engine(sys.argv[1]))")
+
+
+def test_the_model_states_what_the_migrations_made(fresh, tmp_path):
+    """The tests and the preview are built from the model, production from the migrations: one set of rules. The model is
+    built in a process of its own: once a PostgreSQL test has added a key by ALTER, SQLAlchemy leaves that key out of every
+    later CREATE TABLE of its process (`AddConstraint`), and the answer would depend on the order of the tests."""
+    url = f"sqlite+pysqlite:///{(tmp_path / 'model.db').as_posix()}"
+    subprocess.run([sys.executable, "-c", MODEL, url], cwd=Path(__file__).parents[2], check=True, timeout=120)
+    migrated, model = fresh("head"), create_engine(url, poolclass=NullPool)
     for table in (STANDARDS, CURVES, JOURNAL, ITEMS):
         assert _shape(model, table) == _shape(migrated, table), table

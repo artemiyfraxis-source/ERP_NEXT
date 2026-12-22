@@ -8,9 +8,9 @@ from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, F
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
+from . import vna_control_infrastructure as _control  # noqa: F401 — owns the table `reference_id` points at (and imports this one)
 from .domain import ProductionValidationError
 from .vna_checks import due_items, KIND_LABELS
-from .vna_control_infrastructure import CURVES
 from .vna_control_standard import kit_check_problem
 
 # Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
@@ -62,8 +62,9 @@ class VnaCheckRow(Base):
         # The target of a reference curve's composite keys (0270): this VNA's own check, of its kind, passed.
         Index("uq_vna_check_owner", "instrument_id", "id", "kind", "passed", unique=True),
         # The curve is this VNA's own. `use_alter`: a curve points back at the journal (its kit check and calibration).
-        ForeignKeyConstraint(["reference_id", "instrument_id"], [f"{CURVES}.id", f"{CURVES}.vna_id"], ondelete="RESTRICT",
-                             name="fk_vna_check_reference", use_alter=True),
+        ForeignKeyConstraint(["reference_id", "instrument_id"],
+                             ["production_vna_reference_curves.id", "production_vna_reference_curves.vna_id"],
+                             ondelete="RESTRICT", name="fk_vna_check_reference", use_alter=True),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     instrument_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_instruments.id", ondelete="RESTRICT"), nullable=False)

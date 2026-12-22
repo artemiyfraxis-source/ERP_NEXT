@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import hashlib
 import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -336,6 +339,29 @@ def test_the_journal_takes_a_weekly_row_only_with_its_curve(stand):
         "session": None, "kit_standards": None, "control_standard": curve.id}
     assert {item["kind"]: item["status"] for item in stand.journal.due(stand.vna, NOW)} == {
         "control_standard": "ok", "kit_standards": "ok"}
+
+
+PROBE = """
+import importlib, sys
+module = importlib.import_module("app.modules.production." + sys.argv[1])
+from app.shared.persistence import Base
+for name in ("production_vna_control_standards", "production_vna_reference_curves", "production_vna_checks"):
+    print(name, *sorted({key.column.table.name for key in Base.metadata.tables[name].foreign_keys}))
+"""
+
+
+@pytest.mark.parametrize("module", ["vna_control_infrastructure", "vna_check_infrastructure"])
+def test_either_module_alone_knows_every_table_its_keys_point_at(module):
+    """The two point at each other; a flush resolves every key of its table, so a script that imports one of them only
+    (no `app.main`) must have the other's table registered."""
+    done = subprocess.run([sys.executable, "-c", PROBE, module], cwd=Path(__file__).parents[2], capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split("\n")[:3] == [
+        "production_vna_control_standards identity_users production_instruments",
+        "production_vna_reference_curves identity_users production_instrument_files production_instruments "
+        "production_vna_checks production_vna_control_standards production_vna_sessions",
+        "production_vna_checks production_instruments production_vna_reference_curves"]
 
 
 def test_two_people_appointing_at_once_leave_one_control_adapter(engine):

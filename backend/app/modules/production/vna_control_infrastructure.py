@@ -14,6 +14,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.identity import Actor
 from app.shared.persistence import Base
+from . import vna_check_infrastructure as journal   # a curve rests on its rows; it imports this module for `reference_id`
 from . import vna_session_infrastructure as _sessions  # noqa: F401 — owns the table `session_id` points at
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
@@ -31,7 +32,7 @@ CHANGED = "Контрольный переход изменён другим п�
 # IS NOT NULL: a CHECK that comes out NULL would let the half-filled row in.
 STANDARD_CHECKS = {
     "ck_vna_control_standards_version": "version >= 1",
-    "ck_vna_control_standards_use": "stand_use IN ('control_only','shared')",
+    "ck_vna_control_standards_use": "stand_use IN (" + ",".join(repr(use) for use in STAND_USES) + ")",
     "ck_vna_control_standards_pair": "vna_id <> adapter_id",
     "ck_vna_control_standards_appointed": "length(trim(appointed_by_name)) > 0 AND length(trim(reason)) > 0",
     "ck_vna_control_standards_retired": "(retired_at IS NULL AND retired_by IS NULL AND retired_by_name IS NULL AND "
@@ -80,11 +81,11 @@ class VnaControlStandardRow(Base):
     stand_use: Mapped[str] = mapped_column(String(16), nullable=False)
     appointed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     appointed_by: Mapped[UUID] = mapped_column(Uuid, ForeignKey("identity_users.id", ondelete="RESTRICT"), nullable=False)
-    appointed_by_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    appointed_by_name: Mapped[str] = mapped_column(String(255), nullable=False)
     reason: Mapped[str] = mapped_column(String(REASON_MAX), nullable=False)
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     retired_by: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("identity_users.id", ondelete="RESTRICT"))
-    retired_by_name: Mapped[str | None] = mapped_column(String(200))
+    retired_by_name: Mapped[str | None] = mapped_column(String(255))
     retired_reason: Mapped[str | None] = mapped_column(String(REASON_MAX))
 
 
@@ -135,10 +136,10 @@ class VnaReferenceCurveRow(Base):
     reason: Mapped[str] = mapped_column(String(REASON_MAX), nullable=False)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     taken_by: Mapped[UUID] = mapped_column(Uuid, ForeignKey("identity_users.id", ondelete="RESTRICT"), nullable=False)
-    taken_by_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    taken_by_name: Mapped[str] = mapped_column(String(255), nullable=False)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     superseded_by: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("identity_users.id", ondelete="RESTRICT"))
-    superseded_by_name: Mapped[str | None] = mapped_column(String(200))
+    superseded_by_name: Mapped[str | None] = mapped_column(String(255))
 
 
 def _reason(value: str) -> str:
@@ -238,12 +239,11 @@ class VnaControlRepository:
         """«Снять эталонную кривую» — the only way a curve appears or gives way to another one. `file_id` — the mean of two
         connections, already on the adapter's card; `agreement` — connection 2 against connection 1; `ports` — the planes of
         ports 1 and 2. A curve that replaces another one needs its reason. Any refusal leaves the old curve in force."""
-        from .vna_check_infrastructure import VnaCheckRepository   # that module imports this one for `reference_id`
         self._lock()
         standard = self._appointment(VnaControlStandardRow.id == standard_id)
         if standard is None:
             raise ProductionValidationError("Контрольный переход заменён, пока снимали кривую, — начните съёмку заново")
-        kit, problem = VnaCheckRepository(self.session).reference_basis(standard.vna_id, now)
+        kit, problem = journal.VnaCheckRepository(self.session).reference_basis(standard.vna_id, now)
         if problem:
             raise ProductionValidationError(f"Эталонную кривую снять нельзя: {problem}")
         if not agreement.passed:
