@@ -298,7 +298,7 @@ it("one connector: each wire runs to its free end, which shows tinning, strippin
   await waitFor(() => expect(figure.querySelectorAll(".pin-free")).toHaveLength(2));
   expect(figure.querySelectorAll('[data-end="А1"] svg .pin-cell')).toHaveLength(2);
   expect(pins("А1", "Силиконовый 30AWG черный")).toBe("1, 2");
-  expect(figure).toHaveTextContent("Сторона В — свободные концы");
+  expect(figure).toHaveTextContent("Сторона Б — свободные концы");
   expect(figure).toHaveTextContent("1.1 · Силиконовый 30AWG черный · длина 100 мм");
   expect(figure).not.toHaveTextContent("Соединения появятся");
   const kinds = () => [...figure.querySelectorAll(".pin-free")].map((g) => `${g.getAttribute("data-free")}: ${g.querySelector(".pin-free-label")!.textContent}`);
@@ -369,7 +369,7 @@ it("click a connected pin, then a cavity of the second B connector: «Добав
   mount();
   await fillUsb();
   fireEvent.click(screen.getByRole("tab", { name: "Сложная сборка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Добавить разъём на сторону В" }));
+  fireEvent.click(screen.getByRole("button", { name: "Добавить разъём на сторону Б" }));
   const second = screen.getByLabelText("Разъём В2");
   fireEvent.change(second, { target: { value: [...(second as HTMLSelectElement).options].find((o) => o.textContent === "XHP-4")!.value } });
   await waitFor(() => expect(document.querySelectorAll('[data-end="В2"] svg .pin-cell')).toHaveLength(4));

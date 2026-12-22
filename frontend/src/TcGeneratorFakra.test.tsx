@@ -80,15 +80,15 @@ it("binds finished/cut length and strip controls to the generated config", async
   expect(screen.getByRole("switch", { name: "Резка с разделкой" })).toBeChecked();
   expect(screen.getByLabelText("L по КД, мм")).toHaveValue("4800");
   expect(screen.getByLabelText("Запас А, мм")).toHaveValue("30");
-  expect(screen.getByLabelText("Запас В, мм")).toHaveValue("25");
+  expect(screen.getByLabelText("Запас Б, мм")).toHaveValue("25");
   // Заводской номер (владелец 27.11) — только у обычного коакса: у FAKRA/HFM свои метки, переключателя нет.
   expect(screen.queryByRole("switch", { name: /Заводской номер на изделии/ })).toBeNull();
-  expect(screen.getByRole("status")).toHaveTextContent(/Длина резки = L \+ А \+ В = 4\s?855 мм/);
+  expect(screen.getByRole("status")).toHaveTextContent(/Длина резки = L \+ А \+ Б = 4\s?855 мм/);
   change("Запас А, мм", "31,5");
   expect(latest().coax.cableLength).toBe(4856.5);
-  change("Запас В, мм", "");
+  change("Запас Б, мм", "");
   expect(screen.getByText(/Для длины готового изделия задайте L и припуски/)).toHaveAttribute("role", "alert");
-  change("Запас В, мм", "25");
+  change("Запас Б, мм", "25");
   change("Длина по", "cut"); change("Длина коакс-кабеля", "4900");
   expect(latest().coax.cableLength).toBe(4900);
   change("Длина по", "finished");
@@ -169,7 +169,7 @@ it("renders the generated coax route with the cable cut, labels and tubes as sep
   ]);
   expect(within(scheme).getByText("автоматическая")).toBeInTheDocument();
   const [cut, labels, tubes] = [...container.querySelectorAll(".rc-card")] as HTMLElement[];
-  expect(within(cut).getByText("Резка с разделкой (А и В)")).toBeInTheDocument();
+  expect(within(cut).getByText("Резка с разделкой (А и Б)")).toBeInTheDocument();
   expect(within(cut).queryByText("Печать этикеток ×3")).toBeNull();
   expect(within(labels).getByText("Печать этикеток ×3")).toBeInTheDocument();
   expect(labels.querySelector(".rc-faces")).toBeNull();

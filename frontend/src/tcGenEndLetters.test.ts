@@ -438,3 +438,39 @@ describe("правила 7: концы провода «А» / «Б» во вс�
     expect(laceEnds_().find(([value]) => value === "sideB")?.[1]).toBe("Конец трубки со стороны В");
   });
 });
+
+describe("правила 7: подпись с «Б», справочник с «(В)» — операция находит ту же карту, строку БД.ОП и категорию", () => {
+  // Карта и строка БД.ОП — в сборке (build_config.ops), у операции формы их нет.
+  const cfgOps = (b: Built) => (b.cfg.ops as Array<Record<string, unknown>> | undefined) || [];
+  const picked = (b: Built) => cfgOps(b).map((op) => [op.opKey, op.type, op.templateId, op.opNum, op.tOp, op.tPrep, op.tMachine].join(" | "));
+  it.each(["713k4", "713k4-sleeve", "pick", "coax", "coax-separate", "fakra-kb1", "fakra-kb1-machine", "fakra-kb3", "trunk-both", "trunk-sideB"])(
+    "%s: карты и нормы — как по правилам 6", (name) => {
+      const form = FORMS.find((f) => f.name === name)!.build();
+      expect(picked(builtAt(form, 7))).toEqual(picked(builtAt(form, 6)));
+    });
+
+  it("карта по категории справочника «Опрессовка терминалов (В)» / «Монтаж терминалов (В)» находится и по «(Б)» операции", () => {
+    // Справочник без кодов PRS_TERMINAL_auto / INS_terminal: опрессовка и монтаж ищутся по категории со стороной.
+    const sided: Tmpl[] = ["А", "В"].flatMap((s) => [
+      { id: `prs-${s}`, title: `PRS_HAND | Опрессовка терминалов (${s})`, category: `Опрессовка терминалов (${s})` },
+      { id: `ins-${s}`, title: `INS_HAND | Монтаж терминалов (${s})`, category: `Монтаж терминалов (${s})` }]);
+    const D: GenData = { ...TRUNK_D, templates: [...TRUNK_D.templates.filter((t) => !/^(prs-terminal-auto|ins-terminal)$/.test(t.id)), ...sided] };
+    const S = trunkForm("both");
+    const old = builtAt({ D, S }, 6), now = builtAt({ D, S }, 7);
+    const terms = (b: Built) => cfgOps(b).filter((op) => op.type === "prsTerm" || op.type === "insTerm");
+    const cats = (b: Built) => b.ops.filter((op) => op.type === "prsTerm" || op.type === "insTerm").map((op) => String(op.cat));
+    expect(terms(now).length).toBeGreaterThan(0);
+    expect(cats(now)).toEqual(expect.arrayContaining(["Опрессовка терминалов (Б)", "Монтаж терминалов (Б)"]));
+    terms(now).forEach((op) => expect(op.templateId, String(op.opKey)).toMatch(/^(prs|ins)-[АВ]$/));
+    expect(picked(now)).toEqual(picked(old));
+  });
+
+  it("FAKRA: карты справочника со стороной в названии («STRIP_COAX_auto | Разделка (В)») — те же по правилам 7", () => {
+    const refs: BatchRefs = { ...FAKRA_REFS, templates: [...FAKRA_REFS.templates.filter((t) => t.id !== "STRIP_COAX_auto"),
+      { id: "STRIP_COAX_autoА", title: "STRIP_COAX_auto | Разделка (А)", category: "Разделка" },
+      { id: "STRIP_COAX_autoВ", title: "STRIP_COAX_auto | Разделка (В)", category: "Разделка" }] };
+    const D = generatorData(refsFromRecords(refs), FAKRA_BOMS["fakra-kb1"]);
+    const S = initState(D);
+    expect(picked(builtAt({ D, S }, 7))).toEqual(picked(builtAt({ D, S }, 6)));
+  });
+});

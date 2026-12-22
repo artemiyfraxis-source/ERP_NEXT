@@ -52,8 +52,9 @@ describe("шаг терминала — числом", () => {
 });
 
 describe("правила 6 на жгуте «Пример-6»", () => {
-  it("версия: правила 6 — последние, подбор операций с неё", () => {
-    expect([GEN_RULES_, GEN_RULES_OPS_]).toEqual([6, 6]);
+  it("версия: правила 6 — подбор операций с неё; последние правила (7, концы «А/Б») его включают", () => {
+    expect(GEN_RULES_OPS_).toBe(6);
+    expect(GEN_RULES_).toBeGreaterThan(GEN_RULES_OPS_);
     expect(build(pickData(), pickHarness(pickData(), { rules: 6 })).genRules).toBe(6);
   });
 

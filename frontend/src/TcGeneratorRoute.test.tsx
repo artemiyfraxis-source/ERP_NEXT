@@ -210,7 +210,7 @@ const schemeNames = () => [...scheme().querySelectorAll(".rc-op-name")].map((nam
 it("USB: cards name the operations in Russian, codes stay in the hint, the replaced card is noted and В1 is in the finished cable", async () => {
   mountUsb();
   await screen.findByText("Схема полуфабрикатов");
-  expect(screen.getAllByText("Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2")).toHaveLength(2); // список и схема
+  expect(screen.getAllByText("Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2")).toHaveLength(2); // список и схема
   expect(cardTitles()).toEqual(["Нарезанные и обжатые провода", "Сторона А собрана", "Готовый кабель"]);
   expect(scheme().textContent).not.toMatch(/CUT_WIRE|INS_terminal/);
   const cut = schemeOp(/Резка с обжимом/);
@@ -232,13 +232,13 @@ it("USB: «Выше» on a block reorders the operations, the build sends that o
   fireEvent.click(within(screen.getByRole("region", { name: "Блок «Монтаж в разъём В1 — I-DS1071-SCB02X5»" })).getByRole("button", { name: "↑ Выше" }));
   // Список операций и схема — в новом порядке; шаблоны операций остались при них. Сторона В собирается раньше,
   // готовый кабель — после стороны А.
-  expect(opList()).toEqual(["Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
+  expect(opList()).toEqual(["Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
   // «Изменить схему» рисует карточкой каждый блок; готово — карточки по стадиям.
-  expect(cardTitles()).toEqual(["Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
+  expect(cardTitles()).toEqual(["Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
   fireEvent.click(screen.getByRole("button", { name: "Готово" }));
   expect(cardTitles()).toEqual(["Нарезанные и обжатые провода", "Сторона В собрана", "Готовый кабель"]);
   expect(schemeNames()).toEqual([
-    "Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5",
+    "Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5",
   ]);
   expect(screen.getByText("свой порядок операций")).toBeInTheDocument();
   await build();

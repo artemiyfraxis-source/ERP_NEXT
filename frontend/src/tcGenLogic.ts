@@ -552,6 +552,8 @@ function withSerialTemplate_(D: GenData, S: GenState): GenState {
 }
 
 /** Cut length is always derived from the finished length, never from the previous cut. */
+/** Имена полей припусков коаксиала (`name` в форме): поле находится по ним, подпись «Запас В/Б» меняется с правилами карты. */
+export const COAX_ALLOWANCE_KEY_ = { A: "coax-allowance-a", B: "coax-allowance-b" } as const;
 export function coaxCutLength(coax: GenState["coax"]): number | null {
   if (coax.lengthBasis !== "finished") return parseDecimal_(coax.len) || null;
   const values = [coax.finishedLength, coax.lPlusA, coax.lPlusB].map(custNumber);
@@ -559,10 +561,11 @@ export function coaxCutLength(coax: GenState["coax"]): number | null {
   return values.reduce<number>((sum, v) => sum + v!, 0);
 }
 
-export function coaxLengthProblem(coax: GenState["coax"]): string {
+/** `endB` — буква стороны В по правилам карты («Б» — правила 7). */
+export function coaxLengthProblem(coax: GenState["coax"], endB = "В"): string {
   if (coax.lengthBasis !== "finished") return "";
   if (coaxCutLength(coax) !== null) return coaxLengthConfirmation(coax);
-  return "Для длины готового изделия задайте L и припуски L+ сторон А и В (БД.КОАКС или вручную).";
+  return `Для длины готового изделия задайте L и припуски L+ сторон А и ${endB} (БД.КОАКС или вручную).`;
 }
 
 export function coaxLengthConfirmation(coax: GenState["coax"]): string {
@@ -1215,12 +1218,13 @@ export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
   return [...groups.values()].map((list) => (list.length === 1 ? list[0]
     : { what: base(list[0].what), before: list[0].before, after: list[0].after, path: list[0].path, paths: list.map((r) => r.path).filter(Boolean) }));
 }
+/** Названия полей сборки в окне перевода; «{B}» — буква стороны В по правилам карты (configDiff_). */
 const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
   tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
   art: "артикул", len: "длина, мм", count: "шт", cupTube: "ТУТ на чашки",
   // G4: коаксиал — кабель в оболочке с оплёткой; оплётки на контакты.
-  strip: "разделка", lenA: "оболочка / зачистка А, мм", lenB: "оболочка / зачистка В, мм", coreA: "жилы / диэлектрик А, мм", coreB: "жилы / диэлектрик В, мм",
-  braidA: "оплётка А, мм", braidB: "оплётка В, мм", a: "сторона А", b: "сторона В", shieldNote: "экран", shieldBundle: "оплётки на контакты",
+  strip: "разделка", lenA: "оболочка / зачистка А, мм", lenB: "оболочка / зачистка {B}, мм", coreA: "жилы / диэлектрик А, мм", coreB: "жилы / диэлектрик {B}, мм",
+  braidA: "оплётка А, мм", braidB: "оплётка {B}, мм", a: "сторона А", b: "сторона {B}", shieldNote: "экран", shieldBundle: "оплётки на контакты",
   contacts: "контакты", method: "способ", machine: "станок", cardWant: "карта по правилу", wireIdxs: "провода",
   // G3: операция «× N» и заливка компаундом.
   epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
@@ -1246,7 +1250,9 @@ const rulesText_ = (v: unknown) => {
   return (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
 };
 /** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
-export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map()): RulesChange[] {
+/** `endB` — буква стороны В в названиях полей окна («Б» — карта после перевода на правила 7). */
+export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map(), endB = "В"): RulesChange[] {
+  const fieldRu = (key: string) => (RULES_FIELD_RU_[key] || key).replace("{B}", endB);
   const out: RulesChange[] = [];
   type Ctx = { op?: string; pf?: Map<string, string>; edge?: string };
   const blocks = (cfg: unknown) => new Map(((((cfg as { route?: { blocks?: Array<{ key: string; name?: string }> } })?.route?.blocks) || []).map((x) => [x.key, x.name || x.key])));
@@ -1309,8 +1315,8 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
       return;
     }
     const last = path[path.length - 1] || "";
-    const field = RULES_FIELD_RU_[last] || last;
-    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map((p) => RULES_FIELD_RU_[p] || p).join(" · ");
+    const field = fieldRu(last);
+    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map(fieldRu).join(" · ");
     const what = path[0] === "ops" ? (last === "label" ? "Название операции" : `Операция «${ctx.op}»: ${inner || field}`)
       : path[0] === "route" && path[1] === "blocks" ? (last === "name" ? "Название ПФ" : `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: ${field}`)
         : path[0] === "route" && path[1] === "edges" ? (ctx.edge ? `Стрелка ПФ ${ctx.edge}: ${field}` : `Стрелки ПФ: ${field}`)
@@ -1556,7 +1562,9 @@ export const isReferenceMark = (D: GenData, name: unknown): boolean => {
   return !!key && (D.cableRecords || []).some((rec) => markKey(rec.mark) === key);
 };
 
-export function makeGen(D: GenData, S: GenState) {
+/** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): только для окна перевода (rulesDiff_), чтобы отделить смену
+ *  букв от остальных отличий. */
+export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } = {}) {
   S = withSerialTemplate_(D, S);
   const marks = S.compMarks || {};
   const taken = (c: Comp) => (c.art ? marks[compMarkKey(c.art)] : undefined);
@@ -1691,7 +1699,7 @@ export function makeGen(D: GenData, S: GenState) {
   }
   const endKey_ = (ep: Endpoint) => sideRu_(ep.side) + endpointOrdinal_(ep);
   /** Правила 7: буква конца в подписях — «А» / «Б» (выбранные правила, не опущенные: метка 3 без INS_TUT_long буквы не меняет). */
-  const lettersAB_ = () => endLettersAB_(S);
+  const lettersAB_ = () => !opts.oldLetters && endLettersAB_(S);
   const endRu_ = (s: string) => endLetterRu_(s, lettersAB_());
   /** «А и В» / «А и Б» — обе стороны словами подписи. */
   const bothRu_ = () => `А и ${endRu_("B")}`;
@@ -6532,14 +6540,16 @@ export function makeGen(D: GenData, S: GenState) {
    *  переключателем поля в сборку не идут и не проверяются. */
   /** Числовые поля формы, которые сейчас идут в сборку: подпись поля (как `aria-label` на экране), введённый текст и
    *  правило числа. Скрытые переключателем поля в сборку не идут и не проверяются. */
-  function numberFields_(): Array<{ label: string; text: unknown; rule?: NumberRule }> {
-    const f: Array<{ label: string; text: unknown; rule?: NumberRule }> = [];
-    const add = (label: string, text: unknown, rule?: NumberRule) => { if (String(text ?? "").trim()) f.push({ label, text, ...(rule ? { rule } : {}) }); };
+  /** Числовые поля формы: `label` — как подписано поле (aria-label), `key` — имя поля (`name`), по которому форма его находит,
+   *  когда подпись меняется с правилами карты (буква стороны). */
+  function numberFields_(): Array<{ label: string; text: unknown; rule?: NumberRule; key?: string }> {
+    const f: Array<{ label: string; text: unknown; rule?: NumberRule; key?: string }> = [];
+    const add = (label: string, text: unknown, rule?: NumberRule, key?: string) => { if (String(text ?? "").trim()) f.push({ label, text, ...(rule ? { rule } : {}), ...(key ? { key } : {}) }); };
     const LEN: NumberRule = { length: true }, INT: NumberRule = { integer: true, min: 1 };
     if (S.tab === "rework") return f;
     if (S.tab === "coax") {
       if (S.coax.lengthBasis === "finished") {
-        add("Длина по КД", S.coax.finishedLength, LEN); add("Запас А", S.coax.lPlusA); add("Запас В", S.coax.lPlusB);
+        add("Длина по КД", S.coax.finishedLength, LEN); add("Запас А", S.coax.lPlusA, undefined, COAX_ALLOWANCE_KEY_.A); add(`Запас ${endRu_("B")}`, S.coax.lPlusB, undefined, COAX_ALLOWANCE_KEY_.B);
       } else add("Длина коакс-кабеля", S.coax.len, LEN);
       if (S.coax.tutEnabled) add("Длина ТУТ", S.coax.tutLen);
     } else {
@@ -6587,10 +6597,10 @@ export function makeGen(D: GenData, S: GenState) {
     return f;
   }
   /** Первое поле с неверным числом: «Поле «Длина по чертежу»: «150,5,» — не число…». */
-  function numberFieldProblem_(): { field: string; error: string } | null {
-    for (const { label, text, rule } of numberFields_()) {
+  function numberFieldProblem_(): { field: string; error: string; fieldKey?: string } | null {
+    for (const { label, text, rule, key } of numberFields_()) {
       const error = numberInputProblem_(text, rule);
-      if (error) return { field: label, error: `Поле «${label}»: ${error}.` };
+      if (error) return { field: label, error: `Поле «${label}»: ${error}.`, ...(key ? { fieldKey: key } : {}) };
     }
     return null;
   }
@@ -6652,38 +6662,58 @@ export function makeGen(D: GenData, S: GenState) {
   function rulesDiff_(): RulesChange[] {
     if (!rulesBehind_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
     const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
+    // Те же новые правила, но с прежними буквами концов: отличие сборки, которого нет у неё, — только смена букв (правила 7),
+    // в окне — одной строкой «Буквы концов провода», а не переименованием каждой операции.
+    const plain = makeGen(D, { ...S, genRules: GEN_RULES_ }, { oldLetters: true });
     let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
-    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [];
-    const letterRows: RulesChange[] = [];
+    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [], opsPlain: OpSpec[] = [];
+    let lettersBefore: unknown, lettersAfter: unknown, realPaths = new Set<string>();
     try {
-      const { genRules: _was, endLetters: lettersBefore, ...own } = buildConfig();
+      const { genRules: _was, endLetters: lb, ...own } = buildConfig();
       before = own;
-      const { genRules: _rules, endLetters: lettersAfter, ...rest } = next.buildConfig();
+      const { genRules: _rules, endLetters: la, ...rest } = next.buildConfig();
       after = rest;
-      if (lettersBefore !== lettersAfter) letterRows.push({ what: "Буквы концов провода в подписях", before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters" });
-      opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
+      const { genRules: _plainRules, endLetters: _plainLetters, ...plainCfg } = plain.buildConfig();
+      realPaths = new Set(configDiff_(before, plainCfg).map((row) => row.path));
+      lettersBefore = lb; lettersAfter = la;
+      opsBefore = getActiveOps(); opsAfter = next.getActiveOps(); opsPlain = plain.getActiveOps();
     } catch { return []; }
+    const letterPaths: string[] = [];
     const names = new Map(opsBefore.map((o) => [o.opKey, o.label]));
     // «Межплатная» по правилам 3 пишет названия операций в сборку (G4), прежние правила — нет: лист ЭТК называет
     // операцию по нему, а не по карте; другое название — переименование с прежним названием формы.
     const LABEL_ROW = "Названия операций в листе ЭТК — по форме, не по карте";
-    const labelled = configDiff_(before, after, names).map((row) => {
+    const labelled = configDiff_(before, after, names, endLetterRu_("B", !!lettersAfter)).filter((row) => {
+      if (lettersBefore === lettersAfter || realPaths.has(row.path)) return true;
+      letterPaths.push(row.path);
+      return false;
+    }).map((row) => {
       const key = /^ops\.\[(.+)\]\.label$/.exec(row.path)?.[1];
       if (!key || row.before !== "" || !names.has(key)) return row;
       return names.get(key) === row.after ? { ...row, what: LABEL_ROW } : { ...row, before: names.get(key) || "" };
     });
     // Те же названия, что на форме, — одной строкой на все операции (места — в `paths`).
     const same = labelled.filter((row) => row.what === LABEL_ROW);
+    const letterRows: RulesChange[] = lettersBefore === lettersAfter ? [] : [{ what: "Буквы концов провода в подписях",
+      before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters", paths: ["endLetters", ...letterPaths] }];
     const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
       ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
         path: same[0].path, paths: same.map((row) => row.path) }] : [])];
     // Название операции, которого нет в сборке (операция без карточки — в ЭТК не идёт, в списке формы есть), — тоже строкой.
-    const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
-    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
+    const told = new Set([...cfgRows.map((r) => r.path), ...letterPaths].filter((p) => p.startsWith("ops.") && p.endsWith(".label")).map((p) => p.split(".")[1]));
+    // Переименование только буквой конца — в строке букв, не отдельно.
+    const plainLabel = new Map(opsPlain.map((o) => [o.opKey, o.label]));
+    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label && plainLabel.get(o.opKey) !== names.get(o.opKey))
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
     let unusedBefore: string[] = [];
     try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unused = v.unusedOther || []; } catch { /* то же */ }
+    // Предупреждения, отличные только буквой конца (тот же порядок у сборки с прежними буквами), — в строке букв.
+    if (lettersBefore !== lettersAfter) {
+      let warnPlain: string[] = [];
+      try { const v = plain.validate(); warnPlain = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); } catch { /* то же */ }
+      if (warnPlain.length === warnAfter.length) warnAfter = warnAfter.map((w, i) => (warnBefore.includes(warnPlain[i]) ? warnPlain[i] : w));
+    }
     // Одни названия операций в листе (G4) — не повод предлагать перевод: сборка и ЭТК иначе те же.
     if (cfgRows.every((row) => row.what === LABEL_ROW) && !renamed.length && warnAfter.every((w) => warnBefore.includes(w))
       && warnBefore.every((w) => warnAfter.includes(w)) && unused.every((line) => unusedBefore.includes(line)) && unusedBefore.every((line) => unused.includes(line))) return [];
@@ -6693,11 +6723,11 @@ export function makeGen(D: GenData, S: GenState) {
       ...unused.filter((line) => !unusedBefore.includes(line)).map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" })),
       ...unusedBefore.filter((line) => !unused.includes(line)).map((line) => ({ what: "Состав вне операций — войдёт в операции", before: line, after: "", path: "kitNotInOperations" }))];
   }
-  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[]; unusedOther?: string[] } {
+  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; fieldKey?: string; unusedKit?: string[]; unusedOther?: string[] } {
     const problems = topologyProblems_();
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
     const numberProblem = numberFieldProblem_();
-    if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, warnings: [] };
+    if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, ...(numberProblem.fieldKey ? { fieldKey: numberProblem.fieldKey } : {}), warnings: [] };
     if (S.tab === "coax" && S.coax.connColor && S.coax.connColor.method !== "none" && !S.coax.connColor.color.trim()) {
       return { cfg: {} as Record<string, unknown>, error: coaxMarkDefaults(comps()).conflict
         ? "В составе несколько цветов маркера-краски — выберите цвет." : "Укажите цвет маркировки разъёмов.", warnings: [] as string[] };
@@ -6715,7 +6745,7 @@ export function makeGen(D: GenData, S: GenState) {
     // ЭТК теряла метки, а прозрачная ТУТ становилась обычной. Стоп, пока метки не попадут в операцию печати.
     if (S.tab === "coax" && S.coax.marks?.some((mark) => mark.text.trim()) && !getActiveOps().some((op) => op.coaxMarks?.length))
       return { cfg: {} as Record<string, unknown>, error: isFakra_() ? COAX_MARKS_UNPRINTED_FAKRA_ : COAX_MARKS_UNPRINTED_, warnings: [] as string[] };
-    const lengthProblem = S.tab === "coax" ? coaxLengthProblem(S.coax) : "";
+    const lengthProblem = S.tab === "coax" ? coaxLengthProblem(S.coax, endRu_("B")) : "";
     if (lengthProblem) return { cfg: {} as Record<string, unknown>, error: lengthProblem, warnings: [lengthProblem] };
     const missingCards = fakraTemplateProblem_();
     if (missingCards) return { cfg: {} as Record<string, unknown>, error: missingCards, warnings: [] as string[] };

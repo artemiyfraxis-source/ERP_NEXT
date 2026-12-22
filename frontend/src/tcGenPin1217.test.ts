@@ -141,7 +141,7 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     const b1 = S.endpoints.find((e) => e.side === "B")!.id;
     const own = updateEndpoint(D, S, b1, { pinCount: "40" });
     const t2 = table(D, own);
-    expect(quickPins(D, own, t2.conns, t2.rows, b1, "1-30").note).toBe("Свободных жил на стороне В — 24, контактов в строке — 30");
+    expect(quickPins(D, own, t2.conns, t2.rows, b1, "1-30").note).toBe("Свободных жил на стороне Б — 24, контактов в строке — 30");
     const placed = quickPins(D, S, t.conns, t.rows, "a1", "1\t4").state;
     const t3 = table(D, placed);
     // Паяльная чашка: второй провод в контакт можно, третий — нет.

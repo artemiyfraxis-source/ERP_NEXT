@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useRef, useState, type ReactNode } from "react";
 import { plural, type PinUnit } from "./pinoutCheck";
 import { connName, firstFreePin, occupiedPins, pinSpan, type EndValue, type PinConn, type PinRow, type SpliceLine } from "./tcGenPinTable";
 import { lengthValue_, parseNumberInput_, sameWireEnd, type Side, type WireEnd, type TopologyMaterial, type TubePlacement } from "./tcGenLogic";
@@ -9,7 +9,9 @@ import "./pinTable.css";
    контакт разъёма своей стороны (занятые помечены), сросток («С1» — выбрать тот же значит соединить), свободный конец.
    Под таблицей — сростки: состав, гильза, разъединение. Логика — tcGenPinTable.ts; состояние формы то же, что у схемы. */
 
-const sideRu = (side: Side) => (side === "A" ? "А" : "В");
+/** Буква конца, которую читает человек, — по правилам карты (правила 7 — «Б», прежние — «В»; форма генератора подаёт свою).
+ *  Ключи разъёмов («В1») и всё, по чему ищется строка, — не отсюда. */
+export const PinEndLetter = createContext<(side: Side) => string>((side) => (side === "A" ? "А" : "В"));
 
 function Swatch({ color, stripe }: { color: string | null; stripe: string | null }) {
   return <span className="pt-dot" aria-hidden="true" style={{ background: color || "var(--pin-free-bg)", boxShadow: stripe ? `inset 0 0 0 2px ${stripe}` : undefined }} />;
@@ -47,6 +49,7 @@ type RowShared = {
 const PinRowView = memo(function PinRowView({ row, conns, occ, shared, armed }: { row: PinRow; sig: string; conns: PinConn[]; connsKey: string; occ: Occupancy; occKey: string;
   shared: RowShared; spliceKey: string; armed: Side | "both" | "all" | null; }) {
   const { rowCount, hasJumper, spliceIds, api } = shared;
+  const sideRu = useContext(PinEndLetter);
   const select = (side: Side) => {
     const cell = row.cells[side];
     const sideConns = hasJumper ? conns : conns.filter((c) => c.side === side);
@@ -135,6 +138,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
   /** Своё название сростка по чертежу («Spl1»); пустое — по порядку («С1»). */
   onRenameSplice: (id: string, name: string) => void;
 }) {
+  const sideRu = useContext(PinEndLetter);
   const [quick, setQuick] = useState<Record<string, { text: string; note: string; error: boolean; confirm?: string }>>({});
   const runQuick = (epId: string, text: string, doubles = false) => {
     if (!onQuickPins) return;

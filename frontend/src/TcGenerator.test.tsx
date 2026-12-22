@@ -126,10 +126,10 @@ it("chooses coax stripping on the rotary machine or separately and keeps the cho
   const machine = screen.getByRole("radiogroup", { name: "Станок" });
   expect(within(machine).getByRole("radio", { name: /BZW-50X \(большой\)/ })).toHaveAttribute("aria-checked", "true");
   fireEvent.click(within(machine).getByRole("radio", { name: /BZW-886\+Q2 \(малый\)/ }));
-  expect(screen.getAllByText("Резка с разделкой (А и В)")[0]).toBeInTheDocument();
+  expect(screen.getAllByText("Резка с разделкой (А и Б)")[0]).toBeInTheDocument();
   expect(screen.queryByText("Разделка коаксиала (А)")).toBeNull();
 
-  fireEvent.click(within(mode).getByRole("radio", { name: "Резка, затем разделка А и В" }));
+  fireEvent.click(within(mode).getByRole("radio", { name: "Резка, затем разделка А и Б" }));
   expect(screen.queryByRole("radiogroup", { name: "Станок" })).toBeNull();
   expect(screen.getAllByText("Разделка коаксиала (А)")[0]).toBeInTheDocument();
   vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -341,8 +341,8 @@ const XH_FORM = [
     "Операция без карточки. 5 «Монтаж в разъём В1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
   formEntry("Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
   formEntry("Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
-  formEntry("В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 6 недоступны: карта собрана по правилам 3",
-    "Предупреждение формы. В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 6 недоступны: карта собрана по правилам 3"),
+  formEntry("В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 7 недоступны: карта собрана по правилам 3",
+    "Предупреждение формы. В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 7 недоступны: карта собрана по правилам 3"),
 ];
 
 it("RD9: принятое в выданной ЭТК — «Принято: причина — кто, когда»; принятие уходит в предпросмотр (у выданной это изменение)", async () => {
@@ -543,15 +543,15 @@ it("coax shield is a select per side: one «обе стороны» while A and 
   fireEvent.change(both, { target: { value: "пайка" } });
   expect(screen.getByRole("combobox", { name: "Экран, обе стороны" })).toHaveValue("пайка");
 
-  fireEvent.click(screen.getByRole("button", { name: "разные для А и В" }));
+  fireEvent.click(screen.getByRole("button", { name: "разные для А и Б" }));
   expect(screen.getByRole("combobox", { name: "Экран, сторона А" })).toHaveValue("пайка");
-  fireEvent.change(screen.getByRole("combobox", { name: "Экран, сторона В" }), { target: { value: "прижим" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Экран, сторона Б" }), { target: { value: "прижим" } });
   expect(screen.getByRole("combobox", { name: "Экран, сторона А" })).toHaveValue("пайка");
-  expect(screen.getByRole("combobox", { name: "Экран, сторона В" })).toHaveValue("прижим");
+  expect(screen.getByRole("combobox", { name: "Экран, сторона Б" })).toHaveValue("прижим");
   expect(screen.queryByRole("button", { name: "как у А" })).toBeNull();
 
   // Вернули В к А — появляется «как у А», по клику снова один выбор.
-  fireEvent.change(screen.getByRole("combobox", { name: "Экран, сторона В" }), { target: { value: "пайка" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Экран, сторона Б" }), { target: { value: "пайка" } });
   fireEvent.click(screen.getByRole("button", { name: "как у А" }));
   expect(screen.getByRole("combobox", { name: "Экран, обе стороны" })).toHaveValue("пайка");
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { PALETTE } from "./wireColors";
 import { PaletteGroups } from "./ColorPalette";
@@ -9,6 +9,7 @@ import { endJoined, type Branch, type Connection, type GenState, type Side, type
 import { latinArt, pinCountFromArt } from "./terminalPick";
 import { spliceLabel, spliceOf } from "./tcGenSplices";
 import { PinoutLinks, type SchemeInfo } from "./PinoutLinks";
+import { PinEndLetter } from "./PinoutTable";
 import "./pinout.css";
 
 /* Распиновка в генераторе ТК: панель контактов в карточке разъёма, отметка «проверена», схема соединений
@@ -137,6 +138,7 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
   /** Ячейка «Цвет» таблицы схемы связей: открыть палитру жилы (ключ жилы и где показать окно). */
   onColorCell?: (key: string, at: ColorAnchor) => void;
 }) {
+  const letter = useContext(PinEndLetter);
   if (!ends.length) return null;
   const handUnit = hand ? units.find((u) => u.key === hand.key) ?? null : null;
   const keyFor = (event: ReactKeyboardEvent, epId: string, pin: number) => {
@@ -174,7 +176,7 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
     const face = end.conn ? housingFace(hs, Object.fromEntries(Object.entries(byPin).map(([p, list]) => [p, list[0].baseName ?? list[0].name]))) : null;
     const target = !!handUnit && (end.id in handUnit.at || end.multi);
     const designation = scheme?.designations?.[end.id];
-    const head = <div className="pin-end-head" title={`${end.key} — позиция разъёма: сторона ${end.side === "A" ? "А" : "В"}, по порядку${designation ? `; ${designation} — обозначение на схеме` : ""}`}>
+    const head = <div className="pin-end-head" title={`${end.key} — позиция разъёма: сторона ${letter(end.side)}, по порядку${designation ? `; ${designation} — обозначение на схеме` : ""}`}>
       <span className="pin-end-key">{end.key}</span>{designation ? <span className="pin-end-des">{designation}</span> : null}
       <span className="pin-end-conn">{end.conn || "разъём не выбран"}</span></div>;
     if (face) {
@@ -240,7 +242,7 @@ export function PinoutDiagram({ ends, links, units, housings, free = null, hand 
       onNet={onCoreNet ? (key, net) => { const u = units.find((x) => x.key === key); if (u) onCoreNet(u.idx, u.unit, net); } : undefined}
       onColor={onColorCell} />}
     {free && <div className="pin-free-block">
-      <div className="pin-free-head">{`Сторона ${free.side === "B" ? "В" : "А"} — свободные концы`}</div>
+      <div className="pin-free-head">{`Сторона ${letter(free.side === "B" ? "B" : "A")} — свободные концы`}</div>
       <ul className="pin-free-list">{units.filter((u) => Object.values(u.at).some((p) => p != null)).map((u) => {
         const fe = free.ends.find((e) => e.idx === u.idx);
         const kind = fe?.kind ?? "none";
@@ -370,6 +372,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
   scheme?: SchemeInfo;
   drawing?: () => ReactNode;
 }) {
+  const letter = useContext(PinEndLetter);
   const [hand, setHand] = useState<PinHand | null>(null);
   const [fill, setFill] = useState<{ notes: string[]; warnings: string[] } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -499,7 +502,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
       const kind = endJoined(joins, u.idx, u.unit, side);
       if (!kind) return [];
       const sp = kind === "splice" ? spliceOf(joins, { idx: u.idx, unit: u.unit, side }) : null;
-      return [`${side === "A" ? "А" : "В"}: ${sp ? `сросток ${spliceLabel(joins, sp.id)}` : "хвост"}`];
+      return [`${letter(side)}: ${sp ? `сросток ${spliceLabel(joins, sp.id)}` : "хвост"}`];
     });
     return [at_(u).join(" → "), ...extra, ...joined].filter(Boolean).join(" + ");
   };
@@ -509,7 +512,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
   const unassigned = (u: PinUnit) => (["A", "B"] as const).filter((side) => {
     const sideEnds = ends.filter((e) => e.side === side);
     return sideEnds.some((e) => e.multi) && !sideEnds.some((e) => e.id in u.at) && !endJoined(joins, u.idx, u.unit, side);
-  }).map((side) => (side === "A" ? "А" : "В"));
+  }).map((side) => letter(side));
   return <div className={dragging ? "pin-board is-dragging" : "pin-board"}>
     <div className="pin-tools">
       <div className="pin-palette" role="group" aria-label="Провода">
@@ -568,7 +571,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
         const kind = endJoined(joins, end.idx, end.unit, side);
         const sp = kind === "splice" ? spliceOf(joins, end) : null;
         const value = sp ? sp.id : kind === "tail" ? "tail" : "";
-        const sideRu = side === "A" ? "А" : "В";
+        const sideRu = letter(side);
         return <label className="pin-join" key={side}>Конец {sideRu}
           <select aria-label={`Конец ${sideRu}: ${handUnit.num}`} value={value} onChange={(event) => onJoin(end, event.target.value)}>
             <option value="">на контакт разъёма</option>

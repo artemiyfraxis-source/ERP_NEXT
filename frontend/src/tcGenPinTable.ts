@@ -7,7 +7,7 @@
  */
 import { assignPhysicalPin, doublePin, pinUnits, unassignPin, type PinoutEnd, type PinUnit } from "./pinoutCheck";
 import { assignPinJoined, joinSplice, leaveJoin, setTail, spliceLabel } from "./tcGenSplices";
-import { endJoined, makeGen, parsePinList_, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
+import { endJoined, endLetterRu_, endLettersAB_, makeGen, parsePinList_, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
 /** Значение выбора конца: "" — не задан, "tail", "new" (новый сросток), "sp:<id>", "pin:<разъём>:<контакт>", "pin:<разъём>:auto". */
 export type EndValue = string;
@@ -28,6 +28,9 @@ export type PinRow = {
   cells: Record<Side, PinCell>;
   /** Что не так со строкой — по-русски, рядом со строкой. */
   problems: string[];
+  /** «Конец … не задан» — текст этой строки по стороне: форма снимает его у конца с наконечником по стороне, не по тексту
+   *  (буква конца в тексте — по правилам карты, «Б» с правил 7). */
+  endProblems?: Partial<Record<Side, string>>;
   /** Пояснения без ошибки: «2 провода в чашке X5·3». */
   notes?: string[];
 };
@@ -95,14 +98,16 @@ export const pinSpan = (conn: Pick<PinConn, "count" | "used">, rows: number) => 
 export const connName = (c: Pick<PinConn, "key" | "designation">) => c.designation || c.key;
 
 /** Строки таблицы — все жилы (экраны не берём: их контакт по желанию). */
-export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "splices" | "tails" | "topology">, pinoutEnds: PinoutEnd[]): PinRow[] {
+export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "splices" | "tails" | "topology" | "genRules" | "endLetters">, pinoutEnds: PinoutEnd[]): PinRow[] {
   const seen = new Set<number>();
+  const letter = (side: Side) => endLetterRu_(side, endLettersAB_(S));
   const dupBy = new Map<string, number[]>(pinoutEnds.map((e) => [e.id, e.dups]));
   return units.filter((u) => !u.shield).map((u): PinRow => {
     const first = !seen.has(u.idx);
     seen.add(u.idx);
     const cells = {} as Record<Side, PinCell>;
     const problems: string[] = [];
+    const endProblems: Partial<Record<Side, string>> = {};
     const notes: string[] = [];
     (["A", "B"] as const).forEach((side) => {
       const sideConns = conns.filter((c) => c.side === side);
@@ -127,14 +132,17 @@ export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "s
       else {
         cell = { side, value: "", extra: [], text: "—" };
         // Сторона с разъёмами ждёт контакта; сторона без разъёмов — свободный конец, это не ошибка.
-        if (sideConns.length) problems.push(`Конец ${side === "A" ? "А" : "В"} не задан: выберите контакт, сросток или свободный конец`);
+        if (sideConns.length) {
+          endProblems[side] = `Конец ${letter(side)} не задан: выберите контакт, сросток или свободный конец`;
+          problems.push(endProblems[side]!);
+        }
       }
       cells[side] = cell;
     });
     if (cells.A.value.startsWith("sp:") && cells.A.value === cells.B.value) problems.push("Оба конца провода в одном сростке");
     if (!cells.A.value && !cells.B.value && !problems.length) problems.push("Провод никуда не идёт");
     return { key: u.key, idx: u.idx, unit: u.unit, num: u.num, name: u.name, colorName: u.colorName, color: u.color, stripe: u.stripe, length: u.length, first, cells, problems,
-      ...(notes.length ? { notes } : {}) };
+      ...(Object.keys(endProblems).length ? { endProblems } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
 
@@ -260,7 +268,7 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
     const targets = rows.filter((row) => row.cells[side].value === "" || mine(row));
     plan = targets.slice(0, pins.length).map((row, k) => ({ row, pin: pins[k] }));
     clear = targets.slice(pins.length).filter(mine);
-    if (pins.length > targets.length) return fail(`Свободных жил на стороне ${side === "A" ? "А" : "В"} — ${targets.length}, контактов в строке — ${pins.length}`);
+    if (pins.length > targets.length) return fail(`Свободных жил на стороне ${endLetterRu_(side, endLettersAB_(S))} — ${targets.length}, контактов в строке — ${pins.length}`);
   }
   if (!plan.length) return fail("Нечего расставлять");
   const out = plan.find((p) => conn.count > 0 && p.pin > conn.count);

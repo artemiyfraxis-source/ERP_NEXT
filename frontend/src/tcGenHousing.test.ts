@@ -61,7 +61,7 @@ const blockKeys = (cfg: Cfg, key: string) => { const carded = cfg.ops.filter((o)
 describe("ветви на стороне В", () => {
   it("у стороны А один разъём, у В три — ветви на В: прессовка, монтаж, ТУТ на ветвь (надеть, усадить)", () => {
     const D = data(), cfg = build(D, form(D));
-    expect(cfg.route.blocks.filter((b) => /^pf-B\d$/.test(b.key)).map((b) => b.name)).toEqual(["Ветвь X2, сторона В", "Ветвь X3, сторона В", "Ветвь X4, сторона В"]);
+    expect(cfg.route.blocks.filter((b) => /^pf-B\d$/.test(b.key)).map((b) => b.name)).toEqual(["Ветвь X2, сторона Б", "Ветвь X3, сторона Б", "Ветвь X4, сторона Б"]);
     expect(blockKeys(cfg, "pf-B1")).toEqual(["prsTermB1", "insTermB1", "layerOnB1", "layerHeatB1"]);
     const on = cfg.ops.find((o) => o.opKey === "layerOnB1")!, heat = cfg.ops.find((o) => o.opKey === "layerHeatB1")!;
     expect(on).toMatchObject({ type: "insTut", tutArt: "ТУТ 16/8мм, черная", harness: true, tOp: "" });

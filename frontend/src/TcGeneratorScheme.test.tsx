@@ -163,9 +163,9 @@ it("«Сложная сборка»: three connectors on A, two on B — every t
   ]);
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
   await form("Сложная сборка", ["НВ4 0,2 красный", "НВ4 0,2 черный", "НВ4 0,2 белый"]);
-  for (const [side, count, art] of [["А", 3, "PHR-6"], ["В", 2, "XHP-6"]] as const) {
+  for (const [side, letter, count, art] of [["А", "А", 3, "PHR-6"], ["В", "Б", 2, "XHP-6"]] as const) {
     for (let n = 1; n <= count; n++) {
-      if (!screen.queryByLabelText(`Разъём ${side}${n}`)) fireEvent.click(screen.getByRole("button", { name: `Добавить разъём на сторону ${side}` }));
+      if (!screen.queryByLabelText(`Разъём ${side}${n}`)) fireEvent.click(screen.getByRole("button", { name: `Добавить разъём на сторону ${letter}` }));
       const select = screen.getByLabelText(`Разъём ${side}${n}`) as HTMLSelectElement;
       fireEvent.change(select, { target: { value: [...select.options].find((o) => o.textContent === art)!.value } });
     }

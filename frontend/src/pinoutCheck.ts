@@ -8,7 +8,7 @@
 import { wireColorKnown } from "./connectorArt";
 import { coreName, coreParts } from "./coreSchemes";
 import { EARTH, PALETTE, canonicalColor, customHex, setCustomColors, splitPair } from "./wireColors";
-import { doubledPinsOf_, endJoined, formatCorePins_, makeGen, NO_WIRES, parseCorePins_, parsePinList_, sameWireEnd, sideRu_, updateWire, type Branch, type Connection, type Endpoint, type Gen, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
+import { doubledPinsOf_, endJoined, formatCorePins_, makeGen, NO_WIRES, parseCorePins_, parsePinList_, sameWireEnd, sideRu_, endLetterRu_, endLettersAB_, updateWire, type Branch, type Connection, type Endpoint, type Gen, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
 /** Цвет жилы по названию палитры: одноцветная, двухцветная («белый/синий» — основной белый, полоса синяя; старое
  *  «бело-синий» — то же) или чёрная с номером («чёрный №3», `label` — номер). `name` — название как записано: выданная
@@ -621,7 +621,7 @@ export function autoFillPinout(D: GenData, S0: GenState, counts: Record<string, 
   (["A", "B"] as Side[]).forEach((side) => {
     if (!multiSide(gen, S, side) || sidePinned(gen, side) || legacyRouting(gen, side)) return;
     const eps = gen.endpointsOnSide_(side);
-    const title = `Сторона ${sideRu_(side)}`;
+    const title = `Сторона ${endLetterRu_(side, endLettersAB_(S))}`;
     eps.forEach((ep) => assigned.set(ep.id, new Set()));
     if (eps.some((ep) => !counts[ep.id])) {
       warnings.push(`${title}: число контактов разъёмов неизвестно — раздайте провода по разъёмам на схеме.`);
@@ -784,7 +784,7 @@ export function routingWarnings(D: GenData, S: GenState): string[] {
   (["A", "B"] as Side[]).forEach((side) => {
     if (!multiSide(gen, S, side)) return;
     const eps = gen.endpointsOnSide_(side);
-    const title = `Сторона ${sideRu_(side)}`;
+    const title = `Сторона ${endLetterRu_(side, endLettersAB_(S))}`;
     if (!sidePinned(gen, side)) {
       if (!legacyRouting(gen, side)) out.push(`${title}: провода не розданы по разъёмам — раздайте их на схеме, пока генератор считает все провода на каждом разъёме.`);
       return;
