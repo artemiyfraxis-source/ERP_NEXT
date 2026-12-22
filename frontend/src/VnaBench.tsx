@@ -20,7 +20,7 @@ import { buildStandChain, calibrationLeft, deriveStandStatus, followStand, portC
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, openCheck, sameObject, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -677,7 +677,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       openChecks={session && canAct ? () => setPanel("checks") : undefined} checkSteps={checkSteps}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
       onPlan={(target, plan) => { if (session) seenPlans.current.set(seenKey(session.id, target), plan); }}
-      visible header={(scan, chosen) => <>
+      visible header={(scan, chosen, restoreLinks) => <>
     {head(scan)}
     <div className="vb-alerts">
     {menuError && <div className="error-banner" role="alert">{menuError}</div>}
@@ -723,7 +723,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
           ? "Снимаем блокировку…" : "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)"}</button>}
     </div>}
     {session && <BenchFailure session={session} chosen={chosen} canRecover={canRecover} busy={Boolean(busy)} busyKey={busy} onStop={abortCommand}
-      onRetry={(said) => void retryLost(session, said)}
+      onRetry={(said) => void retryLost(session, said)} onRestoreLinks={restoreLinks}
       onReleaseUnrestored={canEdit && session.can_release_unrestored ? releaseUnrestored : null} />}
     {session?.screen_note && <p className="machine-muted">{session.screen_note}</p>}
     </div></>} />
@@ -903,8 +903,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   openError?: string;
   adapterChoice: StandPortChoice | null; onAdapter: (port: 1 | 2, off: boolean) => void;
   linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
-  /** Шапка и полосы над рабочим местом: поле скана и что выбрано на экране — полоса неудачи сверяет с потерянным. */
-  header: (scan: ReactNode, chosen: BenchChosen) => ReactNode;
+  /** Шапка и полосы над рабочим местом: поле скана и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
+   *  переходы на схему. */
+  header: (scan: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
   /** «Пора проверить ВАЦ — проверить» в строке состояния. */
   openChecks?: () => void; checkSteps?: number;
   /** «Прервать» идущий замер — в строке действия (VNA-T1b), без второй серой полосы; abortBusy — идёт другое действие окна. */
@@ -977,6 +978,16 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  // Переходы, которые человек поставил на схеме после потери шага, — по изделиям: повторный скан того же номера их не меняет.
+  const ownLinks = useRef(new Map<string, VnaBenchTarget>());
+  const show = (next: VnaBenchTarget) => { setTarget(next); return loadPlan(next); };
+  /** «Вернуть переходы потерянного шага». */
+  function restoreLinks() {
+    const lost = session?.failure?.target;
+    if (!lost || !target) return;
+    ownLinks.current.delete(benchTargetKey(lost));
+    void show(withLinks(target, lost));
+  }
   // Только последний запрос плана: ответ на устаревший (сменили оснастку, объект, сеанс) отбрасывается.
   const planRequest = useRef(0);
   const sessionId = session?.id ?? null;
@@ -1021,14 +1032,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     }
   }
 
-  /** Вернулись к потерянному изделию — вместе с переходами, через которые его меряли: иначе «Повторить» относилось бы к другому замеру. */
-  const asLost = (next: VnaBenchTarget): VnaBenchTarget => {
-    const lost = failedStep ? session?.failure?.target : null;
-    return lost && sameObject(numbered(next), lost) ? lost : next;
-  };
   async function pick(chosen: VnaBenchTarget | null, autoOpen = false) {
-    const next = chosen && withoutPorts(asLost(chosen));
+    let next = chosen && withoutPorts(chosen);
     setFmaxText(""); setFmaxError(""); setChainNotice("");
+    // Скан и список знают только номер. Вернулись к потерянному — с переходами, которые человек поставил для него на схеме, а не
+    // ставил — с теми, через которые его снимали: «Повторить» поправит развёртку их файлами.
+    const lost = session?.failure?.target;
+    if (next && lost && !linksNamed(next) && sameObject(numbered(next), lost)) next = withLinks(next, ownLinks.current.get(benchTargetKey(lost)) ?? lost);
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
     if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); return; }
@@ -1041,6 +1051,15 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   useEffect(() => { if (target) void loadPlan(target); }, [sessionId]);
   useEffect(() => { if (checkSteps) void pick(null); }, [checkSteps]);
+  // Развёртка потерялась, а на экране её изделие без переходов: страницу открыли, пока она шла, и список замеров их не назвал.
+  const lostStep = session?.failure?.target ? `${session.id}:${session.version}` : "";
+  useEffect(() => {
+    const lost = session?.failure?.target;
+    if (!lost || !target || linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
+    void show(withLinks(target, lost));
+  }, [lostStep]);
+  // Поставленное до потери о портах уже ничего не говорит: шаг мог идти через другие переходы — их назвал он сам (#1615).
+  useEffect(() => ownLinks.current.clear(), [lostStep]);
   const instrumentSelected = target?.kind === "instrument";
   useEffect(() => {
     if (!instrumentSelected || fixtures !== null) return;
@@ -1088,8 +1107,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
       if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
     }
-    setTarget(next);
-    void loadPlan(next);
+    void show(next);
   }
 
   /** Парный переход СИ: паре сервер цепочку не подбирает — она меряется через то, что стоит; без пары план снова подбирает сам. */
@@ -1098,7 +1116,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const next = { ...target };
     delete next.pair_with; delete next.pair_number;
     if (id) next.pair_with = id;
-    const planned = asLost(followStand(next, state));
+    // Вернулись к потерянной паре — с переходами, через которые её меряли.
+    const lost = failedStep ? session?.failure?.target : null, stood = followStand(next, state);
+    const planned = lost && sameObject(stood, lost) ? withLinks(stood, lost) : stood;
     setSuggested(null); setTarget(planned);
     void loadPlan(planned);
   }
@@ -1204,8 +1224,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const next = { ...target };
     delete next.chain_confirmed;
     if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
-    setTarget(next);
-    void loadPlan(next);
+    ownLinks.current.set(benchTargetKey(next), next);
+    void show(next);
   }
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
   const inProgress = item !== null && !itemDone(item);
@@ -1511,7 +1531,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const block = kitMode ? null : standChain.block;
   // Шаг не выполнен: пока его можно оставить позади (`go_on`), стенд меняют как обычно — сервер это принимает.
   const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null,
-    checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null, clear: () => void pick(null) };
+    checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null, clear: () => void pick(null),
+    // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
+    planning: Boolean(sessionId && target && !kitMode && !plan && !error) };
   // Потеряно одно, на схеме другое: «Повторить» не главная — главное снова то, что делают с выбранным.
   const lostOther = failedStep && session.can_retry ? lostElsewhere(session, chosen) : "", retryFirst = failedStep && !lostOther;
   const standStatus: StandStatus = kitMode ? { tone: "neutral", text: "Набор мер", detail: action.reason || undefined }
@@ -1633,7 +1655,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const row = (await loadVnaQueue().catch(() => null))?.instruments.find((one) => one.instrument_id === instrumentId);
     if (row) await lookup(row.inventory_number);
   }
-  return <>{header(kitMode && session ? null : scanForm, chosen)}
+  return <>{header(kitMode && session ? null : scanForm, chosen, restoreLinks)}
     <VnaConsole status={lamp} side={resultUp && item?.recorded_at && item.target.kind === "assembly" ? `записано в ${clock(item.recorded_at)}` : ""} read={readout()} keys={keys} label={resultUp ? "Замер" : "Действие"} kind={target?.kind}>
       {batchTask && <VnaBatch overview={batch} error={overviewError} current={target?.kind === "assembly" ? target.position : 0} next={next?.position ?? null} locked={Boolean(inProgress || busy && running)} onPick={(picked) => void pick(picked)} />}
       {!kitMode && <RecentMeasures refresh={recentKey} without={batch ? new Set(batch.serials.map((serial) => serial.factory_number ?? "")) : undefined} />}

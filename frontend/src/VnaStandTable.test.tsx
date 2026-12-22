@@ -405,13 +405,15 @@ it("an older server does not name the lost step: the last unfinished piece of th
   expect(key).toBeDisabled();
   unmount();
   const second = render(<VnaBench canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" }));
+  const again = await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" });
+  await waitFor(() => expect(again).toBeEnabled());
+  fireEvent.click(again);
   await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
   expect(retry.mock.calls[0][2]).toEqual({});
   read.mockResolvedValue(state([link("a1", "СИ.008")], [], { session: old("failed") }));
   second.unmount();
   render(<VnaBench canEdit />);
-  expect(await screen.findByRole("button", { name: "Повторить" })).toBeEnabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить" })).toBeEnabled());
 });
 
 it("back to the lost СИ by a scan: its adapters come back with it and go with «Повторить»; other adapters on the scheme — the key is off", async () => {

@@ -1,7 +1,7 @@
 import { ConfirmWindow } from "./TaskCardWindows";
 import { formatServerClock } from "./serverTime";
 import type { VnaBenchCalibration, VnaBenchFailureView, VnaBenchSession, VnaBenchTarget, VnaRetrySaid } from "./vnaBenchApi";
-import { calibrationDone, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
+import { calibrationDone, linksKey, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
 import "./VnaBenchFailure.css";
 
 /* Неудачная команда прибора и остановка сеанса (22.12.2026). В тот день рядом с «Повторить» стояла «Восстановить»: её
@@ -35,9 +35,11 @@ export function lostElsewhere(session: VnaBenchSession, chosen: BenchChosen): st
 /** Полоса неудачной команды: что случилось, что сделать и одна кнопка. Исходный текст агента — в «Подробностях».
  *  Кнопка называет, что снимет: шаг помнит своё изделие, а на кабелях — то, что выбрано на экране (`chosen`). Выбрано другое —
  *  кнопка не главная и не нажимается: его кривая записалась бы под чужим именем. */
-export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRetry, onStop, onReleaseUnrestored }: {
+export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRetry, onRestoreLinks, onStop, onReleaseUnrestored }: {
   session: VnaBenchSession; chosen: BenchChosen; canRecover: boolean; busy: boolean; busyKey: string;
   onRetry: (said: VnaRetrySaid) => void; onStop: () => void;
+  /** То же изделие с другими переходами: поставить на схему переходы потерянного шага. */
+  onRestoreLinks: () => void;
   /** Администратору: закрыть сеанс, когда возврат настроек не проходит; null — нельзя. */
   onReleaseUnrestored: (() => void) | null;
 }) {
@@ -47,6 +49,9 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
   const stuck = session.state === "recovery_required";
   const other = stuck && Boolean(session.can_retry) && !retriesChosen(failure, chosen);
   const lost = [failure.name, failure.through].filter(Boolean).join(" ");   // «СИ.050 через СИ.061 (порт 1)»
+  const links = other && otherLinks(failure, chosen);
+  // Другие — потому что их сменили на схеме; иначе программа подобрала другие или сменился файл: возвращать нечего.
+  const replaced = links && linksKey(chosen.target!) !== linksKey(failure.target!);
   // Жирным — что случилось; что с прибором и что нажать — обычным текстом.
   const [what, rest] = failure.text.split(/(?<=\.)\s(.*)/s);
   return <div className="vna-failure" role="alert" data-tone={stuck && !session.can_retry ? "danger" : "warn"}>
@@ -54,7 +59,7 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
       <strong>{what}</strong>{" "}{rest && !other && <span>{rest}</span>}
       {!other && failure.name && failure.through && <span>{" "}Потерян замер {lost}.</span>}
       {other && <span>{failure.check_id && chosen.target ? `На экране выбрано другое, а «Повторить» снимет фазу проверки: ${failure.name}. ${failure.go_on === false ? "Уберите" : "Измерьте выбранное — или уберите"} изделие со схемы.`
-        : otherLinks(failure, chosen) ? `На экране другие переходы или их файлы, а «Повторить» снимет ${lost}. ${failure.go_on === false ? "Верните" : "Измерьте заново — или верните"} прежние переходы.`
+        : links ? `На экране другие переходы или их файлы, а «Повторить» снимет ${lost}. ${failure.go_on === false ? replaced ? "Верните прежние переходы." : "" : `Измерьте заново${replaced ? " — или верните прежние переходы" : ""}.`}`
         : chosen.target || chosen.capture ? `На экране выбрано другое, а «Повторить» снимет ${lost}. ${failure.go_on === false ? "Подключите" : "Измерьте выбранное — или подключите"} ${failure.name} и выберите его снова.`
         : `«Повторить» снимет ${lost}: подключите его и выберите на экране.`}</span>}
       {failure.go_on && !other && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие, измерить это или сменить переход на стенде — «Повторить» тогда пропадёт. Не помогает — «···», «Прервать сеанс».</span>}
@@ -62,9 +67,11 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
     </div>
     {stuck && canRecover && <div className="vna-failure-act">
       {other && failure.check_id && chosen.target && chosen.clear && <button type="button" className="secondary" disabled={busy} onClick={chosen.clear}>Убрать изделие</button>}
-      {session.can_retry
-        ? <button type="button" className={other ? "secondary" : "primary"} disabled={busy || other} onClick={() => onRetry(session.failure?.name === undefined ? {} : retrySaid(failure, chosen))}>
+      {session.can_retry ? <>
+        <button type="button" className={other ? "secondary" : "primary"} disabled={busy || other || chosen.planning} onClick={() => onRetry(session.failure?.name === undefined ? {} : retrySaid(failure, chosen))}>
           {busyKey === "retry" ? "Повторяем…" : failure.name ? `Повторить: ${failure.name}` : "Повторить"}</button>
+        {replaced && <button type="button" className="secondary" disabled={busy} onClick={onRestoreLinks}>Вернуть переходы потерянного шага</button>}
+      </>
         : <>
           <button type="button" className="primary danger" disabled={busy} onClick={onStop}>{STOP_LABEL}</button>
           {onReleaseUnrestored && <button type="button" className="secondary" disabled={busy} onClick={onReleaseUnrestored}>

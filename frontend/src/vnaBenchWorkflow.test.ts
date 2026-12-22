@@ -174,7 +174,7 @@ it("«Повторить» measures the lost object through its own adapters: th
   for (const extra of [{ checkId: "другая" }, { target: si }, { capture: piece }]) expect(retriesChosen({ ...failure, check_id: "k" }, chosen(extra))).toBe(false);
   // Серверу уходит выбранное, что бы ни было потеряно; у шага без объекта и у старого ответа сверять нечего.
   expect(retrySaid(lost, chosen({ target: si, chainToken: "abc.short" }))).toEqual({ target: si, chain_token: "abc.short" });
-  expect(retrySaid({ ...failure, check_id: "k" }, chosen({ target: si }))).toEqual({ target: si });
+  expect(retrySaid({ ...failure, check_id: "k" }, chosen({ target: si, checkId: "k" }))).toEqual({ target: si });   // одно из трёх
   expect(retrySaid({ ...failure, check_id: "k" }, chosen({ checkId: "k" }))).toEqual({ check_id: "k" });
   expect(retrySaid(answered, chosen({ capture: piece }))).toEqual({ capture: piece });
   for (const none of [{ text: "", detail: null }, { text: "", detail: null, name: null }]) {
