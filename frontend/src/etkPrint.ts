@@ -16,6 +16,7 @@ import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTim
 import { figuresForDefect, stdFiguresPrintHtml, type StdFigureIndex } from "./stdFigures";
 import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
+import { etkKitRows } from "./etkStationData";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkTitle } from "./etkDocOps";
 import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
@@ -74,6 +75,10 @@ function head(kit: Row, revision: number, position?: number): PrintBlock[] {
 /** Блок параметров операции — те же три колонки, что в шапке экрана: «Сторона А» | «Общие» | «Сторона В». */
 function paramsTable(operation: Row): PrintBlock[] {
   const params = etkParams(operation);
+  // Распиновка пайки и трубка усадки — как на экране: у своей стороны, когда она есть, иначе в «Общих».
+  etkKitRows(operation).forEach((row) => {
+    (params.sides.find((side) => side.end === row.end)?.items ?? params.common).unshift([row.what, row.value]);
+  });
   const left = params.sides.find((side) => side.end === "A"), right = params.sides.find((side) => side.end === "B");
   const columns = [left && { title: "СТОРОНА А", items: left.items }, { title: "ОБЩИЕ", items: params.common },
     right && { title: "СТОРОНА В", items: right.items }].filter((column) => column && column.items.length) as Array<{ title: string; items: EtkParam[] }>;

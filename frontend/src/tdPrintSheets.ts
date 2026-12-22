@@ -407,7 +407,7 @@ function sketchSheets(model: TdPrintModel, ops: Op[]): string[] {
   const harness = linkSvg ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, {}, document);
   if (linkSvg || harness) out.push(`${heading("Карта эскизов к маршрутной карте. Схема изделия")}<div class="fig">${linkSvg || harness}</div>`);
   ops.forEach((op) => {
-    const figure = etkFigure(op.raw, etkFigBatch(document), etkFigContext(document, op.raw, etkFigBatch(document)));
+    const figure = etkFigure(op.raw, etkFigBatch(document), etkFigContext(document, op.raw, etkFigBatch(document)), document);
     if (figure) out.push(`${heading(`Карта эскизов. Операция ${op.number}. ${op.name}`)}<div class="fig">${figure}</div>`);
   });
   return out;
