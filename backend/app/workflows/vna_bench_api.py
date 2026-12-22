@@ -2183,14 +2183,17 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
-         again: Callable[[dict], bool] | None = None):
+         again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
     `admin_ok`: an administrator may act on someone else's session too (journaled under his name).
     `automatic`: the page does it by itself (`/preview` after every plan), nobody has decided to go on: a connection whose
     sweep has no result stays as it is, not counted, not left. Counted here, a used-up adapter would be replaced behind a plan
     that still shows it, and the next sweep corrected by the file of one that is not on the port (review #1587).
-    `again`: is the request about the item (of a lost connection) once more? Its next sweep is of the same connection."""
+    `again`: is the request about the item (of a lost connection) once more, through the same adapters? Its next sweep is of the
+    same connection.
+    `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
+    a port."""
     leaving = False
     with _refusals():
         with factory() as uow:
@@ -2211,17 +2214,21 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                     # 22.12.2026: a failed screen, sweep or reading stands in nobody's way — the operator goes on, the
                     # calibration stays. Part of the action below: under the version he saw, undone with it when refused.
                     # Not swept and pressed again: its next sweep counts it. Else counted before the next plan is made (#1580).
-                    if lost is not None and (lost.swept or again is None or not again(lost.item)):
+                    if lost is not None and (lost.swept or again is None or not again(row, lost.item)):
                         _count_connection(uow, row, lost, now)
                     repository.leave(row, now, own_version=False)
                     leaving, start = True, len(row.steps)
+                before = lost or (None if recovery else _pending_connection(row))
                 action(uow, repository, row)
-                if lost is not None:
+                if before is not None:
                     at = _next_sweep(row, start)
-                    if at is not None and _same_connection(row, lost.item, row.steps[at].get("item") or {}):
-                        _repeated(uow, row, lost, at)
-                    else:   # another one after all (another adapter on the port): this one is over
+                    if at is not None and _same_connection(row, before.item, row.steps[at].get("item") or {}):
+                        _repeated(uow, row, before, at)
+                    elif lost is not None:   # another one after all (another adapter on the port), or no sweep at all
                         _count_connection(uow, row, lost, now)
+                    # A new sweep carries the key itself, or is of another connection; without one this stays on the cables.
+                    row.snapshot = _with_pending(row.snapshot, before if at is None and not disconnects else None)
+                    uow.session.flush()
                 state = _state(uow, principal, now, row=row)
                 uow.commit()
                 return state
@@ -3023,7 +3030,7 @@ def _lost_connection(uow, row) -> _Lost | None:
 
 def _count_connection(uow, row, lost: _Lost, now) -> None:
     """10.7: a real mating is counted once — not zero times because its sweep was lost, not twice because it was repeated."""
-    kind, entries = _capture_entries(row, lost.item)
+    kind, entries = _capture_entries(row, lost.item, stand_api.declared_orientation(uow, row.snapshot))
     _count(uow, f"vna-{kind}-{lost.key}", entries, row, now)
     row.snapshot = _still_mounted(row.snapshot, lost.item)
     uow.session.flush()
@@ -3042,7 +3049,7 @@ def _count_at_the_end(uow, row, now) -> None:
         return
     entries: list[dict] = []
     try:
-        entries = _capture_entries(row, lost.item)[1]
+        entries = _capture_entries(row, lost.item, stand_api.declared_orientation(uow, row.snapshot))[1]
         _count_connection(uow, row, lost, now)
     except (*JUDGE_ERRORS, SQLAlchemyError) as error:
         LOG.exception("VNA matings not counted, session %s", row.id)
@@ -3063,18 +3070,43 @@ def _next_sweep(row, start: int) -> int | None:
 
 
 def _same_connection(row, lost: dict, new: dict) -> bool:
-    """The next press is about the very same object, connected the same way: nobody has unscrewed anything as far as ERP can see."""
+    """The next press is about the very same object, connected the same way: nobody has unscrewed anything as far as ERP can see.
+    The same parts in another place or turned are another connection: port, order and direction of every stand link count, and
+    which faces of a pair look at the cables."""
     about = ("kind", "instrument_id", "standard_id", "task_id", "product_position", "standard", "target", "connection_no")
     if any(lost.get(key) != new.get(key) for key in about):
         return False
-    if lost["kind"] == "kit_characterization":   # its matings differ: what stays mounted is not mated again
-        return ([(f["instrument_id"], f["reversed"]) for f in lost.get("fixtures", [])]
-                == [(f["instrument_id"], f["reversed"]) for f in new.get("fixtures", [])])
+    if lost["kind"] == "kit_characterization":
+        return _kit_fixtures(lost.get("fixtures")) == _kit_fixtures(new.get("fixtures"))
     if lost["kind"] == "adhoc" and _adhoc_target(lost["adhoc"], lost["adhoc"].get("factory_number")) != _adhoc_target(
             new["adhoc"], new["adhoc"].get("factory_number")):
         return False
-    joints = lambda item: sorted((str(e["instrument_id"]), e["end"]) for e in _capture_entries(row, item)[1])  # noqa: E731
-    return joints(lost) == joints(new)
+    return _how_connected(row, lost) == _how_connected(row, new)
+
+
+def _how_connected(row, item: dict) -> tuple:
+    """What stands where between the cables: which faces of a pair look at them, and the stand links port by port."""
+    pair, links = item.get("pair") or {}, _chain_links(row, item) if item["kind"] in ITEMS else []   # a check has none
+    return ([pair.get(key) for key in ("instrument_id", "reversed_a", "reversed_b")],
+            [(one["port"], one["order"], one["instrument_id"], one["reversed"]) for one in links])
+
+
+# 2. a connection the session has left, but nobody has taken apart
+PENDING_CONNECTION = "pending_connection"   # the snapshot: {key, item} of a counted connection still on the cables
+
+
+def _pending_connection(row) -> _Lost | None:
+    """Counted already, its sweep never accepted, and since then nothing has touched the cables: the view on the instrument, a
+    label, a number, a decision do not. The next «Измерить» of the same object is of this very connection."""
+    kept = row.snapshot.get(PENDING_CONNECTION)
+    return _Lost(kept["key"], True, kept["item"]) if kept else None
+
+
+def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
+    """The snapshot that remembers the connection, or — None — no longer does. The same object when nothing changes."""
+    if lost is None:
+        return {k: v for k, v in snapshot.items() if k != PENDING_CONNECTION} if PENDING_CONNECTION in snapshot else snapshot
+    return {**snapshot, PENDING_CONNECTION: dict(key=lost.key, item=lost.item)}
 
 
 def _still_mounted(snapshot: dict, item: dict) -> dict:
@@ -3255,7 +3287,7 @@ def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, pr
         # 11.5: redo the calibration in the same session; the operator has connected the ACM. The one in force ends when
         # the instrument begins the new one (`_judge`): a refusal before that («АКМ не подключён») must not cost it.
         repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True, done=row.steps), now, error="")
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 def _session_journal(uow, principal, row, now, event_type, **details):
@@ -4874,7 +4906,7 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
         if ports.get("port1") and ports.get("port1") == ports.get("port2"):
             raise ValueError("Один переход не может стоять на обоих портах — выберите для одного из них другой")
         repository.set_ports(row, ports, now)
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/stand")
@@ -4888,7 +4920,7 @@ def set_stand(session_id: UUID, payload: StandInput, principal: Person, now: Now
             raise Refusal("device_busy", "Дождитесь окончания команды")
         links = None if payload.links is None else [one.model_dump(mode="json") for one in payload.links]
         repository.set_stand(row, stand_api.declare(uow, row, payload.port, links, payload.mode, now), now)
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/preview")
@@ -5001,7 +5033,8 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         label = ("Развёртка: " + plan_card["connection_hint"]) if plan_card["connection_hint"] else "Развёртка"
         repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
                                                 **extra), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda item: _same_target(item, payload.target))
+    return _act(factory, session_id, principal, now, action, again=lambda row, item: _same_target(item, payload.target)
+                and _same_links(row, item, payload.target))
 
 
 def _same_target(item: dict, target: Target) -> bool:
@@ -5082,7 +5115,7 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
             holding = deembed if deembed["ports"] else None
         steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda item: item.get("run_id") == item_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id)
 
 
 def _last_group(rows):
@@ -6052,7 +6085,7 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
             steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
             steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/checks/{check_id}/next")
@@ -6101,7 +6134,7 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda item: item.get("run_id") == check_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id)
 
 
 # ---- receipts: judged on the server in the agent's result request ----------------------------------------------------
@@ -6139,6 +6172,10 @@ def complete_command(uow, row, command_id, payload, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
         elif item.get("mounted") is not None:
             decision["snapshot"] = _still_mounted(decision.get("snapshot") or row.snapshot, item)
+        if decision.get("tail") == [] and decision.get("error") and "calibrated_at" not in decision:
+            # Refused with the calibration alive (unreadable, a pair that would not split): it is still on the cables.
+            refused = _Lost(_connection_key(row, command, item), True, item)
+            decision["snapshot"] = _with_pending(decision.get("snapshot") or row.snapshot, refused)
     elif command.op == "device_status" and decision.get("tail") == []:
         # The reading before a sweep refused and the sweep is dropped — also the reading of a «Повторить», whose own item is none.
         _count_at_the_end(uow, row, now)
@@ -6264,8 +6301,9 @@ def _open_series(rows, current_check, complete: bool) -> list:
     return series if current_check is not None and check == str(current_check) else []
 
 
-def _capture_entries(row, item) -> tuple[str, list[dict]]:
-    """Every physical mating of a sweep (10.7), judged or refused: the connector was mated either way."""
+def _capture_entries(row, item, stand: dict[str, bool] | None = None) -> tuple[str, list[dict]]:
+    """Every physical mating of a sweep (10.7), judged or refused: the connector was mated either way. `stand` — how the declared
+    links with two like ends stand (`vna_stand_api.declared_orientation`): the plan of a КБ or an own assembly cannot tell."""
     cables = row.snapshot["cables"]
     kind, target = item["kind"], item.get("target")
 
@@ -6279,11 +6317,11 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
     if kind == "instrument":
         return "measurement", _instrument_matings(row, item)
     if kind == "assembly":
-        return "measurement", _assembly_matings(row, item, cable)
+        return "measurement", _assembly_matings(row, item, cable, stand)
     if kind == "adhoc":
         # Переход стенда стыкуется с кабелем и с изделием на каждой развёртке — его сочленения тоже считаются (10.7, 15.3).
         entries = [cable(0), cable(1)]
-        for adapter in (item.get("adhoc") or {}).get("adapters") or []:
+        for adapter in _as_declared((item.get("adhoc") or {}).get("adapters"), stand):
             # Как у оснастки СИ (10.7): сторона к изделию — каждое подключение, сторона на кабеле — раз на изделие.
             inner = "B" if (adapter["side"] == "left") != bool(adapter["reversed"]) else "A"
             entries.append(dict(instrument_id=adapter["instrument_id"], end=inner, delta=1, kind="measurement"))
@@ -6319,11 +6357,15 @@ def _through(assembly: dict, side: str, port: int, permanent: str | None = None)
     return f"{where} через {'переход' if len(chain) == 1 else 'переходы'} {'; '.join(parts)}"
 
 
-def _assembly_matings(row, item, cable) -> list[dict]:
+def _as_declared(adapters, stand: dict[str, bool] | None) -> list[dict]:
+    return [{**a, "reversed": (stand or {}).get(str(a["instrument_id"]), a["reversed"])} for a in adapters or ()]
+
+
+def _assembly_matings(row, item, cable, stand: dict[str, bool] | None = None) -> list[dict]:
     """A КБ sweep (10.7): straight on the cable ends both mate each time; through stand adapters the КБ mates the
     adapter's outer end each time, and the cable–adapter joints are counted with the first connection of the item
     (the adapters stay on the cables — a margin, never a shortfall)."""
-    adapters = _run_assembly(row, item).get("adapters") or []
+    adapters = _as_declared(_run_assembly(row, item).get("adapters"), stand)
     entries = []
     for index, side in enumerate(("left", "right")):
         chain = sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"])
@@ -6346,13 +6388,16 @@ def _assembly_matings(row, item, cable) -> list[dict]:
     return entries
 
 
+def _connection_key(row, command, item) -> str:
+    return row.steps[command.expected_step].get("connection") or (
+        item["run_id"] if item.get("kind") == "kit_characterization" else str(command.id))
+
+
 def _capture_matings(uow, row, command, item, now) -> str:
     """The matings of a finished sweep, judged or refused, under the key of its connection (`_lost_connection`)."""
-    kind, entries = _capture_entries(row, item)
-    key = row.steps[command.expected_step].get("connection") or (
-        item["run_id"] if item.get("kind") == "kit_characterization" else str(command.id))
+    kind, entries = _capture_entries(row, item, stand_api.declared_orientation(uow, row.snapshot))
     try:
-        _count(uow, f"vna-{kind}-{key}", entries, row, now)
+        _count(uow, f"vna-{kind}-{_connection_key(row, command, item)}", entries, row, now)
     except JUDGE_ERRORS as error:
         return f"Сочленения не записаны: {error}"
     return ""
@@ -6967,7 +7012,7 @@ def characterization_band(session_id: UUID, payload: BandInput, principal: Perso
         steps = [bench.step("apply_profile", dict(profile=profile))]
         repository.append(row, steps, now, snapshot=snapshot, error="", **bench.UNCALIBRATED)
         _kit_audit(uow, row, "vna_kit_characterization_band", now, dict(band=payload.band))
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, disconnects=True)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/characterization/captures")
@@ -7032,7 +7077,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda item: _same_capture(item, payload))
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload))
 
 
 def _same_capture(item: dict, subject: KitSubject) -> bool:

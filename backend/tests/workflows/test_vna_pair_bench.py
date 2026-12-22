@@ -226,6 +226,14 @@ def test_a_pair_that_cannot_be_split_refuses_the_sweep_in_words(env):
     assert item["refusal"]["message"].startswith("Пару нельзя разделить: |S21 − S12| = 0,1"), item["refusal"]
     with env["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow)) == 0
+    # The calibration holds and nothing was unscrewed from the cables: the pair measured again is the same connection.
+    once = {("СИ.050", "B"): 1, ("СИ.050", "A"): 1, ("СИ.051", "B"): 1, ("СИ.051", "A"): 1}
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == once
+    measure(env, state(env), pair.target)
+    env["stub"].drive()
+    again = state(env)["session"]["items"][-1]
+    assert again["id"] != item["id"] and again["refusal"]["code"] == "pair_split"
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == once
 
 
 def test_a_lost_pair_is_repeated_only_with_the_same_partner(env):
