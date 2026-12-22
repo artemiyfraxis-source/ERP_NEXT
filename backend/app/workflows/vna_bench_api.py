@@ -112,6 +112,7 @@ from .techcard_build import load_coax_refs
 from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_measurement_api import Factory, Now, Person, _expire
 from .vna_plan_api import vna_plan
+from . import vna_stand_api as stand_api
 
 router = APIRouter(tags=["production"])
 PREFIX = "/api/production/vna-bench"
@@ -191,6 +192,8 @@ def _refusals():
         text = str(error)
         code = "stale" if "изменилась" in text else bench.refusal_code(text, "conflict")
         raise HTTPException(409, {"code": code, "message": text}) from error
+    except stand_api.StandRefused as error:   # #1548: the reasons one by one beside the text
+        raise HTTPException(422, {"code": "invalid", "message": str(error), "problems": error.problems}) from error
     except (ValueError, ProductionValidationError) as error:
         raise HTTPException(422, {"code": bench.refusal_code(str(error), "invalid"), "message": str(error)}) from error
 
@@ -313,6 +316,19 @@ class PortsInput(Version):
     """The stand adapters mounted on the cables of port 1 / 2 for the whole session; None — the plan's own pick."""
     port1: UUID | None = None
     port2: UUID | None = None
+
+
+class StandLink(StrictModel):
+    instrument_id: UUID
+    reversed: bool = False   # its side 2 faces VNA port 1 (port 1) / its side 1 faces port 2 (port 2)
+    source: Literal["proposed-confirmed", "scan", "picked", "carried-over"] = "picked"
+
+
+class StandInput(Version):
+    """T4b: what is mounted on ONE port, from the plane toward the item ([] — nothing), and/or the mode of the stand."""
+    port: Literal[1, 2] | None = None
+    links: Annotated[list[StandLink], Field(max_length=8)] | None = None   # over 3 is refused in words (`declare`)
+    mode: Literal["two_port", "one_port"] | None = None
 
 
 class CheckInput(Version):
@@ -883,14 +899,17 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
 def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
                    top_hz: float | None = None, chosen: dict | None = None,
                    choices: dict | None = None, mounted: dict | None = None,
-                   files: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
+                   files: dict | None = None,
+                   declared: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
     """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
     item connector, with its characterization file — the operator's (`chosen` by side) when given, else the first with
     a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers; `mounted` — the
     session's adapters on the ports, taken when they fit (else the plan's own pick).
     With a permanent port adapter on the port (owner 03.12.2026) the plane is its outer 3.5 mm end, the item never mates
     it directly: a 3.5 mm F–F stand adapter comes first, then — when the item connector still does not mate — a simple
-    SMA adapter (`order` 0, 1). SMA female–female adapters and the permanent adapters are never candidates.
+    SMA adapter (`order` 0, 1). SMA female–female adapters, the permanent adapters and «Не используется» cards are never
+    candidates. `declared` (T4b) — {side: ids} the stand's mounted links that still fit (`vna_stand_api.kept_ids`), taken
+    per stage after the operator's choice and before the session's single `mounted` one.
     → (chain, refusal text, the adapter to measure first)."""
     chosen, mounted = chosen or {}, mounted or {}
     rf = RfRepository(uow.session)
@@ -900,10 +919,12 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
     chain = []
     far = {}   # the face of a candidate that looks away from the plane, by instrument id
+    skipped: list = []   # the fitting cards of the last stage left out as «Не используется» / quantity 0 (T4b)
 
     def stage(index, face_in, wanted_face, order, strict_35=False):
         """Candidates putting `face_in` onto `wanted_face` (None: any onward face), orientation as measured."""
         found = []
+        skipped.clear()
         for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
             if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]):
                 continue
@@ -920,6 +941,9 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             elif _mates(face_in, away) and (wanted_face is None or _mates(toward, wanted_face)):
                 reversed_ = True
             else:
+                continue
+            if not _offered(card):
+                skipped.append(card)
                 continue
             cached = files.get(str(instrument_id)) if files is not None and today is not None else None
             if cached is None:
@@ -952,6 +976,10 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         # The session's mounted adapter — unless it already stands on the other port (review #1480: ВО.003 mounted on
         # port 2 while port 1 picked it too gave one adapter on both ports).
         taken = {c["instrument_id"] for c in chain if c["side"] != port_side}
+        if wanted is None and declared:   # T4b: what the stand says is mounted and still fits, stage by stage
+            here = {c["instrument_id"] for c in chain}
+            wanted = next((i for i in declared.get(port_side) or () if i not in here
+                           and any(c["instrument_id"] == i for c in candidates)), None)
         if (wanted is None and str(mounted.get(port_side)) not in taken
                 and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates)):
             wanted = mounted.get(port_side)
@@ -959,6 +987,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             return next((c for c in candidates if c["instrument_id"] == str(wanted)), None), True
         # One adapter cannot sit on both ports: port 2 picks among the others first.
         used = {c["instrument_id"] for c in chain}
+        # T4b: a link the stand has on the other port is not taken here either (as `_fixture_suggestion`).
+        used |= {i for side, ids in (declared or {}).items() if side != port_side for i in ids}
         free = [c for c in candidates if c["instrument_id"] not in used] or candidates
         return (next((c for c in free if c["file_id"] and not c["problem"]), None)
                 or next((c for c in free if c["file_id"]), free[0])), False
@@ -991,6 +1021,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             # The item never mates the 3.5 mm plane directly: a 3.5 mm F–F first, then (if needed) a simple SMA adapter.
             first = stage(index, cable_end, None, 0, strict_35=True)
             if not first:
+                if skipped:
+                    return chain, _not_offered_text(skipped, index + 1), None
                 return chain, (f"В реестре нет перехода 3,5 мм розетка – розетка для порта {index + 1} "
                                f"({port_adapter['inventory_number']} → сторона {'А' if side == 'A' else 'Б'}, {article})"), None
             if choices is not None:
@@ -1006,6 +1038,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             if item[0] == "SMA" or not _mates(far[picked["instrument_id"]], item):
                 second = stage(index, far[picked["instrument_id"]], item, 1)
                 if not second:
+                    if skipped:
+                        return chain, _not_offered_text(skipped, index + 1), None
                     return chain, (f"В реестре нет простого SMA-перехода {_face_text(far[picked['instrument_id']])} – "
                                    f"{_face_text(item_plug)} для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
                 if choices is not None:
@@ -1030,6 +1064,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             continue
         candidates = stage(index, cable_end, item, 0)
         if not candidates:
+            if skipped:
+                return chain, _not_offered_text(skipped, index + 1), None
             return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text(item_plug)} "
                            f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
         if choices is not None:
@@ -1065,6 +1101,25 @@ PRECISION = "3.5mm"
 
 def _active_adapter(card) -> bool:
     return str(getattr(card.status, "value", card.status)) != "Не используется" and (card.quantity or 0) >= 1
+
+
+def _offered(card) -> bool:
+    """T4b: a «Не используется» card or one with an explicit quantity 0 is never offered by the selection; an empty
+    quantity counts as in stock (review #1548), and a plain record without those fields (the oracle of `vna_stand` tests)
+    is offered."""
+    status = getattr(card, "status", None)
+    quantity = getattr(card, "quantity", None)
+    return str(getattr(status, "value", status)) != "Не используется" and (quantity is None or quantity >= 1)
+
+
+def _not_offered_text(cards, port: int | None = None) -> str:
+    """The real reason when the only fitting adapters are left out (review #1548), not «В реестре нет перехода»."""
+    def why(card):
+        status = getattr(card, "status", None)
+        return ("отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется"
+                else "его количество 0")
+    where = f" к порту {port}" if port else ""
+    return "; ".join(f"Переход {card.inventory_number} подходит{where}, но {why(card)}" for card in cards)
 
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
@@ -1433,6 +1488,8 @@ def _ports(target) -> dict:
 
 def _mounted(row) -> dict:
     """The stand adapters the operator set for the session (`/ports`) by side: every new item takes them by default."""
+    if stand_api.read_stand_stored(row.snapshot):
+        return {}   # #1548 r5: a session with a stand of its own (empty or not) follows the stand only; `/ports` → 409
     ports = row.snapshot.get("ports") or {}
     return {side: UUID(ports[key]) for side, key in (("left", "port1"), ("right", "port2")) if ports.get(key)}
 
@@ -1685,7 +1742,8 @@ def _state(uow, principal, now, vna=None, row=None):
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
                 due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna),
-                stand=_stand(uow, vna, row, bench_cables))
+                # T1's cable skeleton (`source`, `ports`) + T4b's mounted links (`links`, `mode`, `version`, …).
+                stand={**_stand(uow, vna, row, bench_cables), **stand_api.stand_state(uow, row, now)})
 
 
 def _vna_wait(uow, row, commands, now) -> str | None:
@@ -2324,20 +2382,15 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                 raise Refusal("station_setup", "АКМ не найден в реестре или без серийного номера (роль «АКМ» в карточке)")
             if len(set(cable_ids)) != 2 or acm_id in cable_ids:
                 raise Refusal("station_setup", "Кабели портов 1 и 2 и АКМ — разные экземпляры")
-            permanent = _find_port_adapters(uow, vna_id, cable_ids)
-            cable_view = []
-            for cable_id, end, port_adapter in zip(cable_ids, ends, permanent):
-                card = uow.instruments.get(cable_id)
-                if card is None or rf.get(cable_id).role != "test_cable":
-                    raise Refusal("station_setup", "Кабель порта не найден в реестре с ролью «Тестовый кабель»")
-                # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
-                cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
-                                       **({"port_adapter": port_adapter} if port_adapter else {})))
+            permanent, cable_view = _session_cables(uow, vna_id, cable_ids, ends)
             if assembly and (mismatch := _port_adapter_mismatch(
                     dict(cables=cable_view), chains_for_check["measurement_connections"])):
                 raise Refusal("station_setup", mismatch)
             definition = {**asdict(rf.get(acm_id)), "serial_number": acm.serial_number.strip()}
-            snapshot = dict(profile=profile.model_dump(mode="json"),
+            # T4b (coordinator 21.12.2026): the adapters stay mounted until changed — the last stand of this VNA, marked
+            # «из прошлого раза» until the operator confirms it.
+            carried = stand_api.carried_stand(uow.session, vna_id, {p["instrument_id"] for p in permanent if p}, now)
+            snapshot = dict(**({"stand": carried} if carried else {}), profile=profile.model_dump(mode="json"),
                             profile_kind="assembly" if assembly else "characterization" if characterization else "adapter",
                             assembly=assembly, **({"characterization": characterization} if characterization else {}), vna_model=vna_model(f"{vna.name} {vna.doc_designation or ''}") or bench.VNA_MODEL,
                             cables=cable_view,
@@ -2374,6 +2427,22 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             state = _state(uow, principal, now, row=row)
             uow.commit()
             return state
+
+
+def _session_cables(uow, vna_id, cable_ids, ends) -> tuple[list, list[dict]]:
+    """(the permanent port adapters, the snapshot's `cables`) exactly as `open_session` writes them; read-only — the
+    T4b rehearsal script (outside the repository) judges old records with today's session shape through it."""
+    rf = RfRepository(uow.session)
+    permanent = _find_port_adapters(uow, vna_id, cable_ids)
+    cable_view = []
+    for cable_id, end, port_adapter in zip(cable_ids, ends, permanent):
+        card = uow.instruments.get(cable_id)
+        if card is None or rf.get(cable_id).role != "test_cable":
+            raise Refusal("station_setup", "Кабель порта не найден в реестре с ролью «Тестовый кабель»")
+        # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
+        cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
+                               **({"port_adapter": port_adapter} if port_adapter else {})))
+    return permanent, cable_view
 
 
 def _adapter_note(adapter: dict) -> str:
@@ -3290,10 +3359,12 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=traces, norm_vswr=norm_vswr,
                     norm_source=source, uncertainty=u, connection_hint=hint, refusal=None), fitted
 
+    known = {}   # #1548: the norm already known when a plan is refused — the window's top line keeps it
+
     def refused(code, message):
         return dict(screen_name="", band_mhz=[profile.start_hz / 1e6, profile.stop_hz / 1e6], points=profile.points,
-                    ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=[], norm_vswr=None,
-                    norm_source=None, uncertainty=None, connection_hint=None,
+                    ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=[],
+                    norm_vswr=known.get("vswr"), norm_source=known.get("source"), uncertainty=None, connection_hint=None,
                     refusal=dict(code=code, message=message)), None
 
     try:
@@ -3304,6 +3375,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             norm = desc["norm"]
             # Норма не определена (нет КСВ у разъёма и т. п.): замер разрешён без допуска, вердикт ставит контролёр (01.12.2026).
             limit = _adhoc_limit(norm)
+            known.update(vswr=limit, source=ADHOC_BASIS if limit is not None else None)
             top = min(norm["bandMhz"][1] * 1e6 if norm["bandMhz"][1] else profile.stop_hz, profile.stop_hz)
             if top <= profile.start_hz:
                 return refused("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»")
@@ -3312,9 +3384,14 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             ends = [("A", desc["connector_a"]), ("B", desc["connector_b"])]
             today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
             files: dict = {}
+            # T4b: the stand's mounted links that still fit this assembly's sides, preferred by the selection below.
+            declared = (stand_api.kept_ids(uow, row, [stand_api.item_face(_coax_interface(coax_rows, article))
+                                                      for coax_rows in (refs()[0],) for _, article in ends],
+                                           today=today, top_hz=top)
+                        if any(stand_api.selectable_links(row.snapshot).values()) else {})
             chain, problem, first = _adapter_chain(uow, row, ends, refs()[0], today, top,
                                                    chosen={"left": target.port1, "right": target.port2}, choices=choices,
-                                                   mounted=_mounted(row), files=files)
+                                                   mounted=_mounted(row), files=files, declared=declared)
             port_choices = _port_choices_view(choices)
             manual = [target.chain1 is not None, target.chain2 is not None]
             # Ручная цепочка (17.12.2026): порт без своего списка берёт то, что подобрал автоподбор; редактор видит обе.
@@ -3383,6 +3460,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 if target.pair_with is None:
                     top = bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in rf.interfaces)), norm, profile,
                                         target.fmax_ghz)
+                    swr = item_limits(item.inventory_number, item.name, rf, stop_hz=top).swr
+                    known.update(vswr=max((max(line.start_value, line.stop_value) for line in swr), default=None),
+                                 source=getattr(norm, "reference", None) if norm else None)
                 else:
                     pair, ends, partner, partner_rf = _pair_target(uow, row, item, rf, target.pair_with, sides)
 
@@ -3423,6 +3503,12 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 plan = {**plan, "pair_choices": choices, "pair_series": _sma_and_foreign(rf)[1][0]}
             return plan, meta
         assembly = row.snapshot.get("assembly")
+        if assembly and target.task_id is not None and str(target.task_id) == assembly.get("task_id"):
+            known.update(vswr=assembly.get("vswr_max"), source=assembly.get("norm_source"))
+        elif kb_plan is not None:
+            source_norm = (kb_plan.get("profile") or {}).get("norm") or {}
+            known.update(vswr=((kb_plan.get("profile") or {}).get("limit_line") or {}).get("vswr_max"),
+                         source=source_norm.get("source") or source_norm.get("label") or "норма ЭТК")
         if not assembly and kb_plan is not None:
             # Изм. 1 к ред. 2: a КБ in a session already calibrated on the СИ grid, when that grid serves it.
             try:
@@ -3443,6 +3529,11 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         port_choices = _assembly_port_choices(uow, assembly.get("adapters") or [], _snapshot_permanent(row.snapshot))
         # The operator's choice for this item, else the session's mounted adapters where they fit this КБ's ports.
         mounted = _mounted(row)
+        # T4b: the stand's one mounted link of the plan's kind, when it differs from the planner's pick.
+        stand = (stand_api.assembly_wanted(uow, row, assembly, now)
+                 if any(stand_api.selectable_links(row.snapshot).values()) else {})
+        mounted = ({side: value for side, value in mounted.items() if side not in stand}
+                   | {side: UUID(i) for side, i in stand.items() if i})
         wanted = {key: getattr(target, key) or (mounted.get(side) if any(
             c["instrument_id"] == str(mounted.get(side)) for c in port_choices.get(side, ())) else None)
             for side, key in (("left", "port1"), ("right", "port2"))}
@@ -3535,7 +3626,7 @@ def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset
                              text=" – ".join(_face_text(f) for f in _adapter_faces(details, i)))
                         for i, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number)
                         if sorted(_adapter_faces(details, i)) == kind and str(i) not in permanent
-                        and not _is_sma_ff(details[i])]
+                        and not _is_sma_ff(details[i]) and (_offered(card) or str(i) == planned[0]["instrument_id"])]
     return result
 
 
@@ -3658,16 +3749,33 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
         with factory() as uow:
             row = _owned(uow, session_id, principal)
             card_ = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)[0]
-            suggestion = _fixture_suggestion(uow, row, payload.target)
+            if card_.get("refusal"):   # #1548: the refusal one reason at a time, with the adapter and the port it names
+                card_["refusal"] = {**card_["refusal"], "problems": stand_api.refusal_problems(
+                    uow, row, card_["refusal"]["code"], card_["refusal"]["message"], card_)}
+            suggestion = _fixture_suggestion(uow, row, payload.target, now)
             # Only in the response, never in the run: the stored plan of a measurement stays as it was.
             return {**card_, "fixture_suggestion": suggestion} if suggestion is not None else card_
 
 
-def _fixture_suggestion(uow, row, target: Target) -> dict | None:
+def _item_top(item, item_rf, row, target: Target) -> float:
+    """The СИ's own top, as its plan judges it (`bench.fmax_hz`), for the stand links of the suggestion (review #1548 r2:
+    not the grid's 18 ГГц); 0 — not stated: the frequency is not judged."""
+    if item_rf is None:
+        return 0.0
+    try:
+        return bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in item_rf.interfaces)),
+                             norm_for(item.name, item.doc_designation or "", item_rf), _profile(row), target.fmax_ghz)
+    except (ProductionValidationError, VnaDataError, ValueError):
+        return 0.0
+
+
+def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -> dict | None:
     """Read-only (owner 04.12.2026): the stand adapters a СИ may sit on, per side, between the calibration plane (the
     cable end or the permanent port adapter) and the item's face — measured ones first — and the planner's pick
     (the first measured, one adapter per side, never the same on both). A side whose faces mate gets []. None — not a
-    plain СИ in an «ОТК — переход» session with no chain chosen (the operator's chain or a pair stays as given)."""
+    plain СИ in an «ОТК — переход» session with no chain chosen (the operator's chain or a pair stays as given).
+    T4b: a side whose declared stand links all fit and reach the item is suggested as mounted; «Не используется»
+    cards are never listed."""
     if (target.kind != "instrument" or target.instrument_id is None or target.pair_with is not None
             or row.snapshot.get("profile_kind") != "adapter" or any(_side_chain(target, s) for s in ("left", "right"))):
         return None
@@ -3685,6 +3793,11 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
     measured = {i for i, _ in registry.latest_characterization_file_ids(ids)} if ids else set()
     choices: dict[str, list[dict]] = {}
     chain: dict[str, list[dict]] = {}
+    mounted = (stand_api.reaching(uow, row, [stand_api.face_of(p) if p else None for p in (
+                   item_rf.interfaces if item_rf is not None and len(item_rf.interfaces) == 2 else (None, None))],
+                                  today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
+                                  top_hz=_item_top(item, item_rf, row, target))
+               if any(stand_api.selectable_links(row.snapshot).values()) else {})
     for index, side in enumerate(("left", "right")):
         cables = row.snapshot.get("cables") or ()
         plane_end = _plane_end(cables[index]) if len(cables) > index else None
@@ -3693,6 +3806,8 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
         found = []
         if plane and face and not _mates(plane, face):
             for instrument_id, card_ in cards.items():
+                if not _offered(card_):   # «Не используется» / quantity 0 is never offered (T4b)
+                    continue
                 faces = [_face(p) for p in details[instrument_id].interfaces]
                 # Not reversed: the left fixture's side 1 (А) faces port 1, the right one's side 2 (Б) faces port 2.
                 outer, inner = (faces[0], faces[1]) if side == "left" else (faces[1], faces[0])
@@ -3708,7 +3823,11 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
                                   measured=instrument_id in measured))
             found.sort(key=lambda c: (not c["measured"], c["number"]))
         choices[side] = found
-        taken = {c["instrument_id"] for picked in chain.values() for c in picked}
+        if side in mounted:
+            chain[side] = mounted[side]
+            continue
+        taken = {c["instrument_id"] for picked in chain.values() for c in picked} | {
+            c["instrument_id"] for picked in mounted.values() for c in picked}
         pick = next((c for c in found if c["measured"] and c["instrument_id"] not in taken), None)
         chain[side] = [dict(instrument_id=pick["instrument_id"], reversed=pick["reversed"])] if pick else []
     return dict(left=chain["left"], right=chain["right"], choices=choices)
@@ -3833,6 +3952,9 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
     kind per item). Only registry adapters, two different ones."""
     def action(uow, repository, row):
         _version(row, payload.version)
+        if stand_api.read_stand_stored(row.snapshot):
+            # Review #1548 r3: the stand window owns this session's stand; the old pickers touch nothing.
+            raise Refusal("stand_owned", stand_api.PORTS_REFUSED)
         if row.state != "ready":
             raise Refusal("device_busy", "Дождитесь окончания команды")
         ports = {}
@@ -3847,6 +3969,20 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
         if ports.get("port1") and ports.get("port1") == ports.get("port2"):
             raise ValueError("Один переход не может стоять на обоих портах — выберите для одного из них другой")
         repository.set_ports(row, ports, now)
+    return _act(factory, session_id, principal, now, action)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/stand")
+def set_stand(session_id: UUID, payload: StandInput, principal: Person, now: Now, factory: Factory):
+    """T4b (21.12.2026): the operator says what is mounted on one port (from the plane toward the item) or sets the mode.
+    The stand stays for the session and the next one of this VNA; every item takes the links that still fit
+    (`vna_stand_api`). Refused while a command runs; a stale `version` is refused (409)."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if row.state != "ready":
+            raise Refusal("device_busy", "Дождитесь окончания команды")
+        links = None if payload.links is None else [one.model_dump(mode="json") for one in payload.links]
+        repository.set_stand(row, stand_api.declare(uow, row, payload.port, links, payload.mode, now), now)
     return _act(factory, session_id, principal, now, action)
 
 
