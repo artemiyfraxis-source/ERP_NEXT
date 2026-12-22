@@ -1,18 +1,20 @@
 ---
 name: repo-public-ci
-description: "ERP_NEXT repo is PUBLIC since 10.10.2026 (owner's decision, for free GitHub Actions); owner wants no extra caution about it"
+description: "ERP_NEXT repo is PUBLIC since 10.10.2026 (owner's decision, for free GitHub Actions); what stays out of git"
 metadata:
-  node_type: memory
   type: feedback
-  originSessionId: 4e05f939-5a52-41de-a5cc-05dc983852b3
-  modified: 2026-10-10T15:44:35.342Z
 ---
 
-On 10.10.2026 GitHub Actions stopped starting jobs (billing / spending limit). The owner made
-`artemiyfraxis-source/ERP_NEXT` public himself to get free Actions minutes.
+On 10.10.2026 GitHub Actions stopped starting jobs (billing / spending limit). The owner made the repository public
+himself to get free Actions minutes.
 
-**Why:** owner's call — «никто не будет заходить», nothing critical in the repo; he does not want warnings about it.
-**How to apply:** treat the repo as before — commit docs, reports and data as usual, don't lecture about publicity.
-Out of git: real credentials (passwords, API keys, the server SSH key, Google service-account JSON), private addresses
-(hosts, LAN/VPN IPs, server account names), staff names, production screenshots and customer data; no vulnerability
-write-ups. RULES.md «Repo stays private» line updated to match. Related: [[erp-merge-gotchas]].
+**Why:** owner's call — «никто не будет заходить»; he does not want warnings about publicity.
+**How to apply:** commit docs, reports and data as usual, don't lecture about publicity. Out of git: real credentials
+(passwords, API keys, the server SSH key, Google service-account JSON), private addresses (hosts, LAN/VPN IPs, server
+account names and access layout), staff names, device serial numbers in notes and journals, production screenshots and
+customer data, defence-order topics; no vulnerability write-ups. Such facts go to the private brain ([[erp-server]]).
+The public Tailscale Funnel address published in RULES.md stays.
+
+22.12.2026: `.claude/` and `docs/` were scrubbed of the above. The files are gone from the tree only: **git history still
+holds them**, rewriting it was not done. Instrument serials that are product content (СТО ФРАК-002 and its PDF, product
+data, migrations, tests) stayed by the coordinator's decision of 22.12. Related: [[erp-merge-gotchas]].
