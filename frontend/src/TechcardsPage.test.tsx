@@ -323,7 +323,8 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
   ]);
   expect(sentCard.safety).toBe("Очки");
   expect(sentCard.tooling[0].inventory_number).toBe("ОБ.001");
-  expect(await screen.findByText(/правлена 29.09.2026 10:00 · Инженер/)).toBeInTheDocument();
+  // Отметка прежнего сервера текстом (UTC+3): 10:00 там — 09:00 цеха летом.
+  expect(await screen.findByText(/правлена 29.09.2026 09:00 · Инженер/)).toBeInTheDocument();
 });
 
 it("shows the operation field chips and the sketch on the ETK screen (renderEtk_ chips / etkDraw*)", async () => {
