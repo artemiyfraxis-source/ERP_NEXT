@@ -42,6 +42,7 @@ import logging
 import os
 import sys
 import threading
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -49,7 +50,8 @@ from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.references.domain import TERMINAL_TABS, ReferenceKind
+from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import EQUIPMENT_ID, quiet_warning_identity
@@ -129,10 +131,16 @@ def _touched(session: Session) -> dict[str, set[str]]:
     changed = [*session.new, *session.deleted, *(item for item in session.dirty if session.is_modified(item))]
     for item in changed:
         table = getattr(getattr(item, "__table__", None), "name", None)
+        if isinstance(item, ReferenceEntryRow) and item.kind == ReferenceKind.RECORD_ARCHIVE.value:
+            # «В архив» of a record is bookkeeping: what the build resolves changes only with another record of the same
+            # key — then the archive command raises `ETK_REFRESH_FLAG` itself (references.application.set_record_archived)
+            continue
         if table in REFERENCE_TABLES:
             found[REASON_REFERENCE].add(table)
         elif table in TEMPLATE_TABLES:
             found[REASON_TEMPLATE].add(table)
+    if session.info.pop(ETK_REFRESH_FLAG, False):
+        found[REASON_REFERENCE].add("reference_entries")
     return found
 
 
@@ -597,6 +605,104 @@ def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision |
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_auto_revised",
             actor=Actor(id=uuid4(), name=ACTOR_NAME, department=""), occurred_at=now,
             details={"revision": revision.revision, "reason": revision.reason, "changes": len(result.changes)}))
+
+
+REISSUE_BUDGET_S = 8.0  # the «В архив» window's check of the issued ETKs; past it the rest is said as not checked
+
+
+def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], techcards_factory: Callable[[], Any] | None, *,
+                    now: datetime | None = None, budget: float | None = None) -> dict[str, Any]:
+    """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
+
+    The build reads the record differently after the action only when another record of the same key exists — active or
+    itself archived (`resolvable_records`, `records_of_key`) — or, a return, when the record takes the mark's / article's
+    cells from an active row (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
+    affected, however it finds the record. Then every issued card naming the record's key by the same spelling
+    (`reference_usage`; a card the builder leads to it by a similar name is not among them — the window says so) is
+    evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
+    card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
+    cards were evaluated, `more` were not or failed (the window never says «none» for them). `failed` — the cards could
+    not be read at all. `review` — the cards that get no revision but the note «нужна проверка
+    технолога» (a saved edit would not map). `auto` — automatic revisions are on (ETK_AUTO_REVISION=1): the listed cards
+    get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`).
+    `twin` — the active record the cards move to, "" when the key stays only in the archive. `pull` — a terminal that
+    states a pull-off force: leaving or joining the read rows it moves the most frequent value of its maker, which other
+    contacts without a norm take (`technology.section_pull_force`); their cards are not among the checked, the window says so."""
+    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, open_tables, records_of_key
+    from app.modules.references.technology import TerminalRecord
+    from app.workflows.reference_usage import key_text, record_keys
+    with references_factory() as uow:
+        open_tables(uow)
+        record = uow.tech_operations.get(record_id)
+        if record is None:
+            raise LookupError("Запись справочника не найдена")
+        shelved = set(archived_record_reasons(uow))
+        returning = record_id in shelved
+        same_key = records_of_key(record, uow)
+        twins = [other for other in same_key if other.id not in shelved]
+        plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
+    result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
+                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(same_key or plan),
+                              "pull": False}
+    if not same_key and not plan:
+        return result  # nothing a card reads changes
+    if same_key and record.tab in TERMINAL_TABS:
+        # with no active twin the archived rows of the key join or leave the read ones together with it
+        moved = [TerminalRecord.from_fields(item.fields) for item in ([record] if twins else [record, *same_key])]
+        result["pull"] = any(item.pull_force_min.strip() or item.crimp_height.strip() for item in moved)
+    if techcards_factory is None:
+        return {**result, "failed": True}
+    after = shelved - {record_id} if returning else shelved | {record_id}
+    replaced = {record_id: {**record.fields, **{edit.field: edit.value for edit in plan}}} if plan else None
+    try:
+        _count_reissued(result, record_keys(record), after, replaced, references_factory, techcards_factory,
+                        now or moscow_now(), REISSUE_BUDGET_S if budget is None else budget)
+    except Exception:  # information only: said on screen, the action stays possible
+        logging.exception("«В архив»: the issued ETKs of record %s could not be checked", record_id)
+        result["failed"] = True
+    return result
+
+
+def _count_reissued(result: dict[str, Any], keys: tuple[set[str], set[str]], after: set[UUID],
+                    replaced: Mapping[UUID, Mapping[str, str]] | None, references_factory: Callable[[], Any],
+                    techcards_factory: Callable[[], Any], now: datetime, budget: float) -> None:
+    from app.workflows.reference_usage import names_record
+    deadline = monotonic() + budget
+    with techcards_factory() as uow:
+        metadata = uow.operation_cards.metadata()
+        templates = tuple(uow.operation_cards.list())
+        cards = [card for card in uow.techcards.list() if card.status is TechcardStatus.ISSUED and card.inputs
+                 and card.document is not None and names_record((card.document, card.inputs), *keys)]
+        sketches = {card.id: tuple(uow.techcards.sketches(card.id)) for card in cards}
+    result["total"] = result["more"] = len(cards)
+    if metadata is None or not cards or monotonic() > deadline:
+        return
+
+    def context(refs: Refs) -> Context:
+        return Context(refs=refs, templates=templates, commit=str(metadata.get("source_commit") or ""),
+                       snapshot=dict(refs.snapshot) if refs.snapshot is not None else None,
+                       builder=etk_derive.builder_hash(), reason=REASON_REFERENCE, now=now)
+
+    as_after = context(load_refs(references_factory, archived=after, replaced=replaced))
+    as_is: Context | None = None  # read only when a card would be revised: most answers never need it
+    for card in cards:
+        if monotonic() > deadline:
+            break
+        try:
+            changed = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
+            listed = changed.status in ("revised", "conflict")
+            if listed:
+                as_is = as_is or context(load_refs(references_factory))
+                before = evaluate(card, as_is, saved_sketches=sketches[card.id])[2]
+                listed = before.status != changed.status or before.changes != changed.changes
+        except Exception:  # noqa: BLE001 — one broken card stays among the unchecked, the others are told
+            logging.exception("«В архив»: card %s could not be evaluated", card.id)
+            continue
+        result["checked"] += 1
+        result["more"] -= 1
+        if listed:
+            result["cards" if changed.status == "revised" else "review"].append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
+                                    "product": card.product_name})
 
 
 def refresh_tick(sessions: sessionmaker[Session]) -> int:

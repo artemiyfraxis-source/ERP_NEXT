@@ -16,3 +16,12 @@
 /* Строка архивной операции в таблице: тише остальных, но читается. */
 tr.is-archived td { color: var(--muted-foreground); }
 tr.is-archived td .tr-code { color: inherit; }
+/* «В архив» записи «Базы данных» (L15b, RecordArchive.tsx): где используется — сведения, не запрет. */
+.ra-usage { display: grid; gap: 4px; }
+.ra-usage p { margin: 0; }
+.ra-places { margin: 0; padding-left: 20px; display: grid; gap: 2px; font-size: 13px; max-height: 240px; overflow-y: auto; }
+.oa-facts .ra-wide { grid-column: 1 / -1; }
+.oa-facts .ra-wide dd { font-weight: 400; }
+.ra-num { font-variant-numeric: tabular-nums; }
+/* Список архива — по содержимому, действие рядом с данными строки: на широком экране таблица не тянется на весь лист. */
+.ra-list { width: fit-content; min-width: min(100%, 960px); max-width: 100%; }
