@@ -183,9 +183,9 @@ def test_the_words_a_value_is_found_by_cannot_be_edited_away():
 
 def test_the_places_do_not_depend_on_the_letters_of_the_build():
     from app.modules.techcards.etk_wording import end_letters
-    card = next(card for card in CARDS if card.code == "CUT_COAX+2strip")
-    builder_fills.cache_clear()
-    plain = builder_fills(card)
+    builder_fills.cache_clear()  # the places are kept by the template alone: whichever build asked first
+    plain = {card.source_id: builder_fills(card) for card in (*LIBRARY, *CARDS)}
     builder_fills.cache_clear()
     with end_letters("АБ"):
-        assert builder_fills(card) == plain
+        assert {card.source_id: builder_fills(card) for card in (*LIBRARY, *CARDS)} == plain
+    builder_fills.cache_clear()

@@ -20,7 +20,7 @@ from typing import Any
 
 from . import etk_builder as builder
 from .etk_heat_shrink import is_requirement_step
-from .etk_wording import apply_card, end_letters
+from .etk_wording import apply_card
 from .operation_cards import OperationCardTemplate
 
 _VALUE = "90909"  # reads as a text, a length and a count; no template has it
@@ -80,7 +80,7 @@ def builder_fills(card: OperationCardTemplate, kind: str = "") -> frozenset[tupl
                 if place is not None and place >= 0:
                     found.update((part, place, key, name) for key, text in line.items() if isinstance(text, str) and _VALUE in text)
 
-    with end_letters(""), builder.traced_lines():
+    with builder.traced_lines():
         for name, (fields, control) in _FIELD_VALUES.items():
             types, codes = _ONLY_ON.get(name, (frozenset(), None))
             if codes is None or kind in types or codes.search(card.code):
@@ -96,10 +96,6 @@ def builder_fills(card: OperationCardTemplate, kind: str = "") -> frozenset[tupl
         if is_requirement_step(step.text, step.tolerance):
             found.update(("steps", place, key, "температура усадки") for key in ("text", "tolerance"))
     return frozenset(found)
-
-
-def has_builder_mark(text: object) -> bool:
-    return any(mark in str(text or "") for mark in builder.BUILDER_MARKS)
 
 
 def lost_fill(before: OperationCardTemplate, after: OperationCardTemplate, kind: str = "") -> str:

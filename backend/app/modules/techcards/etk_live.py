@@ -26,7 +26,7 @@ from typing import Any
 from .etk_builder import (
     COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors,
 )
-from .etk_fills import builder_fills, has_builder_mark
+from .etk_fills import builder_fills
 from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
@@ -488,8 +488,7 @@ def template_record(
             place = line.get(TEMPLATE_LINE)
             if place in (None, PICKED_LINE):
                 return [key for key in fields if key not in ("kind", "section") and _plain(line.get(key))]
-            return [key for key in fields if not verbatim(own[place][key], line.get(key)) or (part, place, key) in fills
-                    or has_builder_mark(own[place][key])]
+            return [key for key in fields if not verbatim(own[place][key], line.get(key)) or (part, place, key) in fills]
 
         lines: list[tuple[int | None, dict[str, Any]]] = []
         for index, line in enumerate(sent):
