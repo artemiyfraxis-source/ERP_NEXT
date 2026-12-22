@@ -114,8 +114,8 @@ them by absolute path.
 
 ## Merge and release
 1. Review clean → `gh pr ready <N>` → wait in the background → `scripts/ops/pr-gate.sh <N>` (exit 0 only when every
-   job of the newest `check.yml` run on the current head is SUCCESS; skipped is not green — a draft's run is all
-   SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
+   job of the newest `pull_request` run of `check.yml` on the current head is SUCCESS; manual runs do not count;
+   skipped is not green — a draft's run is all SKIPPED and `gh pr checks` calls it successful). Behind `main` → update, gate the new head. Migration PR: body
    carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
 2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
    from memory. The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
