@@ -5,6 +5,7 @@
 #   install-ci-root.sh --user <ci account> --repo <owner/repo> --actors <login,login> --proxy-port <port>
 #                      [--root /ci] [--runners 10] [--work-size 40G] [--tmp-size 8G] [--image /var/lib/erp-ci/work.img]
 #   install-ci-root.sh --uninstall --user <ci account> [--root /ci] [--image …]
+#   install-ci-root.sh --fstab-lines [--root …] [--image …] [--tmp-size …]   prints the two fstab lines (no root; tests)
 #
 # What it puts in place (everything root-owned and read-only for the CI account unless said otherwise):
 #   <root>/hooks   job-started.sh (job gate + cleanup), check-event.py, prune.sh
@@ -21,7 +22,7 @@
 set -euo pipefail
 
 CI_ROOT=/ci CI_USER="" REPO="" ACTORS="" PROXY_PORT="" RUNNERS=10 WORK_SIZE=40G TMP_SIZE=8G
-IMAGE=/var/lib/erp-ci/work.img UNINSTALL=0
+IMAGE=/var/lib/erp-ci/work.img UNINSTALL=0 PRINT_FSTAB=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) CI_USER=$2; shift 2 ;;
@@ -34,9 +35,15 @@ while [ $# -gt 0 ]; do
     --tmp-size) TMP_SIZE=$2; shift 2 ;;
     --image) IMAGE=$2; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --fstab-lines) PRINT_FSTAB=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
+# The production host must boot even when the image is damaged or missing: nofail, a short device timeout, no
+# boot-time fsck (the ext4 journal replays on mount).
+fstab_work_line() { echo "$1 $2/w ext4 loop,nodev,nosuid,nofail,x-systemd.device-timeout=15s 0 0"; }  # image root
+fstab_tmp_line() { echo "tmpfs $1/tmp tmpfs size=$2,mode=0755,nodev,nosuid,nofail 0 0"; }            # root size
+if [ "$PRINT_FSTAB" = 1 ]; then fstab_work_line "$IMAGE" "$CI_ROOT"; fstab_tmp_line "$CI_ROOT" "$TMP_SIZE"; exit 0; fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 [ -n "$CI_USER" ] && id "$CI_USER" >/dev/null || { echo "--user <existing CI account>" >&2; exit 2; }
 case "$CI_ROOT" in /?*) ;; *) echo "--root must be an absolute path" >&2; exit 2 ;; esac
@@ -136,9 +143,24 @@ if [ ! -f "$IMAGE" ]; then
   truncate -s "$WORK_SIZE" "$IMAGE"
   mkfs.ext4 -q -F -m 0 "$IMAGE"
 fi
-awk -v m="$CI_ROOT/w" '$2 == m {f=1} END {exit !f}' /etc/fstab || echo "$IMAGE $CI_ROOT/w ext4 loop,nodev,nosuid 0 2" >> /etc/fstab
-awk -v m="$CI_ROOT/tmp" '$2 == m {f=1} END {exit !f}' /etc/fstab ||
-  echo "tmpfs $CI_ROOT/tmp tmpfs size=$TMP_SIZE,mode=0755,nodev,nosuid 0 0" >> /etc/fstab
+# Replace any earlier line for these two mount points (idempotent upgrade), validate, restore the backup on failure.
+cp -p /etc/fstab /etc/fstab.bak-erp-ci
+{ awk -v w="$CI_ROOT/w" -v t="$CI_ROOT/tmp" '$2 != w && $2 != t' /etc/fstab.bak-erp-ci
+  fstab_work_line "$IMAGE" "$CI_ROOT"
+  fstab_tmp_line "$CI_ROOT" "$TMP_SIZE"
+} > /etc/fstab.new-erp-ci
+fstab_errors() { findmnt --verify --tab-file "$1" 2>&1 | grep -c '\[E\]' || true; }
+# Accept the new file when it has no more errors than the current one (a host may carry old, unrelated warnings).
+if [ "$(fstab_errors /etc/fstab.new-erp-ci)" -le "$(fstab_errors /etc/fstab.bak-erp-ci)" ]; then
+  cat /etc/fstab.new-erp-ci > /etc/fstab
+  rm -f /etc/fstab.new-erp-ci
+  systemctl daemon-reload
+else
+  findmnt --verify --tab-file /etc/fstab.new-erp-ci || true
+  rm -f /etc/fstab.new-erp-ci
+  echo "fstab would not verify — left unchanged (backup /etc/fstab.bak-erp-ci)" >&2
+  exit 1
+fi
 mountpoint -q "$CI_ROOT/w" || mount "$CI_ROOT/w"
 mountpoint -q "$CI_ROOT/tmp" || mount "$CI_ROOT/tmp"
 : > /etc/tmpfiles.d/erp-ci.conf
@@ -150,7 +172,13 @@ systemd-tmpfiles --create /etc/tmpfiles.d/erp-ci.conf
 
 # --- systemd user units: hook and tool cache from a root-owned file; the proxy unit ------------------------------------------
 install -d -m 755 "$(dirname "$DROPIN")"
+# A user unit cannot depend on system mount units (RequiresMountsFor= would be ignored); the condition keeps a runner
+# down when the work or temp filesystem is missing, and job-started.sh refuses a job in that case as well.
 cat > "$DROPIN" <<EOF
+[Unit]
+ConditionPathIsMountPoint=$CI_ROOT/w
+ConditionPathIsMountPoint=$CI_ROOT/tmp
+
 [Service]
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=$CI_ROOT/hooks/job-started.sh
 Environment=RUNNER_TOOL_CACHE=$CI_ROOT/tools
@@ -167,4 +195,10 @@ RestartSec=1
 [Install]
 WantedBy=default.target
 EOF
+log "summary"
+echo "erp-ci: tree $CI_ROOT (root-owned hooks etc tools bin proxy), repo $(cat "$CI_ROOT/etc/repository"), $(wc -l < "$CI_ROOT/etc/allowed-actors") allowed actors, proxy port $PROXY_PORT"
+echo "erp-ci: work $(findmnt -no SOURCE,SIZE,OPTIONS "$CI_ROOT/w" | tr -s ' ') (image $IMAGE, $(du -h "$IMAGE" | cut -f1) used of $WORK_SIZE)"
+echo "erp-ci: temp $(findmnt -no FSTYPE,SIZE,OPTIONS "$CI_ROOT/tmp" | tr -s ' '); runner dirs 1..$RUNNERS for $CI_USER"
+echo "erp-ci: Python $("$py_dir/bin/python" -V 2>&1 | cut -d' ' -f2), Node $("$node_dir/bin/node" --version), $("$CI_ROOT/bin/pg_dump" --version), shellcheck $SHELLCHECK_VERSION"
+echo "erp-ci: fstab verified (backup /etc/fstab.bak-erp-ci); drop-in $DROPIN; unit /etc/systemd/user/erp-ci-proxy.service"
 log "done — now, as $CI_USER: prepare-runner.sh --restart (see its header)"

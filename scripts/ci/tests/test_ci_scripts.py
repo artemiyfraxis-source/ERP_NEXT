@@ -85,6 +85,18 @@ class JobGate(unittest.TestCase):
         self.assertFalse(gate.decide("push", {"repository": {"full_name": REPO}}, REPO, "alice", "alice", "", ALLOWED)[0])
 
 
+@unittest.skipIf(os.name == "nt", "the root installer is a Linux script")
+class RootInstallerFstab(unittest.TestCase):
+    def test_lines_never_block_the_boot_and_skip_fsck(self):
+        done = subprocess.run(["bash", str(CI / "install-ci-root.sh"), "--fstab-lines", "--root", "/srv/ci",
+                               "--image", "/var/lib/x/work.img", "--tmp-size", "2G"],
+                              capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.splitlines(), [
+            "/var/lib/x/work.img /srv/ci/w ext4 loop,nodev,nosuid,nofail,x-systemd.device-timeout=15s 0 0",
+            "tmpfs /srv/ci/tmp tmpfs size=2G,mode=0755,nodev,nosuid,nofail 0 0",
+        ])
+
+
 class ProxyRules(unittest.TestCase):
     def test_public_addresses_only(self):
         for address in ("140.82.121.4", "20.85.130.105", "185.199.108.133", "2606:4700::6810:84e5"):
