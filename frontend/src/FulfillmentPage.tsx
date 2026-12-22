@@ -406,13 +406,16 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     { key: "purpose", title: "Назначение", value: purposeShort, exportValue: (request) => purposeText(request.purpose), wrap: true, grow: true, minWidth: 180 },
     { key: "status", title: "Статус", value: (request) => mode === "all" && !archive ? columnTitle(request) : stateWord(request, nowDay), filter: true,
       render: (request) => mode === "all" && !archive
-        ? <><StatusChip status={request.status}>{columnTitle(request)}</StatusChip>{request.kind === "extra" ? <StatusChip tone="warning">довыдача</StatusChip> : openExtraFor(request, requests) ? <StatusChip tone="warning">{`довыдача: ${extraPositions(openExtraFor(request, requests)!)} поз.`}</StatusChip> : null}</>
+        // Одно слово — один цвет: «К выдаче» у собранного, отправленного и выданного частично.
+        ? <><StatusChip status={columnTitle(request) === "К выдаче" ? PICKED : request.status}>{columnTitle(request)}</StatusChip>{request.kind === "extra" ? <StatusChip tone="warning">довыдача</StatusChip> : openExtraFor(request, requests) ? <StatusChip tone="warning">{`довыдача: ${extraPositions(openExtraFor(request, requests)!)} поз.`}</StatusChip> : null}</>
         : <RequestStatus request={request} /> },
     // Следующий шаг заявки — в её строке, тот же, что кнопка карточки на доске.
     ...(mode === "all" && !archive && (canEdit || canHandout) ? [{ key: "step", title: "Дальше", export: false, value: (request: FulfillmentRequest) => stepOf(request)?.label ?? "",
       render: (request: FulfillmentRequest) => { const step = stepOf(request); return step
         ? <button type="button" className="secondary small" disabled={Boolean(busy)} aria-label={`${step.label} ${kitTitle(request)}`} onClick={(event) => { event.stopPropagation(); step.run(); }}>{step.label}</button> : "—"; } }] : []),
     { key: "deadline", title: "Дедлайн", value: (request) => request.deadline ?? "", render: (request) => shortDay(request.deadline, nowDay) || "—" },
+    // «Цех с» is the plan of a kit still to go out; the archive has none to plan. Beside the deadline: both say when.
+    ...(mode === "all" && !archive ? [{ key: "start", title: "Цех с", value: startOf, render: (request: FulfillmentRequest) => shortDay(request.workshop_start?.planned_start, nowDay) || "—" }] : []),
     // One helper for card, window and table: positions, not lines (a lot split does not count).
     { key: "count", title: "Позиций", numeric: true, value: (request) => positionStats(request.lines ?? []).total },
     // Закрытая и отменённая заявка ничего не ждёт: «—», а не остаток строк, которые уже не придут.
@@ -422,10 +425,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         // Short in the cell («5/20 · закрыт») so the table fits 1366; the full text is in the hover (review of #1297).
         render: (request: FulfillmentRequest) => request.remainder_closed
           ? <span title={remainderClosedText(request)}>{request.pieces_issued ?? 0}/{request.remainder_closed.kb_quantity} · закрыт</span>
-          : issuedOf(request) || "—" },
-      // «Цех с» is the plan of a kit still to go out; the archive has none to plan, and at 1366 it pushed the table wider
-      // than the screen (review of #1297).
-      ...(archive ? [] : [{ key: "start", title: "Цех с", value: startOf, render: (request: FulfillmentRequest) => shortDay(request.workshop_start?.planned_start, nowDay) || "—" }])] : []),
+          : issuedOf(request) || "—" }] : []),
     { key: "requester", title: "Заявитель", value: (request) => request.requester },
   ];
 
@@ -931,7 +931,7 @@ function FulfillmentCard({ request, bare = false, lots, places, canEdit, canHand
       {meta.length > 0 && <dl className="fulfillment-meta">{meta.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       <p className="fulfillment-progress">Набрано {stats.done} из {stats.total} поз.{stats.waiting > 0 && !closed ? ` · ждут ГРН: ${stats.waiting}` : ""}{stats.absent > 0 && !closed ? ` · нет на складе: ${stats.absent}` : ""}</p>
       {request.shortfall && <details className="fulfillment-short"><summary>Недобор по составу</summary><div>{request.shortfall}</div></details>}
-      <div className="table-wrap fulfillment-lines"><table className="grid wide"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул КД</th><th className="num">Потребность</th><th className="num">Резерв</th><th className="num">Выдано</th><th>Партия</th>{canPick && <th aria-label="Действия" />}</tr></thead><tbody>
+      <div className="table-wrap fulfillment-lines"><table className="grid wide fb-cards"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул КД</th><th className="num">Потребность</th><th className="num">Резерв</th><th className="num">Выдано</th><th>Партия</th>{canPick && <th aria-label="Действия" />}</tr></thead><tbody>
         {request.lines.map((line) => <FulfillmentLineRow key={line.id} request={request} line={line} lots={lots} canEdit={canPick} busy={busy} mutate={mutate} found={found.get(line.id)} />)}
       </tbody></table></div>
       <div className="fulfillment-actions fulfillment-card-actions">
@@ -1009,7 +1009,7 @@ function ExtraIssueForm({ request, busy, error, mutate, onClose }: {
       {positions.map((line) => <tr key={line.id}>
         <td className="text">{line.name || line.article}</td><td>{line.article || "—"}</td>
         <td className="num">{line.requirement} {line.unit}</td>
-        <td className="num fb-qty"><input aria-label={`Довыдать ${line.name || line.article}`} inputMode="decimal" value={quantities[line.id] ?? ""} onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))} /> {line.unit}</td>
+        <td className="num fb-qty"><input aria-label={`Довыдать ${line.name || line.article}`} inputMode="decimal" value={quantities[line.id] ?? ""} onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))} /> <span className="fb-unit">{line.unit}</span></td>
       </tr>)}
     </tbody></table></div>
     <label className="fb-reason">Причина *<AutoTextarea aria-label="Причина довыдачи" maxLength={200} value={reason} placeholder="брак при опрессовке, не хватило провода…" onChange={setReason} /></label>
@@ -1196,10 +1196,10 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found 
   ];
   return <>
     <tr>
-      <td className="fb-loc">{line.lot ? line.lot.storage_location || "без места" : here ? placeOf(here) : lookalike?.lots[0] ? placeOf(lookalike.lots[0]) : "—"}</td>
-      <td className="text"><strong>{line.name || line.article}</strong><ComponentLinks links={line.links} /></td><td>{line.article || "—"}</td>
-      <td className="num">{line.requirement} {line.unit}</td><td className="num">{line.reserved} {line.unit}</td><td className="num">{line.issued} {line.unit}</td>
-      <td>{line.lot ? `${line.lot.grn}${line.lot.package ? ` · ${line.lot.package}` : ""}`
+      <td className="fb-loc" data-label="Место">{line.lot ? line.lot.storage_location || "без места" : here ? placeOf(here) : lookalike?.lots[0] ? placeOf(lookalike.lots[0]) : "—"}</td>
+      <td className="text"><strong>{line.name || line.article}</strong><ComponentLinks links={line.links} /></td><td data-label="Артикул КД">{line.article || "—"}</td>
+      <td className="num" data-label="Потребность">{line.requirement} {line.unit}</td><td className="num" data-label="Резерв">{line.reserved} {line.unit}</td><td className="num" data-label="Выдано">{line.issued} {line.unit}</td>
+      <td data-label="Партия">{line.lot ? `${line.lot.grn}${line.lot.package ? ` · ${line.lot.package}` : ""}`
         : off ? <StatusChip tone="neutral">есть, не заведено</StatusChip>
           : absent ? <span className="absent-mark"><StatusChip tone="danger">нет на складе</StatusChip><small>{[absent.by, stamp(absent.at)].filter(Boolean).join(" · ")}</small></span>
             : here ? <span className="stock-here">есть на складе: <b>{here.grn}</b>{more(found!.lots.length)}</span>
@@ -1207,7 +1207,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found 
                 : request.status === "Отменена" ? <span className="muted">отменена</span>
                   // «Ждём поставки» было бы неправдой: никто ещё не сказал, что детали нет, и не заказал её (критика 22.12, K5).
                   : found ? "не найдено на складе" : "ждёт ГРН"}</td>
-      {canEdit && <td>{Number(line.issued) <= 0 && <span className="line-take" ref={actions}>
+      {canEdit && <td className="fb-act">{Number(line.issued) <= 0 && <span className="line-take" ref={actions}>
         {line.lot
           ? <button className="link-button table-link" disabled={busy} onClick={() => void mutate(request.id, () => fulfillmentApi.unbind(request.id, line.id, request.version))}>Снять резерв</button>
           : off
@@ -1318,6 +1318,9 @@ function FieldError({ id, text }: { id: string; text: string }) {
 const NEED = { purpose: "Укажите назначение", deadline: "Укажите дедлайн" };
 const headErrors = (tried: boolean, purpose: string, deadline: string) =>
   ({ purpose: tried && !purpose.trim() ? NEED.purpose : "", deadline: tried && !deadline ? NEED.deadline : "" });
+/** Чего-то не хватает — фокус в первое пустое поле. */
+const focusMissing = (form: HTMLElement | null, purpose: string) =>
+  form?.querySelector<HTMLElement>(purpose.trim() ? 'input[name="deadline"]' : 'input[name="purpose"]')?.focus();
 const notSaved = (errors: Record<string, string>) => {
   const count = Object.values(errors).filter(Boolean).length;
   return count ? `Не сохранено: исправьте ${count === 1 ? "1 поле" : `${count} поля`}` : "";
@@ -1325,6 +1328,7 @@ const notSaved = (errors: Record<string, string>) => {
 
 function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[]; onClose: () => void; onCreated: () => Promise<void> }) {
   const key = useRef(crypto.randomUUID());
+  const form = useRef<HTMLDivElement>(null);
   // WAREHOUSE_STOCK_SHEETS order: ЦАР, ЖУК; any other warehouse after them.
   const warehouses = [...new Set(["ЦАР", "ЖУК", ...lots.map((lot) => lot.warehouse)])].filter((name) => lots.some((lot) => lot.warehouse === name));
   const [purpose, setPurpose] = useState("");
@@ -1380,7 +1384,8 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
   async function submit() {
     setError("");
     setTried(true);
-    if (!purpose.trim() || !deadline || (!added.length && !shorts.length)) return;
+    if (!purpose.trim() || !deadline) { focusMissing(form.current, purpose); return; }
+    if (!added.length && !shorts.length) return;
     setSaving(true);
     try {
       await fulfillmentApi.create({
@@ -1408,41 +1413,41 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
   const errors = headErrors(tried, purpose, deadline);
   const count = new Set([...added.map((pick) => itemKey(pick.lot)), ...shorts.map((item) => item.key)]).size;
   const dirty = Boolean(purpose.trim() || deadline || added.length || shorts.length || Object.values(quantities).some((value) => value.trim()));
-  return <PageWindow label="Новая заявка на комплектацию" close={onClose} size="l" dirty={dirty}><div className="panel fulfillment-create issue-picked" role="form" aria-label="Новая заявка на комплектацию">
+  return <PageWindow label="Новая заявка на комплектацию" close={onClose} size="l" dirty={dirty}><div ref={form} className="panel fulfillment-create issue-picked" role="form" aria-label="Новая заявка на комплектацию">
     <WindowHead title="Новая заявка на комплектацию" close={onClose} />
     <div className="fb-create-head">
-      <label>Назначение *<input aria-label="Назначение" placeholder="напр. 48К.13" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-create-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
+      <label>Назначение *<input name="purpose" autoComplete="off" aria-label="Назначение" placeholder="напр. 48К.13" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-create-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
         <FieldError id="fb-create-purpose" text={errors.purpose} /></label>
-      <label>Дедлайн *<input aria-label="Дедлайн" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-create-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
+      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-create-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
         <FieldError id="fb-create-deadline" text={errors.deadline} /></label>
       <label>Склад<select aria-label="Склад" value={warehouse} onChange={(event) => setWarehouse(event.target.value)}>{warehouses.map((value) => <option key={value}>{value}</option>)}</select></label>
-      <label className="fb-create-search">Поиск по складу<input aria-label="Поиск по складу" type="search" placeholder="артикул, наименование или ГРН" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+      <label className="fb-create-search">Поиск по складу<input name="stock-search" autoComplete="off" aria-label="Поиск по складу" type="search" placeholder="артикул, наименование или ГРН" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
     </div>
     <div className="fb-create-cols">
     <section><h3>На складе</h3>
-    <div className="table-wrap fb-create-stock"><table className="grid wide" aria-label="Наименования на складе"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул</th><th className="num">Доступно</th><th className="num">Сколько</th><th aria-label="Добавить" /></tr></thead><tbody>
+    <div className="table-wrap fb-create-stock"><table className="grid wide fb-cards" aria-label="Наименования на складе"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул</th><th className="num">Доступно</th><th className="num">Сколько</th><th aria-label="Добавить" /></tr></thead><tbody>
       {names.slice(0, 40).map((item) => {
         // Дробное с запятой («5,5») — как в остальных полях количества: type=number склеивал его в 55.
         const amount = decimalOf(quantities[item.key] ?? "");
         const lack = amount > item.avail ? Math.round((amount - item.avail) * 100) / 100 : 0;
         return <tr key={item.key}>
-          <td className="fb-loc">{item.places[0] ?? "—"}{item.places.length > 1 ? ` +${item.places.length - 1}` : ""}</td>
-          <td className="text">{item.name}</td><td>{item.article && item.article !== item.name ? item.article : "—"}</td>
-          <td className="num">{formatQty(item.avail, item.unit)}</td>
-          <td className="num fb-qty"><input aria-label={`Сколько: ${item.name}`} inputMode="decimal" autoComplete="off" value={quantities[item.key] ?? ""}
+          <td className="fb-loc" data-label="Место">{item.places[0] ?? "—"}{item.places.length > 1 ? ` +${item.places.length - 1}` : ""}</td>
+          <td className="text">{item.name}</td><td data-label="Артикул">{item.article && item.article !== item.name ? item.article : "—"}</td>
+          <td className="num" data-label="Доступно">{formatQty(item.avail, item.unit)}</td>
+          <td className="num fb-qty" data-label="Сколько"><input aria-label={`Сколько: ${item.name}`} inputMode="decimal" autoComplete="off" value={quantities[item.key] ?? ""}
             onChange={(event) => setQuantities((current) => ({ ...current, [item.key]: event.target.value }))}
-            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(item.key); } }} /> {item.unit}
+            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); add(item.key); } }} /> <span className="fb-unit">{item.unit}</span>
             {lack > 0 && <small className="fb-lack-note">на складе меньше: {formatQty(lack, item.unit)} останется недостающим</small>}</td>
-          <td><button type="button" className="secondary small" disabled={!(amount > 0)} aria-label={`Добавить: ${item.name}`} onClick={() => add(item.key)}>+ Добавить</button></td>
+          <td className="fb-act"><button type="button" className="secondary small" disabled={!(amount > 0)} aria-label={`Добавить: ${item.name}`} onClick={() => add(item.key)}>+ Добавить</button></td>
         </tr>; })}
       {!names.length && <tr><td colSpan={6} className="empty">{here.length ? "По запросу ничего нет — сотрите слова." : "На этом складе нет строк с остатком."}</td></tr>}
     </tbody></table></div>
     {names.length > 40 && <p className="page-sub">Показаны первые 40 из {names.length} — уточните поиск.</p>}
     </section>
     <section><h3>В заявке{count ? ` · ${count} поз.` : ""}</h3>
-    <div className="table-wrap"><table className="grid wide" aria-label="Позиции заявки"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул</th><th>ГРН</th><th>Пакет</th><th className="num">Кол-во</th><th aria-label="Убрать" /></tr></thead><tbody>
+    <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Позиции заявки"><thead><tr><th>Место</th><th>Позиция</th><th>Артикул</th><th>ГРН</th><th>Пакет</th><th className="num">Кол-во</th><th aria-label="Убрать" /></tr></thead><tbody>
       {added.map((pick, index) => <tr key={`${pick.lot.id}:${index}`}>
-        <td className="fb-loc">{pick.lot.storage_location || "—"}</td><td className="text">{pick.lot.name || pick.lot.article}</td><td>{pick.lot.article && pick.lot.article !== pick.lot.name ? pick.lot.article : "—"}</td><td>{pick.lot.grn}</td><td>{pick.lot.package || "—"}</td><td className="num">{formatQty(pick.qty, pick.lot.unit)}</td>
+        <td className="fb-loc" data-label="Место">{pick.lot.storage_location || "—"}</td><td className="text">{pick.lot.name || pick.lot.article}</td><td>{pick.lot.article && pick.lot.article !== pick.lot.name ? pick.lot.article : "—"}</td><td>{pick.lot.grn}</td><td>{pick.lot.package || "—"}</td><td className="num">{formatQty(pick.qty, pick.lot.unit)}</td>
         <td><button type="button" className="link-button danger-link" aria-label={`Удалить позицию ${index + 1}`} onClick={() => setAdded((current) => current.filter((_, at) => at !== index))}>✕</button></td>
       </tr>)}
       {shorts.map((item) => <tr key={`short:${item.key}`} className="muted-row">
@@ -1468,6 +1473,7 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
    «Оформить» шлёт подобранные партии, а позиции, которых нет на складе, — пометкой в НЕДОБОР заявки. */
 function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreated: () => Promise<void> }) {
   const key = useRef(crypto.randomUUID());
+  const form = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState("");
   const [purpose, setPurpose] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -1505,7 +1511,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     setError("");
     if (!lines) return;
     setTried(true);
-    if (!purpose.trim() || !deadline) return;
+    if (!purpose.trim() || !deadline) { focusMissing(form.current, purpose); return; }
     const picked = lines.flatMap((line) => line.picks.map((item) => ({
       article: item.article, name: item.name || item.article || line.name, unit: item.unit || line.unit || "шт",
       requirement: item.qty, lot_id: item.lot_id,
@@ -1528,7 +1534,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
   const missing = lines?.filter((line) => !line.found).length ?? 0;
 
   const errors = headErrors(tried, purpose, deadline);
-  return <PageWindow label="Заявка по расчёту" close={onClose} size="l" dirty={Boolean(url.trim() || purpose.trim() || deadline || lines)}><div className="panel fulfillment-create issue-picked" role="form" aria-label="Заявка по расчёту">
+  return <PageWindow label="Заявка по расчёту" close={onClose} size="l" dirty={Boolean(url.trim() || purpose.trim() || deadline || lines)}><div ref={form} className="panel fulfillment-create issue-picked" role="form" aria-label="Заявка по расчёту">
     <WindowHead title="Заявка по расчёту" close={onClose} />
     <form className="fb-create-head is-calc" onSubmit={(event: FormEvent) => { event.preventDefault(); if (!busy) void pick(); }}>
       <label className="fb-create-search">Ссылка на расчёт *<input aria-label="Ссылка на расчёт" placeholder="Google Таблица с листом ЗКП" value={url} aria-invalid={Boolean(urlError)} aria-describedby={urlError ? "fb-calc-url" : undefined} onChange={(event) => { setUrl(event.target.value); setUrlError(""); }} />
@@ -1538,9 +1544,9 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
         if (lines) { setLines(null); setMessage("Склад сменился — нажмите «Подобрать» заново."); }
       }}><option>ЦАР</option><option>ЖУК</option></select></label>
       <button type="submit" className="secondary" disabled={busy}>Подобрать</button>
-      <label>Назначение *<input aria-label="Назначение по расчёту" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-calc-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
+      <label>Назначение *<input name="purpose" autoComplete="off" aria-label="Назначение по расчёту" value={purpose} aria-invalid={Boolean(errors.purpose)} aria-describedby={errors.purpose ? "fb-calc-purpose" : undefined} onChange={(event) => setPurpose(event.target.value)} />
         <FieldError id="fb-calc-purpose" text={errors.purpose} /></label>
-      <label>Дедлайн *<input aria-label="Дедлайн по расчёту" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-calc-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
+      <label>Дедлайн *<input name="deadline" aria-label="Дедлайн по расчёту" type="date" value={deadline} aria-invalid={Boolean(errors.deadline)} aria-describedby={errors.deadline ? "fb-calc-deadline" : undefined} onChange={(event) => setDeadline(event.target.value)} />
         <FieldError id="fb-calc-deadline" text={errors.deadline} /></label>
     </form>
     {message && <p className="fulfillment-progress" role="status">{message}</p>}

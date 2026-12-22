@@ -254,7 +254,7 @@ export function KitFoot({ take, steps, note, busy, onCancel }: { take?: KitStep;
 }
 
 /** Ширина, на которую вся таблица набора ложится без прокрутки вбок: столбцы без КБ + столбец на каждую КБ + поля окна. */
-const FULL_TABLE = 1500; const KB_COLUMN = 53; const WINDOW_PADDING = 40; const WINDOW_SHARE = 0.96;
+const FULL_TABLE = 1580; const KB_COLUMN = 53; const WINDOW_PADDING = 40; const WINDOW_SHARE = 0.96;
 /** Таблица целиком не входит в окно — порядок столбцов «узко» (см. начало файла). */
 export function useNarrowKit(kbs: number) {
   const query = `(max-width: ${Math.ceil((FULL_TABLE + KB_COLUMN * kbs + WINDOW_PADDING) / WINDOW_SHARE)}px)`;

@@ -309,7 +309,7 @@
 .kit-grid .board-menu-list { position: fixed; top: 0; right: auto; left: 0; box-sizing: border-box; max-height: calc(100vh - 16px); overflow-y: auto; }
 .kit-grid .chk { left: 0; width: var(--kit-chk); min-width: var(--kit-chk); max-width: var(--kit-chk); }
 .kit-grid .kit-place { left: var(--kit-chk); width: var(--kit-place); min-width: var(--kit-place); max-width: var(--kit-place); overflow: hidden; text-overflow: ellipsis; }
-.kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 260px; box-shadow: 1px 0 0 var(--border); }
+.kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 340px; white-space: normal; box-shadow: 1px 0 0 var(--border); }
 .kit-grid .kit-act { right: 0; width: var(--kit-act); min-width: var(--kit-act); }
 .kit-grid .kit-take { right: var(--kit-act); box-shadow: -1px 0 0 var(--border); }
 .kit-grid th.kit-kb { min-width: 44px; padding: 4px 2px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -341,7 +341,7 @@
 .kit-picked-more { flex: none; white-space: pre; }
 .kit-sub { flex: none; display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-family: system-ui, sans-serif; font-size: 11px; line-height: 16px; vertical-align: 1px; }
 @media (max-width: 1500px) { .kit-table:not(.is-unpicked) { --kit-picked: 164px; } }
-@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked: 120px; } .kit-table.is-narrow { --kit-place: 84px; --kit-btn: 160px; } .kit-grid th.kit-name, .kit-grid td.kit-name { min-width: 120px; max-width: 170px; } }
+@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked: 120px; } .kit-grid th.kit-name, .kit-grid td.kit-name { min-width: 120px; max-width: 170px; } }
 @media (pointer: coarse) { .kit-table { --kit-act: 60px; } }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
@@ -364,7 +364,7 @@
 .kit-table.is-narrow .kit-grid td.kit-need { white-space: nowrap; }
 .kit-take-note { display: grid; gap: 1px; max-width: var(--kit-btn); margin-top: 3px; font-size: 12px; line-height: 1.25; color: var(--chip-warning-fg); white-space: normal; }
 .kit-take-note b { font-weight: 600; }
-.kit-grid tr.is-picked .kit-take-note { color: var(--muted-foreground); }
+.kit-grid tr.is-picked .kit-take-note, .kit-table .table-wrap .kit-grid tr.is-picked td.kit-note { color: var(--muted-foreground); }
 .kit-grid tr.kit-row { scroll-margin-top: 44px; }
 /* Ничего ещё не взято: «Набрано» по ширине заголовка, место — «Позиции». */
 .kit-table.is-unpicked { --kit-picked: 76px; }
@@ -384,22 +384,22 @@
 .fb-closed-link { padding: 4px 2px; font-size: 13px; white-space: nowrap; }
 .fb-closed-link b { font-variant-numeric: tabular-nums; }
 @media (max-width: 1500px) {
-  .board.fb .fb-scan.is-shared { flex: 1 1 200px; }
+  .board.fb .fb-scan.is-shared { flex: 1 1 180px; }
   .board.fb .board-chip { padding-inline: 8px; }
   .board.fb .board-customer { max-width: 136px; }
 }
 /* Окно набора и заявки: предупреждение вопроса — строками; шапка карточки КБ — одной строкой. */
 .fb-ask { white-space: pre-line; }
 .fb-card-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
-.fulfillment-card-actions { justify-content: flex-end; }
+.page-window .fulfillment-card-actions { justify-content: flex-end; }
 .fulfillment-card-actions > .fulfillment-danger-group { align-items: center; margin-left: 0; margin-right: auto; padding-left: 0; border-left: 0; }
 .fulfillment-card-actions > .handout-offer { margin-left: 0; }
 .fulfillment-lines .fb-loc, .fb-create-cols .fb-loc { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fulfillment-lines .fb-line-main { border-color: color-mix(in srgb, var(--primary) 60%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
 .fulfillment-lines .stock-lookalike { color: var(--chip-warning-fg); }
 .fulfillment-lines .stock-lookalike b { font-weight: 600; }
-.project-kb-bar { margin-top: 0; margin-bottom: 10px; }
-.issue-chooser { margin: 0 0 10px; padding: 0; border: 0; }
+.page-window .project-kb-bar { margin-top: 0; margin-bottom: 10px; }
+.page-window .issue-chooser { margin: 0 0 10px; padding: 0; border: 0; }
 /* «Новая заявка» и «Заявка по расчёту»: поля строкой, склад и состав — рядом на широком экране. */
 .fb-create-head { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(150px, .7fr) minmax(110px, .5fr) minmax(240px, 2fr); align-items: start; gap: 10px 12px; margin-bottom: 12px; }
 .fb-create-head.is-calc { grid-template-columns: minmax(300px, 3fr) minmax(110px, .6fr) auto; }
@@ -411,6 +411,8 @@
 .fb-create-stock { overflow: auto; max-height: 38vh; }
 @media (min-width: 2000px) { .fb-create-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .fb-create-stock { max-height: 56vh; } }
 .fb-qty { white-space: nowrap; }
+.fb-qty .fb-unit { display: inline-block; min-width: 20px; text-align: left; }
+.fb-create-stock td:last-child button { white-space: nowrap; }
 .fb-qty input { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
 .fb-lack-note { display: block; white-space: normal; color: var(--chip-warning-fg); font-size: 12px; }
 /* Ошибка — красным под своим полем (K10), итог — у кнопки. */
@@ -426,13 +428,37 @@
 @media (pointer: coarse) { .fb-qty input, .fulfillment-lines .line-take button { min-height: 40px; } }
 /* Шапка окна набора и заявки вровень с телом; карточка КБ внутри окна — без второй рамки. */
 .fb-window-head { padding: 8px 20px; }
-.page-window > .fulfillment-project, .page-window > .fulfillment-card { padding-top: 12px; }
+.page-window > .panel.fulfillment-project, .page-window > .panel.fulfillment-card { padding-top: 12px; }
 .fulfillment-project > .fulfillment-card { padding: 0; border: 0; border-radius: 0; box-shadow: none; }
 .fulfillment-card > .fulfillment-meta:first-child { margin-top: 0; }
-.fulfillment-lines { margin-top: 10px; }
+.page-window .fulfillment-lines { margin-top: 10px; }
 .project-issue-why { display: inline-block; align-self: auto; font-size: 13px; }
 .project-issue-why::first-letter { text-transform: uppercase; }
 .issue-picked > p { font-size: 14px; }
 .fb-doubt { margin: 0; color: var(--chip-warning-fg); font-size: 13px; font-weight: 600; }
 .lot-picker .lot-grid .fb-loc { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lot-picker .search { max-width: 560px; }
+/* Планшет 1024: ещё одна КБ помещается; действия строки КБ целиком в таблице. */
+@media (max-width: 1180px) {
+  .kit-table.is-narrow { --kit-place: 88px; --kit-btn: 164px; }
+  .page-window .fulfillment-lines :is(th, td) { padding-left: 6px; padding-right: 6px; }
+}
+/* Телефон: строка таблицы — карточкой «подпись: значение», действие на всю ширину; вбок листать нечего. */
+@media (max-width: 640px) {
+  .kit-table .kit-grid tr.kit-row td { position: static; width: auto; }
+  .kit-table .kit-take-note { max-width: none; margin-top: 6px; }
+  .kit-foot { flex-wrap: wrap; }
+  .kit-foot > .kit-sum { flex: 1 0 100%; }
+  .kit-foot > button { flex: 1 1 auto; }
+  .kit-foot > .primary { flex-basis: 100%; }
+  .fb-cards, .fb-cards > tbody { display: block; }
+  .fb-cards > thead { display: none; }
+  .fb-cards > tbody > tr:not(.detail) { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 16px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .fb-cards > tbody > tr:not(.detail) > td { display: block; width: auto; padding: 0; border: 0; background: transparent; text-align: left; }
+  .fb-cards > tbody > tr:not(.detail) > td.text { order: -1; flex: 1 0 100%; }
+  .fb-cards > tbody > tr:not(.detail) > td.fb-act { flex: 1 0 100%; }
+  .fb-cards > tbody > tr.detail, .fb-cards > tbody > tr.detail > td { display: block; }
+  .fb-cards > tbody > tr > td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted-foreground); }
+  .fb-create-stock { max-height: 50vh; }
+  .lot-picker { overflow-x: auto; }
+}
