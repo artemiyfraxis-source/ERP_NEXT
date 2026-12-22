@@ -5,20 +5,24 @@
 // skill: after a compaction a skill is re-attached only if it was invoked through the Skill tool (22.12.2026: rules
 // remembered from summaries drifted — screen lanes went to Sonnet without design-critique). The age of the file is
 // printed instead of trusting or hiding a stale name. Silent when the file is absent (Витя, cloud, no coordinator).
-// One line, never fails.
+// Silent inside a subagent: after its own compaction a subagent gets SessionStart with the PARENT session_id plus
+// `agent_id` (22.12.2026: two audit agents were told «You are the coordinator»). One line, never fails.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mainCheckout } from "../../scripts/sibling-paths.mjs";
 
 let source = "";
 let sessionId = "";
+let agentId = "";
 try {
   if (!process.stdin.isTTY) {
     const input = JSON.parse(readFileSync(0, "utf8") || "{}");
     source = String(input?.source ?? "");
     sessionId = String(input?.session_id ?? "");
+    agentId = String(input?.agent_id ?? "");
   }
 } catch {}
+if (agentId) process.exit(0);
 
 function age(since) {
   const t = Date.parse(since);
