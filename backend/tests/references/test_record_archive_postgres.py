@@ -453,6 +453,224 @@ def test_a_new_colour_takes_the_rows_of_its_mark_before_its_own_identity(session
     assert [item for item in order if item][:2] == ["rows", "identity"]
 
 
+# --- review r4 of #1558: the key changed while a load waited, the row deleted while an edit waited, the two file loads ---
+
+def _behind(sessions, first, second):
+    """`first` runs up to its commit and stops; `second` starts, waits for it, and goes on when `first` is let go."""
+    import threading
+    reached, release = threading.Event(), threading.Event()
+    one, two = [], []
+    ahead = _run(lambda: first(_Paused(sessions, reached, release)), one)
+    assert reached.wait(20)
+    behind = _run(second, two)
+    behind.join(1.5)
+    assert behind.is_alive()  # it waits for the rows the first one holds
+    release.set()
+    ahead.join(20)
+    behind.join(20)
+    assert not isinstance(one[0], Exception), one[0]
+    return two[0]
+
+
+def _ter_load(sessions, *rows, uow=None):
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+    return import_rows("ter", uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields=row) for row in rows],
+                       ACTOR, NOW, dry_run=False, limiter=None)
+
+
+def _named(sessions, article):
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return [row for row in uow.tech_operations.list(tab=TechOperationTab.TERMINAL, query="", limit=1000)
+                if row.fields["terArticle"] == article]
+
+
+def test_a_load_that_waited_for_a_rename_writes_neither_the_renamed_row_nor_a_second_one(sessions):
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    from app.modules.references.importers import APPEARED_REASON
+    from app.shared.bulk_import import STALE_REASON
+    record = _terminal(sessions, "RENAME-X")
+    report = _behind(
+        sessions,
+        lambda uow: edit_record(EditRecordCommand(record_id=record.id, actor=ACTOR, now=NOW, edits=(
+            FieldEdit("terArticle", "RENAME-X", "RENAME-Y"),)), uow),
+        lambda: _ter_load(sessions, {"terArticle": "RENAME-X", "terSeries": "XH"}, {"terArticle": "RENAME-Y", "terSeries": "PH"}))
+    assert not isinstance(report, Exception), report
+    assert not report.updated and not report.created
+    assert {item.key: item.reason for item in report.refused} == {"RENAME-X": STALE_REASON, "RENAME-Y": APPEARED_REASON}
+    [stored] = _named(sessions, "RENAME-Y")
+    assert stored.id == record.id and stored.fields["terSeries"] == "Micro-Fit" and not _named(sessions, "RENAME-X")
+
+
+@pytest.mark.parametrize("writer", ["правка", "архив", "строка загрузки"])
+def test_a_writer_that_waited_for_a_reload_does_not_bring_the_deleted_row_back(sessions, writer):
+    from app.modules.references.application import GONE_REASON
+    from app.modules.references.domain import StaleRecordError
+    from app.modules.references.infrastructure import TerminalRecordRow
+    from app.shared.bulk_import import STALE_REASON
+    record = _terminal(sessions, "GONE-1")
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        uow.session.get(TerminalRecordRow, record.id).edited_in_erp = False
+        uow.commit()
+
+    def reload(uow):
+        with uow:
+            uow.tech_operations.replace((), schema_version=14, source_updated_at=None, imported_at=NOW, preserve_erp_edits=True)
+            uow.commit()
+        return "reloaded"
+    result = _behind(sessions, reload, {
+        "правка": lambda: _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH"),
+        "архив": lambda: set_record_archived(RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+                                             SqlAlchemyReferencesUnitOfWork(sessions)),
+        "строка загрузки": lambda: _ter_load(sessions, {"terArticle": "GONE-1", "terSeries": "XH"}),
+    }[writer])
+    if writer == "строка загрузки":
+        assert [item.reason for item in result.refused] == [STALE_REASON]
+    else:
+        assert isinstance(result, StaleRecordError) and str(result) == GONE_REASON
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert uow.tech_operations.get(record.id) is None and not archived_record_reasons(uow)
+
+
+def test_a_return_that_waited_for_an_edit_of_its_source_row_is_refused_and_shown_again(sessions):
+    from dataclasses import replace
+    from app.modules.references.application import RecordArchiveConflict, bring_up_to_date_plan
+    red, blue = _wires(sessions, "красный", "синий")
+    archive = lambda back, brought=None: set_record_archived(RecordArchiveCommand(  # noqa: E731
+        record_id=blue.id, reason="проверка", actor=ACTOR, now=NOW, archive=not back, brought=brought), SqlAlchemyReferencesUnitOfWork(sessions))
+    archive(False)
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # a colour that differed from its mark before the archive
+        stored = uow.tech_operations.get(blue.id)
+        uow.tech_operations.save(replace(stored, fields={**stored.fields, "Стандарт": "ТУ 9"}))
+        uow.commit()
+
+    def plan():
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            return tuple((edit.field, edit.old, edit.value) for edit in bring_up_to_date_plan(uow.tech_operations.get(blue.id), uow, {blue.id}))
+    shown = plan()
+    assert shown == (("Стандарт", "ТУ 9", "ТУ 1"),)
+    result = _behind(sessions, lambda uow: _edit(sessions, red.id, "Стандарт", "ТУ 1", "ТУ 2", uow), lambda: archive(True, shown))
+    assert isinstance(result, RecordArchiveConflict)  # the cells the window showed are no longer what would be written
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert archived_record_reasons(uow) == {blue.id: "проверка"}
+        assert uow.tech_operations.get(blue.id).fields["Стандарт"] == "ТУ 2"  # the edit wrote the archived colour too
+    assert archive(True, plan())["archived"] is False
+
+
+def _excel_file(sessions, value) -> bytes:
+    """«Скачать для правки» with «Серия» of every row changed."""
+    from app.modules.references.roundtrip import export_file
+    from tests.references.test_roundtrip import _edited
+
+    def edit(rows):
+        for row in rows[1:]:
+            row[rows[0].index("terSeries")] = value
+    return _edited(export_file("ter", lambda: SqlAlchemyReferencesUnitOfWork(sessions), {}, NOW).content, edit)
+
+
+def _excel_load(sessions, content, uow=None):
+    from app.modules.references.roundtrip import import_file
+    return import_file("ter", lambda: uow or SqlAlchemyReferencesUnitOfWork(sessions), content, ACTOR, NOW, dry_run=False)
+
+
+def test_an_excel_file_waits_for_an_edit_and_does_not_overwrite_it(sessions):
+    record = _terminal(sessions, "EXCEL-1")
+    report = _behind(sessions, lambda uow: _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH", uow),
+                     lambda content=_excel_file(sessions, "PH"): _excel_load(sessions, content))
+    assert not isinstance(report, Exception), report
+    assert not report.updated and len(report.errors) == 1
+    assert _named(sessions, "EXCEL-1")[0].fields["terSeries"] == "XH"
+    # and an edit waits for the file, then is told its row has changed
+    from app.modules.references.domain import StaleRecordError
+    result = _behind(sessions, lambda uow, content=_excel_file(sessions, "PH"): _excel_load(sessions, content, uow),
+                     lambda: _edit(sessions, record.id, "terSeries", "XH", "ZH"))
+    assert isinstance(result, StaleRecordError)
+    assert _named(sessions, "EXCEL-1")[0].fields["terSeries"] == "PH"
+
+
+WIRES_FILE = {"version": 1, "gauges": [{"awg": "20", "section_mm2": 0.5, "conductor_dia_mm": None, "source": "т"}], "series": [{
+    "key": "МГТФ", "aliases": [], "standard": None, "conductor_material": None, "insulation_material": None,
+    "voltage_v": {"value": 250, "source": "т"}, "temp_min_c": None, "temp_max_c": None, "colors": None,
+    "sizes": [{"mark": "МГТФ 0,5", "awg": "20", "section_mm2": 0.5, "strands": None, "conductor_dia_mm": None,
+               "insulation_thickness_mm": None, "outer_dia_mm": {"value": 1.5, "source": "т"}}]}]}
+
+
+def test_the_wires_file_takes_the_rows_before_the_sizes_and_waits_for_an_edit(sessions):
+    from sqlalchemy import event
+    from app.modules.references.importers import import_hookups
+    record = create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={
+        "Марка": "МГТФ 0,5", "Цвет": "белый", "Сечение, мм2": "0,5", "Масса, г/м": "1"}), SqlAlchemyReferencesUnitOfWork(sessions))
+    order: list[str] = []
+    engine = sessions.kw["bind"]
+    listen = lambda _c, _cur, statement, *_rest: order.append(  # noqa: E731
+        "rows" if "FOR NO KEY UPDATE" in statement else "sizes" if statement.startswith("INSERT INTO wire_gauges") else "")
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        report = _behind(sessions, lambda uow: _edit(sessions, record.id, "Масса, г/м", "1", "2", uow),
+                         lambda: import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), WIRES_FILE, ACTOR, NOW))
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert not isinstance(report, Exception) and report.changed, report
+    assert [item for item in order if item] == ["rows", "rows", "sizes"]  # the edit's, the file's, then the new size
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        fields = uow.tech_operations.get(record.id).fields
+    assert fields["Масса, г/м"] == "2"  # the edit is not lost under the file's cells
+
+
+def test_a_rename_with_the_structure_takes_both_marks_at_once(sessions):
+    from sqlalchemy import event
+    from app.modules.references.application import EditRecordCommand, FieldEdit, NewHookup, SaveGaugeCommand, edit_record, save_gauge
+    gauge = save_gauge(SaveGaugeCommand(gauge_id=None, awg="20", section_mm2="0,5", conductor_d_mm="", actor=ACTOR, now=NOW),
+                       SqlAlchemyReferencesUnitOfWork(sessions))
+    red, _blue = _wires(sessions, "красный", "синий")
+    other = create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={"Марка": "ПВАМ 5,55", "Цвет": "белый"}),
+                          SqlAlchemyReferencesUnitOfWork(sessions))
+    held: list[set] = []
+    engine = sessions.kw["bind"]
+    listen = lambda _c, _cur, statement, parameters, *_rest: "FOR NO KEY UPDATE" in statement and held.append(  # noqa: E731
+        {str(value) for value in (parameters.values() if isinstance(parameters, dict) else parameters)})
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        edit_record(EditRecordCommand(record_id=red.id, actor=ACTOR, now=NOW, edits=(FieldEdit("Марка", "ПВАМ 3,33", "ПВАМ 5,55"),),
+                    hookup=NewHookup(series="ПВАМ", gauge_id=gauge.id, insulation="", outer_d_mm="1,7", voltage_v="380",
+                                     temp_min_c="", temp_max_c="", old=None)), SqlAlchemyReferencesUnitOfWork(sessions))
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert {str(red.id), str(_blue.id), str(other.id)} <= held[0]
+    assert all(later <= held[0] for later in held)  # nothing new is taken once something is held
+
+
+@pytest.mark.parametrize("route", ["строки", "файл Excel"])
+def test_the_import_routes_answer_409_while_the_rows_are_held(sessions, route, monkeypatch):
+    import base64
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.modules.references import infrastructure
+    from app.shared.http_auth import Principal, authenticated_principal
+    monkeypatch.setattr(infrastructure, "LOCK_WAIT", "300ms")
+    monkeypatch.setattr(app.state, "references_uow_factory", lambda: SqlAlchemyReferencesUnitOfWork(sessions), raising=False)
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=ACTOR, email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit"}))
+    record = _terminal(sessions, "ROUTE-1")
+    client = TestClient(app)
+    if route == "строки":
+        send = lambda: client.post("/api/references/import/ter?dry_run=false", json={  # noqa: E731
+            "rows": [{"fields": {"terArticle": "ROUTE-1", "terSeries": "XH"}}]})
+    else:
+        content = base64.b64encode(_excel_file(sessions, "XH")).decode("ascii")
+        send = lambda: client.post("/api/references/import/ter/file?dry_run=false", json={"content_base64": content})  # noqa: E731
+    holder = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()
+    try:
+        holder.tech_operations.hold(record.id)
+        answer = send()
+    finally:
+        holder.__exit__(None, None, None)
+    assert answer.status_code == 409 and answer.json()["detail"] == infrastructure.BUSY_REASON, answer.text
+    assert _named(sessions, "ROUTE-1")[0].fields["terSeries"] == "Micro-Fit"
+    assert send().status_code == 200
+    assert _named(sessions, "ROUTE-1")[0].fields["terSeries"] == "XH"
+
+
 def _attempt(run):
     try:
         return run()

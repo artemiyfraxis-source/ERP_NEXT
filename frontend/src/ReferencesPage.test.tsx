@@ -826,6 +826,27 @@ it("«В архив…» of a record with an active twin names the issued ETK th
   expect(within(confirm).queryByText(/находят её как раньше/)).toBeNull();
 });
 
+it("«В архив…» of the last active record of a key says the ETK go to an archived one, and that other contacts' calculated forces were not checked", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations/t1/usage") return json({ places: [], total: 0, complete: true });
+    if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [{ card_id: "c1", project: "614К.1", item: "КБ1", product: "Жгут" }],
+      total: 1, checked: 1, more: 0, twin: "", auto: true, touches: true, pull: true });
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: 1, records: [terRecord] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  fireEvent.click(await screen.findByRole("button", { name: "В архив…" }));
+  const confirm = screen.getByRole("dialog", { name: /^В архив: / });
+  expect(await within(confirm).findByText("1 выданная ЭТК получит новую редакцию автоматически — действующей записи T-DS1070-SC600 не останется, ЭТК возьмут данные архивной: 614К.1 КБ1."))
+    .toBeInTheDocument();
+  expect(within(confirm).getByText(/ЭТК других контактов, где усилие отрыва взято как самое частое/)).toBeInTheDocument();
+  expect(within(confirm).queryByText(/находят её как раньше/)).toBeNull();
+});
+
 it("a check of the issued ETK cut by its time budget says how many were checked, and the manual revision when auto is off", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);

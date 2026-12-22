@@ -181,3 +181,73 @@ def test_a_spelling_variant_changes_nothing_when_the_other_row_goes_to_the_archi
     _set(base, original.id, True)
 
     assert _pending(base) == [] and _derive(base) == before
+
+
+def test_an_edit_of_the_active_row_reaches_the_etk_through_the_archived_rows_of_the_article(base):
+    """Review r4: the archived rows of the article are still read — with their old depth the card would lose it."""
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    _store(base, _derive(base))
+    _settle(base)
+    rows = _connectors(base)
+    active = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))
+    assert len(rows) > 1
+    for row in rows:
+        if row.id != active.id:
+            _set(base, row.id, True)
+    assert _pending(base) == []
+
+    edit_record(EditRecordCommand(record_id=active.id, edits=(FieldEdit(DEPTH, active.fields[DEPTH], "0,9"),), actor=ACTOR, now=T2),
+                SqlAlchemyReferencesUnitOfWork(base))
+    assert run_refresh(base, now=T2).count("revised") == 1
+
+    depths = _depths(_revisions(base)[-1].document)
+    assert "0,9" in depths and "0,5" not in depths
+
+
+def test_the_last_active_of_two_duplicates_and_the_return_of_one_say_which_etk_change(base):
+    """Review r4: with one duplicate in the archive already, archiving the other hands the key to both archived rows, and
+    returning one takes it back — the window names the card and the refresh is queued, though no active twin exists."""
+    from dataclasses import replace
+    from uuid import uuid4
+    card = _store(base, _derive(base))
+    _settle(base)
+    rows = _connectors(base)
+    original = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))
+    twin = replace(original, id=uuid4(), fields={**original.fields, DEPTH: "0,9"}, sort_key=f"{original.sort_key}~", mirror_key="")
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        uow.tech_operations.save(twin)
+        for row in rows:
+            if row.id != original.id:
+                uow.tech_operations.save(replace(row, fields={**row.fields, DEPTH: "0,9"}))
+        uow.commit()
+    _set(base, original.id, True)
+    run_refresh(base, now=T2)
+    assert "0,9" in _depths(_revisions(base)[-1].document) and _pending(base) == []
+    ask = lambda: reissue_preview(twin.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)  # noqa: E731
+
+    for archive in (True, False):  # «В архив» of the last active one, then its return
+        preview = ask()
+        assert preview["touches"] and preview["twin"] == "" and preview["pull"] is False
+        assert [item["card_id"] for item in preview["cards"]] == [str(card.id)]
+        before = len(_revisions(base))
+        _set(base, twin.id, archive)
+        assert [item.reason for item in _pending(base)] == ["reference"]
+        assert run_refresh(base, now=T2).count("revised") == 1 and len(_revisions(base)) == before + 1
+        assert ("0,9" in _depths(_revisions(base)[-1].document)) is not archive
+
+
+def test_a_terminal_that_states_a_pull_force_says_the_calculated_forces_of_others_were_not_checked(base):
+    from uuid import uuid4
+    from app.modules.references.domain import TechOperationRecord
+    def add(article, **cells):
+        record = TechOperationRecord.create(tab=TechOperationTab.TERMINAL, display_text=article, search_text="", source_sheet="",
+                                            sort_key=str(uuid4()), fields={"terArticle": article, **cells}, edited_in_erp=True)
+        with SqlAlchemyReferencesUnitOfWork(base) as uow:
+            uow.tech_operations.save(record)
+            uow.commit()
+        return record.id
+    ask = lambda record_id: reissue_preview(record_id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)["pull"]  # noqa: E731
+    stated, silent, alone = add("PULL-1", terPullForceMin="20 AWG: 63,7"), add("PULL-2"), add("PULL-3", terPullForceMin="20 AWG: 63,7")
+    add("PULL-1")
+    add("PULL-2")
+    assert (ask(stated), ask(silent), ask(alone)) == (True, False, False)  # alone: archived or not, it stays read

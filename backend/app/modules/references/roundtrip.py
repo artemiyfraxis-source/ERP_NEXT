@@ -30,7 +30,7 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
-    archived_record_reasons, hold_load, row_savepoint,
+    _archived_follow_load, archive_of, archived_record_reasons, hold_load, row_savepoint,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -151,7 +151,7 @@ class _TechTable:
 
     def begin(self, uow: UnitOfWork, ids: Sequence[str], marks: Sequence[str]) -> None:
         """Before the first write: the rows the file changes, those they follow to and the colours of the marks (`marks`)
-        it adds a wire of, in one statement. The cells are
+        it adds a wire of or renames one to, in one statement. The cells are
         compared with the file's download when each row is written (`_edit_in`, the edit's `old`)."""
         hold_load(uow, self.every, [UUID(item) for item in ids], marks if self.tab == TechOperationTab.WIRE else ())
 
@@ -252,7 +252,8 @@ class _TechTable:
                         raise ReferenceValidationError("Наименование и Наменование содержат разные значения")
                     own.update({key: own["Наименование"] for key in NAME_KEYS if key in current_values})
             edits = tuple(FieldEdit(name, current_values.get(name, ""), value) for name, value in own.items())
-            record, _updated = _edit_in(UUID(item.id), edits, now, uow)
+            record, updated = _edit_in(UUID(item.id), edits, now, uow)
+            _archived_follow_load(record, updated, archive_of(uow), now, uow)
             _audit("references.tech_record_edited", actor, now, {
                 "record_id": str(record.id), "tab": record.tab.value, "fields": list(own), "via": VIA,
             }, uow)
@@ -721,12 +722,15 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
                     if (new := _value(cell, item.values.get(name, ""), comma[name])) != item.values.get(name, "").strip()}
 
         if isinstance(table, _TechTable):
-            table.begin(uow, [item.id for value, row in zip(ids, main.rows[1:]) if value not in repeated
-                              and (item := by_id.get(value)) is not None and 0 <= version_column < len(row)
-                              and _cell_text(row[version_column]) == item.version
-                              and changed(item, {name: row[index] if index < len(row) else None for index, name in mapping.items()})],
-                        [_cell_text(row[index]) for value, row in zip(ids, main.rows[1:]) if not value
-                         for index, name in mapping.items() if name == "Марка" and index < len(row)])
+            written = [(item.id, changes) for value, row in zip(ids, main.rows[1:]) if value not in repeated
+                       and (item := by_id.get(value)) is not None and 0 <= version_column < len(row)
+                       and _cell_text(row[version_column]) == item.version
+                       and (changes := changed(item, {name: row[index] if index < len(row) else None
+                                                      for index, name in mapping.items()}))]
+            table.begin(uow, [item_id for item_id, _changes in written],
+                        [*(changes["Марка"] for _item_id, changes in written if changes.get("Марка")),
+                         *(_cell_text(row[index]) for value, row in zip(ids, main.rows[1:]) if not value
+                           for index, name in mapping.items() if name == "Марка" and index < len(row))])
         for number, row in enumerate(main.rows[1:], start=2):
             cells = {name: row[index] if index < len(row) else None for index, name in mapping.items()}
             record_id = _cell_text(row[id_column]) if id_column < len(row) else ""

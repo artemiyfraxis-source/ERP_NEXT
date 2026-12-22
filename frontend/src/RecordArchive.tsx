@@ -93,14 +93,16 @@ function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue 
   const gets = plural(n, ["получит", "получат", "получат"]);
   const when = reissue.auto ? "автоматически" : "при обновлении ЭТК вручную (автоматическое обновление выключено)";
   const what = back ? `${gets} новую редакцию по возвращаемой записи ${name} ${when}`
-    : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin || name} и ${gets} новую редакцию ${when}`;
+    : !reissue.twin ? `${gets} новую редакцию ${when} — действующей записи ${name} не останется, ЭТК возьмут данные архивной`
+    : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin} и ${gets} новую редакцию ${when}`;
   const checked = countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"]);
   return <div className="ra-usage" role="status">
     {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {cardNames(cards)}.</p>}
     {review.length > 0 && <p className="oa-summary is-used">Нужна проверка технолога, редакция сама не выйдет: {cardNames(review)}.</p>}
     {reissue.more > 0 ? <p className="oa-summary is-used">Проверено {reissue.checked} из {checked}, где запись названа так же; остальные могут получить новую редакцию.</p>
       : !n && !review.length && <p className="oa-summary">{reissue.total ? `Проверено ${checked}, где запись названа так же: они не изменятся.` : "Ни одна выданная ЭТК не называет запись так же."}</p>}
-    <p className="muted">ЭТК, которые находят её по похожему названию, не проверялись — они тоже могут измениться.</p>
+    <p className="muted">ЭТК, которые находят её по похожему названию, не проверялись — они тоже могут измениться.
+      {reissue.pull && " Не проверялись и ЭТК других контактов, где усилие отрыва взято как самое частое: оно считается и по этой записи."}</p>
   </div>;
 }
 

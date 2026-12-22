@@ -50,7 +50,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.references.domain import ReferenceKind
+from app.modules.references.domain import TERMINAL_TABS, ReferenceKind
 from app.modules.references.infrastructure import ETK_REFRESH_FLAG, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
@@ -132,7 +132,7 @@ def _touched(session: Session) -> dict[str, set[str]]:
     for item in changed:
         table = getattr(getattr(item, "__table__", None), "name", None)
         if isinstance(item, ReferenceEntryRow) and item.kind == ReferenceKind.RECORD_ARCHIVE.value:
-            # «В архив» of a record is bookkeeping: what the build resolves changes only with an active twin of the same
+            # «В архив» of a record is bookkeeping: what the build resolves changes only with another record of the same
             # key — then the archive command raises `ETK_REFRESH_FLAG` itself (references.application.set_record_archived)
             continue
         if table in REFERENCE_TABLES:
@@ -611,9 +611,9 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
                     now: datetime | None = None, budget: float | None = None) -> dict[str, Any]:
     """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
 
-    The build reads the record differently after the action only when an active twin of the same key exists
-    (`resolvable_records`) or — a return — when the record takes the mark's / article's cells from an active row
-    (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
+    The build reads the record differently after the action only when another record of the same key exists — active or
+    itself archived (`resolvable_records`, `records_of_key`) — or, a return, when the record takes the mark's / article's
+    cells from an active row (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
     affected, however it finds the record. Then every issued card naming the record's key by the same spelling
     (`reference_usage`; a card the builder leads to it by a similar name is not among them — the window says so) is
     evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
@@ -621,8 +621,12 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     cards were evaluated, `more` were not or failed (the window never says «none» for them). `failed` — the cards could
     not be read at all. `review` — the cards that get no revision but the note «нужна проверка
     технолога» (a saved edit would not map). `auto` — automatic revisions are on (ETK_AUTO_REVISION=1): the listed cards
-    get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`)."""
-    from app.modules.references.application import active_twins, archived_record_reasons, bring_up_to_date_plan
+    get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`).
+    `twin` — the active record the cards move to, "" when the key stays only in the archive. `pull` — a terminal that
+    states a pull-off force: leaving or joining the read rows it moves the most frequent value of its maker, which other
+    contacts without a norm take (`technology.section_pull_force`); their cards are not among the checked, the window says so."""
+    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, records_of_key
+    from app.modules.references.technology import TerminalRecord
     from app.workflows.reference_usage import key_text, record_keys
     with references_factory() as uow:
         record = uow.tech_operations.get(record_id)
@@ -630,12 +634,17 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
             raise LookupError("Запись справочника не найдена")
         shelved = set(archived_record_reasons(uow))
         returning = record_id in shelved
-        twins = active_twins(record, uow, shelved - {record_id})
+        same_key = records_of_key(record, uow)
+        twins = [other for other in same_key if other.id not in shelved]
         plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
     result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
-                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(twins or plan)}
-    if not twins and not plan:
+                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(same_key or plan),
+                              "pull": False}
+    if not same_key and not plan:
         return result  # nothing a card reads changes
+    if same_key and record.tab in TERMINAL_TABS:
+        own = TerminalRecord.from_fields(record.fields)
+        result["pull"] = bool(own.pull_force_min.strip() or own.crimp_height.strip())
     if techcards_factory is None:
         return {**result, "failed": True}
     after = shelved - {record_id} if returning else shelved | {record_id}

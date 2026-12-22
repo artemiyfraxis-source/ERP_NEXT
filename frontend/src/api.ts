@@ -2756,7 +2756,7 @@ export interface WireDiaResult {
 export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
 export type RecordUsage = { places: string[]; total: number; complete: boolean };
 /** Что «В архив» / «Вернуть из архива» меняет в выданных ЭТК (до действия): какие получат новую редакцию (`cards`), сколько
- *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`), включено ли автоматическое обновление ЭТК (`auto`). */
+ *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`; пусто — запись этого ключа остаётся только в архиве), включено ли автоматическое обновление ЭТК (`auto`). */
 export type RecordReissue = {
   cards: Array<{ card_id: string; project: string; item: string; product: string }>;
   /** Не получат редакцию, а встанут на проверку технолога. */
@@ -2766,6 +2766,8 @@ export type RecordReissue = {
   failed?: boolean;
   /** false — действие ничего не меняет в том, что читают ЭТК: проверять нечего. */
   touches: boolean;
+  /** Контакт с усилием отрыва: от него могут зависеть расчётные усилия других контактов (их ЭТК не проверены). */
+  pull?: boolean;
 };
 export type BroughtCell = { field: string; old: string; new: string };
 

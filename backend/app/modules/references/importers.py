@@ -61,7 +61,7 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .application import (
-    UnitOfWork, _audit, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
+    UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
     archived_record_reasons, hold_load, hold_records, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
@@ -80,7 +80,7 @@ from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, ReferenceEntry, cable_list_own, cable_tab,
-    ReferenceKind, ReferenceValidationError, TechOperationRecord, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
+    ReferenceKind, ReferenceValidationError, TechOperationRecord, StaleRecordError, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
     cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
@@ -565,8 +565,6 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
     report = ImportReport(dry_run=dry_run, fill_empty=fill_empty, sizes_in_file=seed.sizes,
                           refused=[dict(item) for item in seed.refused])
     with uow:
-        gauges = _gauge_step(seed, uow, report)
-        by_id = {gauge.id: gauge for gauge in gauges}
         records = list(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=40_000))
         uow.tech_operations.locking = not dry_run
         if getattr(uow.tech_operations, "locks", False):
@@ -574,6 +572,8 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
             named = {series.key for series in seed.series}
             hold_records(uow, [record.id for record in records if hookup_series(cable_mark(record)) in named])
             records = list(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=40_000))
+        gauges = _gauge_step(seed, uow, report)  # after the rows: the order every other writer takes them in
+        by_id = {gauge.id: gauge for gauge in gauges}
         shelved = archived_record_reasons(uow)
         diameters = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)
         dia_keys = frozenset(diameter_index(diameters))
@@ -619,13 +619,15 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
                 for record in matched:
                     if record.id in shelved:
                         colours[cable_key(cable_mark(record))].add(color_key(record.fields.get(WIRE_COLOR_FIELD)))
+                resting = {record.id: record for record in matched if record.id in shelved}
                 matched = [record for record in matched if record.id not in shelved]
                 if not matched:
                     report.refused.append({"key": size.mark, "reason": ARCHIVED_REASON})
                     continue
                 done: set[str] = set()
                 for record in matched:
-                    _update(record, series, size, gauge, by_id, hookups, overrides, done, uow, now, report)
+                    cells = _update(record, series, size, gauge, by_id, hookups, overrides, done, uow, now, report)
+                    _archived_colours_follow(record, cells, resting, uow)
                 marks: dict[str, list[UUID]] = {}
                 for record in matched:
                     if record.cable_kind == CableKind.WIRE.value:
@@ -643,12 +645,13 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
 
 def _update(record: TechOperationRecord, series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping,
             hookups: dict[str, HookupWire], overrides: Mapping[str, CableKind], done: set[str], uow: UnitOfWork,
-            now: datetime, report: ImportReport) -> None:
+            now: datetime, report: ImportReport) -> dict[str, str]:
+    """→ the cells of the row the file has changed."""
     mark = cable_mark(record)
     key = cable_key(mark)
     if overrides.get(key) not in (None, CableKind.WIRE):
         report.refused.append({"key": mark, "reason": "перенесён вручную в другой список — не тронут"})
-        return
+        return {}
     report.rows_matched += 1
     changes: dict[str, list[str]] = {}
     if key not in done:  # twins of one mark share one structure
@@ -678,6 +681,23 @@ def _update(record: TechOperationRecord, series: SeedSeries, size: SeedSize, gau
         report.changes_of(mark).update(changes)
     else:
         report.unchanged += 1
+    return cells
+
+
+def _archived_colours_follow(record: TechOperationRecord, cells: Mapping[str, str],
+                             resting: dict[UUID, TechOperationRecord], uow: UnitOfWork) -> None:
+    """The mark's cells the file has just written into an active colour go to its archived colours too (`resting`, kept
+    up to date): no row of the file can write them, and a card that names one still reads it."""
+    shared = {name: value for name, value in cells.items() if name not in WIRE_ROW_OWN}
+    if not shared or record.cable_kind != CableKind.WIRE.value:
+        return
+    for row in list(resting.values()):
+        if (row.cable_kind != CableKind.WIRE.value or cable_key(cable_mark(row)) != cable_key(cable_mark(record))
+                or all(row.fields.get(name, "") == value for name, value in shared.items())):
+            continue
+        moved = replace(row, fields={**row.fields, **shared}, edited_in_erp=True)
+        resting[row.id] = replace(moved, normalized_search=_search_text(moved))
+        uow.tech_operations.save(resting[row.id])
 
 
 def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping, uow: UnitOfWork, now: datetime,
@@ -745,6 +765,7 @@ AMBIGUOUS_REASON = "в таблице несколько строк с этим 
 # One article, one row (L15): a loaded row whose key meets an archived record neither creates a second row nor writes the
 # archived one — it is refused with these words.
 ARCHIVED_REASON = "в архиве: запись с этим ключом есть, но перенесена в архив — верните её из архива в «Базе данных»"
+APPEARED_REASON = "строка с этим ключом появилась, пока загрузка ждала своей очереди — повторите загрузку"
 WIRE_COLOR_REASON = "у марки несколько монтажных проводов разных цветов — укажите «Цвет» строки"
 GAUGE_KEY = "AWG или сечение"  # the size's key, filled from awg (else section_mm2) of the row
 
@@ -1043,7 +1064,20 @@ class _TechTarget(_Target):
         self.columns = _sheet_columns(table, records)
         self.records = records  # the base as read before the load took its rows (`begin`), the archived among them
         self.changed_meanwhile: set[str] = set()
-        self.index: dict[tuple[str, object], list[TechOperationRecord]] = {}
+        self.index = self._indexed(records)
+        self.matched: dict[str, TechOperationRecord] = {}
+        self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
+        self.archived: set[str] = set()  # the loaded keys that met an archived record
+        self.ambiguous: set[str] = set()
+        self.duplicates: set[str] = set()
+        self.created: set[tuple[str, object]] = set()
+        self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
+        self._list_columns: dict[CableKind, tuple[str, ...]] = {}  # БД.ПРОВ: the columns of each list, read once
+
+    def _indexed(self, records: Sequence[TechOperationRecord]) -> dict[tuple[str, object], list[TechOperationRecord]]:
+        """Key form → the records found by it."""
+        table = self.table
+        index: dict[tuple[str, object], list[TechOperationRecord]] = {}
         for record in records:
             values = tuple(str(self._current(record).get(name) or "") for name in table.key_fields)
             keyed = [values] if all(value for name, value in zip(table.key_fields, values)
@@ -1061,17 +1095,23 @@ class _TechTarget(_Target):
                     keyed.append(("inventory:" + number,))
             for key_values_of_row in keyed:
                 for form in (table.index_forms or table.forms)(key_values_of_row):
-                    rows = self.index.setdefault(form, [])
+                    rows = index.setdefault(form, [])
                     if all(item.id != record.id for item in rows):
                         rows.append(record)
-        self.matched: dict[str, TechOperationRecord] = {}
-        self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
-        self.archived: set[str] = set()  # the loaded keys that met an archived record
-        self.ambiguous: set[str] = set()
-        self.duplicates: set[str] = set()
-        self.created: set[tuple[str, object]] = set()
-        self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
-        self._list_columns: dict[CableKind, tuple[str, ...]] = {}  # БД.ПРОВ: the columns of each list, read once
+        return index
+
+    def _match(self, key: str, index: Mapping[tuple[str, object], list[TechOperationRecord]],
+               ) -> tuple[list[TechOperationRecord], bool]:
+        """(the active records of a loaded key, an archived one has it). «В архив» (L15b): the first spelling an ACTIVE
+        record has decides («43030-0001» archived, «430300001» active — the active one); a key only archived records
+        have is refused «в архиве» (no second row, the archived one unwritten)."""
+        archived = False
+        for form in self.table.forms(self.key_values[key]):
+            rows = index.get(form, ())
+            if live := [record for record in rows if record.id not in self.shelved]:
+                return live, False
+            archived = archived or bool(rows)
+        return [], archived
 
     def _columns_of(self, kind: CableKind) -> tuple[str, ...]:
         if kind not in self._list_columns:
@@ -1091,19 +1131,10 @@ class _TechTarget(_Target):
     def existing(self, keys):
         found, taken = {}, {}
         for key in keys:
-            matches: list[TechOperationRecord] = []
-            for form in self.table.forms(self.key_values[key]):
-                if form in self.index:
-                    matches = self.index[form]
-                    break
-            # «В архив» (L15b): an archived record is no candidate while an active one has the key («действующая
-            # первая»); a key only archived records have is refused «в архиве» (no second row, the archived one unwritten)
-            live = [record for record in matches if record.id not in self.shelved]
-            if matches and not live:
+            matches, archived = self._match(key, self.index)
+            if archived:
                 self.archived.add(key)
-                continue
-            matches = live
-            if len(matches) > 1:
+            elif len(matches) > 1:
                 self.ambiguous.add(key)
             elif matches:
                 record = matches[0]
@@ -1118,7 +1149,8 @@ class _TechTarget(_Target):
     def begin(self, changes: Mapping[str, Sequence[str]]) -> None:
         """Before the first write: the rows the load will write, held in one statement (`hold_load`; a dry run and SQLite
         hold nothing). What was committed while it waited is read again, once: a record archived meanwhile is refused, a
-        cell somebody else has just changed is not overwritten."""
+        cell somebody else has just changed is not overwritten, and every loaded key is looked up again — a row renamed
+        away from it is not written, a row that has it now gets no second one."""
         if not changes:
             return
         hold_load(self.uow, self.records, [self.matched[key].id for key in changes])
@@ -1126,10 +1158,19 @@ class _TechTarget(_Target):
             return
         self.shelved = archived_record_reasons(self.uow)
         fresh = {record.id: record for record in self.uow.tech_operations.list(tab=self.table.tabs, query="", limit=100_000)}
+        index = self._indexed(list(fresh.values()))
         for key, names in changes.items():
             before, now = self.matched[key], fresh.get(self.matched[key].id)
-            if now is None or any(before.fields.get(name) != now.fields.get(name) for name in names):
+            if now is None or any(before.fields.get(name) != now.fields.get(name) for name in names) \
+                    or [record.id for record in self._match(key, index)[0]] != [before.id]:
                 self.changed_meanwhile.add(key)
+        for key in self.key_values:  # the keys the load adds a row for
+            if key not in self.matched and key not in self.ambiguous | self.duplicates | self.archived:
+                found, archived = self._match(key, index)
+                if found:
+                    self.changed_meanwhile.add(key)
+                elif archived:
+                    self.archived.add(key)
 
     def _schema(self, fields: dict[str, str], given: set[str]) -> dict[str, str]:
         """ОБ / ТЕР / КОАКС: a schema value given (terStep) is written to the sheet column it is read from too, so a
@@ -1219,6 +1260,8 @@ class _TechTarget(_Target):
         forms = set(self.table.forms(self.key_values[key]))
         if key in self.duplicates or forms & self.created:
             raise RowRefused(DUPLICATE_REASON)
+        if key in self.changed_meanwhile:
+            raise RowRefused(APPEARED_REASON)
         kind = None
         if self.table.cables:  # the row's base (its own, given, else the rule) and its columns
             fields = dict(fields)
@@ -1293,7 +1336,8 @@ class _TechTarget(_Target):
         if key in self.changed_meanwhile:
             raise RowRefused(STALE_REASON)
         # an earlier row of this load may have written this one (a cell of the mark follows to its other colours)
-        record = self.uow.tech_operations.get(record.id) or record
+        if (record := self.uow.tech_operations.get(record.id)) is None:  # deleted while the load waited: never written back
+            raise RowRefused(STALE_REASON)
         if self.table.cables:
             if KIND_FIELD in changes:
                 current = CABLE_KIND_LABELS[CableKind(record.cable_kind)]
@@ -1335,11 +1379,12 @@ class _TechTarget(_Target):
             raise RowRefused(str(error)) from error
         if wire is not None:
             self.uow.cable_structure.save_hookup(wire, self.now)
-        if self.table.cables:  # the mark's cells go to its other colours
-            try:
+        try:  # the mark's cells go to its other colours, the connector's — to the archived rows of its article
+            if self.table.cables:
                 _same_wire_mark(record, updated, self.now, self.uow)
-            except ReferenceValidationError as error:
-                raise RowRefused(str(error)) from error
+            _archived_follow_load(record, updated, self.shelved, self.now, self.uow)
+        except (ReferenceValidationError, StaleRecordError) as error:
+            raise RowRefused(str(error)) from error
 
 
 # «Ссылка → поставщик» / «Изготовитель → страна» / ГОСТ → AWG

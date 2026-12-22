@@ -292,7 +292,14 @@ def test_an_import_updates_the_active_twin_of_an_archived_record(references_api)
     assert _stored(sessions, str(twin.id)).fields["terStep"] == "9,9"  # the archived one is not written
 
 
-def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up_to_date(references_api):  # noqa: F811
+def _differs(sessions, record: dict, **cells) -> None:
+    """The archived row says something else than its mark / article — a row that differed before it went to the archive."""
+    from dataclasses import replace
+    stored = _stored(sessions, record["id"])
+    _store(sessions, replace(stored, fields={**stored.fields, **cells}))
+
+
+def test_an_archived_colour_follows_an_edit_and_one_that_differed_comes_back_up_to_date(references_api):  # noqa: F811
     client = references_api
     sessions = _sessions(client)
     red = _create(client, "prov", {"Марка": "ПВАМ 7,77", "Цвет": "красный", "Масса, г/м": "1"})
@@ -302,7 +309,9 @@ def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up
     edit = client.patch(f"{URL}/{red['id']}", json={"edits": [{"field": "Масса, г/м", "old": "1", "value": "2"}]})
 
     assert edit.status_code == 200, edit.text
-    assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
+    assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "2"  # a card that names the archived colour reads it
+    assert client.get(f"{URL}/{blue['id']}/return-plan").json()["brought"] == []
+    _differs(sessions, blue, **{"Масса, г/м": "1"})
     shown = client.get(f"{URL}/{blue['id']}/return-plan").json().get("brought", [])
     assert shown == [{"field": "Масса, г/м", "old": "1", "new": "2"}]
     for unseen in ({}, {"brought": [{**shown[0], "new": "3"}]}):  # nothing is copied that the person was not shown
@@ -315,20 +324,148 @@ def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up
     assert "Масса, г/м" in back.details["brought_up_to_date"]
 
 
-def test_an_archived_connector_row_of_the_article_neither_blocks_nor_follows_and_comes_back(references_api):  # noqa: F811
+def test_an_archived_connector_row_of_the_article_follows_an_edit_and_never_answers_with_the_old_value(references_api):  # noqa: F811
+    from app.modules.references.coax_vswr import connector_cells
+    from app.workflows.techcard_build import enrich_coax_depth, load_coax_refs
     client = references_api
     sessions = _sessions(client)
     depth = "Заглубление контакта, мм"
-    one = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-316", depth: "0,5"})
-    two = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-174", depth: "0,5"})
+    one = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-316", depth: "0,5", "КСВ": "1,5"})
+    two = _create(client, "coax", {"coaxArticle": "ARC-ART-1", "coaxWire": "RG-174", depth: "0,5", "КСВ": "1,5"})
     assert _archive(client, two).status_code == 200
 
-    edit = client.patch(f"{URL}/{one['id']}", json={"edits": [{"field": depth, "old": "0,5", "value": "0,9"}]})
+    edit = client.patch(f"{URL}/{one['id']}", json={"edits": [
+        {"field": depth, "old": "0,5", "value": "0,9"}, {"field": "КСВ", "old": "1,5", "value": "1,2"}]})
 
     assert edit.status_code == 200, edit.text
-    assert _stored(sessions, two["id"]).fields[depth] == "0,5"
+    assert _stored(sessions, two["id"]).fields[depth] == "0,9"
+    rows = load_coax_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))[0]  # as the ETK build and the ОТК norm read it
+    end = enrich_coax_depth({"coax": {"sideA": {"article": "ARC-ART-1"}}}, rows)["coax"]["sideA"]
+    assert end["contactDepth"] == "0,9"  # every row of the article agrees, else the depth would be lost
+    assert connector_cells(rows, "ARC-ART-1")[1] == 1.2  # the worst КСВ of the rows: the corrected one
     assert _archive(client, two, "нужна", back=True).status_code == 200
     assert _stored(sessions, two["id"]).fields[depth] == "0,9"
+
+
+def _excel(sessions, tab, changes: dict[str, dict[str, str]]):
+    """«Скачать для правки» → cells changed by column title → «Загрузить»."""
+    from app.modules.references.roundtrip import export_file, import_file
+    from tests.references.test_roundtrip import _edited
+    factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+
+    def edit(rows):
+        for row in rows[1:]:
+            for title, value in next((cells for record_id, cells in changes.items() if record_id in row), {}).items():
+                row[rows[0].index(title)] = value
+    return import_file(tab, factory, _edited(export_file(tab, factory, {}, NOW).content, edit), ACTOR, NOW, dry_run=False)
+
+
+@pytest.mark.parametrize("way", ["api", "excel"])
+def test_a_load_carries_the_connectors_cells_to_the_archived_row_once_the_active_ones_agree(references_api, way):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    depth, hexagon = "Заглубление контакта, мм", "HEX обжима, мм"
+    rows = {wire: _create(client, "coax", {"coaxArticle": "ARC-LOAD-1", "coaxWire": wire, depth: "0,5"})
+            for wire in ("RG-316", "RG-174", "RG-58")}
+    for wire, row in rows.items():  # the ferrule's size is the cable's: the rows of one article differ in it
+        _differs(sessions, row, **{hexagon: {"RG-316": "3,25", "RG-174": "3,3", "RG-58": "5,41"}[wire]})
+    shelved = rows.pop("RG-58")
+    assert _archive(client, shelved).status_code == 200
+
+    def load(cells):  # wire → its cells
+        if way == "excel":
+            report = _excel(sessions, "coax", {rows[wire]["id"]: values for wire, values in cells.items()})
+            assert not report.errors and not report.conflicts, report
+            return
+        report = import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [
+            ImportRowIn(fields={"coaxArticle": "ARC-LOAD-1", "coaxWire": wire, **values}) for wire, values in cells.items()],
+            ACTOR, NOW, dry_run=False, limiter=None)
+        assert report.refused == [] and len(report.updated) == len(cells)
+
+    load({"RG-316": {depth: "0,9", hexagon: "3,2"}})
+    stored = lambda row: _stored(sessions, row["id"]).fields  # noqa: E731
+    assert [stored(row)[depth] for row in rows.values()] == ["0,9", "0,5"]  # a load writes the rows it names, as before
+    assert (stored(shelved)[depth], stored(shelved)[hexagon]) == ("0,5", "5,41")  # the active ones differ: nothing to follow
+    load({"RG-174": {depth: "0,9"}})
+    assert (stored(shelved)[depth], stored(shelved)[hexagon]) == ("0,9", "5,41")
+
+
+def test_a_load_without_an_archived_row_writes_only_the_rows_it_names(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references import application
+    client = references_api
+    sessions = _sessions(client)
+    depth = "Заглубление контакта, мм"
+    one, two = (_create(client, "coax", {"coaxArticle": "ARC-LOAD-2", "coaxWire": wire, depth: "0,5"}) for wire in ("RG-316", "RG-174"))
+    before = _stored(sessions, two["id"])
+    monkeypatch.setattr(application, "article_siblings", lambda *_args: pytest.fail("nothing is archived: nothing more is read"))
+    import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"coaxArticle": "ARC-LOAD-2", "coaxWire": "RG-316", depth: "0,9"})], ACTOR, NOW, dry_run=False)
+    assert _stored(sessions, one["id"]).fields[depth] == "0,9" and _stored(sessions, two["id"]) == before
+
+
+@pytest.mark.parametrize("active_first", [True, False])
+def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_first):  # noqa: F811
+    """«43030-0001» in the archive, «430300001» active: the file's «43030-0001» is the active record, not «в архиве»."""
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    seed = _stored(sessions, _create(client, "ter", {"terArticle": "SEED-1", "terSeries": "XH"})["id"])
+    active, shelved = (replace(seed, id=uuid4(), display_text=article, sort_key=order, fields={**seed.fields, "terArticle": article})
+                       for article, order in (("970300001", "a" if active_first else "z"), ("97030-0001", "m")))
+    _store(sessions, active)
+    _store(sessions, shelved)
+    assert _archive(client, {"id": str(shelved.id)}).status_code == 200
+
+    report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"terArticle": "97030-0001", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
+
+    assert report.refused == [] and len(report.updated) == 1
+    assert _stored(sessions, str(active.id)).fields["terStep"] == "1,7"
+    assert _stored(sessions, str(shelved.id)).fields.get("terStep", "") == ""
+
+
+@pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка"])
+def test_a_row_deleted_while_its_writer_waited_is_never_written_back(references_api, monkeypatch, writer):  # noqa: F811
+    """A mirror reload deletes the row while the writer waits for its registry row (`hold`): 409, the row stays deleted."""
+    from app.modules.references.application import GONE_REASON
+    from app.modules.references.infrastructure import ReferenceRecordRow, SqlAlchemyTechOperationRepository, _registry_owner
+    from app.shared.bulk_import import STALE_REASON
+    client = references_api
+    sessions = _sessions(client)
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    tool = _create(client, "ob", {"Тип": "Обжимной инструмент", "Наменование": "Пресс", "Код в базе терминалов": "A777"}) if writer == "обжим" else None
+    record = {
+        "строение": lambda: _create(client, "prov", {"Марка": "ПВАМ 9,99", "Цвет": "красный"}),
+        "раздел": lambda: _create(client, "mat", {"Наименование": "Припой ПОС-61 тест", "Группа": "Припой"}),
+    }.get(writer, lambda: _create(client, "ter", {"terArticle": "GONE-1", "terSeries": "XH"}))()
+    record_id = UUID(record["id"])
+
+    def reloaded(self, ids):
+        if record_id in set(ids):
+            held = self.get(record_id)
+            if held is not None:
+                self.session.delete(self.session.get(_registry_owner(held.tab.value), record_id))
+                self.session.flush()
+                if (row := self.session.get(ReferenceRecordRow, record_id)) is not None:
+                    self.session.delete(row)
+                self.session.flush()
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "locks", True)
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "hold", reloaded)
+    if writer == "загрузка":
+        report = import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
+            ImportRowIn(fields={"terArticle": "GONE-1", "terStep": "1,7"})], ACTOR, NOW, dry_run=False)
+        assert [item.reason for item in report.refused] == [STALE_REASON]
+        return
+    answer = {
+        "правка": lambda: client.patch(f"{URL}/{record_id}", json={"edits": [{"field": "terSeries", "old": "XH", "value": "PH"}]}),
+        "архив": lambda: client.post(f"{URL}/{record_id}/archive", json={"reason": "дубль"}),
+        "строение": lambda: client.put(f"/api/references/cables/{record_id}/hookup", json={
+            "series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "", "temp_min_c": "",
+            "temp_max_c": "", "old": None}),
+        "раздел": lambda: client.put(f"/api/references/coverings/{record_id}/group", json={"group": ""}),
+        "обжим": lambda: client.post(f"{URL}/{tool['id']}/crimps/terminals/{record_id}"),
+    }[writer]()
+    assert answer.status_code == 409 and answer.json()["detail"] == GONE_REASON, answer.text
 
 
 def test_a_load_row_refused_after_its_write_leaves_its_records_byte_identical(references_api, monkeypatch):  # noqa: F811
@@ -613,8 +750,9 @@ def test_a_return_is_refused_when_the_row_the_window_showed_went_to_the_archive_
     blue = _create(client, "prov", {"Марка": "ПВАМ 2,22", "Цвет": "синий", "Масса, г/м": "1"})
     assert _archive(client, blue).status_code == 200
     assert client.patch(f"{URL}/{red['id']}", json={"edits": [{"field": "Масса, г/м", "old": "1", "value": "2"}]}).status_code == 200
+    _differs(sessions, blue, **{"Масса, г/м": "1"})
     shown = client.get(f"{URL}/{blue['id']}/return-plan").json().get("brought", [])
-    assert _archive(client, red).status_code == 200
+    assert shown and _archive(client, red).status_code == 200
 
     refused = client.post(f"{URL}/{blue['id']}/unarchive", json={"reason": "нужен", "brought": shown})
 
@@ -623,7 +761,8 @@ def test_a_return_is_refused_when_the_row_the_window_showed_went_to_the_archive_
     assert _archive(client, blue, "нужен", back=True).status_code == 200  # opened again: nothing to bring, it returns
 
 
-def test_the_wires_file_neither_writes_an_archived_colour_nor_adds_it_again(references_api):  # noqa: F811
+def test_the_wires_file_adds_no_archived_colour_again_and_its_cells_reach_it_with_the_mark(references_api):  # noqa: F811
+    from app.modules.references.domain import WIRE_ROW_OWN
     from app.modules.references.importers import import_hookups
     client = references_api
     sessions = _sessions(client)
@@ -645,7 +784,9 @@ def test_the_wires_file_neither_writes_an_archived_colour_nor_adds_it_again(refe
     assert report.refused == [] and report.changed
     rows = _list(client, "prov", include_archived="true")["records"]
     assert {row["id"] for row in rows} == {red["id"], blue["id"]}
-    assert _stored(sessions, blue["id"]).fields == before
+    after = {row["id"]: _stored(sessions, row["id"]).fields for row in (red, blue)}
+    written = {name for name, value in after[red["id"]].items() if value != red["fields"].get(name, "") and name not in WIRE_ROW_OWN}
+    assert written and after[blue["id"]] == {**before, **{name: after[red["id"]][name] for name in written}}  # its colour stays
     assert _archive(client, red).status_code == 200
     again = import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)
     assert [item["reason"] for item in again.refused] == [ARCHIVED_REASON]
