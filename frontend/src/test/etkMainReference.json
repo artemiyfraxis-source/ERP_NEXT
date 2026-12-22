@@ -1,6 +1,6 @@
 {
- "main": "101d8e0cb542f7234be022ceb1f138954ed9af23",
- "reason": "S1: трубка и температура усадки в «Числах» и чипах",
+ "main": "aa8205d91e18daa9a198c03757bb6a59e78ec37c",
+ "reason": "S1: усадка в «Числах», чипах и печати комплекта — 713К.4 и 716К коаксиал",
  "now": "2026-12-01T12:00:00Z",
  "views": {
   "713К.4": {
@@ -21,7 +21,7 @@
    "tubes": "afbea61fe97ee656",
    "pf art": "fa5f51fabfb19b41",
    "print station": "0088892cb03c4c3f",
-   "print kit": "ffc4ffbc449a5d55",
+   "print kit": "da139248f5a7239c",
    "td kit": "afcd59a941a197a9"
   },
   "SMA RG316": {
@@ -63,7 +63,7 @@
    "tubes": "afbea61fe97ee656",
    "pf art": "6d73914ce27c5d4f",
    "print station": "a46ecc7d9668c32a",
-   "print kit": "e428904475486d3f",
+   "print kit": "8f81516476fe8399",
    "td kit": "96bd6351c63228b1"
   },
   "ds1071": {
