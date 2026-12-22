@@ -1,10 +1,12 @@
-import { GrnFields, QualityChip } from "./GrnFields";
+import { GrnFields } from "./GrnFields";
 import { grnError, type GrnInput } from "./grn";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AutoTextarea } from "./AutoTextarea";
-import { receivingApi, type ReceivingLine, type ReceivingQuery } from "./api";
+import { failureText, receivingApi, type ReceivingLine, type ReceivingQuery } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDate } from "./format";
+import { formatDate, formatNumber } from "./format";
+import { useUnsavedGuard } from "./EditSection";
+import { setUrlParam, urlParam, useUrlChoice } from "./navigation";
 import { StatusChip } from "./StatusChip";
 import { openPrintSheet } from "./print";
 import { useCanPrint } from "./rights";
@@ -16,8 +18,11 @@ import { SupplierReturnPanel } from "./SupplierReturnPanel";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { LoadMore } from "./LoadMore";
 import { PageWindow } from "./PageWindow";
+import { useConfirm } from "./useConfirm";
+import { LineQuality, PrefilledQuantity, QuantityField, ReceivingFrame, lineIssues, quantityDiff, updTitle } from "./ReceivingDeliveryFields";
+import { sumQuantities } from "./receivingByUpdLogic";
 import {
-  DeliveryPanel, DocumentField, UpdDeliveryWindow, deliveryDoneText, expectedGroups, expectedText, itemTitle, pluralLines,
+  DeliveryPanel, DocumentField, UpdDeliveryWindow, deliveryCheck, deliveryDoneText, expectedGroups, expectedText, itemTitle, pluralLines,
   receiptLots, type ExpectedGroup,
 } from "./ReceivingDelivery";
 
@@ -30,10 +35,8 @@ const MANUAL_CHECKS = [
 ];
 
 /** «Механическое повреждение / брак: 3 шт»; брак, принятый до учёта количества, — «кол-во не указано». */
-function natureText(line: ReceivingLine) {
-  return line.nonconformities
-    .map((item) => item === BRAK ? `${item}: ${line.defect_quantity ? `${line.defect_quantity} ${line.unit}` : "кол-во не указано"}` : item)
-    .join(" · ");
+function natureText(line: ReceivingLine, item: string) {
+  return item === BRAK ? `${item}: ${line.defect_quantity ? `${line.defect_quantity} ${line.unit}` : "кол-во не указано"}` : item;
 }
 
 const COLUMNS: DataColumn<ReceivingLine>[] = [
@@ -48,7 +51,7 @@ const COLUMNS: DataColumn<ReceivingLine>[] = [
   { key: "status", title: "Статус", value: (line) => line.status, filter: true, render: (line) => <StatusChip status={line.status} /> },
   { key: "document", title: "УПД", value: (line) => [line.document_number, formatDate(line.document_date)].filter(Boolean).join(" от ") || (line.shipping_document_note ? "ждём по ЭДО" : ""), wrap: true, width: 100 },
   { key: "grn", title: "ГРН", value: (line) => line.grn ? `${line.grn}${line.package ? ` / ${line.package}` : ""}` : "" },
-  { key: "quality_state", title: "Качество", value: (line) => line.quality_state ?? "", render: (line) => <QualityChip passport={line} quietLegacy /> },
+  { key: "quality_state", title: "Качество", value: (line) => line.quality_state ?? "", render: (line) => <LineQuality line={line} quietLegacy /> },
   { key: "location", title: "Место", value: (line) => line.storage_location ?? "", hidden: true },
   { key: "warehouse", title: "Склад", value: (line) => line.warehouse, filter: true, hidden: true },
   { key: "series", title: "Партия поставщика", value: (line) => line.series, hidden: true },
@@ -74,6 +77,31 @@ const COUNTED_CHIPS = new Set(["В пути", "Ожидание", "Карант�
 /** «Внести УПД»: all but «Архив ВК» and «Возврат» — УПД по ЭДО приходит и после приёмки. */
 const UPD_STATUSES = new Set(["В пути", "Ожидание", "Карантин", "Принято"]);
 
+/** Чип, где у строки своё место: раскладывают прямо в очереди, не открывая окно на каждую позицию. */
+const TO_STOCK = "Принято, не разложено";
+const CHIP_NAMES = ["", ...QUEUE_CHIPS.map((item) => item.label)];
+const EMPTY_TEXT: Record<string, string> = {
+  "": "Поставок для приёмки пока нет.", "В пути": "В пути ничего нет.", "Ожидание": "Ничего не ждёт решения.",
+  "Карантин": "В карантине ничего нет.", [TO_STOCK]: "Всё принятое разложено.",
+};
+/** Сгруппировано по заказу — поставщик и № заказа уже в заголовке группы: колонки спрятаны, но есть в «Колонках» и в Excel. */
+const IN_GROUP_LINE = new Set(["supplier", "order"]);
+const TO_STOCK_COLUMNS = new Set(["name", "grn", "fact", "warehouse", "document", "quality_state", "location"]);
+
+/** Вид очереди по заказам хранится под своим ключом: первый раз — прежняя настройка человека без колонок заголовка группы. */
+function orderViewKey() {
+  const key = "receiving-order-v1";
+  try {
+    const old = window.localStorage.getItem("erp-table:receiving-v3");
+    if (old && !window.localStorage.getItem(`erp-table:${key}`)) {
+      const saved = JSON.parse(old) as { hidden?: unknown };
+      window.localStorage.setItem(`erp-table:${key}`, JSON.stringify({ ...saved,
+        ...(Array.isArray(saved.hidden) ? { hidden: [...new Set([...saved.hidden, ...IN_GROUP_LINE])] } : {}) }));
+    }
+  } catch { /* без хранилища браузера — вид по умолчанию */ }
+  return key;
+}
+
 const GROUPS: Record<string, ((line: ReceivingLine) => string) | undefined> = {
   "": undefined,
   supplier: (line) => line.supplier || "Без поставщика",
@@ -97,9 +125,10 @@ export function updDoneText(payload: { url: string; number: string; date: string
 }
 
 /** «Внести УПД»: один документ на выбранные позиции заказа (остальные можно отметить другим УПД). */
-function UpdPanel({ rows, busy, onSubmit, onClose }: {
+function UpdPanel({ rows, busy, error, onSubmit, onClose }: {
   rows: ReceivingLine[];
   busy: boolean;
+  error: string;
   onSubmit: (payload: { url: string; number: string; date: string }) => void;
   onClose: () => void;
 }) {
@@ -107,25 +136,30 @@ function UpdPanel({ rows, busy, onSubmit, onClose }: {
   const [number, setNumber] = useState("");
   const [date, setDate] = useState("");
   const ids = rows.slice(0, 8).map((line) => line.legacy_id).join(", ");
+  const filled = Boolean(url.trim() || number.trim() || date);
+  useUnsavedGuard(filled, "Внести УПД");
   return (
-    <form className="panel upd-panel" onSubmit={(event) => { event.preventDefault(); onSubmit({ url, number, date }); }}>
-      <div className="upd-head">
-        <h2>УПД для {rows.length} позиций</h2>
-        <span className="upd-ids">{ids}{rows.length > 8 ? ` и ещё ${rows.length - 8}` : ""}</span>
-      </div>
-      <div className="upd-row">
-        <DocumentField lineId={rows[0].id} kind="upd" label="Документ УПД/М-15" value={url} disabled={busy} inline onChange={setUrl} />
-        <label>№ УПД/М-15<input value={number} disabled={busy} onChange={(event) => setNumber(event.target.value)} /></label>
-        <label>Дата УПД/М-15<input type="date" value={date} disabled={busy} onChange={(event) => setDate(event.target.value)} /></label>
-        <div className="upd-actions">
-          <button type="submit" className="primary small" disabled={busy || !(url.trim() || number.trim() || date)}>Внести УПД в {pluralLines(rows.length)}</button>
-          <button type="button" className="secondary small" disabled={busy} onClick={onClose}>Отмена</button>
-        </div>
-      </div>
-    </form>
+    <PageWindow label="Внести УПД" size="m" dirty={filled} close={onClose}>
+      <form className="panel rcv-win" onSubmit={(event) => { event.preventDefault(); onSubmit({ url, number, date }); }}>
+        <ReceivingFrame title={`УПД для ${rows.length} позиций`} sub={`${ids}${rows.length > 8 ? ` и ещё ${rows.length - 8}` : ""}`} close={onClose} error={error} foot={<>
+          <p className="rcv-foot-note" />
+          <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
+          <button type="submit" className="primary" disabled={busy || !filled}>{busy ? "Вносим…" : `Внести УПД в ${pluralLines(rows.length)}`}</button>
+        </>}>
+          <div className="rcv-common upd-only">
+            <DocumentField lineId={rows[0].id} kind="upd" label="Документ УПД/М-15" value={url} disabled={busy} onChange={setUrl} />
+            <label>№ УПД/М-15<input value={number} disabled={busy} onChange={(event) => setNumber(event.target.value)} /></label>
+            <label>Дата УПД/М-15<input type="date" value={date} disabled={busy} onChange={(event) => setDate(event.target.value)} /></label>
+          </div>
+        </ReceivingFrame>
+      </form>
+    </PageWindow>
   );
 }
 
+const NEAREST = 4;
+
+/** «Ожидаются»: ближайшие четыре поставщика, остальные — по ссылке; очередь остаётся на первом экране. */
 function ExpectedBlock({ groups, readOnly, loading, onAccept, onUpd }: {
   groups: ExpectedGroup[];
   readOnly: boolean;
@@ -133,27 +167,69 @@ function ExpectedBlock({ groups, readOnly, loading, onAccept, onUpd }: {
   onAccept: (group: ExpectedGroup) => void;
   onUpd: (group: ExpectedGroup) => void;
 }) {
+  const [all, setAll] = useState(false);
   if (!groups.length) return null;
+  const rest = groups.length - NEAREST;
   return (
-    <section className="panel expected-block" aria-label="Ожидаются">
-      <div className="upd-head"><h2>Ожидаются</h2><span className="upd-ids">{groups.length} {groups.length === 1 ? "поставщик" : "поставщиков"}</span></div>
-      <ul className="expected-list">
-        {groups.map((group) => (
-          <li key={group.key}>
-            <span className="expected-text">
-              <strong>{group.supplier}</strong>{group.showWarehouse ? ` (${group.warehouse})` : ""}
-              {group.orders.length > 0 && <> · {group.orders.join(", ")}</>}
-              {" · "}{group.lines.length} поз. · {expectedText(group)}
-            </span>
-            {!readOnly && <span className="expected-actions">
-              <button type="button" className="secondary small" disabled={loading} aria-label={`По УПД: ${group.supplier}`} title="Отсканировать УПД этого поставщика — строки отметятся сами" onClick={() => onUpd(group)}>По УПД</button>
-              <button type="button" className="primary small" disabled={loading} onClick={() => onAccept(group)}>Принять поставку</button>
-            </span>}
-          </li>
-        ))}
+    <section className="panel rcv-expected" aria-label="Ожидаются">
+      <div className="rcv-expected-head">
+        <h2>Ожидаются</h2><span className="rcv-sub">{groups.length} {pluralLines(groups.length).endsWith("я") ? "поставщик" : pluralLines(groups.length).endsWith("и") ? "поставщика" : "поставщиков"}</span>
+        {rest > 0 && <button type="button" className="link-button" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Только ближайшие" : `Показать ещё ${rest}`}</button>}
+      </div>
+      <ul>
+        {(all ? groups : groups.slice(0, NEAREST)).map((group) => {
+          const text = `${group.supplier}${group.showWarehouse ? ` (${group.warehouse})` : ""}`;
+          return (
+            <li key={group.key}>
+              <span className="rcv-expected-text" title={group.orders.join(", ") || undefined}>
+                <strong>{text}</strong> · {group.lines.length} поз.{group.orders.length > 0 && <> · {group.orders.join(", ")}</>}
+              </span>
+              <span className="rcv-expected-when">{expectedText(group)}</span>
+              {!readOnly && <span className="rcv-expected-acts">
+                <button type="button" className="secondary small" disabled={loading} aria-label={`По УПД: ${group.supplier}`} title="Отсканировать УПД этого поставщика — строки отметятся сами" onClick={() => onUpd(group)}>По УПД</button>
+                <button type="button" className="secondary small" disabled={loading} onClick={() => onAccept(group)}>Принять поставку</button>
+              </span>}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
+}
+
+/** Место строки «Принято, не разложено» прямо в очереди: Enter или «Разложить», дальше — следующее поле. Ошибка — под полем,
+ *  набранное остаётся. `drafts` держит набранное, пока строка на экране не была (другой чип, поиск). */
+function PlaceCell({ line, drafts, onPlace }: {
+  line: ReceivingLine; drafts: Map<string, string>; onPlace: (line: ReceivingLine, location: string) => Promise<void>;
+}) {
+  const [text, setText] = useState(drafts.get(line.id) ?? line.storage_location ?? "");
+  const [state, setState] = useState<"" | "busy" | "done">("");
+  const [error, setError] = useState("");
+  const hint = usePlaceHint(line.warehouse, text);
+  const type = (value: string) => { setText(value); setError(""); drafts.set(line.id, value); };
+  async function run(field: HTMLInputElement | null) {
+    const place = text.trim();
+    if (!place || state) return;
+    const fields = [...(field?.closest("table")?.querySelectorAll<HTMLInputElement>("[data-place]") ?? [])];
+    const next = field ? fields.slice(fields.indexOf(field) + 1).find((item) => !item.disabled) : undefined;
+    setState("busy");
+    setError("");
+    next?.focus();
+    try { await onPlace(line, place); drafts.delete(line.id); setState("done"); }
+    catch (reason) { setState(""); setError(failureText(reason, "Не разложено")); }
+  }
+  const title = itemTitle(line);
+  return <div onClick={(event) => event.stopPropagation()}>
+    <div className="rcv-row-place">
+      <input data-place={line.id} placeholder="1F4" aria-label={`Место: ${title}, ${line.legacy_id}`} aria-invalid={error ? true : undefined} title={hint.busy ? BUSY_TITLE : undefined}
+        value={text} disabled={state !== ""} onChange={(event) => type(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void run(event.currentTarget); } }} />
+      <button type="button" className={text.trim() ? "primary small" : "secondary small"} disabled={!text.trim() || state !== ""} aria-label={`Разложить: ${title}, ${line.legacy_id}`}
+        onClick={(event) => void run(event.currentTarget.parentElement?.querySelector("input") ?? null)}>{state === "busy" ? "Кладём…" : state === "done" ? "На месте" : "Разложить"}</button>
+    </div>
+    {error ? <div className="rcv-row-hint rcv-bad" role="alert">{error}</div>
+      : !state && text.trim() && <div className="rcv-row-hint"><PlaceHint {...hint} place={text} onPick={type} /></div>}
+  </div>;
 }
 
 /** `readOnly` — «режим просмотра» (ID-6): the queue is read; no inspection, placement or new ВК
@@ -169,9 +245,21 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   const [group, setGroup] = useState("order");
   const [updRows, setUpdRows] = useState<ReceivingLine[] | null>(null);
   const [notice, setNotice] = useState("");
-  const [chip, setChip] = useState("");
+  // Отбор — в адресе (`?chip=`): F5 и ссылка с главной открывают ту же очередь.
+  const [chip, setChip] = useUrlChoice<string>("chip", CHIP_NAMES, "");
   const [waiting, setWaiting] = useState<ReceivingLine[]>([]);
+  const [waitingState, setWaitingState] = useState<"loading" | "ready" | "failed">("loading");
+  // Отбор, чьи строки сейчас в `lines`: сразу после смены чипа там ещё прежние.
+  const [loadedChip, setLoadedChip] = useState<string | null>(null);
+  const loaded = loadedChip === chip;
+  const [loadError, setLoadError] = useState("");
+  // `?line=` — строка, которую назвала ссылка: открывается один раз и уходит из адреса.
+  const [linked, setLinked] = useState(() => urlParam("line"));
+  const [highlight, setHighlight] = useState("");
+  const [placed, setPlaced] = useState<{ count: number; last: string } | null>(null);
+  const [confirm, confirmWindow] = useConfirm();
   const [delivery, setDelivery] = useState<ExpectedGroup | null>(null);
+  const [deliveryDirty, setDeliveryDirty] = useState(false);
   // «Принять по УПД»: окно скана; `group` — группа «Ожидаются», с которой начали (null — кнопка в шапке).
   const [byUpd, setByUpd] = useState<{ group: ExpectedGroup | null } | null>(null);
   // Карточка строки (ВК, размещение, акты) — окном поверх очереди (владелец 14.10: «всё, что править, — окнами»).
@@ -179,6 +267,12 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   const openLine = openId ? lines.find((line) => line.id === openId) : undefined;
   const chipRef = useRef("");
   chipRef.current = chip;
+
+  useEffect(() => {
+    const listener = () => { const line = urlParam("line"); if (line) setLinked(line); };
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
 
   // Строка ушла из очереди после действия (другой отбор, ревизия ВК) — окно закрывается, итог — на странице.
   useEffect(() => { if (openId && !openLine) setOpenId(""); }, [openId, openLine]);
@@ -197,13 +291,26 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   }, [lines]);
   const purposeText = usePurposeLabel();
   useInternalProjects(); // the «Проект» column shows «ВП-001 · Название»
-  const columns = useMemo(() => COLUMNS.map((column) => column.key === "purpose" ? { ...column, value: (line: ReceivingLine) => purposeText(line.purpose) } : column).map((column) => column.key !== "name" ? column : {
+  const toStock = chip === TO_STOCK;
+  const byOrder = group === "order";
+  const placeDrafts = useRef(new Map<string, string>()).current;
+  const placeRowRef = useRef<(line: ReceivingLine, location: string) => Promise<void>>(async () => undefined);
+  const columns = useMemo(() => COLUMNS.map((column): DataColumn<ReceivingLine> => {
+    const hidden = toStock ? !TO_STOCK_COLUMNS.has(column.key) || undefined : column.hidden;
+    if (byOrder && IN_GROUP_LINE.has(column.key)) return { ...column, hidden: true, export: true };
+    if (column.key === "fact" && toStock) return { ...column, hidden, render: (line) => line.fact_quantity ? `${formatNumber(line.fact_quantity)} ${line.unit}` : "" };
+    if (column.key === "location" && toStock && !readOnly) return { ...column, hidden, width: 190, render: (line) => cardActions(line, false).placeable
+      ? <PlaceCell key={line.id} line={line} drafts={placeDrafts} onPlace={(...args) => placeRowRef.current(...args)} /> : line.storage_location ?? "" };
+    return hidden === column.hidden ? column : { ...column, hidden };
+  }).map((column) => column.key === "purpose" ? { ...column, value: (line: ReceivingLine) => purposeText(line.purpose) } : column).map((column) => column.key !== "name" ? column : {
     ...column,
     render: (line: ReceivingLine) => {
       const brief = lineItems[line.id];
       return <>{itemTitle(line)}{brief && <small className="muted lot-item-chip" title={`Позиция номенклатуры, связь: ${VIA_LABELS[brief.via]}`}>{brief.name}</small>}</>;
     },
-  }), [lineItems, purposeText]);
+  }), [lineItems, purposeText, toStock, byOrder, readOnly, placeDrafts]);
+  const tableKey = toStock ? `receiving-to-stock-v1${byOrder ? "" : "-flat"}` : byOrder ? "receiving-order-v1" : "receiving-v3";
+  useMemo(() => { if (byOrder && !toStock) orderViewKey(); }, [byOrder, toStock]);
   const requestSeq = useRef(0);
 
   function queueQuery(after?: string): ReceivingQuery {
@@ -223,8 +330,10 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         cursor = result.next_cursor;
       }
       setWaiting(collected);
+      setWaitingState("ready");
     } catch {
-      /* «Ожидаются» — подсказка над очередью: ошибка очереди ниже остаётся единственной */
+      // Прежний список остаётся; его не было — экран так и говорит, а не «0 в пути».
+      setWaitingState((current) => current === "ready" ? current : "failed");
     }
   }
 
@@ -241,6 +350,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
     const seq = ++requestSeq.current;
     setLoading(true);
     setError("");
+    setLoadError("");
     try {
       const result = await receivingApi.list(queueQuery(after));
       if (seq !== requestSeq.current) return;
@@ -248,15 +358,54 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         ? [...new Map([...current, ...result.lines].map((line) => [line.id, line])).values()]
         : result.lines);
       setNextCursor(result.next_cursor);
+      setLoadedChip(chipRef.current);
       if (!after) void loadWaiting();
     } catch (reason) {
-      if (seq === requestSeq.current) setError(reason instanceof Error ? reason.message : "Не удалось загрузить приёмку");
+      if (seq === requestSeq.current) setLoadError(failureText(reason, "Не удалось загрузить приёмку"));
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
   }
 
-  useEffect(() => { void reload(); }, [chip]);
+  // Другой отбор — другие строки: прежние под новым чипом не показываем.
+  useEffect(() => { setLoadedChip(null); setLines([]); setNextCursor(null); setPlaced(null); void reload(); }, [chip]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function openDelivery(group: ExpectedGroup, line = "") {
+    setNotice(""); setUpdRows(null); setDeliveryDirty(false); setHighlight(line); setDelivery(group);
+  }
+
+  // Ссылка на строку: «В пути» / «Ожидание» — «Принять поставку» её поставщика, остальное — окно строки.
+  useEffect(() => {
+    if (!linked) return;
+    const finish = (text = "") => { setLinked(""); setUrlParam("line", null); if (text) setNotice(text); };
+    const gone = "Строки из ссылки в этой очереди уже нет — её приняли или разложили.";
+    if (!readOnly && (chip === "В пути" || chip === "Ожидание")) {
+      if (waitingState === "failed") { finish("Ожидаемые поставки не загрузились — обновите страницу."); return; }
+      if (waitingState !== "ready") return;
+      const target = expectedGroups(waiting).find((item) => item.lines.some((line) => line.id === linked));
+      if (target) openDelivery(target, linked);
+      finish(target ? "" : gone);
+      return;
+    }
+    if (!loaded || loading) return;
+    if (lines.some((line) => line.id === linked)) { setOpenId(linked); finish(); return; }
+    if (nextCursor) void reload(nextCursor); else finish(gone);
+  }, [linked, chip, waitingState, waiting, loaded, loading, lines, nextCursor]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** «Разложить» в строке: места пишутся по очереди, список перечитывается, когда очередь записи пуста. */
+  const placing = useRef<{ chain: Promise<unknown>; pending: number }>({ chain: Promise.resolve(), pending: 0 }).current;
+  placeRowRef.current = async (line, location) => {
+    const job = placing.chain.then(() => receivingApi.place(line.id, line.version, location));
+    placing.chain = job.catch(() => undefined);
+    placing.pending += 1;
+    try {
+      await job;
+      setPlaced((current) => ({ count: (current?.count ?? 0) + 1, last: `${itemTitle(line)} → ${location.toUpperCase()}` }));
+    } finally {
+      placing.pending -= 1;
+      if (!placing.pending) void refreshAll().catch(() => undefined);
+    }
+  };
 
   async function inspect(line: ReceivingLine, payload: Record<string, unknown>) {
     if (busy || loading) return;
@@ -339,7 +488,8 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
 
   async function openVkRevision(line: ReceivingLine) {
     if (busy || loading) return;
-    if (!window.confirm(`Строка ${line.legacy_id} уйдёт в «Архив ВК» (акты сохранятся как история). Появится ревизия с контекстом заказа и УПД — по ней проведёте приёмку заново. Продолжить?`)) return;
+    if (!await confirm({ title: `Провести новый контроль ${line.legacy_id}?`, action: "Провести новый ВК",
+      text: "Строка уйдёт в «Архив ВК», её акты останутся как история. Появится ревизия с тем же заказом и УПД — по ней проведёте приёмку заново." })) return;
     setBusy(line.id);
     setError("");
     try {
@@ -358,44 +508,50 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         <h1>Приёмка</h1><span className="page-count">{lines.length}</span>
         <div className="page-actions">
           {!readOnly && <button className="primary" disabled={Boolean(busy)} onClick={() => { setNotice(""); setUpdRows(null); setDelivery(null); setByUpd({ group: null }); }}>Принять по УПД</button>}
-          {!readOnly && <button className="secondary" disabled={Boolean(busy)} onClick={() => setReturning((current) => !current)}>Возврат поставщику</button>}
+          {!readOnly && <button className="secondary" disabled={Boolean(busy)} onClick={() => setReturning(true)}>Возврат поставщику</button>}
           <button className="secondary" disabled={loading || Boolean(busy)} onClick={() => void reload()}>{loading ? "Обновляем…" : "Обновить"}</button>
         </div>
       </header>
       {readOnly && <p className="page-sub">Приёмка открыта вам только на просмотр.</p>}
       {/* При открытом окне ошибка и итог действия — в окне, иначе их закрывает окно. */}
-      {error && !openLine && <div className="error-banner" role="alert">{error}</div>}
+      {error && !openLine && !updRows && <div className="error-banner" role="alert">{error}</div>}
+      {loadError && <div className="error-banner" role="alert">{loadError} <button type="button" className="secondary small" disabled={loading} onClick={() => void reload()}>Повторить</button></div>}
+      {!loadError && waitingState === "failed" && <div className="error-banner" role="alert">Ожидаемые поставки не загрузились. <button type="button" className="secondary small" onClick={() => void loadWaiting()}>Повторить</button></div>}
       {returning && <SupplierReturnPanel onDone={() => void reload()} onClose={() => setReturning(false)} />}
       <ExpectedBlock groups={expectedGroups(waiting)} readOnly={readOnly} loading={loading || Boolean(busy)}
-        onAccept={(group) => { setNotice(""); setUpdRows(null); setDelivery(group); }}
+        onAccept={(group) => openDelivery(group)}
         onUpd={(group) => { setNotice(""); setUpdRows(null); setDelivery(null); setByUpd({ group }); }} />
       {/* Поставка — окном поверх очереди (владелец 14.10: «всё, что править, — окнами»); итог — на странице. */}
-      {delivery && !readOnly && <PageWindow label={`Поставка: ${delivery.supplier}`} size="table" close={() => setDelivery(null)}>
-        <DeliveryPanel key={delivery.key} group={delivery} onClose={() => setDelivery(null)} onDone={(done) => { setNotice(deliveryDoneText(done)); void refreshAll().catch(() => undefined); }} />
+      {delivery && !readOnly && <PageWindow label={`Поставка: ${delivery.supplier}`} size="table" dirty={deliveryDirty} close={() => setDelivery(null)}>
+        <DeliveryPanel key={delivery.key} group={delivery} highlight={highlight} onDirty={setDeliveryDirty} onClose={() => setDelivery(null)} onDone={(done) => { setNotice(deliveryDoneText(done)); void refreshAll().catch(() => undefined); }} />
       </PageWindow>}
       {byUpd && !readOnly && <UpdDeliveryWindow group={byUpd.group ?? undefined} onClose={() => setByUpd(null)} onDone={(done) => { setNotice(deliveryDoneText(done)); void refreshAll().catch(() => undefined); }} />}
-      {updRows && <UpdPanel rows={updRows} busy={Boolean(busy)} onSubmit={(payload) => void attachDocuments(updRows, payload)} onClose={() => setUpdRows(null)} />}
+      {updRows && <UpdPanel rows={updRows} busy={Boolean(busy)} error={error} onSubmit={(payload) => void attachDocuments(updRows, payload)} onClose={() => setUpdRows(null)} />}
       {notice && !openLine && <div className="success-banner" role="status">{notice}</div>}
       <div className="calendar-chips queue-chips" role="group" aria-label="Быстрый отбор">
         <button type="button" className={`calendar-chip${chip ? "" : " active"}`} aria-pressed={!chip} onClick={() => setChip("")}>Все</button>
         {QUEUE_CHIPS.map((item) => (
-          <button type="button" key={item.label} className={`calendar-chip${chip === item.label ? " active" : ""}`} aria-pressed={chip === item.label} onClick={() => setChip(chip === item.label ? "" : item.label)}>{item.label}{COUNTED_CHIPS.has(item.label) ? ` · ${waiting.filter((line) => line.status === item.label).length}` : ""}</button>
+          <button type="button" key={item.label} className={`calendar-chip${chip === item.label ? " active" : ""}`} aria-pressed={chip === item.label} onClick={() => setChip(chip === item.label ? "" : item.label)}>{item.label}{COUNTED_CHIPS.has(item.label) && waitingState === "ready" ? ` · ${waiting.filter((line) => line.status === item.label).length}` : ""}</button>
         ))}
       </div>
-      <DataTable
+      {/* Не загрузилось — только отказ и «Повторить»: «поставок нет» было бы неправдой. */}
+      {(loaded || !loadError) && <DataTable
+        key={tableKey}
+        loading={!loaded}
         rows={lines}
         columns={columns}
         rowKey={(line) => line.id}
-        storageKey="receiving-v3"
+        storageKey={tableKey}
+        rowLabel={(line) => `${itemTitle(line)}, ${line.legacy_id}`}
         label="Очередь приёмки"
         groupBy={GROUPS[group]}
         groupLabel={group === "order" ? orderGroupLabel : undefined}
         exportName="Приёмка"
-        emptyText={loading ? "Загружаем…" : "Поставок для приёмки пока нет."}
+        emptyText={EMPTY_TEXT[chip] ?? "Здесь пока пусто."}
         bulkActions={[
           ...(readOnly ? [] : [{
             label: "Внести УПД",
-            run: async (rows: ReceivingLine[]) => { setNotice(""); setUpdRows(rows); },
+            run: async (rows: ReceivingLine[]) => { setNotice(""); setError(""); setUpdRows(rows); },
             disabled: (rows: ReceivingLine[]) => rows.some((line) => !UPD_STATUSES.has(line.status)),
           }]),
           { label: "Скопировать ГРН", run: copyGrns, hidden: (rows) => !rows.some((line) => line.grn) },
@@ -405,7 +561,8 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         )}
         onRowClick={(line) => { setError(""); setNotice(""); setOpenId(line.id); }}
         rowTitle={(line) => cardActions(line, readOnly).inspectable ? "Открыть входной контроль" : "Открыть карточку строки"}
-      />
+      />}
+      {placed && <p className="rcv-placed" role="status">Разложено: {placed.count} · последняя — {placed.last}</p>}
       {nextCursor && <LoadMore busy={loading || Boolean(busy)} token={lines.length} onMore={() => void reload(nextCursor)} />}
       {openLine && (
         <ReceivingWindow
@@ -422,6 +579,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
           onOpenVkRevision={openVkRevision}
         />
       )}
+      {confirmWindow}
     </section>
   );
 }
@@ -447,38 +605,31 @@ interface CardProps {
 }
 
 /** Окно строки приёмки. Есть что вводить (ВК, место, пакеты) — щелчок мимо окна не закрывает его, а закрытие
- *  с набранным спрашивает; карточка без полей (просмотр, «На складе», архив) закрывается и щелчком мимо. */
+ *  с набранным спрашивает само окно (`dirty`); карточка без полей (просмотр, «На складе», архив) закрывается и щелчком мимо. */
 function ReceivingWindow({ error, notice, close, ...card }: CardProps & { error: string; notice: string; close: () => void }) {
-  const dirty = useRef(false);
-  const [asking, setAsking] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const { inspectable, placeable, unpackable } = cardActions(card.line, card.readOnly);
-  const tryClose = () => { if (dirty.current) setAsking(true); else close(); };
+  useUnsavedGuard(dirty, `Приёмка ${card.line.legacy_id}`);
   return (
-    <PageWindow label={`${inspectable ? "Входной контроль" : "Строка приёмки"} ${card.line.legacy_id}`} size="table" dismissable={!(inspectable || placeable || unpackable)} close={tryClose}>
-      <ReceivingCard
-        key={`${card.line.id}:${card.line.version}`}
-        {...card}
-        onClose={tryClose}
-        onDirty={(value) => { dirty.current = value; }}
-        banner={<>
-          {error && <div className="error-banner" role="alert">{error}</div>}
-          {notice && <div className="success-banner" role="status">{notice}</div>}
-        </>}
-      />
-      {asking && (
-        <PageWindow label="Несохранённый входной контроль" size="confirm" close={() => setAsking(false)}>
-          <section className="panel receiving-confirm">
-            <h2>Закрыть без сохранения?</h2>
-            <p>Введённые данные строки {card.line.legacy_id} не проведены — они пропадут.</p>
-            <div className="header-actions">
-              <button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к строке</button>
-              <button type="button" className="secondary" onClick={close}>Закрыть без сохранения</button>
-            </div>
-          </section>
-        </PageWindow>
-      )}
+    <PageWindow label={`${inspectable ? "Входной контроль" : "Строка приёмки"} ${card.line.legacy_id}`} size="table" dirty={dirty} dismissable={!(inspectable || placeable || unpackable)} close={close}>
+      <ReceivingCard key={`${card.line.id}:${card.line.version}`} {...card} onClose={close} onDirty={setDirty} error={error} notice={notice} />
     </PageWindow>
   );
+}
+
+/** Решение и номера актов, которые называет строка итога. */
+function Verdict({ line }: { line: ReceivingLine }) {
+  const { amounts, rest } = lineIssues(line);
+  const claim = line.acts?.find((act) => act.kind === "complaint");
+  const chip = line.grn_contract_version === 1 || line.quality_state;
+  const issues = [...(line.quality_state === "RELEASED" ? [] : amounts), ...rest.map((item) => natureText(line, item))];
+  if (!chip && !issues.length && !claim && !line.nonconformity_description) return null;
+  return <div className="rcv-verdict">
+    {chip && <LineQuality line={line} />}
+    {issues.map((item) => <span key={item} className="rcv-warn">{item}</span>)}
+    {line.nonconformity_description && <span>{line.nonconformity_description}</span>}
+    {claim && <span>рекламация № {claim.number}</span>}
+  </div>;
 }
 
 function ReceivingCard({
@@ -492,14 +643,18 @@ function ReceivingCard({
   readOnly,
   onClose,
   onDirty,
-  banner,
-}: CardProps & { onClose: () => void; onDirty: (dirty: boolean) => void; banner: ReactNode }) {
+  error,
+  notice,
+}: CardProps & { onClose: () => void; onDirty: (dirty: boolean) => void; error: string; notice: string }) {
   // Новая версия строки (ВК проведён) — новая карточка: набранное ушло на сервер.
-  useEffect(() => { onDirty(false); }, []);
+  useEffect(() => { onDirty(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const canPrint = useCanPrint();
   const touch = () => onDirty(true);
-  const [fact, setFact] = useState(line.fact_quantity ?? line.ordered_quantity);
-  const [documentQty, setDocumentQty] = useState(line.document_quantity ?? line.ordered_quantity);
+  // Количества, как ввёл приёмщик; "" — не трогал: действует число прошлого контроля, УПД или заказа, и оно на экране.
+  const [factText, setFact] = useState("");
+  const [documentText, setDocumentQty] = useState("");
+  const documentQty = documentText.trim() || line.document_quantity || line.ordered_quantity;
+  const fact = factText.trim() || line.fact_quantity || documentQty;
   const [shippingDocument, setShippingDocument] = useState(line.shipping_document_url ?? "");
   const [qualityDocument, setQualityDocument] = useState(line.quality_document_url ?? "");
   const [expiry, setExpiry] = useState(line.expiry_date ?? "");
@@ -536,6 +691,7 @@ function ReceivingCard({
   const [location, setLocation] = useState(line.storage_location ?? "");
   const placeHint = usePlaceHint(line.warehouse, location);
   const [labels, setLabels] = useState(false);
+  const formId = useId();
 
   function submitInspection(event: FormEvent) {
     event.preventDefault();
@@ -543,8 +699,8 @@ function ReceivingCard({
     if (invalid) { setGrnIssue(invalid); return; }
     setGrnIssue('');
     void onInspect(line, {
-      fact_quantity: fact || null,
-      document_quantity: documentQty || null,
+      fact_quantity: fact,
+      document_quantity: documentQty,
       shipping_document_url: shippingDocument.trim() || null,
       quality_document_url: qualityDocument.trim() || null,
       expiry_date: expiry || null,
@@ -569,8 +725,8 @@ function ReceivingCard({
       ...(brak && batches.length < 2 ? { defect_quantity: defect.trim() || null } : {}),
       ...(batches.length >= 2 ? { batches: batches.map((batch) => ({
         grn_category: batch.grn_category, grn_context: batch.grn_context ?? {}, expiry_required: batch.expiry_required ?? false, quality_state: batch.quality_state, quality_basis: batch.quality_basis,
-        document_quantity: batch.document_quantity || null,
-        fact_quantity: batch.fact_quantity || null,
+        document_quantity: batch.document_quantity || batch.fact_quantity || null,
+        fact_quantity: batch.fact_quantity || batch.document_quantity || null,
         series: batch.series.trim(),
         expiry_date: batch.expiry_date || null,
         manufacture_date: batch.manufacture_date || null,
@@ -582,13 +738,18 @@ function ReceivingCard({
   const { inspectable, placeable, unpackable, revisable } = cardActions(line, readOnly);
   const batchMode = batches.length >= 2;
   const brak = manual.includes(BRAK);
-  const factLimit = fact || documentQty;
+  const check = deliveryCheck({ line, document: documentText || line.document_quantity || "", fact: factText || line.fact_quantity || "" });
+  const documentDiffers = Boolean(quantityDiff(documentQty, line.ordered_quantity));
+  // Число, которое приёмщик не трогал: откуда оно взялось.
+  const documentNote = documentText.trim() ? "" : line.document_quantity ? "как при прошлом контроле" : "как в заказе";
+  const factNote = factText.trim() ? "" : line.fact_quantity ? "как при прошлом контроле" : check.source === "document" ? "как в УПД" : "как в заказе";
+  const amounts = check.differs ? check.text : "";
 
   /** Отметка брака: количество по умолчанию — весь факт (строки или каждой партии), приёмщик его уменьшает. */
   function toggleManual(item: string, checked: boolean) {
     setManual((current) => checked ? [...current, item] : current.filter((value) => value !== item));
     if (item !== BRAK || !checked) return;
-    if (!defect.trim()) setDefect(factLimit);
+    if (!defect.trim()) setDefect(fact);
     setBatches((current) => current.map((batch) => batch.defect_quantity.trim() ? batch : { ...batch, defect_quantity: batch.fact_quantity || batch.document_quantity }));
   }
 
@@ -596,123 +757,168 @@ function ReceivingCard({
     touch();
     setBatches((current) => current.length
       ? [...current, emptyBatch()]
-      : [{ ...emptyBatch(), document_quantity: documentQty, fact_quantity: fact, series, expiry_date: expiry, manufacture_date: manufactureDate, defect_quantity: brak ? defect : "" }, emptyBatch()]);
+      : [{ ...emptyBatch(), document_quantity: documentQty, fact_quantity: factText.trim() || line.fact_quantity || "", series, expiry_date: expiry, manufacture_date: manufactureDate, defect_quantity: brak ? defect : "" }, emptyBatch()]);
   }
 
   function editBatch(index: number, patch: Partial<Batch>) {
+    touch();
     setBatches((current) => current.map((batch, position) => position === index ? { ...batch, ...patch } : batch));
   }
+
+  // Строка с несоответствием или решением в «Принято» не попадёт — кнопка этого не обещает.
+  const held = manual.length > 0 || Boolean(disposition) || (batchMode ? batches : [grnInput]).some((item) => ["IQH", "QTN", "REJECTED"].includes(item.quality_state ?? ""));
+  const total = batchMode ? sumQuantities(batches.map((batch) => batch.fact_quantity || batch.document_quantity)) : fact;
+  const amountText = `${batchMode ? `${batches.length} партии · ` : ""}${formatNumber(total)} ${line.unit}`;
+  const passport = [documentName, manufactureDate, ...Object.values(quality), mass.mass_1, mass.mass_10, mass.mass_100, historical ? "1" : ""].filter((value) => String(value ?? "").trim()).length;
+  const acts = canPrint ? line.acts ?? [] : [];
+  const revision = revisable && <button type="button" className="secondary" disabled={disabled} onClick={() => void onOpenVkRevision(line)}>Провести новый ВК</button>;
+  const cancel = <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>;
+
+  const foot = inspectable ? <>
+    {!line.grn && <button type="button" className="secondary" disabled={disabled} onClick={startBatches}>+ партия</button>}
+    {revision}
+    <p className="rcv-foot-note" id={`${formId}-note`}>
+      {!batchMode && (amounts ? <span className="rcv-warn">расхождение: {amounts}</span> : `факт ${factNote || "сосчитан"}`)}
+      {brak && !batchMode && defect.trim() && <span className="rcv-warn"> · брак {formatNumber(defect)} {line.unit}</span>}
+    </p>
+    {cancel}
+    <button type="submit" form={formId} className="primary" aria-describedby={`${formId}-note`} disabled={disabled}>{busy ? "Проводим…" : held ? `Провести контроль · ${amountText}` : `Принять ${amountText}`}</button>
+  </> : placeable || unpackable ? <>
+    {unpackable && !packages.length && <button type="button" className="secondary" disabled={disabled} onClick={() => { touch(); setPackages([line.fact_quantity ?? "", ""]); }}>Разукомплектовать на пакеты</button>}
+    {unpackable && packages.length > 0 && <button type="button" className="secondary" disabled={disabled} onClick={() => setPackages([])}>Не делить на пакеты</button>}
+    {revision}
+    <p className="rcv-foot-note" />
+    {cancel}
+    {packages.length > 0
+      ? <button type="submit" form={formId} className="primary" disabled={disabled}>{busy ? "Делим…" : `Разукомплектовать (сумма = ${line.fact_quantity})`}</button>
+      : <button type="submit" form={formId} className="primary" disabled={disabled}>{busy ? "Передаём…" : "Передать на склад"}</button>}
+  </> : revision ? <>{revision}<p className="rcv-foot-note" /></> : undefined;
+
   return (
-    <article className="panel receiving-card">
-      <div className="procurement-title">
-        <div><strong>{line.legacy_id} · {itemTitle(line)}</strong><small>{line.supplier} · заказано {line.ordered_quantity} {line.unit} · {line.warehouse}</small></div>
-        <div className="receiving-card-actions">
-          <StatusChip status={line.status} />
-          <button type="button" className="secondary small" onClick={onClose}>Закрыть</button>
-        </div>
-      </div>
-      {banner}
-      {line.nonconformities.length > 0 && <p className="nonconformity">{natureText(line)}</p>}
-      {line.nonconformity_description && <p className="nonconformity">{line.nonconformity_description}</p>}
-      {line.shipping_document_note && <p className="hint">{line.shipping_document_note}</p>}
-      {(line.document_number || line.inspection_note) && <p className="hint">{[line.document_number && `УПД ${line.document_number}${line.document_date ? ` от ${formatDate(line.document_date)}` : ""}`, line.inspection_note].filter(Boolean).join(" · ")}</p>}
-      {Number(line.backorder_quantity) > 0 && <p className="nonconformity">Недовоз {line.backorder_quantity} {line.unit} — оплаченный остаток ушёл в закупку дозавозом</p>}
-      {inspectable && (
-        <form onSubmit={submitInspection} onChange={touch}>
-          <div className="facts-grid">
-            <DocumentField lineId={line.id} kind="upd" label="Документ УПД/М-15" value={shippingDocument} disabled={disabled} hint="УПД по ЭДО можно внести позже — «Внести УПД» в списке." onChange={setShippingDocument} />
-            <label>№ УПД/М-15<input value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} /></label>
-            <label>Дата УПД/М-15<input type="date" required={historical} value={documentDate} onChange={(event) => setDocumentDate(event.target.value)} /></label>
-            <label className="wide">Наименование по УПД<input value={documentName} onChange={(event) => setDocumentName(event.target.value)} /></label>
-            <label>Изготовитель<input value={quality.manufacturer} onChange={(event) => setQuality({ ...quality, manufacturer: event.target.value })} /></label>
-            <label>Страна<input value={quality.country} onChange={(event) => setQuality({ ...quality, country: event.target.value })} /></label>
-            <label>Тип док. качества<input value={quality.quality_document_type} onChange={(event) => setQuality({ ...quality, quality_document_type: event.target.value })} /></label>
-            <label>№ док. качества<input value={quality.quality_document_number} onChange={(event) => setQuality({ ...quality, quality_document_number: event.target.value })} /></label>
-            <label>Дата док. качества<input type="date" value={quality.quality_document_date} onChange={(event) => setQuality({ ...quality, quality_document_date: event.target.value })} /></label>
-            <label>Стандарт<input value={quality.standard} onChange={(event) => setQuality({ ...quality, standard: event.target.value })} /></label>
-            {!batchMode && <>
-              <label title="Можно заполнить только одно из двух количеств — второе примется равным ему.">Количество по УПД/М-15<input type="number" min="0.000001" step="any" required={!fact} value={documentQty} onChange={(event) => setDocumentQty(event.target.value)} /></label>
-              <label>Фактическое количество<input type="number" min="0.000001" step="any" required={!documentQty} value={fact} onChange={(event) => setFact(event.target.value)} /></label>
-              <label>Срок годности<input type="date" value={expiry} onChange={(event) => setExpiry(event.target.value)} /></label>
-              <label>Дата изготовления<input type="date" value={manufactureDate} onChange={(event) => setManufactureDate(event.target.value)} /></label>
-              <label>Партия поставщика<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
-            </>}
-            <label title="Вес ОДНОЙ штуки. Для крупного: разъём, катушка, корпус.">Масса 1 шт, г<input inputMode="decimal" value={mass.mass_1} onChange={(event) => setMass((current) => ({ ...current, mass_1: event.target.value }))} /></label>
-            <label title="Вес ДЕСЯТИ штук — система поделит на 10. Клеммы, наконечники, крепёж.">Масса 10 шт, г<input inputMode="decimal" value={mass.mass_10} onChange={(event) => setMass((current) => ({ ...current, mass_10: event.target.value }))} /></label>
-            <label title="Вес СТА штук — самый точный способ для мелочи. Хватит любого ОДНОГО из трёх полей.">Масса 100 шт, г<input inputMode="decimal" value={mass.mass_100} onChange={(event) => setMass((current) => ({ ...current, mass_100: event.target.value }))} /></label>
-            <DocumentField lineId={line.id} kind="quality" label="Документ качества" value={qualityDocument} required={line.quality_document_required} disabled={disabled} onChange={setQualityDocument} />
-            <label>Решение<select value={disposition} onChange={(event) => setDisposition(event.target.value)}><option value="">Ещё не принято</option><option>Изолятор</option><option>Использование по разрешению</option><option>Возврат поставщику</option></select></label>
-            <label className="check-field"><input type="checkbox" checked={historical} onChange={(event) => setHistorical(event.target.checked)} />Историческая приёмка: срок годности сверяется с датой УПД</label>
-            <label className="wide">Примечание<AutoTextarea value={note} onChange={setNote} /></label>
-            <label className="wide">Описание несоответствия<AutoTextarea value={description} onChange={setDescription} /></label>
-            <fieldset className="check-field wide"><legend>Несоответствия ручной проверки</legend>{MANUAL_CHECKS.map((item) => <label key={item}><input type="checkbox" checked={manual.includes(item)} onChange={(event) => toggleManual(item, event.target.checked)} />{item}</label>)}</fieldset>
-            {brak && !batchMode && <label title={`Сколько из фактического количества брак — не больше ${factLimit || "факта"} ${line.unit}. Принятое количество и склад не меняются.`}>Кол-во брака, {line.unit}<input type="number" min="0.000001" max={factLimit || undefined} step="any" required value={defect} onChange={(event) => setDefect(event.target.value)} /></label>}
+    <article className="panel rcv-win">
+      <ReceivingFrame title={itemTitle(line)} sub={`${line.legacy_id} · ${line.supplier} · заказано ${formatNumber(line.ordered_quantity)} ${line.unit} · ${line.warehouse}`}
+        chip={<StatusChip status={line.status} />} close={onClose} foot={foot} error={grnIssue || error}>
+        {notice && <div className="success-banner" role="status">{notice}</div>}
+        <Verdict line={line} />
+        {line.shipping_document_note && <p className="hint">{line.shipping_document_note}</p>}
+        {Number(line.backorder_quantity) > 0 && <p className="warning-inline">Недовоз {line.backorder_quantity} {line.unit} — оплаченный остаток ушёл в закупку дозавозом</p>}
+        {line.status === "Архив ВК" && <p className="hint">Архив ВК: акты этой строки — история, приёмка идёт по ревизии.</p>}
+        {!inspectable && <dl className="rcv-facts">
+          {[
+            ["ГРН", line.grn && `${line.grn}${line.package ? ` / ${line.package}` : ""}`],
+            ["По УПД", line.document_quantity && `${formatNumber(line.document_quantity)} ${line.unit}`],
+            ["Факт", line.fact_quantity && `${formatNumber(line.fact_quantity)} ${line.unit}`],
+            ["УПД", updTitle(line)],
+            ["Место", line.warehouse_event_emitted && line.storage_location],
+            ["Примечание", line.inspection_note],
+          ].filter(([, value]) => value).map(([name, value]) => <div key={String(name)}><dt>{name}</dt><dd>{value}</dd></div>)}
+        </dl>}
+        {inspectable && (
+          <form id={formId} onSubmit={submitInspection} onChange={touch}>
+            <h3 className="rcv-sec">Что пришло</h3>
+            <div className="rcv-fields">
+              {!batchMode && <>
+                <QuantityField caption={`Количество по УПД, ${line.unit}`} value={documentText} fallback={line.document_quantity || line.ordered_quantity} disabled={disabled} note={documentNote || (documentDiffers ? `в заказе ${formatNumber(line.ordered_quantity)} ${line.unit}` : "совпадает с заказом")} warn={!documentNote && documentDiffers} onChange={setDocumentQty} />
+                <QuantityField caption={`Факт, ${line.unit}`} value={factText} fallback={line.fact_quantity || documentQty} disabled={disabled} note={factNote || amounts || "сосчитано"} warn={!factNote && Boolean(amounts)} onChange={setFact} />
+                <GrnFields value={grnInput} locked={Boolean(line.grn)} disabled={disabled} quality onChange={(value) => { touch(); setGrnInput(value); }} />
+                <label>Срок годности<input type="date" value={expiry} onChange={(event) => setExpiry(event.target.value)} /></label>
+                <label>Партия поставщика<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
+              </>}
+            </div>
+            {batchMode && batches.map((batch, index) => <section key={index} aria-label={`Партия ${index + 1}`}>
+              <h3 className="rcv-sec">Партия {index + 1}</h3>
+              <div className="rcv-fields"><GrnFields value={batch} disabled={disabled} quality onChange={(next) => editBatch(index, next)} /></div>
+            </section>)}
+            {batchMode && (
+              <div className="table-wrap"><table className="rcv-batches">
+                <thead><tr><th>Партия</th><th>По УПД</th><th>Факт</th>{brak && <th>Кол-во брака, {line.unit}</th>}<th>Партия поставщика</th><th>Срок годности</th><th>Дата изготовления</th><th /></tr></thead>
+                <tbody>
+                  {batches.map((batch, index) => (
+                    <tr key={index}>
+                      <td>{index + 1}</td>
+                      <td><PrefilledQuantity label={`Партия ${index + 1}: по УПД`} value={batch.document_quantity} fallback={batch.fact_quantity} disabled={disabled} onChange={(value) => editBatch(index, { document_quantity: value })} /></td>
+                      <td><PrefilledQuantity label={`Партия ${index + 1}: факт`} value={batch.fact_quantity} fallback={batch.document_quantity} disabled={disabled} onChange={(value) => editBatch(index, { fact_quantity: value })} /></td>
+                      {brak && <td><input aria-label={`Партия ${index + 1}: кол-во брака`} type="number" min="0.000001" max={batch.fact_quantity || batch.document_quantity || undefined} step="any" required value={batch.defect_quantity} onChange={(event) => editBatch(index, { defect_quantity: event.target.value })} /></td>}
+                      <td><input aria-label={`Партия ${index + 1}: партия поставщика`} value={batch.series} onChange={(event) => editBatch(index, { series: event.target.value })} /></td>
+                      <td><input aria-label={`Партия ${index + 1}: срок годности`} type="date" value={batch.expiry_date} onChange={(event) => editBatch(index, { expiry_date: event.target.value })} /></td>
+                      <td><input aria-label={`Партия ${index + 1}: дата изготовления`} type="date" value={batch.manufacture_date} onChange={(event) => editBatch(index, { manufacture_date: event.target.value })} /></td>
+                      <td><button type="button" className="secondary small" aria-label={`Убрать партию ${index + 1}`} title="Убрать партию" onClick={() => setBatches((current) => current.length > 2 ? current.filter((_, position) => position !== index) : [])}>✕</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            )}
+            <h3 className="rcv-sec">Документы</h3>
+            <div className="rcv-fields">
+              <DocumentField lineId={line.id} kind="upd" label="Документ УПД/М-15" value={shippingDocument} disabled={disabled} hint="УПД по ЭДО можно внести позже — «Внести УПД» в списке." onChange={(value) => { touch(); setShippingDocument(value); }} />
+              <label>№ УПД/М-15<input value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} /></label>
+              <label>Дата УПД/М-15<input type="date" required={historical} value={documentDate} onChange={(event) => setDocumentDate(event.target.value)} /></label>
+              <DocumentField lineId={line.id} kind="quality" label="Документ качества" value={qualityDocument} required={line.quality_document_required} disabled={disabled} onChange={(value) => { touch(); setQualityDocument(value); }} />
+            </div>
+            <h3 className="rcv-sec">Несоответствия и решение</h3>
+            <div className="rcv-fields">
+              <fieldset className="rcv-checks w2" aria-label="Несоответствия ручной проверки">{MANUAL_CHECKS.map((item) => <label key={item}><input type="checkbox" checked={manual.includes(item)} onChange={(event) => toggleManual(item, event.target.checked)} />{item}</label>)}</fieldset>
+              {brak && !batchMode && <label title={`Сколько из фактического количества брак — не больше ${fact} ${line.unit}. Принятое количество и склад не меняются.`}>Кол-во брака, {line.unit}<input type="number" min="0.000001" max={fact} step="any" required value={defect} onChange={(event) => setDefect(event.target.value)} /></label>}
+              <label>Решение<select value={disposition} onChange={(event) => setDisposition(event.target.value)}><option value="">Ещё не принято</option><option>Изолятор</option><option>Использование по разрешению</option><option>Возврат поставщику</option></select></label>
+              <label className={brak && !batchMode ? "w2" : undefined}>Описание несоответствия<AutoTextarea value={description} onChange={setDescription} /></label>
+              <label className="w2">Примечание<AutoTextarea value={note} onChange={setNote} /></label>
+            </div>
+            <details className="rcv-fold">
+              <summary>Паспорт и масса <span>изготовитель, страна, № документа качества, масса, историческая приёмка{passport > 0 ? ` · заполнено ${passport}` : ""}</span></summary>
+              <div className="rcv-fields">
+                <label className="w2">Наименование по УПД<input value={documentName} onChange={(event) => setDocumentName(event.target.value)} /></label>
+                <label>Изготовитель<input value={quality.manufacturer} onChange={(event) => setQuality({ ...quality, manufacturer: event.target.value })} /></label>
+                <label>Страна<input value={quality.country} onChange={(event) => setQuality({ ...quality, country: event.target.value })} /></label>
+                <label>Тип док. качества<input value={quality.quality_document_type} onChange={(event) => setQuality({ ...quality, quality_document_type: event.target.value })} /></label>
+                <label>№ док. качества<input value={quality.quality_document_number} onChange={(event) => setQuality({ ...quality, quality_document_number: event.target.value })} /></label>
+                <label>Дата док. качества<input type="date" value={quality.quality_document_date} onChange={(event) => setQuality({ ...quality, quality_document_date: event.target.value })} /></label>
+                <label>Стандарт<input value={quality.standard} onChange={(event) => setQuality({ ...quality, standard: event.target.value })} /></label>
+                <label title="Вес ОДНОЙ штуки. Для крупного: разъём, катушка, корпус.">Масса 1 шт, г<input inputMode="decimal" value={mass.mass_1} onChange={(event) => setMass((current) => ({ ...current, mass_1: event.target.value }))} /></label>
+                <label title="Вес ДЕСЯТИ штук — система поделит на 10. Клеммы, наконечники, крепёж.">Масса 10 шт, г<input inputMode="decimal" value={mass.mass_10} onChange={(event) => setMass((current) => ({ ...current, mass_10: event.target.value }))} /></label>
+                <label title="Вес СТА штук — самый точный способ для мелочи. Хватит любого ОДНОГО из трёх полей.">Масса 100 шт, г<input inputMode="decimal" value={mass.mass_100} onChange={(event) => setMass((current) => ({ ...current, mass_100: event.target.value }))} /></label>
+                {!batchMode && <label>Дата изготовления<input type="date" value={manufactureDate} onChange={(event) => setManufactureDate(event.target.value)} /></label>}
+                <div className="rcv-checks w4"><label><input type="checkbox" checked={historical} onChange={(event) => setHistorical(event.target.checked)} />Историческая приёмка: срок годности сверяется с датой УПД</label></div>
+              </div>
+            </details>
+          </form>
+        )}
+        {placeable && !packages.length && (
+          <form id={formId} onChange={touch} onSubmit={(event) => { event.preventDefault(); void onPlace(line, location).catch(() => undefined); }}>
+            <h3 className="rcv-sec">Место на складе {line.warehouse}</h3>
+            <div className="rcv-place">
+              <input required placeholder="1F4" aria-label="Место на складе" title={placeHint.busy ? BUSY_TITLE : undefined} value={location} onChange={(event) => setLocation(event.target.value)} />
+              <PlaceHint {...placeHint} place={location} onPick={(value) => { touch(); setLocation(value); }} />
+            </div>
+          </form>
+        )}
+        {unpackable && packages.length > 0 && (
+          <form id={formId} onChange={touch} onSubmit={(event) => { event.preventDefault(); void onUnpack(line, packages).then(() => setPackages([])).catch(() => undefined); }}>
+            <h3 className="rcv-sec">Разукомплектовать {formatNumber(line.fact_quantity)} {line.unit} на пакеты</h3>
+            <div className="rcv-packages">
+              {packages.map((value, index) => (
+                <label key={index}>Пакет {index + 1}<input aria-label={`Пакет ${index + 1}`} type="number" min="0.000001" step="any" required value={value} onChange={(event) => setPackages((current) => current.map((item, position) => position === index ? event.target.value : item))} /></label>
+              ))}
+              <button type="button" className="secondary" onClick={() => setPackages((current) => [...current, ""])}>+ пакет</button>
+            </div>
+          </form>
+        )}
+        {acts.length > 0 && <>
+          <h3 className="rcv-sec">Акты</h3>
+          <div className="header-actions acts">
+            {acts.map((act) => (
+              <button key={act.kind} type="button" className="secondary small" onClick={() => void receivingApi.actSheet(line.id, act.kind).then(({ sheet }) => openPrintSheet(sheet)).catch(() => undefined)}>
+                {act.title} № {act.number}
+              </button>
+            ))}
           </div>
-          {grnIssue && <p className="error-banner" role="alert">{grnIssue}</p>}
-          {!batchMode && <GrnFields value={grnInput} locked={Boolean(line.grn)} disabled={disabled} quality onChange={value => {touch();setGrnInput(value);}}/>}
-          {batchMode && batches.map((batch,index) => <section className="grn-line" key={index}><h3 className="grn-line-title">Партия {index+1}</h3><GrnFields value={batch} disabled={disabled} quality onChange={next => {touch();editBatch(index,next);}}/></section>)}
-          {batchMode && (
-            <table className="batches">
-              <thead><tr><th>Партия</th><th>По УПД</th><th>Факт</th>{brak && <th>Кол-во брака, {line.unit}</th>}<th>Партия поставщика</th><th>Срок годности</th><th>Дата изготовления</th><th /></tr></thead>
-              <tbody>
-                {batches.map((batch, index) => (
-                  <tr key={index}>
-                    <td>{index + 1}</td>
-                    <td><input aria-label={`Партия ${index + 1}: по УПД`} type="number" min="0.000001" step="any" required={!batch.fact_quantity} value={batch.document_quantity} onChange={(event) => editBatch(index, { document_quantity: event.target.value })} /></td>
-                    <td><input aria-label={`Партия ${index + 1}: факт`} type="number" min="0.000001" step="any" required={!batch.document_quantity} value={batch.fact_quantity} onChange={(event) => editBatch(index, { fact_quantity: event.target.value })} /></td>
-                    {brak && <td><input aria-label={`Партия ${index + 1}: кол-во брака`} type="number" min="0.000001" max={batch.fact_quantity || batch.document_quantity || undefined} step="any" required value={batch.defect_quantity} onChange={(event) => editBatch(index, { defect_quantity: event.target.value })} /></td>}
-                    <td><input aria-label={`Партия ${index + 1}: партия поставщика`} value={batch.series} onChange={(event) => editBatch(index, { series: event.target.value })} /></td>
-                    <td><input aria-label={`Партия ${index + 1}: срок годности`} type="date" value={batch.expiry_date} onChange={(event) => editBatch(index, { expiry_date: event.target.value })} /></td>
-                    <td><input aria-label={`Партия ${index + 1}: дата изготовления`} type="date" value={batch.manufacture_date} onChange={(event) => editBatch(index, { manufacture_date: event.target.value })} /></td>
-                    <td><button type="button" className="secondary small" onClick={() => setBatches((current) => current.length > 2 ? current.filter((_, position) => position !== index) : [])}>✕</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <div className="header-actions">
-            {!line.grn && <button type="button" className="secondary small" disabled={disabled} onClick={startBatches}>+ партия</button>}
-            <button className="primary small" disabled={disabled}>{busy ? "Проводим…" : batchMode ? `Провести ВК по партиям (${batches.length})` : "Провести входной контроль"}</button>
-          </div>
-        </form>
-      )}
-      {placeable && (
-        <form className="inline-action" onChange={touch} onSubmit={(event) => { event.preventDefault(); void onPlace(line, location).catch(() => undefined); }}>
-          <label>Место на складе<input required placeholder="1F4" title={placeHint.busy ? BUSY_TITLE : undefined} value={location} onChange={(event) => setLocation(event.target.value)} /></label>
-          <button className="primary small" disabled={disabled}>{busy ? "Передаём…" : "Передать на склад"}</button>
-          <PlaceHint {...placeHint} place={location} onPick={(value) => { touch(); setLocation(value); }} />
-        </form>
-      )}
-      {unpackable && (packages.length ? (
-        <form className="inline-action" onChange={touch} onSubmit={(event) => { event.preventDefault(); void onUnpack(line, packages).then(() => setPackages([])).catch(() => undefined); }}>
-          {packages.map((value, index) => (
-            <label key={index}>Пакет {index + 1}<input aria-label={`Пакет ${index + 1}`} type="number" min="0.000001" step="any" required value={value} onChange={(event) => setPackages((current) => current.map((item, position) => position === index ? event.target.value : item))} /></label>
-          ))}
-          <button type="button" className="secondary small" onClick={() => setPackages((current) => [...current, ""])}>+ пакет</button>
-          <button className="primary small" disabled={disabled}>{busy ? "Делим…" : `Разукомплектовать (сумма = ${line.fact_quantity})`}</button>
-          <button type="button" className="secondary small" onClick={() => setPackages([])}>Отмена</button>
-        </form>
-      ) : (
-        <button className="secondary small" disabled={disabled} onClick={() => setPackages([line.fact_quantity ?? "", ""])}>Разукомплектовать на пакеты</button>
-      ))}
-      {revisable && (
-        <button className="secondary small" disabled={disabled} onClick={() => void onOpenVkRevision(line)}>Провести новый ВК</button>
-      )}
-      {canPrint && Boolean(line.acts?.length) && (
-        <div className="header-actions acts">
-          {line.acts!.map((act) => (
-            <button key={act.kind} type="button" className="secondary small" onClick={() => void receivingApi.actSheet(line.id, act.kind).then(({ sheet }) => openPrintSheet(sheet)).catch(() => undefined)}>
-              {act.title} № {act.number}
-            </button>
-          ))}
-        </div>
-      )}
-      {line.status === "Архив ВК" && <p className="hint">Архив ВК: акты этой строки — история, приёмка идёт по ревизии.</p>}
-      {line.grn_contract_version === 1 && <p className="grn-status-line"><QualityChip passport={line} /></p>}
-      {line.warehouse_event_emitted && <div className="success-banner">Передано на склад: {line.grn} · {line.storage_location}</div>}
-      {!readOnly && line.warehouse_event_emitted && line.grn && (labels
-        ? <ReceiptLabels lots={receiptLots([line])} onClose={() => setLabels(false)} />
-        : <button type="button" className="secondary small" onClick={() => setLabels(true)}>Печать этикетки…</button>)}
+        </>}
+        {!readOnly && line.warehouse_event_emitted && line.grn && <>
+          <h3 className="rcv-sec">Этикетка</h3>
+          {labels
+            ? <ReceiptLabels lots={receiptLots([line])} onClose={() => setLabels(false)} />
+            : <button type="button" className="secondary small" onClick={() => setLabels(true)}>Печать этикетки…</button>}
+        </>}
+      </ReceivingFrame>
     </article>
   );
 }

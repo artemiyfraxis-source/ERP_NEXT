@@ -47,7 +47,7 @@ const isQueue = (path: string) => path === "/api/receiving" || path.startsWith("
 
 /** Столбцы «ID» и «Назначение» скрыты по умолчанию; остальные тесты ищут строки по ID. */
 beforeEach(() => { localStorage.setItem("erp-table:receiving-v3", JSON.stringify({ hidden: [], sort: null, preset: "" })); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); window.history.replaceState(null, "", "/"); });
 
 /** Очередь — таблица; карточка строки (ВК, размещение, акты) открывается окном по клику на строку. */
 async function openRow(legacyId = "SM-20260921-01") {
@@ -75,7 +75,7 @@ it("submits document URLs and optimistic version without browser-owned presence 
     target: { value: "LOT-2409" },
   });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     version: 2,
@@ -108,7 +108,7 @@ it("submits the incoming control without a УПД — it can come later by ЭД�
   expect(screen.getByText("УПД по ЭДО можно внести позже — «Внести УПД» в списке.")).toBeTruthy();
   expect(screen.queryByText(/уйдёт в «Ожидание»/)).toBeNull();
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({ version: 2, shipping_document_url: null })));
 });
@@ -144,7 +144,7 @@ it("sends the УПД date for a historical receipt so the verdict uses it", asyn
   fireEvent.click(screen.getByLabelText("Историческая приёмка: срок годности сверяется с датой УПД"));
   fireEvent.change(screen.getByLabelText("Дата УПД/М-15"), { target: { value: "2026-02-10" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     historical: true,
@@ -171,7 +171,7 @@ it("sends the weighed mass and prefills the sample it was weighed with on repeat
   fireEvent.change(screen.getByLabelText("Масса 10 шт, г"), { target: { value: "0,5" } });
   fireEvent.change(screen.getByLabelText("Документ УПД/М-15"), { target: { value: "https://files.test/upd.pdf" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     mass_1: "", mass_10: "0,5", mass_100: "0.123",
@@ -212,7 +212,7 @@ it("keeps persisted documents and manual defects during repeated control", async
   expect(count).toBeRequired();
   fireEvent.change(count, { target: { value: "3" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     shipping_document_url: "https://files.test/upd.pdf",
@@ -238,7 +238,7 @@ it("ticking брак asks for the defect count, prefilled with the whole fact an
 
   render(<ReceivingPage />);
   await openRow();
-  fireEvent.change(await screen.findByLabelText("Фактическое количество"), { target: { value: "8" } });
+  fireEvent.change(await screen.findByLabelText("Факт, шт"), { target: { value: "8" } });
   expect(screen.queryByLabelText("Кол-во брака, шт")).toBeNull();
   fireEvent.click(screen.getByLabelText("Механическое повреждение / брак"));
   const count = screen.getByLabelText("Кол-во брака, шт");
@@ -246,7 +246,7 @@ it("ticking брак asks for the defect count, prefilled with the whole fact an
   expect(count).toHaveAttribute("max", "8");
   fireEvent.change(count, { target: { value: "4" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
   await waitFor(() => expect(inspections).toHaveLength(1));
   expect(inspections[0]).toMatchObject({ manual_nonconformities: ["Механическое повреждение / брак"], defect_quantity: "4" });
   expect(await screen.findByText("Механическое повреждение / брак: 4 шт")).toBeInTheDocument();
@@ -268,7 +268,7 @@ it("a line without брак sends no defect count", async () => {
   fireEvent.click(await screen.findByLabelText("Механическое повреждение / брак"));
   fireEvent.click(screen.getByLabelText("Механическое повреждение / брак")); // unticked again
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
   await waitFor(() => expect(inspection).toBeDefined());
   expect(inspection).not.toHaveProperty("defect_quantity");
 });
@@ -294,7 +294,7 @@ it("batches with брак take a defect count per batch", async () => {
   expect(screen.getByLabelText("Партия 1: кол-во брака")).toHaveValue(6);
   fireEvent.change(screen.getByLabelText("Партия 1: кол-во брака"), { target: { value: "1" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести ВК по партиям (2)" }));
+  fireEvent.click(screen.getByRole("button", { name: /2 партии · 10 шт$/ }));
   await waitFor(() => expect(inspection).toBeDefined());
   expect(inspection).not.toHaveProperty("defect_quantity");
   expect(inspection!.batches).toEqual([
@@ -320,7 +320,6 @@ it("shows that a paid shortfall went back to procurement as a backorder", async 
 it("opens a new incoming-control revision only for a line with a held act", async () => {
   const inspected: ReceivingLine = { ...line, status: "Ожидание", verdict: "Условно годен", version: 3 };
   let revision: Record<string, unknown> | undefined;
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (isQueue(path)) return json({ lines: revision ? [{ ...inspected, status: "Архив ВК", version: 4 }] : [inspected, { ...line, id: "other", legacy_id: "SM-20260921-02" }] });
@@ -334,13 +333,18 @@ it("opens a new incoming-control revision only for a line with a held act", asyn
   render(<ReceivingPage />);
   await openRow("SM-20260921-02");
   expect(screen.queryByRole("button", { name: "Провести новый ВК" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
   await openRow("SM-20260921-01");
   const buttons = await screen.findAllByRole("button", { name: "Провести новый ВК" });
   expect(buttons).toHaveLength(1);
   fireEvent.click(buttons[0]);
+  // Вопрос — окном ERP; «Отмена» ничего не пишет.
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Провести новый контроль SM-20260921-01?" })).getByRole("button", { name: "Отмена" }));
+  expect(revision).toBeUndefined();
+  fireEvent.click(buttons[0]);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Провести новый контроль SM-20260921-01?" })).getByRole("button", { name: "Провести новый ВК" }));
 
   await waitFor(() => expect(revision).toEqual({ version: 3 }));
-  expect(confirm).toHaveBeenCalledOnce();
   expect(await screen.findByText(/Архив ВК: акты этой строки/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Провести новый ВК" })).toBeNull();
 });
@@ -353,7 +357,7 @@ it("a row click opens the ВК as a window; Esc closes it, typed data asks befor
   render(<ReceivingPage />);
   await openRow();
   const dialog = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
-  expect(within(dialog).getByRole("button", { name: "Провести входной контроль" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Принять 10 шт" })).toBeInTheDocument();
   expect(document.querySelector("tr.detail")).toBeNull(); // no inline row under the queue any more
 
   // A miss beside a form window keeps it — the typed data would be lost.
@@ -367,13 +371,16 @@ it("a row click opens the ВК as a window; Esc closes it, typed data asks befor
   const again = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
   fireEvent.change(within(again).getByLabelText("Партия поставщика"), { target: { value: "LOT-1" } });
   fireEvent.keyDown(again, { key: "Escape" });
-  const ask = screen.getByRole("dialog", { name: "Несохранённый входной контроль" });
-  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к строке" }));
-  expect(screen.queryByRole("dialog", { name: "Несохранённый входной контроль" })).toBeNull();
+  const ask = screen.getByRole("dialog", { name: "Закрыть без сохранения?" });
+  fireEvent.click(within(ask).getByRole("button", { name: "Остаться" }));
+  expect(screen.queryByRole("dialog", { name: "Закрыть без сохранения?" })).toBeNull();
   expect(within(again).getByLabelText("Партия поставщика")).toHaveValue("LOT-1");
 
-  fireEvent.click(within(again).getByRole("button", { name: "Закрыть" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Несохранённый входной контроль" })).getByRole("button", { name: "Закрыть без сохранения" }));
+  // «Отмена» и × спрашивают так же.
+  fireEvent.click(within(again).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Остаться" }));
+  fireEvent.click(within(again).getByRole("button", { name: "Закрыть окно" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Закрыть без сохранения" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -395,13 +402,13 @@ it("the ВК window shows the server error inside it and closes freely once the 
   const dialog = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
   fireEvent.change(within(dialog).getByLabelText("Партия поставщика"), { target: { value: "LOT-1" } });
   chooseCategories();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 10 шт" }));
   expect(await within(dialog).findByText("Строка изменена другим пользователем")).toBeInTheDocument();
   expect(within(dialog).getByLabelText("Партия поставщика")).toHaveValue("LOT-1"); // kept for a retry
 
   fail = false;
   chooseCategories();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 10 шт" }));
   const done = await screen.findByRole("dialog", { name: "Строка приёмки SM-20260921-01" });
   expect(await within(done).findByText("Присвоены ГРН: SM-20260921-01 — PPM.26.0000009")).toBeInTheDocument();
   expect(within(done).getByRole("button", { name: "Передать на склад" })).toBeInTheDocument();
@@ -420,7 +427,7 @@ it("ID-6: a view-only user opens the line as a read-only window that a click bes
   const dialog = await screen.findByRole("dialog", { name: "Строка приёмки SM-20260921-01" });
   expect(within(dialog).getByText("Механическое повреждение / брак: 2 шт")).toBeInTheDocument();
   expect(within(dialog).queryByRole("textbox")).toBeNull();
-  expect(within(dialog).queryByRole("button", { name: "Провести входной контроль" })).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: /^(Принять \d|Провести контроль)/ })).toBeNull();
   fireEvent.mouseDown(dialog.parentElement!);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
@@ -438,7 +445,7 @@ it("ID-6: view mode shows the queue without inspection, placement or a new ВК"
   expect(await screen.findByText(/SM-20260921-01/)).toBeInTheDocument();
   expect(screen.getByText(/SM-20260921-02/)).toBeInTheDocument();
   expect(screen.getByText("Приёмка открыта вам только на просмотр.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Провести входной контроль" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^(Принять \d|Провести контроль)/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Передать на склад" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Провести новый ВК" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
@@ -477,13 +484,19 @@ it("returns an accepted line to the supplier with a shared reason and the chosen
 
   render(<ReceivingPage />);
   fireEvent.click(await screen.findByRole("button", { name: "Возврат поставщику" }));
-  fireEvent.click(await screen.findByLabelText("Вернуть SM-20260921-01"));
-  expect(screen.getByText("10 шт · ЦАР")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Количество SM-20260921-01"), { target: { value: "4" } });
+  fireEvent.click(await screen.findByLabelText("Вернуть: Разъём, SM-20260921-01"));
+  const count = screen.getByLabelText("Количество: Разъём, SM-20260921-01");
+  expect(count).toHaveValue(10); // вся позиция — видимым числом
+  fireEvent.change(count, { target: { value: "4" } });
+  expect(screen.getByText("4 шт")).toBeInTheDocument(); // спишется со склада
   fireEvent.change(screen.getByLabelText("Причина"), { target: { value: "Механическое повреждение / брак" } });
   fireEvent.change(screen.getByLabelText("№ претензии"), { target: { value: "П-17" } });
   fireEvent.click(screen.getByLabelText("Ждём замену — строка снова «В пути»"));
-  fireEvent.click(screen.getByRole("button", { name: "Оформить возврат (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть 1 поз." }));
+  expect(sent).toBeUndefined();
+  const ask = await screen.findByRole("dialog", { name: "Вернуть поставщику 1 поз.?" });
+  expect(ask.textContent).toContain("Со склада спишется 4 шт. Ждём замену");
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуть 1 поз." }));
 
   await screen.findByText(/Возврат оформлен \(1\)/);
   expect(sent).toEqual({
@@ -526,7 +539,7 @@ it("RC-13: splits a delivery into manufacturer batches, each with its own quanti
   fireEvent.change(screen.getByLabelText("Партия 2: по УПД"), { target: { value: "4" } });
   fireEvent.change(screen.getByLabelText("Партия 2: партия поставщика"), { target: { value: "B2" } });
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести ВК по партиям (2)" }));
+  fireEvent.click(screen.getByRole("button", { name: /2 партии · 10 шт$/ }));
 
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     document_number: "УПД-512",
@@ -653,12 +666,12 @@ it("groups «Ожидаются» by supplier with orders, positions and the exp
   render(<ReceivingPage />);
   const block = await screen.findByRole("region", { name: "Ожидаются" });
   const text = block.textContent ?? "";
-  expect(text).toContain("ООО «Элитан Трейд» · PO-001, PO-004 · 2 поз. · ждём 06.10.2026");
-  expect(text).toContain("ИП Иванов · PO-009 · 1 поз. · ждём 08.10.2026");
+  expect(text).toContain("ООО «Элитан Трейд» · 2 поз. · PO-001, PO-004ждём 06.10.2026");
+  expect(text).toContain("ИП Иванов · 1 поз. · PO-009ждём 08.10.2026");
   expect(text.indexOf("Элитан")).toBeLessThan(text.indexOf("Иванов"));
 });
 
-it("a delivery with only the УПД requisites sends the lines without quantities and shows the ГРН", async () => {
+it("an untouched delivery shows and sends the ordered quantities as numbers, and says so before «Принять»", async () => {
   const calls = mockDelivery((body) => accepted(deliveryLines.slice(0, (body.lines as unknown[]).length)));
   render(<ReceivingPage />);
   await screen.findByRole("region", { name: "Ожидаются" });
@@ -666,14 +679,19 @@ it("a delivery with only the УПД requisites sends the lines without quantitie
   fireEvent.change(await screen.findByLabelText("УПД №"), { target: { value: "УПД-5" } });
   fireEvent.change(screen.getByLabelText("Дата УПД"), { target: { value: "2026-10-05" } });
   fireEvent.change(screen.getByLabelText("Место для всех"), { target: { value: "1F4" } });
+  // Пустого поля, которое молча значит «как заказано», нет: число видно и помечено.
+  expect(screen.getByLabelText("По УПД: A-1 · Разъём")).toHaveValue(10);
+  expect(screen.getByLabelText("Факт: A-1 · Разъём")).toHaveValue(10);
+  expect(screen.getAllByText("как в заказе")).toHaveLength(2);
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("факт как в заказе у 2");
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (2 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
 
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]).toEqual({
     lines: [
-      {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[0].id, version: 3, storage_location: "1F4" },
-      {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[1].id, version: 5, storage_location: "1F4" },
+      {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[0].id, version: 3, document_quantity: "10", fact_quantity: "10", storage_location: "1F4" },
+      {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[1].id, version: 5, document_quantity: "10", fact_quantity: "10", storage_location: "1F4" },
     ],
     shipping_document_url: null,
     document_number: "УПД-5",
@@ -694,9 +712,9 @@ it("the УПД is optional: a delivery goes without number and date and the bann
   render(<ReceivingPage />);
   await screen.findByRole("region", { name: "Ожидаются" });
   fireEvent.click(screen.getAllByRole("button", { name: "Принять поставку" })[0]);
-  expect(await screen.findByText(/УПД по ЭДО можно внести позже/)).toBeTruthy();
+  expect(await screen.findByLabelText("УПД №")).toHaveAttribute("placeholder", "можно позже, по ЭДО");
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (2 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]).toMatchObject({ document_number: "", document_date: null, shipping_document_url: null });
   expect(await screen.findByText("Принято 2 позиции, ГРН присвоены; УПД не приложен — придёт по ЭДО (внесите кнопкой «Внести УПД»)")).toBeTruthy();
@@ -715,12 +733,15 @@ it("a discrepancy row sends the fact, an unticked line stays out, the deviation 
   expect(count).toHaveAttribute("max", "8");
   expect(count).toBeRequired();
   fireEvent.change(count, { target: { value: "2" } });
+  expect(screen.getByText("недостача 2 шт")).toHaveClass("rcv-warn");
+  expect(screen.getByText("не пришло")).toBeInTheDocument();
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("расхождение у 1 · отклонение у 1");
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (1 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
 
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0].lines).toEqual([
-    {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[0].id, version: 3, fact_quantity: "8", deviation: "brak", deviation_quantity: "2" },
+    {grn_category:"PPM",grn_context:{},expiry_required:false, id: deliveryLines[0].id, version: 3, document_quantity: "10", fact_quantity: "8", deviation: "brak", deviation_quantity: "2" },
   ]);
 });
 
@@ -733,7 +754,7 @@ it("names the shortfall backorder in the success banner", async () => {
   await screen.findByRole("region", { name: "Ожидаются" });
   fireEvent.click(screen.getAllByRole("button", { name: "Принять поставку" })[0]);
   chooseCategories();
-  fireEvent.click(await screen.findByRole("button", { name: "Провести поставку (2 поз.)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Принять 2 поз." }));
   expect(await screen.findByText("Принято 1 позиция, ГРН присвоены; недовоз → дозавоз: A-1 · Разъём 4 шт")).toBeTruthy();
 });
 
@@ -751,11 +772,11 @@ it("409 asks to refresh the list; another error shows the server text", async ()
   await screen.findByRole("region", { name: "Ожидаются" });
   fireEvent.click(screen.getAllByRole("button", { name: "Принять поставку" })[0]);
   chooseCategories();
-  fireEvent.click(await screen.findByRole("button", { name: "Провести поставку (2 поз.)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Принять 2 поз." }));
   expect(await screen.findByText("Строки изменились — обновите список")).toBeTruthy();
   status = 422;
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (2 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
   expect(await screen.findByText("В одной поставке позиции разных складов")).toBeTruthy();
 });
 
@@ -801,12 +822,12 @@ it("stores the УПД scan in ERP and puts its link into the inspection", async 
   await openRow();
   expect(screen.getByLabelText("Категория ГРН",{exact:true})).toHaveValue("");
   const scan = new File(["pdf"], "скан.pdf", { type: "application/pdf" });
-  fireEvent.change(screen.getAllByText("Файл PDF/фото")[0].querySelector("input")!, { target: { files: [scan] } });
+  fireEvent.change(screen.getByLabelText("Файл: Документ УПД/М-15"), { target: { files: [scan] } });
 
   await waitFor(() => expect(screen.getByLabelText("Документ УПД/М-15")).toHaveValue("/api/receiving/files/30000000-0000-0000-0000-000000000001"));
   expect(upload).toEqual(expect.objectContaining({ line_id: line.id, kind: "upd", file_name: "скан.pdf", content_type: "application/pdf" }));
   chooseCategories();
-  fireEvent.click(screen.getByRole("button", { name: "Провести входной контроль" }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
   await waitFor(() => expect(inspection).toEqual(expect.objectContaining({
     shipping_document_url: "/api/receiving/files/30000000-0000-0000-0000-000000000001",
   })));
@@ -850,7 +871,7 @@ it("groups by order by default and applies one УПД to the ticked rows of a gr
   const header = await screen.findByText(`Заказ PO-001 · ${line.supplier}`, { selector: "strong" });
   expect(header.parentElement?.textContent).toBe(`Заказ PO-001 · ${line.supplier} · 3`);
   fireEvent.click(screen.getByLabelText("Выбрать группу"));
-  fireEvent.click(screen.getByLabelText(`Выбрать ${orderLines[1].id}`));
+  fireEvent.click(screen.getByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-02"));
   expect(header.parentElement?.textContent).toBe(`Заказ PO-001 · ${line.supplier} · 3 · выбрано 2`);
   fireEvent.click(screen.getByRole("button", { name: "Внести УПД" }));
 
@@ -899,9 +920,9 @@ it("hides «Скопировать ГРН» when no selected row has a ГРН", 
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [orderLines[0], { ...orderLines[1], grn: "ГРН-1" }], next_cursor: null }));
   render(<ReceivingPage />);
   await screen.findByText(/^Заказ PO-001/, { selector: "strong" });
-  fireEvent.click(screen.getByLabelText(`Выбрать ${orderLines[0].id}`));
+  fireEvent.click(screen.getByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-01"));
   expect(screen.queryByRole("button", { name: "Скопировать ГРН" })).toBeNull();
-  fireEvent.click(screen.getByLabelText(`Выбрать ${orderLines[1].id}`));
+  fireEvent.click(screen.getByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-02"));
   expect(screen.getByRole("button", { name: "Скопировать ГРН" })).toBeTruthy();
 });
 
@@ -937,5 +958,225 @@ it("shows the nomenclature item under the line name", async () => {
 });
 
 function chooseCategories() {
+  const common = screen.queryByLabelText("Категория для всех") as HTMLSelectElement | null;
+  if (common && !common.value) fireEvent.change(common, { target: { value: "PPM" } });
   screen.queryAllByLabelText("Категория ГРН",{exact:true}).forEach(select=>{if(!(select as HTMLSelectElement).value)fireEvent.change(select,{target:{value:"PPM"}});});
 }
+
+// --- введённое не теряется, пустое не значит число молча, ссылка на строку -------------------------------------
+
+async function openDelivery() {
+  render(<ReceivingPage />);
+  await screen.findByRole("region", { name: "Ожидаются" });
+  fireEvent.click(screen.getAllByRole("button", { name: "Принять поставку" })[0]);
+  return screen.findByRole("dialog", { name: "Поставка: ООО «Элитан Трейд»" });
+}
+
+it("R1: Esc over a delivery with typed quantities asks first and «Остаться» keeps them; an untouched one closes at once", async () => {
+  mockDelivery(() => accepted([]));
+  const untouched = await openDelivery();
+  fireEvent.keyDown(untouched, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Принять поставку" })[0]);
+  const dialog = await screen.findByRole("dialog", { name: "Поставка: ООО «Элитан Трейд»" });
+  fireEvent.change(screen.getByLabelText("Факт: A-1 · Разъём"), { target: { value: "7" } });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Остаться" }));
+  expect(screen.getByLabelText("Факт: A-1 · Разъём")).toHaveValue(7);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Закрыть без сохранения" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("R1: an accepted delivery closes without a question", async () => {
+  mockDelivery(() => accepted(deliveryLines.slice(0, 2)));
+  const dialog = await openDelivery();
+  chooseCategories();
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  await within(dialog).findByText("CSM-01");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("R3: an emptied «Факт» is not sent as a hidden number — it blocks, and left empty it shows the prefill again; the fact follows «По УПД»", async () => {
+  const calls = mockDelivery(() => accepted(deliveryLines.slice(0, 2)));
+  await openDelivery();
+  chooseCategories();
+  const fact = screen.getByLabelText("Факт: A-1 · Разъём");
+  fireEvent.change(fact, { target: { value: "" } });
+  expect(fact).toHaveValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  expect(calls).toHaveLength(0); // поле обязательное: пустым не уходит
+  fireEvent.blur(fact);
+  expect(fact).toHaveValue(10);
+
+  fireEvent.change(screen.getByLabelText("По УПД: A-1 · Разъём"), { target: { value: "6" } });
+  expect(fact).toHaveValue(6);
+  expect(screen.getByText("недовоз 4 шт → дозавоз")).toHaveClass("rcv-warn");
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("факт как в заказе у 1 · факт как в УПД у 1 · расхождение у 1");
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect((calls[0].lines as Record<string, unknown>[])[0]).toMatchObject({ document_quantity: "6", fact_quantity: "6" });
+});
+
+it("R2: no category refuses with the count and marks the rows; a row's own category wins over the common one", async () => {
+  const calls = mockDelivery(() => accepted(deliveryLines.slice(0, 2)));
+  await openDelivery();
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Не проведено: выберите категорию ГРН у 2 поз. — или одну «Категорию для всех»");
+  expect(screen.getByLabelText("Категория ГРН: A-1 · Разъём")).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByLabelText("Категория для всех")).toHaveFocus();
+  expect(calls).toHaveLength(0);
+
+  chooseCategories();
+  fireEvent.change(screen.getByLabelText("Категория ГРН: A-2 · Клемма"), { target: { value: "GOS" } });
+  fireEvent.change(within(screen.getByRole("group", { name: "Поля категории: A-2 · Клемма" })).getByLabelText("Назначение / подразделение *"), { target: { value: "Участок пайки" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect((calls[0].lines as Record<string, unknown>[]).map((item) => [item.grn_category, item.grn_context])).toEqual([["PPM", {}], ["GOS", { purpose: "Участок пайки" }]]);
+});
+
+it("a server refusal names the position, not its ID, and marks its row", async () => {
+  mockDelivery(() => new Response(JSON.stringify({ detail: "SM-2: Место «ЯЯ» не найдено" }), { status: 422, headers: { "Content-Type": "application/json" } }));
+  await openDelivery();
+  chooseCategories();
+  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  expect(await screen.findByText("A-2 · Клемма: Место «ЯЯ» не найдено")).toBeInTheDocument();
+  expect(screen.getByLabelText("Место: A-2 · Клемма").closest("tr")).toHaveClass("bad");
+});
+
+it("входной контроль: untouched quantities are marked, a changed one shows the difference; the fact follows the УПД", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [line], next_cursor: null }));
+  render(<ReceivingPage />);
+  await openRow();
+  const fact = await screen.findByLabelText("Факт, шт");
+  expect(fact).toHaveValue(10);
+  expect(screen.getAllByText("как в заказе")).toHaveLength(2);
+  fireEvent.change(screen.getByLabelText("Количество по УПД, шт"), { target: { value: "8" } });
+  expect(fact).toHaveValue(8);
+  expect(screen.getByText("как в УПД")).toBeInTheDocument();
+  fireEvent.change(fact, { target: { value: "7" } });
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("расхождение: недовоз 2 шт → дозавоз · недостача 1 шт");
+  expect(screen.getByRole("button", { name: "Принять 7 шт" })).toBeEnabled();
+  fireEvent.click(screen.getByLabelText("Не тот товар (несоответствие счету)"));
+  expect(screen.getByRole("button", { name: "Провести контроль · 7 шт" })).toBeEnabled(); // в «Принято» такая строка не попадёт
+});
+
+it("R9: a shortage stands inside the verdict, not beside a green «ГОДЕН»", async () => {
+  const short = { ...line, status: "Принято", verdict: "Годен", quality_state: "RELEASED", grn: "PPM.26.000003", grn_contract_version: 1, document_quantity: "10", fact_quantity: "8",
+    document_number: "УПД-0918", document_date: "2026-12-21", nonconformities: ["Недостача (факт < УПД)", "Отсутствие / несоответствие документа по качеству"],
+    acts: [{ kind: "complaint", title: "Акт рекламации", number: "РК-20261222-01", date: "2026-12-22" }] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [short], next_cursor: null }));
+  render(<ReceivingPage />);
+  expect(await screen.findByText("Годен, недостача 2 шт, есть замечания")).toHaveAttribute("data-tone", "warning");
+  expect(screen.queryByText("ГОДЕН ✓")).toBeNull();
+  await openRow();
+  const dialog = await screen.findByRole("dialog", { name: "Строка приёмки SM-20260921-01" });
+  expect(within(dialog).getByText("рекламация № РК-20261222-01")).toBeInTheDocument();
+  expect(within(dialog).getByText("УПД-0918 от 21.12.2026")).toBeInTheDocument(); // не «УПД УПД-0918»
+});
+
+it("R5: «Ожидаются» shows the four nearest suppliers and the rest on demand", async () => {
+  const many = Array.from({ length: 6 }, (_, index) => ({ ...line, id: `m${index}`, legacy_id: `SM-M${index}`, supplier: `Поставщик ${index}`, expected_arrival: `2026-10-1${index}` }));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: many, next_cursor: null }));
+  render(<ReceivingPage />);
+  const block = await screen.findByRole("region", { name: "Ожидаются" });
+  expect(within(block).getAllByRole("button", { name: "Принять поставку" })).toHaveLength(4);
+  fireEvent.click(within(block).getByRole("button", { name: "Показать ещё 2" }));
+  expect(within(block).getAllByRole("button", { name: "Принять поставку" })).toHaveLength(6);
+});
+
+it("R7: «Принято, не разложено» places in the row: Enter writes the place, a refusal stays under the field", async () => {
+  const toPlace = [1, 2].map((n) => ({ ...line, id: `p${n}`, legacy_id: `SM-P${n}`, name: `Провод ${n}`, article: "", status: "Принято", verdict: "Годен", grn: `PPM.26.00000${n}`, fact_quantity: "10", version: n + 2 }));
+  const sent: [string, unknown][] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/place")) {
+      const body = JSON.parse(String(init?.body));
+      sent.push([path, body]);
+      if (body.storage_location === "ЯЯ") return new Response(JSON.stringify({ detail: "Место: 1F4, 17C120…" }), { status: 422, headers: { "Content-Type": "application/json" } });
+      return json({ line: { ...toPlace[0], storage_location: "1F4", warehouse_event_emitted: true } });
+    }
+    if (path.includes("preset=to_stock")) return json({ lines: sent.length > 1 ? [toPlace[1]] : toPlace, next_cursor: null });
+    if (isQueue(path)) return json({ lines: [], next_cursor: null });
+    return json({});
+  });
+  window.history.replaceState(null, "", `/?section=receiving&chip=${encodeURIComponent("Принято, не разложено")}`);
+  render(<ReceivingPage />);
+  const first = await screen.findByLabelText("Место: Провод 1, SM-P1");
+  expect(screen.getByRole("button", { name: "Разложить: Провод 1, SM-P1" })).toBeDisabled();
+  fireEvent.change(first, { target: { value: "ЯЯ" } });
+  fireEvent.keyDown(first, { key: "Enter" });
+  expect(await screen.findByText("Место: 1F4, 17C120…")).toBeInTheDocument();
+  expect(first).toHaveValue("ЯЯ");
+  expect(screen.queryByRole("dialog")).toBeNull(); // ввод в строке окно не открывает
+
+  await waitFor(() => expect(screen.getByLabelText("Место: Провод 1, SM-P1")).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Место: Провод 1, SM-P1"), { target: { value: "1f4" } });
+  fireEvent.keyDown(screen.getByLabelText("Место: Провод 1, SM-P1"), { key: "Enter" });
+  expect(screen.getByLabelText("Место: Провод 2, SM-P2")).toHaveFocus();
+  expect(await screen.findByText("Разложено: 1 · последняя — Провод 1 → 1F4")).toBeInTheDocument();
+  expect(sent.at(-1)).toEqual(["/api/receiving/p1/place", { version: 3, storage_location: "1f4" }]);
+  await waitFor(() => expect(screen.queryByLabelText("Место: Провод 1, SM-P1")).toBeNull());
+});
+
+it("deep link «В пути» + line opens «Принять поставку» of the group with that line, once", async () => {
+  mockDelivery(() => accepted([]));
+  window.history.replaceState(null, "", `/?section=receiving&chip=${encodeURIComponent("В пути")}&line=${deliveryLines[2].id}`);
+  render(<ReceivingPage />);
+  const dialog = await screen.findByRole("dialog", { name: "Поставка: ИП Иванов" });
+  expect(within(dialog).getByText("A-3 · Провод").closest("tr")).toHaveClass("hit");
+  expect(screen.getByRole("button", { name: /^В пути/ })).toHaveAttribute("aria-pressed", "true");
+  const address = new URLSearchParams(window.location.search);
+  expect(address.get("line")).toBeNull(); // F5 второй раз окно не откроет
+  expect(address.get("chip")).toBe("В пути");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("deep link «Карантин» + line opens that line's window, also from the next page; a gone line says so", async () => {
+  const held = { ...line, id: "q1", legacy_id: "SM-Q1", status: "Карантин" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.includes("after=c1")) return json({ lines: [held], next_cursor: null });
+    if (path.includes(`status=${encodeURIComponent("Карантин")}`)) return json({ lines: [{ ...held, id: "q0", legacy_id: "SM-Q0" }], next_cursor: "c1" });
+    if (isQueue(path)) return json({ lines: [], next_cursor: null });
+    return json({});
+  });
+  const open = (id: string) => window.history.replaceState(null, "", `/?section=receiving&chip=${encodeURIComponent("Карантин")}&line=${id}`);
+  open("q1");
+  const { unmount } = render(<ReceivingPage />);
+  expect(await screen.findByRole("dialog", { name: "Входной контроль SM-Q1" })).toBeInTheDocument();
+  unmount();
+  open("gone");
+  render(<ReceivingPage />);
+  expect(await screen.findByText(/Строки из ссылки в этой очереди уже нет/)).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a failed load says so with «Повторить» and claims neither «пока нет» nor zero counts", async () => {
+  let fail = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (fail && isQueue(String(input))) return new Response(JSON.stringify({ detail: "Сервер занят" }), { status: 503, headers: { "Content-Type": "application/json" } });
+    return json({ lines: [line], next_cursor: null });
+  });
+  render(<ReceivingPage />);
+  expect(await screen.findByRole("button", { name: "Повторить" })).toBeInTheDocument();
+  expect(screen.queryByText("Поставок для приёмки пока нет.")).toBeNull();
+  expect(screen.queryByRole("button", { name: /В пути · / })).toBeNull();
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText("SM-20260921-01")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("R6: grouped by order the supplier and the order number are in the group line, not in columns; a kept layout moves over", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: orderLines, next_cursor: null }));
+  render(<ReceivingPage />);
+  await screen.findByText(/^Заказ PO-001/, { selector: "strong" });
+  expect(screen.queryByRole("columnheader", { name: /^Поставщик/ })).toBeNull();
+  expect(screen.getByRole("columnheader", { name: /^ID/ })).toBeInTheDocument(); // прежний выбор человека цел
+  fireEvent.change(screen.getByLabelText("Группировать"), { target: { value: "" } });
+  expect(await screen.findByRole("columnheader", { name: /^Поставщик/ })).toBeInTheDocument();
+});

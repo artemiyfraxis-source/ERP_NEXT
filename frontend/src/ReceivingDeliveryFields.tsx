@@ -1,0 +1,97 @@
+import { useId, useState, type ReactNode } from "react";
+import type { ReceivingLine } from "./api";
+import { QualityChip } from "./GrnFields";
+import { formatDate, formatNumber } from "./format";
+import { serverDay } from "./serverTime";
+import { StatusChip } from "./StatusChip";
+import "./TdIssuesPanel.css";
+import "./receiving.css";
+
+/* Общее для окон «Приёмки»: рамка окна, поле количества с подставленным числом, итог контроля одной строкой. */
+
+/** Окно по стандарту: шапка с ×, прокручиваемая середина, строка действий внизу. × и `data-window-close` спрашивают сами
+ *  (`PageWindow` `dirty`). */
+export function ReceivingFrame({ title, sub, chip, close, foot, error, children }: {
+  title: ReactNode; sub?: ReactNode; chip?: ReactNode; close: () => void; foot?: ReactNode;
+  /** Отказ — над кнопками: виден, где бы ни стояла прокрутка. */
+  error?: string; children: ReactNode;
+}) {
+  return <>
+    <header className="rcv-head">
+      <h2>{title}</h2>{sub && <span className="rcv-sub">{sub}</span>}{chip}
+      <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button>
+    </header>
+    <div className="rcv-body">{children}</div>
+    {error && <div className="error-banner rcv-error" role="alert">{error}</div>}
+    {foot && <footer className="rcv-foot">{foot}</footer>}
+  </>;
+}
+
+/** «9 998» − «10 000» без шума дробей; не число — null. */
+export function quantityDiff(left: string | null | undefined, right: string | null | undefined): number | null {
+  const [a, b] = [left, right].map((value) => Number(String(value ?? "").trim().replace(",", ".") || NaN));
+  return Number.isFinite(a) && Number.isFinite(b) ? Math.round((a - b) * 1_000_000) / 1_000_000 : null;
+}
+
+/** Количество, которое будет записано, — всегда числом. `value` — введённое человеком, пусто — действует `fallback`
+ *  (по УПД, по заказу): он и показан, приглушённо. Стёртое поле, оставленное пустым, возвращается к `fallback`. */
+export function PrefilledQuantity({ value, fallback, onChange, disabled, label, describedBy }: {
+  value: string; fallback: string; onChange: (value: string) => void; disabled?: boolean; label: string; describedBy?: string;
+}) {
+  // Пока поле правят, в нём ровно набранное: иначе стёртое тут же заменялось бы подставленным числом.
+  const [draft, setDraft] = useState<string | null>(null);
+  return <input type="number" min="0.000001" step="any" required inputMode="decimal" className={value.trim() ? "qty" : "qty auto"}
+    aria-label={label} aria-describedby={describedBy} disabled={disabled} value={draft ?? (value.trim() ? value : fallback)}
+    onFocus={(event) => event.currentTarget.select()} onBlur={() => setDraft(null)}
+    onChange={(event) => { setDraft(event.target.value); onChange(event.target.value); }} />;
+}
+
+/** То же поле с подписью и строкой под ним: откуда число («как в заказе») или чем оно отличается. */
+export function QuantityField({ caption, note, warn, ...field }: Omit<Parameters<typeof PrefilledQuantity>[0], "label" | "describedBy"> & {
+  caption: string; note: string; warn?: boolean;
+}) {
+  const id = useId();
+  return <div className="rcv-qty-field">
+    <span className="rcv-label" aria-hidden="true">{caption}</span>
+    <PrefilledQuantity {...field} label={caption} describedBy={id} />
+    <small id={id} className={warn ? "rcv-note rcv-warn" : "rcv-note"}>{note}</small>
+  </div>;
+}
+
+const AMOUNTS = [
+  { when: "Недостача", word: "недостача", of: (line: ReceivingLine) => quantityDiff(line.document_quantity, line.fact_quantity) },
+  { when: "Излишек", word: "излишек", of: (line: ReceivingLine) => quantityDiff(line.fact_quantity, line.document_quantity) },
+  { when: "Недовоз", word: "недовоз", of: (line: ReceivingLine) => quantityDiff(line.ordered_quantity, line.document_quantity) },
+];
+
+/** Несоответствия количества словами с числом: «недостача 2 м»; остальные — как есть (`rest`). */
+export function lineIssues(line: ReceivingLine): { amounts: string[]; rest: string[] } {
+  const amounts: string[] = [];
+  const rest: string[] = [];
+  for (const item of line.nonconformities) {
+    const known = AMOUNTS.find((entry) => item.startsWith(entry.when));
+    if (!known) { rest.push(item); continue; }
+    const amount = known.of(line);
+    amounts.push(amount && amount > 0 ? `${known.word} ${formatNumber(amount)} ${line.unit}` : known.word);
+  }
+  return { amounts, rest };
+}
+
+/** Итог контроля одним чипом: «Годен, недостача 2 м» — не зелёное «ГОДЕН» рядом с красной причиной. Без несоответствий,
+ *  не «годен» и при удержании по сроку — общий `QualityChip`. */
+export function LineQuality({ line, quietLegacy = false }: { line: ReceivingLine; quietLegacy?: boolean }) {
+  const expired = line.grn_contract_version === 1
+    && ((line.expiry_date && line.expiry_date < serverDay(new Date())) || (line.expiry_required && !line.expiry_date));
+  if (line.quality_state !== "RELEASED" || expired || !line.nonconformities.length) return <QualityChip passport={line} quietLegacy={quietLegacy} />;
+  const { amounts, rest } = lineIssues(line);
+  return <StatusChip tone="warning" title={[...line.nonconformities, line.quality_basis].filter(Boolean).join(" · ")}>
+    Годен, {[...amounts, ...(rest.length ? ["есть замечания"] : [])].join(", ")}
+  </StatusChip>;
+}
+
+/** «УПД-771 от 04.10.2026»: номер, уже начатый с «УПД», второй раз так не называем. */
+export function updTitle(line: Pick<ReceivingLine, "document_number" | "document_date">) {
+  const number = (line.document_number ?? "").trim();
+  if (!number) return "";
+  return `${/^упд/i.test(number) ? number : `УПД № ${number}`}${line.document_date ? ` от ${formatDate(line.document_date)}` : ""}`;
+}

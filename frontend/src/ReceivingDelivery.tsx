@@ -1,17 +1,20 @@
-import { GrnFields, QualityChip } from "./GrnFields";
-import { grnError, type GrnInput } from "./grn";
-import { useRef, useState, type FormEvent } from "react";
+import { GrnFields } from "./GrnFields";
+import { GRN_CATEGORIES, grnError, type GrnInput } from "./grn";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError, failureText, receivingApi,
   type DeliveryDeviation, type DeliveryLinePayload, type ReceivingLine, type UpdProposal, type WarehouseReceiptScan,
 } from "./api";
-import { formatDate } from "./format";
+import { formatDate, formatNumber } from "./format";
+import { useUnsavedGuard } from "./EditSection";
+import { LineQuality, PrefilledQuantity, ReceivingFrame, quantityDiff } from "./ReceivingDeliveryFields";
 import { StatusChip } from "./StatusChip";
 import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine } from "./ScanAgent";
 import { useCanScan } from "./rights";
+import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
   CONFIDENCE, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
@@ -41,7 +44,7 @@ function readBase64(file: File): Promise<string> {
 
 /** SUPPLYMAP «Документ УПД/М-15 (файл)»: the scan goes to the ERP storage, its link fills the field.
  *  A link to a document kept elsewhere can still be typed by hand. */
-export function DocumentField({ lineId, kind, label, value, required, disabled, hint, inline, onChange }: {
+export function DocumentField({ lineId, kind, label, value, required, disabled, hint, onChange }: {
   lineId: string;
   kind: "upd" | "quality";
   label: string;
@@ -49,8 +52,6 @@ export function DocumentField({ lineId, kind, label, value, required, disabled, 
   required?: boolean;
   disabled: boolean;
   hint?: string;
-  /** Кнопка «Файл» в одну строку с полем (панель «Внести УПД»). */
-  inline?: boolean;
   onChange: (value: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -75,13 +76,13 @@ export function DocumentField({ lineId, kind, label, value, required, disabled, 
   }
 
   return (
-    <div className={inline ? "document-field inline" : "document-field"}>
+    <div className="document-field">
       <label>{label}{required ? " *" : ""}
         <input type="text" inputMode="url" placeholder="Файл или ссылка" required={required} value={value} onChange={(event) => { setNote(""); onChange(event.target.value); }} />
       </label>
       <div className="document-actions">
-        <label className="secondary small file-button">{busy ? "Загружаем…" : "Файл PDF/фото"}
-          <input type="file" accept=".pdf,.jpg,.jpeg,.png" hidden disabled={disabled || busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} />
+        <label className="secondary file-button" title="PDF или фото">{busy ? "Загружаем…" : "Файл…"}
+          <input type="file" accept=".pdf,.jpg,.jpeg,.png" hidden aria-label={`Файл: ${label}`} disabled={disabled || busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} />
         </label>
         {value.trim() && <a href={value.trim()} target="_blank" rel="noreferrer">открыть</a>}
         {note && <small className="hint">{note}</small>}
@@ -151,6 +152,7 @@ export function proposalGroup(proposal: UpdProposal): ExpectedGroup {
 interface DeliveryRow extends GrnInput {
   line: ReceivingLine;
   ticked: boolean;
+  /** «По УПД» и «Факт», как ввёл кладовщик; "" — не трогал: действует подставленное число (`documentOf`, `factOf`). */
   document: string;
   fact: string;
   place: string;
@@ -163,17 +165,24 @@ interface DeliveryRow extends GrnInput {
   warnings?: string[];
 }
 
-/** «По УПД» меньше заказанного — сколько уйдёт дозавозом («Недовоз»); "" — не меньше или не введено. */
-function shortOf(row: DeliveryRow) {
-  const document = Number(row.document.trim().replace(",", "."));
-  const ordered = Number(row.line.ordered_quantity);
-  if (!row.document.trim() || !Number.isFinite(document) || !(document < ordered)) return "";
-  return String(Math.round((ordered - document) * 1_000_000) / 1_000_000);
-}
+/** Количества строки, как их примет сервер (владелец 05.10.2026): по УПД — введённое, иначе заказанное; факт — введённый,
+ *  иначе по УПД. На экране они всегда числами и числами же уходят. */
+const documentOf = (row: DeliveryRow) => row.document.trim() || row.line.ordered_quantity;
+const factOf = (row: DeliveryRow) => row.fact.trim() || documentOf(row);
 
-/** Факт строки поставки, как его примет сервер: введённый, иначе по УПД, иначе заказанное. */
-function deliveryFact(row: DeliveryRow) {
-  return row.fact.trim() || row.document.trim() || row.line.ordered_quantity;
+/** «Сверка» строки: чем количества расходятся с заказом и УПД, а без расхождения — откуда взялся факт. */
+export function deliveryCheck(row: Pick<DeliveryRow, "line" | "document" | "fact">) {
+  const [document, fact] = [documentOf(row as DeliveryRow), factOf(row as DeliveryRow)];
+  const short = quantityDiff(row.line.ordered_quantity, document) ?? 0;
+  const missing = quantityDiff(document, fact) ?? 0;
+  const amount = (value: number) => `${formatNumber(Math.abs(value))} ${row.line.unit}`;
+  const parts = [
+    short > 0 ? `недовоз ${amount(short)} → дозавоз` : short < 0 ? `сверх заказа ${amount(short)}` : "",
+    missing > 0 ? `недостача ${amount(missing)}` : missing < 0 ? `излишек ${amount(missing)}` : "",
+  ].filter(Boolean);
+  const source = row.fact.trim() ? "counted" as const : row.document.trim() ? "document" as const : "order" as const;
+  return { differs: parts.length > 0, source,
+    text: parts.join(" · ") || { counted: "сосчитано", document: "как в УПД", order: "как в заказе" }[source] };
 }
 
 const DEVIATIONS: { value: DeliveryDeviation; label: string }[] = [
@@ -194,18 +203,33 @@ export interface UpdDelivery {
 
 const blankRow = (line: ReceivingLine): DeliveryRow => ({
   line, ticked: true, document: "", fact: "", place: line.storage_location ?? "", deviation: "none", deviationQuantity: "", expiry: "",
+  grn_category: line.grn_category, grn_context: line.grn_context, expiry_required: line.expiry_required,
 });
 
-/** «Принять поставку»: все позиции поставщика отмечены, количества — только при расхождении, УПД — по желанию.
+/** Категория строки: своя, иначе «Категория для всех» вместе с её полями. */
+const grnOf = (row: DeliveryRow, common: GrnInput): GrnInput => row.grn_category
+  ? { grn_category: row.grn_category, grn_context: row.grn_context, expiry_required: row.expiry_required } : common;
+/** У закупных (PPM) полей категории нет обязательных — они за кнопкой «⋯»; у остальных видны сразу. */
+const needsFields = (category: GrnInput["grn_category"]) => Boolean(category) && category !== "PPM";
+
+function CategoryOptions() {
+  return <>{GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name}</option>)}</>;
+}
+
+/** «Принять поставку»: все позиции поставщика отмечены, количества подставлены из заказа и видны числами, УПД — по желанию.
  *  По УПД (`upd`): отмечены найденные строки с «По УПД» по раскладке, скан — документ поставки, строки УПД без пары
  *  — отдельно, любую строку УПД можно перенести на другую позицию. */
-export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse }: {
+export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirty, highlight }: {
   group: ExpectedGroup;
   upd?: UpdDelivery;
   onClose: () => void;
   onDone: (lines: ReceivingLine[]) => void;
   /** «Принять по УПД»: строки этого УПД ждут и на другом складе — открыть ту поставку */
   onWarehouse?: (warehouse: string) => void;
+  /** Есть введённое и не проведённое — окно спросит перед закрытием (`PageWindow` `dirty`). */
+  onDirty?: (dirty: boolean) => void;
+  /** Строка, ради которой открыли поставку (ссылка с главной): подсвечена и видна. */
+  highlight?: string;
 }) {
   const [rows, setRows] = useState<DeliveryRow[]>(() => upd
     ? initialRows(upd.proposal).map((item) => ({ ...blankRow(item.line), ...item }))
@@ -214,35 +238,74 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse }: {
   const [number, setNumber] = useState(upd?.scan.recognised.upd_number ?? "");
   const [date, setDate] = useState((upd?.scan.recognised.upd_date ?? "").slice(0, 10));
   const [commonPlace, setCommonPlace] = useState("");
+  const [common, setCommon] = useState<GrnInput>({});
+  // Строки, у которых поля категории открыли кнопкой «⋯».
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [badLine, setBadLine] = useState("");
+  const [tried, setTried] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [results, setResults] = useState<Map<string, ReceivingLine> | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const placeHint = usePlaceHint(group.warehouse, commonPlace, rows.map((row) => row.place).filter(Boolean));
   const chosen = rows.filter((row) => row.ticked);
   const done = results !== null;
+  const dirty = edited && !done;
   const updRows = upd?.proposal.rows ?? [];
   const unmatched = updRows.filter((row) => rowTargets(rows, row.index).length === 0);
+  const lockedForm = busy || done;
+
+  useUnsavedGuard(dirty, `Поставка: ${group.supplier}`);
+  // До отрисовки: проведённая поставка закрывается без вопроса сразу.
+  useLayoutEffect(() => { onDirty?.(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (highlight) form.current?.querySelector("tr.hit")?.scrollIntoView?.({ block: "center" }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function edit(id: string, patch: Partial<DeliveryRow>) {
+    setEdited(true);
+    if (id === badLine) setBadLine("");
     setRows((current) => current.map((row) => row.line.id === id ? { ...row, ...patch } : row));
   }
+  function editCommon(next: GrnInput) { setEdited(true); setCommon(next); }
+  function toggleFields(key: string) {
+    setOpened((current) => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; });
+  }
+
+  const uncategorised = chosen.filter((row) => !grnOf(row, common).grn_category);
+  const show = (selector: string) => {
+    const field = form.current?.querySelector<HTMLElement>(selector);
+    field?.focus();
+    field?.scrollIntoView?.({ block: "center" });
+  };
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || done || !chosen.length) return;
-    const invalid = chosen.find(row => grnError(row));
-    if (invalid) { setError(`${itemTitle(invalid.line)}: ${grnError(invalid)}`); return; }
+    setTried(true);
+    setBadLine("");
+    if (uncategorised.length) {
+      setError(`Не проведено: выберите категорию ГРН у ${uncategorised.length} поз.${uncategorised.length > 1 ? " — или одну «Категорию для всех»" : ""}`);
+      show(uncategorised.length > 1 && !common.grn_category ? "[data-common-category]" : `[data-category="${uncategorised[0].line.id}"]`);
+      return;
+    }
+    const invalid = chosen.find((row) => grnError(grnOf(row, common)));
+    if (invalid) {
+      setError(`Не проведено. ${invalid.grn_category ? itemTitle(invalid.line) : "Категория для всех"}: ${grnError(grnOf(invalid, common))}`);
+      if (invalid.grn_category) setBadLine(invalid.line.id);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const lines: DeliveryLinePayload[] = chosen.map((row) => {
         const place = row.place.trim() || commonPlace.trim();
+        const grn = grnOf(row, common);
         return {
-          grn_category: row.grn_category, grn_context: row.grn_context ?? {}, expiry_required: row.expiry_required ?? false,
+          grn_category: grn.grn_category, grn_context: grn.grn_context ?? {}, expiry_required: grn.expiry_required ?? false,
           id: row.line.id,
           version: row.line.version,
-          ...(row.document.trim() ? { document_quantity: row.document.trim() } : {}),
-          ...(row.fact.trim() ? { fact_quantity: row.fact.trim() } : {}),
+          document_quantity: documentOf(row),
+          fact_quantity: factOf(row),
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),
           ...(row.deviation === "brak" && row.deviationQuantity.trim() ? { deviation_quantity: row.deviationQuantity.trim() } : {}),
@@ -262,96 +325,140 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse }: {
       setResults(new Map(result.lines.map((line) => [line.id, line])));
       onDone(result.lines);
     } catch (reason) {
-      setError(reason instanceof ApiError && reason.status === 409
+      const text = reason instanceof ApiError && reason.status === 409
         ? "Строки изменились — обновите список"
-        : failureText(reason, "Поставка не проведена"));
+        : failureText(reason, "Поставка не проведена");
+      // Сервер называет строку её ID («SM-…: Место …») — на экране называем позицию и подсвечиваем её.
+      const named = chosen.filter((row) => text.startsWith(row.line.legacy_id))
+        .sort((a, b) => b.line.legacy_id.length - a.line.legacy_id.length)[0];
+      setError(named ? `${itemTitle(named.line)}${text.slice(named.line.legacy_id.length)}` : text);
+      setBadLine(named?.line.id ?? "");
     } finally {
       setBusy(false);
     }
   }
+  useEffect(() => { if (badLine) form.current?.querySelector("tr.bad")?.scrollIntoView?.({ block: "center" }); }, [badLine]);
 
   const recognised = upd?.scan.recognised;
   const invoice = recognised?.invoice_number ? `счёт ${recognised.invoice_number}${recognised.invoice_date ? ` от ${formatDate(recognised.invoice_date)}` : ""}` : "";
+  const checks = chosen.map(deliveryCheck);
+  const count = (test: (check: ReturnType<typeof deliveryCheck>) => boolean) => checks.filter(test).length;
+  const [asOrdered, asDocument, differs] = [count((item) => item.source === "order"), count((item) => item.source === "document"), count((item) => item.differs)];
+  const deviating = chosen.filter((row) => row.deviation !== "none").length;
+  const foot = !done && <>
+    <p className="rcv-foot-note" id="rcv-delivery-note">
+      {[
+        asOrdered > 0 && <span key="order">факт как в заказе у <b>{asOrdered}</b></span>,
+        asDocument > 0 && <span key="document">факт как в УПД у <b>{asDocument}</b></span>,
+        differs > 0 && <span key="differs" className="rcv-warn">расхождение у <b>{differs}</b></span>,
+        deviating > 0 && <span key="deviation" className="rcv-warn">отклонение у <b>{deviating}</b></span>,
+      ].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])}
+    </p>
+    <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
+    <button type="submit" className="primary" aria-describedby="rcv-delivery-note" disabled={busy || !chosen.length}>{busy ? "Проводим…" : `Принять ${chosen.length} поз.`}</button>
+  </>;
+  const columns = 10 + (upd ? 1 : 0) + (done ? 1 : 0);
   return (
-    <form className="panel delivery-panel" onSubmit={(event) => void submit(event)}>
-      <div className="upd-head">
-        <h2>Поставка: {group.supplier}{group.showWarehouse ? ` (${group.warehouse})` : ""}</h2>
-        <span className="upd-ids">{group.warehouse} · {upd ? [invoice, upd.proposal.orders.length ? `заказы ${upd.proposal.orders.join(", ")}` : ""].filter(Boolean).join(" · ") || "по поставщику" : expectedText(group)}</span>
-      </div>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      {upd && <p className="upd-match-note">
-        {upd.edo ? "Файл ЭДО" : `Скан УПД${upd.pages > 1 ? ` · ${upd.pages} стр.` : ""}`}: <a href={upd.scan.scan_file} target="_blank" rel="noreferrer">открыть</a>
-        {" · "}найдено в ожидании: <b>{rows.filter((row) => row.shares?.length).length}</b> из {updRows.length} строк УПД
-        {unmatched.length > 0 && <> · <span className="tone-warn">без пары: {unmatched.length}</span></>}
-      </p>}
-      {upd && upd.proposal.other_warehouses.map((other) => (
-        <p key={other.warehouse} className="warning-inline">
-          Ещё {other.matched} поз. этого УПД ждут на складе {other.warehouse}.{" "}
-          {onWarehouse && <button type="button" className="link-button" disabled={busy || done} onClick={() => onWarehouse(other.warehouse)}>Открыть поставку на {other.warehouse}</button>}
-        </p>
-      ))}
-      <div className="upd-row delivery-head">
-        {upd ? <label>Поставщик по УПД<input value={recognised?.supplier || "не распознан"} readOnly /></label>
-          : <DocumentField lineId={group.lines[0].id} kind="upd" label="Документ УПД" value={url} disabled={busy || done} inline onChange={setUrl} />}
-        <label>УПД №<input value={number} disabled={busy || done} onChange={(event) => setNumber(event.target.value)} /></label>
-        <label>Дата УПД<input type="date" value={date} disabled={busy || done} onChange={(event) => setDate(event.target.value)} /></label>
-        <label>Место для всех<input placeholder="1F4" title={placeHint.busy ? BUSY_TITLE : undefined} value={commonPlace} disabled={busy || done} onChange={(event) => setCommonPlace(event.target.value)} /></label>
-      </div>
-      {!upd && <p className="page-sub">УПД по ЭДО можно внести позже — «Внести УПД».</p>}
-      {/* После проведения место уже занято этой же поставкой — подсказка «здесь лежит другая позиция» ложная. */}
-      {!done && <PlaceHint {...placeHint} place={commonPlace} onPick={setCommonPlace} />}
-      <div className="table-wrap">
-        <table className="delivery-table">
-          <thead><tr><th /><th>Наименование</th><th>Заказ</th><th>Ждём</th>{upd && <th>По УПД нашли</th>}<th>По УПД</th><th>Факт</th><th>Место</th><th>Отклонение</th>{done && <th>ГРН</th>}</tr></thead>
+    <form ref={form} className="panel rcv-win" onSubmit={(event) => void submit(event)}>
+      <ReceivingFrame title={`Поставка: ${group.supplier}${group.showWarehouse ? ` (${group.warehouse})` : ""}`} close={onClose} foot={foot || undefined} error={error}
+        sub={<>{group.warehouse} · {upd ? [invoice, upd.proposal.orders.length ? `заказы ${upd.proposal.orders.join(", ")}` : ""].filter(Boolean).join(" · ") || "по поставщику" : expectedText(group)}</>}
+        chip={done ? <StatusChip tone="success">Проведена</StatusChip> : undefined}>
+        {upd && <p className="upd-match-note">
+          {upd.edo ? "Файл ЭДО" : `Скан УПД${upd.pages > 1 ? ` · ${upd.pages} стр.` : ""}`}: <a href={upd.scan.scan_file} target="_blank" rel="noreferrer">открыть</a>
+          {" · "}найдено в ожидании: <b>{rows.filter((row) => row.shares?.length).length}</b> из {updRows.length} строк УПД
+          {unmatched.length > 0 && <> · <span className="tone-warn">без пары: {unmatched.length}</span></>}
+        </p>}
+        {upd && upd.proposal.other_warehouses.map((other) => (
+          <p key={other.warehouse} className="warning-inline">
+            Ещё {other.matched} поз. этого УПД ждут на складе {other.warehouse}.{" "}
+            {onWarehouse && <button type="button" className="link-button" disabled={busy} onClick={() => onWarehouse(other.warehouse)}>Открыть поставку на {other.warehouse}</button>}
+          </p>
+        ))}
+        <div className="rcv-common">
+          {upd ? <label>Поставщик по УПД<input value={recognised?.supplier || "не распознан"} readOnly /></label>
+            : <DocumentField lineId={group.lines[0].id} kind="upd" label="Документ УПД" value={url} disabled={lockedForm} onChange={(value) => { setEdited(true); setUrl(value); }} />}
+          <label>УПД №<input value={number} placeholder={upd ? undefined : "можно позже, по ЭДО"} disabled={lockedForm} onChange={(event) => { setEdited(true); setNumber(event.target.value); }} /></label>
+          <label>Дата УПД<input type="date" value={date} disabled={lockedForm} onChange={(event) => { setEdited(true); setDate(event.target.value); }} /></label>
+          <label>Категория для всех<select data-common-category="" value={common.grn_category ?? ""} disabled={lockedForm} aria-invalid={tried && uncategorised.length > 1 && !common.grn_category ? true : undefined}
+            onChange={(event) => editCommon({ grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: common.expiry_required })}>
+            <option value="">Выберите категорию ГРН</option><CategoryOptions />
+          </select></label>
+          <label>Место для всех<input placeholder="1F4" title={placeHint.busy ? BUSY_TITLE : undefined} value={commonPlace} disabled={lockedForm} onChange={(event) => { setEdited(true); setCommonPlace(event.target.value); }} /></label>
+        </div>
+        {/* После проведения место уже занято этой же поставкой — подсказка «здесь лежит другая позиция» ложная. */}
+        {!done && <PlaceHint {...placeHint} place={commonPlace} onPick={(value) => { setEdited(true); setCommonPlace(value); }} />}
+        {!done && needsFields(common.grn_category) && <div className="rcv-common-grn" role="group" aria-label="Поля категории для всех"><GrnFields hideCategory value={common} disabled={busy} onChange={editCommon} /></div>}
+        <table className={upd ? "rcv-table with-upd" : "rcv-table"}>
+          <thead><tr><th /><th>Наименование</th><th>Заказ</th><th className="num">Ждём</th>{upd && <th>Нашли</th>}<th className="num">По УПД</th><th className="num">Факт</th><th>Сверка</th><th>Категория</th><th>Место</th><th>Отклонение</th>{done && <th>ГРН</th>}</tr></thead>
           <tbody>
             {rows.map((row) => {
-              const result = results?.get(row.line.id);
-              const locked = busy || done || !row.ticked;
+              const title = itemTitle(row.line);
+              const id = row.line.id;
+              const result = results?.get(id);
+              const locked = lockedForm || !row.ticked;
               const confidence = row.confidence ? CONFIDENCE[row.confidence as keyof typeof CONFIDENCE] : undefined;
+              const check = deliveryCheck(row);
+              const grn = grnOf(row, common);
+              const fields = row.ticked && !done && (needsFields(row.grn_category) || (opened.has(id) && Boolean(grn.grn_category)));
+              const place = row.place.trim() || commonPlace.trim();
               return (
-                <tr key={row.line.id} className={row.ticked ? "" : "off"}>
-                  <td><input type="checkbox" aria-label={`Пришло: ${itemTitle(row.line)}`} checked={row.ticked} disabled={busy || done} onChange={(event) => edit(row.line.id, { ticked: event.target.checked })} /></td>
-                  <td className="name">{itemTitle(row.line)}</td>
-                  <td>{row.line.order_number ?? ""}</td>
-                  <td className="num">{row.line.ordered_quantity} {row.line.unit}</td>
-                  {upd && <td className="upd-found">
-                    {confidence ? <StatusChip tone={confidence.tone} title={confidence.title}>{confidence.label}</StatusChip> : <span className="muted">нет в УПД</span>}
-                    {(row.shares ?? []).length > 0 && <small className="muted"> строка УПД {(row.shares ?? []).map((share) => share.index + 1).join(", ")}</small>}
-                    {(row.warnings ?? []).map((text) => <small key={text} className="tone-warn upd-warning">{text}</small>)}
-                    {!done && row.ticked && shortOf(row) &&<small className="tone-warn upd-warning">недовоз {shortOf(row)} {row.line.unit} → дозавоз</small>}
-                  </td>}
-                  <td><input type="number" min="0.000001" step="any" className="qty" placeholder="как заказано" aria-label={`По УПД: ${itemTitle(row.line)}`} value={row.document} disabled={locked} onChange={(event) => edit(row.line.id, { document: event.target.value })} /></td>
-                  <td><input type="number" min="0.000001" step="any" className="qty" placeholder="как по УПД" aria-label={`Факт: ${itemTitle(row.line)}`} value={row.fact} disabled={locked} onChange={(event) => edit(row.line.id, { fact: event.target.value })} /></td>
-                  <td><input className="place" placeholder={commonPlace || "1F4"} aria-label={`Место: ${itemTitle(row.line)}`} value={row.place} disabled={locked} onChange={(event) => edit(row.line.id, { place: event.target.value })} /></td>
-                  <td className="deviation">
-                    <select aria-label={`Отклонение: ${itemTitle(row.line)}`} value={row.deviation} disabled={locked} onChange={(event) => {
-                      const deviation = event.target.value as DeliveryDeviation;
-                      // Брак — по умолчанию вся строка (факт); приёмщик уменьшает до числа бракованных.
-                      edit(row.line.id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: deliveryFact(row) } : { deviation });
-                    }}>
-                      {DEVIATIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-                    </select>
-                    {row.deviation === "brak" && <label className="defect-qty">Кол-во брака<input type="number" min="0.000001" max={deliveryFact(row)} step="any" required className="qty" title={`Не больше факта: ${deliveryFact(row)} ${row.line.unit}`} aria-label={`Кол-во брака, ${row.line.unit}: ${itemTitle(row.line)}`} value={row.deviationQuantity} disabled={locked} onChange={(event) => edit(row.line.id, { deviationQuantity: event.target.value })} /><span>{row.line.unit}</span></label>}
-                    {row.deviation === "expired" && <input type="date" aria-label={`Срок годности: ${itemTitle(row.line)}`} value={row.expiry} disabled={locked} onChange={(event) => edit(row.line.id, { expiry: event.target.value })} />}
-                  </td>
-                  {done && <td className="num">{row.ticked ? (result?.grn ? <><strong>{result.grn}</strong> <QualityChip passport={result}/></> : <StatusChip status={result?.status} />) : ""}{result && Number(result.backorder_quantity) > 0 && <span className="delivery-short">недовоз {result.backorder_quantity} {result.unit} → дозавоз</span>}</td>}
-                </tr>
+                <Fragment key={id}>
+                  <tr className={[row.ticked ? "" : "off", id === highlight ? "hit" : "", id === badLine ? "bad" : ""].filter(Boolean).join(" ") || undefined}>
+                    <td className="pick"><input type="checkbox" aria-label={`Пришло: ${title}`} checked={row.ticked} disabled={lockedForm} onChange={(event) => edit(id, { ticked: event.target.checked })} /></td>
+                    <td className="name">{title}</td>
+                    <td className="nowrap" data-label="Заказ">{row.line.order_number ?? ""}</td>
+                    <td className="num" data-label="Ждём">{formatNumber(row.line.ordered_quantity)} {row.line.unit}</td>
+                    {upd && <td className="upd-found" data-label="Нашли">
+                      {confidence ? <StatusChip tone={confidence.tone} title={confidence.title}>{confidence.label}</StatusChip> : <span className="muted">нет в УПД</span>}
+                      {(row.shares ?? []).length > 0 && <small className="muted">строка УПД {(row.shares ?? []).map((share) => share.index + 1).join(", ")}</small>}
+                      {(row.warnings ?? []).map((text) => <small key={text} className="tone-warn">{text}</small>)}
+                    </td>}
+                    {done ? <>
+                      <td className="num" data-label="По УПД">{row.ticked ? formatNumber(documentOf(row)) : ""}</td>
+                      <td className="num" data-label="Факт">{row.ticked ? formatNumber(factOf(row)) : ""}</td>
+                    </> : <>
+                      <td className="num" data-label="По УПД">{row.ticked
+                        ? <PrefilledQuantity label={`По УПД: ${title}`} value={row.document} fallback={row.line.ordered_quantity} disabled={locked} onChange={(document) => edit(id, { document })} />
+                        : <input type="number" className="qty" aria-label={`По УПД: ${title}`} value="" readOnly disabled />}</td>
+                      <td className="num" data-label="Факт">{row.ticked
+                        ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} value={row.fact} fallback={documentOf(row)} disabled={locked} onChange={(fact) => edit(id, { fact })} />
+                        : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
+                    </>}
+                    <td id={`check-${id}`} data-label="Сверка" className={row.ticked && check.differs ? "mark rcv-warn" : "mark"}>{row.ticked ? check.text : "не пришло"}</td>
+                    {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
+                      <td className="cat" data-label="Категория">
+                        <select data-category={id} aria-label={`Категория ГРН: ${title}`} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
+                          onChange={(event) => edit(id, { grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: row.expiry_required ?? false })}>
+                          <option value="">{common.grn_category ? `как для всех · ${common.grn_category}` : "выберите"}</option><CategoryOptions />
+                        </select>
+                        {!needsFields(row.grn_category) && <button type="button" className="secondary small rcv-more" aria-label={`Проект и срок годности: ${title}`} title={grn.grn_category ? "Проект, срок годности" : "Сначала выберите категорию"} aria-expanded={fields} disabled={locked || !grn.grn_category} onClick={() => toggleFields(id)}>⋯</button>}
+                      </td>
+                      <td data-label="Место"><input className="place" placeholder={commonPlace || "1F4"} aria-label={`Место: ${title}`} value={row.place} disabled={locked} onChange={(event) => edit(id, { place: event.target.value })} /></td>
+                    </>}
+                    <td className="deviation" data-label="Отклонение">{done ? DEVIATIONS.find((item) => item.value === row.deviation)?.label : <>
+                      <select aria-label={`Отклонение: ${title}`} value={row.deviation} disabled={locked} onChange={(event) => {
+                        const deviation = event.target.value as DeliveryDeviation;
+                        // Брак — по умолчанию вся строка (факт); приёмщик уменьшает до числа бракованных.
+                        edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: factOf(row) } : { deviation });
+                      }}>
+                        {DEVIATIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                      </select>
+                      {row.deviation === "brak" && <label className="rcv-defect">брак<input type="number" min="0.000001" max={factOf(row)} step="any" required title={`Не больше факта: ${factOf(row)} ${row.line.unit}`} aria-label={`Кол-во брака, ${row.line.unit}: ${title}`} value={row.deviationQuantity} disabled={locked} onChange={(event) => edit(id, { deviationQuantity: event.target.value })} />{row.line.unit}</label>}
+                      {row.deviation === "expired" && <input type="date" required aria-label={`Срок годности: ${title}`} title="Истёкший срок годности" value={row.expiry} disabled={locked} onChange={(event) => edit(id, { expiry: event.target.value })} />}
+                      {(row.deviation === "brak" || row.deviation === "peresort" || row.deviation === "expired") && place && row.ticked && <small className="rcv-short">на полку не пойдёт</small>}
+                    </>}</td>
+                    {done && <td className="nowrap" data-label="ГРН">{row.ticked ? (result?.grn ? <><strong>{result.grn}</strong> <LineQuality line={result} /></> : <StatusChip status={result?.status} />) : ""}{result && Number(result.backorder_quantity) > 0 && <span className="rcv-short">недовоз {formatNumber(result.backorder_quantity)} {result.unit} → дозавоз</span>}</td>}
+                  </tr>
+                  {fields && <tr className="sub"><td colSpan={columns}><div role="group" aria-label={`Поля категории: ${title}`}><GrnFields hideCategory value={grn} disabled={busy} onChange={(next) => edit(id, next)} /></div></td></tr>}
+                </Fragment>
               );
             })}
           </tbody>
         </table>
-      </div>
-      {upd && updRows.length > 0 && <UpdRowsTable rows={updRows} lines={rows} disabled={busy || done}
-        onAssign={(row, target) => setRows((current) => reassignRow(current, row, target))} />}
-      {!done && rows.filter(row => row.ticked).map(row => <section className="grn-line" key={row.line.id} aria-label={`Категория: ${itemTitle(row.line)}`}>
-        <h3 className="grn-line-title">{itemTitle(row.line)}</h3><GrnFields value={row} disabled={busy} onChange={next => edit(row.line.id,next)}/>
-      </section>)}
-
-      {done && <ReceiptLabels lots={receiptLots(chosen.map((row) => results.get(row.line.id)))} />}
-      <div className="header-actions">
-        {!done && <button type="submit" className="primary small" disabled={busy || !chosen.length}>{busy ? "Проводим…" : `Провести поставку (${chosen.length} поз.)`}</button>}
-        <button type="button" className="secondary small" disabled={busy} onClick={onClose}>{done ? "Закрыть" : "Отмена"}</button>
-      </div>
+        {upd && updRows.length > 0 && <UpdRowsTable rows={updRows} lines={rows} disabled={lockedForm}
+          onAssign={(row, target) => { setEdited(true); setRows((current) => reassignRow(current, row, target)); }} />}
+        {done && <ReceiptLabels lots={receiptLots(chosen.map((row) => results.get(row.line.id)))} />}
+      </ReceivingFrame>
     </form>
   );
 }
@@ -368,7 +475,7 @@ function UpdRowsTable({ rows, lines, disabled, onAssign }: {
     <section className="upd-rows" aria-label="Строки УПД">
       <h3>Строки УПД</h3>
       <div className="table-wrap">
-        <table className="delivery-table">
+        <table className="rcv-table plain">
           <thead><tr><th>№</th><th>Наименование в УПД</th><th>Кол-во</th><th>Позиция приёмки</th></tr></thead>
           <tbody>
             {ordered.map((row) => {
@@ -426,6 +533,8 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const [error, setError] = useState("");
   const [empty, setEmpty] = useState("");
   const accepted = useRef(false);
+  const [dirty, setDirty] = useState(false);
+  const [confirm, confirmWindow] = useConfirm();
   const fileInput = useRef<HTMLInputElement>(null);
 
   async function propose(scan: WarehouseReceiptScan, pages: number, edo: boolean, warehouse?: string) {
@@ -453,34 +562,39 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const busy = scan.scanning || matching;
 
   return (
-    <PageWindow label="Принять по УПД" size="table" close={() => { if (!busy || accepted.current) onClose(); }}>
+    <PageWindow label="Принять по УПД" size="table" dirty={Boolean(delivery) && dirty} close={() => { if (!busy || accepted.current) onClose(); }}>
       {scan.agentDialogs()}
       {delivery ? (
         <DeliveryPanel key={`${delivery.scan.scan_file}:${delivery.proposal.warehouse}`} group={proposalGroup(delivery.proposal)} upd={delivery}
           onClose={onClose} onDone={(lines) => { accepted.current = true; onDone(lines); }}
-          onWarehouse={(warehouse) => void propose(delivery.scan, delivery.pages, delivery.edo, warehouse)} />
+          onDirty={setDirty}
+          onWarehouse={(warehouse) => void (async () => {
+            if (dirty && !await confirm({ title: `Открыть поставку на ${warehouse}?`, text: `Введённое по складу ${delivery.proposal.warehouse} не проведено — оно пропадёт.`, action: `Открыть ${warehouse}`, danger: true })) return;
+            void propose(delivery.scan, delivery.pages, delivery.edo, warehouse);
+          })()} />
       ) : (
-        <section className="panel delivery-panel upd-scan-step">
-          <div className="upd-head"><h2>Принять по УПД</h2>{group && <span className="upd-ids">{group.supplier} · {group.warehouse}</span>}</div>
-          <p className="page-sub">Отсканируйте УПД или выберите файл (PDF, фото, ЭДО XML/ZIP) — поставка из листа ожидания откроется сама.</p>
-          <ScanDeviceLine />
-          <div className="header-actions">
+        <section className="panel rcv-win">
+          <ReceivingFrame title="Принять по УПД" sub={group && `${group.supplier} · ${group.warehouse}`} close={() => { if (!busy) onClose(); }} error={error} foot={<>
+            <p className="rcv-foot-note" />
+            <button type="button" className="secondary" disabled={scan.scanning} onClick={onClose}>Отмена</button>
+            <button type="button" className={canScan ? "secondary" : "primary"} disabled={busy} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>
             {canScan && (scan.pages.length > 0
-              ? <button type="button" className="secondary" disabled={busy} onClick={() => void scan.fromScanner()}>+ Страница</button>
+              ? <button type="button" className="primary" disabled={busy} onClick={() => void scan.fromScanner()}>+ Страница</button>
               : <button type="button" className="primary" disabled={busy} onClick={() => void scan.fromScanner(true)}>Сканировать</button>)}
-            <button type="button" className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>
+          </>}>
+            <p className="page-sub">Отсканируйте УПД или выберите файл (PDF, фото, ЭДО XML/ZIP) — поставка из листа ожидания откроется сама.</p>
+            <ScanDeviceLine />
             <input ref={fileInput} type="file" hidden multiple aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
               onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) void scan.fromFiles(files); }} />
-            <button type="button" className="secondary" disabled={scan.scanning} onClick={onClose}>Отмена</button>
-          </div>
-          {(scan.statusText || matching) && <p className={`wr-scan-status${scan.error ? " error" : ""}`} role="status">
-            {matching ? "Ищу позиции в листе ожидания…" : scan.statusText}
-            {scan.status ? <> <a href="#" onClick={(event) => { event.preventDefault(); scan.cancel(); }}>Отменить</a></> : null}
-          </p>}
-          {error && <div className="error-banner" role="alert">{error}</div>}
-          {empty && <div className="warning-inline" role="status">{empty}</div>}
+            {(scan.statusText || matching) && <p className={`wr-scan-status${scan.error ? " error" : ""}`} role="status">
+              {matching ? "Ищу позиции в листе ожидания…" : scan.statusText}
+              {scan.status ? <> <a href="#" onClick={(event) => { event.preventDefault(); scan.cancel(); }}>Отменить</a></> : null}
+            </p>}
+            {empty && <div className="warning-inline" role="status">{empty}</div>}
+          </ReceivingFrame>
         </section>
       )}
+      {confirmWindow}
     </PageWindow>
   );
 }

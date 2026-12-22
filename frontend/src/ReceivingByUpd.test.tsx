@@ -88,6 +88,10 @@ it("a recognised УПД opens its supplier's delivery pre-filled: matched lines 
   expect(screen.getByLabelText("По УПД: PH-3 · Разъём PH")).toHaveValue(6);
   expect(screen.getByLabelText("Пришло: KK-7 · Клемма KK")).not.toBeChecked();
   expect(screen.getByLabelText("По УПД: KK-7 · Клемма KK")).toHaveValue(null);
+  // Факт — видимым числом: столько же, сколько по УПД.
+  expect(screen.getByLabelText("Факт: PH-3 · Разъём PH")).toHaveValue(6);
+  expect(screen.getByText("как в УПД")).toBeInTheDocument();
+  expect(screen.getByText("недовоз 4 шт → дозавоз")).toBeInTheDocument();
   expect(screen.getByText("по счёту")).toBeInTheDocument();
   expect(screen.getByText("по артикулу")).toBeInTheDocument();
   expect(screen.getByLabelText("УПД №")).toHaveValue("771");
@@ -98,7 +102,7 @@ it("a recognised УПД opens its supplier's delivery pre-filled: matched lines 
   const asked = calls.find((call) => call.path === "/api/receiving/upd/proposal");
   expect(asked?.body?.recognised).toEqual(scan.recognised);
   expect((asked?.body?.lines as unknown[]).length).toBe(3);
-  expect(screen.getByRole("button", { name: "Провести поставку (2 поз.)" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeEnabled();
 });
 
 it("unticked lines stay out, a changed quantity goes, the scan and its header go with «Провести поставку»", async () => {
@@ -113,10 +117,10 @@ it("unticked lines stay out, a changed quantity goes, the scan and its header go
   fireEvent.change(screen.getByLabelText("Факт: XH-2P · Разъём XH"), { target: { value: "9" } });
   fireEvent.change(screen.getByLabelText("Место для всех"), { target: { value: "1F4" } });
   // ГРН-23.11: категория у каждой отмеченной позиции, без подстановки по умолчанию.
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (1 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
   expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(false);
-  fireEvent.change(within(screen.getByRole("region", { name: "Категория: XH-2P · Разъём XH" })).getByLabelText("Категория ГРН"), { target: { value: "PPM" } });
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (1 поз.)" }));
+  fireEvent.change(screen.getByLabelText("Категория ГРН: XH-2P · Разъём XH"), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
 
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
   const sent = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!;
