@@ -806,6 +806,14 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     expect(press(old).markRows).toHaveLength(old.markRows.length);
     const moved = press(convertRules_(old));
     expect(moved.markRows).toHaveLength(old.markRows.length);
+    // Возврат после «По разъёмам» на переведённой карте: строки — те, что дали бы прежние правила, без «Б1» на трубке.
+    const six = { ...at(S, 6), markRows: [mark("Разъём В1", "Питание")] };
+    expect(withEndNames_({ ...press(convertRules_(six)), genRules: 6 }).markRows).toEqual(press(six).markRows);
+    expect(withEndNames_({ ...press(convertRules_({ ...at(S, 6), markRows: [] })), genRules: 6 }).markRows).toEqual(old.markRows);
+    // После перевода поправили только цель (`old` без неё): надпись возвращается, хоть строка уже про ветвь.
+    const auto = convertRules_({ ...at(S, 6), markRows: [mark("Разъём В1", "В1")] }), [row] = auto.markRows;
+    expect(withEndNames_({ ...auto, genRules: 6, markRows: [{ ...row, target: "Ветвь Б1", old: { text: row.old!.text } }] }).markRows).toEqual([mark("Ветвь В1", "В1")]);
+    expect(withEndNames_({ ...auto, genRules: 6, markRows: [{ ...row, target: "Жгут целиком", old: { text: row.old!.text } }] }).markRows).toEqual([mark("Жгут целиком", "В1")]);
     expect(moved.markRows.map((r) => r.text)).toEqual(expect.arrayContaining(["Б1", "Б2"]));
     // Надпись «В1» при цели «Б1» (карта переведена раньше): вторая трубка не появляется.
     const stale = { ...moved, markRows: moved.markRows.map((r) => ({ ...r, text: r.text.replace("Б", "В") })) };
@@ -855,12 +863,35 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
   it("окно перевода называет и смену меток на проводах", () => {
     const { D, S } = form("wire-marks");
     const rows = makeGen(D, at(S, 6)).rulesDiff_().filter((r) => /печатается/.test(r.what));
-    expect(rows.map((r) => r.what)).toEqual(["Надпись на метке — 1 метка (печатается на трубке)", expect.stringMatching(/^Маркировка проводов — \d+ (метка|метки|меток) \(печатается на проводе\)$/)]);
+    expect(rows.map((r) => r.what)).toEqual(["Надпись на метке — 1 метка (печатается на трубке)", "Маркировка проводов — 12 меток (печатается на проводе)"]);
+    // Число — то же, что разошлось в надписях операции печати двух сборок.
+    const texts = (s: GenState) => (makeGen(D, s).buildConfig() as { ops: Array<{ wireMarks?: boolean; markTexts?: string[] }> }).ops.find((op) => op.wireMarks && op.markTexts)!.markTexts!;
+    const [was, will] = [texts(at(S, 6)), texts(convertRules_(at(S, 6)))];
+    expect(will).toHaveLength(was.length);
+    expect(was.filter((text, i) => text !== will[i])).toHaveLength(12);
     expect(rows[1].before).toMatch(/В1\.\d/);
     expect(rows[1].after).toMatch(/Б1\.\d/);
     expect(rows[1].after).not.toMatch(/В1\.\d/);
     const own = makeGen(D, { ...at(S, 6), markRows: S.markRows.map((r) => ({ ...r, text: "Свой" })) }).rulesDiff_();
     expect(own.filter((r) => /печатается/.test(r.what))).toEqual([]);
+  });
+
+  it("окно перевода, лазер: считается то, что напечатает станок, — по партиям резки с лазером; своя надпись по всей длине не меняется", () => {
+    const { D, S } = form("wire-marks");
+    const laser = (more: Record<string, unknown>, crimpCut: boolean): GenState => ({ ...at(S, 6), crimpCutManual: true, crimpCut,
+      wireMarks: { enabled: true, kind: "laser", mat: "", len: "", dist: "", laser: { mode: "ends", ...more } } });
+    const line = (s: GenState) => makeGen(D, s).rulesDiff_().find((r) => /^Маркировка проводов/.test(r.what))?.what ?? "";
+    /** Надписи операций резки: по паре на каждую жилу партии. */
+    const prints = (s: GenState) => makeGen(D, s).getActiveOps().flatMap((op) => (op.laserMark ? (op.cutUnits || []).flatMap(() => [op.laserMark!.front, op.laserMark!.back]) : []));
+    const all = (s: GenState) => makeGen(D, s).wireMarkList_().rows.length * 2;
+    // Ручной обжим: лазер метит все 13 жил, надпись «В1.…» — на 12 местах; по всей длине печатается одна надпись, конца А.
+    expect([all(laser({}, false)), prints(laser({}, false)).length, prints(laser({}, false)).filter((text) => /В1/.test(text)).length]).toEqual([26, 26, 12]);
+    expect(line(laser({}, false))).toBe("Маркировка проводов — 12 меток (печатается на проводе)");
+    expect(line(laser({ mode: "full" }, false))).toBe("Маркировка проводов — 6 меток (печатается на проводе)");
+    expect(line(laser({ mode: "full", middle: "ЖГУТ-7" }, false))).toBe("");
+    // Обжим при резке: эти провода режет станок без лазера — надписи в таблице есть, на провод не печатаются.
+    expect([all(laser({}, true)), prints(laser({}, true)).length]).toEqual([26, 0]);
+    expect(line(laser({}, true))).toBe("");
   });
 
   it("«Б1» занято обозначением другого разъёма: разъём В1 зовётся ключом и в метке провода, и «По разъёмам» — два разъёма одинаково не печатаются", () => {
@@ -921,5 +952,10 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     expect(rulesFromConfig(S, { genRules: 3, endLetters: "АБ" })).toMatchObject({ genRules: 3, endLetters: "АБ" });
     expect(rulesFromConfig({ ...S, endLetters: END_LETTERS_AB_ }, { genRules: 6 })).not.toHaveProperty("endLetters");
     expect(rulesFromConfig(S, {})).toBe(S);
+    // «Вернуть прежние» на карте, родившейся с «А/Б» и сохранённой с меткой 3: буквы и метки не меняются.
+    const born = { ...at(S, 7), markRows: [newMarkRow({ target: "Разъём Б1", text: "Б1", qty: "1" })] };
+    const back = withEndNames_(rulesFromConfig(born, { genRules: 3, endLetters: "АБ" }));
+    expect(back.markRows).toEqual(born.markRows);
+    expect(endLettersAB_(back)).toBe(true);
   });
 });

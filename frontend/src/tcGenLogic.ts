@@ -555,9 +555,10 @@ function withSerialTemplate_(D: GenData, S: GenState): GenState {
  *  правилами карты («Разъём Б1» по правилам 7, прежние — «В1»), и карта, переведённая на новые правила, не печатает «В1»
  *  рядом с «Б1». Имя, которое носит разъём по чертежу (обозначение «Б1» / «В1» у любого конца), — не запасное: такая метка
  *  указывает на него и не переименовывается; занято новое имя — метка остаётся с прежним (markName_).
- *  Надпись метки (`text`, печатается на трубке) меняется только явным переводом карты (`convert`): имя конца, что подставила
- *  «По разъёмам», идёт следом; набранная надпись и позиция состава (`kit` — трубка с готовой надписью) — как есть. Перевод
- *  запоминает строку (`old`), и «Вернуть прежние» возвращает её до буквы — и ту, где «Б1» набрали руками. */
+ *  Надпись метки (`text`, печатается на трубке) меняется только явным переводом карты (`convert`) и возвратом: имя конца, что
+ *  подставила «По разъёмам», идёт следом; другая надпись и позиция состава (`kit` — трубка с готовой надписью) — как есть.
+ *  Перевод запоминает строку (`old`), и «Вернуть прежние» возвращает её до буквы — и ту, где «Б1» набрали до перевода руками;
+ *  у строки, добавленной уже после него, памяти нет — имя конца в ней возвращается к «В1», как его пишут прежние правила. */
 export function withEndNames_(S: GenState, ab = endLettersAB_(S), convert = false): GenState {
   if (!S.markRows?.length) return S;
   const real = new Set(S.endpoints.map((e) => (e.label || "").trim()).filter(Boolean));
@@ -570,9 +571,9 @@ export function withEndNames_(S: GenState, ab = endLettersAB_(S), convert = fals
     const { old, ...own } = row;
     if (!hit && !(ab ? convert : old)) return row;
     changed = true;
-    if (ab && convert) return { ...own, target, text: hit && !row.kit && row.text.trim() === hit[0] ? hit[1] : row.text, old: { target: row.target, text: row.text } };
-    if (!ab && old) return { ...own, ...old };
-    return { ...row, target };
+    const text = hit && !row.kit && row.text.trim() === hit[0] ? hit[1] : row.text;
+    if (ab && convert) return { ...own, target, text, old: { target: row.target, text: row.text } };
+    return ab ? { ...row, target } : { ...own, target, text, ...old };
   });
   return changed ? { ...S, markRows } : S;
 }
@@ -4873,6 +4874,16 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     });
     return { rows, skipped };
   }
+  /** Что напечатают на проводах — по операциям сборки: трубка и лента маркиратора — `markTexts`, лазер — надписи партий резки, где
+   *  он есть (обжим при резке, хвосты и кабели в оболочке он не метит), по одной на печать. */
+  function wirePrints_(): string[] {
+    return getActiveOps().flatMap((op) => {
+      if (op.wireMarks && op.markTexts) return op.markTexts;
+      const laser = op.laserMark;
+      if (!laser || (op.type !== "cutWire" && op.type !== "cutWireStrip")) return [];
+      return (op.cutUnits || []).flatMap(() => (laser.mode === "full" ? [laser.middle] : [laser.front, laser.back])).filter(Boolean);
+    });
+  }
   /** Трубки под маркировку проводов: позиции состава, затем БД.МАТ (без повторов). */
   function wireMarkTubeOptions_(): string[] {
     // Позиции состава с готовой надписью («Маркировка "5" 4/2мм») — трубки под один разъём, а не под провода: не берём.
@@ -6762,18 +6773,19 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const letterRows: RulesChange[] = lettersBefore === lettersAfter ? [] : [{ what: "Буквы концов провода в подписях",
       before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters", paths: ["endLetters", ...letterPaths] }];
     // Надпись метки — то, что напечатают на трубке: своей строкой, а не внутри «букв концов» (`path` пустой — место в них уже названо).
-    const printed = (title: string, where: string, pairs: Array<[string, string]>) => {
-      const n = pairs.length, list = (at: 0 | 1) => { const all = [...new Set(pairs.map((pair) => pair[at]))]; return `${all.slice(0, 6).join(", ")}${all.length > 6 ? ` … ещё ${all.length - 6}` : ""}`; };
-      if (n) letterRows.push({ what: `${title} — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на ${where})`, before: list(0), after: list(1), path: "" });
+    const printed = (title: string, where: string, n: number, was: string[], will: string[]) => {
+      const list = (texts: string[]) => { const all = [...new Set(texts)]; return `${all.slice(0, 6).join(", ")}${all.length > 6 ? ` … ещё ${all.length - 6}` : ""}`; };
+      if (n) letterRows.push({ what: `${title} — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на ${where})`, before: list(was), after: list(will), path: "" });
     };
-    if (letterRows.length && S.mark) printed("Надпись на метке", "трубке", converted.markRows.flatMap((row, i): Array<[string, string]> => (row.text !== S.markRows[i].text ? [[S.markRows[i].text.trim(), row.text]] : [])));
+    if (letterRows.length && S.mark) {
+      const at = S.markRows.flatMap((row, i) => (row.text !== converted.markRows[i].text ? [i] : []));
+      printed("Надпись на метке", "трубке", at.length, at.map((i) => S.markRows[i].text.trim()), at.map((i) => converted.markRows[i].text));
+    }
     // Метки на проводах берут надпись метки разъёма («XS1.1 to В1.2»): её смена печатается и на проводе.
     if (letterRows.length) {
-      const now = new Map(next.wireMarkList_().rows.map((row) => [row.key, row])), full = wireMarkKindOf(S.wireMarks) === "laser" && S.wireMarks?.laser?.mode === "full";
-      printed("Маркировка проводов", "проводе", wireMarkList_().rows.flatMap((row): Array<[string, string]> => {
-        const other = now.get(row.key);
-        return other ? ([[row.textA, other.textA], ...(full ? [] : [[row.textB, other.textB]])] as Array<[string, string]>).filter(([was, will]) => was !== will) : [];
-      }));
+      const less = (a: string[], b: string[]) => { const rest = [...b]; return a.filter((text) => { const i = rest.indexOf(text); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
+      const was = wirePrints_(), will = next.wirePrints_(), gone = less(was, will), came = less(will, was);
+      printed("Маркировка проводов", "проводе", gone.length, gone, came);
     }
     const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
       ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
@@ -6866,7 +6878,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     endName_, fieldText_, coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
-    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
+    wireMarkList_, wirePrints_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе имя А1/В1, по правилам 7 — А1/Б1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {

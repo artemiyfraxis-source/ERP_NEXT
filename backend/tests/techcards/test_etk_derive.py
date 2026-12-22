@@ -226,7 +226,7 @@ def test_hashes_are_stable_and_follow_every_part():
 # ── The journal reads in Russian (walkthrough 21.12.2026, TC-07): what is compared did not change, how it reads did ──
 
 from app.modules.techcards.etk_derive import (  # noqa: E402
-    NORM_UPDATES_KEY, comparable_document, issued_document_changes, seconds_text,
+    FORM_STATE_KEY, NORM_UPDATES_KEY, comparable_document, issued_document_changes, seconds_text,
 )
 
 
@@ -323,6 +323,18 @@ def test_header_seconds_alone_count_only_where_a_reference_norm_was_brought():
 ])
 def test_seconds_in_russian_units(value, shown):
     assert seconds_text(value) == shown
+
+
+def test_the_form_snapshot_with_remembered_marks_never_makes_a_revision():
+    """`gen_state` is dropped by `comparable_document` (`config.pop(FORM_STATE_KEY)`): the marks a form remembers from before
+    «Перевести» / «Вернуть прежние» (`markRows[].old`, #1569) live there and change nothing of an issued card."""
+    old, new = _coax_pair()
+    row = {"target": "Разъём В1 (XHP-2)", "text": "В1"}
+    old["build_config"] = {**old["build_config"], FORM_STATE_KEY: {"v": 1, "S": {"markRows": [row]}}}
+    new["build_config"] = {**old["build_config"], FORM_STATE_KEY: {"v": 1, "S": {"markRows": [{**row, "old": dict(row)}]}}}
+
+    assert comparable_document(new) == comparable_document(old)
+    assert issued_document_changes(old, new) == []
 
 
 def test_the_generator_ignores_the_refresh_note_of_reference_norms():

@@ -1039,7 +1039,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const note = !found?.design ? "У позиции нет чертежа жгута." : rows.length ? "" : "В чертеже жгута нет обозначений разъёмов и маркировки проводов.";
       setMarkDrawing({ busy: false, note });
       // Карта с «А/Б»: цель строки — как её назовёт сборка («Разъём Б1»), надпись — как в чертеже.
-      if (rows.length) update((current) => { const next = { ...current, markRows: mergeMarkRows(current.markRows, rows) }; return endLettersAB_(next) ? withEndNames_(next) : next; });
+      // Имя сначала, слияние потом: та же строка второй раз не дописывается.
+      if (rows.length) update((current) => {
+        const own = endLettersAB_(current) ? newMarkRows_(current.markRows, withEndNames_({ ...current, markRows: rows }).markRows, genRef.current.markConnectors_()) : rows;
+        return { ...current, markRows: mergeMarkRows(current.markRows, own) };
+      });
     } catch (reason) {
       setMarkDrawing({ busy: false, note: reason instanceof Error ? reason.message : "Чертёж жгута не прочитан" });
     }
@@ -1842,13 +1846,17 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const formCheck = manualTab ? null : gen.validate();
   // Правила генератора (1462): выданная карта сама их не меняет. Карта по прежним правилам — тихая строка с «Перевести на
   // новые…»: окно с полным списком изменений; перевод до сохранения — обратимый («Вернуть прежние»).
-  const savedRules = Number((card.document?.build_config as { genRules?: unknown } | undefined)?.genRules) || 0;
+  const savedConfig = card.document?.build_config as { genRules?: unknown; endLetters?: unknown } | undefined;
+  const savedRules = Number(savedConfig?.genRules) || 0;
+  // Без INS_TUT_long сборка пишет метку 3 и новой карте: после сохранения в карте то же, что соберёт форма, — переводить и
+  // возвращать нечего.
+  const asSaved = !!formCheck && !formCheck.error && (Number(formCheck.cfg.genRules) || 0) === savedRules && formCheck.cfg.endLetters === savedConfig?.endLetters;
   const rulesTab = !manualTab && (S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config;
   const oldRules = rulesTab && rulesChange;
-  const switchedUnsaved = rulesTab && !gen.rulesBehind_() && savedRules < GEN_RULES_;
+  const switchedUnsaved = rulesTab && !gen.rulesBehind_() && savedRules < GEN_RULES_ && !asSaved;
   const rulesLine = oldRules ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта собрана по прежним правилам генератора · <button type="button" className="link-button" onClick={() => setRulesAsk(true)}>Перевести на новые…</button></div>
     : switchedUnsaved ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта переведена на новые правила генератора — не сохранено · <button type="button" className="link-button"
-      onClick={() => update((current) => { const next = { ...current }; if (savedRules) next.genRules = savedRules; else delete next.genRules; return withEndNames_(next); })}>Вернуть прежние</button></div> : null;
+      onClick={() => update((current) => withEndNames_(rulesFromConfig(current, card.document?.build_config)))}>Вернуть прежние</button></div> : null;
   const previewOps = (previewCard?.document?.operations as Array<Record<string, unknown>> | undefined) ?? [];
   // Предупреждения сервера в собранной из формы ЭТК: без принятия выпуск сервер не пропустит.
   const previewShown = !!previewCard && (manualTab ? step === "check" : !formCheck?.error);
