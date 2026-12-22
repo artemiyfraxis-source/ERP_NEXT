@@ -172,6 +172,8 @@ def database(tmp_path, monkeypatch):
         Base.metadata.tables["techcard_partner_projects"].create(connection)
         # 0265: КБ exclusions — the kitset repository reads the card joined with them (empty here: no exclusions then).
         Base.metadata.tables["techcard_kit_exclusions"].create(connection)
+        # 0129: ТД issues — the project card reads what holds the project from being deleted (empty here: none then).
+        Base.metadata.tables["td_issues"].create(connection)
     sessions =sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)

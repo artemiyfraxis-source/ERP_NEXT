@@ -4,6 +4,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { EMPTY, formatDay, formatMoment, formatNumber, plural } from "./format";
 import { MachineSpeedReport } from "./MachineSpeedReport";
 import { openPlace } from "./navigation";
+import { LoadFailure } from "./PlanLoadStates";
 import { PageWindow } from "./PageWindow";
 import { CountedSince } from "./CountedSince";
 import { normFactApi, type NormFactFact, type NormFactOperator, type NormFactReport, type NormFactTemplate } from "./normFactApi";
@@ -93,6 +94,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
   const [period, setPeriod] = useState(() => lastDays(60));
   const [report, setReport] = useState<NormFactReport | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [drill, setDrill] = useState<Drill | null>(null);
 
   useEffect(() => {
@@ -104,7 +106,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
       .then((loaded) => { if (live) setReport(loaded); })
       .catch((reason) => { if (live) setError(failureText(reason, "Отчёт «Норма и факт» не загружен")); });
     return () => { live = false; };
-  }, [period.from, period.to]);
+  }, [period.from, period.to, attempt]);
 
   const slow = report?.thresholds.slow ?? 1.25;
   const fast = report?.thresholds.fast ?? 0.8;
@@ -170,7 +172,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
         <li><span className="nf-few">мало данных</span> — меньше {minFacts} фактов, без предложения</li>
       </ul>
     </div>
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <LoadFailure text={error} onRetry={() => setAttempt((count) => count + 1)} />}
     {!report && !error && <div className="empty">Загрузка…</div>}
     {report && !report.facts.length && <div className="empty">За {label} фактов нет. Фактов пока мало — отчёт наполнится, когда монтажники отмечают начало и сдачу работы.</div>}
     {report && report.facts.length > 0 && <>

@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  failureText,
   productionApi,
   productionPlanApi,
   type Principal,
+  type ProductionAbsence,
   type ProductionOperator,
+  type ProductionShift,
   type ProductionPlanResult,
   type ProductionPlanRow,
   type ProductionTask,
@@ -12,14 +15,15 @@ import { canAct, canSee, openPlace } from "./navigation";
 import { MachineLoadGrid } from "./MachineLoad";
 import { PeopleLoadGrid } from "./PeopleLoad";
 import { PlanBaseline } from "./PlanBaseline";
+import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
 import { EMPTY, formatDate, formatDayMonth } from "./format";
 import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
-import { PlanLoadSheet, periodWords, type SheetMark } from "./PlanLoadSheet";
+import { PlanLoadSheet, periodWords, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
 import { addDays, shopToday, weekdayOf } from "./serverTime";
-import { CalendarNotice, NO_CALENDAR, readShopCalendar, type ShopCalendar } from "./shopCalendar";
+import { CALENDAR_STALE } from "./shopCalendar";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -27,6 +31,11 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 
 const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+// Лист плана — только даты: без календаря он рисуется, с предупреждением. Сеткам людей и станков нужна смена: пока
+// календарь ни разу не пришёл, по смене по умолчанию их не рисуем — часы были бы неверны.
+const CALENDAR_FAILED = "Календарь не загружен — отсутствия и праздники не показаны";
+const SHIFT_UNKNOWN = "Календарь не загружен — смена, отсутствия и праздники неизвестны";
+const NOTHING_UNREAD: ReadonlySet<string> = new Set();
 
 export function ProductionPlanPage({ principal, openProjectCard }: {
   principal: Principal;
@@ -34,49 +43,76 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   openProjectCard?: (project: string) => void;
 }) {
   const [data, setData] = useState(emptyPlan);
-  // null — календарь ещё не пришёл: часы людей и станков по смене по умолчанию не считаем.
-  const [calendar, setCalendar] = useState<ShopCalendar | null>(null);
-  const [calendarFailed, setCalendarFailed] = useState(false);
-  const { holidays, absences, shift } = calendar ?? NO_CALENDAR;
+  const [holidays, setHolidays] = useState<string[]>([]);
+  const [shift, setShift] = useState<ProductionShift | undefined>(undefined);
+  const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
   const [tasks, setTasks] = useState<ProductionTask[]>([]);
   const [operators, setOperators] = useState<ProductionOperator[]>([]);
   const [loadError, setLoadError] = useState("");
   const [week, setWeek] = useState(0);
-    const [loaded, setLoaded] = useState(false);
+  // `loaded` — план хоть раз получен: без него лист не рисуется и «проектов нет» не говорит (критика 22.12, P2).
+  const [loaded, setLoaded] = useState(false);
+  const [planFailure, setPlanFailure] = useState("");
+  const [peopleLoaded, setPeopleLoaded] = useState(false);
+  // Пока календарь не ответил, загрузка людей не рисуется: без отсутствий отпускник выглядел бы свободным.
+  const [calendar, setCalendar] = useState<"loading" | "ready" | "stale" | "failed">("loading");
+  // Запись прошла, а перечитать план не вышло: что записано и какие ячейки показаны из записи.
+  const [written, setWritten] = useState("");
+  const [unread, setUnread] = useState(NOTHING_UNREAD);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showDowntime, setShowDowntime] = useState(false);
   const canEdit = canAct(principal, "production");
 
-  const calendarSeq = useRef(0);
-  async function loadCalendar() {
-    const seq = ++calendarSeq.current;
-    const result = await readShopCalendar();
-    if (seq !== calendarSeq.current) return;
-    setCalendarFailed(!result);
-    if (result) setCalendar(result);
-  }
-
   async function reload() {
     setError("");
-    void loadCalendar();
+    setPlanFailure("");
     try {
-      const result = await productionPlanApi.load();
-      setData(result);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Производственный план не загружен");
-    } finally {
+      setData(await productionPlanApi.load());
       setLoaded(true);
+      setWritten("");
+      setUnread(NOTHING_UNREAD);
+      return true;
+    } catch (reason) {
+      setPlanFailure(failureText(reason, "Производственный план не загружен"));
+      return false;
     }
   }
 
-  useEffect(() => {
-    void reload();
+  function loadCalendar() {
+    // Календарь только затеняет шкалу и даёт отсутствия: без него план работает.
+    productionApi.calendar()
+      .then((result) => { setHolidays(result.holidays ?? []); setAbsences(result.absences ?? []); setShift(result.shift); setCalendar("ready"); })
+      // Однажды полученный календарь остаётся на экране: повторный отказ его не стирает.
+      // и экран говорит, что он прежний.
+      .catch(() => setCalendar((current) => current === "ready" || current === "stale" ? "stale" : "failed"));
+  }
+
+  function loadPeople() {
+    setLoadError("");
     // Загрузка по людям — из заданий «Ресурсного планирования»; без доступа к ним блок говорит об этом.
     Promise.all([productionApi.list(), productionApi.operators()])
-      .then(([taskResult, operatorResult]) => { setTasks(taskResult.tasks ?? []); setOperators(operatorResult.operators ?? []); })
-      .catch((reason) => setLoadError(reason instanceof Error ? reason.message : "Задания не загружены"));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+      .then(([taskResult, operatorResult]) => { setTasks(taskResult.tasks ?? []); setOperators(operatorResult.operators ?? []); setPeopleLoaded(true); })
+      .catch((reason) => setLoadError(failureText(reason, "Задания не загружены")));
+  }
+
+  function loadAll() {
+    void reload();
+    loadCalendar();
+    loadPeople();
+  }
+
+  // «Повторить» в блоках людей и станков: им нужны и задания, и календарь (отсутствия, праздники, смена).
+  function loadShop() {
+    loadPeople();
+    loadCalendar();
+  }
+
+  const calendarFailure = calendar === "failed" || calendar === "stale"
+    ? <LoadFailure text={calendar === "stale" ? CALENDAR_STALE : CALENDAR_FAILED} onRetry={loadCalendar} /> : null;
+  const shiftUnknown = calendar === "failed" ? <LoadFailure text={SHIFT_UNKNOWN} onRetry={loadCalendar} /> : null;
+
+  useEffect(loadAll, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sheetSpan = useMemo(() => {
     // Календарь листа: сегодня −7 … +60 дней; сервер присылает границы, без них считаем сами.
@@ -106,8 +142,12 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     setBusy(true);
     setError("");
     try {
-      await productionPlanApi.addEvent(payload);
-      await reload();
+      const answer = await productionPlanApi.addEvent(payload);
+      if (!(await reload())) {
+        setData((current) => ({ ...current, rows: withWritten(current.rows, payload, answer?.event) }));
+        setUnread((current) => new Set([...current, ...writtenKeys(payload)]));
+        setWritten(payload.kind === "deadline" ? "Дедлайн записан" : "Отметка записана");
+      }
     } catch (reason) {
       if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
@@ -132,16 +172,17 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       {activeCount > 0 && <span className="page-count" title="Проектов в плане, без отгруженных и закрытых">{activeCount}</span>}
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {calendarFailed && <CalendarNotice calendar={calendar} without="загрузку людей и станков не посчитать" retry={() => void loadCalendar()} />}
 
     <section className="panel plan-projects zg-panel" aria-label="Загрузка цеха">
       <div className="plan-section-head"><h2>Загрузка цеха</h2>
         <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[weekdayOf(sheetSpan.today)]} {formatDayMonth(sheetSpan.today)}</span></div>
-      {!loaded ? <div className="empty">Загрузка…</div>
+      {planFailure && <LoadFailure text={written ? `${written}, но план не перечитан` : loaded ? `${planFailure}. Показаны прежние данные.` : planFailure} onRetry={loadAll} />}
+      {loaded && calendarFailure}
+      {!loaded ? !planFailure && <LoadSkeleton rows={6} />
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
-          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy}
-          onStatusChanged={() => void reload()} onMark={addMark}
+          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread}
+          onStatusChanged={() => void reload().then((read) => { if (!read) setWritten("Изменение записано"); })} onMark={addMark}
           onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
           onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}
     </section>
@@ -153,22 +194,22 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         {unassigned.operations > 0 && <span className="plan-tag soon">Без исполнителя: {unassigned.operations} опер. в {unassigned.tasks} зад. — назначить в «Ресурсном планировании»</span>}
       </div>
       {loadError
-        ? <div className="empty">Загрузка людей недоступна: {loadError}</div>
-        : !calendar ? <div className="empty">{calendarFailed ? "Календарь цеха не загружен" : "Загрузка…"}</div>
-        : <PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} />}
+        ? <LoadFailure text={`Загрузка людей недоступна: ${loadError}`} onRetry={loadShop} />
+        : !peopleLoaded || calendar === "loading" ? <LoadSkeleton />
+        : shiftUnknown ?? <>{calendarFailure}<PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} /></>}
     </section>
 
     <section className="panel plan-load" aria-label="Загрузка станков">
       <div className="plan-section-head"><h2>Загрузка станков</h2></div>
       {loadError
-        ? <div className="empty">Загрузка станков недоступна: {loadError}</div>
-        : !calendar ? <div className="empty">{calendarFailed ? "Календарь цеха не загружен" : "Загрузка…"}</div>
-        : <MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} />}
+        ? <LoadFailure text={`Загрузка станков недоступна: ${loadError}`} onRetry={loadShop} />
+        : calendar === "loading" ? <LoadSkeleton />
+        : shiftUnknown ?? <>{calendarFailure}<MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} /></>}
     </section>
 
     {canSee(principal, "production") && <section className="panel plan-load" aria-label="Загрузка в нормочасах">
       <div className="plan-section-head"><h2>Загрузка в нормочасах</h2></div>
-      <ShopWorkloadView />
+      <ShopWorkloadView openProject={openProjectCard} />
     </section>}
 
     {canSee(principal, "production") && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}

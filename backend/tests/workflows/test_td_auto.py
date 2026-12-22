@@ -7,14 +7,14 @@ from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.techcards import td_backfill
-from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.td_issues import TdIssue, parse_input
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.shared.clock import shop_now
@@ -193,6 +193,44 @@ def test_a_failing_kit_never_breaks_issuing_the_etk(env, monkeypatch):
     assert _issues(client, issued) == []
     with sessions() as session:
         assert session.scalars(select(TdIssueRow)).all() == []
+
+
+def _changed_meanwhile(monkeypatch) -> None:
+    """Another window saves the card between this command's read and its save: the row's version has moved on."""
+    save, cards = SqlAlchemyTechcardRepository.save, ProjectTechcardRow.__table__
+
+    def save_after_another_window(self, card):
+        self.session.execute(update(cards).where(cards.c.id == card.id).values(version=card.version + 7))
+        save(self, card)
+
+    monkeypatch.setattr(SqlAlchemyTechcardRepository, "save", save_after_another_window)
+
+
+def test_a_card_changed_meanwhile_is_a_conflict_not_a_failure_of_the_kit(env, monkeypatch):
+    """Two people on one issued ETK: the kit's own safety net must not swallow the conflict of the card, or the second
+    person gets a server error instead of «изменена»."""
+    client, _sessions = env
+    issued = _issue_etk(client, _card(client))
+    _changed_meanwhile(monkeypatch)
+
+    late = client.put(f"/api/techcards/projects/{issued['id']}/etk",
+                      json={"version": issued["version"], "document": _document(changed=True)})
+
+    assert late.status_code == 409 and "изменена конкурентно" in late.json()["detail"]
+    monkeypatch.undo()
+    assert client.get(f"/api/techcards/projects/{issued['id']}").json()["revision"] == 1
+    assert len(_issues(client, issued)) == 1
+
+
+def test_a_card_edited_during_the_automatic_refresh_is_skipped_not_failed(base, monkeypatch):  # noqa: F811
+    _store(base, _derive(base))
+    _settle(base)
+    _set_depth(base, "0,9")
+    _changed_meanwhile(monkeypatch)
+
+    report = run_refresh(base, now=T1)
+
+    assert (report.count("skipped"), report.count("failed"), report.count("revised")) == (1, 0, 0)
 
 
 def test_staff_signatories_blank_the_normcontroller_who_is_also_the_developer(env):

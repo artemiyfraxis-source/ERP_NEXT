@@ -493,7 +493,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                   onClick={(event) => { event.stopPropagation(); setOffBookAt(offBookAt?.key === key ? null : { key, anchor: event.currentTarget }); }}
                   aria-expanded={offBookAt?.key === key} aria-label={`Есть, не заведено: ${label}`}>Есть, не заведено…</button>
                 : null}</td>
-              <td className="kit-act">
+              <ActCell>
                 <CardMenu items={items} label={row.item.name} />
                 {offBookAt?.key === key && offBookAt.anchor.isConnected && (() => {
                   const bulk = bulkOf(row);
@@ -501,7 +501,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                     scope={bulk.kbs.length > 1 ? `по ${bulk.kbs.length} КБ` : undefined} busy={busy} onCancel={() => setOffBookAt(null)}
                     onConfirm={(quantity) => { setOffBookAt(null); setFocusKey(key); run(() => bindPosition(project, bulk, [], true, quantity)); }} />;
                 })()}
-              </td>
+              </ActCell>
             </tr>
             {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}><div className="kit-detail">
               {picker.kind === "lot"
@@ -548,6 +548,42 @@ function PickedCell({ item }: { item: FulfillmentFoundItem }) {
   return <td className={`mono kit-picked${item.substitute ? " is-sub" : ""}`} data-label="Набрано" title={title || undefined}>
     {articles.length > 0 && <span className="kit-picked-in">{item.substitute && <span className="kit-sub">замена</span>}
       <span className="kit-picked-art">{articles[0]}</span>{articles.length > 1 && <span className="kit-picked-more"> +{articles.length - 1}</span>}</span>}</td>;
+}
+
+/** Меню «⋯» строки поверх таблицы (снимок владельца 22.12: пункты закрывали кнопки «Берём» строк ниже). Ячейки «⋯» и
+    «Берём» закреплены с одним z-index, поэтому нижние строки рисовались поверх меню — ячейка с открытым меню помечается
+    `data-menu-open` и поднимается. Сам список — `position: fixed` у кнопки: рамка таблицы с прокруткой его не режет; не
+    входит вниз — открывается вверх. Кнопку прокрутили за рамку — список скрыт вместе с ней (фокус остаётся). */
+function ActCell({ children }: { children: React.ReactNode }) {
+  const cell = useRef<HTMLTableCellElement>(null);
+  useEffect(() => {
+    const td = cell.current;
+    if (!td) return;
+    const place = () => {
+      const list = td.querySelector<HTMLElement>(".board-menu-list");
+      td.toggleAttribute("data-menu-open", Boolean(list));
+      const button = td.querySelector(".board-menu-btn");
+      if (!list || !button) return;
+      const at = button.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = list;
+      const below = at.bottom + 4;
+      const above = at.top - 4 - height;
+      const top = below + height <= window.innerHeight - 8 ? below : above >= 8 ? above : Math.max(8, window.innerHeight - 8 - height);
+      list.style.top = `${top}px`;
+      list.style.left = `${Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8))}px`;
+      const frame = td.closest(".table-wrap")?.getBoundingClientRect();
+      const head = td.closest("table")?.tHead?.getBoundingClientRect();
+      // Без рамки с высотой (телефон прокручивает окно, а не таблицу) прятать нечего.
+      list.style.clipPath = frame && frame.height > 0 && (at.bottom <= (head?.bottom ?? frame.top) || at.top >= frame.bottom) ? "inset(50%)" : "";
+    };
+    const observer = new MutationObserver(place);
+    observer.observe(td, { childList: true, subtree: true });
+    const moved = () => { if (td.hasAttribute("data-menu-open")) place(); };
+    window.addEventListener("resize", moved);
+    window.addEventListener("scroll", moved, true);
+    return () => { observer.disconnect(); window.removeEventListener("resize", moved); window.removeEventListener("scroll", moved, true); };
+  }, []);
+  return <td ref={cell} className="kit-act">{children}</td>;
 }
 
 function FragmentRow({ children }: { children: React.ReactNode }) {

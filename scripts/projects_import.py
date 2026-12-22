@@ -547,12 +547,13 @@ def sync_shipped(shop_grid: list[list[str]], state, actor, now, only: set[str] |
     """Отгруженное по листу цеха — в базу. Полностью отгруженные проекты уходят (владелец 29.09: отгруженное не
     нужно): набор каскадом, как «Удалить проект» в карточке, без набора — строка реестра. Частичные отгрузки —
     в готовую продукцию «отгружено до ERP», если КБ у проекта одна (у нескольких не угадать, какая уехала).
-    Проект, у которого в ERP уже есть своё движение готовой продукции или отправка, не трогается. Повтор ничего
-    не меняет. only — только эти проекты (`normalize_project_number`). → (что сделано, что не перенесено)."""
+    Проект, у которого в ERP уже есть своё движение готовой продукции, отправка или выданные ЭТК (их хранят), не
+    трогается. Повтор ничего не меняет. only — только эти проекты (`normalize_project_number`).
+    → (что сделано, что не перенесено)."""
     from app.modules.production.plan import normalize_project_number as key
     from app.modules.production.plan_application import ReplacePlanProjectsCommand, replace_plan_projects
     from app.modules.shipping.application import DropProjectCommand, ShipBeforeErpCommand, drop_project, ship_before_erp
-    from app.workflows.project_kitset import delete_kitset
+    from app.workflows.project_kitset import KitsetHeld, delete_kitset
 
     sheet = shop_rows(shop_grid)
     shipped = shipped_projects(sheet)
@@ -575,8 +576,13 @@ def sync_shipped(shop_grid: list[list[str]], state, actor, now, only: set[str] |
         if key(project) in in_erp:
             skipped.append(f"{project}: отгружен по листу цеха, но в ERP уже есть приёмка или отправка — не удаляю")
             continue
-        delete_kitset(project, actor, now, state.techcards_uow_factory, state.production_uow_factory,
-                      state.shipping_uow_factory)
+        try:
+            delete_kitset(project, actor, now, state.techcards_uow_factory, state.production_uow_factory,
+                          state.shipping_uow_factory)
+        except KitsetHeld as error:
+            in_erp.add(key(project))  # остаётся целиком: и строка реестра, и готовая продукция
+            skipped.append(f"{project}: отгружен по листу цеха — не удаляю. {error}")
+            continue
         done.append(f"{project}: отгружен по листу цеха — убран из ERP")
     # Готовая продукция без движения, оставшаяся без карточки, — тоже прочь (`shipGpDropProject_`).
     for k in sorted(shipped - in_erp - {key(p) for p in kitsets}):
