@@ -2095,6 +2095,10 @@ def _builder_marks() -> list[str]:
     return list(BUILDER_MARKS)
 
 
+def test_every_mark_the_builder_fills_is_in_the_one_list():
+    assert set(_builder_marks()) >= {"‹шаг›", "‹провода›", "‹температура усадки материала›", "[L КД]", "{{LENGTH}}", "{{WIRE_NAME}}", "{{ДОПУСК}}"}
+
+
 @pytest.mark.parametrize("mark", _builder_marks())
 @pytest.mark.parametrize("field", ["text", "tolerance"])
 def test_a_mark_shown_as_it_stands_is_the_builders_place(mark, field):
@@ -2179,6 +2183,7 @@ def test_a_renamed_template_is_named_by_the_window_and_the_revision(letters_api)
 def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, sessions):
     """The text reads as the template, the time is of an older build: the tick (a retry after a lost answer, too) keeps the
     hand edit — what else changes is named only by the window."""
+    from app.modules.techcards.etk_live import template_version
     from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
     from tests.techcards.test_new_operation_api import _seed
     _seed(letters_api, [_strip_template()])
@@ -2193,7 +2198,12 @@ def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, 
         saved = _try_steps(letters_api, kept, "Зачистить конец В, как решили", to_template=True)
         assert saved.status_code == 200, saved.text
         assert (saved.json()["version"], saved.json()["manual_operation_keys"]) == (kept["version"], kept["manual_operation_keys"])
-    assert _stored(sessions, kept).document["operations"][0]["times"]["operation_seconds"] == "777"
+    after = _stored(sessions, kept)
+    assert after.document["operations"][0]["times"]["operation_seconds"] == "777"
+    # The kept edit is one of the template as saved now — also when a rule later fills the card otherwise.
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        [edit] = after.overrides["operations"].values()
+        assert edit["card_template_version"] == template_version(uow.operation_cards.get("cut-wire"))
     # The same whole: the tick returns it, and the same request again answers with that revision.
     document["operations"][0]["times"] = deepcopy(stored.document["operations"][0]["times"])
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
