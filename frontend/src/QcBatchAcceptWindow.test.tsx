@@ -158,17 +158,46 @@ it("makes a blocked row without a suggestion active from the keyboard and drops 
   expect(screen.queryByText(/не выбран дефект/)).not.toBeInTheDocument();
 });
 
-it("warns, without blocking, about items the ETK asks to measure that have no measurement, and reports them after accepting", async () => {
+it("refuses up front when the ETK needs a VSWR measurement that is missing, until those items are sifted", async () => {
   const card = makeCard();
-  card.items = [card.items[0], ...[2, 4, 11].map((position) => ({ ...card.items[1], serial_id: `m${position}`, number: `FRX.831К.КБ4.${position}`, position, missing: ["vswr"] })), card.items[2]];
+  const gap = "нет годного замера КСВН";
+  card.items = [card.items[0], ...[2, 4, 11].map((position) => ({ ...card.items[1], serial_id: `m${position}`, number: `FRX.831К.КБ4.${position}`, position,
+    missing: ["vswr"], vswr_gap: gap })), card.items[2]];
+  show(card);
+  // Обход 21.12 Q1: не «Принять можно», а красный отказ — тот же, что дал бы сервер (409), и кнопка недоступна.
+  const refusal = await screen.findByText(/Без годного замера КСВН принять нельзя/);
+  expect(refusal).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2, .4, .11 — измерьте или отсейте.");
+  expect(screen.queryByText(/Принять можно/)).not.toBeInTheDocument();
+  // Плитка и кнопка — сколько принять на самом деле; предупреждение одно (баннер), без повторов в строках и внизу.
+  expect(screen.getByText("Принять", { selector: ".l" }).nextElementSibling).toHaveTextContent("1 из 4");
+  expect(screen.getByRole("button", { name: "Принять 1 шт · доработка 1 · брак 0" })).toBeDisabled();
+  expect(screen.getAllByText(/Без годного замера КСВН/)).toHaveLength(1);
+  const row = screen.getByRole("row", { name: /КБ4\.4/ });
+  expect(within(row).getByText("нет замера")).toHaveClass("tone-warn");
+  expect(within(row).getAllByTitle(gap).map((cell) => cell.textContent)).toEqual(["нет замера", "—"]);
+  expect(screen.queryByText(/нельзя$/)).not.toBeInTheDocument();
+  expect(screen.getAllByText("годен")).toHaveLength(1);   // только КБ4.1 с годным замером
+  // Отсеяли всех без замера — отказа нет, принять можно остальное.
+  for (const position of [2, 4, 11]) {
+    fireEvent.click(screen.getByRole("checkbox", { name: `Отсеять FRX.831К.КБ4.${position}` }));
+    fireEvent.click(screen.getByRole("button", { name: /5\.8\.1/ }));
+    fireEvent.change(screen.getByLabelText(`Где и что именно: FRX.831К.КБ4.${position}`), { target: { value: "не померено" } });
+  }
+  expect(screen.queryByText(/Без годного замера КСВН/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять 1 шт · доработка 4 · брак 0" })).toBeEnabled();
+});
+
+it("warns, without blocking, about other measurements the ETK asks for, and reports them after accepting", async () => {
+  const card = makeCard({ columns: [{ key: "vswr", title: "КСВН" }, { key: "continuity", title: "Прозвонка" }] });
+  card.items = [card.items[0], ...[2, 4, 11].map((position) => ({ ...card.items[1], serial_id: `m${position}`, number: `FRX.831К.КБ4.${position}`, position, missing: ["continuity"] })), card.items[2]];
   show(card);
   const warning = await screen.findByText(/ЭТК требует замер изделия/);
-  expect(warning).toHaveTextContent("ЭТК требует замер изделия, замера нет у 3 шт.: КСВН — FRX.831К.КБ4.2, .4, .11. Принять можно — в паспорт идут только выполненные замеры.");
+  expect(warning).toHaveTextContent("ЭТК требует замер изделия, замера нет у 3 шт.: прозвонка — FRX.831К.КБ4.2, .4, .11. Принять можно — в паспорт идут только выполненные замеры.");
   expect(screen.getByText(/Отсеяно автоматически/)).toHaveTextContent("FRX.831К.КБ4.3 — последний замер КСВН негоден");
   expect(within(screen.getByRole("row", { name: /КБ4\.4/ })).getByText("нет замера")).toHaveClass("tone-warn");
   // Отсеянное с «нет замера» уходит из предупреждения: его не принимают.
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.11" }));
-  expect(warning).toHaveTextContent("замера нет у 2 шт.: КСВН — FRX.831К.КБ4.2, .4.");
+  expect(warning).toHaveTextContent("замера нет у 2 шт.: прозвонка — FRX.831К.КБ4.2, .4.");
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.11" }));
   const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 4, rework: 1, rejected: 0, unmeasured: 3, defect_numbers: [], passport: "" });
   const submit = screen.getByRole("button", { name: "Принять 4 шт · доработка 1 · брак 0" });
@@ -191,4 +220,31 @@ it("with an unread ETK the window opens, says why nothing can be accepted and st
   await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.3" });
   expect(screen.getByText(reason)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Принять 2 шт/ })).toBeDisabled();
+});
+
+it("keeps the server's VSWR refusal of a sample's group when the sample itself is sifted", async () => {
+  const card = makeCard();
+  const sampleGap = "образец выборки FRX.831К.КБ4.1: не измерен";
+  card.items = [{ ...card.items[0], values: {}, missing: ["vswr"], vswr_gap: "нет годного замера КСВН" },
+    { ...card.items[1], missing: ["vswr"], vswr_gap: sampleGap }];
+  show(card);
+  await screen.findByText(/Без годного замера КСВН принять нельзя/);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" }));
+  fireEvent.click(screen.getByRole("button", { name: /5\.8\.1/ }));
+  fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "конец А" } });
+  // Сервер покрытие группы отсевом образца не снимает — окно тоже (запрет — из `vswr_gap` каждого изделия).
+  expect(screen.getByRole("alert")).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2 — измерьте или отсейте.");
+  expect(screen.getByRole("button", { name: /^Принять 0 шт ·/ })).toBeDisabled();
+  expect(screen.getByText("нет замера")).toHaveAttribute("title", sampleGap);
+});
+
+it("shows the defect columns only once something is sifted and makes the whole cell the sift target", async () => {
+  show(makeCard({ items: makeCard().items.slice(0, 2) }));
+  const table = await screen.findByRole("table", { name: "Изделия партии" });
+  const headers = () => within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(headers()).toEqual(["Отсеять", "Заводской №", "Сдано", "КСВН", "Решение"]);
+  const box = screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" });
+  expect(box.closest("label")).toHaveClass("qca-cb");
+  fireEvent.click(box);
+  expect(headers()).toEqual(["Отсеять", "Заводской №", "Сдано", "КСВН", "Дефект по СТО", "Где и что именно", "Класс", "Решение"]);
 });

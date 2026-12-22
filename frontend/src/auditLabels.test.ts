@@ -132,6 +132,7 @@ it("names system actors, extra sections and the events of the seeded journal wit
     ["production.instrument_registered", { source: "склад", legacy_unit_id: "1", before: {}, after: {}, inventory_number: "СИ-1", kind: "ВАЦ", category: "К", parent_id: "p", quantity: 1, warehouse_grn: "ГРН", warehouse_writeoff_id: "w" }],
     ["shipping.addressee_set", { project: "708К.4", fields: ["carrier"], before_carrier: "СДЭК", after_carrier: "ПЭК" }],
     ["shipping.pack_permission_changed", { project: "708К.4", item_index: 1, before: "нет", quantity: 2, version: 2, shipment: "ОТ-1", shipment_id: "i" }],
+    ["techcards.operation_template_created", { code: "ЗАКУПКА-1", name: "ЗАКУПКА-1 | Закупка провода", template: "шаблон-1" }],
     ["techcards.scheme_corrected", { project: "1", item_index: 1, card_id: "c", revision: 2, mode: "ручной", ops: 4, auto_route: "а", final_route: "б", changes: "{}" }],
     ["receiving.inspected", { legacy_id: "1", from_status: "а", to_status: "б", verdict: "принято", grn: "ГРН", grn_id: "i", grn_category: "к", quality_state: "ок", quality_basis: "акт", quality_version: 1, fact_quantity: 3, accepted_quantity: 3 }],
   ];

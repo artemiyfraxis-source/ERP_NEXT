@@ -148,7 +148,12 @@ export function QualityPage({ principal }: { principal: Principal }) {
       if (group.defect) return productionApi.decideDefect(group.defect.id, group.defect.version, disposition, act);
       return productionApi.decideQcRejection(group.rejection!.id, disposition, act);
     });
-    if (done) setDeciding(null);
+    if (done) {
+      setDeciding(null);
+      // Строка ушла из «Брак — решение» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
+      const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
+      setNotice((warnings) => [`Решение по ${number || "браку"} записано: ${disposition}`, warnings].filter(Boolean).join(". "));
+    }
   }
 
   const batchBox = batch?.box;
@@ -412,11 +417,10 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const rejected = qty(draft.rejected);
   const accepted = qty(draft.accepted);
 
+  /** Причина — только «характер»; описание брака пишет контролёр сам (обход 21.12 Q6): критерий СТО — подсказкой под полем. */
   function pickReason(code: string) {
     const row = plan?.defects.find((item) => item.code === code);
-    const previous = plan?.defects.find((item) => item.code === draft.reason);
-    const keep = draft.description.trim() && draft.description !== previous?.criterion;
-    setDraft({ reason: code, character: row ? `${row.code} ${row.defect}` : "", ...(row && !keep ? { description: row.criterion } : {}) });
+    setDraft({ reason: code, character: row ? `${row.code} ${row.defect}` : "" });
   }
 
   async function accept() {
@@ -451,6 +455,9 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const touched = draft.accepted !== "" || draft.rejected !== "0";
   const reasonRow = plan?.defects.find((row) => row.code === draft.reason);
   const reasonText = reasonRow ? reasonLabel(reasonRow) : draft.reason === OTHER_REASON ? "Другая причина…" : "";
+  // Числа сошлись — кнопка называет их, даже пока не хватает причины или описания брака (обход 21.12).
+  const counted = draft.accepted.trim() !== "" && Number.isInteger(accepted) && Number.isInteger(rejected) && accepted >= 0 && rejected >= 0
+    && accepted + rejected === available;
   const unassigned = Number.isInteger(accepted + rejected) && accepted + rejected !== available ? available - accepted - rejected : 0;
 
   // Макет 02 обхода 09.12.2026: решение сверху, СИ под ним, текст ЭТК ниже и свёрнут по видам проверки; нижняя строка
@@ -487,7 +494,9 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
             </span>
           </label>
           {draft.reason === OTHER_REASON && <label className="qc-reason">Характер брака<input name="character" autoComplete="off" disabled={busy} value={draft.character} onChange={(event) => setDraft({ character: event.target.value })} /></label>}
-          <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} onChange={(event) => setDraft({ description: event.target.value })} /></label>
+          <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} placeholder="где и что именно"
+            aria-describedby={reasonRow?.criterion ? `qc-criterion-${box.id}` : undefined} onChange={(event) => setDraft({ description: event.target.value })} /></label>
+          {reasonRow?.criterion && <small id={`qc-criterion-${box.id}`} className="muted qc-criterion">Критерий СТО: {reasonRow.criterion}</small>}
         </div>}
         <div className="qcw-tools">
           <span className="qcw-label">Чем проверяли</span>
@@ -537,7 +546,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         {returning
           ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
           : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
-            {busy ? "Сохраняю…" : problems.length ? "Принять … шт" : `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}`}</button>}
+            {busy ? "Сохраняю…" : counted ? `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}` : "Принять … шт"}</button>}
       </footer>
     </form>;
   return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} size="l" close={close}>{form}</PageWindow>;
