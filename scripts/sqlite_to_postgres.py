@@ -86,8 +86,20 @@ def revision(rows) -> str:
     return ",".join(sorted(r[0] for r in rows))
 
 
+def server_engine():
+    """The target, always PostgreSQL. None — it is not, and the reason is printed."""
+    url = os.environ.get("ERP_DATABASE_URL", "")
+    if url.startswith("postgresql"):
+        return create_engine(url)
+    print(f"ERP_DATABASE_URL is not PostgreSQL: {url!r}", file=sys.stderr)
+    return None
+
+
 def check() -> int:
-    with create_engine(os.environ["ERP_DATABASE_URL"]).connect() as conn:
+    engine = server_engine()
+    if engine is None:
+        return 2
+    with engine.connect() as conn:
         refuse_to_drop_documents(conn)
     print("На сервере нет выданных документов — его данные можно заменить.")
     return 0
@@ -101,13 +113,11 @@ def main() -> int:
     parser.add_argument("--yes", action="store_true", help="replace the PostgreSQL data (without it: report only)")
     args = parser.parse_args()
 
-    url = os.environ.get("ERP_DATABASE_URL", "")
-    if not url.startswith("postgresql"):
-        print(f"ERP_DATABASE_URL is not PostgreSQL: {url!r}", file=sys.stderr)
+    engine = server_engine()
+    if engine is None:
         return 2
     source = sqlite3.connect(f"file:{args.sqlite}?mode=ro", uri=True)
     source.text_factory = lambda b: b.decode("utf-8", errors="replace")
-    engine = create_engine(url)
 
     with engine.connect() as conn:
         target_rev = revision(conn.execute(text("SELECT version_num FROM alembic_version")))

@@ -6,7 +6,8 @@
 # 2. consistent SQLite snapshot, kept on the PC as backend\real.db.moved-<time>;
 # 3. server: backup first, api/worker stopped, the copy upgraded to the server's schema,
 #    scripts/sqlite_to_postgres.py --yes (one transaction, row counts compared before COMMIT), api/worker started.
-# A failure leaves the server data as it was. Logins afterwards are the local ones (same accounts and PINs).
+# A failure before the replacement leaves the server data as it was. Once it has started, or when the connection drops, the
+# script says the result is unknown. Logins afterwards are the local ones (same accounts and PINs).
 # Before step 1 the server is asked whether its data may be replaced: with issued ЭТК or ТД on it (kept five years) nothing
 # is stopped anywhere.
 param(
@@ -28,7 +29,7 @@ $py = Join-Path $backend '.venv\Scripts\python.exe'
 if (-not (Test-Path $db)) { throw "нет локальной базы $db" }
 
 Write-Host '== Спрашиваю сервер, можно ли заменить его данные (пока ничего не остановлено)'
-& ssh @ssh $target "${sudo}/opt/erp/app/deploy/erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --check"
+& ssh @ssh $target "${sudo}/opt/erp/app/deploy/erp.sh run --rm --no-deps api python ../scripts/sqlite_to_postgres.py --check"
 if ($LASTEXITCODE) { throw 'Перенос не начат: причина строкой выше. Ничего не остановлено и не записано, локальная ERP работает дальше.' }
 
 Write-Host '== Выключаю автообновление и локальную ERP'
@@ -50,18 +51,29 @@ Write-Host "Снимок: $snap ($([math]::Round((Get-Item $snap).Length / 1MB, 
 if ($LASTEXITCODE) { throw 'scp failed' }
 $remote = @'
 set -e
-cp /tmp/real.db /opt/erp/import/real.db && chown 10001:10001 /opt/erp/import/real.db && chmod 600 /opt/erp/import/real.db
+# How this ends: 10 - nothing was replaced, the server runs as before; 0 - replaced and started; any other code - unknown.
+trap 'exit 10' EXIT
+cp /tmp/real.db /opt/erp/import/real.db
+chown 10001:10001 /opt/erp/import/real.db
+chmod 600 /opt/erp/import/real.db
 rm -f /tmp/real.db
 cd /opt/erp/app/deploy
 # compose reads stdin, and stdin here is this script: without </dev/null the first call swallows the lines below it
 ./erp.sh backup-now </dev/null
-trap './erp.sh up -d api worker >/dev/null' EXIT
+trap './erp.sh up -d api worker >/dev/null && exit 10; exit 1' EXIT
 ./erp.sh stop api worker </dev/null
 ./erp.sh run --rm -e ERP_DATABASE_URL=sqlite+pysqlite:////app/data/import/real.db api alembic upgrade head </dev/null
-./erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --yes
-# PowerShell ends what it pipes with CRLF: this line takes the CR, else it would stick to --yes above
+trap './erp.sh up -d api worker >/dev/null || true; exit 1' EXIT
+./erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --yes </dev/null
+trap - EXIT
+./erp.sh up -d api worker >/dev/null || exit 1
+# PowerShell ends what it pipes with CRLF: this line takes the CR, else it would stick to the command above
 '@ -replace "`r", ''
 $remote | & ssh @ssh $target "${sudo}bash -s"
-if ($LASTEXITCODE) { throw "перенос не прошёл: данные сервера не тронуты, локальная база цела ($db)" }
+if ($LASTEXITCODE -eq 10) { throw "перенос не прошёл: данные сервера не тронуты, локальная база цела ($db)" }
+if ($LASTEXITCODE) {
+  throw "результат неизвестен — проверьте сервер (http://$Server): данные на нём могут быть и прежние, и новые, а ERP может быть " +
+    "не запущена. Если данные заменены, прежние есть в копии, снятой перед заменой. Локальная база цела ($db)"
+}
 Write-Host "Готово: ERP на http://$Server с данными локальной базы. Локальная ERP выключена, автообновление снято."
 Write-Host 'Вход как на локальной: те же логины и PIN.'
