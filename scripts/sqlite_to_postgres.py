@@ -2,8 +2,11 @@
 
 Owner 01.10.2026: the local ERP held data that is not in Google (project 719К.2 with its ТК, hand-fixed lots,
 requests), so the server starts from a copy of it instead of a fresh Google import.
-    python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db          # report only
-    python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --yes    # replace server data
+    python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --source-zone <zone>          # report only
+    python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --source-zone <zone> --yes    # replace data
+`--source-zone` (IANA name) — the zone of the clock that wrote the SQLite file: SQLite keeps no zone, so the script can't
+guess it. A base written before 22.12.2026 — the zone the ERP ran in then (Europe/Moscow); later — the shop zone
+(`ERP_SHOP_TZ`, Europe/Berlin). A base that lived through the change holds both: moments before it load 1–2 h off.
 The target is ERP_DATABASE_URL (PostgreSQL). Both databases must be at the same Alembic revision: upgrade the
 SQLite copy first (`ERP_DATABASE_URL=sqlite:///<copy> alembic upgrade head`; deploy/move-local-db.ps1 does it).
 With --yes every PostgreSQL table is emptied and refilled in ONE transaction — foreign keys are DEFERRABLE on
@@ -20,18 +23,25 @@ import sqlite3
 import sys
 from datetime import date, datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import MetaData, create_engine, func, select, text
 from sqlalchemy import types as sqltypes
-
-from app.shared.clock import MOSCOW
 
 BATCH = 500
 SKIP = {"alembic_version"}
 
 
-def converter(column):
-    """SQLite stores booleans as 0/1, dates and JSON as text: turn them into what the PostgreSQL column takes."""
+def source_zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"{name!r}: нужно имя пояса IANA, например Europe/Berlin") from error
+
+
+def converter(column, zone: ZoneInfo):
+    """SQLite stores booleans as 0/1, dates and JSON as text: turn them into what the PostgreSQL column takes. `zone` —
+    the zone of the naive moments in the file."""
     kind = column.type
     if isinstance(kind, sqltypes.Boolean):
         return lambda v: None if v is None else bool(v)
@@ -44,9 +54,9 @@ def converter(column):
             if v is None or isinstance(v, datetime):
                 return v
             value = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-            # SQLAlchemy drops tzinfo when writing SQLite. Everything people do is stamped with moscow_now(), so a naive
-            # value is Moscow wall time — what the local ERP shows today. (Import stamps were UTC; they shift by 3 h.)
-            return value.replace(tzinfo=MOSCOW) if aware and value.tzinfo is None else value
+            # SQLAlchemy drops tzinfo when writing SQLite. Everything people do is stamped with the server's own clock, so
+            # a naive value is the wall time of `zone`. (Import stamps were UTC; they shift by the zone's offset.)
+            return value.replace(tzinfo=zone) if aware and value.tzinfo is None else value
 
         return to_datetime
     if isinstance(kind, sqltypes.Date):
@@ -69,6 +79,8 @@ def revision(rows) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sqlite", required=True)
+    parser.add_argument("--source-zone", required=True, type=source_zone,
+                        help="IANA zone of the clock that wrote the SQLite file (see above)")
     parser.add_argument("--yes", action="store_true", help="replace the PostgreSQL data (without it: report only)")
     args = parser.parse_args()
 
@@ -121,7 +133,7 @@ def main() -> int:
             dropped = sorted(set(source_cols) - {c.name for c in cols})
             if dropped:
                 print(f"!! {table.name}: колонки только в SQLite, не переносятся: {', '.join(dropped)}")
-            convert = [converter(c) for c in cols]
+            convert = [converter(c, args.source_zone) for c in cols]
             cursor = source.execute(f'SELECT {", ".join(chr(34) + c.name + chr(34) for c in cols)} FROM "{table.name}"')
             while rows := cursor.fetchmany(BATCH):
                 conn.execute(

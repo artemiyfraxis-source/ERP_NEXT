@@ -4,7 +4,8 @@
 через чат. Сами ни обновление, ни сервер проекты не грузят.
 
     cd backend
-    ERP_DATABASE_URL=sqlite+pysqlite:///real.db .venv/bin/python ../scripts/projects_import.py load 708К.4 --key <sa.json>
+    ERP_DATABASE_URL=sqlite+pysqlite:///real.db .venv/bin/python ../scripts/projects_import.py load 708К.4 --key <sa.json> \\
+        --source-zone Europe/Moscow    # пояс таблиц Google: по нему набрано время в «Журнале проектов»
     # на ПК владельца одной строкой: powershell -ExecutionPolicy Bypass -File scripts\\load-project.ps1 708К.4
 
 Google только читается: «ERP — Производство» (Проекты, Журнал проектов, Наборы), расчёт проекта по его
@@ -32,6 +33,7 @@ import time
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 sys.path.insert(0, str(BACKEND))
@@ -91,25 +93,32 @@ def _day(value: object) -> date | None:
         return None
 
 
-def _moment(value: object) -> datetime | None:
-    from app.shared.clock import MOSCOW
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"{name!r}: нужно имя пояса IANA, например Europe/Moscow") from error
+
+
+def _moment(value: object, zone: ZoneInfo) -> datetime | None:
+    """Момент строки «Журнала проектов» по времени цеха: время набрано по поясу таблицы `zone`. Дата без времени —
+    полночь цеха этого дня: перевод из пояса в пояс увёл бы её на день раньше."""
+    from app.shared.clock import shop_midnight, shop_moment
 
     match = re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", _flat(value))
     if not match:
         return None
-    return datetime(int(match[3]), int(match[2]), int(match[1]), int(match[4] or 0), int(match[5] or 0),
-                    int(match[6] or 0), tzinfo=MOSCOW)
+    if match[4] is None:
+        return shop_midnight(date(int(match[3]), int(match[2]), int(match[1])))
+    return shop_moment(datetime(int(match[3]), int(match[2]), int(match[1]), int(match[4]), int(match[5]),
+                                int(match[6] or 0), tzinfo=zone))
 
 
 def _wall(value: datetime | None) -> datetime | None:
-    """Московское «настенное» время без зоны: SQLite отдаёт его как записано, PostgreSQL — в UTC с зоной."""
-    from app.shared.clock import MOSCOW
+    """«Настенное» время цеха без зоны: SQLite отдаёт его как записано, PostgreSQL — моментом с зоной."""
+    from app.shared.clock import shop_moment
 
-    if value is None:
-        return None
-    if value.tzinfo is not None:
-        value = value.astimezone(MOSCOW).replace(tzinfo=None)
-    return value.replace(microsecond=0)
+    return shop_moment(value).replace(tzinfo=None, microsecond=0) if value is not None else None
 
 
 def spreadsheet_id(url: str) -> str:
@@ -314,8 +323,9 @@ def plan_rows(state, today: date) -> list[dict]:
 
 
 def load_projects(numbers: list[str], prod: dict[str, list[list[str]]], shop_grid: list[list[str]], reader, state, *,
-                  now: datetime, generator=None) -> dict:
-    """Номера — в ERP шагами 1–5 (см. модуль). reader — Google Sheets (`read_sheets`), им читаются расчёты;
+                  now: datetime, source_zone: ZoneInfo, generator=None) -> dict:
+    """Номера — в ERP шагами 1–5 (см. модуль). source_zone — пояс, по которому набрано время в таблицах Google;
+    reader — Google Sheets (`read_sheets`), им читаются расчёты;
     generator — форма генератора ТК (`techcards_all.node_generator`), None — ТК не собираются.
     → {"loaded", "skipped", "failed", "notes", "techcards": строки итога}."""
     from app.modules.production.plan import PLAN_KINDS, PlanEvent, PlanProjectSnapshot, normalize_project_number as key
@@ -394,7 +404,7 @@ def load_projects(numbers: list[str], prod: dict[str, list[list[str]]], shop_gri
         have = {(e.project, _wall(e.occurred_at), e.kind, e.text, e.item_index) for e in uow.plan_events.list()}
         for row in journal:
             project = key(row.get("№ ПРОЕКТА"))
-            occurred = _moment(row.get("ДАТА"))
+            occurred = _moment(row.get("ДАТА"), source_zone)
             if project not in active:
                 continue
             if occurred is None:
@@ -507,7 +517,7 @@ def load(args: argparse.Namespace) -> int:
 
     from app.database import configure_database
     from app.modules.requests.google_sheets import GoogleSheetsCalcReader, load_service_account
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
     from app.workflows.techcards_all import node_generator
 
     reader = GoogleSheetsCalcReader(load_service_account(raw))
@@ -517,7 +527,7 @@ def load(args: argparse.Namespace) -> int:
     engine = configure_database(holder, url)
     try:
         report = load_projects(list(args.numbers), prod, shop.get(SHOP_SHEET) or [], reader, holder.state,
-                               now=moscow_now(), generator=node_generator)
+                               now=shop_now(), source_zone=args.source_zone, generator=node_generator)
     finally:
         engine.dispose()
     for line in report["loaded"]:
@@ -606,6 +616,8 @@ def main() -> int:
     run = sub.add_parser("load", help="проект(ы) по номеру из Google — в базу ERP_DATABASE_URL, по запросу")
     run.add_argument("numbers", nargs="+", help="№ проекта, как в «Наборы» (например 708К.4)")
     run.add_argument("--key", help="JSON-ключ сервисного аккаунта (иначе ERP_GOOGLE_SERVICE_ACCOUNT_JSON)")
+    run.add_argument("--source-zone", required=True, type=_zone,
+                     help="пояс IANA, по которому набрано время в таблицах Google (Europe/Moscow)")
     run.add_argument("--prod", default=PROD_SPREADSHEET)
     run.add_argument("--shop", default=SHOP_SPREADSHEET)
     return load(parser.parse_args())

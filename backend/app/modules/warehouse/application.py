@@ -45,7 +45,7 @@ from .grn import NO_QC_CATEGORIES, OLD_QUALITY_BASIS, GrnCategory, GrnContext, G
 from .acceptance import (
     allocator_in, check_owner, claim_quick_acceptance, lot_by_grn, lot_for_identity, quick_result, quick_result_id,
 )
-from .journal import WRITEOFF_KIND_LABELS, event_text
+from .journal import WRITEOFF_KIND_LABELS, event_text, writeoff_moment
 from .rack_layout_save import rack_layout_held
 from .scan import lot_matches, parse_scan, place_matches
 from .stock_export import LegacyStockRow, LegacyWriteOffRow, parse_quantity
@@ -1824,7 +1824,7 @@ def lot_destinations(lot_id: UUID, uow: UnitOfWork) -> list[LotDestination]:
             continue
         group["name"], group["unit"] = label, entry.unit or group["unit"]
         group["out"] += entry.quantity
-        group["last"] = entry.occurred_at
+        group["last"] = writeoff_moment(entry.kind, entry.occurred_at)
     result = [
         LotDestination(g["name"], g["out"], g["back"], g["out"] - g["back"], g["unit"], g["last"])
         for g in groups.values() if g["last"] is not None and g["out"] - g["back"] > 0

@@ -100,6 +100,14 @@ def test_no_moscow_time_in_the_server_code():
     assert not found, "\n".join(found)
 
 
+def test_the_scripts_outside_the_app_do_not_use_the_deprecated_names():
+    """Старое имя молча значит пояс цеха: сценарий переноса загрузил бы чужое время со сдвигом. Пояс источника — аргументом."""
+    scripts = APP.parents[1] / "scripts"
+    found = [f"{path.relative_to(scripts).as_posix()}:{number}" for path in sorted(scripts.rglob("*.py"))
+             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if DEPRECATED.search(line)]
+    assert (scripts / "sqlite_to_postgres.py").exists() and not found, found
+
+
 def test_no_business_date_from_the_process_zone():
     naive = re.compile(r"datetime\.now\(\s*\)|date\.today\(\s*\)|datetime\.today\(\s*\)|datetime\.utcnow\(")
     found = [f"{path.relative_to(APP).as_posix()}:{number}" for path in sorted(APP.rglob("*.py"))

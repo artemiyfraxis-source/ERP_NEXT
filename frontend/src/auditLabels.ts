@@ -134,6 +134,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.instrument_label_test_printed": "Пробная этикетка СИ из редактора шаблонов",
   "production.calendar_replaced": "Календарь цеха сохранён",
   "production.shift_zone_converted": "Часы смены переведены на новый пояс цеха",
+  "production.shift_zone_reverted": "Перевод часов смены на новый пояс отменён",
   "production.skills_replaced": "Компетенции сохранены",
   "production.stage_changed": "Смена этапа проекта",
   "production.plan_event_added": "Запись в журнале проекта",

@@ -90,6 +90,22 @@ def test_the_purchase_history_reads_the_same_date_of_a_carried_over_row():
     assert procurement_history.writeoff_moment is writeoff_moment
 
 
+def test_the_last_write_off_of_a_destination_is_the_same_written_date():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.modules.warehouse.application import lot_destinations
+
+    class Uow(nullcontext):
+        warehouse = SimpleNamespace(get=lambda _lot_id: object())
+        writeoffs = SimpleNamespace(for_lot=lambda _lot_id: [
+            _entry(_lot(), "legacy", datetime(2026, 9, 9, 21, tzinfo=UTC).astimezone(SHOP_TZ), purpose="708К.4"),
+            _entry(_lot(), "writeoff", datetime(2026, 9, 5, 21, tzinfo=UTC).astimezone(SHOP_TZ), purpose="Иванов")])
+
+    assert [(item.name, item.last_date) for item in lot_destinations(uuid4(), Uow())] == [
+        ("708К.4", datetime(2026, 9, 10, tzinfo=SHOP_TZ)), ("Иванов", datetime(2026, 9, 5, 23, tzinfo=SHOP_TZ))]
+
+
 def test_issue_rows_are_listed_as_issues_and_mirrored_audit_events_are_not_doubled():
     lot = _lot(package="П2")
     events = [_event(kind, datetime(2026, 9, 22), {"quantity": "2"}, grn=lot.grn) for kind in
