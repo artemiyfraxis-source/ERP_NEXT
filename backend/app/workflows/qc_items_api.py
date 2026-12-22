@@ -54,8 +54,6 @@ from app.modules.production.qc_items import (
     vswr_witnesses,
 )
 from app.modules.production.qc_pieces import (
-    ITEMS_MODE_REFUSAL,
-    PIECE_WORDS,
     CancelHandInCommand,
     HandInBoxReworkCommand,
     ReplaceBoxDecisionCommand,
@@ -64,7 +62,9 @@ from app.modules.production.qc_pieces import (
     hand_in_box_rework,
     piece_word,
     pieces_version,
+    reject_counts,
     replace_box_decision,
+    rework_boxes,
     scrap_box_rework_rest,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
@@ -623,15 +623,18 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
                 "etk_unread": ETK_UNREAD_TEXT if task_id in unread_tasks else "",
                 "vswr": vswr_progress(document, serials, verdicts, otk)}
-        if not board_items_mode(document, serials, reviewed):
-            if task_id in shipped:
-                continue
-            for box in task_boxes:
-                groups.append({**base, "key": f"box:{box.id}", "column": "waiting", "kind": "batch",
-                               "handed_at": _iso(box.closed_at or box.created_at),
-                               "box": {**_box_result(box), "qc_inspected": False, "kb_shipped": False,
-                                       "rework_of": rework_of.get(box.id, [])}, "items": []})
+        by_items = board_items_mode(document, serials, reviewed)
+        # Коробку R (сдано после доработки брака коробки) ОТК принимает коробкой и у КБ, которую проверяет по изделиям:
+        # своя группа, а мест для изделий она не даёт (`queue_boxes(task_id)` — то же правило у команд).
+        for box in () if task_id in shipped else [box for box in task_boxes if not by_items or box.id in rework_of]:
+            groups.append({**base, "key": f"box:{box.id}", "column": "waiting", "kind": "batch",
+                           "handed_at": _iso(box.closed_at or box.created_at),
+                           "box": {**_box_result(box), "qc_inspected": False, "kb_shipped": False,
+                                   "rework_of": rework_of.get(box.id, [])}, "items": []})
+        if not by_items:
             continue
+        task_boxes = [box for box in task_boxes if box.id not in rework_of]
+        per_task[task_id] = (task_boxes, serials, reviews, verdicts)   # проекты доски считают места так же
         queue = task_queue(task_boxes, serials, reviews)
         latest = queue.latest
         shown: list[dict[str, Any]] = []
@@ -1113,9 +1116,6 @@ def qc_rejection_pieces(inspection_id: UUID, _principal: Annotated[Principal, De
         pieces = list(uow.qc.rejected_pieces_of(inspection.id))
         serials = {serial.id: serial for serial in uow.serials.list_for_task(task.id)}
         boxes = {box_id: uow.boxes.get(box_id) for box_id in {piece.rework_box_id for piece in pieces} if box_id}
-    counts = dict.fromkeys(PIECE_WORDS, 0)   # те же ключи и тот же счёт по строкам, что у списка GET /qc/rejections
-    for piece in pieces:
-        counts[piece_word(piece)] += 1
     rows = []
     for piece in pieces:
         serial = serials.get(piece.serial_id)
@@ -1132,7 +1132,7 @@ def qc_rejection_pieces(inspection_id: UUID, _principal: Annotated[Principal, De
     return {"inspection_id": str(inspection.id), "defect_number": inspection.defect_number,
             "box": box.code or box.number, "task": _task_result(task), "rejected": inspection.rejected,
             "decision": _decision_result(decision), "version": pieces_version(decision, pieces),
-            "counts": counts, "pieces": rows}
+            "counts": reject_counts(pieces), "pieces": rows}
 
 
 class BoxReworkHandInInput(BaseModel):
@@ -1144,26 +1144,11 @@ class BoxReworkHandInInput(BaseModel):
 @router.post("/qc/rejections/{inspection_id}/rework-hand-in")
 def qc_box_rework_hand_in(inspection_id: UUID, payload: BoxReworkHandInInput,
                           principal: Annotated[Principal, Depends(production_view_work_principal)], now: Now,
-                          factory: Factory, techcards: Techcards) -> dict:
+                          factory: Factory) -> dict:
     """«Сдать после доработки» по браку коробки (`qc_pieces.hand_in_box_rework`): номера штук с доработки — в новую
-    коробку R для ОТК (без сдач: «сделано» не растёт). Участник задания; мастер («Ресурсное планирование» на правку) и
-    администратор — за любого. Только КБ, которую ОТК принимает коробкой (партией): у КБ по изделиям коробку R доска
-    не покажет — 422. → {box, serial_ids, handed, rest, version}."""
-    with factory() as uow:
-        inspection = uow.qc.get(inspection_id)
-        box = uow.boxes.get(inspection.box_id) if inspection is not None else None
-        task = uow.production.get(box.task_id) if box is not None else None
-        if task is None:
-            raise HTTPException(status_code=404, detail="Брак коробки не найден")
-        serials = list(uow.serials.list_for_task(task.id))
-        reviewed = bool(list(uow.qc_reviews.for_task(task.id)))
-    read = read_task_etk(techcards, task)
-    if read.unread:
-        raise HTTPException(status_code=422, detail=(
-            "ЭТК задания не прочитана — ОТК не примет коробку после доработки, пока техкарта не прочитается; "
-            "откройте техкарту задания и проверьте её"))
-    if board_items_mode(read.document, serials, reviewed):
-        raise HTTPException(status_code=422, detail=ITEMS_MODE_REFUSAL.format(task=task.number))
+    коробку R для ОТК (без сдач: «сделано» не растёт). Право: правка «Заданий»; участник задания — или правка
+    производства вместо участия. Любой КБ: коробку R ОТК принимает коробкой и там, где остальные изделия проверяет по
+    номерам. → {box, serial_ids, handed, rest, version}."""
     privileged = principal.full_access or section_allowed(principal, ("production",), "edit")
     try:
         result = _execution(lambda: hand_in_box_rework(HandInBoxReworkCommand(
@@ -1186,9 +1171,8 @@ def qc_cancel_box_rework_hand_in(box_id: UUID, payload: CancelHandInInput,
                                  principal: Annotated[Principal, Depends(production_view_work_principal)], now: Now,
                                  factory: Factory) -> dict:
     """«Отменить сдачу после доработки» по браку коробки (`qc_pieces.cancel_box_rework_hand_in`): коробка R, которую
-    ОТК ещё не принимал, удаляется, её штуки снова на доработке. Тот, кто сдал (участник задания); мастер
-    («Ресурсное планирование» на правку) и администратор — за любого. Outbox нет. → {inspection_id, box_id,
-    serial_ids, pieces, version}."""
+    ОТК ещё не принимал, удаляется, её штуки снова на доработке. Право: правка «Заданий»; тот, кто сдал (участник
+    задания), — или правка производства. Outbox нет. → {inspection_id, box_id, serial_ids, pieces, version}."""
     privileged = principal.full_access or section_allowed(principal, ("production",), "edit")
     try:
         result = _execution(lambda: cancel_box_rework_hand_in(CancelHandInCommand(
@@ -1229,38 +1213,62 @@ def qc_replace_box_decision(inspection_id: UUID, payload: ReplaceBoxDecisionInpu
 
 
 @router.get("/qc/rework")
-def qc_rework(task_id: UUID, operation_id: UUID, _principal: Annotated[Principal, Depends(rework_view_principal)],
-              factory: Factory) -> dict:
-    """Изделия задания на доработке — строкой в карточке финальной операции «Моих заданий»."""
+def qc_rework(principal: Annotated[Principal, Depends(rework_view_principal)], factory: ReadFactory,
+              task_id: UUID | None = None, operation_id: UUID | None = None) -> dict:
+    """Доработка монтажника («Мои задания»). Без параметров — всё, что должно на заданиях, где вызывающий — УЧАСТНИК
+    (команда или исполнитель операции; правка производства чужих заданий не добавляет — для них доска ОТК), одним
+    чтением, отменённые — нет. С `task_id` и `operation_id` (финальная операция) — одно задание, как в его карточке.
+    `items` — изделия, отправленные на доработку решением по изделию: сдаются по одному (`rework-done`).
+    `box_rework` — браки коробок (`qc_pieces`), по которым монтажнику есть что делать: штуки на доработке (их номера —
+    `items`; сдаются «Сдать после доработки» по браку) или сданные и ждущие ОТК в коробке R (`rework_boxes`: пока
+    `inspected` false и решение «Доработка» — «Отменить сдачу»). ОТК принял R и на доработке пусто — брака здесь нет;
+    снова забракованное — новый брак, появится с решением «Доработка»."""
+    if (task_id is None) != (operation_id is None):
+        raise HTTPException(status_code=422, detail="Для одного задания укажите и задание, и его финальную операцию")
     with factory() as uow:
-        task = uow.production.get(task_id)
-        if task is None or task.final_operation.id != operation_id:
-            return {"items": []}
-        serials = [serial for serial in uow.serials.list_for_task(task_id) if serial.status is SerialStatus.REWORK]
-        # Брак коробки на доработке (`qc_pieces`, шаг T2) сдают по браку коробки номерами, не по одному: отдельный список.
-        pieces = [piece for piece in uow.qc.rejected_pieces([task_id]) if piece.at_rework] if serials else []
-        on_box = {piece.serial_id for piece in pieces}
-        rejects = {}
-        for inspection_id in dict.fromkeys(piece.inspection_id for piece in pieces):
-            rejects[inspection_id] = (uow.qc.get(inspection_id), uow.qc.decision_for(inspection_id),
-                                      list(uow.qc.rejected_pieces_of(inspection_id)))
-        serials_of = {serial.id: serial for serial in serials}
-        serials = [serial for serial in serials if serial.id not in on_box]
-        reviews = latest_reviews([review for serial in serials for review in uow.qc_reviews.for_serial(serial.id)])
-    box_rework = [{
-        "inspection_id": str(inspection_id), "defect_number": inspection.defect_number,
-        "reason": inspection.defect_description, "version": pieces_version(decision, rows),
-        "items": [{"serial_id": str(piece.serial_id), "short": short_number(serials_of[piece.serial_id], task.project),
-                   "number": serials_of[piece.serial_id].factory_number or serials_of[piece.serial_id].serial_number}
-                  for piece in rows if piece.at_rework and piece.serial_id in serials_of],
-    } for inspection_id, (inspection, decision, rows) in rejects.items() if inspection is not None]
+        if task_id is None:
+            tasks = uow.qc.rework_tasks(principal.actor.id)
+        else:
+            task = uow.production.get(task_id)
+            tasks = [task] if task is not None and task.final_operation.id == operation_id else []
+        if not tasks:
+            return {"items": [], "box_rework": []}
+        ids = [task.id for task in tasks]
+        serials = uow.serials.on_rework(ids)
+        listed = uow.qc.rejection_list(ids)
+        facts = uow.qc.rejection_facts(ids)
+        on_box = {piece.serial_id for pieces, _boxes in facts.values() for piece in pieces if piece.at_rework}
+        by_item = [serial for serial in serials if serial.id not in on_box]
+        reasons = uow.qc_reviews.rework_reasons([serial.id for serial in by_item])
+    # Ключи задания и брака — те же имена и смысл, что у `GET /qc/rejections`.
+    of_task = {task.id: {"task_id": str(task.id), "project": task.project,
+                         "item_index": str(task.item or "").strip().rsplit(".", 1)[-1]} for task in tasks}
+    projects = {task.id: task.project for task in tasks}
+    order = {task.id: index for index, task in enumerate(tasks)}
+
+    def named(serial: SerialUnit) -> dict[str, Any]:
+        return {"serial_id": str(serial.id), "short": short_number(serial, projects[serial.task_id]),
+                "number": serial.factory_number or serial.serial_number}
+
+    box_rework = []
+    for row in sorted(listed, key=lambda row: order[row["task_id"]]):
+        inspection, decision = row["inspection"], row["decision"]
+        pieces, boxes = facts.get(inspection.id) or ([], {})
+        at_rework = {piece.serial_id for piece in pieces if piece.at_rework}
+        counts = reject_counts(pieces)
+        if not at_rework and not counts["rechecking"]:
+            continue
+        box_rework.append({
+            **of_task[row["task_id"]], "inspection_id": str(inspection.id), "defect_number": inspection.defect_number,
+            "reason": inspection.defect_description, "by_items": row["by_items"],
+            "decision": _decision_result(decision),
+            "version": pieces_version(decision, pieces), "pieces": counts, "rework_boxes": rework_boxes(boxes),
+            "items": [named(serial) for serial in serials if serial.id in at_rework],   # по порядку номеров
+        })
     items = []
-    for serial in serials:
-        review = reviews.get(serial.id)
-        reason = (review.reason or review.defect_description) if review else ""
-        items.append({"serial_id": str(serial.id), "short": short_number(serial, task.project),
-                      "number": serial.factory_number or serial.serial_number, "reason": reason,
-                      "attempt": review.attempt if review else 1})
+    for serial in sorted(by_item, key=lambda serial: (order[serial.task_id], serial.position)):
+        reason, attempt = reasons.get(serial.id, ("", 1))
+        items.append({**of_task[serial.task_id], **named(serial), "reason": reason, "attempt": attempt})
     return {"items": items, "box_rework": box_rework}
 
 

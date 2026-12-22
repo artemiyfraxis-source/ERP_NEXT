@@ -21,10 +21,11 @@
 
 Коробка R («Сдать после доработки») и коробка C («как есть») — `ProductionBox.submitted` финальной операции БЕЗ строк
 `production_outputs`: «сделано» операции (`execution._made`) и сдачи не растут, это те же штуки коробки B. Коробка B не
-меняется никогда (она может быть уже на складе ГП — `accept_into_stock` повторно её не принимает). Паспорта изделию,
-прошедшему доработку, — только с годным замером КСВН после выдачи в доработку (`recheck_view`: прежние замеры не в
-счёт, как `qc_items.vswr_since`); принять R и допустить «как есть» можно только через проверки ОТК
-(`box_vswr_guard`, `box_use_as_is_refusal`) — отказ проверки отменяет команду целиком.
+меняется никогда (она может быть уже на складе ГП — `accept_into_stock` повторно её не принимает). Замеры КСВН изделия
+до выдачи в доработку не в счёт (`recheck_view`, как `qc_items.vswr_since`): измеренному нужен новый годный замер; при
+КСВН по выборке изделие, которое не мерили ни разу, идёт по замеру образца группы — как и при доработке по изделию.
+Принять R и допустить «как есть» можно только через проверки ОТК (`box_vswr_guard`, `box_use_as_is_refusal`) — отказ
+проверки отменяет команду целиком.
 
 Коробки R и C — в журнале (`rework_box_id`): счёт штук по коробкам (`production_plan.final_pieces`) их штук не
 добавляет — это штуки коробки B (`BoxJournal`); штуки брака B, которые ещё должны КБ, не покрывают «Готово».
@@ -247,22 +248,25 @@ def box_reject_refusal(uow, serial) -> str:
     return piece_refusal(uow, serial) or SCRAPPED_BY_BOX
 
 
-# --- КБ, которую ОТК принимает по изделиям --------------------------------------------------------------------------
+# --- Брак, решённый по изделиям ------------------------------------------------------------------------------------
 
-ITEMS_REFUSAL = ("КБ {task} ОТК принимает по изделиям — решение по изделию принимается в карточке изделия, а не по браку "
+ITEMS_REFUSAL = ("Брак {number} ОТК решал по изделиям — решение по изделию принимается в карточке изделия, а не по браку "
                  "коробки")
 
 
-def items_refusal(uow, task) -> str:
-    """Брак коробки КБ, которую ОТК принимает по изделиям (у задания есть попытки ОТК изделий — так закрывает коробки
-    `qc_items.finalize_task_boxes`), командами брака коробки не решается: у каждого изделия своё решение. Одна проверка
-    для решения, исправления, «как есть», сдачи после доработки, её отмены и «Списать остаток». "" — можно."""
-    reviews = getattr(uow, "qc_reviews", None)
-    return ITEMS_REFUSAL.format(task=task.number) if reviews is not None and reviews.items_reviewed(task.id) else ""
+def items_refusal(uow, inspection: QcInspection) -> str:
+    """Брак коробки, который ОТК решил ПО ИЗДЕЛИЯМ (`qc_items.finalize_task_boxes`: у его штук есть попытки ОТК изделий),
+    командами брака коробки не решается: у каждого изделия своё решение. Проверяется сам брак
+    (`SqlAlchemyQcRepository.rejected_by_items`), а не задание: попытка ОТК другого изделия того же КБ брак, принятый
+    числом, не закрывает — иначе его штуки не решить ни по коробке, ни по изделию. Одна проверка для решения (и «как
+    есть»), исправления, сдачи после доработки и «Списать остаток»; отмене сдачи она не нужна — та лишь возвращает
+    штуки на доработку. "" — можно."""
+    return (ITEMS_REFUSAL.format(number=inspection.defect_number or "коробки")
+            if uow.qc.rejected_by_items(inspection.id) else "")
 
 
-def check_by_box(uow, task) -> None:
-    if refusal := items_refusal(uow, task):
+def check_by_box(uow, inspection: QcInspection) -> None:
+    if refusal := items_refusal(uow, inspection):
         raise ProductionValidationError(refusal)
 
 
@@ -502,8 +506,6 @@ def decide_pieces(uow, reject: BoxReject, disposition: DefectDisposition, act: s
 # --- «Сдать после доработки» по браку коробки (P1 → P2) --------------------------------------------------------------
 
 QC_REWORK_HANDED_IN = "production.qc_rework_handed_in"
-ITEMS_MODE_REFUSAL = ("КБ {task} ОТК проверяет по изделиям — сдать после доработки по браку коробки можно только КБ, "
-                      "которую ОТК принимает коробкой (партией)")
 
 
 @dataclass(frozen=True)
@@ -558,7 +560,8 @@ def hand_in_box_rework(command: HandInBoxReworkCommand, uow) -> HandInResult:
     финальной операции, без сдач (`production_outputs`): «сделано» и сдачи не растут. Изделия «В работе» в коробке R,
     строки журнала — с `rework_box_id`; коробка R ждёт ОТК, как любая сданная, и принимается той же приёмкой коробки
     (`quality.inspect_box_in_transaction`). Меньше штук, чем на доработке, — можно (остальное остаётся должным); больше,
-    чужой номер, номер не с доработки этого брака — отказ с номером. Участник задания, мастер или администратор."""
+    чужой номер, номер не с доработки этого брака — отказ с номером. Участник задания; `privileged` (правка
+    производства, администратор) — вместо участия."""
     texts = [str(item or "").strip() for item in command.numbers]
     texts = [item for item in texts if item]
     if not texts:
@@ -568,7 +571,7 @@ def hand_in_box_rework(command: HandInBoxReworkCommand, uow) -> HandInResult:
     with uow:
         reject = locked_reject(uow, command.inspection_id)
         task = reject.task
-        check_by_box(uow, task)
+        check_by_box(uow, reject.inspection)
         reject.check(command.version)
         if not command.privileged and command.actor.id not in task_members(task):
             raise NotTaskMember("Сдать после доработки может участник задания, мастер или администратор")
@@ -703,7 +706,6 @@ def cancel_box_rework_hand_in(command: CancelHandInCommand, uow) -> CancelHandIn
             raise ProductionValidationError(
                 f"Коробка {box.code or box.number} — не сдача после доработки брака коробки: отменять нечего")
         reject = locked_reject(uow, held[0].inspection_id)
-        check_by_box(uow, reject.task)
         if reject.decision is None or reject.decision.disposition is not DefectDisposition.REWORK:
             # Под «Списанием» штука из R не вернётся на доработку: ни сдать, ни списать её было бы нечем (тупик).
             raise ProductionValidationError(
@@ -835,7 +837,7 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
         raise ProductionValidationError("Для исправления решения по браку ОТК укажите акт или основание")
     with uow:
         reject = locked_reject(uow, command.inspection_id)
-        check_by_box(uow, reject.task)
+        check_by_box(uow, reject.inspection)
         reject.check(command.version)
         decision = reject.decision
         if decision is None:
@@ -911,9 +913,7 @@ def scrap_box_rework_rest(command: ScrapBoxReworkRestCommand, uow) -> int:
             raise KeyError(f"Production box not found: {inspection.box_id}")
         # Тот же замок, что у приёмки коробки ОТК: строки брака задания меняет одна транзакция за раз.
         uow.production.lock(box.task_id)
-        task = uow.production.get(box.task_id)
-        if task is not None:
-            check_by_box(uow, task)
+        check_by_box(uow, inspection)
         decision = uow.qc.decision_for(inspection.id)
         if decision is None or decision.disposition is not DefectDisposition.REWORK:
             raise ProductionValidationError("Списать остаток можно только у брака коробки с решением «Доработка»")
@@ -951,6 +951,20 @@ def scrap_box_rework_rest(command: ScrapBoxReworkRestCommand, uow) -> int:
 
 # Все состояния строки для экранов (`piece_word`): use_as_is — только старые решения «как есть» (до шага T2).
 PIECE_WORDS = ("pending", "rework", "rechecking", "accepted", "conceded", "scrapped", "rejected_again", "use_as_is")
+
+
+def reject_counts(pieces: Iterable[RejectedPiece]) -> dict[str, int]:
+    """Штуки одного брака по состояниям (`piece_word`), все ключи — у списка браков, окна брака и «Моих заданий»."""
+    counts = dict.fromkeys(PIECE_WORDS, 0)
+    for piece in pieces:
+        counts[piece_word(piece)] += 1
+    return counts
+
+
+def rework_boxes(boxes: Mapping[UUID, tuple[str | None, str | None, int, bool]]) -> list[dict[str, Any]]:
+    """Коробки R брака для экрана («Отменить сдачу» — пока `inspected` false; `version` — тело отмены)."""
+    return [{"id": str(box_id), "number": number, "code": code, "version": version, "inspected": inspected}
+            for box_id, (number, code, version, inspected) in boxes.items()]
 
 
 def piece_word(piece: RejectedPiece) -> str:

@@ -586,7 +586,9 @@ def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version
     if serial.status is SerialStatus.DEFECT and latest is None:
         raise ProductionValidationError("Брак записан приёмкой коробки ОТК: решения по изделию нет и принять его нельзя")
     if serial.status is not SerialStatus.IN_PROGRESS or serial.current_box_id is not None:
-        raise ProductionValidationError(f"Изделие «{serial.status.value}» — ОТК по нему уже решён")
+        # Штука брака коробки (сдана в R, принята, допущена) — словами журнала: «сдано после доработки — по коробке».
+        raise ProductionValidationError((piece_refusal(uow, serial) if latest is None else None)
+                                        or f"Изделие «{serial.status.value}» — ОТК по нему уже решён")
     if latest is not None and not (latest.state is ReviewState.REWORK or latest.disposition is DefectDisposition.REWORK):
         raise ProductionValidationError("ОТК по изделию уже решён")
     queue = _queue(uow, task)

@@ -100,7 +100,6 @@ NOT_YET_SWITCHED = {
     "/api/production/workload",  # workflows/production_workload_api
     "/api/production/qc/board",  # workflows/qc_items_api
     "/api/production/qc/items/{serial_id}",  # workflows/qc_items_api
-    "/api/production/qc/rework",  # workflows/qc_items_api
     "/api/production/qc/scan",  # workflows/qc_items_api
     "/api/production/qc/tasks/{task_id}",  # workflows/qc_items_api
     "/api/production/qc/tasks/{task_id}/vna-session",  # workflows/qc_items_api
