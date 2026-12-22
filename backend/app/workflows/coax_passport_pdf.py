@@ -39,6 +39,7 @@ from app.workflows.passport_sheet import (  # noqa: F401 — общий лист
     acceptance_fields,
     concession_of,
     concession_text,
+    sample_units,
     approval_of,
     checklist_table,
     day,
@@ -882,7 +883,7 @@ def _accepted(passport: Mapping[str, Any]) -> bool:
         norm = passport.get("norm") or {}
         return all(check.get("verdict") == "pass" and (loss_outcome(check, norm) or {}).get("verdict") != "fail"
                    for check in checks)
-    units = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
+    units = sample_units(passport)
     return bool(units) and all(unit.get("verdict") == "pass" for unit in units)
 
 
@@ -906,7 +907,12 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     sample = passport.get("vswr_sample")
     if not passport.get("checks") and sample:
         stand = sample_stand_note(sample)
-        pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило"
+        measured = [unit for unit in sample.get("units") or () if unit.get("verdict")]
+        own = sample_units(passport)
+        # В таблице есть негодный образец другой группы: назвать, чей образец отвечает за это изделие.
+        whose = (f"; образец группы изделия — {own[0].get('factory_number') or '№ ' + str(own[0].get('position'))}"
+                 if len(own) == 1 and any(unit.get("verdict") != "pass" for unit in measured) else "")
+        pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило{whose}"
                       + (f"; образцы — {stand}" if stand else "") + ". Результаты выборки партии:")
         pdf.rows(("№ в партии", "Заводской №", "Результат", "Наибольший КСВН"), [
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",

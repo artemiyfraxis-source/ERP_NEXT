@@ -60,7 +60,8 @@ export interface QcBoardGroup {
   handed_at: string | null;
   vswr: QcVswrProgress | null;
   items: QcBoardItem[];
-  box?: ProductionBox;
+  /** `rework_of` — браки коробок, штуки которых сданы сюда после доработки (коробка R); у обычной коробки пусто. */
+  box?: ProductionBox & { rework_of?: string[] };
   defect?: { id: string; number: string; version: number; quantity: number; character: string; description: string; operator: string };
   /** `inspector` — контролёр приёмки коробки («Кто зафиксировал»). */
   rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; inspector?: string; box: string };
@@ -137,6 +138,8 @@ export interface QcItemCard {
     handed_at: string | null;
     status: string;
     can_check: boolean;
+    /** Запишет ли сервер замер сейчас (не то же, что `can_check`: штуку в коробке R решает коробка, а замер ей нужен свой). */
+    can_measure?: boolean;
     /** Паспорт изделия есть (принято ОТК или у сборки — после замера КСВН). */
     passport_available?: boolean;
     /** Когда выпущен документ паспорта; null — документа нет (паспорт лишь «готов к печати»). */
@@ -145,6 +148,8 @@ export interface QcItemCard {
     passport_issued_local?: string | null;
     /** ОТК решило, но паспорта нет: замер КСВН, которого требует ЭТК, не годен или не сделан — причина текстом; "" — нет причины. */
     vswr_gap?: string;
+    /** Чей замер КСВН стоит за изделием: `own` — свой, `other_attempt` — у своего есть только замер до «На доработку», он не в счёт. */
+    vswr_witness?: { position: number; number: string; own: boolean; outcome: string | null; incomplete: boolean; other_attempt: boolean; passes: boolean } | null;
     /** ЭТК задания не прочитана: текст для окна (паспорта нет, «Годно» сервер не примет); "" — прочитана. */
     etk_unread?: string;
     blocked: string;
@@ -205,7 +210,11 @@ export interface QcTaskCard {
   items_mode: boolean;
   norm: { vswr_max: number | null; band_mhz: [number | null, number | null] | null; status: string; reason: string; basis: string | null; source: string | null } | null;
   vswr: QcVswrProgress | null;
-  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; otk_sample?: boolean; sample_of?: string | null; accepted_by_sample?: boolean; vswr: QcVswr | null; passport_available?: boolean }>;
+  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; otk_sample?: boolean; sample_of?: string | null; accepted_by_sample?: boolean; vswr: QcVswr | null; passport_available?: boolean;
+    /** Запишет ли сервер замер сейчас — и штуке в коробке R, которую по изделию не проверяют; старый сервер не шлёт. */
+    can_measure?: boolean;
+    /** «нужен новый замер после доработки»: прежний замер не в счёт; "" — всё в порядке. */
+    vswr_gap?: string }>;
   without_numbers: number;
   measurements: Array<QcVswr & { serial_id: string; number: string }>;
 }
@@ -217,7 +226,7 @@ export interface QcScanItem {
 
 export interface QcVnaSessionInfo { id: string; mine: boolean; task_id: string | null; for_task: boolean; characterization: boolean }
 
-export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
+export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number; task_id?: string; project?: string; item_index?: string }
 
 /** «Принять партию» (07.12.2026): все сданные в ОТК изделия КБ с зав. номерами, кроме отсеянных (дефект, место, решение). */
 export interface QcBatchAcceptItem {
@@ -248,6 +257,48 @@ export interface QcBatchAcceptSifted {
 }
 export interface QcDecisionDefect { code: string | null; name?: string; location: string }
 export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string }
+
+/** Состояние изделия брака коробки (журнал 0269, `qc_pieces.piece_word`): ждёт решения, на доработке, сдано после
+ *  доработки, принято после доработки, снова брак, допущено по акту, списано; `use_as_is` — «как есть» до 22.12.2026. */
+export type QcPieceState = "pending" | "rework" | "rechecking" | "accepted" | "rejected_again" | "conceded" | "scrapped" | "use_as_is";
+
+/** Штуки брака коробки по состояниям. Старый сервер шлёт не все ключи — недостающий читается как 0. */
+export type QcRejectionPieceCounts = Partial<Record<QcPieceState, number>>;
+
+export interface QcRejectionDecision { id: string; disposition: QcDisposition; decided_by: string; decided_at: string; act_reference: string }
+
+/** Брак коробки ОТК (`GET /qc/rejections`): решение, версия для команд, штуки по состояниям, коробки R после доработки.
+ *  `task_id`, `project`, `item_index`, `rework_boxes` — шаг T2 (старый сервер их не шлёт: КБ берётся из `item`). */
+export interface QcRejectionRow {
+  id: string; box_id: string; box_number: string | null; box_code: string | null; item: string; inspected_at: string; rejected: number;
+  defect_number: string | null; defect_character: string; defect_description: string; status: string;
+  version?: string; pieces?: QcRejectionPieceCounts; decision: QcRejectionDecision | null;
+  task_id?: string; project?: string; item_index?: string;
+  /** КБ принимается ОТК по изделиям: действий по коробке нет — решение по изделию в карточке изделия. */
+  by_items?: boolean;
+  /** Коробки R «Сдать после доработки» (без коробки допуска «как есть»); `inspected` — ОТК её уже проверил (отменить
+   *  сдачу нельзя); `version` — версия коробки для отмены сдачи. */
+  rework_boxes?: Array<{ id: string; number: string; code?: string | null; version?: number; inspected: boolean }>;
+}
+
+/** Изделие брака коробки (`GET /qc/rejections/{id}/pieces`). */
+export interface QcRejectionPiece {
+  serial_id: string; position: number | null; number: string; short: string; state: QcPieceState | "";
+  released_at: string | null; closed_at: string | null; closed_by: string | null;
+  rework_box: { id: string; code: string; version: number } | null;
+}
+export interface QcRejectionPieces {
+  inspection_id: string; defect_number: string | null; box: string; task: QcTaskRef; rejected: number;
+  decision: QcRejectionDecision | null; version: string; counts: QcRejectionPieceCounts; pieces: QcRejectionPiece[];
+}
+
+/** Брак коробки в «Моих заданиях» (`GET /qc/rework`): его штуки сдают номерами в коробку, не по одной. Состояния, решение и
+ *  коробки R — те же ключи, что в `GET /qc/rejections`; старый сервер шлёт только номера на доработке. */
+export interface QcBoxRework {
+  inspection_id: string; defect_number: string | null; reason: string; version: string; items: Array<{ serial_id: string; short: string; number: string }>;
+  pieces?: QcRejectionPieceCounts; rework_boxes?: QcRejectionRow["rework_boxes"]; decision?: QcRejectionDecision | null;
+  task_id?: string; project?: string; item_index?: string; by_items?: boolean;
+}
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
@@ -283,7 +334,27 @@ export const qualityApi = {
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
     api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
       json({ version, disposition, act_reference: actReference })),
-  rework: (taskId: string, operationId: string) =>
-    api<{ items: QcReworkItem[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
+  /** Всё, что спрашивающий должен после доработки по своим заданиям, — одним чтением на «Мои задания» (шаг T2). */
+  rework: () => api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>("/api/production/qc/rework"),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
+  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
+  rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),
+  /** Изделия брака коробки — выбор номеров в окнах «Сдать после доработки», «Отменить сдачу», «Списать остаток». */
+  rejectionPieces: (inspectionId: string) => api<QcRejectionPieces>(`/api/production/qc/rejections/${inspectionId}/pieces`),
+  /** «Сдать после доработки» по браку коробки: номера с доработки — в новую коробку для ОТК; `version` — из чтения изделий. */
+  reworkHandIn: (inspectionId: string, numbers: string[], version: string) =>
+    api<{ box: ProductionBox; serial_ids: string[]; handed: number; rest: number; version: string }>(
+      `/api/production/qc/rejections/${inspectionId}/rework-hand-in`, json({ numbers, version })),
+  /** «Отменить сдачу после доработки»: коробка R, которую ОТК ещё не проверял, — изделия снова «На доработке».
+   *  `version` — версия коробки R, причина обязательна. */
+  cancelReworkBox: (boxId: string, version: number, reason: string) =>
+    api<{ inspection_id: string; box_id: string; serial_ids: string[]; pieces: number; version: string }>(
+      `/api/production/qc/rework-boxes/${boxId}/cancel`, json({ version, reason })),
+  /** «Исправить решение» по браку коробки. */
+  replaceRejectionDecision: (inspectionId: string, disposition: QcDisposition, actReference: string, version: string) =>
+    api<{ decision: QcRejectionDecision; pieces: number; box: ProductionBox | null; version: string }>(
+      `/api/production/qc/rejections/${inspectionId}/replace-decision`, json({ disposition, act_reference: actReference, version })),
+  /** «Списать остаток доработки»: `pieces` — сколько штук на доработке видел человек (изменилось — 409). */
+  scrapReworkRest: (inspectionId: string, pieces: number, reason: string) =>
+    api<{ inspection_id: string; scrapped: number }>(`/api/production/qc/rejections/${inspectionId}/scrap-rework-rest`, json({ pieces, reason })),
 };

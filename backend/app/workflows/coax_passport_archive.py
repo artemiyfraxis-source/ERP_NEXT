@@ -30,7 +30,7 @@ from app.modules.production.traceability import otk_accepted_status
 from app.shared.clock import shop_wall
 from app.shared.public_url import item_passport_url
 from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation
-from app.workflows.passport_sheet import item_passport_pdf
+from app.workflows.passport_sheet import item_passport_pdf, sample_units
 
 ITEM = "item"   # `kind` паспорта любого изделия, принятого ОТК (без замера КСВН)
 
@@ -74,10 +74,12 @@ def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | Non
         if check.get("verdict") != "pass" or not measurement.get("id"):
             return None
         return str(measurement["id"]), UUID(str(measurement["id"]))
-    sample = passport.get("vswr_sample") or {}
-    measured = [unit for unit in sample.get("units") or () if unit.get("verdict")]
-    if not measured or any(unit.get("verdict") != "pass" for unit in measured):
+    # Годен — образец группы этого изделия (`sample_units`), а не вся выборка; отпечаток — по всей выборке, как у уже
+    # выданных паспортов.
+    judged = sample_units(passport)
+    if not judged or any(unit.get("verdict") != "pass" for unit in judged):
         return None
+    measured = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
     fingerprint = json.dumps([(unit.get("position"), unit.get("verdict"), unit.get("max_vswr")) for unit in measured],
                              ensure_ascii=False, separators=(",", ":"))
     return "sample:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:40], None
@@ -128,7 +130,7 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
     if passport_basis(passport) is not None:
         return ""
     verdicts = [check.get("verdict") for check in passport.get("checks") or ()] or [
-        unit.get("verdict") for unit in sample.get("units") or () if unit.get("verdict")]
+        unit.get("verdict") for unit in sample_units(passport)]
     if "fail" in verdicts:
         return "не принято ОТК"
     reason = next((DRAFTS[verdict][0] for verdict in verdicts if verdict in DRAFTS), None)

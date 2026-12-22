@@ -64,6 +64,7 @@ from app.modules.production.infrastructure import (
     ProductionWorkSessionRow,
     SqlAlchemyBoxRepository,
     SqlAlchemyDeliveryRepository,
+    SqlAlchemyQcRepository,
     SqlAlchemyOperatorRepository,
     SqlAlchemyOutputRepository,
     SqlAlchemyWorkRepository,
@@ -97,6 +98,7 @@ from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository
 from app.shared.persistence import SqlAlchemyAuditRepository
 from app.workflows.finished_goods import read_delivered
+from app.modules.production.qc_pieces import BoxJournal
 from app.workflows.production_plan import final_pieces
 from app.shared.project_number import project_from_purpose
 
@@ -652,8 +654,10 @@ class SqlAlchemyStageCascadeUnitOfWork:
         boxes = self.boxes.for_tasks(task.id for task in live if not task.handed_to)
         inspected = frozenset(self.session.scalars(select(ProductionQcInspectionRow.box_id).where(
             ProductionQcInspectionRow.box_id.in_([box.id for box in boxes]))) if boxes else ())
+        # «В коробках» — штуки, а не коробки: коробки R / C брака коробки ОТК — те же штуки коробки B (`BoxJournal`).
         pieces = final_pieces({task.id: task for task in live}, boxes,
-                              lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
+                              lambda box: box.status in TAKEABLE_BOX or box.id in inspected,
+                              box_journal=SqlAlchemyQcRepository(self.session).box_journal() if boxes else BoxJournal())
         boxed: dict[str, Decimal] = {}
         for task in live:
             if task.id in pieces:

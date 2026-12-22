@@ -625,6 +625,42 @@ def test_the_file_keeps_a_structure_cell_somebody_changed_after_its_download(ref
     assert wire.conductor_material == "медь лужёная"
 
 
+def _structured(client, *colours):
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    rows = [_create(client, "prov", {"Марка": "ПВАМ 5,52", "Цвет": colour, "Масса, г/м": "1"}) for colour in colours]
+    saved = client.put(f"/api/references/cables/{rows[0]['id']}/hookup", json={
+        "series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "", "temp_min_c": "", "temp_max_c": "",
+        "conductor_material": "медь", "insulation_thickness_mm": "0,2", "old": None})
+    assert saved.status_code == 200, saved.text
+    return rows
+
+
+@pytest.mark.parametrize(("title", "typed", "kept"), [
+    ("Толщина изоляции, мм", "0,30", 0.3), ("Материал жилы (серия)", "медь  лужёная", "медь лужёная")])
+def test_the_file_writes_a_structure_cell_of_every_colour_in_any_spelling(references_api, title, typed, kept):  # noqa: F811
+    """The first colour's row stores the mark's cell the way it is written; the second one says the same, not «поменяли»."""
+    client = references_api
+    sessions = _sessions(client)
+    red, blue = _structured(client, "красный", "синий")
+    report = _excel(sessions, "prov", {row["id"]: {title: typed, "Масса, г/м": "1.50", "Поставщик": note}
+                                       for row, note in ((red, "первый"), (blue, "второй"))})
+    assert not report.errors and len(report.updated) == 2, report.errors
+    assert [_stored(sessions, row["id"]).fields["Поставщик"] for row in (red, blue)] == ["первый", "второй"]
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [wire] = uow.cable_structure.hookups()
+    stored = wire.conductor_material if isinstance(kept, str) else float(wire.insulation_thickness_mm)
+    assert stored == kept
+
+
+def test_a_structure_cell_of_a_row_without_the_mark_cell_is_written(references_api):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    [red] = _structured(client, "красный")
+    _differs(sessions, red, **{"Марка": ""})  # the mark is only the record's name
+    report = _excel(sessions, "prov", {red["id"]: {"Материал жилы (серия)": "серебро"}})
+    assert not report.errors and len(report.updated) == 1, report.errors
+
+
 def test_a_load_without_an_archived_row_writes_only_the_rows_it_names(references_api, monkeypatch):  # noqa: F811
     from app.modules.references import application
     client = references_api

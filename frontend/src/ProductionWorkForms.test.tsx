@@ -69,6 +69,7 @@ function shop({ mine = task, limit = null as string | null, inShift = false, pos
     if (path === "/api/production/my") return json({ tasks: [mine] });
     if (path === "/api/production/my/execution") return json({ session: current ? { ...current, input_limit: state.limit, in_shift: inShift } : null, boxes: [] });
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
   return { calls, state };
@@ -174,6 +175,7 @@ it("работа за сотрудника: раскрытая форма ста
     if (path.startsWith("/api/production/my")) return json({ tasks: path.includes("operator_id") ? [crew] : [], can_act: true });
     if (path === "/api/production/operators") return json({ viewer_site: "ЦАР", operators: [{ id: anna, name: "Анна", site: "ЦАР" }, { id: boris, name: "Борис", site: "ЦАР" }] });
     if (path.includes("/inputs")) return json({ boxes: [], materials: [] });
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
   const master: Principal = { ...fitter, roles: ["foreman"], permissions: { production: "edit", myops: "edit" } };
@@ -356,6 +358,7 @@ it("исправление возвращённой коробки — в окн
       requests.push({ path, body: JSON.parse(String(init.body)) });
       return json({ detail: "Во входных коробках 30 шт, а сдаёте 31 (годные + брак)." }, 422);
     }
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ProductionPage principal={fitter} mine />);
@@ -388,6 +391,7 @@ it("окно «Исправить коробку» — по стандарту: 
     if (path === "/api/production/my") return json({ tasks: [task] });
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
     if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000009", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null }] });
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ProductionPage principal={fitter} mine />);
@@ -431,6 +435,7 @@ it("409 на «Исправить»: окно остаётся с причино
       if (posts.length === 1) { version = 5; return json({ detail: "Коробку изменили, пока вы правили — обновите данные" }, 409); }
       return json({ box: { ...returned(), status: "Сдана" } });
     }
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ProductionPage principal={fitter} mine />);
@@ -856,6 +861,7 @@ describe("обход 17.12: «Задания» оператора", () => {
         return body.over_inputs ? json({ box: { ...returned, quantity: "33", status: "Закрыта оператором" }, output: null, defect: null })
           : json({ detail: { code: "over_inputs", available: "1", requested: "3", message: "В коробке входа 1 шт." } }, 422);
       }
+      if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
       throw new Error(`Unexpected request: ${path}`);
     });
     render(<ProductionPage principal={fitter} mine />);

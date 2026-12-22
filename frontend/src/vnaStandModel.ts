@@ -253,7 +253,8 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (device.refusal) return { tone: "danger", text: refusalText(device.refusal) };
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ПК ВАЦ — агент не отвечает" };
   if (device.vna_online === false) return { tone: "danger", text: "ВАЦ не подключён к ПК" };
-  if (session?.state === "recovery_required") return { tone: "danger", text: "Сеанс требует внимания: ВАЦ не ответил на шаг" };
+  if (session?.state === "recovery_required") return session.can_retry
+    ? { tone: "warn", text: "Последний шаг не выполнен" } : { tone: "danger", text: "Сеанс остановлен — его нужно прервать" };
   // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
   if (running && target) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
   if (session?.command) return { tone: "neutral", text: `Выполняется: ${session.command.label}` };

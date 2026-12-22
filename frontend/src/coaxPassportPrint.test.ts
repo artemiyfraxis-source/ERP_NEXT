@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { CableAssemblyPassport, PassportCheck } from "./api";
-import { buildCoaxPassportHtml } from "./coaxPassportPrint";
+import { buildCoaxPassportHtml, passportRefusal, printCoaxPassport } from "./coaxPassportPrint";
 
 const check: PassportCheck = {
   kind: "vswr", title: "КСВН по ВАЦ", verdict: "pass", verdict_name: "Годно", attempts: 2,
@@ -199,4 +199,19 @@ it("an own assembly measured through an uncorrected adapter says so on the passp
   const own = (note: string | null) => buildCoaxPassportHtml(passport([check], { adhoc: { number: "17.12.2026-A1B2C3", note } }));
   expect(own("без поправки на переход ВО.047")).toContain("Измерено без поправки на переход ВО.047: его отражение входит в результат.");
   expect(own(null)).not.toContain("без поправки");
+});
+
+it("prints nothing when the server does not issue the passport, and says why in the server's words", () => {
+  const refused = (over: Partial<CableAssemblyPassport>) => passport([check], { passport_available: false, ...over });
+  expect(passportRefusal(refused({ withheld: "нужен новый замер после доработки" }))).toBe("нужен новый замер после доработки");
+  expect(passportRefusal(refused({ archived: { reason: "Паспорт не выдаётся: изделие не принято ОТК" } }))).toBe("Паспорт не выдаётся: изделие не принято ОТК");
+  const plain = "Паспорт не выдаётся: ОТК ещё не приняло изделие или нет действующего годного замера";
+  expect(passportRefusal(refused({}))).toBe(plain);
+  expect(passportRefusal(refused({ withheld: [], archived: null }))).toBe(plain);   // паспорт на партию: список, не слова
+  const frames = document.querySelectorAll("iframe").length;
+  expect(() => printCoaxPassport(refused({ withheld: "нужен новый замер после доработки" }))).toThrow("нужен новый замер после доработки");
+  expect(document.querySelectorAll("iframe")).toHaveLength(frames);
+  expect(passportRefusal(passport([check], { passport_available: true }))).toBe("");
+  expect(passportRefusal(passport())).toBe(plain);   // ответ без признака: паспорт на догадке не печатаем
+  expect(() => printCoaxPassport(passport())).toThrow(plain);
 });

@@ -22,8 +22,10 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import ProductionSerialRow, ProductionVswrMeasurementRow
 from app.modules.production.launchable import stage_name
-from app.modules.production.traceability import InstrumentKind
-from app.modules.production.vswr import VswrMeasurement, VswrVerdict, list_vswr_for_task, verdict_name
+from app.modules.production.qc_items import standing_and_stale
+from app.modules.production.traceability import InstrumentKind, SerialStatus
+from app.modules.production.vswr import (AFTER_REWORK_GAP, VswrMeasurement, VswrVerdict, list_vswr_for_task,
+                                         verdict_name)
 from app.modules.techcards.etk_builder import VSWR_METHOD, vswr_in_sample
 from app.modules.techcards.td_sto import section_designation, sto_defects, sto_reference, sto_section_defects
 from app.shared.clock import shop_now
@@ -120,6 +122,8 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
     latest: dict[UUID, VswrMeasurement] = {}
     for item in list_vswr_for_task(task.id, uow_factory()):
         latest[item.serial_id] = item
+    # Замер до доработки не в счёт (приёмка по нему откажет): переделанному изделию нужен новый — и вне выборки.
+    standing, stale = standing_and_stale(list(latest.values()))
     units = []
     measured = 0
     # Мерить — по «Контролю КСВН» и «Контролю ОТК» (образцы выборки; сплошной контроль — все по КСВН).
@@ -130,7 +134,7 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
     serial_row, measure_row = ProductionSerialRow, ProductionVswrMeasurementRow
     with uow_factory() as uow:
         serials = uow.session.execute(select(
-            serial_row.id, serial_row.position, serial_row.serial_number, serial_row.factory_number,
+            serial_row.id, serial_row.position, serial_row.serial_number, serial_row.factory_number, serial_row.status,
         ).where(
             serial_row.task_id == task.id, serial_row.position >= 1, serial_row.position <= task.quantity,
             select(measure_row.serial_id).where(measure_row.serial_id == serial_row.id).exists(),
@@ -140,16 +144,20 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
             item = latest.get(serial.id)
             if item is None:
                 continue
-            measured += position in required
+            if serial.id in stale and serial.status == SerialStatus.IN_PROGRESS.value and position not in required:
+                required.append(position)
+            measured += position in required and serial.id in standing
             units.append({"position": position, "serial_number": serial.serial_number,
                           "factory_number": serial.factory_number, "verdict": item.outcome.value,
                           "verdict_name": verdict_name(item), "max_vswr": _num(item.max_vswr),
-                          "instrument_id": str(item.instrument_id)})
-    peaks = [unit["max_vswr"] for unit in units if unit["max_vswr"] is not None]
+                          "instrument_id": str(item.instrument_id),
+                          **({"vswr_gap": AFTER_REWORK_GAP} if serial.id in stale else {})})
+    counted = [unit for unit in units if "vswr_gap" not in unit]
+    peaks = [unit["max_vswr"] for unit in counted if unit["max_vswr"] is not None]
     shown = _norm_result(norm)
     return {
         "mode": control["mode"], "every": control.get("every"), "total": len(required), "measured": measured,
-        "failed": sum(unit["verdict"] == VswrVerdict.FAIL.value for unit in units),
+        "failed": sum(unit["verdict"] == VswrVerdict.FAIL.value for unit in counted),
         "max_vswr": max(peaks) if peaks else None, "norm_vswr_max": shown["vswr_max"], "band_mhz": shown["band_mhz"],
         "norm_status": shown["status"], "norm_reason": shown["reason"], "units": units,
     }
@@ -187,8 +195,17 @@ def qc_plan(
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
-    """Проверки ОТК задания по ЭТК и СТО, нужные СИ из реестра, ход замеров КСВН и причины брака по СТО."""
-    return build_plan(_task(uow_factory, task_id), now, uow_factory, techcards_factory, refs_factory)[0]
+    """Проверки ОТК задания по ЭТК и СТО, нужные СИ из реестра, ход замеров КСВН и причины брака по СТО. У каждого
+    изделия `vswr.units[]` — `vswr_gap` и `passport_available`, как у стенда и окна КБ (`qc_items_api.passport_positions`)."""
+    from .qc_items_api import passport_positions
+
+    task = _task(uow_factory, task_id)
+    plan = build_plan(task, now, uow_factory, techcards_factory, refs_factory)[0]
+    if plan["vswr"] and plan["vswr"]["units"]:
+        ready = passport_positions(uow_factory, techcards_factory, task)
+        plan["vswr"]["units"] = [{"vswr_gap": "", **unit, "passport_available": unit["position"] in ready}
+                                 for unit in plan["vswr"]["units"]]
+    return plan
 
 
 def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory) -> tuple[dict, dict[str, Any]]:

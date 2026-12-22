@@ -184,7 +184,8 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
-    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
+    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} canHandIn={canAct(principal, "myops")} onChanged={reload}
+      initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
       onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}
@@ -350,7 +351,7 @@ export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, acc
 }
 
 export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done, embedded = false }: {
-  box: ProductionBox;
+  box: NonNullable<QcBoardGroup["box"]>;
   task: Pick<ProductionTask, "project" | "name"> | null | undefined;
   instruments: ProductionInstrument[];
   busy: boolean;
@@ -435,9 +436,18 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
       done(boxAcceptedText(box, accepted, rejected));
     }
   }
+  // Коробка после доработки брака коробки (шаг T2): «вернуть» её нельзя — сдачу отменяют, изделия снова «На доработке».
+  const reworkOf = box.rework_of ?? [];
+  const returnWord = reworkOf.length ? "Отменить сдачу после доработки" : "Вернуть монтажнику";
   async function sendBack() {
     const reason = returnReason.trim();
     if (!reason) return;
+    if (reworkOf.length) {
+      if (await mutate(`qc-cancel:${box.id}`, () => qualityApi.cancelReworkBox(box.id, box.version, reason))) {
+        done(`Сдача после доработки отменена: коробка ${boxTitle(box)}, изделия снова «На доработке»`);
+      }
+      return;
+    }
     if (await mutate(`qc-return:${box.id}`, () => productionApi.returnBox(box.id, box.version, reason))) done(`Коробка ${boxTitle(box)} возвращена монтажнику`);
   }
   async function passport(position: number) {
@@ -451,7 +461,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const checks = plan?.checks ?? [];
   const points = checks.reduce((sum, check) => sum + Math.max(check.items.length, 1), 0);
   const sections = [...new Set((plan?.defects ?? []).map((row) => row.section))];
-  const passed = plan?.vswr?.units.filter((unit) => unit.verdict === "pass") ?? [];
+  // Паспорт — кому его выдаёт сервер (`passport_available`): годного замера мало, изделие должно быть принято ОТК.
+  const passed = plan?.vswr?.units.filter((unit) => unit.verdict === "pass" && !unit.vswr_gap && unit.passport_available) ?? [];
   const touched = draft.accepted !== "" || draft.rejected !== "0";
   const reasonRow = plan?.defects.find((row) => row.code === draft.reason);
   const reasonText = reasonRow ? reasonLabel(reasonRow) : draft.reason === OTHER_REASON ? "Другая причина…" : "";
@@ -469,7 +480,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         {!embedded && <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button>}
       </header>
       {returning ? <div className="qcw-body">
-        <label className="qcw-return">Причина возврата монтажнику<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
+        <label className="qcw-return">{reworkOf.length ? "Почему сдача отменяется" : "Причина возврата монтажнику"}<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
       </div> : <div className="qcw-body">
         <div className="qcw-decide" role="group" aria-label="Решение ОТК">
           <div className="qcw-field"><span>В коробке, шт</span><b className="qcw-total tabular">{available}</b></div>
@@ -504,7 +515,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         </div>
         {plan?.missing_instruments.length ? <p className="warning-inline qcw-missing">Нет действующего СИ в реестре: {plan.missing_instruments.map((item) => `${item.tool.toLocaleLowerCase("ru")} (${item.purpose.toLocaleLowerCase("ru")})`).join(", ")}.</p> : null}
         {plan?.vswr && <div className="qc-vswr-status">
-          <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
+          <span><b>Замеры КСВН по заданию:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
             {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.factory_number || `изделия № ${unit.position}`}`}
               onClick={() => void passport(unit.position)}>{unit.factory_number || `№ ${unit.position}`}</button>)}
@@ -539,12 +550,12 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
       <footer className="qcw-foot">
         {returning
           ? <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(false)}>Назад к проверке</button>
-          : box.status === "Закрыта оператором" && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>Вернуть монтажнику…</button>}
+          : box.status === "Закрыта оператором" && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>{returnWord}…</button>}
         <span className="sp" />
         {!returning && problems.length > 0 && <small className={touched ? "danger-text qcw-why" : "muted qcw-why"} role="status">{problems.join(". ")}</small>}
         {!returning && !embedded && <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>}
         {returning
-          ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
+          ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : returnWord}</button>
           : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
             {busy ? "Сохраняю…" : counted ? `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}` : "Принять … шт"}</button>}
       </footer>

@@ -76,7 +76,8 @@ from .coax_passport_pdf import (
     peak_frequency,
 )
 from .coax_vswr_api import _customer, _task, otk_head, passport_print_principal
-from .item_passport import RESULTS, _local, concession_facts, instrument_tool, is_coax, technical_groups
+from .item_passport import (RESULTS, _local, box_concession_facts, concession_facts, instrument_tool, is_coax,
+                            technical_groups)
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
 from .otk_sample import ETK_UNREAD_TEXT, OtkState, coax_vswr_control, otk_state, read_task_etk
 from .passport_sheet import (
@@ -315,10 +316,11 @@ def _vswr_rows(number_text: str, measurement, instruments: Mapping[UUID, Any]) -
     return rows
 
 
-def concession_row(label: str, review) -> dict[str, Any]:
-    """«Использовать как есть» в таблице проверенных изделий: кто и когда решил, отклонение, № решения, основание."""
+def concession_row(label: str, facts: Mapping[str, Any]) -> dict[str, Any]:
+    """«Использовать как есть» в таблице проверенных изделий: кто и когда решил, отклонение, № решения, основание
+    (`concession_facts` изделия или `box_concession_facts` брака коробки)."""
     return {"kind": "concession", "title": label, "result": "concession", "tool": DASH, "full": True,
-            "criterion": concession_text(concession_facts(review))}
+            "criterion": concession_text(facts)}
 
 
 def _iso(moment: datetime | None) -> str | None:
@@ -401,6 +403,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         first = accepted[0][0] if accepted else (serials[0] if serials else None)
         first_number = (first.factory_number if first is not None else "") or ""
         number_text = task_number(uow, task, archived, first_number)
+        by_box = uow.qc.concessions([serial.id for serial, review in accepted if review is None])
     vswr_control = coax_vswr_control(document)
     refused = {"text": ETK_UNREAD_TEXT, "numbers": []} if read.unread else refusal_of(accepted, witnesses)
     numbers = [serial.factory_number for serial, _review in accepted if serial.factory_number]
@@ -411,6 +414,13 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
     conceded_numbers: list[str] = []
     for serial, review in accepted:
         if review is None:
+            if serial.id in by_box:   # допущено «как есть» по браку коробки (коробка C): попытки ОТК у изделия нет
+                label, facts = serial.factory_number or f"№ {serial.position}", box_concession_facts(*by_box[serial.id])
+                own = [concession_row(label, facts)]
+                conceded_numbers.append(label)
+                rows += own
+                inspected.append({"factory_number": serial.factory_number, "position": serial.position,
+                                  "decided_at": facts["disposed_at"], "inspector": facts["disposed_by"], "rows": own})
             continue
         by_sample = accepted_by_sample(review)
         linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
@@ -438,7 +448,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             used[serial.id] = measurement
         if conceded(review):
             # «Использовать как есть»: изделие в партии по решению о несоответствии — строка допуска в таблице проверок.
-            own.append(concession_row(label, review))
+            own.append(concession_row(label, concession_facts(review)))
             conceded_numbers.append(label)
         if batched and not own:
             continue

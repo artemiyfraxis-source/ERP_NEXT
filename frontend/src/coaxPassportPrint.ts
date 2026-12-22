@@ -210,7 +210,19 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
     `</body></html>`;
 }
 
+/** Почему лист не печатается; "" — можно. Лист говорит «ОТК подтверждает соответствие» — без приёмки или без действующего
+ *  годного замера это неправда (владелец): решает сервер (`passport_available`; нет признака — нет листа), слова — его. */
+export function passportRefusal(passport: CableAssemblyPassport): string {
+  if (passport.passport_available === true) return "";
+  // У паспорта на партию `withheld` — список номеров, а не слова: берём только текст.
+  const said = [passport.etk_unread, passport.refused, passport.withheld, passport.archived?.reason].find((text) => typeof text === "string" && text.trim() !== "");
+  return typeof said === "string" ? said : "Паспорт не выдаётся: ОТК ещё не приняло изделие или нет действующего годного замера";
+}
+
+/** Один вход печати листа для всех кнопок «Паспорт»: отказ — исключением, его показывает экран кнопки. */
 export function printCoaxPassport(passport: CableAssemblyPassport): void {
+  const refusal = passportRefusal(passport);
+  if (refusal) throw new Error(refusal);
   openPrintHtml(buildCoaxPassportHtml(passport));
 }
 

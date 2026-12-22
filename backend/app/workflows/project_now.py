@@ -17,6 +17,7 @@ from app.modules.production.plan import (
     SupplySummary, normalize_project_number, project_terminal, summarize_journal, work_days_left,
 )
 from app.modules.fulfillment.domain import item_index_key
+from app.modules.production.qc_pieces import box_reject_counts
 from app.modules.techcards.kitsets import Kitset
 from app.workflows.production_plan import project_deadline
 from app.workflows.project_deadlines import burning
@@ -314,16 +315,18 @@ def kb_rows(
 
 
 def read_defects(production_uow: Callable[[], Any] | None, tasks: Iterable) -> dict[str, int]:
-    """Брак ОТК по КБ: штуки, забракованные при приёмке коробок, плюс изделия, чья последняя проверка — «Брак».
-    Два запроса на весь проект (приёмки коробок и проверки изделий), а не запрос на каждое задание."""
+    """Брак ОТК по КБ: брак коробок по журналу (0269, `qc_pieces.box_reject_counts` — тот же читатель, что у доски ОТК):
+    ждёт решения и выбыл; штуки на доработке — не брак. Плюс изделия, чья последняя проверка — «Брак» (ждёт решения
+    или списано и ещё не в коробке). Два запроса на весь проект, а не запрос на каждое задание."""
     live = [task for task in tasks if getattr(task.status, "value", task.status) != "Отменено"]
     if production_uow is None or not live:
         return {}
     result: dict[str, int] = {}
     with production_uow() as uow:
         kb_of_task = {task.id: _kb_key(task.item) for task in live}
-        for record in uow.qc.box_inspections(task_ids=list(kb_of_task)):
-            result[kb_of_task[record.task_id]] = result.get(kb_of_task[record.task_id], 0) + int(record.rejected or 0)
+        for task_id, counts in box_reject_counts(uow, list(kb_of_task)).items():
+            if counts.defects:
+                result[kb_of_task[task_id]] = result.get(kb_of_task[task_id], 0) + counts.defects
         for task_id, rejected in uow.qc_reviews.rejected_by_task(list(kb_of_task)).items():
             if rejected:
                 result[kb_of_task[task_id]] = result.get(kb_of_task[task_id], 0) + rejected

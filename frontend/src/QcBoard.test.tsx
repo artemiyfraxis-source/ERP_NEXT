@@ -227,3 +227,12 @@ it("shows pending shop rejects in their own column, apart from the КБ pieces",
   expect(cells[8]).toHaveAttribute("title", "брак цеха ждёт решения: 2 шт");
   expect(row).toHaveClass("hot");
 });
+
+// Пока КБ должен штуки (на доработке), он не «принят»: счёт долга — в строке проекта, а не в «Принято за 7 дней».
+it("keeps a КБ that owes pieces out of «Принято за 7 дней» and shows what it owes", () => {
+  const owing: QcProject = { ...doneRecent, active: true, counts: counts({ items: 40, accepted: 38, rework: 2 }),
+    kbs: [{ ...doneRecent.kbs[0], done: false, counts: counts({ items: 40, accepted: 38, rework: 2 }) }] };
+  show({ board: { ...board, groups: [], projects: [owing] } });
+  expect(screen.getByRole("tab", { name: /Принято за 7 дней/ })).toHaveTextContent("Принято за 7 дней 0");
+  expect(within(screen.getByRole("row", { name: "708К." })).getAllByRole("cell")[6]).toHaveTextContent("2");
+});

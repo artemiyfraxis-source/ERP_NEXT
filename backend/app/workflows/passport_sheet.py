@@ -494,6 +494,19 @@ def item_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, st
     return rows
 
 
+def sample_units(passport: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Измеренные образцы выборки, по которым судят ЭТО изделие: образец его группы — свидетель изделия
+    (`vswr_witness.position`, `qc_items.witness_of`); чужой негодный образец изделию не свидетель. Свидетеля в паспорте
+    нет (построен без `item_passport.serial_passport`) — вся выборка."""
+    units = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
+    witness = passport.get("vswr_witness")
+    if not isinstance(witness, Mapping) or witness.get("position") is None:
+        return units
+    if witness.get("own"):   # изделие мерили само: выборка о нём не говорит, пока его собственный замер не годен
+        return units if witness.get("passes") else []
+    return [unit for unit in units if unit.get("position") == witness["position"]]
+
+
 def concession_of(passport: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """Решение о несоответствии «использовать как есть» из приёмки изделия (`acceptance.concession`) — иначе None."""
     acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else {}

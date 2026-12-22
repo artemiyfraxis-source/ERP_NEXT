@@ -222,9 +222,9 @@ it("«Прервать» stays in the action row while a measurement runs, even 
   expect(action).toHaveTextContent("Идёт замер FRX.990К.КБ2.3");
   expect(within(action).queryByRole("button", { name: "Измерить" })).not.toBeInTheDocument();
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state());
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(within(action).getByRole("button", { name: "Прервать" }));
-  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Прервать сеанс?" })).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3, false));
 });
 
 it("a refusal naming a link: red on that link with its cause, «заменить» there, candidates as rows with «поставить»; the cause is said once", async () => {

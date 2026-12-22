@@ -22,7 +22,7 @@ const card: QcTaskCard = {
   handed_at: "2026-11-27T14:10:00+01:00", items_mode: true,
   norm: { vswr_max: 1.99, band_mhz: [1, 12400], status: "ok", reason: "", basis: "по комплектующим: SMA-C58P ≤ 1,398 ×2", source: "components" },
   vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 },
-  items: [tile(1, "accepted", { vswr }), tile(2, "rejected", { vswr: { ...vswr, id: "m2", max_vswr: 2.31, verdict: "fail", verdict_name: "Не годно" } }),
+  items: [tile(1, "accepted", { vswr, passport_available: true }), tile(2, "rejected", { vswr: { ...vswr, id: "m2", max_vswr: 2.31, verdict: "fail", verdict_name: "Не годно" } }),
     tile(3, "waiting"), tile(4, "idle")],
   without_numbers: 0,
   measurements: [{ ...vswr, serial_id: "s1", number: "FRX.831К.КБ1.1" }],
@@ -273,11 +273,34 @@ it("offers a passport only for an item accepted by the OTK, also when the server
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: null }));
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   const batch: QcTaskCard = { ...card, items_mode: false, vswr: { mode: "all", every: null, total: 3, measured: 3, failed: 0, norm_vswr_max: 1.99 },
-    items: [tile(1, "idle", { vswr, passport_available: true }), tile(2, "accepted", { vswr, accepted_by_sample: true }), tile(3, "accepted", { vswr, passport_available: false })] };
+    items: [tile(1, "idle", { vswr, passport_available: true }), tile(2, "accepted", { vswr, accepted_by_sample: true, passport_available: true }), tile(3, "accepted", { vswr, passport_available: false }),
+      tile(4, "accepted", { vswr })] };
   vi.mocked(qualityApi.task).mockResolvedValue(batch);
   open();
   const tiles = await screen.findByRole("list", { name: "Изделия задания" });
   expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.1" })).not.toBeInTheDocument();   // годный замер, но не принят
   expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).toBeInTheDocument();
   expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();   // сервер: паспорта нет
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.4" })).not.toBeInTheDocument();   // ответ без признака
+});
+
+// Доработка брака коробки (T2): мерить можно то, что запишет сервер (`can_measure`), — и штуку в коробке R.
+it("suggests a piece waiting in the rework box for a new measurement, not one the server would refuse", () => {
+  const gap = "нужен новый замер после доработки";
+  const items = [tile(1, "rework", { can_measure: false, vswr_gap: gap }), tile(2, "idle", { can_measure: true, in_qc: false }),
+    tile(3, "waiting", { can_measure: true, in_qc: false, vswr, vswr_gap: gap }), tile(4, "waiting", { can_measure: false, in_qc: true })];
+  expect(nextToMeasure({ ...card, items }, "")?.serial_id).toBe("s3");
+  expect(nextToMeasure({ ...card, items_mode: false, items: [items[0], items[2]] }, "")?.serial_id).toBe("s3");
+  expect(nextToMeasure({ ...card, items: [items[0], items[1], items[3]] }, "")).toBeNull();
+});
+
+it("prints no passport for a piece whose measurement predates its rework, whatever else the tile says", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items: [tile(1, "accepted", { vswr, passport_available: true }),
+    tile(2, "accepted", { vswr, passport_available: true, vswr_gap: "нужен новый замер после доработки" }), tile(3, "accepted", { vswr, passport_available: false })] });
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getAllByRole("button", { name: /^Паспорт / }).map((node) => node.getAttribute("aria-label"))).toEqual(["Паспорт FRX.831К.КБ1.1"]);
+  setRightsPrincipal(null);
 });

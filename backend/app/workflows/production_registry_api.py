@@ -68,10 +68,11 @@ from app.modules.production.infrastructure import (
     ProductionSerialRow,
     ProductionTaskRow,
     ProductionVswrMeasurementRow,
+    box_marks,
 )
 from app.modules.production.passport_documents import ProductionPassportDocumentRow, SqlAlchemyPassportDocumentRepository
 from app.modules.production.qc_items import STATE_NAMES, ReviewState
-from app.modules.production.vswr import HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
+from app.modules.production.vswr import AFTER_REWORK_GAP, HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
 from app.modules.production.plan import kit_stage_key
 from app.modules.shipping.infrastructure import FinishedGoodMoveRow, FinishedGoodRow
 from app.shared.clock import SHOP_TZ, as_utc, shop_now
@@ -151,6 +152,8 @@ def _goods_state(good) -> str:
 
 def _vswr_verdict(measured) -> dict[str, str]:
     """КСВН вердикт строки реестра: «held» — «Годно» через переход без подтверждённых данных ждёт контролёра."""
+    if measured.before_rework:   # изделие с тех пор переделали — «Годно» прежнего замера о нём ничего не говорит
+        return {"verdict": "none", "verdict_name": AFTER_REWORK_GAP}
     if readiness(measured.verdict, measured.loss_verdict or "", measured.verdict_manual, measured.file_meta) == HELD:
         return {"verdict": HELD, "verdict_name": HELD_NAME}
     return {"verdict": measured.verdict, "verdict_name": VERDICT_NAMES.get(VswrVerdict(measured.verdict), measured.verdict)}
@@ -1113,7 +1116,7 @@ def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
     measurements = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
         measure.serial_id, measure.attempt, measure.max_vswr, measure.max_vswr_mhz, measure.norm_vswr_max,
         measure.verdict, measure.loss_peak_db, measure.loss_norm_db, measure.loss_verdict, measure.measured_at,
-        measure.verdict_manual, measure.file_meta,
+        measure.verdict_manual, measure.file_meta, box_marks()[1],
     ).where(measure.serial_id.in_(chunk))).all())
     review = ProductionQcReviewRow
     reviews = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
@@ -1164,7 +1167,8 @@ def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
                 # «Годно», ждущее подтверждения контролёра (`vswr.readiness`), — не «Годно».
                 **_vswr_verdict(measured),
                 "loss_db": _number(measured.loss_peak_db), "loss_norm_db": _number(measured.loss_norm_db),
-                "loss_verdict": measured.loss_verdict, "loss_verdict_name": LOSS_NAMES.get(measured.loss_verdict, ""),
+                **({"loss_verdict": "undefined", "loss_verdict_name": ""} if measured.before_rework else {
+                    "loss_verdict": measured.loss_verdict, "loss_verdict_name": LOSS_NAMES.get(measured.loss_verdict, "")}),
                 "measured_at": measured.measured_at.isoformat(),
             },
             "qc": None if decided is None else {

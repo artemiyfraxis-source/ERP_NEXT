@@ -41,7 +41,7 @@ from app.workflows.coax_passport_pdf import (
 )
 from app.workflows.item_passport import issued_passport, passport_available, serial_passport
 from app.workflows.otk_sample import read_task_etk
-from app.workflows.passport_sheet import short_norm
+from app.workflows.passport_sheet import sample_units, short_norm
 
 router = APIRouter(tags=["public-passports"])
 
@@ -194,7 +194,7 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
     check = vswr_check(passport)
     measurement = (check or {}).get("measurement") or {}
     sample = passport.get("vswr_sample") or None
-    sample_measured = [unit for unit in (sample or {}).get("units", ()) if unit.get("verdict")]
+    sample_measured = sample_units(passport)   # образец группы этого изделия, а не вся выборка
     held = bool(passport.get("withheld"))   # правило свидетеля КСВН не выполнено — решения «Годно» на странице нет
     if held:
         decision, date = "", ""

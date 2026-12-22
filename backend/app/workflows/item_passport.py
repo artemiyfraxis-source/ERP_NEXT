@@ -122,6 +122,14 @@ def concession_facts(review: QcReview) -> dict[str, Any]:
             "disposed_by": _text(review.disposed_by), "disposed_at": _iso(_local(review.disposed_at)), "defect": defect}
 
 
+def box_concession_facts(inspection, decision) -> dict[str, Any]:
+    """`concession_facts` изделия, допущенного «как есть» по браку коробки (коробка C, `qc.concessions`): № брака и
+    отклонение — из проверки, забраковавшей изделие, основание, кто и когда — из решения по браку."""
+    defect = "; ".join(part for part in (_text(inspection.defect_character), _text(inspection.defect_description)) if part)
+    return {"defect_number": _text(inspection.defect_number), "act_reference": _text(decision.act_reference),
+            "disposed_by": _text(decision.decided_by), "disposed_at": _iso(_local(decision.decided_at)), "defect": defect}
+
+
 def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factory, task, serial,
                   now: datetime) -> dict[str, Any] | None:
     """Приёмка изделия ОТК: {mode: items | batch, review_id | box, decided_at, inspector, checklist}. По изделиям — его
@@ -150,6 +158,7 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
         inspection = uow.qc.by_box(serial.current_box_id)
         box = uow.boxes.get(serial.current_box_id) if inspection is not None else None
         inspector = _user_name(uow, inspection.inspector_id) if inspection is not None else ""
+        conceded_box = uow.qc.concessions([serial.id]).get(serial.id)
     if inspection is None or box is None:
         return None
     from .qc_items_api import _checklist
@@ -158,7 +167,10 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
     plan, context = build_plan(task, now, uow_factory, techcards_factory, refs_factory)
     return {"mode": "batch", "box": {"id": str(box.id), "number": box.number, "code": box.code},
             "decided_at": _iso(_local(inspection.inspected_at)), "inspector": inspector,
-            "checklist": batch_rows(_checklist(plan, context, serial))}
+            "checklist": batch_rows(_checklist(plan, context, serial)),
+            # Допущено «как есть» по браку коробки: соответствие в части отклонения не подтверждается, как у допуска
+            # изделия.
+            **({"concession": box_concession_facts(*conceded_box)} if conceded_box is not None else {})}
 
 
 def _iso(moment: datetime | None) -> str | None:
