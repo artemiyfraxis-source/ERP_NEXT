@@ -24,7 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ, shop_midnight
 from app.shared.persistence import Base
 
 KIND = "ob099_fins"
@@ -157,7 +157,7 @@ class Alarm:
 
 def _shop_time(moment: datetime) -> datetime:
     """An aware moment in the shop's zone (stored so on SQLite too, where the zone is dropped)."""
-    return moment.astimezone(MOSCOW) if moment.tzinfo is not None else moment.replace(tzinfo=MOSCOW)
+    return moment.astimezone(SHOP_TZ) if moment.tzinfo is not None else moment.replace(tzinfo=SHOP_TZ)
 
 
 def _fresh_keys(session: Session, row_type, equipment_id: UUID, keys: list[str]) -> set[str]:
@@ -326,8 +326,7 @@ def _moment(value: datetime) -> str:
 def today(session: Session, equipment_id: UUID, now: datetime) -> dict:
     """The shop day of `now`: crimps OK/NG with NG reasons, the last crimp, the alarm journal grouped by text."""
     day = _shop_time(now).date()
-    start = datetime.combine(day, time.min, tzinfo=MOSCOW)
-    end = start + timedelta(days=1)
+    start, end = shop_midnight(day), shop_midnight(day + timedelta(days=1))
     counts = dict(session.execute(select(CrimpRecordRow.result, func.count()).where(
         CrimpRecordRow.equipment_id == equipment_id, CrimpRecordRow.crimped_at >= start, CrimpRecordRow.crimped_at < end,
     ).group_by(CrimpRecordRow.result)).all())

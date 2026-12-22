@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared import bulk_import
 from app.shared.bulk_import import MAX_IMPORT_ROWS, ImportRefused, ImportRequest
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, references_edit_principal, references_view_principal
 
 from .api import references_uow_factory
@@ -67,7 +67,7 @@ def import_table(
     table: str,
     body: Annotated[dict[str, Any], Body()],
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
     dry_run: Annotated[bool, Query()] = True,
     source: Annotated[Source, Query()] = "api",
@@ -145,7 +145,7 @@ def file_export(
     table: str,
     payload: FileExportPayload,
     _principal: Annotated[Principal, Depends(references_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """The .xlsx as base64 in JSON (as the other files of ERP travel), with the name the screen saves it under."""
@@ -160,7 +160,7 @@ def file_import(
     table: str,
     payload: FileImportPayload,
     principal: Annotated[Principal, Depends(references_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
     dry_run: Annotated[bool, Query()] = True,
 ) -> dict:

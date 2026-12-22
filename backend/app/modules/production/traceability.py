@@ -10,6 +10,8 @@ import re
 from typing import Iterable, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import as_utc
+
 from .domain import ProductionValidationError
 from .instrument_validity import is_expired
 
@@ -799,7 +801,7 @@ class WorkSession:
             pause_started_at = pause_started_at.replace(tzinfo=now.tzinfo)
         elif pause_started_at.tzinfo is not None and now.tzinfo is None:
             pause_started_at = pause_started_at.replace(tzinfo=None)
-        elapsed = max(0, int((now - pause_started_at).total_seconds()))
+        elapsed = max(0, int((as_utc(now) - as_utc(pause_started_at)).total_seconds()))  # по UTC: не по часам стены
         return replace(
             self, status=WorkStatus.ACTIVE, pause_started_at=None,
             pause_seconds=self.pause_seconds + elapsed,
@@ -813,7 +815,7 @@ class WorkSession:
             started_at = started_at.replace(tzinfo=now.tzinfo)
         elif started_at.tzinfo is not None and now.tzinfo is None:
             started_at = started_at.replace(tzinfo=None)
-        return max(0, int((now - started_at).total_seconds()) - session.pause_seconds)
+        return max(0, int((as_utc(now) - as_utc(started_at)).total_seconds()) - session.pause_seconds)
 
     def complete(self, now: datetime) -> WorkSession:
         session = self.resume(now) if self.status is WorkStatus.PAUSED else self
@@ -1056,7 +1058,7 @@ class MeasurementInstrument:
             raise ProductionValidationError(f"{label} {self.inventory_number} не используется")
         if not self.verification_number or not self.verification_number.strip() or self.verified_at is None or self.verification_due is None:
             raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} не подтверждена")
-        if is_expired(self.verification_due, moment):  # включительно по московской дате: instrument_validity
+        if is_expired(self.verification_due, moment):  # включительно по дате цеха: instrument_validity
             raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} истекла")
 
 

@@ -41,7 +41,7 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWo
 from app.modules.operations.application import PoisonNotificationMessage, dispatch_next_notification
 from app.modules.operations.infrastructure import SqlAlchemyOperationsUnitOfWork, SqlAlchemyWorkerHeartbeats
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
-from app.shared.clock import as_utc, moscow_now
+from app.shared.clock import as_utc, shop_now
 from app.shared.notifications import NOTIFICATION_TOPIC
 from app.shared.persistence import SqlAlchemyOutboxRepository
 from app.shared.stop_file import watch_stop_file
@@ -126,7 +126,7 @@ class _GroupRun:
         self.warnings.append(f"{job}: {message}"[:300])
 
     def __enter__(self) -> _GroupRun:
-        self.started_at = as_utc(moscow_now())
+        self.started_at = as_utc(shop_now())
         self._t0 = time.perf_counter()  # not time.monotonic: the beat gates own that clock
         return self
 
@@ -169,7 +169,7 @@ def _production_uow(sessions: sessionmaker[Session]):
 
 def _goods_shipped_out(sessions: sessionmaker[Session]):
     """The resources lock is taken only when a message waits: an idle poll every couple of seconds takes no lock."""
-    now = moscow_now()
+    now = shop_now()
     return dispatch_next_goods_shipped_out(
         now, _production_uow(sessions), pending=lambda: goods_shipped_out_pending(sessions, now),
     )
@@ -183,34 +183,34 @@ def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
     )
     return (
         _Topic("procurement.requested", "outbox", lambda: dispatch_next_procurement_requested(
-            moscow_now(), SqlAlchemyProcurementUnitOfWork(sessions), suppliers,
+            shop_now(), SqlAlchemyProcurementUnitOfWork(sessions), suppliers,
         ), (PoisonOutboxMessage,)),
         _Topic("receiving.expected", "receiving", lambda: dispatch_next_receiving_expected(
-            moscow_now(), SqlAlchemyReceivingUnitOfWork(sessions),
+            shop_now(), SqlAlchemyReceivingUnitOfWork(sessions),
         ), (PoisonReceivingMessage,)),
         _Topic("warehouse.received", "warehouse", lambda: dispatch_next_warehouse_received(
-            moscow_now(), SqlAlchemyWarehouseUnitOfWork(sessions),
+            shop_now(), SqlAlchemyWarehouseUnitOfWork(sessions),
         ), (PoisonWarehouseMessage,)),
         _Topic(LOT_ARRIVED_TOPIC, "lot arrival", lambda: dispatch_next_lot_arrived(
-            moscow_now(), lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), arrivals,
+            shop_now(), lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), arrivals,
         ), (PoisonArrivalMessage,)),
         _Topic("warehouse.supplier_return_requested", "supplier return", lambda: dispatch_next_supplier_return(
-            moscow_now(), SqlAlchemyWarehouseUnitOfWork(sessions),
+            shop_now(), SqlAlchemyWarehouseUnitOfWork(sessions),
         ), (PoisonWarehouseMessage,)),
         _Topic("procurement.backorder_requested", "backorder", lambda: dispatch_next_backorder_requested(
-            moscow_now(), SqlAlchemyProcurementUnitOfWork(sessions),
+            shop_now(), SqlAlchemyProcurementUnitOfWork(sessions),
         ), (PoisonOutboxMessage,)),
         _Topic("requests.reorder_requested", "reorder", lambda: dispatch_next_reorder_requested(
-            moscow_now(), SqlAlchemyRequestsUnitOfWork(sessions),
+            shop_now(), SqlAlchemyRequestsUnitOfWork(sessions),
         ), (PoisonRequestMessage,)),
         _Topic(NOTIFICATION_TOPIC, "notification", lambda: dispatch_next_notification(
-            moscow_now(), SqlAlchemyOperationsUnitOfWork(sessions),
+            shop_now(), SqlAlchemyOperationsUnitOfWork(sessions),
         ), (PoisonNotificationMessage,)),
-        _Topic(ARBITER_TOPIC, "arbiter trigger", lambda: dispatch_next_trigger(moscow_now(), sessions), (PoisonTriggerMessage,)),
+        _Topic(ARBITER_TOPIC, "arbiter trigger", lambda: dispatch_next_trigger(shop_now(), sessions), (PoisonTriggerMessage,)),
         # Годный замер КСВН → приёмка ОТК по замеру и паспорт на принтер ОТК (0229).
-        _Topic(VSWR_PASSED_TOPIC, "vswr passed", lambda: dispatch_next_vswr_passed(moscow_now(), sessions), ()),
+        _Topic(VSWR_PASSED_TOPIC, "vswr passed", lambda: dispatch_next_vswr_passed(shop_now(), sessions), ()),
         # Коробка принята ОТК партией → паспорта её изделий на принтер ОТК (владелец 03.12.2026).
-        _Topic(QC_BOX_ACCEPTED_TOPIC, "qc box accepted", lambda: dispatch_next_box_accepted(moscow_now(), sessions), ()),
+        _Topic(QC_BOX_ACCEPTED_TOPIC, "qc box accepted", lambda: dispatch_next_box_accepted(shop_now(), sessions), ()),
         # КБ уехала целиком → её «Запущено» задания «Выполнено» по отгрузке (0239), с замком ресурсов производства.
         _Topic(GOODS_SHIPPED_OUT_TOPIC, "goods shipped out", lambda: _goods_shipped_out(sessions),
                (PoisonShippedOutMessage,)),
@@ -225,7 +225,7 @@ def _quarantine_head(sessions: sessionmaker[Session], topic: str, error: BaseExc
     try:
         with sessions() as session:
             outbox = SqlAlchemyOutboxRepository(session)
-            now = moscow_now()
+            now = shop_now()
             head = outbox.next_unpublished(topic, now)
             if head is None:
                 return False
@@ -297,7 +297,7 @@ def run_timers(sessions: sessionmaker[Session]) -> int:
     done = 0
     with _GroupRun(sessions, "timers") as run:
         try:
-            done += len(quarantine_overdue_waiting(moscow_now(), SqlAlchemyReceivingUnitOfWork(sessions)))
+            done += len(quarantine_overdue_waiting(shop_now(), SqlAlchemyReceivingUnitOfWork(sessions)))
         except Exception as error:  # noqa: BLE001 — one broken timer must not stop the others or the loop
             _log_job_error(error, "Receiving line changed during the quarantine timer; retrying next tick", "quarantine timer")
             run.failed("quarantine timer", error)
@@ -305,7 +305,7 @@ def run_timers(sessions: sessionmaker[Session]) -> int:
         # the notifications, so the initiator hears about the new stage in the same tick.
         try:
             done += sync_receipt_stages(
-                moscow_now(),
+                shop_now(),
                 SqlAlchemyProcurementUnitOfWork(sessions),
                 ReceivingStatusLookup(lambda: SqlAlchemyReceivingUnitOfWork(sessions)),
             )
@@ -314,7 +314,7 @@ def run_timers(sessions: sessionmaker[Session]) -> int:
             run.failed("receipt stage sync", error)
         # OwnerTick.gs notifyInitiators_: status changes of procurement lines → their initiators.
         try:
-            done += notify_initiators(moscow_now(), SqlAlchemyProcurementUnitOfWork(sessions))
+            done += notify_initiators(shop_now(), SqlAlchemyProcurementUnitOfWork(sessions))
         except Exception as error:  # noqa: BLE001 — one broken timer must not stop the others or the loop
             _log_job_error(error, "Procurement line changed during the initiator notifications; retrying next tick", "initiator notifications")
             run.failed("initiator notifications", error)
@@ -334,7 +334,7 @@ def run_invoice_status(sessions: sessionmaker[Session]) -> int:
     _last_invoice_status = time.monotonic()
     with _GroupRun(sessions, "invoice_status") as run:
         try:
-            return int(invoice_status_tick(moscow_now(), sessions))
+            return int(invoice_status_tick(shop_now(), sessions))
         except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
             logging.exception("Invoice status sync failed; retrying next pass")
             run.failed("invoice status", error)
@@ -350,7 +350,7 @@ def run_leave_calendar(sessions: sessionmaker[Session]) -> int:
     _last_leave_calendar = time.monotonic()
     with _GroupRun(sessions, "leave_calendar") as run:
         try:
-            return int(leave_calendar_tick(moscow_now(), sessions))
+            return int(leave_calendar_tick(shop_now(), sessions))
         except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
             logging.exception("Leave calendar sync failed; retrying next pass")
             run.failed("leave calendar", error)
@@ -370,7 +370,7 @@ def run_arbiter(sessions: sessionmaker[Session]) -> int:
     with _GroupRun(sessions, "arbiter") as run:
         for name, job in jobs:
             try:
-                done += int(job(moscow_now(), sessions))
+                done += int(job(shop_now(), sessions))
             except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
                 logging.exception("Arbiter job %s failed; retrying next tick", name)
                 run.failed(name, error)
@@ -391,7 +391,7 @@ def run_owner_jobs(sessions: sessionmaker[Session]) -> int:
     with _GroupRun(sessions, "owner") as run:
         for name, job in jobs:
             try:
-                done += int(job(moscow_now(), sessions))
+                done += int(job(shop_now(), sessions))
             except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
                 logging.exception("Owner job %s failed; retrying next tick", name)
                 run.failed(name, error)
@@ -403,7 +403,7 @@ def run_tail_jobs(sessions: sessionmaker[Session]) -> int:
     changes. A failure is logged, never raised."""
     with _GroupRun(sessions, "kitset_names") as run:
         try:
-            done = int(kitset_names_tick(moscow_now(), sessions))
+            done = int(kitset_names_tick(shop_now(), sessions))
         except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
             logging.exception("Tail job kitset names failed; retrying next tick")
             run.failed("kitset names", error)
@@ -458,7 +458,7 @@ def run_partner_projects_job(sessions: sessionmaker[Session]) -> int:
     a switched-off feed (503) is stamped as a warning."""
     with _GroupRun(sessions, "partner_projects") as run:
         try:
-            result = partner_projects_tick(moscow_now(), sessions)
+            result = partner_projects_tick(shop_now(), sessions)
         except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
             logging.exception("Partner projects poll failed; retrying next beat")
             run.failed("partner projects", error)

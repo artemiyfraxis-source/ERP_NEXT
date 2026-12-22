@@ -52,7 +52,7 @@ from app.modules.production.vswr import VSWR_PASSED_TOPIC, VswrVerdict
 from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, require_section
 from app.shared.identity import Actor
 from app.shared.persistence import SqlAlchemyOutboxRepository
@@ -66,7 +66,7 @@ Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
 Warehouse = Annotated[Callable[[], Any], Depends(warehouse_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # Печать на принтер ОТК — действие с бумагой: право правки «ОТК» или «Производства» (PDF открывается с просмотром).
 passport_queue_principal = require_section(("quality", "production"), "edit",
                                            detail="Печатают паспорта на принтер ОТК разделы «ОТК» и «Производство» с правом правки.")

@@ -39,7 +39,7 @@ from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.warehouse.infrastructure import StockLotRow, WarehouseReceiptFileRow, WarehouseReceiptRow
 from app.modules.warehouse.receipts_application import scan_file_id
 from app.modules.warehouse.scan_reading import ScanReading, reading_from_json
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.doc_reader import closing
 from app.shared.identity import Actor
 
@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         results = backfill(
             build_warehouse_uow_factory(engine), build_purchasing_uow_factory(engine),
-            Actor(id=uuid.uuid4(), name="перенос УПД склада в реестр", department=""), moscow_now(), apply=args.apply,
+            Actor(id=uuid.uuid4(), name="перенос УПД склада в реестр", department=""), shop_now(), apply=args.apply,
         )
     finally:
         engine.dispose()

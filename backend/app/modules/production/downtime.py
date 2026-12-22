@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Iterable
 from uuid import UUID
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import as_utc, shop_moment
 
 from .domain import ProductionValidationError
 
@@ -54,9 +54,14 @@ class DowntimeConflict(Exception):
     """Простой уже открыт или уже закончен другим нажатием."""
 
 
-def moscow(value: datetime) -> datetime:
-    """Момент по Москве: SQLite отдаёт время без пояса (это московское время стены), PostgreSQL — с поясом."""
-    return value.replace(tzinfo=MOSCOW) if value.tzinfo is None or value.utcoffset() is None else value.astimezone(MOSCOW)
+def instant(value: datetime) -> datetime:
+    """Момент в UTC для сравнения и длительности: SQLite отдаёт время без пояса (это время цеха на стене), PostgreSQL —
+    с поясом. Разность двух моментов одного пояса — разность часов на стене: в день перевода часов она врёт на час."""
+    return as_utc(shop_moment(value))
+
+
+# Устаревшее имя (один релиз, для веток, которые его импортируют — PR #628): момент по времени цеха.
+moscow = shop_moment
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,7 @@ class Downtime:
             raise ProductionValidationError("У причины «Другое» напишите, что случилось")
         if (self.ended_at is None) != (self.ended_by_id is None):
             raise ProductionValidationError("Конец простоя пишется вместе с тем, кто его закончил")
-        if self.ended_at is not None and moscow(self.ended_at) < moscow(self.started_at):
+        if self.ended_at is not None and instant(self.ended_at) < instant(self.started_at):
             raise ProductionValidationError("Конец простоя раньше начала")
         if self.equipment_id is not None and (self.task_id is not None or self.operation_id is not None):
             raise ProductionValidationError("Простой станка отмечается без задания")
@@ -109,14 +114,14 @@ class Downtime:
     def close(self, at: datetime, by_id: UUID, by_name: str) -> "Downtime":
         if not self.open:
             raise DowntimeConflict("Простой уже закончен")
-        if moscow(at) < moscow(self.started_at):
+        if instant(at) < instant(self.started_at):
             raise ProductionValidationError("Конец простоя раньше начала")
         return replace(self, ended_at=at, ended_by_id=by_id, ended_by_name=by_name)
 
     def seconds_within(self, since: datetime, until: datetime, now: datetime) -> int:
         """Сколько секунд простоя попало в [since, until); открытый — до «сейчас»."""
-        start = max(moscow(self.started_at), moscow(since))
-        end = min(moscow(self.ended_at) if self.ended_at is not None else moscow(now), moscow(until))
+        start = max(instant(self.started_at), instant(since))
+        end = min(instant(self.ended_at if self.ended_at is not None else now), instant(until))
         return max(0, int((end - start).total_seconds()))
 
 

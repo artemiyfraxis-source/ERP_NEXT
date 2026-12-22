@@ -1,42 +1,54 @@
 """Срок поверки (аттестации) СИ — единственное место, где решается «действует / до 30 дней / просрочена».
 
 «Поверка до DD.MM.YYYY» — последний допустимый день, включительно (как читается свидетельство). Сравниваются ДАТЫ
-по календарю цеха (Europe/Moscow): не часы браузера и не UTC сервера. Срок хранится как 00:00 дня «до» — время
-суток в нём ничего не значит, берётся только дата.
+по календарю цеха (`SHOP_TZ`): не часы браузера и не UTC сервера.
+
+Даты поверки (`verified_at`, `verification_due`) хранятся моментом (timestamptz), смысл у них — только календарный день.
+Новые пишутся полднем дня по времени цеха (`stored_day`): полдень читается той же датой в любом поясе ±11 ч. Старые
+записаны полуночью в поясе прежней сессии базы — по времени цеха это 22:00–23:00 предыдущего дня. Поэтому день читается
+от момента + 6 ч (`due_day`): старая полночь, новый полдень и полночь цеха дают одну и ту же дату. Без миграции.
 """
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ, as_utc, shop_day, shop_moment
 
 SOON_DAYS = 30
 Validity = Literal["valid", "soon", "expired"]
-
-
-def shop_today(moment: datetime) -> date:
-    """Календарная дата цеха; момент без пояса считается московским временем (как и `moscow_now`)."""
-    return moment.astimezone(MOSCOW).date() if moment.tzinfo is not None else moment.date()
+# Сдвиг чтения дня: момент от 18:00 предыдущего дня до 17:59 этого дня по времени цеха — этот день. Полночь прежнего
+# пояса (на 1–2 ч раньше полуночи цеха) и новый полдень оба внутри; сдвиг считается по UTC, не по часам на стене.
+READ_SHIFT = timedelta(hours=6)
+STORED_AT = time(12)
 
 
 def due_day(due: datetime | date) -> date:
-    """Календарный день срока. Момент с поясом переводится в Москву (`2026-12-09T00:00:00+03:00` — это 9-е, а не 8-е по UTC);
-    без пояса — уже московская дата."""
+    """Календарный день даты поверки. Момент без пояса — время цеха (SQLite)."""
     if isinstance(due, datetime):
-        return due.astimezone(MOSCOW).date() if due.tzinfo is not None else due.date()
+        return shop_day(as_utc(shop_moment(due)) + READ_SHIFT)
     return due
 
 
-def stored_due(due: datetime | None) -> datetime | None:
-    """Срок поверки хранится календарной датой — 00:00 по Москве, без пояса, что бы ни прислал клиент."""
-    return None if due is None else datetime.combine(due_day(due), time())
+def stored_day(value: datetime | date | None) -> datetime | None:
+    """Дата поверки для записи: 12:00 её календарного дня по времени цеха, с поясом, что бы ни прислал клиент
+    («2026-12-09», «2026-12-09T00:00:00+03:00», «…+01:00»)."""
+    return None if value is None else datetime.combine(due_day(value), STORED_AT, SHOP_TZ)
+
+
+# Прежнее имя: срок хранится так же, как дата поверки.
+stored_due = stored_day
+
+
+def day_text(value: datetime | date | None) -> str | None:
+    """Дата поверки в ответе API и в снимках документов — просто дата «YYYY-MM-DD»; нет — None."""
+    return None if value is None else due_day(value).isoformat()
 
 
 def validity_of(due: datetime | date | None, moment: datetime) -> Validity | None:
     """None — срока нет. «expired» — со следующего дня после «до»; «soon» — осталось не больше 30 дней, ещё действует."""
     if due is None:
         return None
-    left = (due_day(due) - shop_today(moment)).days
+    left = (due_day(due) - shop_day(moment)).days
     if left < 0:
         return "expired"
     return "soon" if left <= SOON_DAYS else "valid"

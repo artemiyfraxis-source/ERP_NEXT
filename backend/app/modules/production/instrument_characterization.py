@@ -6,7 +6,7 @@ from decimal import Decimal, ROUND_CEILING
 import math
 import re
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 from .instrument_concessions import Concession
 from .instrument_serials import CONNECTOR_LETTERS, IN_HOUSE_SERIAL
@@ -328,7 +328,7 @@ def characterization(file: InstrumentFile) -> Characterization | None:
         try:
             timestamp = datetime.fromisoformat(match[1])
             # Aware capture receipts describe an instant; legacy naive stamps already use local time.
-            captured = (timestamp.astimezone(MOSCOW) if timestamp.tzinfo else timestamp).date()
+            captured = (timestamp.astimezone(SHOP_TZ) if timestamp.tzinfo else timestamp).date()
         except (ValueError, OverflowError):
             captured = _date(match[1])
         if captured is not None:

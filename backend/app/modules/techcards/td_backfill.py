@@ -20,7 +20,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows.td_auto import AutoResult, auto_issue
 
 from .infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -43,7 +43,7 @@ class CardLine:
 
 def backfill(sessions: sessionmaker[Session], *, apply: bool = False, now: datetime | None = None) -> list[CardLine]:
     """Выданные карты без единого выпуска ТД → строка итога на карту; `apply` — записать."""
-    now = now or moscow_now()
+    now = now or shop_now()
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         cards = [card for card in uow.techcards.list()
                  if card.status is TechcardStatus.ISSUED and card.document is not None and card.revision > 0]

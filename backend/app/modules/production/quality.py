@@ -10,12 +10,13 @@ from typing import Any, Callable, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.identity import Actor
 
 from .application import ConcurrentProductionUpdate, ProductionRepository
 from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
+from .instrument_validity import stored_day
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
 from .traceability import (
     DefectDisposition,
@@ -258,12 +259,9 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         if not item.verification_number or not item.verification_number.strip() or item.verified_at is None or item.verification_due is None:
             raise ProductionValidationError(
                 f"Для действующего {item.category.value} обязательны номер и обе даты {_evidence(item)}")
-    verified_at, due = item.verified_at, item.verification_due
+    # Даты поверки — календарные дни: хранятся полднем дня по времени цеха (instrument_validity.stored_day).
+    verified_at, due = stored_day(item.verified_at), stored_day(item.verification_due)
     if verified_at is not None and due is not None:
-        if verified_at.tzinfo is None and due.tzinfo is not None:
-            verified_at = verified_at.replace(tzinfo=due.tzinfo)
-        elif verified_at.tzinfo is not None and due.tzinfo is None:
-            due = due.replace(tzinfo=verified_at.tzinfo)
         if due < verified_at:
             raise ProductionValidationError(f"Дата окончания {_evidence(item)} раньше даты {_evidence(item)}")
     item = replace(item, verified_at=verified_at, verification_due=due,
@@ -437,7 +435,7 @@ def attach_instrument_file(instrument_id: UUID, kind: InstrumentFileKind, file_n
         raise ProductionValidationError("Укажите имя файла длиной до 255 символов")
     if not 1 <= len(content) <= MAX_INSTRUMENT_FILE_SIZE:
         raise ProductionValidationError("Размер файла должен быть от 1 байта до 20 МиБ")
-    uploaded_at = (now if now.tzinfo is not None else now.replace(tzinfo=MOSCOW)).astimezone(timezone.utc)
+    uploaded_at = (now if now.tzinfo is not None else now.replace(tzinfo=SHOP_TZ)).astimezone(timezone.utc)
     with uow:
         if uow.instruments.get(instrument_id) is None:
             raise KeyError("СИ не найдено")

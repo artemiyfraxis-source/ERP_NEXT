@@ -23,6 +23,7 @@ from app.modules.production.instrument_norms import (item_spec, loss_uncertainty
                                                      uncertainty_for)
 from app.modules.production.instrument_passport import passport_pdf
 from app.modules.production.instrument_passport_sheet import calibration_check_id, vna_controlled, verification_state
+from app.modules.production.instrument_validity import due_day
 from app.modules.production.mating_infrastructure import MatingRepository, instrument_control
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name
@@ -36,7 +37,7 @@ from app.modules.warehouse.labels.template import instrument_content
 from app.modules.warehouse.labels_application import (
     SAMPLES_RECENT, SampleSource, effective_label_settings, layout_in, register_sample_source, tspl_job,
 )
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now, shop_today
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -67,8 +68,8 @@ class InstrumentLabelsPayload(InstrumentPrintPayload):
 
 
 def _aware(moment: datetime) -> datetime:
-    # SQLite preserves Moscow wall time without the zone, like the existing label queue.
-    return moment.replace(tzinfo=MOSCOW) if moment.tzinfo is None else moment
+    # SQLite preserves shop wall time without the zone, like the existing label queue.
+    return moment.replace(tzinfo=SHOP_TZ) if moment.tzinfo is None else moment
 
 
 def label_agent_in(session, now: datetime) -> dict:
@@ -108,7 +109,7 @@ def unrecorded_bench_result(session, instrument_id):
     ).order_by(VnaBenchItemRow.created_at.desc()).limit(1))
     if item is None or not (item.result or {}).get("range_line"):
         return None
-    return _aware(item.created_at).astimezone(MOSCOW).date(), item.result["range_line"]
+    return _aware(item.created_at).astimezone(SHOP_TZ).date(), item.result["range_line"]
 
 
 def same_day_repeats(session, instrument_id, measured) -> tuple:
@@ -180,7 +181,7 @@ def label_verdict(steps: Application | None) -> str:
 def _content(item, session=None, today=None):
     rf = RfRepository(session).get(item.id) if session is not None else RfDetails()
     file_id, measured = current_measurement(session, item.id) if session is not None else (None, None)
-    control = instrument_control(session, item.id, today or moscow_now().date(), measured) if measured else None
+    control = instrument_control(session, item.id, today or shop_now().date(), measured) if measured else None
     concession = concession_for(session, item.id, file_id) if measured else None
     steps = (_application(item, rf, measured, same_day_repeats(session, item.id, measured), concession)
              if measured else None)
@@ -188,10 +189,10 @@ def _content(item, session=None, today=None):
     if measured is None and bench is None and not vna_controlled(item, rf):
         # Не контролируется на ВАЦ (анализатор, штангенциркуль, мультиметр): «НЕ ИЗМЕРЕН» неправда — этикетка пишет
         # состояние записи (поверка / аттестация), строк КСВН нет (QUALITY-10).
-        state = verification_state(item, today or moscow_now().date())
+        state = verification_state(item, today or shop_today())
         return instrument_content(
             item.inventory_number, item.name, item.serial_number,
-            item.verification_due.date() if item.verification_due else None,
+            due_day(item.verification_due) if item.verification_due else None,
             model=item.doc_designation, accessory=item.kind is InstrumentKind.ACCESSORY, in_house_serial=False,
             manufacturer=item.manufacturer, connector_line=item.name, parameters_line=state, range_line=state,
             type_line=type_line(item.name) or item.instrument_type, model_line=item.doc_designation or article_of(item) or "",
@@ -200,7 +201,7 @@ def _content(item, session=None, today=None):
     spec = item_spec(item.name, item.doc_designation or "", rf)
     return instrument_content(
         item.inventory_number, item.name, item.serial_number,
-        item.verification_due.date() if item.verification_due else None,
+        due_day(item.verification_due) if item.verification_due else None,
         model=item.doc_designation, accessory=item.kind is InstrumentKind.ACCESSORY,
         in_house_serial=False,  # owner 18.11: every serial reads «Зав. №» (vendor or «article.N»)
         manufacturer=item.manufacturer,
@@ -284,7 +285,7 @@ def _rendered(operation):
 @router.get("/label-agent")
 def instrument_label_agent(
     _principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
+    now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory,
 ) -> dict:
     with uow_factory().session_factory() as session:
         return label_agent_in(session, now)
@@ -293,7 +294,7 @@ def instrument_label_agent(
 @router.post("/labels")
 def print_instrument_labels(
     payload: InstrumentLabelsPayload, principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
+    now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory,
 ) -> dict:
     return _rendered(lambda: enqueue_instrument_labels(
         uow_factory().session_factory, payload.ids, payload.copies, principal.actor, now))
@@ -303,7 +304,7 @@ def print_instrument_labels(
 def print_instrument_label(
     instrument_id: UUID, payload: InstrumentPrintPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
+    now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory,
 ) -> dict:
     return _rendered(lambda: enqueue_instrument_labels(
         uow_factory().session_factory, [instrument_id], payload.copies, principal.actor, now))
@@ -326,7 +327,7 @@ def instrument_label_preview(
 @router.get("/{instrument_id}/passport.pdf")
 def instrument_passport(
     instrument_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
+    now: Annotated[datetime, Depends(shop_now)], uow_factory: UowFactory,
 ) -> Response:
     def build():
         with uow_factory().session_factory() as session:

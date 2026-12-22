@@ -57,7 +57,7 @@ from app.modules.techcards.etk_derive import open_warnings
 from app.modules.techcards.kitsets import KitAssembly, Kitset, item_id, project_key
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus, TechcardValidationError
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.workflows.project_kitset import (
     TERMINAL_STATUSES,
@@ -412,12 +412,12 @@ def main(argv: list[str] | None = None) -> int:
     actor = Actor(id=uuid.uuid4(), name="пакетная генерация ТК", department="")
     try:
         if args.step == "refresh":
-            report = refresh(holder.state, actor=actor, now=moscow_now(), apply=not args.dry_run)
+            report = refresh(holder.state, actor=actor, now=shop_now(), apply=not args.dry_run)
             print(format_report("Пересборка выданных ЭТК новым генератором", report, apply=not args.dry_run,
                                 done_title="Пересобрано"))
         else:
             report = generate(holder.state, node_generator(), _google_reader(),
-                              actor=actor, now=moscow_now(), apply=not args.dry_run, only=only)
+                              actor=actor, now=shop_now(), apply=not args.dry_run, only=only)
             print(format_report("Генерация ТК по проектам", report, apply=not args.dry_run,
                                 done_title="Собрано и выдано ЭТК"))
     except (GeneratorUnavailable, CalcSheetError) as error:

@@ -10,7 +10,7 @@ from hashlib import sha256
 from typing import Callable, Protocol, Sequence
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
@@ -1759,7 +1759,7 @@ GOODS_SHIPPED_OUT_TOPIC = "shipping.goods_shipped_out"
 def shipped_moment(day: date | None, recorded: datetime) -> datetime:
     """Момент отгрузки: введённая дата отгрузки («Отгрузить без данных» задним числом) со временем записи; без даты
     или с датой записи — сам момент записи (координатор 04.12.2026: задание закрывается по факту отгрузки)."""
-    local = recorded.astimezone(MOSCOW) if recorded.tzinfo is not None else recorded
+    local = recorded.astimezone(SHOP_TZ) if recorded.tzinfo is not None else recorded
     if day is None or day >= local.date():
         return recorded
     return datetime.combine(day, local.timetz())

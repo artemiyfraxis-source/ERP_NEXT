@@ -15,7 +15,7 @@ import math
 import re
 from urllib.parse import unquote
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import (COMPANY, FONT, HEAD_FILL, INK, LABEL_FILL, LOGO, MUTED, REQUISITES, RULE, SOFT,
                                         STRIPE_FILL, FraxisPdf, png_qr)
 
@@ -25,6 +25,7 @@ from .instrument_norms import (Assessment, LossAssessment, Norm, _num, ghz_text,
                                spread_text, transfer_points)
 from .instrument_public import PublicPassport, split_method_line
 from .instrument_serials import article_of
+from .instrument_validity import due_day
 from .rf_interfaces import NORM_ROLES, ROLE_LABELS, RfDetails, is_adapter_name, parse_interfaces
 from .traceability import (CATEGORY_TITLES, InstrumentCategory, InstrumentKind, InstrumentStatus,
                            MeasurementInstrument)
@@ -168,13 +169,14 @@ def verification_state(item: MeasurementInstrument, today: date) -> str:
     due = item.verification_due
     if due is None:
         return f"Срок {'аттестации' if word == 'Аттестация' else 'поверки'} не указан"
-    if due.date() < today:
+    if due_day(due) < today:
         return f"{word} просрочена"
     return "Аттестован" if word == "Аттестация" else "Поверен"
 
 
 def _day(moment: datetime | None) -> str:
-    return f"{moment:%d.%m.%Y}" if moment is not None else ""
+    """Дата поверки «09.12.2026» — календарный день (instrument_validity.due_day), не дата момента в каком-то поясе."""
+    return f"{due_day(moment):%d.%m.%Y}" if moment is not None else ""
 
 
 def card_sheet(item: MeasurementInstrument, rf: RfDetails, *, generated: datetime, card_url: str = "") -> Sheet:
@@ -409,7 +411,7 @@ _ACM = re.compile(r"\bACM[\w-]*\d[\w-]*", re.I)
 
 
 def _calibrated_at(measurement: Characterization) -> str:
-    """«04.12.2026, 10:08» from the bench record «calibration=<ISO>» or the header «… at <ISO>», Moscow time."""
+    """«04.12.2026, 10:08» from the bench record «calibration=<ISO>» or the header «… at <ISO>», shop time."""
     for comment in measurement.comments:
         match = re.search(r"(?:calibration=| at )(\d{4}-\d{2}-\d{2}T[0-9:.+Z-]{5,32})", comment)
         if match is None:
@@ -418,7 +420,7 @@ def _calibrated_at(measurement: Characterization) -> str:
             moment = datetime.fromisoformat(match[1].replace("Z", "+00:00"))
         except ValueError:
             continue
-        moment = moment.astimezone(MOSCOW) if moment.tzinfo else moment
+        moment = moment.astimezone(SHOP_TZ) if moment.tzinfo else moment
         return f"{moment:%d.%m.%Y, %H:%M}"
     return ""
 
@@ -488,7 +490,7 @@ def condition_rows(measurement: Characterization, projection: PublicPassport, re
     title = next((entry["title"] for entry in norms_data()["vna"] if entry["model"] == model), "")
     name = title or projection.measurement.instrument.removeprefix("ВАЦ ").strip()
     vna_text = " · ".join(filter(None, (name, vna.inventory_number if vna is not None else "")))
-    due = vna.verification_due if vna is not None else None
+    due = due_day(vna.verification_due) if vna is not None and vna.verification_due is not None else None
     serial = _acm_serial(measurement)
     acm = next((entry for entry in registry if serial and entry.serial_number == serial), None)
     if acm is not None:

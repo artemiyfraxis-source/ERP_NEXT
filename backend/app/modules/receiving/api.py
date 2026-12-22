@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.stored_files import decode_upload, file_response
 from app.shared.http_auth import Principal, receiving_edit_principal, receiving_view_principal, section_allowed
 from app.shared.unit_mass import mass_fields_from
@@ -344,7 +344,7 @@ def queue(
 @router.get("/putaway-sheet")
 def putaway_sheet_endpoint(
     _principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     """WH-6: «Лист перемещения на склад» — принятые позиции с ГРН, которым ещё не назначено место
@@ -389,7 +389,7 @@ def supplier_return_list(
 def supplier_return(
     payload: SupplierReturnPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
     stock: Annotated[StockBalanceLookup, Depends(receiving_stock_lookup)],
 ) -> dict:
@@ -424,7 +424,7 @@ def inspect(
     line_id: UUID,
     payload: InspectionPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     def quantities(fact: Decimal | None, document: Decimal | None) -> tuple[Decimal, Decimal]:
@@ -517,7 +517,7 @@ def inspect(
 def attach_documents(
     payload: DocumentsPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     lines = _run(
@@ -540,7 +540,7 @@ def attach_documents(
 def accept_delivery_endpoint(
     payload: DeliveryPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     """«Провести поставку»: one УПД, its positions inspected, placed and handed to the warehouse at once."""
@@ -597,7 +597,7 @@ def unpack(
     line_id: UUID,
     payload: UnpackPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     lines = _run(
@@ -619,7 +619,7 @@ def unpack(
 def upload_file(
     payload: FilePayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     """Portal «Документ УПД/М-15 (файл)»: the scan is stored in ERP, its link goes into the ВК form."""
@@ -662,7 +662,7 @@ def place(
     line_id: UUID,
     payload: PlacementPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     line = _run(
@@ -685,7 +685,7 @@ def vk_revision(
     line_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(receiving_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(receiving_uow_factory)],
 ) -> dict:
     archived, revision = _run(

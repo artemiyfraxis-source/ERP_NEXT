@@ -31,7 +31,7 @@ from app.modules.production.launchable import ready_cards
 from app.modules.production.plan import (
     normalize_project_number, project_markers, summarize_journal, summarize_plan_marks, work_days_left,
 )
-from app.shared.clock import moscow_today
+from app.shared.clock import shop_today
 from app.modules.production.today import made_by
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.http_auth import Principal, production_overview_principal, section_allowed
@@ -233,7 +233,7 @@ def planned_finish(tasks, made: dict | None = None) -> dict[str, date]:
 @router.get("")
 def deadlines(
     principal: Annotated[Principal, Depends(production_overview_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],

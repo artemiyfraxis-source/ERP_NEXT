@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Iterable, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import shop_today
 from app.shared.identity import Actor
 
 
@@ -262,7 +263,7 @@ def apply_quality_document_rule(category: str | None, value: str | None) -> str:
 
 def apply_draft_defaults(draft: RequestDraft, today: date | None = None) -> RequestDraft:
     """Fill the fields the employee left out (None); what was typed is never touched."""
-    today = today or date.today()
+    today = today or shop_today()
     deadline = draft.procurement_deadline or today + timedelta(days=DEFAULT_DEADLINE_DAYS)
     return replace(
         draft,

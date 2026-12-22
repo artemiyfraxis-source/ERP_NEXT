@@ -65,7 +65,7 @@ from app.modules.production.cutting_infrastructure import CuttingGroupRow, Cutti
 from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.techcards.application import EditTechcardOperationCommand, edit_project_operation
 from app.modules.techcards.project_cards import TechcardValidationError, operation_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, require_section, section_allowed
 from app.shared.identity import Actor
@@ -78,7 +78,7 @@ from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choi
 
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # The setup technician and the master write: Задания or Производство on edit (named gate of the access contract).
 machines_edit_principal = require_section(("production", "myops"), "edit",
                                           detail="Записывать на станок вам не разрешено.")

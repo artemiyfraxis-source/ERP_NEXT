@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from .clock import shop_now
 from .safe_logging import redact_passport_urls
 
 try:
@@ -87,13 +88,13 @@ def _clean(value: str, limit: int) -> str:
 
 def append_scanner_log(peer: str, user: str, user_agent: str, lines: list[str]) -> None:
     path = scanner_log_path()
-    head = f"--- {datetime.now():%d.%m.%Y %H:%M:%S} {peer} {_clean(user, 80)} · {_clean(user_agent, 200)}"
+    head = f"--- {shop_now():%d.%m.%Y %H:%M:%S} {peer} {_clean(user, 80)} · {_clean(user_agent, 200)}"
     body = [line.replace("\r", " ").replace("\n", " ")[:300] for line in lines]
     _append(path, "\n".join([head, *body]) + "\n", SCANNER_LOG_LIMIT)
 
 
 def append_client_error(peer: str, url: str, message: str, user_agent: str) -> None:
     path = client_errors_path()
-    line = "\t".join([f"{datetime.now():%d.%m.%Y %H:%M:%S}", peer, _clean(url, 300), _clean(message, 1000),
+    line = "\t".join([f"{shop_now():%d.%m.%Y %H:%M:%S}", peer, _clean(url, 300), _clean(message, 1000),
                       _clean(user_agent, 300)])
     _append(path, line + "\n", CLIENT_ERRORS_LIMIT)

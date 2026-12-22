@@ -23,7 +23,7 @@ from typing import Protocol
 from app.modules.production.plan_application import AddPlanEventCommand, add_plan_event
 from app.modules.requests.google_drive import DriveError, drive_file_id, drive_reader_from_env  # noqa: F401 — drive_reader_from_env: for the API
 from app.modules.techcards.kitsets import KitsetNotFound
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 FOLDER_URL = "https://drive.google.com/drive/folders/{id}"
@@ -143,7 +143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     actor = Actor(id=uuid.uuid4(), name="папки по расчёту", department="")
     try:
         text, code = run(state.techcards_uow_factory, state.production_uow_factory, drive_reader_from_env, actor,
-                         moscow_now(), apply=args.apply, project=args.project)
+                         shop_now(), apply=args.apply, project=args.project)
     finally:
         engine.dispose()
     print(text)

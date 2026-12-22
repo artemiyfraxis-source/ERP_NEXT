@@ -32,7 +32,7 @@ from app.modules.production.plan import (
     stage_plan_message, summarize_journal, summarize_plan_marks,
 )
 from app.modules.production.plan_application import AddPlanEventCommand, ProjectStatusConflict, StageChangeConflict, add_plan_event
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import (
     Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal, section_allowed,
 )
@@ -195,7 +195,7 @@ def _next(action: tuple[str, str]) -> dict[str, str]:
 def kitsets(
     request: Request,
     _principal: Annotated[Principal, Depends(kitset_tiles_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     sort: Annotated[str, Query(max_length=16)] = "upd",
 ) -> dict:
     """`portalKitsetList`: one tile per project with the computed status, КБ stages and the active blocker; for the
@@ -282,7 +282,7 @@ def load(
     payload: LoadPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKitsetLoad`: create a project from the calculation, or refresh it («Обновить из расчёта»). A project led
     from the partner's ERP (an adopted link) is refused with 409 before the calc is read; `load_kitset` checks it
@@ -487,7 +487,7 @@ def save_lines(
     payload: LinesPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKitsetSave`: autosave of ONE spec row — an edit of one cell must not overwrite twenty others.
     A picked ГРН is reserved for the row's КБ at once (a re-pick moves the reserve, a cleared ГРН releases it);
@@ -563,7 +563,7 @@ def preview_run(
     payload: RunPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Предпросмотр окна «Изменить тираж» (ревью #1343, B1): тот же `change_kitset_run` с теми же блокировками, но
     каждая его транзакция откатывается — в базе не остаётся ничего. Отдаёт то, что сделает сохранение: строки
@@ -624,7 +624,7 @@ def change_run(
     payload: RunPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Тираж КБ, введённый вручную (владелец 02.12.2026): тираж и его запись в журнале проекта — одна транзакция;
     «Заказано» готовой продукции, живая заявка на комплектацию этой КБ и резервы ГРН идут следом; их сбои не откатывают
@@ -670,7 +670,7 @@ def project_now(
     project: str,
     request: Request,
     principal: Annotated[Principal, Depends(projects_view_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """«Где сейчас» карточки проекта (UX 09.12.2026, макет manager 02): строка фактов (срок, осталось, приход,
     изготовлено / отгружено) и строка на каждую КБ — комплект, в работе, брак, сдано на ГП, ждёт упаковки, упаковано,
@@ -766,8 +766,8 @@ def order_missing(
     payload: OrderMissingPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    today: Annotated[date, Depends(moscow_today)],
+    now: Annotated[datetime, Depends(shop_now)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """Заявки на закупку недостающего: Нужно − Свободно − Без ГРН − В закупке по каждой позиции; повтор не дублирует.
     Срок закупки раньше сегодняшнего (дата цеха) — 422 (обход 17.12, PRJ-06)."""
@@ -843,7 +843,7 @@ def issue(
     payload: IssuePayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalIssueFromKitset`: по заявке на комплектацию на каждую сборку с составом."""
     factory = fulfillment_factory(request)
@@ -889,7 +889,7 @@ def delete(
     project: str,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKitsetDelete`: проект уходит целиком во всех разделах сразу, с хвостами без движения; резервы ГРН его
     спецификации возвращаются партиям."""
@@ -965,7 +965,7 @@ def kb_progress(
 def save_kb_progress(
     project: str, kb: str, payload: KbProgressPayload, request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     kitset = _kitset(request, project)
     return _run(lambda: flow.save_project_kb_progress(
@@ -981,7 +981,7 @@ def mark(
     payload: MarkPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKitMark`: ручной этап КБ (через единую смену этапа) и проверка ТК — в журнал проекта."""
     if payload.kind not in {"stage", "tcReview"}:
@@ -1031,7 +1031,7 @@ def change_status(
     payload: StatusPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Статус проекта в один клик: этап (поднимает отставшие КБ; назад — с причиной) / «авто» / «Отменён»,
     блокер или его снятие, отметка «ТК готова» / «КБ набрана» (action «marker», field, value да / нет / авто)."""
@@ -1066,7 +1066,7 @@ def journal_note(
     payload: JournalPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Комментарий или дедлайн в журнал проекта прямо из карточки (раньше — только нижняя панель плана)."""
     if payload.kind not in {"note", "deadline"}:
@@ -1092,7 +1092,7 @@ def set_folder(
     payload: FolderPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Ссылка на папку проекта: поставить, сменить или убрать (пустая строка); правка идёт в журнал проекта."""
     factory = production_factory(request)
@@ -1112,7 +1112,7 @@ def folder_from_calc(
     project: str,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Папка проекта — прямой родитель файла расчёта на Диске (только чтение). Заданную вручную папку не трогает."""
     factory = production_factory(request)
@@ -1142,7 +1142,7 @@ def documents_from_folder(
     project: str,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Attach PDFs from the project folder on Google Drive by the assembly decimal designation."""
     factory = production_factory(request)
@@ -1174,7 +1174,7 @@ def add_document(
     payload: DocumentPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKdAdd`: вложить файл к сборке — файл хранится в базе ERP, строка — в реестре КД."""
     content = _decode(payload.content_b64)
@@ -1208,7 +1208,7 @@ def delete_document(
     document_id: UUID,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """`portalKdDelete`: отвязать вложение — строка реестра и файл уходят из ERP. Чертёж жгута так не удаляется: его
     отвязывают с возвратом (`harness_api.unlink_harness` / `restore_harness`)."""
@@ -1269,7 +1269,7 @@ def add_bom_component(
     payload: BomComponentPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Технолог добавляет комплектующее в состав КБ из генератора (владелец 21.10.2026): строка встаёт в набор проекта —
     её видят «Проекты», резерв ГРН и «Отправить на комплектацию». Ответ — обновлённый состав и `note`, если КБ уже
@@ -1290,7 +1290,7 @@ def remove_bom_component(
     payload: BomComponentRef,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Убрать строку, добавленную технологом (строку расчёта убирают в расчёте); её резерв ГРН снимается."""
     kitset = _run(lambda: reserve_flow.remove_row(
@@ -1310,7 +1310,7 @@ def open_techcard(
     payload: TechcardPayload,
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Генератор» сборки: карточка техкарты изделия проекта+КБ, заводится при первом открытии."""
     kitset = _kitset(request, project)

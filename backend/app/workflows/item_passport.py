@@ -30,7 +30,7 @@ from app.modules.production.qc_items import (SAMPLE_MODES, QcReview, ReviewState
                                              conceded, item_witness, latest_reviews)
 from app.modules.production.traceability import SerialStatus
 from app.modules.techcards.etk_builder import otk_control
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, otk_accepted_status, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
 from app.workflows.coax_passport_pdf import technical_cells
@@ -53,10 +53,10 @@ _NUMBER_TEMPLATE = "{№"
 
 
 def _local(moment: datetime | None) -> datetime | None:
-    """Время решения ОТК по-московски; SQLite отдаёт время без пояса — оно уже московское (`moscow_now`)."""
+    """Время решения ОТК по времени цеха; SQLite отдаёт время без пояса — оно уже время цеха (`shop_now`)."""
     if moment is None:
         return None
-    return moment.astimezone(MOSCOW) if moment.tzinfo is not None else moment
+    return moment.astimezone(SHOP_TZ) if moment.tzinfo is not None else moment
 
 
 def _text(value: Any) -> str:

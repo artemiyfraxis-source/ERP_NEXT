@@ -35,7 +35,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 from . import machine_writes as queue
 from . import machines as rules
@@ -144,7 +144,7 @@ def current(session: Session, equipment_id: UUID, *, for_update: bool = False) -
 
 def aware(value: datetime | None) -> datetime | None:
     """A stored moment with its zone: SQLite (tests, preview) gives it back naive in shop time, PostgreSQL aware."""
-    return None if value is None else value.replace(tzinfo=MOSCOW) if value.tzinfo is None else value
+    return None if value is None else value.replace(tzinfo=SHOP_TZ) if value.tzinfo is None else value
 
 
 def fresh_words(session: Session, equipment_id: UUID, now: datetime,

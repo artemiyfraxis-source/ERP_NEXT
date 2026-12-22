@@ -20,6 +20,7 @@ from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository,
     StockVersionConflict, check_read_version, note_written_version, track_read_versions,
 )
+from app.shared.clock import SHOP_TZ
 from app.shared.project_number import normalize_project_number
 from app.shared.advisory_lock import lock_key, lock_project_run
 from .customers_infrastructure import SqlAlchemyCustomerDirectory
@@ -941,10 +942,11 @@ class SqlAlchemyShipmentRepository:
         row = self.session.get(ShipmentRow, shipment_id)
         return self._domain(row) if row is not None else None
     def list(self, limit: int = 200) -> list[Shipment]:
-        # PostgreSQL stores an instant; SQLite keeps the Moscow wall time written by moscow_now.
+        # PostgreSQL stores an instant (its shop day: the shop zone named here, not the session's); SQLite keeps the
+        # shop wall time written by shop_now.
         created_at = ShipmentRow.created_at
         if self.session.get_bind().dialect.name == "postgresql":
-            created_at = func.timezone("Europe/Moscow", created_at)
+            created_at = func.timezone(SHOP_TZ.key, created_at)
         effective_day = func.coalesce(ShipmentRow.shipped_at, ShipmentRow.deadline, func.date(created_at))
         rows = self.session.scalars(select(ShipmentRow).order_by(
             effective_day.desc(), ShipmentRow.created_at.desc(), ShipmentRow.id.desc(),

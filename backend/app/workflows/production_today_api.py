@@ -15,7 +15,8 @@ from sqlalchemy import select
 
 from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentStatus
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import moscow_now, moscow_today
+from app.shared import clock
+from app.shared.clock import shop_moment
 from app.shared.http_auth import Principal, production_overview_principal
 from app.workflows.production_workload_api import _shipping, workload
 
@@ -23,7 +24,7 @@ from app.modules.production.api import closed_kbs, production_read_uow_factory, 
 from app.modules.production.application import UnitOfWork, _shift, _skills
 from app.modules.production.dispatch import local, localize
 from app.modules.production.domain import ProductionStatus, ProductionTask, skill_of
-from app.modules.production.downtime import Downtime, moscow
+from app.modules.production.downtime import Downtime
 from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRepository
 from app.modules.production.infrastructure import ProductionWorkSessionRow, SqlAlchemyWorkRepository
 from app.modules.production.traceability import WorkStatus
@@ -131,8 +132,8 @@ def _current_sessions(session, operator_ids: list[UUID]) -> dict[UUID, Any]:
 def today_view(
     request: Request,
     principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    today: Annotated[date, Depends(moscow_today)],
+    now: Annotated[datetime, Depends(clock.shop_now)],
+    today: Annotated[date, Depends(clock.shop_today)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],
@@ -248,7 +249,7 @@ def shop_today(
             } if open_work else None,
             "downtime": {
                 "id": str(downtime.id), "reason_name": downtime.reason_name,
-                "reason": _downtime_text(downtime), "since": moscow(downtime.started_at).isoformat(),
+                "reason": _downtime_text(downtime), "since": shop_moment(downtime.started_at).isoformat(),
                 "task_number": downtime.task_number, "project": downtime.project, "item": downtime.item,
                 "task_id": str(downtime.task_id) if downtime.task_id else None,
             } if downtime is not None else None,
@@ -309,7 +310,7 @@ def shop_today(
             operation = next((op for op in task.operations if op.id == item.operation_id), None) if task else None
             stuck.append(Stuck(
                 "downtime", item.project, item.item, _downtime_text(item), "task", task, operation,
-                item.operator_id, moscow(item.started_at), item.id,
+                item.operator_id, shop_moment(item.started_at), item.id,
             ))
     for project in sorted(projects):
         blocker = journal.get(project).blocker if journal.get(project) else None

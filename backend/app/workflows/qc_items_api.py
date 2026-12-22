@@ -55,6 +55,7 @@ from app.modules.production.qc_items import (
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
+from app.modules.production.instrument_validity import day_text
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, is_vna, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
@@ -65,7 +66,7 @@ from sqlalchemy import select
 from types import SimpleNamespace
 
 from app.modules.production.infrastructure import ProductionSerialRow, ProductionTaskRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import (
     Principal,
     production_edit_principal,
@@ -97,7 +98,7 @@ rework_view_principal = production_view_principal
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 
 def _warehouse(request: Request) -> Callable[[], Any] | None:
@@ -902,7 +903,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                       "disposition": review.disposition.value if review.disposition else None}
                      for review in reversed(reviews)],
         "instruments": [{"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
-                         "verification_due": _iso(entry.verification_due), "without_verification": False,
+                         "verification_due": day_text(entry.verification_due), "without_verification": False,
                          # ВАЦ ли прибор — то же правило, что у записи замера (`vswr.is_vna`: роль ВЧ-карточки), #1291.
                          "is_vna": is_vna(entry, rf_roles.get(entry.id, "unknown"))} for entry in usable] + [
             {"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,

@@ -7,8 +7,8 @@ from datetime import date, datetime
 from decimal import ROUND_CEILING, Decimal
 from typing import Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
-from zoneinfo import ZoneInfo
 
+from app.shared.clock import shop_day
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.modules.fulfillment.domain import FulfillmentStatus
@@ -649,14 +649,6 @@ def cancel_work(command: SessionCommand, uow: ExecutionUnitOfWork) -> WorkSessio
         return cancelled
 
 
-MOSCOW = ZoneInfo("Europe/Moscow")
-
-
-def _shop_day(now: datetime) -> date:
-    """День цеха для кода коробки: по Москве (наивное время — уже московское)."""
-    return now.astimezone(MOSCOW).date() if now.tzinfo is not None else now.date()
-
-
 def submit_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) -> tuple[WorkSession, ProductionBox, ProductionOutput, DefectRecord | None]:
     return submit_and_continue(command, uow)[:4]
 
@@ -809,7 +801,7 @@ def record_work_output(command, uow, session, task, operation, *, materials=(), 
         task_id=task.id, operation_id=operation.id, item=task.item,
         operation_position=operation.position, operator_id=worker.id,
         number=uow.boxes.reserve_number(), good=good, actor=worker.name, now=command.now,
-        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=_shop_day(command.now)),
+        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=shop_day(command.now)),
     )
     running = session.running_seconds(command.now) if running is None else running
     completed = session.complete(command.now)
@@ -970,7 +962,7 @@ def _enter_output(
         task_id=task.id, operation_id=operation.id, item=task.item,
         operation_position=operation.position, operator_id=worker.id,
         number=uow.boxes.reserve_number(), good=good, actor=worker.name, now=command.now,
-        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=_shop_day(command.now)),
+        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=shop_day(command.now)),
     )
     output = ProductionOutput(
         id=uuid4(), session_id=None, task_id=task.id,
@@ -1316,7 +1308,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
             task_id=task.id, operation_id=operation.id, item=task.item,
             operation_position=operation.position, operator_id=worker.id,
             number=uow.boxes.reserve_number(), good=quantity, actor=worker.name, now=command.now,
-            code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=_shop_day(command.now)),
+            code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=shop_day(command.now)),
         )
         output = ProductionOutput(
             id=output_id, session_id=None, task_id=task.id, operation_id=operation.id, operator_id=worker.id,

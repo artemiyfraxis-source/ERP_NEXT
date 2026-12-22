@@ -38,7 +38,7 @@ ROW_NUMBER), архив — GROUP BY по строке склада и диап�
 написанию КБ, чьи изделия прошли отбор, иначе — своей группе строки склада. Карточка читает
 результаты проверок, паспорта и коробки только для изделий своей страницы. Только чтение по таблицам доски ОТК,
 «Паспортов», «Приёмки с производства» и архива номеров; миграции нет. Видят просмотр «Производства» или «ОТК» (вход тот
-же, что у «Паспортов»). Дата изделия — решение ОТК, без него — последний замер КСВН, без него — запуск задания (по Москве).
+же, что у «Паспортов»). Дата изделия — решение ОТК, без него — последний замер КСВН, без него — запуск задания (по времени цеха).
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ from app.modules.production.qc_items import STATE_NAMES, ReviewState
 from app.modules.production.vswr import HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
 from app.modules.production.plan import kit_stage_key
 from app.modules.shipping.infrastructure import FinishedGoodMoveRow, FinishedGoodRow
-from app.shared.clock import MOSCOW, as_utc, moscow_now
+from app.shared.clock import SHOP_TZ, as_utc, shop_now
 from app.shared.http_auth import Principal
 from app.shared.public_url import item_passport_url
 from app.workflows.coax_vswr_api import _task, passport_print_principal
@@ -114,7 +114,7 @@ def _number(value: Decimal | None) -> float | None:
 
 
 def _day(value: datetime | None) -> date | None:
-    return as_utc(value).astimezone(MOSCOW).date() if value is not None else None
+    return as_utc(value).astimezone(SHOP_TZ).date() if value is not None else None
 
 
 def _fold(text: str) -> str:
@@ -399,12 +399,12 @@ def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, p
 
 
 def _period_where(rows, date_from: date | None, date_to: date | None) -> list[Any]:
-    """Дата изделия (по Москве) в периоде — как граница по времени UTC, без чтения строк."""
+    """Дата изделия (по времени цеха) в периоде — как граница по времени UTC, без чтения строк."""
     where = []
     if date_from:
-        where.append(rows.c.activity >= datetime.combine(date_from, time.min, tzinfo=MOSCOW).astimezone(UTC))
+        where.append(rows.c.activity >= datetime.combine(date_from, time.min, tzinfo=SHOP_TZ).astimezone(UTC))
     if date_to:
-        where.append(rows.c.activity < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=MOSCOW).astimezone(UTC))
+        where.append(rows.c.activity < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=SHOP_TZ).astimezone(UTC))
     return where
 
 
@@ -1284,7 +1284,7 @@ def production_registry_kb(
     uow_factory: Factory,
     techcards: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     project: Annotated[str, Query(min_length=1, max_length=255)],
     item: Annotated[str, Query(min_length=1, max_length=255)],
     cancelled: bool = False,

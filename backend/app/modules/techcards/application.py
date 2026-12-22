@@ -14,7 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -197,15 +197,15 @@ def _last_revision(uow: UnitOfWork, card: ProjectTechcard) -> TechcardRevision |
 
 def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> str:
     """The refusal of a save made on an older version of the card (two people editing one ETK): who changed it and
-    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open).
+    what the card is now (shop time), so the second editor knows why and keeps the typed text (the form stays open).
     A draft has no revision journal: its last save time says it (two technologists on one generator draft)."""
     if card.status is TechcardStatus.ISSUED:
         now = f"сейчас ревизия {card.revision}"
     elif card.document is not None:
-        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(SHOP_TZ):%d.%m.%Y %H:%M}"
     else:
         now = "сейчас черновик"
-    when = as_utc(last.occurred_at).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M") if last is not None else ""
+    when = as_utc(last.occurred_at).astimezone(SHOP_TZ).strftime("%d.%m.%Y %H:%M") if last is not None else ""
     who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
             "Ваши правки не сохранены — перенесите их в свежую ЭТК.")

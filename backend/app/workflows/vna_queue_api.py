@@ -32,7 +32,7 @@ from app.modules.production.infrastructure import (
 from app.modules.production.mating_infrastructure import instrument_control
 from app.modules.production.vswr import HELD, readiness
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.workflows.otk_sample import otk_state_in
 from .coax_vswr_api import (
     CoaxRefs, _current_document, _norm_result, acceptance_revision, coax_config, etk_control, task_norm,
@@ -55,11 +55,11 @@ ETK_UNREAD_TEXT = "ЭТК не прочитана — норма и план з�
 NO_NORM_TEXT = "норма не задана"
 
 
-def _moscow(moment: datetime | None) -> str | None:
-    """SQLite отдаёт время без пояса — оно уже московское; PostgreSQL — с поясом."""
+def _shop_iso(moment: datetime | None) -> str | None:
+    """SQLite отдаёт время без пояса — оно уже время цеха; PostgreSQL — с поясом."""
     if moment is None:
         return None
-    return (moment.replace(tzinfo=MOSCOW) if moment.tzinfo is None else moment).isoformat()
+    return (moment.replace(tzinfo=SHOP_TZ) if moment.tzinfo is None else moment).isoformat()
 
 
 def _comma(value: float) -> str:
@@ -212,7 +212,7 @@ def _tasks_in_queue(uow, techcards_factory, refs_factory, now: datetime) -> list
                 waiting += 1
                 if len(units) < UNIT_ROWS_LIMIT:
                     units.append({"serial_id": str(row.id), "position": row.position, "factory_number": row.factory_number,
-                                  "verdict": state, "verdict_name": VERDICT_NAMES[state], "measured_at": _moscow(at)})
+                                  "verdict": state, "verdict_name": VERDICT_NAMES[state], "measured_at": _shop_iso(at)})
         result.append({**plan, "waiting": waiting if total is not None else None, "total": total, "units": units,
                        "units_more": max(0, waiting - len(units))})
     return result
@@ -253,12 +253,12 @@ def vna_queue(read_factory: Callable, techcards_factory: Callable | None, refs_f
     with read_factory() as uow:
         tasks = _tasks_in_queue(uow, techcards_factory, refs_factory, now)
         instruments = _instruments_due(uow, now.date())
-    return {"generated_at": _moscow(now), "waiting_total": sum(task["waiting"] or 0 for task in tasks),
+    return {"generated_at": _shop_iso(now), "waiting_total": sum(task["waiting"] or 0 for task in tasks),
             "tasks": tasks, "instruments": instruments}
 
 
 @router.get(PATH)
-def queue(_principal: Person, now: Annotated[datetime, Depends(moscow_now)],
+def queue(_principal: Person, now: Annotated[datetime, Depends(shop_now)],
           factory: Annotated[Callable, Depends(production_read_uow_factory)],
           techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
           refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]) -> dict:

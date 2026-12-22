@@ -22,7 +22,7 @@ from app.shared.http_auth import (
     requests_view_principal,
     section_allowed,
 )
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 
 from .application import (
     CalcSheetError,
@@ -235,7 +235,7 @@ def request_schema(
 def validate_request(
     payload: ValidateRequestInput,
     _principal: Annotated[Principal, Depends(requests_form_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
     try:
@@ -367,7 +367,7 @@ def list_requests(
     _principal: Annotated[Principal, Depends(requests_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     q: Annotated[str, Query(max_length=200)] = "",
     preset: Annotated[str, Query(max_length=32)] = "",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -406,7 +406,7 @@ def my_requests(
     principal: Annotated[Principal, Depends(myrequests_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     q: Annotated[str, Query(max_length=200)] = "",
@@ -443,7 +443,7 @@ def create_requests(
         Header(alias="Idempotency-Key", min_length=1, max_length=255),
     ],
     principal: Annotated[Principal, Depends(newrequest_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
@@ -545,7 +545,7 @@ def import_requests(
         Header(alias="Idempotency-Key", min_length=1, max_length=255),
     ],
     principal: Annotated[Principal, Depends(newrequest_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
@@ -576,7 +576,7 @@ def import_requests(
 def handoff_requests(
     payload: HandoffRequestsInput,
     principal: Annotated[Principal, Depends(handoff_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
 ) -> dict:

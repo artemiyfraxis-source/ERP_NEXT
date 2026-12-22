@@ -29,6 +29,7 @@ from sqlalchemy import select
 
 from app.modules.production.api import production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.instrument_validity import day_text
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import (
     CONFIRMATION_KEY,
@@ -71,7 +72,7 @@ from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
 from app.workflows.otk_sample import otk_state
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_section
 from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
@@ -201,7 +202,7 @@ def etk_norm(document: Mapping[str, Any] | None, refs: CoaxRefs | None = None, n
     norm = document.get(NORM_KEY) if isinstance(document, Mapping) else None
     if isinstance(norm, Mapping):
         return dict(norm)
-    return computed_norm(document, refs or CoaxRefs(None), now or moscow_now())
+    return computed_norm(document, refs or CoaxRefs(None), now or shop_now())
 
 
 def document_customer(document: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -432,8 +433,9 @@ def _instrument_result(instrument) -> dict[str, Any] | None:
         "serial_number": (instrument.serial_number.strip() if getattr(instrument, "serial_number", "")
                           and not is_in_house_serial(instrument.serial_number) else None),
         "verification_number": instrument.verification_number,
-        "verified_at": instrument.verified_at.isoformat() if instrument.verified_at is not None else None,
-        "verification_due": instrument.verification_due.isoformat() if instrument.verification_due is not None else None,
+        # Календарные дни «YYYY-MM-DD» (instrument_validity): «поверка до» в паспорте — дата свидетельства, не момент.
+        "verified_at": day_text(instrument.verified_at),
+        "verification_due": day_text(instrument.verification_due),
     }
 
 
@@ -623,7 +625,7 @@ def _record_command(payload: RecordVswrPayload, principal: Principal, now: datet
 def upload_measurement(
     payload: RecordVswrPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
@@ -638,7 +640,7 @@ def upload_measurement(
 def preview_measurement(
     payload: RecordVswrPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
@@ -659,7 +661,7 @@ def preview_measurement(
 @router.get("/tasks")
 def coax_tasks(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
@@ -758,7 +760,7 @@ def _progress(uow_factory, task, required: list[int]) -> dict[str, Any]:
 def task_measurements(
     task_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
@@ -856,7 +858,7 @@ def serial_passport(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
     """Паспорт изделия (`item_passport.serial_passport`): коаксиальная сборка с замером — изделие и ЭТК, кабель и концы,
@@ -886,7 +888,7 @@ def serial_passport_pdf(
     principal: Annotated[Principal, Depends(passport_print_principal)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
     download: bool = False,
 ) -> Response:
@@ -912,7 +914,7 @@ def serial_passport_reissue(
     principal: Annotated[Principal, Depends(production_quality_principal)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
     """Перевыпуск выданного паспорта новой версией по тому же замеру (раздел «ОТК» на правку; администратор — всегда):
@@ -1020,7 +1022,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         # что контролёр (владелец 01.12.2026: «дату такую же»); его нет или изделие не принято — строки для руки.
         if head and check["verdict"] == "pass" and serial is not None and otk_accepted_status(
                 serial.status.value, serial.current_box_id is not None):
-            approval = {"head": head, "date": latest.measured_at.astimezone(MOSCOW).date().isoformat()}
+            approval = {"head": head, "date": latest.measured_at.astimezone(SHOP_TZ).date().isoformat()}
     control = etk_control(document, etk_side)
     sample = None
     if latest is None and control["mode"] == "sample" and not vswr_in_sample(control, position):
@@ -1102,7 +1104,7 @@ def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, An
             calibration = {
                 "kit": (card.name if card is not None else "") or "АКМ",
                 "serial_number": acm.get("serial") or (card.serial_number if card is not None else None),
-                "date": session.calibrated_at.astimezone(MOSCOW).date().isoformat() if session.calibrated_at else None,
+                "date": session.calibrated_at.astimezone(SHOP_TZ).date().isoformat() if session.calibrated_at else None,
             }
     return (calibration, float(power) if isinstance(power, (int, float)) else None,
             int(points) if isinstance(points, (int, float)) and points > 1 else None)

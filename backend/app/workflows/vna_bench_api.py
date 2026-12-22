@@ -100,7 +100,7 @@ from app.modules.warehouse.scan_jobs import ScanJobClosed
 from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.http_auth import Principal
 from app.workflows.otk_passport_print import passport_queue_principal
 from app.shared.stored_files import file_response
@@ -433,7 +433,7 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
         except ScanJobClosed as error:
             refusal = dict(code=_agent_code(str(error)), message=str(error))
     if refusal and refusal["code"] == "vna_not_connected":
-        seen = (f" Последний раз виден {as_utc(bench.aware(last_device.last_seen, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+        seen = (f" Последний раз виден {_shop_text(last_device.last_seen, now)}"
                 f" на {last_pc.pc_name or last_pc.machine_id}." if last_device else "")
         refusal["message"] = f"ВАЦ не подключён.{seen} Включите ВАЦ, подключите USB и запустите S2VNA."
     model = row.snapshot.get("vna_model") if row else (vna_model(f"{vna.name} {vna.doc_designation or ''}") if vna else "")
@@ -464,8 +464,9 @@ CLOSE_WITHOUT_VNA_AFTER = timedelta(minutes=10)
 CLOSE_WITHOUT_VNA_AGENT = "2.15.0"   # older agents drop owner.json on `aborted` without restoring the settings
 
 
-def _moscow(moment, now) -> str:
-    return f"{as_utc(bench.aware(moment, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+def _shop_text(moment, now) -> str:
+    """«22.12 14:05» — момент по времени цеха (все часы ERP — время цеха, пояс не подписывается)."""
+    return f"{as_utc(bench.aware(moment, now)).astimezone(SHOP_TZ):%d.%m %H:%M}"
 
 
 def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | None:
@@ -488,7 +489,7 @@ def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | 
     since = device.last_seen if device else max((c.created_at for c in open_commands), default=row.updated_at)
     if as_utc(bench.aware(since, now)) > as_utc(now) - CLOSE_WITHOUT_VNA_AFTER:
         return Refusal("too_early", "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после "
-                       + _moscow(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
+                       + _shop_text(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
     version = agent.version if agent else ""
     if version_tuple(version) < version_tuple(CLOSE_WITHOUT_VNA_AGENT):
         pc = (agent.pc_name or agent.machine_id) if agent else row.machine_id
@@ -1245,7 +1246,7 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
 
 def _recheck_adapters(uow, row, desc: dict, now) -> None:
     """Before a re-measure: each adapter of the item still has the same file, and it still holds (СТО 12.5.3)."""
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     model = row.snapshot.get("vna_model") or bench.VNA_MODEL
     for adapter in desc.get("adapters") or []:
         if not adapter.get("correction", True):   # ручная цепочка: переход без поправки файлом не проверяется
@@ -1774,7 +1775,7 @@ HISTORY_LIMIT = 500
 @router.get(PREFIX + "/history")
 def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None = None,
             date_from: date | None = None, date_to: date | None = None):
-    """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по Москве."""
+    """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по времени цеха."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "Дата «с» позже даты «по»")
     with _refusals(), factory() as uow:
@@ -1789,9 +1790,9 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                  .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
         if date_from:
-            query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+            query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, SHOP_TZ)))
         if date_to:
-            query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+            query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, SHOP_TZ)))
         found = uow.session.execute(query).all()
         rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
                      serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
@@ -1814,9 +1815,9 @@ def _adhoc_history(uow, vna_id, date_from, date_to) -> list[dict]:
              .join(v, v.id == b.session_id).where(v.instrument_id == vna_id, b.kind == "adhoc")
              .order_by(b.created_at.desc()).limit(HISTORY_LIMIT + 1))
     if date_from:
-        query = query.where(b.created_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+        query = query.where(b.created_at >= as_utc(datetime.combine(date_from, time.min, SHOP_TZ)))
     if date_to:
-        query = query.where(b.created_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+        query = query.where(b.created_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, SHOP_TZ)))
     rows = []
     for r in uow.session.execute(query).all():
         result, desc = r.result or {}, r.adhoc or {}
@@ -2391,7 +2392,7 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
     → adapters in order from each VNA port toward the КБ, with file, SHA-256, `correction` and the reason or evidence."""
     high_hz = float(band_mhz[1]) * 1e6
     grid = bench.session_grid(profile)
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     adapters = []
     for connection in chains["measurement_connections"]:
         side = "left" if connection["port"] == 1 else "right"
@@ -2518,7 +2519,7 @@ def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
     adapters = assembly.get("adapters") or []
     if not adapters:
         return assembly
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     band = assembly["band_mhz"]
     grid = bench.session_grid(_profile(row))
     fresh = []
@@ -3310,7 +3311,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             desc["band_mhz"] = [profile.start_hz / 1e6, top / 1e6]
             choices: dict = {}
             ends = [("A", desc["connector_a"]), ("B", desc["connector_b"])]
-            today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+            today = as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date()
             files: dict = {}
             chain, problem, first = _adapter_chain(uow, row, ends, refs()[0], today, top,
                                                    chosen={"left": target.port1, "right": target.port2}, choices=choices,
@@ -3392,8 +3393,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     # The band of the pair: up to the lower of both halves' upper frequencies (the operator may lower it).
                     low = min(((item, rf), (partner, partner_rf)), key=lambda one: fmax(*one))
                     top = fmax(*low, target.fmax_ghz)
-                fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(MOSCOW))
-                                                .astimezone(MOSCOW).date(), top=top, model=model, ends=ends)
+                fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(SHOP_TZ))
+                                                .astimezone(SHOP_TZ).date(), top=top, model=model, ends=ends)
                 if isinstance(fixtures, tuple):
                     return refused(*fixtures)
                 chain_text, hint = _instrument_chain_text(row, fixtures)
@@ -3545,7 +3546,7 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
     and it is judged (file, 12 months / 100 matings, applicability, grid) like the planner's own."""
     adapters = [dict(a) for a in assembly.get("adapters") or []]
     details = RfRepository(uow.session).list()
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     band = assembly["band_mhz"]
     grid = bench.session_grid(_profile(row))
     for side, key in (("left", "port1"), ("right", "port2")):
@@ -4185,7 +4186,7 @@ def _print_labels(uow, repository, run, last, actor: Actor, now) -> None:
     try:
         with uow.session.begin_nested():
             queued = queue_instrument_labels_in(uow.session, ids, 1, actor, now,
-                                                today=as_utc(now).astimezone(MOSCOW).date())
+                                                today=as_utc(now).astimezone(SHOP_TZ).date())
     except LabelAgentOffline as error:
         _store_label(repository, last, "offline", [], f"{error} — этикетка не напечатана", now)
         return
@@ -4438,7 +4439,7 @@ def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInp
             raise Refusal("busy", "Идёт замер этой сборки — номер можно поменять после него")
         if issued := _passport_issued(rows):
             raise Refusal("passport_issued", f"Паспорт сборки уже выдан ({issued['by']}, "
-                                             f"{datetime.fromisoformat(issued['at']).astimezone(MOSCOW):%d.%m.%Y %H:%M})"
+                                             f"{datetime.fromisoformat(issued['at']).astimezone(SHOP_TZ):%d.%m.%Y %H:%M})"
                                              " — заводской № не меняется")
         old, new = _run_number(run, rows), payload.factory_number
         if old == new:
@@ -4715,7 +4716,7 @@ def _adhoc_calibration(uow, row, measured=None) -> dict | None:
 def _calibration_day(row, measured) -> str | None:
     stamp = ((measured.result or {}).get("calibration") or {}).get("calibrated_at") if measured is not None else None
     when = datetime.fromisoformat(stamp) if stamp else row.calibrated_at
-    return as_utc(when).astimezone(MOSCOW).date().isoformat() if when else None
+    return as_utc(when).astimezone(SHOP_TZ).date().isoformat() if when else None
 
 
 def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
@@ -4765,7 +4766,7 @@ def _adhoc_passport(uow, row, run, now, refs=None):
         raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
                                    + last.result["confirmation_required"])
     worst = max(group, key=lambda it: it.result["worst_vswr"])
-    desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
+    desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(SHOP_TZ)
     norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
     if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
         norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
