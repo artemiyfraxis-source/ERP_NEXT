@@ -31,7 +31,10 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 
 const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+// Лист плана — только даты: без календаря он рисуется, с предупреждением. Сеткам людей и станков нужна смена: пока
+// календарь ни разу не пришёл, по смене по умолчанию их не рисуем — часы были бы неверны.
 const CALENDAR_FAILED = "Календарь не загружен — отсутствия и праздники не показаны";
+const SHIFT_UNKNOWN = "Календарь не загружен — смена, отсутствия и праздники неизвестны";
 const NOTHING_UNREAD: ReadonlySet<string> = new Set();
 
 export function ProductionPlanPage({ principal, openProjectCard }: {
@@ -107,6 +110,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   const calendarFailure = calendar === "failed" || calendar === "stale"
     ? <LoadFailure text={calendar === "stale" ? CALENDAR_STALE : CALENDAR_FAILED} onRetry={loadCalendar} /> : null;
+  const shiftUnknown = calendar === "failed" ? <LoadFailure text={SHIFT_UNKNOWN} onRetry={loadCalendar} /> : null;
 
   useEffect(loadAll, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -192,14 +196,15 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       {loadError
         ? <LoadFailure text={`Загрузка людей недоступна: ${loadError}`} onRetry={loadShop} />
         : !peopleLoaded || calendar === "loading" ? <LoadSkeleton />
-        : <>{calendarFailure}<PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} /></>}
+        : shiftUnknown ?? <>{calendarFailure}<PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} /></>}
     </section>
 
     <section className="panel plan-load" aria-label="Загрузка станков">
       <div className="plan-section-head"><h2>Загрузка станков</h2></div>
       {loadError
         ? <LoadFailure text={`Загрузка станков недоступна: ${loadError}`} onRetry={loadShop} />
-        : <>{calendarFailure}<MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} /></>}
+        : calendar === "loading" ? <LoadSkeleton />
+        : shiftUnknown ?? <>{calendarFailure}<MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} /></>}
     </section>
 
     {canSee(principal, "production") && <section className="panel plan-load" aria-label="Загрузка в нормочасах">

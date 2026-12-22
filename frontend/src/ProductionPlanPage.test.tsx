@@ -422,6 +422,9 @@ it("смена календаря — шкала людей, а повторны
     fireEvent.click(await within(load).findByRole("button", { name: "Повторить" }));
     expect(await within(load).findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
     await waitFor(() => expect(load.textContent).toContain("7/7"));
+    const machines = screen.getByRole("region", { name: "Загрузка станков" });
+    expect(within(machines).getByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(within(machines).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
     expect(reads).toBe(2);
   } finally { vi.useRealTimers(); }
 });
@@ -866,6 +869,7 @@ const shopAnswer = (url: string) => url === "/api/production/calendar" ? json(on
   : url === "/api/production/tasks" ? json({ tasks: [] })
     : url === "/api/production/operators" ? json({ operators: [{ id: "u7", name: "Отпускник", site: "ЦАР" }] }) : null;
 const CALENDAR_WARNING = "Календарь не загружен — отсутствия и праздники не показаны";
+const SHIFT_UNKNOWN = "Календарь не загружен — смена, отсутствия и праздники неизвестны";
 
 it.each(["Загрузка по людям", "Загрузка станков"])("«Повторить» in «%s» after a total failure brings back the calendar too (critique P2)", async (name) => {
   let down = true;
@@ -889,11 +893,19 @@ it("a calendar that failed alone is named where absences and holidays are drawn,
   });
   render(<ProductionPlanPage principal={principal} />);
   const blocks = ["Загрузка цеха", "Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
-  for (const block of blocks) expect(await within(block).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  // The sheet holds dates only: drawn, with the warning. Hours need the shift: no grid on a default one.
+  expect(await within(blocks[0]).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  expect(blocks[0].querySelector(".zg-table")).not.toBeNull();
+  for (const block of blocks.slice(1)) {
+    expect(await within(block).findByText(SHIFT_UNKNOWN)).toBeInTheDocument();
+    expect(within(block).queryByRole("button", { name: "неделя →" })).toBeNull();
+    expect(block.querySelector("table")).toBeNull();
+  }
   down = false;
   fireEvent.click(within(blocks[1]).getByRole("button", { name: "Повторить" }));
   expect((await within(blocks[1]).findAllByText("отпуск")).length).toBeGreaterThan(0);
-  for (const block of blocks) expect(within(block).queryByText(CALENDAR_WARNING)).toBeNull();
+  for (const block of blocks) expect(within(block).queryByText(/^Календарь не загружен/)).toBeNull();
+  for (const block of blocks.slice(1)) expect(within(block).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
 });
 
 it("does not draw the people grid before the calendar answers: nobody on leave looks free (critique P2)", async () => {
