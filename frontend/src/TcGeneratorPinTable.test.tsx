@@ -47,18 +47,18 @@ it("shows every wire with both ends, splice membership and connector designators
   const table = await mount();
   expect(table.getByText("12 жил · сростков 2 · свободных концов 2")).toBeInTheDocument();
   expect(end(table, "А", "3").selectedOptions[0].textContent).toBe("XS1 · контакт 1");
-  expect(end(table, "В", "3").selectedOptions[0].textContent).toBe("Сросток С1");
-  expect(end(table, "В", "9.1").selectedOptions[0].textContent).toBe("Свободный конец");
+  expect(end(table, "Б", "3").selectedOptions[0].textContent).toBe("Сросток С1");
+  expect(end(table, "Б", "9.1").selectedOptions[0].textContent).toBe("Свободный конец");
   expect((table.getByLabelText("Обозначение разъёма В1") as HTMLInputElement).value).toBe("XP1");
   expect(table.getByLabelText("Гильза С1")).toHaveValue("kit-13");
 });
 
 it("moves a wire end out of a splice and back into it with one choice each", async () => {
   const table = await mount();
-  fireEvent.change(end(table, "В", "5"), { target: { value: "" } });
-  expect(table.getByText("Конец В не задан: выберите контакт, сросток или свободный конец")).toBeInTheDocument();
+  fireEvent.change(end(table, "Б", "5"), { target: { value: "" } });
+  expect(table.getByText("Конец Б не задан: выберите контакт, сросток или свободный конец")).toBeInTheDocument();
   expect(table.getByText("4 конца")).toBeInTheDocument();
-  fireEvent.change(end(table, "В", "5"), { target: { value: "sp:s1" } });
+  fireEvent.change(end(table, "Б", "5"), { target: { value: "sp:s1" } });
   expect(table.queryByText(/не задан: выберите/)).toBeNull();
   expect(table.getAllByText("5 концов")).toHaveLength(2);
 });
@@ -68,8 +68,8 @@ it("takes the first free contact, and a new splice is picked once and joined by 
   fireEvent.change(end(table, "А", "9.2"), { target: { value: "tail" } });
   fireEvent.change(end(table, "А", "9.2"), { target: { value: "pin:e3:auto" } });
   expect(end(table, "А", "9.2").selectedOptions[0].textContent).toBe("XS3 · контакт 4");
-  fireEvent.change(end(table, "В", "9.1"), { target: { value: "new" } });
-  fireEvent.change(end(table, "В", "9.2"), { target: { value: "sp:s3" } });
+  fireEvent.change(end(table, "Б", "9.1"), { target: { value: "new" } });
+  fireEvent.change(end(table, "Б", "9.2"), { target: { value: "sp:s3" } });
   expect(table.getByText("2 конца")).toBeInTheDocument();
 });
 
@@ -97,7 +97,7 @@ it("edits the designator and the length in place; the splice list takes a wire o
   fireEvent.focus(length);
   fireEvent.change(length, { target: { value: "460" } });
   fireEvent.blur(length);
-  fireEvent.click(table.getByLabelText(/Убрать № 3 конец В из С1/));
+  fireEvent.click(table.getByLabelText(/Убрать № 3 конец Б из С1/));
   expect(table.getByText("4 конца")).toBeInTheDocument();
   fireEvent.click(table.getByLabelText("Разъединить С2"));
   await waitFor(() => expect(table.queryByLabelText("Гильза С2")).toBeNull());

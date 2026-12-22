@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Field, NumInput, Toggle } from "./GenControls";
 import { AutoTextarea } from "./AutoTextarea";
-import { coaxCutLength, coaxLengthProblem, coaxLengthConfirmation, type GenState } from "./tcGenLogic";
+import { COAX_ALLOWANCE_KEY_, coaxCutLength, coaxLengthProblem, coaxLengthConfirmation, type GenState } from "./tcGenLogic";
 import { COAX_COLORS, COAX_COVER_EXTRA_MM, COAX_SERIAL_TUBE_MM, coaxCoverLengths, coaxMarkDefaults, type CoaxLabelProfile, type CoaxMark, type ConnColor } from "./tcGenMarks";
 import { parseDecimal_, parseNumberInput_ } from "./tcGenLogic";
 import { DataTable, type DataColumn } from "./DataTable";
@@ -10,11 +10,12 @@ import type { CoaxCardChoice } from "./api";
 import { coaxCardChoice, coaxCardLabel, coaxCardOptions, type BomCable } from "./coaxCableCard";
 
 type Coax = GenState["coax"];
-type Props = { coax: Coax; onChange: (patch: Partial<Coax>) => void };
+/** `endB` — буква стороны В по правилам карты («Б» — правила 7); поле находится по `name`, не по подписи. */
+type Props = { coax: Coax; onChange: (patch: Partial<Coax>) => void; endB?: string };
 
-export function CoaxLength({ coax, onChange }: Props) {
+export function CoaxLength({ coax, onChange, endB = "В" }: Props) {
   const finished = coax.lengthBasis === "finished";
-  const cut = coaxCutLength(coax), problem = coaxLengthProblem(coax);
+  const cut = coaxCutLength(coax), problem = coaxLengthProblem(coax, endB);
   return <>
     <Field label="Длина по" className="span2"><select name="coax-length-basis" autoComplete="off" value={coax.lengthBasis ?? "cut"}
       onChange={(event) => onChange({ lengthBasis: event.target.value as Coax["lengthBasis"] })}>
@@ -25,11 +26,11 @@ export function CoaxLength({ coax, onChange }: Props) {
         onChange={(event) => onChange({ finishedLength: event.target.value, finishedLengthFrom: "user" })} /></Field>
       {coaxLengthConfirmation(coax) && <button type="button" className="secondary small" style={{ minHeight: 40 }}
         onClick={() => onChange({ finishedLengthFrom: "user" })}>Подтвердить L</button>}
-      <Field label="Запас А, мм"><NumInput unit="мм" aria-label="Запас А" name="coax-allowance-a" value={coax.lPlusA ?? ""}
+      <Field label="Запас А, мм"><NumInput unit="мм" aria-label="Запас А" name={COAX_ALLOWANCE_KEY_.A} value={coax.lPlusA ?? ""}
         onChange={(event) => onChange({ lPlusA: event.target.value })} /></Field>
-      <Field label="Запас В, мм"><NumInput unit="мм" aria-label="Запас В" name="coax-allowance-b" value={coax.lPlusB ?? ""}
+      <Field label={`Запас ${endB}, мм`}><NumInput unit="мм" aria-label={`Запас ${endB}`} name={COAX_ALLOWANCE_KEY_.B} value={coax.lPlusB ?? ""}
         onChange={(event) => onChange({ lPlusB: event.target.value })} /></Field>
-      <output className="gsec-meta span-all coax-cut-length" aria-live="polite">Длина резки = L + А + В = {cut === null ? "—" : formatNumber(cut, { digits: 3 })} мм</output>
+      <output className="gsec-meta span-all coax-cut-length" aria-live="polite">Длина резки = L + А + {endB} = {cut === null ? "—" : formatNumber(cut, { digits: 3 })} мм</output>
       {problem && <div className="warning-inline span-all" role="alert">{problem}</div>}
     </> : <Field label="Длина резки, мм"><NumInput unit="мм" aria-label="Длина коакс-кабеля" length name="coax-cut-length" value={coax.len}
       onChange={(event) => onChange({ len: event.target.value })} /></Field>}
@@ -45,7 +46,7 @@ export type CoaxSerialProps = {
   onSerial: (on: boolean, serialProduct?: string) => void;
 };
 
-export function CoaxMarking({ coax, onChange, components, labels, serial }: Props & { components: Array<{ type?: string; art?: string; name?: string }>; labels: boolean; serial: CoaxSerialProps }) {
+export function CoaxMarking({ coax, onChange, components, labels, serial, endB = "В" }: Props & { components: Array<{ type?: string; art?: string; name?: string }>; labels: boolean; serial: CoaxSerialProps }) {
   const marks = coax.marks ?? [];
   const serialOn = !!coax.serialMark;
   const tape = coax.markMaterial === "tape";
@@ -127,7 +128,7 @@ export function CoaxMarking({ coax, onChange, components, labels, serial }: Prop
       </tr> : <tr key={index}>
         <td><AutoTextarea aria-label={`Надпись метки ${index + 1}`} name={`coax-mark-text-${index}`} autoComplete="off" value={mark.text} onChange={(text) => setMark(index, { text })} /></td>
         <td><select aria-label={`Место метки ${index + 1}`} name={`coax-mark-place-${index}`} autoComplete="off" value={mark.place} onChange={(event) => setMark(index, { place: event.target.value as CoaxMark["place"] })}>
-          <option value="A">Сторона А</option><option value="middle">Середина</option><option value="B">Сторона В</option>
+          <option value="A">Сторона А</option><option value="middle">Середина</option><option value="B">Сторона {endB}</option>
         </select></td>
         <td><NumInput className="num" integer min={100} aria-label={`Не ближе, мм, метка ${index + 1}`} name={`coax-mark-distance-${index}`}
           value={mark.minMm || ""} onChange={(event) => setMark(index, { minMm: parseNumberInput_(event.target.value).value || 0 })} /></td>
@@ -168,16 +169,16 @@ export function CoaxMarking({ coax, onChange, components, labels, serial }: Prop
 
 const RESEED_LABELS: Partial<Record<keyof Coax, string>> = {
   fakraCutStrip: "Резка с разделкой", lengthBasis: "Длина по", finishedLength: "L по КД, мм",
-  finishedLengthFrom: "Источник длины", lPlusA: "Запас А, мм", lPlusB: "Запас В, мм",
+  finishedLengthFrom: "Источник длины", lPlusA: "Запас А, мм", lPlusB: "Запас {B}, мм",
   markMaterial: "Материал меток", markProtect: "Прозрачная ТУТ поверх этикеток", marks: "Метки",
   tutLen: "Длина отрезка ТУТ, мм", connColor: "Цветовая маркировка разъёмов",
 };
 const RESEED_VALUES: Record<string, string> = { finished: "готовому изделию", cut: "резке", name: "наименование сборки", calc: "расчёт — подтвердите L",
   bom: "состав — подтвердите L", user: "подтверждено технологом", tube: "термоусадочная трубка", tape: "этикетка на ленте" };
-function reseedText(key: keyof Coax, value: unknown): string {
+function reseedText(key: keyof Coax, value: unknown, endB: string): string {
   if (value === undefined || value === null || value === "") return "—";
   if (typeof value === "boolean") return value ? "Да" : "Нет";
-  if (key === "marks") return (value as CoaxMark[]).map((mark) => `${mark.place === "middle" ? "Середина" : mark.place === "A" ? "А" : "В"}: ${mark.text} (≥ ${mark.minMm} мм)`).join("; ") || "—";
+  if (key === "marks") return (value as CoaxMark[]).map((mark) => `${mark.place === "middle" ? "Середина" : mark.place === "A" ? "А" : endB}: ${mark.text} (≥ ${mark.minMm} мм)`).join("; ") || "—";
   if (key === "connColor") {
     const color = value as ConnColor;
     return color.method === "none" ? "Нет" : `${{ paint: "Маркер-краска", laser: "Лазерная гравировка", tape: "Цветная лента" }[color.method]}: ${color.color || "выберите цвет"}${color.art ? `, ${color.art}` : ""}`;
@@ -191,11 +192,11 @@ const RESEED_COLUMNS: DataColumn<ReseedRow>[] = [
   { key: "after", title: "После заполнения", value: (row) => row.after, wrap: true, grow: true },
 ];
 
-export function CoaxReseed({ coax, onChange, propose }: Props & { propose: () => Partial<Coax> }) {
+export function CoaxReseed({ coax, onChange, propose, endB = "В" }: Props & { propose: () => Partial<Coax> }) {
   const [patch, setPatch] = useState<Partial<Coax> | null>(null);
   const rows: ReseedRow[] = patch ? (Object.keys(patch) as Array<keyof Coax>)
     .filter((key) => JSON.stringify(coax[key]) !== JSON.stringify(patch[key]))
-    .map((key) => ({ key, field: RESEED_LABELS[key] || "", before: reseedText(key, coax[key]), after: reseedText(key, patch[key]) })) : [];
+    .map((key) => ({ key, field: (RESEED_LABELS[key] || "").replace("{B}", endB), before: reseedText(key, coax[key], endB), after: reseedText(key, patch[key], endB) })) : [];
   return <div className="coax-reseed" role="region" aria-label="Заполнение по составу и КД">
     <div className="gsec-head"><button type="button" className="secondary" onClick={() => setPatch(propose())}>Заполнить по составу и КД</button></div>
     {patch && <>

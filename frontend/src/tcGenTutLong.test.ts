@@ -64,7 +64,8 @@ const byKey = (ops: Op[], key: string) => ops.find((o) => o.opKey === key)!;
 
 describe("правила 4: длинная трубка — своя карта", () => {
   it("версии: правила 4 включают правила 3", () => {
-    expect([GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([6, 3, 4]);
+    expect([GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([3, 4]);
+    expect(GEN_RULES_).toBeGreaterThan(GEN_RULES_TUT_LONG_);
   });
 
   it("трубка ПВХ на ствол: INS_TUT_long, время не «не задано» — считает ЭТК по длине трубки", () => {
@@ -120,7 +121,8 @@ describe("правила 4: длинная трубка — своя карта"
   it("форма на правилах 3 предлагает перевод: разница — карты длинной трубки", () => {
     const D = data(), diff = makeGen(D, form(D, GEN_RULES_GROUPS_)).rulesDiff_();
     expect(diff.length).toBeGreaterThan(0);
-    expect(makeGen(D, form(D)).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([]);
+    // Правила 7: от правил 4 перевод меняет только буквы концов — одна строка окна.
+    expect(makeGen(D, form(D)).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([expect.objectContaining({ what: "Буквы концов провода в подписях", before: "А и В", after: "А и Б", path: "endLetters" })]);
   });
 
   it("без пригодной длины (пусто, ноль, «1400-1500») время остаётся «не задано», а не плоские 25 с — для монтажа и усадки", () => {
@@ -149,7 +151,7 @@ describe("правила 4: длинная трубка — своя карта"
     expect(stamp(data({ long: false }))).toBe(3);
     expect(stamp(data({ row: false }))).toBe(3);
     const D = data({ long: false }), S = form(D);
-    expect(makeGen(D, S).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([]);              // в библиотеке карты нет — предлагать нечего
+    expect(makeGen(D, S).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([expect.objectContaining({ what: "Буквы концов провода в подписях", before: "А и В", after: "А и Б", path: "endLetters" })]); // в библиотеке карты нет — предлагать нечего, кроме букв концов (правила 7)
     expect(makeGen(data(), { ...S, genRules: 3 }).rulesDiff_().length).toBeGreaterThan(0); // карту добавили — карта версии 3 получает предложение
   });
 
