@@ -4,16 +4,18 @@ planner had put it, whatever the stand said — an error of the difference of it
 «as measured»: each engine keeps its own default (review of #1624)."""
 
 import cmath
+import json
 import math
 from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.rf_kit_characterization_infrastructure import RfKitStandardRow
 from app.modules.production.vna_bench import reversed_two_port
@@ -496,35 +498,108 @@ def test_a_replacement_with_unlike_ends_says_the_side_its_connectors_decide(env,
 
 # ---- a request against the stand -------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("port_no, tick", [(1, "сторона 2 к ВАЦ"), (2, "сторона 1 к ВАЦ")])
-def test_a_request_that_says_the_other_side_than_the_stand_is_refused(env, port_no, tick):  # noqa: F811
-    """The refusal names the tick of that very port: turned, side 1 is at port 2."""
+LOST = "ВАЦ не ответил за 120 с на «capture»"
+OTHER_SIDE = "Переход {} на стенде стоит стороной {} к порту {}, а на странице — стороной {}: обновите страницу"
+
+
+def written(env):  # noqa: F811
+    """Everything a refused request must leave as it was: the session with its steps, what is on the cables, the matings."""
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        return (row.version, row.state, row.step, json.dumps([row.snapshot, row.steps], sort_keys=True, default=str),
+                session.scalar(select(func.count()).select_from(InstrumentMatingRow)))
+
+
+@pytest.mark.parametrize("pair", [False, True], ids=["СИ", "pair"])
+@pytest.mark.parametrize("port_no", [1, 2])
+def test_a_page_that_has_missed_a_turn_is_refused(env, port_no, pair):  # noqa: F811
+    """The stand says «turned», the page still says «as measured» — to the plan, the screen, «Измерить» and «Повторить» alike, with
+    the cables free and with a lost sweep on them. One code of its own; nothing is written, and the lost connection stays the
+    one it was: repeated without a side, it is counted once."""
+    if pair and port_no == 1:
+        straight(env)
     calibrate(env)
-    adapter = card(env, "СИ.061", (port(), port()), data=lopsided(profile_points(env)))
-    item = card(env, "СИ.199", (port(male=False), port()) if port_no == 1 else (port(), port(male=False)))
+    points, side = profile_points(env), ("left", "right")[port_no - 1]
+    adapter = card(env, "СИ.061", (port(), port()), data=lopsided(points))
+    if pair:
+        one, two = (pair_card(env, number, (port("BNC", male=male), port("SMA", male=plug)), norm_id="")
+                    for number, male, plug in (("СИ.050", True, port_no == 2), ("СИ.051", False, False)))
+        halves, beside = [half(points, 0.01, 1), half(points, 0.008, 2)], reversed_two_port(lopsided(points))
+        env["stub"].sweep = lambda profile: content_of(cascade([beside, *halves] if port_no == 1 else [*halves, beside]))
+        target = dict(kind="instrument", instrument_id=str(one), pair_with=str(two))
+    else:
+        behind(env, port_no, (lopsided(points), True))
+        faces = (port(male=False), port()) if port_no == 1 else (port(), port(male=False))
+        target = dict(kind="instrument", instrument_id=str(card(env, "СИ.199", faces)))
     declare(env, port_no, (adapter, True))
-    side = ("left", "right")[port_no - 1]
-    target = dict(kind="instrument", instrument_id=str(item), **{side: [dict(instrument_id=str(adapter), reversed=False)]})
-    text = (f"СИ.061 на стенде стоит стороной {3 - port_no} к порту {port_no}, а для замера указан стороной {port_no} — поверните его "
-            f"на стенде или исправьте отметку «{tick}»")
-    found = shown(env, target)
-    assert (found["refusal"]["code"], found["refusal"]["message"]) == ("invalid", text)
-    assert sides(found) == [("СИ.061", True, 3 - port_no, True)]   # how it stands, not what the request says
-    assert press(env, target, expect=409)["detail"] == dict(code="invalid", message=text)
-    assert shown(env, {**target, side: [dict(instrument_id=str(adapter), reversed=True)]})["refusal"] is None
+
+    def says(**said):
+        return {**target, side: [dict(instrument_id=str(adapter), **said)]}
+    detail = dict(code="stand_side_differs", message=OTHER_SIDE.format("СИ.061", 3 - port_no, port_no, port_no))
+
+    def refused_everywhere():
+        before, view = written(env), state(env)
+        found = shown(env, says(reversed=False))
+        assert {key: found["refusal"][key] for key in detail} == detail
+        assert [(one["instrument_id"], one["port"]) for one in found["refusal"]["problems"]] == [(str(adapter), port_no)]
+        assert sides(found) == [("СИ.061", True, 3 - port_no, True)]   # how it stands, not what the page says
+        for path in ("/preview", "/items", "/retry"):
+            answer = post(env, session_path(view, path), {"version": view["session"]["version"], "target": says(reversed=False)}, 409)
+            assert answer["detail"] == detail, path
+        # About another object too: it is not off the cables because of a page that is behind.
+        other = {**says(reversed=False), "instrument_id": str(env["ids"]["dut"]), "pair_with": None}
+        assert post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": other}, 409)["detail"] == detail
+        assert written(env) == before
+    refused_everywhere()
+    env["stub"].errors["capture"] = LOST
+    press(env, says(reversed=True))
+    env["stub"].drive()
+    del env["stub"].errors["capture"]
+    refused_everywhere()
+    view = state(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "target": says()})
+    env["stub"].drive()
+    assert mating_totals(env, {"СИ.061": adapter}) == {("СИ.061", end): 1 for end in "AB"}
+    verdict = state(env)["session"]["items"][-1]["verdict"]
+    if pair:
+        assert {one["number"]: one["worst_vswr"] for one in verdict["halves"]} == pytest.approx(
+            {"СИ.050": 1.01 / 0.99, "СИ.051": 1.008 / 0.992}, abs=1e-3)
+    else:
+        assert off(env) < 1e-3
 
 
-def test_a_measure_named_by_the_other_side_than_the_stand_is_refused(kit_env):  # noqa: F811
+@pytest.mark.parametrize("own", [True, False], ids=["own", "КБ"])
+@pytest.mark.parametrize("port_no", [1, 2])
+def test_a_page_of_an_assembly_that_has_missed_a_turn_is_refused_by_its_token(env, monkeypatch, port_no, own):  # noqa: F811
+    """A КБ and an own assembly have no side to say: the server takes the stand's, and the page sends back the plan it shows."""
+    if own:
+        target, adapter, behind_it = OWN, own_bench(env, monkeypatch, port_no), ()
+    else:
+        ids, target = kb_bench(env, monkeypatch)
+        adapter, behind_it = ids[("СИ.050", "СИ.051")[port_no - 1]], ((ids[("СИ.054", "СИ.055")[port_no - 1]], port_no == 2),)
+    declare(env, port_no, (adapter, False), *behind_it)
+    missed = shown(env, target)["chain_token"]
+    declare(env, port_no, (adapter, True), *behind_it)
+    before = written(env)
+    assert press(env, target, missed, expect=409)["detail"]["code"] == "chain_changed" and written(env) == before
+    press(env, target, shown(env, target)["chain_token"])
+    env["stub"].drive()
+    with env["sessions"]() as session:
+        run = bench_api._runs(session.scalar(select(VnaSessionRow)))[-1]
+        links = (run.get("adhoc") or run["assembly"])["adapters"]
+    assert next(one["reversed"] for one in links if one["instrument_id"] == str(adapter)) is True
+
+
+def test_a_measure_of_a_page_that_has_missed_a_turn_is_refused(kit_env):  # noqa: F811
     view, networks = kit.open_kit_session(kit_env), kit.fixture_networks()
     fixture = str(kit_env["ids"]["fa"])
     kit.sweep(kit_env, view, networks["fa"], {"fixture_id": fixture})
-    view = declare(kit_env, 1, (fixture, True))
-    answer = kit.sweep(kit_env, view, None, {"standard_id": kit_env["pieces"][("SHORT", "male")], "fixtures": [
-        {"instrument_id": fixture, "reversed": False}]}, expect=422)
-    assert answer["detail"]["message"].startswith("СИ.908 на стенде стоит стороной 2 к порту 1, а для замера указан стороной 1")
-
-
-LOST = "ВАЦ не ответил за 120 с на «capture»"
+    view, before = declare(kit_env, 1, (fixture, True)), written(kit_env)
+    piece = {"standard_id": kit_env["pieces"][("SHORT", "male")], "fixtures": [{"instrument_id": fixture, "reversed": False}]}
+    detail = dict(code="stand_side_differs", message=OTHER_SIDE.format("СИ.908", 2, 1, 1))
+    assert kit.sweep(kit_env, view, None, piece, expect=409)["detail"] == detail
+    assert kit.act(kit_env, view, "/retry", {"capture": piece}, expect=409)["detail"] == detail
+    assert written(kit_env) == before
 
 
 @pytest.mark.parametrize("said", [None, True])

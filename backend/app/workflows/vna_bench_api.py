@@ -1065,33 +1065,33 @@ def _standing(row, port: int, fixtures) -> list[bool]:
     return stood
 
 
-def _agreed(port: int, fixture, turned: bool, number: str) -> bool:
-    """`turned` (`_standing`), unless the request says another side than the stand: one of the two is wrong, and the program
-    cannot know which — a refusal."""
-    if fixture.reversed is not None and fixture.reversed != turned:
-        raise ValueError(f"{number} на стенде стоит стороной {kc.cable_side(port, turned)} к порту {port}, а для замера указан "
-                         f"стороной {kc.cable_side(port, fixture.reversed)} — поверните его на стенде или исправьте отметку "
-                         f"«{_turn_mark(port)}»")
-    return turned
+STAND_SIDE = "stand_side_differs"
+
+
+def _refuse_other_side(row, target: Target | None, capture: KitSubject | None = None) -> None:
+    """A request that says an adapter stands the other way than the stand says of that very adapter on that port: the page has
+    missed a turn (another tab, a lost answer), and its sweep would be corrected from the wrong side (coordinator, 22.12.2026).
+    About the request, not the joint: asked before anything is written, no connection is counted or forgotten. A side not said is
+    never refused, nor is one the connectors decide (the mating check has its own words). A КБ and an own assembly cannot say a
+    side: the server takes the one of the stand, and a page that has missed the turn is refused by its `chain_token`."""
+    named = [(port, one) for port, side in ((1, "left"), (2, "right")) for one in _side_chain(target, side)] if (
+        target is not None and target.kind == "instrument") else []
+    named += enumerate(capture.fixtures, start=1) if capture is not None else []
+    if all(one.reversed is None for _port, one in named):
+        return
+    turns = _stand_turns(row)
+    for port, one in named:
+        stands = turns.get((port, str(one.instrument_id)))
+        if None not in (stands, one.reversed) and stands != one.reversed:
+            card = object_session(row).get(ProductionInstrumentRow, one.instrument_id)
+            raise Refusal(STAND_SIDE, f"Переход {card.inventory_number} на стенде стоит стороной {kc.cable_side(port, stands)} к порту "
+                                      f"{port}, а на странице — стороной {kc.cable_side(port, one.reversed)}: обновите страницу")
 
 
 def _sides_on_stand(row, target: Target) -> dict[str, list[Fixture]]:
     """The fixtures of a СИ or a pair per side, each with the side it stands by (`_standing`)."""
     return {side: [one.model_copy(update=dict(reversed=turned)) for one, turned in zip(chain, _standing(row, port, chain))]
             for port, side in ((1, "left"), (2, "right")) for chain in (_side_chain(target, side),)}
-
-
-def _as_worded(uow, target: Target, stood: dict[str, list[Fixture]]) -> dict[str, list[Fixture]]:
-    """`stood` (`_sides_on_stand`) put against the words of the request. Another side than the stand's is refused here
-    (`_agreed`); a word against the connectors stays as it is — the mating check refuses it (`_instrument_fixtures`)."""
-    def checked(port, named, stands):
-        card, rf = _card(uow, named.instrument_id)
-        if not stand_api.turnable(rf):
-            return stands if named.reversed is None else named
-        _agreed(port, named, stands.reversed, card.inventory_number)
-        return stands
-    return {side: [checked(port, *pair) for pair in zip(_side_chain(target, side), stood[side])]
-            for port, side in ((1, "left"), (2, "right"))}
 
 
 def _named_sides(row, port: int, fixtures) -> list[tuple[str, bool]]:
@@ -3364,6 +3364,7 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
         _version(row, payload.version)
         if row.operator_id != principal.actor.id and not _admin(principal):
             raise Refusal("forbidden", "Повторить шаг может оператор сеанса или администратор", 403)
+        _refuse_other_side(row, payload.target, payload.capture)
         if not bench.retryable(row):
             raise Refusal("stale", f"Повторить этот шаг нельзя — нажмите {failures.STOP_BUTTON}")
         # The step runs again for its own object and with its own chain: the operator must be looking at these. The reading
@@ -4102,7 +4103,10 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                                      "сеансе его не измеряют")
                 stood = _sides_on_stand(row, target)
                 known["adapters"] = lines = _fixture_lines(uow, stood)
-                sides = _as_worded(uow, target, stood)
+                _refuse_other_side(row, target)
+                # A word against the connectors stays: the mating check below refuses it.
+                sides = {side: [stands if named.reversed is None else named for named, stands in zip(_side_chain(target, side), stood[side])]
+                         for side in stood}
                 pair = ends = None
                 norm = norm_for(item.name, item.doc_designation or "", rf)
                 if target.pair_with is None:
@@ -4149,6 +4153,10 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 plan, meta = instrument()
             except _PairRefusal as error:
                 plan, meta = refused("pair_invalid", str(error))
+            except Refusal as error:
+                if error.code != STAND_SIDE:
+                    raise
+                plan, meta = refused(error.code, error.message)
             except (ProductionValidationError, VnaDataError, ValueError) as error:
                 plan, meta = refused(bench.refusal_code(str(error), "invalid"), str(error))
             if choices is not None:   # only an item with a face of another series: the plan of others stays as it was
@@ -5068,6 +5076,7 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
 
     def action(uow, repository, row):
         _version(row, payload.version)
+        _refuse_other_side(row, payload.target)
         try:
             _gates(uow, row, now, "view")
         except Refusal:
@@ -5088,8 +5097,7 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
         view = dict(kind="view", preview=True, name=f"{plan_card['screen_name']} — {what}", **shown)
         repository.append(row, [bench.screen_step(screen, view, deembed)], now)
-    return _act(factory, session_id, principal, now, action, automatic=True, again=lambda row, item: _same_target(item, payload.target)
-                and _same_links(row, item, payload.target))
+    return _act(factory, session_id, principal, now, action, automatic=True, again=_about(payload.target))
 
 
 @router.post(PREFIX + "/sessions/{session_id}/screen")
@@ -5166,8 +5174,16 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         label = ("Развёртка: " + plan_card["connection_hint"]) if plan_card["connection_hint"] else "Развёртка"
         repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
                                                 **extra), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda row, item: _same_target(item, payload.target)
-                and _same_links(row, item, payload.target))
+    return _act(factory, session_id, principal, now, action, again=_about(payload.target))
+
+
+def _about(target: Target) -> Callable[[VnaSessionRow, dict], bool]:
+    """`again` of `_act`: is the request about this item once more, through the same adapters? Asked before anything is written,
+    so a page that has missed a turn is refused here."""
+    def again(row, item: dict) -> bool:
+        _refuse_other_side(row, target)
+        return _same_target(item, target) and _same_links(row, item, target)
+    return again
 
 
 def _same_target(item: dict, target: Target) -> bool:
@@ -6963,6 +6979,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
     """«Снять»: the piece (or an F–F fixture) is connected as the hint says — read the device, put the screen, sweep."""
     def action(uow, repository, row):
         _version(row, payload.version)
+        _refuse_other_side(row, None, payload)
         characterization = _characterization(row)
         _gates(uow, row, now, "kit_characterization")
         band = characterization["band"]
@@ -7002,7 +7019,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                     raise Refusal("no_fixture_file", f"Сначала снимите оснастку {card.inventory_number} в диапазоне "
                                                      f"«{kc.BAND_LABELS[band]}» на текущей калибровке", 422)
                 fixtures.append(dict(instrument_id=str(card.id), number=card.inventory_number,
-                                     reversed=_agreed(port, fixture, _standing(row, port, [fixture])[0], card.inventory_number),
+                                     reversed=_standing(row, port, [fixture])[0],
                                      command_id=found["command_id"], artifact_id=found["artifact_id"],
                                      sha256=found["sha256"]))
             arrangement, inner = {}, []
@@ -7025,7 +7042,9 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
 
 
 def _same_capture(row, item: dict, subject: KitSubject) -> bool:
-    """The very piece through the very fixtures as they stand, or the very fixture between the cables."""
+    """The very piece through the very fixtures as they stand, or the very fixture between the cables. Asked before anything is
+    written: a page that has missed a turn is refused here."""
+    _refuse_other_side(row, None, subject)
     if subject.fixture_id is not None:
         return item.get("standard_id") is None and item.get("instrument_id") == str(subject.fixture_id)
     return (item.get("standard_id"), _kit_fixtures(item.get("fixtures"))) == (
