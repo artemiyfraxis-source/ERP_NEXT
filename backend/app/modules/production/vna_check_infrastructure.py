@@ -8,8 +8,9 @@ from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, F
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
-from . import vna_control_infrastructure as _control  # noqa: F401 — owns the table `reference_id` points at
+from . import vna_control_infrastructure as control   # owns the table `reference_id` points at
 from .domain import ProductionValidationError
+from .infrastructure import SqlAlchemyInstrumentRepository
 from .vna_checks import due_items, KIND_LABELS
 from .vna_control_standard import kit_check_problem
 
@@ -52,6 +53,7 @@ VALUE_FIELDS = ("confidence_passed", "confidence_tx_dev_db", "confidence_rx_dev_
                 "standard_inventory", "reference", "reference_id", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db",
                 "kit_ratio")
 NO_REFERENCE = "Еженедельная проверка не записана: у этого ВАЦ нет контрольного перехода с эталонной кривой"
+OLD_REFERENCE = "Еженедельная проверка не записана: эталонную кривую заменили, пока шла проверка, — повторите проверку"
 
 
 class VnaCheckRow(Base):
@@ -122,12 +124,23 @@ class VnaCheckRepository:
         return row.profile if row is not None and row.kind == "session" and row.passed else ""
 
     def add(self, row: VnaCheckRow) -> VnaCheckRow:
-        # `ck_vna_check_reference` says the same; said here first, the bench shows the person the reason.
-        if row.kind == "control_standard" and row.reference_id is None:
-            raise ProductionValidationError(NO_REFERENCE)
+        if row.kind == "control_standard":
+            self._refuse_old_curve(row)
         self.session.add(row)
         self.session.flush()
         return row
+
+    def _refuse_old_curve(self, row: VnaCheckRow) -> None:
+        """A new weekly row names the curve in force of its own VNA. The keys hold that it names one, and of this VNA; they
+        cannot hold «in force»: the row stays in the journal after its curve gives way, and rightly so. It is asked here,
+        under the lock that every change of a curve takes."""
+        if row.reference_id is None:
+            raise ProductionValidationError(NO_REFERENCE)
+        SqlAlchemyInstrumentRepository(self.session).lock_tree()
+        curve = control.VnaReferenceCurveRow
+        if self.session.scalar(select(curve.id).where(curve.id == row.reference_id, curve.vna_id == row.instrument_id,
+                                                      curve.in_force.is_(True))) is None:
+            raise ProductionValidationError(OLD_REFERENCE)
 
     def has_records(self, instrument_id: UUID) -> bool:
         return self.session.scalar(select(VnaCheckRow.id).where(VnaCheckRow.instrument_id == instrument_id).limit(1)) is not None

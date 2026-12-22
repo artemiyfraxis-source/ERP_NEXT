@@ -1222,6 +1222,26 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "due"), ("monthly", "ok")]
 
 
+@pytest.mark.skip(reason="C4: вернуть — еженедельная проверка на рабочем месте проходит и пишет строку журнала. До C4 "
+                         "рабочее место не знает кривой назначенного перехода и отвечает отказом (0270, PR #1591)")
+def test_a_weekly_check_passes_against_the_curve_in_force_and_is_journaled(env):
+    """What `test_old_flex_weekly_and_monthly_checks_write_the_journal` proved before 0270. C4 appoints the control adapter,
+    takes its curve and compares with it; then this runs with «Снять эталонную кривую» instead of the marked file."""
+    view = calibrate(env)
+    env["stub"].connected = None
+    post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
+    env["stub"].drive()
+    view = state(env)
+    check = view["session"]["checks"][0]
+    post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"]["checks"][0]["status"] == "passed"
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaCheckRow).where(VnaCheckRow.kind == "control_standard"))
+        assert row.passed and row.reference_id is not None
+    assert state(env)["due"][0]["status"] == "ok"
+
+
 def test_abort_returns_the_device_and_frees_the_lease(env):
     view = calibrate(env)
     post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})

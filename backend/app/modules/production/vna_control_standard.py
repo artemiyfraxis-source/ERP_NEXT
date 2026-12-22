@@ -9,13 +9,13 @@ connectors it applies. Pure; the rows live in `vna_control_infrastructure`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
 from app.shared.clock import as_utc
-from .matings import status_for
+from .matings import resource_problem
 from .rf_interfaces import RfDetails
 from .traceability import InstrumentStatus
 from .vna_checks import due_after
@@ -25,6 +25,7 @@ STAND_USES = ("control_only", "shared")
 REASON_MAX = 500
 FIRST_CURVE = "первая эталонная кривая этого назначения"   # the reason of a curve that replaces nothing
 FEMALE_35 = ("3.5mm", "розетка", "гнездо")
+KEPT_CALIBRATION = "kept_calibration"   # the mark in a session's snapshot; #1587, part 2, settles its name — set it here
 
 
 def is_control_shape(rf: RfDetails) -> bool:
@@ -34,8 +35,8 @@ def is_control_shape(rf: RfDetails) -> bool:
 
 def eligibility_problems(rf: RfDetails, *, quantity: int, serial_number: str, status: str, used: int,
                          resource: int | None) -> tuple[str, ...]:
-    """Why this card may not be the control adapter, every reason at once; () — it may. `used` — matings of its busier
-    side; a card without a stated resource is not exhausted, as everywhere else."""
+    """Why this card may not be the control adapter, every reason at once; () — it may. `used`, `resource` — its matings
+    and their limit (`MatingRepository.usage`), judged by the one rule of the bench."""
     problems = []
     if not is_control_shape(rf):
         problems.append("не переход 3,5 мм розетка – розетка")
@@ -47,8 +48,8 @@ def eligibility_problems(rf: RfDetails, *, quantity: int, serial_number: str, st
         problems.append("нет зав. №")
     if status != InstrumentStatus.ACTIVE.value:
         problems.append(f"статус «{status}»")
-    if status_for(used, resource) == "exhausted":
-        problems.append(f"ресурс исчерпан: {used} из {resource}")
+    if worn := resource_problem(used, resource):
+        problems.append(worn)
     return tuple(problems)
 
 
@@ -68,6 +69,16 @@ def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime,
     if weekly is not None and not weekly[1] and performed_at <= as_utc(weekly[0]):
         return "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"
     return ""
+
+
+def calibration_problem(snapshot: Mapping, calibrated_at: datetime | None, opened_at: datetime) -> str:
+    """Why no new reference curve may be taken on the calibration a session has now; '' — it may.
+
+    СТО ФРАК-002-2026 изм. 3, 14.3.2: it is made in the same session. A session that goes on under a calibration ERP kept
+    from an earlier one (#1587, part 2) may measure, but not take the curve. Its mark says so, and so does a calibration
+    older than the session, whatever the mark is called."""
+    own = calibrated_at is not None and not snapshot.get(KEPT_CALIBRATION) and as_utc(calibrated_at) >= as_utc(opened_at)
+    return "" if own else "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново"
 
 
 @dataclass(frozen=True)

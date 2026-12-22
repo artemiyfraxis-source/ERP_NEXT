@@ -89,6 +89,8 @@ class VnaSessionRow(Base):
         CheckConstraint("trim(instrument_serial) <> ''", name="ck_vna_sessions_serial"),
         CheckConstraint("trim(machine_id) <> ''", name="ck_vna_sessions_machine"),
         *(CheckConstraint(sql, name=name) for name, sql in SESSION_CHECKS.items()),
+        # The target of a reference curve's key (0270): the session is of the curve's own VNA.
+        UniqueConstraint("id", "instrument_id", name="uq_vna_sessions_owner"),
         Index("uq_vna_sessions_instrument_active", "instrument_id", unique=True,
               sqlite_where=text(ACTIVE_SQL), postgresql_where=text(ACTIVE_SQL)),
         Index("uq_vna_sessions_serial_active", "instrument_serial", unique=True,

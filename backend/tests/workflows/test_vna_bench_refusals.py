@@ -35,6 +35,7 @@ from app.workflows import coax_vswr_api, vna_plan_api, vna_stand_api
 from app.workflows import vna_bench_api as api
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_vna_control_infrastructure import stored_curve
 from tests.production.test_vna_planner import (band_items, fixture as plan_fixture, one_port_fixture, plan, port as plan_port,
                                                port_fixture, sma_mf, unconfirmed)
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
@@ -859,9 +860,11 @@ def test_opening_the_station(env):  # noqa: F811
 # ---- before a sweep and before its repeat ----------------------------------------------------------------------------
 
 def control(env, passed):  # noqa: F811
-    """A weekly control in the journal."""
+    """A weekly control in the journal, with the reference curve it names (0270)."""
     check_id = uuid4()
-    edit(env, lambda session, _row: session.add(VnaCheckRow(
+    edit(env, lambda session, row: session.add(VnaCheckRow(
+        reference_id=stored_curve(session, row, env["ids"]["standard"], (env["ids"]["cable1"], env["ids"]["cable2"]),
+                                  env["clock"].now),
         id=check_id, instrument_id=UUID(S2_INSTRUMENT), kind="control_standard", passed=passed, performed_at=env["clock"].now,
         recorded_at=env["clock"].now, source=f"weekly-{check_id}", payload_hash="b" * 64, operator="", actor="",
         calibration_id="", acm_serial="", profile="", standard_inventory="СИ.009", reference="",

@@ -212,11 +212,13 @@ def _cyclic_key(parent: str, referred: str) -> bool:
     and its instrument binding both ways (deferred FKs); 0220 points a kit standard at its current measured revision
     (nullable `(id, current_revision_id)` → the revision that itself needs the standard); 0263 points a «сдано после
     доработки» output at its defect record, which itself names the output it came from; 0270 points a weekly VNA check at
-    its reference curve, which itself rests on a monthly check and a calibration of that journal."""
+    its reference curve, which itself rests on a monthly check and a calibration of that journal, and an appointment of a
+    control adapter at the last row of the history of its use."""
     return ((parent == "equipment_measuring_units" and referred == "equipment_instrument_bindings")
             or (parent == "production_rf_kit_standards" and referred == "production_rf_standard_characterizations")
             or (parent == "production_outputs" and referred == "production_defects")
-            or (parent == "production_vna_checks" and referred == "production_vna_reference_curves"))
+            or (parent == "production_vna_checks" and referred == "production_vna_reference_curves")
+            or (parent == "production_vna_control_standards" and referred == "production_vna_control_uses"))
 
 
 def _fill_order(metadata: MetaData) -> list[Table]:
@@ -577,9 +579,9 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "production_instrument_matings": 0, "production_mating_batches": 0,
               # Each verdict is tied to its numbers by kind-specific CHECKs (0195_vna_check_journal).
               "production_vna_checks": 0,
-              # An appointment needs two different cards (one VNA, one adapter), a curve a passed monthly check of the
-              # journal above (0270_vna_control_standard); empty is valid.
-              "production_vna_control_standards": 0, "production_vna_reference_curves": 0,
+              # An appointment needs two different cards (one VNA, one adapter) and its row of history, a curve a passed
+              # monthly check of the journal above (0270_vna_control_standard); empty is valid.
+              "production_vna_control_standards": 0, "production_vna_control_uses": 0, "production_vna_reference_curves": 0,
               # A command's times follow its status and a machine command needs its command (0196 / 0197): the generic
               # filler sets every time and no command; empty is a valid queue.
               "production_machine_writes": 0,
