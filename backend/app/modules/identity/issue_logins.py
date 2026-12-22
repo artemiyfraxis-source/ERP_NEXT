@@ -19,7 +19,7 @@ import argparse
 import csv
 import os
 import secrets
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -27,7 +27,12 @@ from sqlalchemy.orm import Session
 
 from app.database import build_engine
 from app.modules.identity.domain import hash_password, short_login, translit, verify_password
-from app.modules.identity.infrastructure import IdentityCredentialRow, IdentityIdentifierRow, IdentityUserRow
+from app.modules.identity.infrastructure import (
+    IdentityCredentialRow,
+    IdentityIdentifierRow,
+    IdentityUserRow,
+    SqlAlchemyIdentityRepository,
+)
 
 __all__ = ["issue", "short_login", "translit"]
 
@@ -67,6 +72,8 @@ def issue(session: Session, *, reset: bool) -> list[dict[str, str]]:
                 session.add(IdentityCredentialRow(user_id=user.id, password_hash=hash_password(password)))
             else:
                 credential.password_hash = hash_password(password)
+                # As any other new password: whoever was signed in with the old one signs in again.
+                SqlAlchemyIdentityRepository(session).revoke_user_sessions(user.id, datetime.now(UTC))
         rows.append({
             "ФИО": user.name, "Логин": user.login, "Пароль": password or "(прежний)",
             "Роль": user.role, "Отдел": user.department, "Почта": user.email,

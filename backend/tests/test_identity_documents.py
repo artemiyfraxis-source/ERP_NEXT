@@ -4,7 +4,7 @@
 
 import base64
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -215,10 +215,10 @@ def test_a_wrong_secret_is_refused_and_counted_like_a_failed_login(erp):
     with pytest.raises(SignatureRefused, match="Неверный PIN или пароль"):
         ack(erp, document.current.id, secret="000000")
     with erp.identity() as uow:
-        assert uow.identity.failure_count("login:fitter", NOW, timedelta(minutes=10)) == 1
+        assert uow.identity.throttles(("login:fitter", "confirm:fitter")).keys() == {"confirm:fitter"}
     with erp.sessions() as session:
         assert session.scalar(select(func.count()).select_from(IdentityDocumentAckRow)) == 0
-        assert session.get(IdentityLoginThrottleRow, "login:fitter").failures == 1
+        assert session.get(IdentityLoginThrottleRow, "confirm:fitter").failures == 1
     assert pending_count(FITTER, erp.identity()) == 1
 
 

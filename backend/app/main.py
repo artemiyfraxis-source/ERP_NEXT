@@ -19,6 +19,7 @@ from .modules.techcards.kitset_names import tls_exception_hosts
 from .shared.clock import moscow_now
 from .shared.http_auth import Principal
 from .modules.identity import api as identity_api
+from .modules.identity.login_limits import SignInBusy
 from .modules.identity.middleware import IdentitySessionMiddleware
 from .shared.http_limits import RequestBodyLimitMiddleware
 from .shared.security_headers import SecurityHeadersMiddleware
@@ -149,6 +150,12 @@ async def validation_error_without_input(_request: Request, error: RequestValida
 async def production_resources_busy(_request: Request, error: ResourcesBusy) -> JSONResponse:
     """The production resource lock timed out: a retryable 503 with a plain message, not a 500 (prod 23.11)."""
     return JSONResponse(status_code=503, content={"detail": str(error)}, headers={"Retry-After": "5"})
+
+
+@app.exception_handler(SignInBusy)
+async def sign_in_busy(_request: Request, error: SignInBusy) -> JSONResponse:
+    """Too many attempts at one account at once: this one waited its few seconds and gave its connection back."""
+    return JSONResponse(status_code=503, content={"detail": str(error)}, headers={"Retry-After": "3"})
 
 
 app.state.cookie_secure = os.getenv("ERP_COOKIE_SECURE", "1").strip().lower() not in {

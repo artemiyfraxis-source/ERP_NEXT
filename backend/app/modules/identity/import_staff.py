@@ -266,6 +266,7 @@ def import_staff(
                 pin = new_pin()
                 if apply:
                     uow.identity.set_pin(current.id, hash_pin(pin))
+                    uow.identity.revoke_user_sessions(current.id, now)  # as any other new PIN
                 rows.append(ImportedRow(name=current.name, login=current.login, role=current.role, pin=pin,
                                         action="PIN перевыдан", access_level=current.access_level))
             elif current.name != name or current.department != department or current.site != site:

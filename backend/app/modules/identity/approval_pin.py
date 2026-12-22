@@ -4,14 +4,14 @@
 A second personal PIN that permits an action on someone else's device (today: «Отгрузить без УПД»,
 workflows/ship_no_upd.py). It is never the login PIN:
 - only the person sets or changes it, on their own card, after typing their current password or login PIN (as a leave
-  signature does: the same `login:<логин>` counters, a mismatch is a failed sign-in attempt);
+  signature does: the same `login_limits.CONFIRMATION` counter, a mismatch is a failed attempt);
 - the policy is the login PIN's (6–8 digits), kept as an Argon2id hash with the same parameters, and it must differ
   from the person's login PIN;
 - an administrator (full level) only resets it (clears it) from «Сотрудники» — never sees or sets it; a full-level
   holder's PIN is reset only by a superadministrator;
-- `confirm_with_approval_pin` checks it under the PIN-login limits: one account counter per person for every purpose
-  (`approval:<логин>` — a counter per purpose would multiply the guesses), the login's client and overall counters; a
-  wrong PIN is a failed attempt journalled with the purpose, a series locks for 10 minutes.
+- `confirm_with_approval_pin` checks it under the limits of the sign-in: one counter per person for every purpose
+  (`login_limits.APPROVAL` — a counter per purpose would multiply the guesses), the address and overall counters; a wrong
+  PIN is a failed attempt journalled with the purpose, a series closes it: a minute after the 5th, up to an hour.
 Journal: identity.approval_pin_set / _changed / _reset; failures and locks — identity.login_failed /
 login_rate_limited with `method` = the purpose.
 """
@@ -25,10 +25,10 @@ from app.shared.clock import as_utc
 from app.shared.identity import Actor
 
 from .application import (
-    APPROVER_REFUSED, ApproverRefused, AuthenticationError, PinRefused, UnitOfWork, _audit, _rate_limited,
-    _record_failure, _section_edit, user_level,
+    APPROVER_REFUSED, ApproverRefused, AuthenticationError, PinRefused, UnitOfWork, _audit, _section_edit, user_level,
 )
 from .domain import FULL_ACCESS_LEVELS, PIN_RE, IdentityUser, IdentityValidationError, hash_pin, verify_password
+from .login_limits import APPROVAL, CONFIRMATION, hold, record_miss, refuse_closed, series_over, signed_in_attempt
 
 APPROVAL_PIN_POLICY = "Разрешительный ПИН — 6–8 цифр."
 APPROVAL_PIN_SAME_AS_LOGIN = "Разрешительный ПИН должен отличаться от PIN входа."
@@ -67,7 +67,7 @@ def set_own_approval_pin(
     user_id: UUID, current: str, pin: str, actor: Actor, now: datetime, uow: UnitOfWork, *, client_key: str,
 ) -> datetime:
     """The person sets (or changes) their own approval PIN. `current` is their account password or login PIN, checked
-    like a sign-in under the login's counters before anything else is said. Returns the moment it was set."""
+    before anything else is said. Returns the moment it was set."""
     value = _validate(pin)
     now = as_utc(now)
     with uow:
@@ -98,20 +98,18 @@ def _check_current(
     uow: UnitOfWork, user: IdentityUser, password_hash: str, pin_hash: str | None, current: str, now: datetime,
     client_key: str,
 ) -> None:
-    """The current password or login PIN, as a leave signature checks it: the `login:<логин>` counters, a mismatch is
-    a failed attempt (committed) and refused; success clears nothing (the person is already signed in)."""
-    account_key = f"login:{user.login}"
-    failures = _rate_limited(uow, account_key, client_key, user.login, now, method="approval_pin_set")
+    """The current password or login PIN, as a leave signature checks it: a mismatch is a failed attempt (committed) and
+    refused."""
+    attempt = signed_in_attempt(CONFIRMATION, user, client_key=client_key, method="approval_pin_set")
+    hold(uow, attempt)
+    refuse_closed(uow, attempt, now)
     secret = str(current or "")
     value = secret.strip()
-    if value and pin_hash and PIN_RE.fullmatch(value) and verify_password(value, pin_hash):
+    if (value and pin_hash and PIN_RE.fullmatch(value) and verify_password(value, pin_hash)) \
+            or (secret and verify_password(secret, password_hash)):
+        series_over(uow, attempt)
         return
-    if secret and verify_password(secret, password_hash):
-        return
-    _record_failure(
-        uow, account_key=account_key, client_key=client_key, identifier=user.login, user_id=user.id,
-        failures=failures, now=now, method="approval_pin_set",
-    )
+    record_miss(uow, attempt, now)
     raise AuthenticationError(APPROVAL_CURRENT_BAD)
 
 
@@ -151,9 +149,9 @@ def confirm_with_approval_pin(
 ) -> IdentityUser:
     """The person `user_id` permits an action (`purpose`, e.g. «noupd») with their approval PIN, typed on someone else's
     device. They must be active and, when `section` is given, hold it on edit — refused before any PIN is checked (no
-    counter moves). Then the PIN-login limits: the account counter `approval:<логин>`, the login's client and overall
-    counters; «не задан» is said as such (a PinRefused, no counter moves), a wrong PIN is a failed attempt journalled
-    with the purpose, a lock answers AuthenticationRateLimited."""
+    counter moves). Then the limits (`login_limits.APPROVAL`); «не задан» is said as such (a PinRefused, no counter
+    moves), a wrong PIN is a failed attempt journalled with the purpose, a closed one answers
+    AuthenticationRateLimited."""
     now = as_utc(now)
     with uow:
         user = uow.identity.user_by_id(user_id)
@@ -163,18 +161,15 @@ def confirm_with_approval_pin(
             user, section, uow.identity.level_access(user_level(user)), uow.identity.user_level_access(user.id),
         ):
             raise ApproverRefused(APPROVER_REFUSED)
-        identifier = user.login or str(user.id)
-        account_key = f"approval:{identifier}"
-        failures = _rate_limited(uow, account_key, client_key, identifier, now, method=purpose)
+        attempt = signed_in_attempt(APPROVAL, user, client_key=client_key, method=purpose)
+        hold(uow, attempt)
+        refuse_closed(uow, attempt, now)
         credentials = uow.identity.approval_credentials(user.id)
         if credentials is None or not credentials.approval_pin_hash:
             raise PinRefused(APPROVAL_PIN_MISSING)
         if not verify_password(str(pin or "").strip(), credentials.approval_pin_hash):
-            _record_failure(
-                uow, account_key=account_key, client_key=client_key, identifier=identifier, user_id=user.id,
-                failures=failures, now=now, method=purpose,
-            )
+            record_miss(uow, attempt, now)
             raise AuthenticationError(APPROVAL_PIN_BAD)
-        uow.identity.reset_failures(account_key)
+        series_over(uow, attempt)
         uow.commit()
         return user

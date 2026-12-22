@@ -156,7 +156,9 @@ def test_login_error_is_generic(identity_api):
     )
 
     assert response.status_code == 401
-    assert response.json()["detail"] == "Неверный логин или пароль"
+    assert response.json()["detail"] == (
+        "Неверный логин или пароль. Проверьте раскладку и Caps Lock. Забыли пароль — обратитесь к администратору."
+    )
 
 
 def test_persisted_sqlite_session_accepts_aware_server_clock(identity_api):
@@ -191,6 +193,50 @@ def test_secure_mode_uses_host_only_cookie_prefixes(identity_api):
     assert any(cookie.startswith("__Host-erp_csrf=") for cookie in cookies)
     assert all("Secure" in cookie for cookie in cookies)
     assert all("Domain=" not in cookie for cookie in cookies)
+
+
+CREDENTIALS = {"login": "petrov", "password": "correct-password"}
+COOKIES = ("erp_session", "erp_csrf", "erp_browser")
+
+
+def test_the_https_address_gets_secure_cookies_and_hsts_and_the_shop_address_plain_ones(identity_api):
+    """The shop server (ERP_COOKIE_SECURE=0) answers both. The scheme comes from the proxy; while it passes none, every
+    request reads http and gets what it got before."""
+    inside = identity_api.post("/api/auth/login", json=CREDENTIALS)
+    outside = TestClient(app, base_url="https://erp.example.test").post("/api/auth/login", json=CREDENTIALS)
+
+    given = [cookie for cookie in outside.headers.get_list("set-cookie") if "Max-Age=2592000" in cookie]
+    assert [cookie.partition("=")[0] for cookie in given] == [f"__Host-{name}" for name in COOKIES]
+    assert all("; Secure" in cookie and "SameSite=strict" in cookie for cookie in given)
+    assert "strict-transport-security" in outside.headers
+
+    plain = inside.headers.get_list("set-cookie")
+    assert [cookie.partition("=")[0] for cookie in plain] == list(COOKIES)
+    assert not any("Secure" in cookie for cookie in plain) and "strict-transport-security" not in inside.headers
+
+
+def test_a_browser_signed_in_before_the_proxy_passed_the_scheme_is_not_thrown_out(identity_api):
+    assert identity_api.post("/api/auth/login", json=CREDENTIALS).status_code == 200
+    outside = TestClient(app, base_url="https://erp.example.test")
+    for name in COOKIES:
+        outside.cookies.set(name, identity_api.cookies.get(name), domain="erp.example.test")
+    csrf = {"X-CSRF-Token": outside.cookies.get("erp_csrf")}
+    assert outside.get("/api/auth/me").status_code == 200
+    assert outside.put("/api/auth/ui-settings/stock.grouped", json={"value": {}}).status_code == 403  # as ever, no CSRF
+    assert outside.put("/api/auth/ui-settings/stock.grouped", json={"value": {}}, headers=csrf).status_code == 200
+
+    # The next sign-in leaves one set of cookies there: the secure one.
+    assert outside.post("/api/auth/login", json=CREDENTIALS, headers=csrf).status_code == 200
+    assert sorted(outside.cookies.keys()) == sorted(f"__Host-{name}" for name in COOKIES)
+    csrf = {"X-CSRF-Token": outside.cookies.get("__Host-erp_csrf")}
+    assert outside.post("/api/auth/logout", headers=csrf).status_code == 204
+    assert list(outside.cookies.keys()) == ["__Host-erp_browser"] and outside.get("/api/auth/me").status_code == 401
+
+
+def test_the_secure_setting_reads_no_plain_cookie(identity_api):
+    assert identity_api.post("/api/auth/login", json=CREDENTIALS).status_code == 200
+    app.state.cookie_secure = True
+    assert identity_api.get("/api/auth/me").status_code == 401
 
 
 def test_duplicate_security_cookie_is_rejected(identity_api):

@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.identity.application import login_with_pin
+from app.modules.identity.application import login_with_pin, resolve_session
 from app.modules.identity.domain import IdentityUser, hash_password, hash_pin, new_pin, normalize_login
 from app.modules.identity.import_staff import (
     ADDITIONAL_STAFF,
@@ -90,12 +90,12 @@ def test_dry_run_writes_nothing_and_issues_a_pin_each(source, sessions):
 def test_apply_creates_everyone_and_login_works_then_is_idempotent(source, sessions):
     people = read_source(source)
     rows = import_staff(people, _uow(sessions)(), NOW, apply=True, reset_pins=False)
-    ivan = next(row for row in rows if row.name == "Иванов Иван")
+    petr = next(row for row in rows if row.name == "Петров Пётр")
 
     # Sign in by name (the opaque staff id from /login-staff) + the issued PIN.
-    who = str(staff_id("ivan@example.test"))
-    result = login_with_pin(who, ivan.pin, NOW, _uow(sessions)(), client_key="k")
-    assert result.principal.email == "ivan@example.test"
+    who = str(staff_id("petr@example.test"))
+    result = login_with_pin(who, petr.pin, NOW, _uow(sessions)(), client_key="k")
+    assert result.principal.email == "petr@example.test"
 
     # Re-running touches the same rows: nobody is duplicated and PINs are kept.
     again = import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=False)
@@ -105,12 +105,15 @@ def test_apply_creates_everyone_and_login_works_then_is_idempotent(source, sessi
 
 
 def test_reset_pins_reissues_for_existing(source, sessions):
-    import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=False)
+    first = import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=False)
+    who = str(staff_id("petr@example.test"))
+    old_pin = next(row for row in first if row.name == "Петров Пётр").pin
+    signed_in = login_with_pin(who, old_pin, NOW, _uow(sessions)(), client_key="k")
     rows = import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=True)
     assert all(row.action == "PIN перевыдан" and row.pin for row in rows)
-    ivan = next(row for row in rows if row.name == "Иванов Иван")
-    who = str(staff_id("ivan@example.test"))
-    assert login_with_pin(who, ivan.pin, NOW, _uow(sessions)(), client_key="k2").principal.email == "ivan@example.test"
+    petr = next(row for row in rows if row.name == "Петров Пётр")
+    assert resolve_session(signed_in.session_token, NOW, _uow(sessions)()) is None  # a new PIN ends the open sessions
+    assert login_with_pin(who, petr.pin, NOW, _uow(sessions)(), client_key="k2").principal.email == "petr@example.test"
 
 
 def test_role_map_covers_current_supplymap_roles():

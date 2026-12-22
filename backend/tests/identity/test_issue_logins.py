@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.identity.application import login
+from app.modules.identity.application import login, resolve_session
 from app.modules.identity.domain import IdentityUser, hash_password
 from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork, provision_user
 from app.modules.identity.issue_logins import issue, short_login, translit
@@ -60,14 +60,17 @@ def test_issues_short_logins_and_passwords_that_sign_in(sessions, tmp_path):
     # The e-mail still works as a login.
     assert login("bezmenov.nikita@fraxis.local", password, NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t2")
 
-    # A second run keeps logins and passwords; --reset changes only the passwords.
+    # A second run keeps logins, passwords and open sessions; --reset changes only the passwords and ends the sessions.
+    signed_in = login("bezmenov", password, NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t").session_token
     with sessions() as session:
         again = issue(session, reset=False)
         session.commit()
     assert {row["Пароль"] for row in again} == {"(прежний)"}
+    assert resolve_session(signed_in, NOW, SqlAlchemyIdentityUnitOfWork(sessions)) is not None
     with sessions() as session:
         reset = issue(session, reset=True)
         session.commit()
+    assert resolve_session(signed_in, NOW, SqlAlchemyIdentityUnitOfWork(sessions)) is None
     assert [row["Логин"] for row in reset] == [row["Логин"] for row in rows]
     assert all(row["Пароль"] != "(прежний)" for row in reset)
 

@@ -1,0 +1,599 @@
+"""Ограничение попыток входа (identity/login_limits.py): пауза растёт с каждой неверной попыткой и кончается блокировкой,
+у PIN и пароля счёт свой; чужие попытки не закрывают вход на устройстве, где сотрудник уже входил; общий адрес прокси —
+не один клиент; администратор снимает блокировку."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import QueuePool, StaticPool
+
+from app.main import app
+from app.modules.identity import application, login_limits
+from app.modules.identity.application import (
+    BAD_LOGIN,
+    PIN_BAD,
+    AuthenticationError,
+    AuthenticationRateLimited,
+    login,
+    login_with_pin,
+)
+from app.modules.identity.domain import IdentityUser, hash_password, hash_pin
+from app.modules.identity.infrastructure import (
+    IdentityLoginThrottleRow,
+    IdentitySessionRow,
+    SqlAlchemyIdentityUnitOfWork,
+    provision_user,
+    seed_level_matrix,
+)
+from app.modules.identity.login_limits import (
+    CLIENT_FAIL_LIMIT,
+    LOCKOUT_AT,
+    LOGIN_FAIL_LIMIT,
+    PIN_DAY_ALERT,
+    UNKNOWN_CLIENT,
+    client_key,
+    span,
+)
+from app.modules.requests.api import moscow_now
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
+
+NOW = datetime(2026, 12, 22, 7, 0, tzinfo=UTC)
+BOSS = UUID("60000000-0000-0000-0000-000000000001")
+PETROV = UUID("60000000-0000-0000-0000-000000000002")
+SMIRNOVA = UUID("60000000-0000-0000-0000-000000000003")
+PINS = {PETROV: "739164", SMIRNOVA: "482057"}
+PASSWORDS = {"boss": "boss-password", "petrov": "petrov-password", "smirnova": "smirnova-password"}
+WRONG_PIN = "105382"
+PROXY = "172.18.0.1"  # what the server sees instead of every visitor of the public address
+
+
+def _user(user_id: UUID, login_name: str, name: str, level: str) -> IdentityUser:
+    return IdentityUser(
+        id=user_id, login=login_name, email=f"{login_name}@example.test", name=name, department="Цех", role="staff",
+        site=None, active=True, access_level=level,
+    )
+
+
+class Shop:
+    """The ERP with a clock: who tries what, from which browser and address."""
+
+    def __init__(self, sessions):
+        self.sessions = sessions
+        self.now = NOW
+
+    def uow(self) -> SqlAlchemyIdentityUnitOfWork:
+        return SqlAlchemyIdentityUnitOfWork(self.sessions)
+
+    def wait(self, **span_of_time) -> None:
+        self.now += timedelta(**span_of_time)
+
+    def browser(self, address: str = PROXY) -> TestClient:
+        return TestClient(app, client=(address, 50000))
+
+    @staticmethod
+    def _csrf(browser: TestClient) -> dict[str, str]:
+        """The page sends it with every write, a sign-in over someone's open session included."""
+        return {"X-CSRF-Token": browser.cookies.get("erp_csrf") or ""}
+
+    def pin(self, browser: TestClient, who: UUID | str, pin: str | None = None):
+        body = {"who": str(who), "pin": pin or PINS[who]}
+        return browser.post("/api/auth/pin-login", json=body, headers=self._csrf(browser))
+
+    def password(self, browser: TestClient, who: str, password: str | None = None):
+        body = {"login": who, "password": password or PASSWORDS[who]}
+        return browser.post("/api/auth/login", json=body, headers=self._csrf(browser))
+
+    def signed_in(self, who: str = "boss", browser: TestClient | None = None) -> TestClient:
+        browser = browser or self.browser()
+        answer = self.password(browser, who)
+        assert answer.status_code == 200, answer.text
+        browser.headers["X-CSRF-Token"] = browser.cookies.get("erp_csrf")
+        return browser
+
+    def used_by(self, who: UUID, browser: TestClient | None = None) -> TestClient:
+        """A browser the employee signed in on by PIN and signed out of."""
+        browser = browser or self.browser()
+        assert self.pin(browser, who).status_code == 200
+        out = browser.post("/api/auth/logout", headers=self._csrf(browser))
+        assert out.status_code == 204 and browser.get("/api/auth/me").status_code == 401
+        return browser
+
+    def close_pin(self, who: UUID, browser: TestClient | None = None) -> None:
+        for _ in range(LOGIN_FAIL_LIMIT):
+            assert self.pin(browser or self.browser(), who, WRONG_PIN).status_code == 401
+
+    def rows(self) -> dict[str, IdentityLoginThrottleRow]:
+        with self.sessions() as session:
+            return {row.key: row for row in session.scalars(select(IdentityLoginThrottleRow))}
+
+    def events(self, event_type: str) -> list[AuditEventRow]:
+        with self.sessions() as session:
+            return list(session.scalars(
+                select(AuditEventRow).where(AuditEventRow.event_type == event_type).order_by(AuditEventRow.occurred_at)
+            ))
+
+    def alerts(self) -> list[dict]:
+        with self.sessions() as session:
+            return [row.payload for row in session.scalars(select(OutboxMessageRow))]
+
+
+def _provision(sessions) -> None:
+    with sessions() as session:
+        for user, pin in (
+            (_user(BOSS, "boss", "Директор", "superadmin"), None),
+            (_user(PETROV, "petrov", "Петров Иван", "operator"), PINS[PETROV]),
+            (_user(SMIRNOVA, "smirnova", "Смирнова Елена", "operator"), PINS[SMIRNOVA]),
+        ):
+            provision_user(session, user, hash_password(PASSWORDS[user.login]), pin_hash=hash_pin(pin) if pin else None)
+        seed_level_matrix(session)
+        session.commit()
+
+
+@pytest.fixture()
+def shop():
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool,
+    )
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    _provision(sessions)
+    shop = Shop(sessions)
+    app.state.identity_uow_factory = shop.uow
+    app.state.cookie_secure = False
+    app.state.identity_clock = lambda: shop.now
+    app.dependency_overrides[moscow_now] = lambda: shop.now
+    yield shop
+    app.dependency_overrides.pop(moscow_now, None)
+    for name in ("identity_uow_factory", "cookie_secure", "identity_clock"):
+        delattr(app.state, name)
+    engine.dispose()
+
+
+# ── The account: the pause grows, the lockout outlives the 10-minute window ────────────────────────────────────
+
+
+@pytest.mark.parametrize(("secret", "lockout"), [("pin", 24 * 60), ("password", 60)])
+def test_the_pause_grows_with_every_wrong_attempt_up_to_the_lockout(shop, secret, lockout):
+    def attempt(right: bool):
+        if secret == "pin":
+            return shop.pin(shop.browser(), PETROV, None if right else WRONG_PIN)
+        return shop.password(shop.browser(), "petrov", None if right else "wrong-password")
+
+    for _ in range(LOGIN_FAIL_LIMIT - 1):  # typing mistakes: nothing happens
+        assert attempt(False).status_code == 401
+    # 5th … 9th, then the lockout — the 11th wrong attempt gets it again: the series is remembered longer than it lasts.
+    for minutes in (1, 2, 5, 15, 30, lockout, lockout):
+        assert attempt(False).status_code == 401
+        refused = attempt(True)
+        assert refused.status_code == 429 and refused.headers["Retry-After"] == str(minutes * 60)
+        assert f"Попробуйте через {span(timedelta(minutes=minutes))}" in refused.json()["detail"]
+        shop.wait(minutes=minutes, seconds=-1)
+        assert attempt(True).status_code == 429
+        shop.wait(seconds=1)
+    assert attempt(True).status_code == 200  # the stated time has passed
+    assert attempt(False).status_code == 401 and attempt(True).status_code == 200  # and the series is over
+
+
+def test_the_refusals_say_what_to_do(shop):
+    shop.close_pin(PETROV)
+    assert shop.pin(shop.browser(), PETROV).json()["detail"] == (
+        "Слишком много неверных PIN. Попробуйте через 1 мин или войдите по логину и паролю. "
+        "Снять блокировку раньше может администратор."
+    )
+    for _ in range(LOGIN_FAIL_LIMIT):
+        assert shop.password(shop.browser(), "smirnova", "wrong-password").json()["detail"] == BAD_LOGIN
+    assert shop.password(shop.browser(), "smirnova").json()["detail"] == (
+        "Слишком много неверных попыток входа. Попробуйте через 1 мин. Снять блокировку раньше может администратор."
+    )
+
+
+@pytest.mark.parametrize(("left", "text"), [
+    (timedelta(seconds=1), "1 мин"), (timedelta(minutes=4, seconds=1), "5 мин"), (timedelta(minutes=60), "1 ч"),
+    (timedelta(minutes=61), "2 ч"), (timedelta(hours=24), "24 ч"),
+])
+def test_the_wait_is_never_promised_shorter_than_it_is(left, text):
+    assert span(left) == text
+
+
+def test_a_wrong_pin_never_closes_the_password_and_the_other_way_round(shop):
+    shop.close_pin(PETROV)
+    assert shop.password(shop.browser(), "petrov").status_code == 200
+    for _ in range(LOGIN_FAIL_LIMIT):
+        shop.password(shop.browser(), "smirnova", "wrong-password")
+    assert shop.password(shop.browser(), "smirnova").status_code == 429
+    assert shop.pin(shop.browser(), SMIRNOVA).status_code == 200
+
+
+def test_the_login_and_the_email_are_one_account(shop):
+    for typed in ("petrov", "Petrov@Example.test", " PETROV ", "petrov@example.test", "petrov"):
+        assert shop.password(shop.browser(), typed, "wrong-password").status_code == 401
+    assert shop.password(shop.browser(), "petrov@example.test", PASSWORDS["petrov"]).status_code == 429
+    assert shop.password(shop.browser(), "petrov").status_code == 429
+
+
+def test_a_series_is_forgotten_in_time(shop):
+    for _ in range(LOGIN_FAIL_LIMIT - 1):
+        shop.pin(shop.browser(), PETROV, WRONG_PIN)
+    shop.wait(days=7)
+    assert shop.pin(shop.browser(), PETROV, WRONG_PIN).status_code == 401  # the first again, not the fifth
+    assert shop.pin(shop.browser(), PETROV).status_code == 200
+
+
+def test_an_administrator_lifts_the_lockout(shop):
+    shop.close_pin(PETROV)
+    for minutes in (1, 2, 5, 15, 30):
+        shop.wait(minutes=minutes)
+        assert shop.pin(shop.browser(), PETROV, WRONG_PIN).status_code == 401
+    assert shop.pin(shop.browser(), PETROV).headers["Retry-After"] == str(24 * 60 * 60)
+
+    boss = shop.signed_in()
+    [petrov] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "petrov"]
+    until = (shop.now + timedelta(days=1)).isoformat()
+    assert petrov["login_locked_until"] == until
+    assert petrov["login_locks"] == [{"what": "PIN", "until": until, "new_devices": True}]
+    assert boss.post(f"/api/auth/staff/{PETROV}/login-lock/release").json() == {
+        "released": 1, "login_locked_until": None, "login_locks": [],
+    }
+    assert shop.pin(shop.browser(), PETROV).status_code == 200
+    [released] = shop.events("identity.login_lock_released")
+    assert (released.aggregate_id, released.actor_name) == (PETROV, "Директор")
+
+
+@pytest.mark.parametrize("secret", ["pin", "password"])
+def test_a_new_pin_or_password_is_not_closed_by_what_was_tried_on_the_old_one(shop, secret):
+    shop.close_pin(PETROV)
+    for _ in range(LOGIN_FAIL_LIMIT):
+        shop.password(shop.browser(), "petrov", "wrong-password")
+    new = "918273" if secret == "pin" else "a-new-password"
+    saved = shop.signed_in().put(f"/api/auth/staff/{PETROV}", json={
+        "name": "Петров Иван", "department": "Цех", "role": "staff", "active": True, secret: new,
+    })
+    assert saved.status_code == 200, saved.text
+    by_pin = shop.pin(shop.browser(), PETROV, new if secret == "pin" else PINS[PETROV])
+    by_password = shop.password(shop.browser(), "petrov", new if secret == "password" else PASSWORDS["petrov"])
+    assert (by_pin.status_code, by_password.status_code) == ((200, 429) if secret == "pin" else (429, 200))
+
+
+def test_the_journal_has_every_lockout_and_the_administrators_are_told_once(shop):
+    for minutes in (0, 0, 0, 0, 0, 1, 2, 5, 15, 30, 24 * 60):
+        shop.wait(minutes=minutes)
+        assert shop.pin(shop.browser(), PETROV, WRONG_PIN).status_code == 401
+        shop.pin(shop.browser(), PETROV, WRONG_PIN) if minutes else None  # refused attempts add nothing
+    closures = shop.events("identity.login_rate_limited")
+    assert [event.details["reason"] for event in closures] == [
+        "5 неверных подряд, закрыто на 1 мин", "6 неверных подряд, закрыто на 2 мин",
+        "7 неверных подряд, закрыто на 5 мин", "8 неверных подряд, закрыто на 15 мин",
+        "9 неверных подряд, закрыто на 30 мин", "10 неверных подряд, закрыто на 24 ч",
+        "11 неверных подряд, закрыто на 24 ч",
+    ]
+    assert all(
+        event.aggregate_id == PETROV and event.details["login"] == "petrov" and event.details["method"] == "pin"
+        and event.details["source"] == "новое устройство" for event in closures
+    )
+    [alert] = shop.alerts()
+    assert alert["type"] == "security" and alert["recipient_audiences"] == "technologist"
+    assert alert["body"].startswith("Петров Иван («petrov»): неверных попыток подряд — 10 (PIN, новое устройство). Закрыто на 24 ч.")
+    assert "на устройстве, где он уже входил, он войдёт как обычно" in alert["body"]
+    assert login_limits.LOCK_RELEASE_HINT in alert["body"]
+
+
+def test_forty_wrong_pins_a_day_over_everybody_are_told_whatever_the_pace(shop):
+    """Two or three mistakes an hour close nothing and never reach thirty in ten minutes; the day's count sees them."""
+    for index in range(PIN_DAY_ALERT):
+        assert shop.pin(shop.browser(), f"nobody{index}@example.test", WRONG_PIN).status_code == 401
+        assert len(shop.alerts()) == (1 if index == PIN_DAY_ALERT - 1 else 0)
+        shop.wait(minutes=25)
+    [alert] = shop.alerts()
+    assert alert["title"] == "Много неверных PIN за сутки" and ": 40 —" in alert["body"]
+
+
+# ── A browser an employee has signed in on ─────────────────────────────────────────────────────────────────────
+
+
+def test_strangers_do_not_close_the_device_people_sign_in_on(shop):
+    tsd = shop.used_by(PETROV)
+    shop.close_pin(PETROV)
+    shop.close_pin(SMIRNOVA)
+    assert shop.pin(shop.browser(), PETROV).status_code == 429
+    assert shop.pin(tsd, PETROV).status_code == 200
+    # The device is known, not only the person: the next one signs in on it too.
+    assert shop.pin(tsd, SMIRNOVA).status_code == 200
+
+
+def test_a_new_device_becomes_known_by_anyones_sign_in(shop):
+    shop.close_pin(PETROV)
+    new_device = shop.browser()
+    assert shop.pin(new_device, PETROV).status_code == 429
+    shop.used_by(SMIRNOVA, new_device)
+    assert shop.pin(new_device, PETROV).status_code == 200
+
+
+def test_a_known_device_is_limited_by_the_same_table(shop):
+    tsd = shop.used_by(PETROV)
+    for _ in range(LOGIN_FAIL_LIMIT - 1):
+        assert shop.pin(tsd, SMIRNOVA, WRONG_PIN).status_code == 401
+    for minutes in (1, 2, 5, 15, 30, 24 * 60):
+        assert shop.pin(tsd, SMIRNOVA, WRONG_PIN).status_code == 401
+        assert shop.pin(tsd, SMIRNOVA).headers["Retry-After"] == str(minutes * 60)
+        shop.wait(minutes=minutes) if minutes < 24 * 60 else None
+    boss = shop.signed_in()
+    [row] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "smirnova"]
+    assert [(lock["what"], lock["new_devices"]) for lock in row["login_locks"]] == [("PIN", False)]
+    # Per browser and account: her own devices and the others on this one are not touched.
+    assert shop.pin(shop.browser(), SMIRNOVA).status_code == 200
+    assert shop.pin(tsd, PETROV).status_code == 200
+    assert boss.post(f"/api/auth/staff/{SMIRNOVA}/login-lock/release").json()["released"] == 1
+    shop.used_by(PETROV, tsd)
+    assert shop.pin(tsd, SMIRNOVA).status_code == 200
+
+
+def test_signing_in_again_as_oneself_does_not_start_the_count_for_another_anew(shop):
+    first, second = shop.used_by(PETROV), shop.browser()
+    for _ in range(LOGIN_FAIL_LIMIT - 1):
+        assert shop.pin(first, SMIRNOVA, WRONG_PIN).status_code == 401
+    shop.used_by(PETROV, first)
+    shop.used_by(PETROV, second)  # nor does another browser of the same person
+    assert shop.pin(second, SMIRNOVA, WRONG_PIN).status_code == 401
+    assert shop.pin(first, SMIRNOVA).status_code == shop.pin(second, SMIRNOVA).status_code == 429
+
+
+@pytest.mark.parametrize("change", [{"pin": "918273"}, {"password": "a-new-password"}, {"active": False}])
+def test_a_new_pin_or_password_and_switching_off_end_the_known_device(shop, change):
+    tsd = shop.used_by(PETROV)  # signed out before the change: that browser is forgotten all the same
+    boss = shop.signed_in()
+    card = {"name": "Петров Иван", "department": "Цех", "role": "staff", "active": True}
+    assert boss.put(f"/api/auth/staff/{PETROV}", json={**card, **change}).status_code == 200
+    assert boss.put(f"/api/auth/staff/{PETROV}", json=card).status_code == 200
+    shop.close_pin(SMIRNOVA)
+    assert shop.pin(tsd, SMIRNOVA).status_code == 429
+
+
+@pytest.mark.parametrize(("signed_out", "days", "known"), [(True, 6, True), (True, 8, False), (False, 29, True), (False, 31, False)])
+def test_a_device_is_known_for_a_week_after_signing_out_and_a_month_at_most(shop, signed_out, days, known):
+    tsd = shop.browser()
+    shop.used_by(PETROV, tsd) if signed_out else shop.pin(tsd, PETROV)
+    shop.wait(days=days)
+    shop.close_pin(SMIRNOVA)
+    assert shop.pin(tsd, SMIRNOVA).status_code == (200 if known else 429)
+
+
+def test_the_browser_keeps_a_random_value_of_which_the_session_holds_only_the_hash(shop):
+    tsd = shop.browser()
+    answer = shop.pin(tsd, PETROV)
+    [cookie] = [value for value in answer.headers.get_list("set-cookie") if value.startswith("erp_browser=")]
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Max-Age=2592000" in cookie
+    value = tsd.cookies.get("erp_browser")
+    assert len(value) == 43 and value not in (tsd.cookies.get("erp_session"), tsd.cookies.get("erp_csrf"))
+    with shop.sessions() as session:
+        [row] = session.scalars(select(IdentitySessionRow))
+        assert value not in str(row.__dict__) and row.id == application.browser_session_id(value)
+    # It opens nothing by itself.
+    stolen = shop.browser()
+    stolen.cookies.set("erp_browser", value)
+    assert stolen.get("/api/auth/me").status_code == 401
+    stolen.cookies.set("erp_session", value)
+    assert stolen.get("/api/auth/me").status_code == 401
+
+
+def test_an_invented_browser_value_is_a_stranger(shop):
+    shop.close_pin(PETROV)
+    browser = shop.browser()
+    for value in ("x" * 43, "", "я" * 10, "y" * 4000):
+        browser.cookies.clear()
+        assert browser.post(
+            "/api/auth/pin-login", json={"who": str(PETROV), "pin": PINS[PETROV]},
+            headers={"Cookie": f"erp_browser={value}".encode()},
+        ).status_code == 429
+
+
+# ── The address: only one client's own ─────────────────────────────────────────────────────────────────────────
+
+
+def test_nobody_closes_the_sign_in_for_everyone_behind_the_shared_address(shop):
+    """Every visitor of the public address reaches the ERP as one address of the container network."""
+    visitor = shop.browser(PROXY)
+    for index in range(CLIENT_FAIL_LIMIT + 10):
+        assert shop.password(visitor, f"nobody{index}", "wrong-password").status_code == 401
+    assert shop.password(visitor, "petrov").status_code == 200
+    assert shop.pin(shop.browser(PROXY), SMIRNOVA).status_code == 200
+    assert shop.signed_in().get("/api/auth/staff").json()["locked_devices"] == 0
+    assert not [key for key in shop.rows() if key.startswith("client:")]
+
+
+@pytest.mark.parametrize("address", ["203.0.113.7", "192.168.1.20", "2001:db8:1:2::7"])
+def test_an_address_of_one_client_still_closes_alone(shop, address):
+    clumsy = shop.browser(address)
+    for index in range(CLIENT_FAIL_LIMIT):
+        assert shop.password(clumsy, f"nobody{index}", "wrong-password").status_code == 401
+    refused = shop.password(clumsy, "petrov")
+    assert refused.status_code == 429 and refused.json()["detail"] == (
+        "С этого адреса слишком много неверных попыток входа. Попробуйте через 10 мин или войдите с другого устройства. "
+        "Снять блокировку раньше может администратор."
+    )
+    assert shop.password(shop.browser("192.168.1.21"), "petrov").status_code == 200
+    assert shop.signed_in().get("/api/auth/staff").json()["locked_devices"] == 1
+    shop.wait(minutes=10)
+    assert shop.password(clumsy, "petrov").status_code == 200
+
+
+@pytest.mark.parametrize("host", [
+    None, "", "testclient", "unknown", "127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "fe80::1", "172.16.0.1", "172.18.0.1",
+    "172.31.255.254", "::ffff:172.18.0.1", "fd00:dead::1",
+])
+def test_these_are_not_the_address_of_one_client(host):
+    assert client_key(host) == UNKNOWN_CLIENT
+
+
+def test_these_are_and_each_counts_for_itself():
+    hosts = ["192.168.1.20", "192.168.1.21", "10.0.0.5", "100.64.0.9", "172.15.0.1", "172.32.0.1", "203.0.113.7", "2001:db8:1:2::7"]
+    keys = {client_key(host) for host in hosts}
+    assert len(keys) == len(hosts) and UNKNOWN_CLIENT not in keys
+    assert client_key("::ffff:192.168.1.20") == client_key("192.168.1.20")
+    # One subscriber has a whole /64: another address of it is not another client.
+    assert client_key("2001:db8:1:2:ffff::1") == client_key("2001:db8:1:2::7") != client_key("2001:db8:1:3::7")
+
+
+# ── Logins nobody has ──────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_an_unknown_login_is_answered_and_closed_exactly_like_a_real_one(shop):
+    def answers(attempt) -> list[tuple[int, str, str | None]]:
+        said = [attempt() for _ in range(LOGIN_FAIL_LIMIT + 1)]
+        return [(answer.status_code, answer.json()["detail"], answer.headers.get("Retry-After")) for answer in said]
+
+    assert answers(lambda: shop.password(shop.browser(), "petrov", "wrong-password")) \
+        == answers(lambda: shop.password(shop.browser(), "nobody", "wrong-password"))
+    unknown = UUID("60000000-0000-0000-0000-00000000dead")
+    assert answers(lambda: shop.pin(shop.browser(), PETROV, WRONG_PIN)) \
+        == answers(lambda: shop.pin(shop.browser(), unknown, WRONG_PIN)) \
+        == answers(lambda: shop.pin(shop.browser(), "nobody@example.test", WRONG_PIN)) \
+        == [(401, PIN_BAD, None)] * LOGIN_FAIL_LIMIT + [(429, shop.pin(shop.browser(), PETROV).json()["detail"], "60")]
+    # What was typed is kept as a hash: people type a password into the login field.
+    assert not [key for key in shop.rows() if "nobody" in key.partition(":")[2]]
+
+
+def test_unknown_logins_stop_filling_the_database(shop, monkeypatch):
+    monkeypatch.setattr(login_limits, "UNKNOWN_LOGINS_KEPT", 3)
+    for index in range(8):
+        assert shop.password(shop.browser(), f"nobody{index}", "wrong-password").json()["detail"] == BAD_LOGIN
+    assert len([key for key in shop.rows() if key.startswith("nobody:")]) == 3
+    assert len(shop.events("identity.login_failed")) == 3
+    assert shop.rows()["global:login"].failures == 8  # the overall count sees them all
+    # An employee's own mistakes are counted and journalled as ever.
+    assert shop.password(shop.browser(), "petrov", "wrong-password").status_code == 401
+    assert shop.rows()["login:petrov"].failures == 1 and len(shop.events("identity.login_failed")) == 4
+
+
+def test_unknown_logins_are_not_shown_as_locked_employees(shop):
+    for _ in range(LOGIN_FAIL_LIMIT):
+        shop.password(shop.browser(), "nobody", "wrong-password")
+    assert login_limits.login_locks(shop.now, shop.uow()).accounts == {}
+
+
+# ── Many attempts at once, a secret changed meanwhile ──────────────────────────────────────────────────────────
+
+
+def _during_the_check(monkeypatch, action) -> None:
+    """Runs `action` once while a secret is being checked — what another request may do in the meantime."""
+    real, pending = application.verify_password, [action]
+
+    def check(secret: str, encoded: str) -> bool:
+        if pending:
+            pending.pop()()
+        return real(secret, encoded)
+
+    monkeypatch.setattr(application, "verify_password", check)
+
+
+def test_a_right_pin_among_attempts_sent_at_once_does_not_pass_the_limit(shop, monkeypatch):
+    def others() -> None:
+        for _ in range(LOGIN_FAIL_LIMIT):
+            with pytest.raises(AuthenticationError):
+                login_with_pin(str(PETROV), WRONG_PIN, shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
+
+    _during_the_check(monkeypatch, others)
+    with pytest.raises(AuthenticationRateLimited):
+        login_with_pin(str(PETROV), PINS[PETROV], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
+    with shop.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(IdentitySessionRow)) == 0
+
+
+@pytest.mark.parametrize("change", ["pin", "level", "off"])
+def test_a_sign_in_that_overlaps_the_administrators_change_does_not_open(shop, monkeypatch, change):
+    def administrator() -> None:
+        with shop.uow() as uow:
+            user = uow.identity.user_for_update(PETROV)
+            if change == "pin":
+                uow.identity.set_pin(PETROV, hash_pin("918273"))
+            else:
+                uow.identity.update_user(application.replace(user, **(
+                    {"access_level": "superadmin"} if change == "level" else {"active": False}
+                )))
+            uow.identity.revoke_user_sessions(PETROV, shop.now)
+            uow.commit()
+
+    _during_the_check(monkeypatch, administrator)
+    with pytest.raises(AuthenticationError, match="Неверный сотрудник или PIN"):
+        login_with_pin(str(PETROV), PINS[PETROV], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
+    with shop.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(IdentitySessionRow)) == 0
+
+
+def test_no_database_connection_is_held_while_the_secret_is_checked(tmp_path, monkeypatch):
+    """The slow check used to run inside the transaction: a crowd at the door took every connection of the process."""
+    engine = create_engine(
+        f"sqlite+pysqlite:///{(tmp_path / 'one.db').as_posix()}", connect_args={"check_same_thread": False},
+        poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.2,
+    )
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    _provision(sessions)
+    free: list[int] = []
+
+    def someone_else() -> None:
+        with sessions() as session:  # the only connection of the pool
+            free.append(session.scalar(select(func.count()).select_from(IdentitySessionRow)))
+
+    try:
+        for secret, attempt in (
+            ("password", lambda: login("petrov", PASSWORDS["petrov"], NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")),
+            ("pin", lambda: login_with_pin(str(PETROV), PINS[PETROV], NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")),
+        ):
+            with monkeypatch.context() as patch:
+                _during_the_check(patch, someone_else)
+                assert attempt().principal.actor.id == PETROV, secret
+        assert free == [0, 1]
+    finally:
+        engine.dispose()
+
+
+# ── Counters written by the version before ─────────────────────────────────────────────────────────────────────
+
+
+def test_rows_of_the_version_before_are_read_and_close_nobody_for_good(shop):
+    from app.modules.identity.domain import secret_hash
+
+    with shop.sessions() as session:
+        started = (shop.now - timedelta(minutes=5)).replace(tzinfo=None)
+        for key, failures in (("login:petrov", 10), (f"client:{secret_hash(PROXY)}", 30), ("global:login", 40)):
+            session.add(IdentityLoginThrottleRow(key=key, window_started_at=started, failures=failures))
+        session.commit()
+    # The proxy's address was closed for everybody: it is not looked at any more.
+    assert shop.password(shop.browser(), "smirnova").status_code == 200
+    refused = shop.password(shop.browser(), "petrov")
+    assert refused.status_code == 429 and refused.headers["Retry-After"] == str(55 * 60)
+    assert shop.pin(shop.browser(), PETROV).status_code == 200  # the PIN had no counter of its own then
+    shop.wait(minutes=55)
+    assert shop.password(shop.browser(), "petrov").status_code == 200
+
+
+# ── The secret typed again by someone signed in ────────────────────────────────────────────────────────────────
+
+
+def test_the_own_password_form_counts_wrong_current_passwords(shop):
+    petrov = shop.signed_in("petrov")
+    form = {"current": "wrong-password", "new": "another-password"}
+    for _ in range(LOGIN_FAIL_LIMIT):
+        assert petrov.post("/api/auth/password", json=form).status_code == 422
+    refused = petrov.post("/api/auth/password", json={**form, "current": PASSWORDS["petrov"]})
+    assert refused.status_code == 429 and refused.headers["Retry-After"] == "60"
+    assert shop.password(shop.browser(), "petrov").status_code == 200  # the sign-in itself is not closed by it
+    shop.wait(minutes=1)
+    assert petrov.post("/api/auth/password", json={**form, "current": PASSWORDS["petrov"]}).status_code == 200
+
+
+def test_strangers_do_not_stop_an_employee_from_signing(shop):
+    petrov = shop.signed_in("petrov")
+    shop.close_pin(PETROV)
+    for _ in range(LOGIN_FAIL_LIMIT):
+        shop.password(shop.browser(), "petrov", "wrong-password")
+    for current in (PINS[PETROV], PASSWORDS["petrov"]):
+        approval = {"current": current, "pin": "604816" if current.isdigit() else "204816"}
+        made = petrov.post("/api/auth/approval-pin", json=approval)
+        assert made.status_code == 200, made.text

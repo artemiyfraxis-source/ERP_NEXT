@@ -33,9 +33,10 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.notifications import notification_requested, publish_notification
 
-from .application import UnitOfWork, _rate_limited, _record_failure, user_level
+from .application import UnitOfWork, user_level
 from .audiences import EDIT, holds
 from .domain import FULL_ACCESS_LEVELS, PIN_RE, AccessMode, IdentityUser, level_permissions, verify_password
+from .login_limits import CONFIRMATION, hold, record_miss, refuse_closed, series_over, signed_in_attempt
 
 # The year's paid vacation, calendar days (ТК РФ ст. 115); one norm for everyone until the card stores its own.
 VACATION_NORM_DAYS = 28
@@ -287,22 +288,23 @@ def staff_of(uow: UnitOfWork) -> Staff:
 
 
 def _verify_signer(uow: UnitOfWork, user: IdentityUser, secret: str, now: datetime, client_key: str) -> str:
-    """The PIN or the password typed again, checked like a login (same per-account and global counters). Returns the
-    method; a mismatch is recorded as a failed attempt (committed) and refused."""
-    account_key = f"login:{user.login}"
-    failures = _rate_limited(uow, account_key, client_key, user.login, now)
+    """The PIN or the password typed again, under the limits of the sign-in but with a counter of its own
+    (`login_limits.CONFIRMATION`): whoever keeps the sign-in of this account closed from outside does not stop its owner
+    from signing. Returns the method; a mismatch is recorded as a failed attempt (committed) and refused."""
+    attempt = signed_in_attempt(CONFIRMATION, user, client_key=client_key, method="signature")
+    hold(uow, attempt)
+    refuse_closed(uow, attempt, now)
     value = str(secret or "").strip()
     record = uow.identity.pin_record(str(user.id))
     pin_hash = record.pin_hash if record is not None else None
     if value and pin_hash and PIN_RE.fullmatch(value) and verify_password(value, pin_hash):
+        series_over(uow, attempt)
         return "pin"
     password_hash = uow.identity.password_hash(user.id)
     if value and password_hash and verify_password(str(secret or ""), password_hash):
+        series_over(uow, attempt)
         return "password"
-    _record_failure(
-        uow, account_key=account_key, client_key=client_key, identifier=user.login, user_id=user.id,
-        failures=failures, now=now, method="signature",
-    )
+    record_miss(uow, attempt, now)
     raise SignatureRefused("Неверный PIN или пароль — подпись не принята.")
 
 

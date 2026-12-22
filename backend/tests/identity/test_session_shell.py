@@ -79,7 +79,7 @@ def test_staff_list_shows_the_lock_and_the_administrator_lifts_it(access_api):  
     _lock("receiver")
     admin = _client("admin", "admin-password")
     users = {row["id"]: row for row in admin.get("/api/auth/staff").json()["users"]}
-    assert users[str(RECEIVER_ID)]["login_locked_until"].startswith("2026-09-29T12:10")  # the window: 10 min from the first failure
+    assert users[str(RECEIVER_ID)]["login_locked_until"].startswith("2026-09-29T12:01")  # a minute from the 5th failure
     assert users[str(BUYER_ID)]["login_locked_until"] is None
     assert TestClient(app).post("/api/auth/login", json={"login": "receiver", "password": "recv-password"}).status_code == 429
 
@@ -114,7 +114,9 @@ def test_locked_devices_are_counted_for_release_all(access_api):  # noqa: F811
 
 
 def test_the_alert_sends_the_administrator_to_the_staff_screen(access_api):  # noqa: F811
-    _lock("receiver")
+    robot = TestClient(app, client=("198.51.100.8", 50000))
+    for index in range(30):
+        robot.post("/api/auth/login", json={"login": f"nobody{index}", "password": "wrong-password"})
     with access_api() as session:
         [alert] = session.scalars(select(OutboxMessageRow))
     assert LOCK_RELEASE_HINT in alert.payload["body"]

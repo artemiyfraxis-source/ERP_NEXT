@@ -2,9 +2,10 @@
 
 SUPPLYMAP Staff.gs:1-179 (portalStaffGet / portalStaffSave / staffDepts_) saved the whole directory at once
 and assigned a PIN. Here every employee is a row with its own audited change. The administrator sets the PIN
-(6–8 digits, PORTAL_PIN_RE_) and sees whether one is assigned (`pinSet`); a password for the login+password path is
-optional. Both are Argon2id hashes and are never echoed back. Removing a row in SUPPLYMAP took away the login; here the employee is deactivated (sessions revoked),
-so the id that owns their history stays.
+(6–8 digits, PORTAL_PIN_RE_, not a simple one) and sees whether one is assigned (`pinSet`); a password for the
+login+password path is optional. Both are Argon2id hashes and are never echoed back; a new one ends every session of the
+employee, and those of a superadministrator are changed only by a superadministrator. Removing a row in SUPPLYMAP took
+away the login; here the employee is deactivated (sessions revoked), so the id that owns their history stays.
 
 Кадровые поля «Личной карточки» (native, owner 04.10.2026): табельный номер (unique), должность, категория /
 квалификация, «в должности с», непосредственный руководитель (not oneself, no closed loop); a department may have a
@@ -32,11 +33,12 @@ from app.shared.clock import as_utc
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
-from .application import UnitOfWork
+from .application import IdentitySession, SessionSecrets, UnitOfWork, renew_session, signs_in_by_pin
 from .domain import (
     FULL_ACCESS_LEVELS,
     IdentityUser,
     IdentityValidationError,
+    assigned_pin,
     check_manager_chain,
     department_is_role_like,
     department_list,
@@ -44,7 +46,6 @@ from .domain import (
     hash_pin,
     new_password,
     new_pin,
-    validate_pin,
     normalize_department,
     normalize_email,
     normalize_job_text,
@@ -58,6 +59,7 @@ from .domain import (
     short_login,
 )
 from .level_migration import followed_flags, level_for_role, shop_worker_rule, site_master_rule
+from .login_limits import CONFIRMATION, PASSWORD, PIN, account_keys
 
 
 DEPARTMENTS_AGGREGATE = uuid5(NAMESPACE_URL, "fraxis-erp:identity:departments")
@@ -66,6 +68,7 @@ LAST_ADMIN = (
     "Нужен хотя бы один активный суперадминистратор — иначе некому будет вернуть права."
 )
 SUPERADMIN_ONLY = "Уровень «Суперадминистратор» выдаёт и снимает только суперадминистратор."
+SUPERADMIN_SECRETS_ONLY = "Пароль и PIN суперадминистратора меняет только суперадминистратор."
 
 
 class StaffConflict(ValueError):
@@ -103,7 +106,7 @@ class NewEmployee:
     login: str = ""  # empty → the e-mail, as SUPPLYMAP logged in by e-mail
     department: str = ""
     site: str | None = None
-    pin: str = ""  # empty → no PIN yet (the employee may learn one on the first sign-in, portalRevealPin_)
+    pin: str = ""  # empty → generated and returned once, unless the PIN would not open the ERP for them
     personnel_number: str = ""
     job_title: str = ""
     qualification: str = ""
@@ -209,11 +212,12 @@ def pin_assigned(user_id: UUID, uow: UnitOfWork) -> bool:
 @dataclass(frozen=True)
 class CreatedEmployee:
     """The new employee plus the PIN to hand them: the administrator issues staff themselves and sees the PIN once
-    (owner ask 2026-09-29 «все пины мне … чтобы я мог заводить новых сам»). A blank PIN is generated here rather
-    than left for portalRevealPin_, so the administrator always leaves the screen with a PIN to give out."""
+    (owner ask 2026-09-29 «все пины мне … чтобы я мог заводить новых сам»). A blank PIN is generated here, so the
+    administrator always leaves the screen with a PIN to give out — except for an account that signs in by password only
+    (`signs_in_by_pin`)."""
 
     user: IdentityUser
-    pin: str  # the PIN the administrator entered, or the one generated for a blank field — shown once
+    pin: str  # the PIN the administrator entered, or the one generated for a blank field — shown once; "" — none
     password: str = ""  # the generated password when none was typed — shown once, never stored in clear or journaled
 
 
@@ -229,9 +233,11 @@ def _actor_level(uow: UnitOfWork, actor: Actor, actor_level: str | None) -> str:
     return _level_of(stored) if stored is not None else ""
 
 
-def _ensure_superadmin(uow: UnitOfWork, actor: Actor, actor_level: str | None) -> None:
+def _ensure_superadmin(
+    uow: UnitOfWork, actor: Actor, actor_level: str | None, refusal: str = SUPERADMIN_ONLY,
+) -> None:
     if _actor_level(uow, actor, actor_level) != "superadmin":
-        raise StaffForbidden(SUPERADMIN_ONLY)
+        raise StaffForbidden(refusal)
 
 
 def create_employee(
@@ -257,8 +263,7 @@ def create_employee(
     generated_password = "" if data.password else new_password()
     password_hash = hash_password(data.password or generated_password)
     typed_pin = str(data.pin or "").strip()
-    pin = validate_pin(typed_pin) if typed_pin else new_pin()  # blank → issue one so the admin can hand it over
-    pin_hash = hash_pin(pin)
+    pin = assigned_pin(typed_pin) if typed_pin else ""
     personnel_number = normalize_personnel_number(data.personnel_number)
     job_title = normalize_job_text(data.job_title, JOB_TITLE)
     qualification = normalize_job_text(data.qualification, QUALIFICATION)
@@ -283,11 +288,13 @@ def create_employee(
             site_master=site_master_rule(role) if data.site_master is None else bool(data.site_master),
         )
         _check_personnel(uow, user, None, users)
+        if not pin and signs_in_by_pin(user):
+            pin = new_pin()  # blank → issue one so the admin can hand it over
         # The sections come from the level's «Доступы» matrix row; nothing personal is seeded.
-        uow.identity.add_user(user, password_hash, {}, pin_hash)
+        uow.identity.add_user(user, password_hash, {}, hash_pin(pin) if pin else None)
         details = {
             "login": login, "email": email, "name": name, "department": department, "role": role,
-            "access_level": level, "site": site or "", "pin": "назначен",
+            "access_level": level, "site": site or "", **({"pin": "назначен"} if pin else {}),
         }
         if generated_password:
             details["пароль"] = "задан автоматически"
@@ -346,17 +353,25 @@ def _work_flags(
     }
 
 
+@dataclass(frozen=True)
+class UpdatedEmployee:
+    user: IdentityUser
+    secrets: SessionSecrets | None = None  # the administrator changed their own password or PIN: this browser goes on
+
+
 def update_employee(
     user_id: UUID, change: EmployeeChange, actor: Actor, now: datetime, uow: UnitOfWork, *,
-    actor_level: str | None = None,
-) -> IdentityUser:
+    actor_level: str | None = None, session: IdentitySession | None = None,
+) -> UpdatedEmployee:
+    """`session` — the one the change is made in."""
     name = normalize_name(change.name)
     department = normalize_department(change.department)
     typed_role = normalize_role(change.role) if str(change.role or "").strip() else None
     typed_level = normalize_level(change.access_level) if str(change.access_level or "").strip() else None
     site = normalize_site(change.site)
     password_hash = hash_password(change.password) if change.password else None
-    pin_hash = hash_pin(change.pin) if str(change.pin or "").strip() else None
+    pin_hash = hash_pin(assigned_pin(change.pin)) if str(change.pin or "").strip() else None
+    new_secret = password_hash is not None or pin_hash is not None
     personnel: dict[str, object] = {}
     if change.personnel_number is not KEEP:
         personnel["personnel_number"] = normalize_personnel_number(change.personnel_number)
@@ -386,6 +401,9 @@ def update_employee(
             access_level=level, **personnel, **_work_flags(current, change, role, site, department),
         )
         _guard_full_level(uow, current, updated, actor, actor_level)
+        # Whoever sets a superadministrator's password signs in as them: it takes the same level, or being that person.
+        if new_secret and _level_of(current) in FULL_ACCESS_LEVELS and user_id != actor.id:
+            _ensure_superadmin(uow, actor, actor_level, SUPERADMIN_SECRETS_ONLY)
         users = uow.identity.all_users()
         _check_personnel(uow, updated, current, users)
         changes = {
@@ -396,17 +414,22 @@ def update_employee(
         }
         if current.manager_id != updated.manager_id:
             changes["manager"] = [_person(current.manager_id, users), _person(updated.manager_id, users)]
-        if not changes and password_hash is None and pin_hash is None:
-            return current
+        if not changes and not new_secret:
+            return UpdatedEmployee(current)
         uow.identity.update_user(updated, flags_as_given=True)
+        # What was tried on the old secret does not count against the new one.
         if password_hash is not None:
             uow.identity.set_password(user_id, password_hash)
-        # portalStaffSave: a new PIN replaces the hash; open sessions stay, as in SUPPLYMAP.
+            uow.identity.release_throttles(account_keys(current, PASSWORD, CONFIRMATION))
         if pin_hash is not None:
             uow.identity.set_pin(user_id, pin_hash)
-        # A new password or a lost login ends every open session of the employee.
-        if password_hash is not None or (current.active and not updated.active):
+            uow.identity.release_throttles(account_keys(current, PIN, CONFIRMATION))
+        # A new password, a new PIN or a lost login ends every open session of the employee.
+        secrets = None
+        if new_secret or (current.active and not updated.active):
             uow.identity.revoke_user_sessions(user_id, now)
+            if session is not None and session.user_id == user_id and updated.active:
+                secrets = renew_session(uow, session, now)
         details = {"login": current.login, "changes": json.dumps(changes, ensure_ascii=False)}
         if password_hash is not None:
             details["password"] = "сменён"
@@ -414,7 +437,7 @@ def update_employee(
             details["pin"] = "назначен"
         _audit(uow, user_id, "identity.user_updated", actor, now, details)
         uow.commit()
-        return updated
+        return UpdatedEmployee(updated, secrets)
 
 
 @dataclass(frozen=True)

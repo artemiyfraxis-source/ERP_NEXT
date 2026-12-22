@@ -16,8 +16,10 @@ from .application import UnitOfWork, csrf_matches, is_api_token, resolve_api_tok
 
 SESSION_COOKIE = "erp_session"
 CSRF_COOKIE = "erp_csrf"
+BROWSER_COOKIE = "erp_browser"  # «known browser» (login_limits.py): stays after signing out, opens nothing by itself
 HOST_SESSION_COOKIE = "__Host-erp_session"
 HOST_CSRF_COOKIE = "__Host-erp_csrf"
+HOST_BROWSER_COOKIE = "__Host-erp_browser"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 VIEW_ONLY_DETAIL = "Режим просмотра: изменения недоступны"
 # The only writes a viewing session makes: «Вернуться к себе» and «Выйти».
@@ -50,6 +52,35 @@ def cookie_names(secure: bool) -> tuple[str, str]:
     if secure:
         return HOST_SESSION_COOKIE, HOST_CSRF_COOKIE
     return SESSION_COOKIE, CSRF_COOKIE
+
+
+def browser_cookie_name(secure: bool) -> str:
+    return HOST_BROWSER_COOKIE if secure else BROWSER_COOKIE
+
+
+def cookie_kinds(request: Request) -> tuple[bool, ...]:
+    """Which cookies this browser may have — `Secure` with the `__Host-` names (True) or plain (False); new ones are
+    given of the first kind. ERP_COOKIE_SECURE asks for the secure kind on every address. Without it (the shop server
+    answers http://<IP> in the shop and an https name outside) the address decides: https — secure; a browser signed in
+    there earlier may still have the plain kind, it serves until that session ends. The scheme is the one the proxy passes
+    on (X-Forwarded-Proto, read by uvicorn): while it passes none, every request reads http and the plain kind stays."""
+    if bool(getattr(request.app.state, "cookie_secure", True)):
+        return (True,)
+    return (True, False) if request.url.scheme == "https" else (False,)
+
+
+def session_cookies(request: Request) -> tuple[str, str]:
+    """The session token and the CSRF secret, both of one kind; empty — not signed in."""
+    for secure in cookie_kinds(request):
+        session_cookie, csrf_cookie = cookie_names(secure)
+        if token := security_cookie(request, session_cookie):
+            return token, security_cookie(request, csrf_cookie)
+    return "", ""
+
+
+def browser_cookie(request: Request) -> str:
+    values = (security_cookie(request, browser_cookie_name(secure)) for secure in cookie_kinds(request))
+    return next((value for value in values if 1 <= len(value) <= 128), "")
 
 
 def security_cookie(request: Request, name: str) -> str:
@@ -104,10 +135,7 @@ class IdentitySessionMiddleware:
             await self.app(scope, receive, send)
             return
 
-        session_cookie, csrf_cookie_name = cookie_names(
-            bool(getattr(request.app.state, "cookie_secure", True))
-        )
-        token = security_cookie(request, session_cookie)
+        token, csrf_cookie = session_cookies(request)
         resolved = None
         if callable(factory) and 1 <= len(token) <= 128:
             resolved = await run_in_threadpool(resolve_session, token, clock(), factory())
@@ -119,7 +147,6 @@ class IdentitySessionMiddleware:
                 await response(scope, receive, send)
                 return
             if request.method not in SAFE_METHODS:
-                csrf_cookie = security_cookie(request, csrf_cookie_name)
                 csrf_header = request.headers.get("x-csrf-token", "")
                 if (
                     len(csrf_cookie) > 128

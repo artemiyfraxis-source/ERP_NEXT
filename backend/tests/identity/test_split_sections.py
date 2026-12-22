@@ -12,6 +12,8 @@ from sqlalchemy import select
 
 from app.main import app
 from app.modules.identity.application import (
+    LOGIN_FAIL_LIMIT,
+    PASSWORD,
     AuthenticationError,
     AuthenticationRateLimited,
     change_own_password,
@@ -196,18 +198,18 @@ def test_thirty_failures_over_all_accounts_alert_admins_but_lock_nobody_out(iden
 
 
 def test_many_addresses_guessing_one_account_close_that_account_only(identity_database):
-    """Abuse: a distributed guess at one account — every attempt from a new address. The account closes after 10, the
+    """Abuse: a distributed guess at one account — every attempt from a new address. The account closes after 5, the
     right password included; other accounts are untouched."""
     uow_factory = factory(identity_database)
-    for index in range(10):
+    for index in range(LOGIN_FAIL_LIMIT):
         _fail(uow_factory, "petrov", client_key=f"client:bot{index}")
-    with pytest.raises(AuthenticationRateLimited, match="Слишком много попыток"):
+    with pytest.raises(AuthenticationRateLimited, match="Слишком много неверных попыток входа"):
         login("petrov", "correct-password", NOW, uow_factory(), client_key="client:bot-new")
-    with pytest.raises(AuthenticationRateLimited, match="Слишком много попыток"):
+    with pytest.raises(AuthenticationRateLimited, match="Слишком много неверных попыток входа"):
         login("petrov", "correct-password", NOW, uow_factory(), client_key="client:office")
-    # 11th and later guesses are refused before the password is even checked, so the count stops growing
+    # The next guesses are refused before the password is even checked, so the count stops growing
     with identity_database() as session:
-        assert session.get(IdentityLoginThrottleRow, "login:petrov").failures == 10
+        assert session.get(IdentityLoginThrottleRow, "login:petrov").failures == LOGIN_FAIL_LIMIT
 
 
 def test_one_address_fanning_out_over_many_accounts_is_closed_at_thirty(identity_database):
@@ -216,7 +218,7 @@ def test_one_address_fanning_out_over_many_accounts_is_closed_at_thirty(identity
     uow_factory = factory(identity_database)
     for index in range(30):
         _fail(uow_factory, f"user{index % 15}", client_key="client:scanner")
-    with pytest.raises(AuthenticationRateLimited, match="с этого устройства"):
+    with pytest.raises(AuthenticationRateLimited, match="С этого адреса"):
         login("petrov", "correct-password", NOW, uow_factory(), client_key="client:scanner")
     assert login("petrov", "correct-password", NOW, uow_factory(), client_key="client:office").principal
 
@@ -229,7 +231,7 @@ def test_guarded_mode_closes_a_failing_address_early_but_not_a_clean_one(identit
     _fail(uow_factory, "nobody-x", client_key="client:typo")
     _fail(uow_factory, "nobody-y", client_key="client:typo")
     _fail(uow_factory, "nobody-z", client_key="client:typo")
-    with pytest.raises(AuthenticationRateLimited, match="с этого устройства"):
+    with pytest.raises(AuthenticationRateLimited, match="С этого адреса"):
         login("petrov", "correct-password", NOW, uow_factory(), client_key="client:typo")
     assert login("petrov", "correct-password", NOW, uow_factory(), client_key="client:clean").principal
     with identity_database() as session:
@@ -239,14 +241,15 @@ def test_guarded_mode_closes_a_failing_address_early_but_not_a_clean_one(identit
     assert [event.details["limited_by"] for event in limited] == ["guarded"]
 
 
-def test_the_window_ends_every_lock(identity_database):
+def test_the_window_ends_the_lock_of_an_address(identity_database):
     from datetime import timedelta
 
     uow_factory = factory(identity_database)
-    for index in range(10):
-        _fail(uow_factory, "petrov", client_key=f"client:{index}")
-    later = NOW + timedelta(minutes=10, seconds=1)
-    assert login("petrov", "correct-password", later, uow_factory(), client_key="client:x").principal
+    for index in range(30):
+        _fail(uow_factory, f"user{index}", client_key="client:x")
+    with pytest.raises(AuthenticationRateLimited):
+        login("petrov", "correct-password", NOW + timedelta(minutes=9, seconds=59), uow_factory(), client_key="client:x")
+    assert login("petrov", "correct-password", NOW + timedelta(minutes=10), uow_factory(), client_key="client:x").principal
 
 
 def test_an_administrator_releases_one_account_or_every_lock_and_it_is_journalled(identity_database):
@@ -254,7 +257,7 @@ def test_an_administrator_releases_one_account_or_every_lock_and_it_is_journalle
 
     uow_factory = factory(identity_database)
     admin = Actor(name="Администратор", department="ERP")
-    for index in range(10):
+    for index in range(LOGIN_FAIL_LIMIT):
         _fail(uow_factory, "petrov", client_key=f"client:{index}")
     for index in range(30):
         _fail(uow_factory, f"user{index}", client_key="client:scanner")
@@ -280,20 +283,25 @@ def test_an_administrator_releases_one_account_or_every_lock_and_it_is_journalle
 
 def test_ten_failures_on_one_account_alert_once(identity_database):
     uow_factory = factory(identity_database)
-    for _ in range(10):
-        _fail(uow_factory, "petrov")
-    with pytest.raises(AuthenticationRateLimited, match="Слишком много попыток"):
-        login("petrov", "correct-password", NOW, uow_factory(), client_key="client:test")
+    now = NOW
+    for index in range(10):
+        with pytest.raises(AuthenticationError, match="Неверный логин или пароль"):
+            login("petrov", "wrong-password", now, uow_factory(), client_key="client:test")
+        if index + 1 >= LOGIN_FAIL_LIMIT:
+            with pytest.raises(AuthenticationRateLimited, match="Слишком много неверных попыток входа"):
+                login("petrov", "correct-password", now, uow_factory(), client_key="client:test")
+            now += PASSWORD.pauses[index + 1 - LOGIN_FAIL_LIMIT]  # the stated time: the next attempt is taken
     with identity_database() as session:
         alerts = list(session.scalars(select(OutboxMessageRow)))
-    assert len(alerts) == 1 and "«petrov» — 10" in alerts[0].payload["body"]
+    assert len(alerts) == 1
+    assert "Петров («petrov»): неверных попыток подряд — 10 (пароль, новое устройство). Закрыто на 1 ч." in alerts[0].payload["body"]
 
 
 def test_release_over_http_is_for_administrators_only(access_api):  # noqa: F811
     admin = _client("admin", "admin-password")
     buyer = _client("buyer", "buyer-password")
     robot = TestClient(app, client=("198.51.100.9", 50000))
-    for _ in range(10):
+    for _ in range(LOGIN_FAIL_LIMIT):
         assert robot.post("/api/auth/login", json={"login": "receiver", "password": "nope-nope"}).status_code == 401
     assert robot.post("/api/auth/login", json={"login": "receiver", "password": "recv-password"}).status_code == 429
 
@@ -311,7 +319,7 @@ def test_release_from_the_server_console(access_api, capsys):  # noqa: F811
     from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork
 
     uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(access_api)  # noqa: E731
-    for index in range(10):
+    for index in range(LOGIN_FAIL_LIMIT):
         _fail(uow_factory, "admin", client_key=f"client:{index}")
     with pytest.raises(SystemExit):
         release_login(Namespace(login="", all=False), access_api)

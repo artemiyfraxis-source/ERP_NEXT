@@ -31,6 +31,7 @@ from app.modules.identity.domain import (
     normalize_site,
 )
 from app.modules.identity.infrastructure import (
+    IdentityCredentialRow,
     IdentityDepartmentRow,
     IdentityLevelAccessRow,
     IdentityUserRow,
@@ -290,6 +291,72 @@ def test_new_password_revokes_sessions_and_is_never_echoed(staff_api):
     _client("buyer", "second-password")
     [event] = _events(staff_api, "identity.user_updated")
     assert event.details["password"] == "сменён" and "second-password" not in json.dumps(event.details)
+
+
+def test_a_new_pin_ends_the_open_sessions_as_a_new_password_does(staff_api):
+    buyer = _client("buyer", "buyer-password")
+    admin = _client("admin", "admin-password")
+    assert admin.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(site="ЦАР")).status_code == 200
+    assert buyer.get("/api/auth/me").status_code == 200  # any other edit leaves them open
+    assert admin.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(site="ЦАР", pin="918273")).status_code == 200
+    assert buyer.get("/api/auth/me").status_code == 401
+    signed_in = TestClient(app).post("/api/auth/pin-login", json={"who": str(BUYER_ID), "pin": "918273"})
+    assert signed_in.status_code == 200
+
+
+BOSS_ROW = {"name": "Admin", "department": "ИТ", "role": "admin", "site": "", "active": True}
+
+
+@pytest.mark.parametrize("secret", [{"password": "another-password"}, {"pin": "918273"}])
+def test_only_a_superadministrator_changes_the_password_or_pin_of_another(staff_api, secret):
+    _add_admin(staff_api)
+    admin2, boss = _client("admin2", "admin2-password"), _client("admin", "admin-password")
+    refused = admin2.put(f"/api/auth/staff/{ADMIN_ID}", json={**BOSS_ROW, **secret})
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Пароль и PIN суперадминистратора меняет только суперадминистратор."
+    assert boss.get("/api/auth/me").status_code == 200  # nothing changed, nobody was signed out
+    assert _client("admin", "admin-password") and _events(staff_api, "identity.user_updated") == []
+    with staff_api() as session:
+        assert session.get(IdentityCredentialRow, ADMIN_ID).pin_hash is None
+    # The rest of the card is the administrator's to edit, an employee's password and PIN too.
+    assert admin2.put(f"/api/auth/staff/{ADMIN_ID}", json={**BOSS_ROW, "job_title": "Директор"}).status_code == 200
+    assert admin2.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(**secret)).status_code == 200
+
+    assert boss.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(access_level="superadmin")).status_code == 200
+    assert boss.put(f"/api/auth/staff/{BUYER_ID}", json=_edit(access_level="superadmin", **secret)).status_code == 200
+
+
+@pytest.mark.parametrize("login", ["admin", "admin2"])
+def test_changing_ones_own_password_on_the_staff_screen_keeps_this_browser_only(staff_api, login):
+    _add_admin(staff_api)
+    laptop, phone = _client(login, f"{login}-password"), _client(login, f"{login}-password")
+    copied = laptop.cookies.get("erp_session")
+    own = BOSS_ROW if login == "admin" else {**BOSS_ROW, "name": "Admin2", "department": ""}
+    saved = laptop.put(
+        f"/api/auth/staff/{ADMIN_ID if login == 'admin' else ADMIN2_ID}", json={**own, "password": "another-password"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert laptop.get("/api/auth/staff").status_code == 200
+    laptop.headers["X-CSRF-Token"] = laptop.cookies.get("erp_csrf")
+    assert laptop.put("/api/auth/ui-settings/stock.grouped", json={"value": {}}).status_code == 200
+    assert phone.get("/api/auth/me").status_code == 401
+    thief = TestClient(app)
+    thief.cookies.set("erp_session", copied)
+    assert thief.get("/api/auth/me").status_code == 401
+    _client(login, "another-password")
+
+
+def test_a_superadministrator_is_created_without_a_pin(staff_api):
+    admin = _client("admin", "admin-password")
+    created = admin.post("/api/auth/staff", json={"name": "Директоров Пётр", "access_level": "superadmin"})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert (body["pin"], body["user"]["pin_set"], body["user"]["pin_sign_in"]) == ("", False, False)
+    assert TestClient(app).post("/api/auth/login", json={
+        "login": body["user"]["login"], "password": body["generated_password"],
+    }).status_code == 200
+    [event] = _events(staff_api, "identity.user_created")
+    assert "pin" not in event.details
 
 
 def test_deactivation_blocks_login_and_reactivation_restores_it(staff_api):
