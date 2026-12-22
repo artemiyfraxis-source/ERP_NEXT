@@ -7,7 +7,7 @@ import { checkQuantity, isQuantityError } from "./shipQuantity";
 import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
-import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow } from "./ItemCorrection";
+import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow, type FixAct } from "./ItemCorrection";
 import { updLabel } from "./ShipmentData";
 import "./deliveryFields.css";
 import type { ItemAddressee, ProjectAddressee } from "./api";
@@ -53,10 +53,17 @@ const ACTIVE = ["Новая", "Собрана", "Упакована"];
 /** Набор со склада сервер делает у новой и набранной (`Shipment.pick`); упакованную не добирают. */
 const PICKABLE = ["Новая", "Собрана"];
 const pieces = (quantity: number, unit: string) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`;
-/** Акты приёмки, из которых набрана строка: их штуки можно исправить на другую КБ. Отгруженное до актов и ответ старого
- *  сервера (без `lots`) акта не называют — исправлять нечего. */
-const actsOf = (line: ShipmentLine) => [...(line.lots ?? []).reduce((acts, lot) => lot.act_id && num(lot.quantity) > 0
-  ? acts.set(lot.grn, (acts.get(lot.grn) ?? 0) + num(lot.quantity)) : acts, new Map<string, number>())].map(([grn, quantity]) => ({ grn, quantity: String(quantity) }));
+/** Акты приёмки, из которых набраны строки: их штуки можно исправить на другую КБ. Отгруженное до актов и ответ старого
+ *  сервера (без `lots`) акта не называют — исправлять нечего. `named` — КБ с проектом: в отправке их несколько. */
+function actsOf(lines: ShipmentLine[], named: boolean): FixAct[] {
+  const acts = new Map<string, FixAct>();
+  for (const line of lines) for (const lot of line.lots ?? []) {
+    if (!lot.act_id || num(lot.quantity) <= 0) continue;
+    acts.set(lot.grn, { grn: lot.grn, unit: line.unit, item: named ? `${line.project} ${line.item_index}` : line.item_index,
+      quantity: String(num(lot.quantity) + num(acts.get(lot.grn)?.quantity)) });
+  }
+  return [...acts.values()];
+}
 
 /** «Набрать со склада» (прежняя кнопка «Действия…»): тот же `/pick`, без вопроса, как было. Сколько добрать —
  *  подсказка по свободному остатку КБ (`freeOf`); набирает сервер из того, что есть. */
@@ -128,8 +135,10 @@ function WindowMenu({ groups, label }: { groups: MenuItem[][]; label: string }) 
   </span>;
 }
 
-function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError }: {
+function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError, fix }: {
   shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void;
+  /** «Исправить позицию…»: нет — исправлять нечего или некому. */
+  fix?: () => void;
 }) {
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
   useEffect(() => { if (printError) onPrintError(printError); }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -158,6 +167,7 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: () => {
     if (window.confirm(`Отменить заявку ${title}? Набранное вернётся на склад.`)) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
   } });
+  if (fix) undo.push({ label: "Исправить позицию…", run: fix });
   if (rights.canRollback && shipped) undo.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
   return <WindowMenu groups={[prints, reprints, moves, undo]} label={title} />;
 }
@@ -252,7 +262,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const [positionsOpen, setPositionsOpen] = useState(true);
   const [rare, setRare] = useState<Rare | null>(null);
   // «Исправить позицию…»: чьи штуки исправляют и какое исправление отменяют (по id — после перечитывания версия новая).
-  const [fixing, setFixing] = useState<{ title: string; unit: string; acts: { grn: string; quantity: string }[] } | null>(null);
+  const [fixing, setFixing] = useState<{ title: string; acts: FixAct[] } | null>(null);
   const [undoingId, setUndoingId] = useState("");
   // Свои баннеры: окно лежит поверх страницы, её сообщений не видно.
   const { busy: rareBusy, error: rareError, notice: rareNotice, mutate: plainMutate, setError: setRareError } = useMutate(onReload ?? (() => undefined));
@@ -297,11 +307,15 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     if (action.id === "permit") return waitingKbs.length > 1 ? `Разрешить упаковку · ${waitingKbs.length} КБ…` : action.label;
     return action.label;
   };
+  const canFix = rights.canRollback && !rights.viewing;
+  const joined = card.project.includes("+");
+  const fixActs = shipment && canFix && shipment.status !== "Отменена" ? actsOf(shipment.lines, joined) : [];
   const head = <header className="page-head board-window-head">
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
-      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError} />}
+      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError}
+        fix={shipment && fixActs.length ? () => openFix(shipment.pl_number || shipment.number, fixActs) : undefined} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
   </header>;
@@ -312,11 +326,10 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     {!primary && bulk.length > 1 && <button type="button" className="primary" disabled={busy} onClick={() => onAccept(bulk)}>Принять выбранные · {bulk.length} КБ</button>}
   </footer> : null;
   const print = (grn: string) => <GrnLink grn={grn} canPrint={rights.canWarehouse} onPrint={onPrintLabel} />;
-  const canFix = rights.canRollback && !rights.viewing;
   const corrections = shipment ? shipment.corrections : correctionsOfActs(card.kbs);
   const undoing = canFix ? corrections?.find((note) => note.id === undoingId) : undefined;
   const fixed = (message: string) => { setFixing(null); setUndoingId(""); void mutate("item-fix", async () => null, message); };
-  const openFix = (title: string, unit: string, acts: { grn: string; quantity: string }[]) => leave(() => setFixing({ title, unit, acts }), shipment?.id);
+  const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
   const fixWindows = <>
     {fixing && <ItemCorrectionWindow {...fixing} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
@@ -351,7 +364,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
               {share?.act && rights.canRollback && <> <button type="button" className="link-button" title="Карточка акта приёмки: откат" aria-label={`Откатить акт приёмки ${share.act.grn}`}
                 onClick={() => onRollback(kb, share.act!, share.quantity)}>Откатить…</button></>}
               {share?.act && canFix && <> <button type="button" className="link-button item-fix-open" title="Приняли не ту КБ: штуки акта перейдут на верную" aria-label={`Исправить позицию ${kb.item_index}, акт ${share.act.grn}`}
-                onClick={() => openFix(`${card.project} ${kb.item_index}`, kb.unit, [{ grn: share.act!.grn, quantity: share.act!.quantity }])}>Исправить позицию…</button></>}</td>
+                onClick={() => openFix(`${card.project} ${kb.item_index}`, [{ grn: share.act!.grn, quantity: share.act!.quantity, unit: kb.unit, item: kb.item_index }])}>Исправить позицию…</button></>}</td>
             <td data-label="Качество">{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <QualityChip passport={share.act} /> : dash}</td>
             <td data-label="Принято">{share?.act ? formatDay(share.act.received_at) : dash}</td>
             <td className="num" data-label="На складе">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
@@ -388,7 +401,10 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const pick = pickState(shipment, rights.canWarehouse, freeOf);
   const editRequested = rights.canEdit && ACTIVE.includes(shipment.status);
   const canUnpick = rights.canWarehouse && PICKABLE.includes(shipment.status) && picked.length > 0;
-  const fixable = canFix && shipment.status !== "Отменена" && lines.some((line) => actsOf(line).length > 0);
+  // Редкое действие живёт в «⋯»; в строке — только у КБ, которые уже исправляли: отсюда исправляют обратно или ещё раз.
+  const corrected = new Set((corrections ?? []).flatMap((note) => [note.from, note.to]));
+  const rowActs = (line: ShipmentLine) => fixActs.length && corrected.has(line.item_index) ? actsOf([line], joined) : [];
+  const fixable = lines.some((line) => rowActs(line).length > 0);
   const unpick = (line: ShipmentLine) => {
     if (inFlight.current) { setRareError("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
     if (window.confirm(`Вернуть на склад ${line.item_index} (${pieces(num(line.picked), line.unit)})? Набранное снимется с отправки.`))
@@ -437,8 +453,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
           <td className="num" data-label="Набрано">{num(line.picked) > 0 ? `${formatNumber(num(line.picked))}${NBSP}${line.unit}` : dash}</td>
           <td className={num(line.shortage) > 0 ? "num tone-warn" : "num"} data-label="Недобор">{num(line.shortage) > 0 ? `${formatNumber(num(line.shortage))}${NBSP}${line.unit}` : dash}</td>
           {(canUnpick || fixable) && <td className="bt-act">{canUnpick && num(line.picked) > 0 && <button type="button" className="link-button" aria-label={`Вернуть на склад ${line.item_index}`} onClick={() => unpick(line)}>Вернуть на склад…</button>}
-            {fixable && actsOf(line).length > 0 && <button type="button" className="link-button item-fix-open" title="Отгрузили не ту КБ: штуки перейдут на верную" aria-label={`Исправить позицию ${line.item_index}`}
-              onClick={() => openFix(`${line.project} ${line.item_index}`, line.unit, actsOf(line))}>Исправить позицию…</button>}</td>}</tr>)}</tbody>
+            {rowActs(line).length > 0 && <button type="button" className="link-button item-fix-open" title="Отгрузили не ту КБ: штуки перейдут на верную" aria-label={`Исправить позицию ${line.item_index}`}
+              onClick={() => openFix(`${line.project} ${line.item_index}`, rowActs(line))}>Исправить позицию…</button>}</td>}</tr>)}</tbody>
       </table></div>}
     </div>
     {correctionList}

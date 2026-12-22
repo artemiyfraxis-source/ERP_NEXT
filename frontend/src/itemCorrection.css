@@ -44,7 +44,7 @@
 /* Действия в строке КБ: одна линия с текстом строки, две ссылки не слипаются. */
 .board-window .board-table .link-button { padding: 0; font-size: 13px; }
 .board-window .board-table .link-button + .link-button { margin-left: 14px; }
-/* Редкое действие у каждой строки: видно, но не спорит с ГРН и главными кнопками. */
+/* Редкое действие в строке: видно, но не спорит с ГРН и главными кнопками. */
 .board-window .board-table .item-fix-open { color: var(--muted-foreground); white-space: nowrap; }
 .board-window .board-table .item-fix-open:is(:hover, :focus-visible) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 @media (min-width: 1600px) {

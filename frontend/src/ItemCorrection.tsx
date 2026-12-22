@@ -130,17 +130,22 @@ function ReasonField({ label, placeholder, value, invalid, disabled, error, chan
     {invalid && <small className="field-error" id="item-fix-reason-error" role="alert">{error}</small>}</label>;
 }
 
-/** Окно исправления: акт (если их несколько), верная КБ, сколько, причина — и всё, что изменится. */
-export function ItemCorrectionWindow({ title, unit, acts, close, onDone }: {
-  /** «900К.2 КБ7» — чьи штуки исправляют. */
-  title: string; unit: string;
-  /** Акты приёмки на выбор: в строке отправки их бывает несколько. */
-  acts: { grn: string; quantity: string }[];
+/** Акт приёмки на выбор: `item` — чьи в нём штуки («КБ7», в объединённой отправке — с проектом). */
+export interface FixAct { grn: string; quantity: string; unit: string; item: string }
+
+/** Окно исправления: что исправляют (если актов несколько), верная КБ, сколько, причина — и всё, что изменится. */
+export function ItemCorrectionWindow({ title, acts, close, onDone }: {
+  /** «PL900К.2-1» или «900К.2 КБ7» — откуда открыли. */
+  title: string;
+  /** Из «⋯» отправки — акты всех её строк, из строки — только её. */
+  acts: FixAct[];
   close: () => void;
   /** Исправление записано: окно закрывает и список обновляет тот, кто открыл. */
   onDone: (message: string) => void;
 }) {
   const [grn, setGrn] = useState(acts.length === 1 ? acts[0].grn : "");
+  // Открыли из «⋯» отправки: позицию выбирают вместе с актом, КБ в списке — первой (по ней ищут с клавиатуры).
+  const several = new Set(acts.map((act) => act.item)).size > 1;
   const [data, setData] = useState<CorrectionWindowData | null>(null);
   const [to, setTo] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -166,9 +171,9 @@ export function ItemCorrectionWindow({ title, unit, acts, close, onDone }: {
   const finish = () => { if (!sending.current) leave(close, SCOPE); };
 
   useEffect(() => {
-    if (acts.length < 2) return;
     let live = true;
-    for (const act of acts) itemCorrectionApi.window(act.grn).then(
+    // День нужен, только чтобы различить приёмки одной КБ: у остальных запросов нет.
+    for (const act of acts.filter((act) => acts.filter((other) => other.item === act.item).length > 1)) itemCorrectionApi.window(act.grn).then(
       (next) => { if (live && next.act?.received_at) setDays((current) => ({ ...current, [act.grn]: formatDay(next.act.received_at) })); }, () => undefined);
     return () => { live = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -187,7 +192,8 @@ export function ItemCorrectionWindow({ title, unit, acts, close, onDone }: {
   }, [grn, round]);
 
   const from = data?.source.item_index ?? "";
-  const measure = data?.source.unit || unit;
+  const measure = data?.source.unit || (acts.find((act) => act.grn === grn) ?? acts[0])?.unit || "шт";
+  const actLabel = several ? "Позиция и акт приёмки" : "Акт приёмки";
   const target = data?.targets.find((good) => good.good_id === to);
   const amount = checkQuantity(quantity, { unit: measure, max: data ? num(data.act.available ?? data.act.quantity) : null });
   const proposed = Object.fromEntries((seen?.result.places ?? []).map((place) => [keyOf(place), comma(place.quantity)]));
@@ -247,7 +253,7 @@ export function ItemCorrectionWindow({ title, unit, acts, close, onDone }: {
     } finally { sending.current = false; setBusy(false); }
   }
 
-  const waiting = !grn ? "Выберите акт приёмки, в котором ошибка" : !data ? (error ? "" : "Загрузка…")
+  const waiting = !grn ? (several ? "Выберите позицию, в которой ошибка" : "Выберите акт приёмки, в котором ошибка") : !data ? (error ? "" : "Загрузка…")
     : !to ? "Выберите верную КБ — покажем, что изменится" : body && !refusal && !seen ? "Считаем, что изменится…" : "";
   const amountError = data && !data.blocked && isQuantityError(amount) ? amount.error : "";
   const goal = target?.item_index ?? "Верная КБ";
@@ -267,9 +273,9 @@ export function ItemCorrectionWindow({ title, unit, acts, close, onDone }: {
       {data?.blocked && <div className="warning-inline" role="alert">{data.blocked}</div>}
       {data?.available_note && <div className="warning-inline" role="status">{data.available_note}</div>}
       {(acts.length > 1 || (data && !data.blocked)) && <div className={acts.length > 1 ? "item-fix-form with-act" : "item-fix-form"}>
-        {acts.length > 1 && <label className="item-fix-act">Акт приёмки<select aria-label="Акт приёмки" value={grn} disabled={busy} onChange={(event) => chooseAct(event.target.value)}>
-          <option value="" disabled>выберите акт</option>
-          {acts.map((act) => <option key={act.grn} value={act.grn}>{[days[act.grn], act.grn, formatQty(act.quantity, unit)].filter(Boolean).join(" · ")}</option>)}
+        {acts.length > 1 && <label className="item-fix-act">{actLabel}<select aria-label={actLabel} value={grn} disabled={busy} onChange={(event) => chooseAct(event.target.value)}>
+          <option value="" disabled>{several ? "выберите позицию" : "выберите акт"}</option>
+          {acts.map((act) => <option key={act.grn} value={act.grn}>{[several && act.item, days[act.grn], act.grn, formatQty(act.quantity, act.unit)].filter(Boolean).join(" · ")}</option>)}
         </select></label>}
         {data && !data.blocked && <>
           <label>На самом деле это<select aria-label="На самом деле это" autoFocus={acts.length === 1} value={to} disabled={busy} onChange={(event) => setTo(event.target.value)}>

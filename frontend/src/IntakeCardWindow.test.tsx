@@ -395,29 +395,45 @@ const NOTE = { id: "c1", version: 1, from: "КБ2", to: "КБ5", from_grn: "FRX.
   reason: "приняли КБ5 как КБ2", actor: "Руководитель", created_at: "2026-12-22T14:10:00+03:00", undone_at: null, undone_by: "", undo_reason: "" };
 const fixButtons = () => screen.queryAllByRole("button", { name: /^Исправить позицию/ });
 
-it("«Исправить позицию…» в строке отгруженной — только у руководителя и только когда известны акты строки", () => {
-  render(<ShipHost value={shipment({ status: "Закрыта", lines: [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ3", lots: [{ grn: "ГП.26.1", quantity: "5", act_id: null }] })] })} />);
-  expect(fixButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Исправить позицию КБ2"]);  // без акта исправлять нечего
-  expect(screen.getByRole("columnheader", { name: "Действия" })).toBeInTheDocument();
+const openFixFromMenu = () => { openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "Исправить позицию…" })); };
+const optionsOf = (box: HTMLElement) => within(box).getAllByRole("option").map((option) => option.textContent?.replace(/\u00a0/g, " "));
+
+it("«Исправить позицию…» — пункт «⋯» отправки у руководителя; в строках ссылки нет, лишней колонки тоже", () => {
+  render(<ShipHost value={shipment({ status: "Закрыта", lines: [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ3" })] })} />);
+  openMenu();
+  expect(menuItems()?.slice(-2)).toEqual(["Исправить позицию…", "Откатить отгрузку…"]);
+  expect(fixButtons()).toEqual([]);
+  expect(screen.queryByRole("columnheader", { name: "Действия" })).toBeNull();
   for (const [value, rights] of [
     [shipment({ lines: [line({ lots: LOTS })] }), { ...FULL, canRollback: false }],
     [shipment({ lines: [line({ lots: LOTS })] }), { ...FULL, viewing: true }],
     [shipment({ lines: [line()] }), FULL],  // старый сервер: без `lots`
+    [shipment({ lines: [line({ lots: [{ grn: "ГП.26.1", quantity: "5", act_id: null }] })] }), FULL],  // без акта исправлять нечего
     [shipment({ status: "Отменена", lines: [line({ lots: LOTS })] }), FULL],
   ] as const) {
     cleanup();
     render(<ShipHost value={value} rights={rights} />);
-    expect(fixButtons()).toEqual([]);
-    expect(screen.queryByRole("columnheader", { name: "Действия" })).toBeNull();
+    openMenuIfAny();
+    expect(menuItems()).not.toContain("Исправить позицию…");
   }
 });
 
-it("окно исправления открывается с актами строки на месте карточки; закрыли — карточка снова на месте", async () => {
-  render(<ShipHost value={shipment({ status: "Закрыта", lines: [line({ lots: LOTS })] })} />);
-  fireEvent.click(fixButtons()[0]);
-  const fix = await screen.findByRole("dialog", { name: "Исправить позицию 900К.1 КБ2" });
-  expect(within(fix).getAllByRole("option").map((option) => option.textContent?.replace(/\u00a0/g, " "))).toEqual(["выберите акт", "FRX.26.000002 · 2 шт", "FRX.26.000009 · 13 шт"]);
-  expect(screen.queryByRole("button", { name: /^Ещё действия: / })).toBeNull();  // карточка спрятана: окно на её месте
+it("в строке «Исправить позицию…» — только у КБ, которые уже исправляли", () => {
+  const lines = [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ5", lots: [{ grn: "FRX.26.000018", quantity: "13", act_id: "a3" }] }), line({ id: "l3", item_index: "КБ3", lots: [{ grn: "FRX.26.000020", quantity: "5", act_id: "a4" }] })];
+  render(<ShipHost value={shipment({ status: "Закрыта", lines, corrections: [NOTE] })} />);
+  expect(fixButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Исправить позицию КБ2", "Исправить позицию КБ5"]);
+  fireEvent.click(fixButtons()[1]);
+  expect(screen.getByRole("dialog", { name: "Исправить позицию 900К.1 КБ5" })).toBeInTheDocument();
+});
+
+it("из «⋯» окно открывается на месте карточки без выбранной позиции, акт двух строк — один раз; закрыли — карточка снова на месте", () => {
+  const shared = { grn: "FRX.26.000030", quantity: "4", act_id: "a5" };
+  render(<ShipHost value={shipment({ status: "Закрыта", pl_number: "PL900К.1-1", lines: [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ3", lots: [shared] }), line({ id: "l3", item_index: "КБ3", lots: [{ ...shared, quantity: "3" }] })] })} />);
+  openFixFromMenu();
+  const fix = screen.getByRole("dialog", { name: "Исправить позицию PL900К.1-1" });
+  expect(optionsOf(fix)).toEqual(["выберите позицию", "КБ2 · FRX.26.000002 · 2 шт", "КБ2 · FRX.26.000009 · 13 шт", "КБ3 · FRX.26.000030 · 7 шт"]);
+  expect(within(fix).getByRole("combobox")).toHaveValue("");
+  expect(screen.queryByRole("button", { name: /^Ещё действия: / })).toBeNull();
   fireEvent.click(within(fix).getByRole("button", { name: "Закрыть окно" }));
   expect(screen.queryByRole("dialog", { name: /^Исправить позицию/ })).toBeNull();
   expect(screen.getByRole("button", { name: /^Ещё действия: / })).toBeInTheDocument();

@@ -76,9 +76,10 @@ const box = (number: number) => screen.getByRole<HTMLInputElement>("textbox", { 
 const go = () => screen.getByRole<HTMLButtonElement>("button", { name: /^Исправ/ });
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
-function open(acts = [{ grn: ACT, quantity: "58" }]) {
+const fixAct = (grn: string, quantity: string, item = "КБ7") => ({ grn, quantity, unit: "шт", item });
+function open(acts = [fixAct(ACT, "58")]) {
   const close = vi.fn(), onDone = vi.fn();
-  render(<ItemCorrectionWindow title="900К.2 КБ7" unit="шт" acts={acts} close={close} onDone={onDone} />);
+  render(<ItemCorrectionWindow title="900К.2 КБ7" acts={acts} close={close} onDone={onDone} />);
   return { close, onDone };
 }
 async function ready() {
@@ -259,7 +260,7 @@ it("акт исправить нельзя — причина словами, б
 
 it("в строке несколько актов: выбирают явно, у каждого — день приёмки; день не пришёл — номер и штуки; другой акт — всё сначала", async () => {
   window_ = () => calls.at(-1)?.url.endsWith("FRX.26.000002") ? json({ detail: "Акт приёмки не найден" }, 404) : json(seen());
-  open([{ grn: "FRX.26.000002", quantity: "2" }, { grn: ACT, quantity: "58" }]);
+  open([fixAct("FRX.26.000002", "2"), fixAct(ACT, "58")]);
   const act = screen.getByRole("combobox", { name: "Акт приёмки" });
   const options = () => within(act).getAllByRole("option").map((option) => plain(option.textContent));
   expect(options()).toEqual(["выберите акт", "FRX.26.000002 · 2 шт", `${ACT} · 58 шт`]);
@@ -276,6 +277,20 @@ it("в строке несколько актов: выбирают явно, у
   type(act, "FRX.26.000002");
   expect(screen.queryByRole("table")).toBeNull();
   expect(await kb()).toHaveValue("");
+});
+
+it("из «⋯» отправки: позиция не выбрана, КБ в списке первой; день — только там, где у КБ приёмок несколько", async () => {
+  open([fixAct("FRX.26.000001", "2", "КБ5"), fixAct("FRX.26.000002", "2"), fixAct(ACT, "58")]);
+  const act = screen.getByRole("combobox", { name: "Позиция и акт приёмки" });
+  await waitFor(() => expect(within(act).getAllByRole("option").map((option) => plain(option.textContent))).toEqual([
+    "выберите позицию", "КБ5 · FRX.26.000001 · 2 шт", "КБ7 · 15.12.2026 · FRX.26.000002 · 2 шт", `КБ7 · 15.12.2026 · ${ACT} · 58 шт`]));
+  expect(calls.map((call) => call.url)).toEqual(["/api/shipping/item-corrections?grn=FRX.26.000002", `/api/shipping/item-corrections?grn=${ACT}`]);
+  expect(act).toHaveValue("");
+  expect(screen.getByText("Выберите позицию, в которой ошибка")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Исправить/ })).toBeNull();
+  type(act, ACT);
+  type(await kb(), KB5.good_id);
+  await waitFor(() => expect(plain(go().textContent)).toBe("Исправить 58 шт: КБ7 → КБ5"));
 });
 
 it("закрыть с набранным — вопрос «Уйти без сохранения?»; нетронутое окно закрывается сразу", async () => {
