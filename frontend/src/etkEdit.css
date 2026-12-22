@@ -21,7 +21,7 @@
 
 /* Вопрос «Выйти без сохранения?» — подтверждение поверх окна правки: отказ от правки слева красным, «Вернуться» справа. */
 .page-window > .tc-ask { padding: 18px; }
-.tc-ask h2 { margin: 0 0 6px; padding: 0; font-size: 16px; }
+.page-window > .tc-ask > h2:first-child { margin: 0 0 6px; padding: 0; font-size: 16px; } /* заголовок, текст и кнопки — от одного края */
 .tc-ask p { margin: 0 0 16px; color: var(--muted-foreground); }
 .tc-ask-foot { display: flex; justify-content: flex-end; gap: 10px; }
 .tc-ask-foot .tc-ask-drop { margin-right: auto; }
