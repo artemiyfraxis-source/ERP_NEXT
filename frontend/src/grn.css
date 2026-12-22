@@ -4,9 +4,7 @@
 .grn-fields .check-field { flex-direction: row; align-items: center; gap: 8px; min-height: 36px; border: 0; border-radius: 0; padding: 0; }
 .grn-fields .check-field input { width: auto; }
 .grn-fields .error-banner, .grn-fields .warning-inline { grid-column: 1 / -1; }
-.grn-line { padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.grn-line-title { font-size: 13px; font-weight: 500; }
-.grn-line .grn-fields, .receiving-card .grn-fields { max-width: 1160px; }
+.rcv-common-grn .grn-fields, .rcv-table .grn-fields { max-width: 1160px; }
 .grn-form-metadata { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 8px 0; }
 .grn-form-metadata input { min-width: 0; width: 100%; }
 .grn-owner-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 12px; padding: 0 16px; }
