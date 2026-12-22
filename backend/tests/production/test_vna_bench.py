@@ -73,7 +73,9 @@ def test_fit_screen_adds_hidden_traces_clips_lines_and_drops_markers_outside_the
 
 @pytest.mark.parametrize("calibrated,expected", [
     (None, "Нет действующей калибровки"), (NOW - timedelta(hours=4, seconds=1), "Калибровка старше 4 часов"),
-    (NOW + timedelta(minutes=1), "Калибровка старше 4 часов"), (NOW - timedelta(hours=3, minutes=59), "")])
+    # The completing request began a moment after the one that reads it: an overlap, not a clock set back (22.12.2026).
+    (NOW + timedelta(seconds=5), ""), (NOW + timedelta(minutes=1), ""),
+    (NOW + timedelta(minutes=2), "Калибровка старше 4 часов"), (NOW - timedelta(hours=3, minutes=59), "")])
 def test_calibration_lasts_four_hours(calibrated, expected):
     assert bench.calibration_refusal(calibrated, NOW).startswith(expected)
     if calibrated is not None:   # SQLite returns the moment without its zone

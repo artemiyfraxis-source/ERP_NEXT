@@ -1,0 +1,364 @@
+"""A slow or failed instrument command never costs the calibration (СИ.002, 22.12.2026).
+
+Five commands of that day failed with «ВАЦ: The operation has timed out.»: the agent's own request to ERP got no answer
+within 10 s, before any call to the instrument. Two of them were the screen of the next СИ — the operator was left with
+«Повторить» and «Восстановить», pressed the second one and the 09:33 calibration was gone. These tests replay that day
+against the stub agent and hold the rules that came out of it (`production/vna_failures.py`).
+"""
+
+from datetime import timedelta
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+
+from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
+from tests.workflows.test_vna_bench_api import (_events, calibrate, capture, control_heartbeat, env, matings, measure,  # noqa: F401
+                                                post, production_api, session_path, state, tokens_api)
+
+TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
+NOT_SENT = ("ВАЦ: ERP не ответил агенту (3 попытки по 8 с) — команда на прибор не отправлялась\n"
+            "The operation has timed out.")         # agent 2.16.0 after its own attempts
+HUNG = ("ВАЦ не ответил за 120 с на «apply_screen» (последний вызов COM: set DISPlay.WINDow(1).SPLit); результат неизвестен — "
+        "нажмите «Повторить»: ERP перечитает прибор и, если калибровка цела, повторит шаг. Проверьте S2VNA")
+
+
+def fail(env, op, error, times=None):  # noqa: F811
+    """The next `times` answers on `op` are this error (None — every one)."""
+    stub, answer = env["stub"], type(env["stub"]).answer
+    left = {"n": times}
+
+    def answers(command):
+        if command["op"] == op and left["n"] != 0:
+            if left["n"] is not None:
+                left["n"] -= 1
+            return dict(session_id=command["session_id"], expected_version=command["expected_version"],
+                        expected_step=command["expected_step"], error=error,
+                        **({"backup_saved": False} if op == "prepare" else {}))
+        return answer(stub, command)
+    stub.answer = answers
+
+
+def heal(env):  # noqa: F811
+    env["stub"].__dict__.pop("answer", None)
+
+
+def commands(env, *ops):  # noqa: F811
+    with env["sessions"]() as session:
+        rows = session.scalars(select(VnaCommandRow).order_by(VnaCommandRow.created_at, VnaCommandRow.expected_version))
+        return [(row.op, row.status) for row in rows if not ops or row.op in ops]
+
+
+def calibration_id(env):  # noqa: F811
+    with env["sessions"]() as session:
+        return session.scalar(select(VnaSessionRow.calibration_check_id).order_by(VnaSessionRow.created_at.desc()))
+
+
+def dut(env):  # noqa: F811
+    return dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
+
+
+def preview(env, view, target=None):  # noqa: F811
+    return post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": target or dut(env)})
+
+
+# ---- the incident ----------------------------------------------------------------------------------------------------
+
+def test_the_lost_calibration_of_22_12_replayed(env):  # noqa: F811
+    """10:18: the operator picks the next СИ, its screen times out again and again. The calibration stays, nothing is
+    aborted, and once the connection is back the item is simply measured in the same session."""
+    view = calibrate(env)
+    kept = calibration_id(env)
+    fail(env, "apply_screen", TIMED_OUT)
+    preview(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"] is not None and view["calibration"]["valid"], view["session"]
+    assert "abort" not in [op for op, _ in commands(env)]
+    assert view["session"]["can_retry"] is True
+    # Not «The operation has timed out»: what happened and what to do, the raw text one level down.
+    shown = view["session"]["failure"]
+    assert "timed out" not in shown["text"] and "timed out" not in view["session"]["error"]
+    assert "не дошла до ВАЦ" in shown["text"] and "калибровка" in shown["text"].lower() and "«Повторить»" in shown["text"]
+    assert "The operation has timed out" in shown["detail"]
+    heal(env)
+    measure(env, view)   # no «Повторить» first: the screen that never came does not stand in the way
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["items"][0]["verdict"]["code"] == "pass" and view["session"]["state"] == "ready"
+    assert calibration_id(env) == kept
+
+
+def test_an_old_agents_unsent_command_is_issued_again_by_the_server(env):  # noqa: F811
+    """Agent 2.15.2 asks ERP once; until it is updated the server sends the same command again — at most twice."""
+    view = calibrate(env)
+    fail(env, "apply_screen", TIMED_OUT, times=2)
+    preview(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and not view["session"]["error"], view["session"]
+    assert commands(env, "apply_screen") == [("apply_screen", "failed"), ("apply_screen", "failed"), ("apply_screen", "done")]
+    # A third failure in a row is shown instead of hammering the instrument's PC.
+    fail(env, "apply_screen", TIMED_OUT)
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert commands(env, "apply_screen")[-3:] == [("apply_screen", "failed")] * 3
+    assert view["session"]["can_retry"] is True and view["calibration"]["valid"]
+
+
+@pytest.mark.parametrize("op", ["prepare", "apply_profile", "begin_calibration", "acm_calibrate", "save_calibration", "device_status",
+                                "apply_screen", "capture", "release", "abort", "restore"])
+def test_every_unsent_command_is_issued_again(env, op):  # noqa: F811
+    """09:29 begin_calibration, 09:31 restore, 10:19 prepare: whatever the command, it never reached the instrument."""
+    if op == "prepare":
+        fail(env, op, TIMED_OUT, times=2)
+    if op == "apply_profile":
+        fail(env, op, TIMED_OUT, times=2)
+    if op in ("begin_calibration", "acm_calibrate", "save_calibration", "device_status"):
+        fail(env, op, TIMED_OUT, times=2)
+    view = calibrate(env)
+    if op in ("apply_screen", "capture"):
+        fail(env, op, TIMED_OUT, times=2)
+        measure(env, view)
+        env["stub"].drive()
+        assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    if op == "release":
+        fail(env, op, TIMED_OUT, times=2)
+        post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+        assert state(env)["session"] is None
+    if op in ("abort", "restore"):
+        fail(env, op, TIMED_OUT, times=2)
+        post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+        env["stub"].drive()
+        assert state(env)["session"] is None
+    assert [status for _, status in commands(env, op)][:3] == ["failed", "failed", "done"]
+
+
+def test_the_new_agents_final_answer_is_not_issued_again(env):  # noqa: F811
+    """Agent 2.16.0 has made its attempts itself: its answer goes straight to «Повторить»."""
+    view = calibrate(env)
+    fail(env, "apply_screen", NOT_SENT)
+    preview(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert commands(env, "apply_screen") == [("apply_screen", "failed")] and view["session"]["can_retry"]
+    assert view["session"]["failure"]["detail"] == "The operation has timed out."
+    heal(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
+    # Nothing happened on the instrument, so nothing is read again: the very same step, once more.
+    assert commands(env, "device_status", "apply_screen")[-2:] == [("apply_screen", "failed"), ("apply_screen", "done")]
+
+
+# ---- the ways a failure used to cost the calibration ---------------------------------------------------------------------
+
+def test_a_retry_whose_own_reading_fails_can_be_retried(env):  # noqa: F811
+    """«Повторить» first reads the device; when THAT command failed only the stop was left — and with it the calibration."""
+    view = calibrate(env)
+    fail(env, "apply_screen", HUNG, times=1)
+    preview(env, view)
+    env["stub"].drive()
+    fail(env, "device_status", NOT_SENT)
+    view = state(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["can_retry"] is True and view["calibration"]["valid"]
+    heal(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
+    assert commands(env, "apply_screen")[-1] == ("apply_screen", "done")
+
+
+@pytest.mark.parametrize("error", [NOT_SENT, HUNG, "ВАЦ: прибор не принял шкалу графика 1"])
+@pytest.mark.parametrize("action", ["measure", "preview", "close", "recalibrate"])
+def test_a_failed_screen_blocks_nothing(env, error, action):  # noqa: F811
+    """The screen decorates the instrument: whatever became of it, the operator measures, picks another item,
+    recalibrates or closes the session — without a stop that erases the calibration."""
+    view = calibrate(env)
+    kept = calibration_id(env)
+    fail(env, "apply_screen", error, times=1)
+    preview(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["calibration"]["valid"]
+    if action == "measure":
+        measure(env, view)
+        env["stub"].drive()
+        assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass" and calibration_id(env) == kept
+    elif action == "preview":
+        preview(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+        env["stub"].drive()
+        assert state(env)["session"]["state"] == "ready" and calibration_id(env) == kept
+    elif action == "recalibrate":
+        post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+        assert state(env)["calibration"]["valid"] and calibration_id(env) != kept
+    else:
+        post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+        with env["sessions"]() as session:   # the agent refuses `release` with a hash it never put on the instrument
+            release = session.scalar(select(VnaCommandRow).where(VnaCommandRow.op == "release"))
+            assert release.args["screen_hash"] is None
+        env["stub"].drive()
+        assert state(env)["session"] is None
+    assert "abort" not in [op for op, _ in commands(env)]
+
+
+def test_a_screen_s2vna_refuses_does_not_stop_the_measurement(env):  # noqa: F811
+    """A known refusal (S2VNA did not take a limit line): ERP judges the raw sweep, which needs the traces only — the
+    item goes on with a plain screen, the adapters still taken off on the instrument."""
+    view = calibrate(env)
+    refused = []
+
+    def answers(command, answer=type(env["stub"]).answer):
+        if command["op"] == "apply_screen" and any(t["limits"] for t in command["args"]["screen"]["traces"]):
+            refused.append(command["args"])
+            return dict(session_id=command["session_id"], expected_version=command["expected_version"],
+                        expected_step=command["expected_step"],
+                        error="ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA")
+        return answer(env["stub"], command)
+    env["stub"].answer = answers
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    item = view["session"]["items"][0]
+    assert len(refused) == 1 and item["verdict"]["code"] == "pass" and view["session"]["state"] == "ready", view["session"]
+    assert "простом экране" in view["session"]["screen_note"]
+    with env["sessions"]() as session:
+        applied = session.scalars(select(VnaCommandRow).where(VnaCommandRow.op == "apply_screen", VnaCommandRow.status == "done")).all()
+        swept = session.scalar(select(VnaCommandRow).where(VnaCommandRow.op == "capture"))
+        assert applied[-1].args["deembed"] == refused[0]["deembed"]
+        assert swept.args["screen_hash"] == applied[-1].args["screen_hash"]
+
+
+def test_an_unknown_state_of_the_instrument_refuses_the_sweep_in_words(env):  # noqa: F811
+    """The agent was stopped inside S2VNA: nobody knows whether the fixture simulator (the adapters' correction) is on."""
+    view = calibrate(env)
+    fail(env, "apply_screen", HUNG, times=1)
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert commands(env, "capture") == [] and view["session"]["can_retry"] and view["calibration"]["valid"]
+    assert "Неизвестно" in view["session"]["failure"]["text"] and "поправка на переходы" in view["session"]["failure"]["text"]
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+
+
+@pytest.mark.parametrize("op", ["begin_calibration", "acm_calibrate"])
+def test_a_refused_calibration_leaves_the_session_open(env, op):  # noqa: F811
+    """21.12: «АКМ не подключён к USB» ended the whole session. Now the reason is shown and «Откалибровать» works."""
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)
+    fail(env, op, "ВАЦ: АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»", times=1)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and not view["calibration"]["valid"]
+    text = view["session"]["failure"]["text"]
+    assert "АКМ не подключён к USB" in text and "Восстановить" not in text
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["calibration"]["valid"] and state(env)["session"]["failure"] is None
+
+
+def test_a_recalibration_that_never_began_keeps_the_valid_calibration(env):  # noqa: F811
+    view = calibrate(env)
+    kept = calibration_id(env)
+    fail(env, "begin_calibration", "ВАЦ: АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»")
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["calibration"]["valid"] and calibration_id(env) == kept
+    assert [(s["key"], s["status"]) for s in view["session"]["steps"]] == [("calibration", "passed")]
+    measure(env, view)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+
+
+def test_after_a_stop_the_old_step_is_never_repeated(env):  # noqa: F811
+    """`restore` loads the state saved BEFORE the session, with its own calibration: S2VNA then says «Кор» for a
+    calibration ERP knows nothing about. A restore that failed after loading must not offer «Повторить» of the item."""
+    view = calibrate(env)
+    fail(env, "apply_screen", HUNG, times=1)
+    preview(env, view)
+    env["stub"].drive()
+    view = state(env)
+    fail(env, "restore", "ВАЦ: проверка чтением не совпала: восстановленное состояние и назначения набора")
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"] is False
+    assert post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]["code"] == "stale"
+    assert post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": dut(env)},
+                expect=409)["detail"]["code"] == "recovery_required"
+
+
+def test_an_unsent_sweep_counts_no_mating(env):  # noqa: F811
+    """10.7: a lost sweep mated its connectors; one that never reached the instrument is the same connection still."""
+    view = calibrate(env)
+    fail(env, "capture", NOT_SENT, times=1)
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the calibration and the one real sweep
+
+
+# ---- stopping a calibrated session ----------------------------------------------------------------------------------------
+
+def test_a_stop_that_costs_the_calibration_is_confirmed(env):  # noqa: F811
+    view = calibrate(env)
+    refused = post(env, session_path(view, "/abort"), {"version": view["session"]["version"]}, expect=409)["detail"]
+    assert refused["code"] == "calibration_loss" and "будет стёрта" in refused["message"]
+    assert view["calibration"]["calibrated_at"][11:16] in refused["message"] or "калибровка" in refused["message"].lower()
+    assert state(env)["session"]["state"] == "ready" and state(env)["calibration"]["valid"]
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    env["stub"].drive()
+    assert state(env)["session"] is None
+
+
+def test_a_stop_without_a_valid_calibration_needs_no_confirmation(env):  # noqa: F811
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"] is None
+    view = calibrate(env)
+    env["clock"].now += timedelta(hours=4, minutes=1)   # expired: there is nothing to lose
+    control_heartbeat(env["agent"])
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+
+
+# ---- the clock ----------------------------------------------------------------------------------------------------------
+
+def test_a_calibration_finished_while_the_state_was_being_read_is_valid(env):  # noqa: F811
+    """`calibrated_at` is the start of the request that completed it: a state read that began a moment earlier saw a
+    negative age and called a fresh calibration invalid."""
+    calibrate(env)
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        row.calibrated_at = env["clock"].now + timedelta(seconds=3)
+        session.commit()
+    assert state(env)["calibration"]["valid"]
+    with env["sessions"]() as session:   # a clock set back by an hour is still refused
+        row = session.get(VnaSessionRow, UUID(state(env)["session"]["id"]))
+        row.calibrated_at = env["clock"].now + timedelta(hours=1)
+        session.commit()
+    assert not state(env)["calibration"]["valid"]
+
+
+def test_the_stop_by_an_admin_is_still_journaled_once(env):  # noqa: F811
+    view = calibrate(env)
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]}, expect=409)
+    assert _events(env, "production.vna_bench_session_stopped_by_admin") == 0

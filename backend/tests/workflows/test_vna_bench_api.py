@@ -1087,7 +1087,7 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
 
 def test_abort_returns_the_device_and_frees_the_lease(env):
     view = calibrate(env)
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     assert state(env)["session"] is None
     with env["sessions"]() as session:
@@ -1108,7 +1108,7 @@ def test_state_poll_turns_a_lost_claimed_command_into_recovery(env):
     view, command = _claimed_and_lost(env)
     after = state(env)
     assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
-    assert "Ответ ВАЦ потерян" in after["session"]["error"]
+    assert "ВАЦ не ответил вовремя" in after["session"]["error"] and after["session"]["can_retry"] is True
     with env["sessions"]() as session:
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
 
@@ -1125,7 +1125,7 @@ def test_a_lost_command_of_a_session_that_moved_on_still_ends_in_recovery(env):
     assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
     with env["sessions"]() as session:
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
-    post(env, session_path(after, "/abort"), {"version": after["session"]["version"]})   # the way out is open
+    post(env, session_path(after, "/abort"), {"version": after["session"]["version"], "drop_calibration": True})   # the way out is open
 
 
 def test_state_poll_survives_a_busy_lock_during_expiry(env, monkeypatch):
@@ -1169,7 +1169,7 @@ def test_a_failing_restore_is_closed_without_restoring_by_an_admin(env):
     view = _stuck(env, calibrate(env))
     assert view["session"]["can_release_unrestored"] is True
     env["stub"].errors["restore"] = "ВАЦ: проверка чтением не совпала: восстановленное состояние и назначения набора"
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and "проверка чтением" in view["session"]["error"]
@@ -1215,8 +1215,8 @@ def test_an_admin_recovers_someone_elses_stuck_session_once(env):
     view = _stuck(env, calibrate(env), operator_id=uuid4())
     assert view["session"]["owned"] is False and view["session"]["can_recover"] is True
     version = view["session"]["version"]
-    post(env, session_path(view, "/abort"), {"version": version})
-    refused = post(env, session_path(view, "/abort"), {"version": version}, expect=409)
+    post(env, session_path(view, "/abort"), {"version": version, "drop_calibration": True})
+    refused = post(env, session_path(view, "/abort"), {"version": version, "drop_calibration": True}, expect=409)
     assert refused["detail"]["code"] == "stale"
     assert _events(env, "production.vna_bench_session_stopped_by_admin") == 1
     env["stub"].drive()
@@ -1236,7 +1236,7 @@ def _vna_gone(env, *, minutes=11, version="2.15.0"):
 def _stopped(env):
     """A calibrated session stopped by «Прервать»: `aborting`, its abort queued and never taken."""
     view = calibrate(env)
-    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     assert view["session"]["state"] == "aborting" and view["session"]["command"]["state"] == "queued"
     return view
 
@@ -1379,7 +1379,7 @@ def test_restored_locally_checks_the_session_serial_and_is_idempotent(env):
     view = calibrate(env)
     session_id = view["session"]["id"]
     assert _restored_locally(env, session_id).status_code == 409   # an open session was never closed without its VNA
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     _vna_gone(env)
     _close_without_vna(env, state(env))
     assert _restored_locally(env, session_id, serial="other").status_code == 409
@@ -1469,10 +1469,10 @@ def test_a_lost_device_answer_is_recovered_from_the_card(env):
     assert view["session"]["state"] == "recovery_required" and view["session"]["command"] is None
     # Any other action — and a new session — names the way out instead of a generic «занят».
     refused = post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]}, expect=409)
-    assert refused["detail"]["code"] == "recovery_required" and "Восстановить" in refused["detail"]["message"]
+    assert refused["detail"]["code"] == "recovery_required" and "«Прервать сеанс" in refused["detail"]["message"]
     refused = post(env, "/sessions", expect=409)
     assert refused["detail"]["code"] == "recovery_required"
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     assert state(env)["session"] is None
     assert post(env, "/sessions")["session"]["status"] == "open"

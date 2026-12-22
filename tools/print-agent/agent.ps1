@@ -42,6 +42,13 @@
  запущенная перед опросом, не успевала, серийный номер не уходил, снова 409. Теперь, пока сеанс держит ПК, опрос берёт наблюдение
  не старше 120 с (как отчёт серверу), отказ сервера не растягивает паузу (растягивает только сбой сети), а первое наблюдение
  включённого ВАЦ после перерыва сразу уходит отчётом серверу.
+ ВАЦ, команда не зависит от нового соединения (2.16.0, 22.12.2026): пять команд СИ.002 подряд ответили «The operation has timed out.» —
+ до прибора они не дошли: процесс каждой команды открывал своё соединение с ERP, чтобы проверить сеанс, и ждал его 10 с с одной
+ попытки. Теперь сеанс проверяет сам агент по уже открытому соединению и передаёт проверку процессу; своё соединение процесс
+ открывает, только если проверки нет, — три попытки. Ответ серверу говорит по-русски, что команда на прибор не отправлялась.
+ S2VNA, занятая своим окном, спрашивается ещё дважды (экран, чтение прибора, профиль, подготовка, возврат настроек). Квитанция
+ остановки сообщает, осталась ли калибровка на приборе, — раньше всегда «стёрта». По запросу ERP калибровка АКМ сохраняется в файл и
+ возвращается в новом сеансе с проверкой каждого коэффициента («Продолжить с калибровкой»; пока выключено на сервере).
 #>
 [CmdletBinding()]
 param(
@@ -66,7 +73,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.15.2'
+$script:AgentVersion = '2.16.0'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3456,7 +3463,7 @@ function Get-S2Correction {
     if ($found.Count -ne @($Traces).Count) { throw 'ВАЦ: требуемые трассы отсутствуют' }
     return $found
 }
-$script:AcmNotOnUsb = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»'
+$script:AcmNotOnUsb = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Откалибровать АКМ»'
 function ConvertFrom-S2AcmInfo {
     param([string]$Info)
     # 2.13.6 (СИ.002, 01.12): S2VNA answers ECAL.INFormation with nothing (or no single module row) when no ACM is on
@@ -4092,7 +4099,7 @@ function Save-VnaDeembedDownload {
     param([string]$Base, [string]$AuthToken, [string]$SessionId, [string]$Sha256, [string]$OutFile)
     $headers = @{ Authorization = "Bearer $AuthToken"; 'X-Agent-Machine-Id' = (Get-MachineId) }
     Invoke-WebRequest -UseBasicParsing -Method Get -Uri ($Base + '/api/stock/vna/sessions/' + $SessionId + '/deembed/' + $Sha256) `
-        -Headers $headers -TimeoutSec 30 -OutFile $OutFile | Out-Null
+        -Headers $headers -TimeoutSec 15 -OutFile $OutFile | Out-Null
 }
 $script:VnaDeembedNote = ''
 function Save-VnaDeembedFiles {
@@ -4109,7 +4116,13 @@ function Save-VnaDeembedFiles {
         $path = Get-VnaDeembedPath ([string]$port.sha256)
         $temporary = $path + '.download'
         try {
-            Save-VnaDeembedDownload $Base $AuthToken ([string]$Command.session_id) ([string]$port.sha256) $temporary
+            # 2.16.0: two connections of 15 s instead of one of 30 s (the same time in all): a connection that does not open is
+            # not opened by waiting for it.
+            try { Save-VnaDeembedDownload $Base $AuthToken ([string]$Command.session_id) ([string]$port.sha256) $temporary }
+            catch {
+                if (-not (Test-VnaErpTransient $_.Exception)) { throw }
+                Save-VnaDeembedDownload $Base $AuthToken ([string]$Command.session_id) ([string]$port.sha256) $temporary
+            }
             $size = (Get-Item -LiteralPath $temporary).Length
             if ($size -gt $script:VnaDeembedMaxBytes) { throw 'файл поправки больше 2 МиБ' }
             $hash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -4217,7 +4230,14 @@ function Repair-S2Deembed {
     param($Scpi, $Owner, [string]$OwnerPath)
     # Review #1112: ERP's de-embedding changed on S2VNA (by hand, or half set) is taken back instead of blocking the
     # item: ERP judges the raw sweep anyway. → the reason, or '' when nothing was wrong.
-    if (-not $Owner -or -not $Owner.deembed -or (Test-S2Deembed $Scpi $Owner)) { return '' }
+    if (-not $Owner) { return '' }
+    # 2.16.0: an apply_screen stopped after its first write leaves the «before» state and no record of what is on. With the
+    # simulator on, every later screen and sweep was refused — until a stop erased the calibration. Now it is taken back.
+    if (-not $Owner.deembed -and $Owner.fsim_before -and (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).STATe"))) {
+        $null = Clear-S2Deembed $Scpi $Owner $OwnerPath
+        return 'прошлая установка поправки на переходы в S2VNA прервалась — поправка выключена'
+    }
+    if (-not $Owner.deembed -or (Test-S2Deembed $Scpi $Owner)) { return '' }
     $null = Clear-S2Deembed $Scpi $Owner $OwnerPath
     return 'поправка на переходы в S2VNA была изменена на приборе — выключена'
 }
@@ -4531,14 +4551,78 @@ function Get-VnaControlCapability {
     return New-VnaControlAdvert $methods
 }
 function Invoke-VnaSessionApi {
-    param([string]$Base, [string]$AuthToken, [string]$Path, $Body, [string]$Method = 'Get')
+    param([string]$Base, [string]$AuthToken, [string]$Path, $Body, [string]$Method = 'Get', [int]$TimeoutSec = 10)
     $headers = @{ Authorization = "Bearer $AuthToken"; 'X-Agent-Machine-Id' = (Get-MachineId) }
-    $parameters = @{ Method = $Method; Uri = $Base + $Path; Headers = $headers; TimeoutSec = 10 }
+    $parameters = @{ Method = $Method; Uri = $Base + $Path; Headers = $headers; TimeoutSec = $TimeoutSec }
     if ($null -ne $Body) {
         $parameters.ContentType = 'application/json; charset=utf-8'
         $parameters.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Depth 70 -Compress))
     }
     return Invoke-RestMethod @parameters
+}
+# 2.16.0 (СИ.002, 22.12.2026). Every command runs in a new process, and that process used to open its OWN connection to ERP
+# for the lease check: one attempt, 10 s. Over the shop's public address a new connection takes 0,65 s (half of them), 3,2 s
+# (one of ten), 5,4 s (the slowest of 40 measured) — and on that day five of 25 did not open in 10 s, while the agent's open
+# connection kept answering the very same request. So the parent makes the check on its open connection right before it
+# starts the process and hands the answer over (it also repeats it every 2 s and stops the process when the lease is lost).
+# The process asks by itself only when that answer is missing or old: 8 s an attempt (half as long again as the slowest one
+# measured), three attempts, 1 s and 2 s apart — 27 s at worst, and the COM work still fits the 45 s of a settings command.
+$script:VnaLeaseMaxAgeSec = 15
+$script:VnaLeaseTimeoutSec = 8
+$script:VnaLeaseAttempts = 3
+$script:VnaUnsentMark = 'команда на прибор не отправлялась'   # ERP knows a command the instrument never saw by these words
+function Test-VnaErpTransient {
+    param($Exception)
+    # No answer at all, or a gateway without its server (an ERP update): worth another connection. 4xx is ERP's answer.
+    for ($cause = $Exception; $cause; $cause = $cause.InnerException) {
+        if ($cause -is [Net.WebException]) { return (Get-ErpStatusCode $cause) -in @(0, 500, 502, 503, 504) }
+    }
+    return $false
+}
+function Get-VnaCommandStatus {
+    param([string]$Base, [string]$AuthToken, $Command, $Lease)
+    if ($Lease -and $Lease.status -and $Lease.command_id -ceq $Command.command_id) {
+        $age = ([DateTime]::UtcNow - [DateTime]::Parse($Lease.at).ToUniversalTime()).TotalSeconds
+        if ($age -ge 0 -and $age -le $script:VnaLeaseMaxAgeSec) { return $Lease.status }
+    }
+    for ($attempt = 1; ; $attempt++) {
+        try { return (Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $Command.session_id) -TimeoutSec $script:VnaLeaseTimeoutSec) }
+        catch {
+            if (-not (Test-VnaErpTransient $_.Exception)) { throw }
+            Write-Log "ВАЦ: ERP не ответил на проверку сеанса перед «$($Command.op)» (попытка $attempt из $($script:VnaLeaseAttempts)): $($_.Exception.Message)"
+            if ($attempt -ge $script:VnaLeaseAttempts) {
+                throw "ВАЦ: ERP не ответил агенту ($attempt попытки по $($script:VnaLeaseTimeoutSec) с) — $($script:VnaUnsentMark)`n$($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds $attempt
+        }
+    }
+}
+# S2VNA rejects a COM call while it shows a window of its own or finishes a sweep: the call was not carried out.
+$script:S2BusyCodes = @(-2147418111, -2147417846)   # RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER
+$script:VnaRepeatableOps = @('device_status','apply_screen','apply_profile','prepare','restore')
+function Test-S2Busy {
+    param($Exception)
+    for ($cause = $Exception; $cause; $cause = $cause.InnerException) {
+        if ($cause -is [Runtime.InteropServices.COMException] -and $cause.ErrorCode -in $script:S2BusyCodes) { return $true }
+    }
+    return $false
+}
+function Invoke-S2CommandPatiently {
+    param($Application, $Command, $Status, [string]$OwnerPath, [hashtable]$Preparation, $Watch, [double]$UntilSec = 0)
+    # Only ops that write the same thing again, only while S2VNA says «busy», and never so late that the parent would stop
+    # the process in the middle of the last attempt. A refusal in words would be the same the next time.
+    for ($attempt = 1; ; $attempt++) {
+        $began = if ($Watch) { $Watch.Elapsed.TotalSeconds } else { 0 }
+        try { return (Invoke-S2Command $Application $Command $Status $OwnerPath -Preparation $Preparation) }
+        catch {
+            $now = if ($Watch) { $Watch.Elapsed.TotalSeconds } else { 0 }
+            if ($attempt -gt 2 -or [string]$Command.op -cnotin $script:VnaRepeatableOps -or -not (Test-S2Busy $_.Exception) -or
+                ([string]$Command.op -ceq 'prepare' -and (Test-Path -LiteralPath $OwnerPath)) -or
+                ($UntilSec -and $now + $attempt + ($now - $began) -gt $UntilSec)) { throw }
+            Write-Log "ВАЦ: S2VNA занята, «$($Command.op)» повторяется (попытка $attempt из 3): $($_.Exception.Message)"
+            Start-Sleep -Seconds $attempt
+        }
+    }
 }
 function Assert-VnaLease {
     param($Command, $Status)
@@ -4611,6 +4695,109 @@ function Restore-S2OwnerState {
     Invoke-S2KitFile $Scpi STORe ([int]$Owner.slot) $verifyKitPath
     if ((Get-FileHash -LiteralPath $verifyKitPath -Algorithm SHA256).Hash -cne $Owner.kit_hash) { throw 'ВАЦ: восстановленные определения набора не совпали' }
 }
+# ---------------------------------------------------------------- 2.16.0: калибровка сеанса в файле («Продолжить с калибровкой»)
+# S2VNA holds an ACM calibration in its memory only: `restore`, or another calibration, overwrote it for good (22.12.2026).
+# When ERP asks (`store` of save_calibration) the agent saves the channel state WITH the calibration — the CDST file `restore`
+# already relies on — and every error coefficient read back over COM (help-s2/senscorrcoef.html):
+#   SENSe<Ch>:CORRection:COEFficient[:DATA] <term>,<rcvport>,<srcport>   ES/ER/ED per port, EL/ET/EX per direction
+# A later session asks for it by the SHA-256 of both files (`calibration` of apply_profile). It counts only when the files, the
+# instrument, the grid and the ACM definition are the same, S2VNA says «Кор» on every graph, and every coefficient reads back as
+# it was saved. Anything else: correction off, the reason to ERP, a new calibration. ERP never takes the agent's «yes» alone:
+# it checks the hashes against the receipt of the calibration it accepted.
+$script:S2CalibrationTerms = @('ES 1 1','ER 1 1','ED 1 1','ES 2 2','ER 2 2','ED 2 2','EL 2 1','ET 2 1','EX 2 1','EL 1 2','ET 1 2','EX 1 2')
+$script:S2CoefficientTolerance = 1e-6   # the state file may round to single precision; a millionth is −120 dB
+$script:VnaCalibrationKeepDays = 3
+function Get-VnaCalibrationPath {
+    param([string]$SessionId, [string]$Extension)
+    $directory = Join-Path (Get-VnaControlRoot) 'calibrations'
+    [void][IO.Directory]::CreateDirectory($directory)
+    return Join-Path $directory (([guid]::Parse($SessionId)).ToString() + $Extension)
+}
+function Read-S2CalibrationTerm {
+    param($Scpi, [string]$Term, [int]$Receive, [int]$Source)
+    return $Scpi.SENSe(1).CORRection.COEFficient.DATA($Term, $Receive, $Source)
+}
+function Read-S2Coefficients {
+    param($Scpi, [int]$Points)
+    # Every term in one array, re/im per point. Isolation (EX) is not measured by every calibration: absent — zeros.
+    $all = New-Object 'Collections.Generic.List[double]'
+    foreach ($name in $script:S2CalibrationTerms) {
+        $term, $receive, $source = $name.Split(' ')
+        $values = $null
+        try { $values = [double[]]@(Read-S2CalibrationTerm $Scpi $term ([int]$receive) ([int]$source)) }
+        catch { if ($term -cne 'EX') { throw } }
+        if ($null -eq $values -or ($term -ceq 'EX' -and -not $values.Length)) { $values = New-Object double[] (2 * $Points) }
+        if ($values.Length -ne 2 * $Points) { throw "ВАЦ: коэффициенты калибровки $term прочитаны не полностью" }
+        $live = $false
+        foreach ($value in $values) {
+            if ([double]::IsNaN($value) -or [double]::IsInfinity($value)) { throw "ВАЦ: недопустимое число в коэффициентах калибровки $term" }
+            if ($value -ne 0) { $live = $true }
+        }
+        # Without a calibration the tracking terms are all zeros or ones — nothing to save, nothing to go on with.
+        if ($term -cin @('ER','ET') -and -not $live) { throw 'ВАЦ: на приборе нет калибровки' }
+        $all.AddRange($values)
+    }
+    return ,$all.ToArray()
+}
+function ConvertTo-S2CoefficientBytes {
+    param([double[]]$Values)
+    $bytes = New-Object byte[] ($Values.Length * 8)
+    [Buffer]::BlockCopy($Values, 0, $bytes, 0, $bytes.Length)
+    return ,$bytes
+}
+function Get-VnaFileSha256 { param([string]$Path) return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Save-S2Calibration {
+    param($Scpi, $Owner)
+    # Inside the hold of save_calibration, right after «Кор» was read on every graph.
+    $values = Read-S2Coefficients $Scpi ([int]$Owner.profile.points)
+    $statePath = Get-VnaCalibrationPath $Owner.session_id '.sta'; $coefficientPath = Get-VnaCalibrationPath $Owner.session_id '.coef'
+    $type = Invoke-S2Io $Scpi 'MMEMory.STORe.STYPe'
+    try {
+        Set-S2Checked $Scpi 'MMEMory.STORe.STYPe' 'CDST'
+        Invoke-S2Io $Scpi 'MMEMory.STORe.STATe' set $statePath
+    } finally { Set-S2Checked $Scpi 'MMEMory.STORe.STYPe' $type }
+    if (-not [IO.File]::Exists($statePath) -or (Get-Item -LiteralPath $statePath).Length -eq 0) { throw 'ВАЦ: файл калибровки не записан' }
+    [IO.File]::WriteAllBytes($coefficientPath, (ConvertTo-S2CoefficientBytes $values))
+    $stored = [ordered]@{ state_sha256 = (Get-VnaFileSha256 $statePath); coefficients_sha256 = (Get-VnaFileSha256 $coefficientPath)
+        definition_hash = [string]$Owner.definition_hash }
+    Write-VnaJson (Get-VnaCalibrationPath $Owner.session_id '.json') @{ session_id = $Owner.session_id; serial = $Owner.serial
+        profile = $Owner.profile; calibration = $Owner.calibration; stored = $stored; saved_at = [DateTime]::UtcNow.ToString('o') }
+    foreach ($file in @(Get-ChildItem -LiteralPath (Split-Path -Parent $statePath) -File)) {
+        if ($file.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-$script:VnaCalibrationKeepDays)) { Remove-Item -LiteralPath $file.FullName -Force }
+    }
+    return $stored
+}
+function Get-VnaStoredCalibration {
+    param($Wanted, $Profile, [string]$Serial)
+    # Everything that can be refused is refused here, before the first write. → the saved description.
+    $path = Get-VnaCalibrationPath ([string]$Wanted.session_id) '.json'
+    $saved = if ([IO.File]::Exists($path)) { Read-VnaJson $path } else { $null }
+    if (-not $saved) { throw 'файла этой калибровки нет на ПК ВАЦ' }
+    if ($saved.serial -cne $Serial) { throw 'калибровка сделана на другом приборе' }
+    if ((ConvertTo-VnaCanonical $saved.profile) -cne (ConvertTo-VnaCanonical $Profile)) { throw 'калибровка сделана на другой сетке частот' }
+    foreach ($name in 'state_sha256','coefficients_sha256','definition_hash') {
+        if ([string]$saved.stored.$name -cne [string]$Wanted.$name) { throw 'файл калибровки не тот, что приняла ERP' }
+    }
+    foreach ($pair in @(@('.sta','state_sha256'),@('.coef','coefficients_sha256'))) {
+        $file = Get-VnaCalibrationPath ([string]$Wanted.session_id) $pair[0]
+        if (-not [IO.File]::Exists($file) -or (Get-VnaFileSha256 $file) -cne [string]$Wanted.($pair[1])) { throw 'файл калибровки изменён или утерян' }
+    }
+    $manifest = Get-VnaManifest
+    $kits = @($manifest.kits | Where-Object { $_.kit_id -ceq $saved.calibration.kit_id -and $_.method -ceq 'acm' })
+    if ($kits.Count -ne 1 -or (Get-VnaDigest (ConvertTo-VnaCanonical $kits[0].definition)) -cne [string]$Wanted.definition_hash) {
+        throw 'описание АКМ на станции с тех пор изменилось' }
+    return $saved
+}
+function Compare-S2Coefficients {
+    param([double[]]$Actual, [byte[]]$SavedBytes)
+    # → the largest difference of one number.
+    if ($SavedBytes.Length -ne $Actual.Length * 8) { throw 'число коэффициентов другое' }
+    $saved = New-Object double[] $Actual.Length
+    [Buffer]::BlockCopy($SavedBytes, 0, $saved, 0, $SavedBytes.Length)
+    $worst = 0.0
+    for ($i = 0; $i -lt $saved.Length; $i++) { $delta = [Math]::Abs($saved[$i] - $Actual[$i]); if ($delta -gt $worst) { $worst = $delta } }
+    return $worst
+}
 # Killing a COM client does not cancel an operation in S2VNA's separate process: a quarantine of this session/serial is
 # lifted only by an operator restart of S2VNA after it (one S2VNA process started later than the quarantine).
 function Test-VnaQuarantineLifted {
@@ -4619,6 +4806,11 @@ function Test-VnaQuarantineLifted {
     $processes = @(Get-Process -Name S2VNA -ErrorAction Stop)
     return $Quarantine.serial -ceq $Serial -and $Quarantine.session_id -ceq $SessionId -and $processes.Count -eq 1 -and
         $processes[0].StartTime.ToUniversalTime() -gt [DateTime]::Parse($Quarantine.created_at).ToUniversalTime()
+}
+function Get-S2NoCorrection {
+    param($Scpi)
+    # $true — no correction is active on the instrument; $null — it could not be read (the stop itself is done).
+    try { return -not (Test-S2On (Invoke-S2Io $Scpi 'SENSe(1).CORRection.STATe')) } catch { return $null }
 }
 function Invoke-S2Command {
     param($Application, $Command, $Status, [string]$OwnerPath, [hashtable]$Preparation)
@@ -4705,10 +4897,44 @@ function Invoke-S2Command {
             Assert-S2Profile $scpi $argsValue.profile -CheckOnly   # an impossible profile is refused before ABORt
             $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
             # 2.14.0: the profile switches the fixture simulator off — ERP's de-embedding is taken back first.
-            try { Clear-S2Deembed $scpi $owner $OwnerPath; Assert-S2Profile $scpi $argsValue.profile -Apply; $done = $true }
-            finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
-            $owner.profile = $argsValue.profile; Write-VnaJson $OwnerPath $owner
+            # 2.16.0: `calibration` — the saved one of an earlier session comes back with the profile. A refusal of it never fails
+            # the profile: the session is then ready for a new calibration, with the correction off and the reason in the answer.
+            $wanted = $argsValue.calibration; $saved = $null; $loading = $false; $refusal = ''; $worst = $null
+            try {
+                Clear-S2Deembed $scpi $owner $OwnerPath
+                if ($wanted) {
+                    try {
+                        $saved = Get-VnaStoredCalibration $wanted $argsValue.profile $serial
+                        $loading = $true
+                        Invoke-S2Io $scpi 'MMEMory.LOAD.STATe' set (Get-VnaCalibrationPath ([string]$wanted.session_id) '.sta')
+                    } catch { $refusal = $_.Exception.Message }
+                }
+                Assert-S2Profile $scpi $argsValue.profile -Apply
+                if ($wanted -and -not $refusal) {
+                    try {
+                        [void](Get-S2Correction $scpi $argsValue.profile.traces)
+                        $worst = Compare-S2Coefficients (Read-S2Coefficients $scpi ([int]$argsValue.profile.points)) `
+                            ([IO.File]::ReadAllBytes((Get-VnaCalibrationPath ([string]$wanted.session_id) '.coef')))
+                        if ($worst -gt $script:S2CoefficientTolerance) { throw "коэффициенты на приборе не совпали с сохранёнными (расхождение $worst)" }
+                    } catch { $refusal = $_.Exception.Message }
+                }
+                # A half-loaded or different calibration must not read «Кор» on the instrument.
+                if ($refusal -and $loading) { Set-S2Checked $scpi 'SENSe(1).CORRection.STATe' $false }
+                $done = $true
+            } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
+            $owner.profile = $argsValue.profile
+            if ($wanted -and -not $refusal) { $owner.calibration = $saved.calibration; $owner.definition_hash = [string]$wanted.definition_hash }
+            Write-VnaJson $OwnerPath $owner
             $result.profile = $argsValue.profile
+            if ($wanted) {
+                $result.calibration = [ordered]@{ loaded = -not $refusal; state_sha256 = [string]$wanted.state_sha256
+                    coefficients_sha256 = [string]$wanted.coefficients_sha256; definition_hash = [string]$wanted.definition_hash; largest_difference = $worst }
+                if ($refusal) {
+                    $refusal = $refusal -replace '^ВАЦ: ', ''
+                    $result.calibration.reason = $refusal.Substring(0, [Math]::Min(500, $refusal.Length))
+                    Write-Log "ВАЦ: калибровка сеанса $($wanted.session_id) не возвращена: $refusal"
+                }
+            }
         }
         'begin_calibration' {
             $manifest = Get-VnaManifest
@@ -4810,6 +5036,15 @@ function Invoke-S2Command {
                 Assert-S2Profile $scpi $owner.profile
                 Assert-VnaEqual @($argsValue.traces) @($owner.profile.traces) 'трассы калибровки'
                 if ($argsValue.method -cne 'acm') { Invoke-S2Io $scpi "$collect.SAVE" call }
+                # 2.16.0: the file is an extra — a calibration is not refused because it could not be saved.
+                if ($argsValue.store -eq $true) {
+                    try { [void](Get-S2Correction $scpi $argsValue.traces); $result.stored = Save-S2Calibration $scpi $owner }
+                    catch {
+                        $why = $_.Exception.Message -replace '^ВАЦ: ', ''
+                        $result.store_warning = $why.Substring(0, [Math]::Min(500, $why.Length))
+                        Write-Log "ВАЦ: калибровка не сохранена в файл: $why"
+                    }
+                }
                 $done = $true
             } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $result.method = $argsValue.method; $result.correction = Get-S2Correction $scpi $argsValue.traces
@@ -4839,12 +5074,18 @@ function Invoke-S2Command {
             Set-S2Checked $scpi 'INITiate(1).CONTinuous' $false
             Invoke-S2Io $scpi "$collect.CLEar" call
             if ($quarantine) { Remove-Item -LiteralPath $quarantinePath -Force }
-            $result.stopped = $true; $result.calibration_cleared = $true
+            $result.stopped = $true
+            # 2.16.0: COLLect.CLEar drops half-collected standards only. The correction in effect stays on the instrument until
+            # `restore` loads the state of before the session over it — say what S2VNA holds, not what was meant. A server
+            # that does not ask (`read_back`) accepts nothing but the old constant.
+            $result.calibration_cleared = if ($Command.read_back) { Get-S2NoCorrection $scpi } else { $true }
         }
         'restore' {
             Restore-S2OwnerState $scpi $owner
             $owner.restored = $true; Write-VnaJson $OwnerPath $owner
             $result.restored = $true
+            # The state of before the session came with its own calibration: S2VNA then shows «Кор» for one ERP never made.
+            if ($Command.read_back) { $cleared = Get-S2NoCorrection $scpi; $result.correction_active = if ($null -eq $cleared) { $null } else { -not $cleared } }
         }
         default { throw 'ВАЦ: неизвестная типовая операция' }
     }
@@ -4861,6 +5102,7 @@ function Invoke-VnaWorker {
     param([string]$RequestPath)
     $script:S2ComTracePath = Join-Path (Get-VnaControlRoot) 'com-last.txt'
     $request = Read-VnaJson $RequestPath
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     $application = $null; $mutex = $null; $locked = $false; $entry = $null; $preparation = $null
     try {
         if ($request.command) {
@@ -4880,7 +5122,7 @@ function Invoke-VnaWorker {
             try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
             if (-not $locked) { throw 'Arinst: другой исполнитель уже владеет прибором' }
             $auth = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR((ConvertTo-SecureString $request.token_protected)))
-            $status = Invoke-VnaSessionApi $request.base $auth ("/api/stock/vna/sessions/" + $command.session_id)
+            $status = Get-VnaCommandStatus $request.base $auth $command $request.lease
             Assert-VnaLease $command $status
             $entry.state = 'executing'; $entry.executing_at = [DateTime]::UtcNow.ToString('o')
             Write-VnaJson (Get-VnaCommandPath $command) $entry
@@ -4913,14 +5155,15 @@ function Invoke-VnaWorker {
         }
         if ($preparation) { $preparation.backup_saved = $beforeLockBackup }
         $auth = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR((ConvertTo-SecureString $request.token_protected)))
-        $status = Invoke-VnaSessionApi $request.base $auth ("/api/stock/vna/sessions/" + $command.session_id)
+        $status = Get-VnaCommandStatus $request.base $auth $command $request.lease
         Assert-VnaLease $command $status
         # 2.14.0: the adapter networks of apply_screen come from ERP before any COM (checked by SHA-256).
         Save-VnaDeembedFiles $request.base $auth $command
         # Persist before entering any mutating driver operation, including the state store.
         $entry.state = 'executing'; $entry.executing_at = [DateTime]::UtcNow.ToString('o')
         Write-VnaJson (Get-VnaCommandPath $command) $entry
-        $result = Invoke-S2Command $application $command $status (Join-Path (Get-VnaControlRoot) 'owner.json') -Preparation $preparation
+        $result = Invoke-S2CommandPatiently $application $command $status (Join-Path (Get-VnaControlRoot) 'owner.json') $preparation $watch `
+            ((Get-VnaWorkerLimitSec $command) - 10)
         $entry.payload = New-VnaReceipt $command $result
         $entry.state = 'completed'; $entry.completed_at = [DateTime]::UtcNow.ToString('o')
         Write-VnaJson (Get-VnaCommandPath $command) $entry
@@ -4946,6 +5189,14 @@ function Start-VnaWorker {
     $path = Join-Path $root 'worker-request.json'
     $request = @{ base = $Base; command = $Command; token_protected = (ConvertFrom-SecureString (ConvertTo-SecureString $AuthToken -AsPlainText -Force)) }
     if ($LocalRestore) { $request.local_restore = $LocalRestore }
+    if ($Command) {
+        # The connection the command has just come over (Get-VnaCommandStatus). Without this answer the process asks by itself.
+        $asked = [DateTime]::UtcNow.ToString('o')
+        try {
+            $request.lease = @{ at = $asked; command_id = $Command.command_id
+                status = (Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $Command.session_id)) }
+        } catch { Write-Log "ВАЦ: сеанс перед «$($Command.op)» не проверен: $($_.Exception.Message) — проверит исполнитель" }
+    }
     Write-VnaJson $path $request
     $executable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = '-NoProfile -NonInteractive -Sta -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath +
@@ -5260,7 +5511,7 @@ function Get-VnaTimeoutMessage {
         if ([IO.File]::Exists($trace)) { $last = " (последний вызов COM: $([IO.File]::ReadAllText($trace).Trim()))" }
     } catch {}
     $next = if (Test-VnaHarmless $Command) { 'нажмите «Повторить»: ERP перечитает прибор и, если калибровка цела, повторит шаг' }
-            else { 'требуется «Восстановить»' }
+            else { 'сеанс нужно прервать' }
     return ("ВАЦ не ответил за $(Get-VnaWorkerLimitSec $Command) с на «$op»$last; результат неизвестен — $next. " +
             'Проверьте S2VNA (окна и сообщения на экране прибора); режим запуска оператора агент вернёт при следующей операции')
 }

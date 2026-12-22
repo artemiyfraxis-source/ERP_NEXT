@@ -25,6 +25,7 @@ from .instrument_norms import Norm, spread_text
 from .traceability import InstrumentFile, InstrumentFileKind
 from .vna_bench_protocol import ArinstProfile, Screen, command_args, screen_hash
 from . import arinst_calibration as arinst_math
+from . import vna_failures as failures
 from .vna_checks import KitStandard, LOAD_LIMIT
 from .vna_deembed import deembed_hash
 from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures, resample, select_band,
@@ -38,11 +39,11 @@ TARGETS = ("dut", "port1", "port2", "thru", "thru_bent")
 VERDICTS = ("pass", "border", "fail", "not_judged")   # "border" — only rows stored before 04.12.2026 (СТО п. 13.3)
 ALL_TRACES = ("S11", "S21", "S12", "S22")
 CALIBRATION_VALID = timedelta(hours=4)       # 11.5
+# `calibrated_at` is the start of the request that completed the calibration: a state read that began a moment earlier
+# sees it in the future. The same server's clock, so this much is an overlap of two requests, not a moved clock.
+REQUEST_OVERLAP = timedelta(minutes=1)
 TEMPERATURE_DRIFT_C = 1.0                    # 11.5, 4.2
 REPEATS = 3                                  # kit standards (разд. 14); legacy «на границе» series of an СИ
-# Owner 01.12.2026: a lost answer on these neither changes the calibration nor writes channel settings — the session
-# may «Повторить» the step after re-reading the device instead of the stopping recovery that drops the calibration.
-RETRYABLE_OPS = ("apply_screen", "capture", "device_status", "store_memory")
 KIT_LABEL = "6650F27"
 VNA_MODEL = "S50180"
 # Ops every bench session sends besides the v1 ones; the monthly kit check additionally needs `read_kit`.
@@ -258,13 +259,25 @@ def capture_step(profile: Profile, hash_: str, label: str, item: dict, *, human:
     return step("capture", args, human=human, label=label, item=item)
 
 
+# A step that failed and was left behind keeps its place in the history, marked with what became of it on the instrument
+# (`left`: a `vna_failures` outcome). Steps without the mark — all of them before 22.12.2026 — were carried out.
+
 def last_screen_hash(steps: list[dict]) -> str | None:
-    return next((s["args"]["screen_hash"] for s in reversed(steps) if s["op"] == "apply_screen"), None)
+    """The last ERP screen S2VNA confirmed — the very one the agent expects `release` to name."""
+    return next((s["args"]["screen_hash"] for s in reversed(steps) if s["op"] == "apply_screen" and not s.get("left")), None)
 
 
 def last_screen(steps: list[dict]) -> Screen | None:
-    found = next((s["args"]["screen"] for s in reversed(steps) if s["op"] == "apply_screen"), None)
+    found = next((s["args"]["screen"] for s in reversed(steps) if s["op"] == "apply_screen" and not s.get("left")), None)
     return Screen.model_validate(found) if found is not None else None
+
+
+def shown_screen_hash(steps: list[dict]) -> str | None:
+    """The screen on S2VNA now. None — none of ERP's, or a later one failed half-way and nobody knows what is there."""
+    for found in reversed(steps):
+        if found["op"] == "apply_screen" and found.get("left") != failures.UNSENT:
+            return None if found.get("left") else found["args"]["screen_hash"]
+    return None
 
 
 # Ops after which S2VNA holds no ERP de-embedding: the profile write and a calibration switch the fixture simulator off.
@@ -277,6 +290,8 @@ def held_deembed(commands) -> dict | None:
     calibration came after it. None — none (a later item or repeat sets it again)."""
     held = None
     for command in commands:
+        if command["status"] == "failed" and failures.outcome((command["result"] or {}).get("error")) == failures.UNSENT:
+            continue   # it never reached the instrument: S2VNA holds what it held
         if command["op"] in DEEMBED_RESET_OPS:
             held = None
         elif command["op"] == "apply_screen" and "deembed" in command["args"]:
@@ -329,6 +344,25 @@ def item_steps(profile: Profile, screen: Screen, capture_label: str | None, item
     return steps
 
 
+def plain_screen(profile: Profile) -> Screen:
+    """The four captured traces and nothing S2VNA could refuse (no lines, markers, title or fixed scales): the screen an
+    item is swept on when its own was refused. ERP judges the raw sweep, so the result is the same."""
+    return Screen.model_validate(dict(split=8, traces=[
+        dict(param=name, format="SWR" if name in ("S11", "S22") else "MLOG", scale="auto", hidden=False, memory=False, limits=[])
+        for name in profile.traces]))
+
+
+def on_plain_screen(profile: Profile, failed: dict, tail: list[dict]) -> list[dict]:
+    """The rest of a run after S2VNA refused its screen: the plain one with the same de-embedding, then the same sweeps on it."""
+    plain = plain_screen(profile)
+    item = {**(failed.get("item") or {}), "plain_screen": True}
+    steps = [screen_step(plain, item, failed["args"].get("deembed"))]
+    for found in tail:
+        args = {**found["args"], "screen_hash": screen_hash(plain)} if found["op"] == "capture" else found["args"]
+        steps.append({**found, "args": args, "item": {**(found.get("item") or {}), "plain_screen": True}})
+    return steps
+
+
 def deembed_off(profile: Profile) -> dict:
     """No adapter removal on S2VNA (the fixture simulator off)."""
     return dict(ports=[], hash=deembed_hash([]), top_hz=profile.stop_hz)
@@ -378,7 +412,7 @@ def calibration_refusal(calibrated_at: datetime | None, now: datetime) -> str:
     if calibrated_at is None:
         return "Нет действующей калибровки — выполните калибровку АКМ"
     age = as_utc(now) - as_utc(aware(calibrated_at, now))
-    if age < timedelta(0) or age > CALIBRATION_VALID:
+    if age < -REQUEST_OVERLAP or age > CALIBRATION_VALID:
         return "Калибровка старше 4 часов или часы изменены — откалибруйте заново (СТО ФРАК-002-2026 п. 11.5)"
     return ""
 
@@ -398,18 +432,42 @@ def temperature_refusal(calibration: dict | None, temperatures: dict | None, *, 
     return ""
 
 
+def failed_command(row):
+    """The failed (or never answered) command a Planar bench session stands on; None — it stands on something else.
+    A stop that failed is one too: its command is not the interrupted step's."""
+    if row.purpose != "bench" or row.snapshot.get("source") == "arinst" or row.state != "recovery_required":
+        return None
+    last = row.last_command
+    return last if last is not None and last.status in ("failed", "uncertain") else None
+
+
 def retryable(row) -> bool:
-    """A Planar bench session stopped on a lost (or refused) answer of a harmless step: «Повторить» is offered."""
+    """«Повторить» is offered: the step never reached the instrument, or repeating it cannot harm the calibration. Never
+    after a stop: `restore` loads the state of before the session with its own calibration, which also reads «Кор»."""
+    last = failed_command(row)
     step = row.steps[row.step] if row.step < len(row.steps) else {}
-    return (row.purpose == "bench" and row.state == "recovery_required" and row.snapshot.get("source") != "arinst"
-            and step.get("op") in RETRYABLE_OPS and (step.get("item") or {}).get("kind") != "retry_check"
-            and row.calibration_check_id is not None)
+    if last is None or step.get("op") != last.op:
+        return False
+    error = (last.result or {}).get("error")
+    if failures.follow_up(last.op, error, reissued=failures.REISSUES) != failures.RETRY:
+        return False
+    # An uncalibrated session has nothing to re-read, except the reading that completes a calibration.
+    return failures.outcome(error) == failures.UNSENT or last.op == "device_status" or row.calibration_check_id is not None
+
+
+def leavable(row) -> bool:
+    """Any other action of the operator may leave the failed step behind (`VnaSessionRepository.leave`)."""
+    return retryable(row) and row.last_command.op in failures.LEAVABLE
 
 
 def retry_steps(row) -> list[dict]:
-    """«Повторить»: read the device first (the calibration «Кор», 4 h, VNA temperature — `retry_check`), then the same
-    step again; the step itself re-checks the profile and the screen on the agent (Assert-S2BenchReady)."""
+    """«Повторить». An unsent step, or a reading of the device, simply runs again. Else the device is read first (the
+    calibration «Кор», 4 h, VNA temperature — `retry_check`), then the same step; the step itself re-checks the profile
+    and the screen on the agent (Assert-S2BenchReady)."""
     current = row.steps[row.step]
+    unsent = failures.outcome((row.last_command.result or {}).get("error")) == failures.UNSENT
+    if unsent or current["op"] == "device_status":
+        return [current]
     return [step("device_status", item=dict(kind="retry_check", retry_op=current["op"])), current]
 
 

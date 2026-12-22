@@ -532,7 +532,7 @@ Describe 'ВАЦ v2: рабочее место' {
         ($null -eq (Invoke-BenchOp device_status).acm) | Should Be $true
     }
     It 'АКМ не на USB: пустой ответ или не одна строка — понятная ошибка без двойного «ВАЦ:» (2.13.6, СИ.002, 01.12)' {
-        $text = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»'
+        $text = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Откалибровать АКМ»'
         foreach ($reply in @('', '   ', "ACM2520.2,26140008,x,y,z,100 kHz,20 GHz`nACM2520.2,26140009,x,y,z,100 kHz,20 GHz")) {
             $message = $null
             try { ConvertFrom-S2AcmInfo $reply } catch { $message = $_.Exception.Message }
@@ -631,7 +631,7 @@ Describe 'ВАЦ v2: рабочее место' {
             $message = Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'apply_screen'; protocol_version = 2 })
             $message | Should Match 'за 45 с на «apply_screen» \(последний вызов COM: call DISPlay\.WINDow\(1\)\.TRACe\(1\)\.Y\.SCALe\.AUTO\)'
             $message | Should Match 'нажмите «Повторить»'
-            Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'acm_calibrate' }) | Should Match 'требуется «Восстановить»'
+            Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'acm_calibrate' }) | Should Match 'сеанс нужно прервать'
             $script:VnaControlInitialized = $true
             Mock Stop-VnaWorker {}
             Mock Sync-VnaReceipts {}
@@ -1321,5 +1321,326 @@ Describe 'ВАЦ 2.14.0: поправка на переходы стенда в 
         $script:VnaDeembedNote | Should Be ''
         (Get-VnaWorkerLimitSec $command) | Should Be 120
         (Get-VnaWorkerLimitSec (New-BenchEnvelope apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })) | Should Be 45
+    }
+}
+
+Describe 'ВАЦ 2.16.0: медленная или неудачная команда не стоит калибровки (СИ.002, 22.12.2026)' {
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '\config.json')
+        $script:benchApp = [pscustomobject]@{ Ready = $true; Name = 'Planar, S50180, 26030095, 26.2.2/2'; SCPI = [pscustomobject]@{} }
+        $script:profile = New-BenchProfile
+        Initialize-BenchDevice
+        $script:logLines = New-Object 'Collections.Generic.List[string]'
+        Mock Write-Log { [void]$script:logLines.Add($Message) }
+        Mock Start-Sleep { $script:pauses += $Seconds }
+        $script:pauses = @()
+        # The instrument's calibration in the fake: a letter; a state file carries it, every coefficient is made of it.
+        $script:calibrationOf = 'A'; $script:coefficientShift = 0.0; $script:states = @{}
+        Mock Invoke-S2Io {
+            $modeValue = if ($Mode) { $Mode } else { 'get' }
+            if ($Path -eq 'MMEMory.STORe.STATe' -and $modeValue -eq 'set') {
+                $script:states[$Value] = @{ values = $script:ioValues.Clone(); selected = $script:selected }
+                [IO.File]::WriteAllText($Value, 'state with calibration ' + $script:calibrationOf); return }
+            if ($Path -eq 'MMEMory.LOAD.STATe' -and $modeValue -eq 'set') {
+                # A state file brings back every setting of its moment — the held sweep too — and its calibration.
+                [void]$script:ioLog.Add('set MMEMory.LOAD.STATe')
+                $script:ioValues = $script:states[$Value].values.Clone(); $script:selected = $script:states[$Value].selected
+                $script:calibrationOf = [IO.File]::ReadAllText($Value).Substring('state with calibration '.Length); return }
+            Invoke-BenchFakeIo $Path $modeValue $Value
+        }
+        Mock Read-S2CalibrationTerm {
+            $base = [int][char]$script:calibrationOf + $Term.Length + [int][char]$Term[1] + 10 * $Receive + $Source
+            return @($base, 0.25, $base, (-0.25 + $script:coefficientShift))
+        }
+        Mock Invoke-S2KitFile { if ($Direction -eq 'STORe') { [IO.File]::WriteAllText($Path, 'original kit') } }
+        Mock Get-VnaWarmupMinutes { 42.5 }
+        Mock Get-VnaApplication { throw 'Tests must not open real COM' }
+        $acmStandard = [pscustomobject]@{ kind = 'ACM'; ports = @(1,2); label = 'Подключите АКМ'; kit_ports = @(2,1) }
+        $kit = [pscustomobject]@{ kit_id = '33333333-3333-3333-3333-333333333333'; method = 'acm'; registry_fingerprint = ('a' * 64)
+            standards = @($acmStandard); definition = [pscustomobject]@{ model = 'ACM2520.2'; serial = '26140008'; min_hz = 1e5; max_hz = 20e9
+                identity_fields = [pscustomobject]@{ f3 = 'Factory'; f4 = '2026-01-01'; f7 = '1601'; f8 = '3.5mm -F-'; f9 = '3.5mm -F-' } } }
+        $script:manifest = [pscustomobject]@{ instrument_serial = '26030095'; ordinary_state_verified = $true; kits = @($kit) }
+        Mock Get-VnaManifest { $script:manifest }
+        $script:beginArgs = @{ method = 'acm'; kit_id = $kit.kit_id; kit_fingerprint = $kit.registry_fingerprint; orientation = 'both'; standards = @($acmStandard) }
+        $script:captureArgs = @{ profile = $script:profile; orientation = 'both'; port_to_end = @{ '1' = 'А'; '2' = 'Б' }; screen_hash = $script:benchHash }
+        $script:owner = { Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') }
+    }
+    function New-WebFailure { param([string]$Text = 'The operation has timed out.')
+        return New-Object Net.WebException($Text, [Net.WebExceptionStatus]::Timeout) }
+    function New-Busy { return New-Object Runtime.InteropServices.COMException('Call was rejected by callee.', -2147418111) }
+    function Set-WorkerMocks {
+        Mock Test-VnaNormalToken { $true }; Mock Test-VnaRegistered { $true }
+        Mock Get-Process { [pscustomobject]@{ ProcessName = 'S2VNA' } }
+        Mock Get-VnaApplication { $script:benchApp }
+        Mock Release-VnaApplication {}
+        Mock New-VnaDeviceMutex {
+            $mutex = [pscustomobject]@{}
+            $mutex | Add-Member ScriptMethod WaitOne { param($timeout) return $true }
+            $mutex | Add-Member ScriptMethod ReleaseMutex {}
+            $mutex | Add-Member ScriptMethod Dispose {}
+            return $mutex
+        }
+        Mock ConvertTo-SecureString { $secret = New-Object Security.SecureString; foreach ($c in 'test-token'.ToCharArray()) { $secret.AppendChar($c) }; return $secret }
+    }
+    function Invoke-TestWorker { param($Command, $Lease)
+        $path = Join-Path (Get-VnaControlRoot) 'worker-request.json'
+        $request = @{ command = $Command; base = 'http://test'; token_protected = 'mock' }
+        if ($Lease) { $request.lease = $Lease }
+        Write-VnaJson $path $request
+        Invoke-VnaWorker $path
+        return Read-VnaJson (Get-VnaCommandPath $Command)
+    }
+
+    Context 'связь процесса команды с ERP (моки живут до конца блока — Pester 3)' {
+    It 'проверка сеанса от агента: процесс команды не открывает своего соединения с ERP' {
+        Set-WorkerMocks
+        Mock Invoke-VnaSessionApi { throw (New-WebFailure) }
+        Mock Invoke-S2Command { @{ serial = '26030095' } }
+        $command = New-BenchEnvelope device_status
+        $entry = Invoke-TestWorker $command @{ at = [DateTime]::UtcNow.AddSeconds(-2).ToString('o'); command_id = $command.command_id; status = (New-BenchStatus $command) }
+        $entry.payload.result.serial | Should Be '26030095'
+        Assert-MockCalled Invoke-VnaSessionApi -Times 0 -Exactly -Scope It
+    }
+    It 'проверка агента не той команды, старая или из будущего не берётся: <Case>' -TestCases @(@{ Case = 'other' },@{ Case = 'old' },@{ Case = 'future' }) {
+        param($Case)
+        Set-WorkerMocks
+        $script:benchCommand = New-BenchEnvelope device_status
+        Mock Invoke-VnaSessionApi { New-BenchStatus $script:benchCommand }
+        Mock Invoke-S2Command { @{ serial = '26030095' } }
+        $lease = @{ at = [DateTime]::UtcNow.ToString('o'); command_id = $script:benchCommand.command_id; status = @{ lease_held = $false } }
+        if ($Case -eq 'other') { $lease.command_id = [guid]::NewGuid().ToString() }
+        if ($Case -eq 'old') { $lease.at = [DateTime]::UtcNow.AddSeconds(-16).ToString('o') }
+        if ($Case -eq 'future') { $lease.at = [DateTime]::UtcNow.AddMinutes(5).ToString('o') }
+        (Invoke-TestWorker $script:benchCommand $lease).payload.result.serial | Should Be '26030095'
+        Assert-MockCalled Invoke-VnaSessionApi -Times 1 -Exactly -Scope It
+    }
+    It 'сеанс отменён в ERP: проверка агента отклоняет команду до прибора' {
+        Set-WorkerMocks
+        Mock Invoke-S2Command { throw 'must not touch the instrument' }
+        $command = New-BenchEnvelope apply_profile @{ profile = $script:profile }
+        $status = New-BenchStatus $command; $status.state = 'aborting'
+        $entry = Invoke-TestWorker $command @{ at = [DateTime]::UtcNow.ToString('o'); command_id = $command.command_id; status = $status }
+        $entry.payload.error | Should Match 'больше не владеет прибором'
+        Assert-MockCalled Invoke-S2Command -Times 0 -Exactly -Scope It
+    }
+    It 'нет проверки агента: третье соединение открылось — команда выполнена, прибор вызван один раз' {
+        Set-WorkerMocks
+        $script:benchCommand = New-BenchEnvelope begin_calibration $script:beginArgs; $script:asked = 0
+        Mock Invoke-VnaSessionApi { $script:asked++; if ($script:asked -lt 3) { throw (New-WebFailure) }; New-BenchStatus $script:benchCommand }
+        Mock Invoke-S2Command { @{ serial = '26030095' } }
+        (Invoke-TestWorker $script:benchCommand).payload.result.serial | Should Be '26030095'
+        Assert-MockCalled Invoke-VnaSessionApi -Times 3 -Exactly -Scope It -ParameterFilter { $TimeoutSec -eq 8 }
+        Assert-MockCalled Invoke-S2Command -Times 1 -Exactly -Scope It
+        ($script:pauses -join ',') | Should Be '1,2'
+    }
+    It 'ERP не ответил трижды: по-русски, прибор не вызван, исходный текст — второй строкой и в журнале: <Op>' -TestCases @(
+        @{ Op = 'prepare' }, @{ Op = 'apply_screen' }, @{ Op = 'restore' }) {
+        param($Op)
+        Set-WorkerMocks
+        Mock Invoke-VnaSessionApi { throw (New-WebFailure) }
+        Mock Invoke-S2Command { throw 'must not touch the instrument' }
+        $entry = Invoke-TestWorker (New-BenchEnvelope $Op)
+        $lines = $entry.payload.error -split "`n"
+        $lines[0] | Should Be 'ВАЦ: ERP не ответил агенту (3 попытки по 8 с) — команда на прибор не отправлялась'
+        $lines[1] | Should Be 'The operation has timed out.'
+        $entry.state | Should Be 'completed'   # never «executing»: no fence, no restart of S2VNA
+        [IO.File]::Exists((Join-Path (Get-VnaControlRoot) 'quarantine.json')) | Should Be $false
+        if ($Op -eq 'prepare') { $entry.payload.backup_saved | Should Be $false }
+        @($script:logLines | Where-Object { $_ -like '*попытка * из 3*The operation has timed out.*' }).Count | Should Be 3
+        Assert-MockCalled Invoke-S2Command -Times 0 -Exactly -Scope It
+    }
+    It 'отказ ERP словами (409) не повторяется и не выдаётся за обрыв связи' {
+        Set-WorkerMocks
+        Mock Invoke-VnaSessionApi { throw 'HTTP 409' }
+        Mock Invoke-S2Command { throw 'must not touch the instrument' }
+        $entry = Invoke-TestWorker (New-BenchEnvelope apply_screen)
+        $entry.payload.error | Should Be 'ВАЦ: HTTP 409'
+        Assert-MockCalled Invoke-VnaSessionApi -Times 1 -Exactly -Scope It
+    }
+    }
+    Context 'обрыв связи или ответ ERP' {
+    It 'что считается обрывом связи: нет ответа и 5xx шлюза — да, ответ ERP и чужая ошибка — нет' {
+        (Test-VnaErpTransient (New-WebFailure)) | Should Be $true
+        (Test-VnaErpTransient (New-Object InvalidOperationException('x', (New-WebFailure)))) | Should Be $true
+        (Test-VnaErpTransient (New-Object InvalidOperationException 'x')) | Should Be $false
+        Mock Get-ErpStatusCode { $script:httpStatus }
+        foreach ($pair in @(@(502, $true), @(503, $true), @(403, $false), @(409, $false), @(422, $false))) {
+            $script:httpStatus = $pair[0]
+            (Test-VnaErpTransient (New-WebFailure)) | Should Be $pair[1]
+        }
+    }
+    }
+    Context 'запуск процесса агентом' {
+    It 'агент проверяет сеанс до запуска процесса и передаёт ответ; не вышло — процесс проверит сам' {
+        Mock ConvertTo-SecureString { New-Object Security.SecureString }; Mock ConvertFrom-SecureString { 'mock' }
+        Mock Start-Process { [pscustomobject]@{ Id = 1 } }
+        $script:benchCommand = New-BenchEnvelope apply_screen
+        Mock Invoke-VnaSessionApi { New-BenchStatus $script:benchCommand }
+        Start-VnaWorker 'http://erp' 'token' $script:benchCommand
+        $request = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'worker-request.json')
+        $request.lease.command_id | Should Be $script:benchCommand.command_id
+        $request.lease.status.kit_definitions.'33333333-3333-3333-3333-333333333333'.serial_number | Should Be '26140008'
+        (Get-VnaCommandStatus 'http://erp' 'token' $request.command $request.lease).lease_held | Should Be $true
+        Mock Invoke-VnaSessionApi { throw (New-WebFailure) }
+        Start-VnaWorker 'http://erp' 'token' $script:benchCommand
+        (Read-VnaJson (Join-Path (Get-VnaControlRoot) 'worker-request.json')).lease | Should BeNullOrEmpty
+        Assert-MockCalled Start-Process -Times 2 -Exactly -Scope It
+        Start-VnaWorker 'http://erp' 'token' $null   # the presence probe asks nothing
+        Assert-MockCalled Invoke-VnaSessionApi -Times 2 -Exactly -Scope It
+        $script:VnaWorker = $null
+    }
+    }
+    Context 'загрузка файла поправки' {
+    It 'файл поправки: соединение не открылось — ещё одно, а не вдвое дольше' {
+        $bytes = [Text.Encoding]::ASCII.GetBytes("# HZ S RI R 50`n1000000 0 0 1 0 1 0 0 0`n")
+        $sha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+        $script:served = $bytes; $script:asked = 0
+        Mock Save-VnaDeembedDownload { $script:asked++; if ($script:asked -eq 1) { throw (New-WebFailure) }; [IO.File]::WriteAllBytes($OutFile, $script:served) }
+        Save-VnaDeembedFiles 'http://erp' 'token' (New-BenchEnvelope apply_screen @{ deembed = [pscustomobject]@{ hash = ('d' * 64); top_hz = 2e6
+            ports = @([pscustomobject]@{ port = 1; sha256 = $sha; size = $bytes.Length; adapters = @() }) } })
+        $script:VnaDeembedNote | Should Be ''
+        $script:asked | Should Be 2
+    }
+    }
+    Context 'занятая S2VNA' {
+    It 'S2VNA занята: повторяются только операции, которые пишут то же самое' {
+        $script:tries = 0
+        Mock Invoke-S2Command { $script:tries++; if ($script:tries -lt 3) { throw (New-Busy) }; @{ serial = '26030095' } }
+        foreach ($op in 'device_status','apply_screen','apply_profile','prepare','restore') {
+            $script:tries = 0
+            (Invoke-S2CommandPatiently $script:benchApp (New-BenchEnvelope $op) $null 'no-owner.json').serial | Should Be '26030095'
+            $script:tries | Should Be 3
+        }
+        foreach ($op in 'capture','acm_calibrate','begin_calibration','abort','release') {
+            $script:tries = 0
+            { Invoke-S2CommandPatiently $script:benchApp (New-BenchEnvelope $op) $null 'no-owner.json' } | Should Throw 'rejected by callee'
+            $script:tries | Should Be 1
+        }
+    }
+    It 'S2VNA занята, но копия уже записана, время вышло или отказ словами — без повтора' {
+        $script:tries = 0
+        Mock Invoke-S2Command { $script:tries++; throw (New-Busy) }
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'; Write-VnaJson $ownerPath @{ session_id = 'x' }
+        { Invoke-S2CommandPatiently $script:benchApp (New-BenchEnvelope prepare) $null $ownerPath } | Should Throw 'rejected'
+        $script:tries | Should Be 1
+        { Invoke-S2CommandPatiently $script:benchApp (New-BenchEnvelope apply_screen) $null $ownerPath $null ([Diagnostics.Stopwatch]::StartNew()) 0.5 } | Should Throw 'rejected'
+        $script:tries | Should Be 2
+        Mock Invoke-S2Command { $script:tries++; throw 'ВАЦ: включено усреднение' }
+        { Invoke-S2CommandPatiently $script:benchApp (New-BenchEnvelope apply_screen) $null $ownerPath } | Should Throw 'усреднение'
+        $script:tries | Should Be 3
+    }
+    }
+    It 'остановка говорит, что стало с калибровкой: она на приборе, пока возврат настроек не загрузит прежнюю' {
+        Initialize-BenchCalibrated
+        $stop = New-BenchEnvelope abort; $stop | Add-Member NoteProperty read_back $true
+        $result = Invoke-S2Command $script:benchApp $stop (New-BenchStatus $stop) (Join-Path (Get-VnaControlRoot) 'owner.json')
+        $result.stopped | Should Be $true
+        $result.calibration_cleared | Should Be $false
+        $back = New-BenchEnvelope restore; $back | Add-Member NoteProperty read_back $true
+        (Invoke-S2Command $script:benchApp $back (New-BenchStatus $back) (Join-Path (Get-VnaControlRoot) 'owner.json')).correction_active | Should Be $true
+    }
+    It 'остановка без калибровки на приборе; сервер, который не спрашивает, получает прежний ответ' {
+        [void](Invoke-BenchOp prepare)
+        $script:ioValues['SENSe(1).CORRection.STATe'] = $false
+        $stop = New-BenchEnvelope abort; $stop | Add-Member NoteProperty read_back $true
+        (Invoke-S2Command $script:benchApp $stop (New-BenchStatus $stop) (Join-Path (Get-VnaControlRoot) 'owner.json')).calibration_cleared | Should Be $true
+        $script:ioValues['SENSe(1).CORRection.STATe'] = $true
+        (Invoke-BenchOp abort).calibration_cleared | Should Be $true
+        @((Invoke-BenchOp restore).PSObject.Properties.Name) -contains 'correction_active' | Should Be $false
+    }
+    It 'прерванная установка поправки: следующий экран снимает её сам, а не отказывает до конца сеанса' {
+        Initialize-BenchCalibrated
+        $owner = & $script:owner
+        Set-VnaOwnerField $owner 'fsim_before' (Get-S2FixtureState $script:benchApp.SCPI); Set-VnaOwnerField $owner 'deembed' $null
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') $owner
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] = $true   # stopped between this write and owner.json
+        $result = Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash }
+        $result.screen_hash | Should Be $script:benchHash
+        $result.deembed_warning | Should Match 'прервалась'
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] | Should Be $false
+        # The operator's own simulator (nothing of ERP's before it) is still refused.
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] = $true
+        { Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash } } | Should Throw 'симулятор оснастки'
+    }
+
+    # «Продолжить с калибровкой»: the calibration of one session in a file, back on the instrument in the next one.
+    function Save-TestCalibration {
+        [void](Invoke-BenchOp prepare); [void](Invoke-BenchOp apply_profile @{ profile = $script:profile }); [void](Invoke-BenchOp begin_calibration $script:beginArgs)
+        return (Invoke-BenchOp save_calibration @{ method = 'acm'; traces = $script:profile.traces; store = $true }).stored
+    }
+    function Get-TestWanted { param($Stored)
+        return @{ session_id = '11111111-1111-1111-1111-111111111111'; state_sha256 = $Stored.state_sha256
+            coefficients_sha256 = $Stored.coefficients_sha256; definition_hash = $Stored.definition_hash }
+    }
+    function Start-NextSession {   # the instrument went on to another calibration, the session ended
+        $script:calibrationOf = 'B'
+        Remove-Item -LiteralPath (Join-Path (Get-VnaControlRoot) 'owner.json') -Force
+        [void](Invoke-BenchOp prepare)
+        $script:ioLog.Clear()
+    }
+    It 'без просьбы ERP калибровка в файл не пишется, квитанция прежняя' {
+        Initialize-BenchCalibrated
+        $result = Invoke-BenchOp save_calibration @{ method = 'acm'; traces = $script:profile.traces }
+        (@($result.PSObject.Properties.Name | Sort-Object) -join ',') | Should Be 'correction,method,serial'
+        [IO.Directory]::Exists((Join-Path (Get-VnaControlRoot) 'calibrations')) | Should Be $false
+        Assert-MockCalled Read-S2CalibrationTerm -Times 0 -Exactly -Scope It
+    }
+    It 'калибровка возвращается в новом сеансе: тот же файл, «Кор» на всех трассах, каждый коэффициент на месте' {
+        $stored = Save-TestCalibration
+        $stored.state_sha256 | Should Match '^[0-9a-f]{64}$'
+        Assert-MockCalled Read-S2CalibrationTerm -Times 12 -Exactly -Scope It
+        Start-NextSession
+        $result = Invoke-BenchOp apply_profile @{ profile = $script:profile; calibration = (Get-TestWanted $stored) }
+        $result.calibration.loaded | Should Be $true
+        $result.calibration.coefficients_sha256 | Should Be $stored.coefficients_sha256
+        $result.calibration.largest_difference | Should Be 0
+        $script:calibrationOf | Should Be 'A'
+        (& $script:owner).calibration.method | Should Be 'acm'
+        # The file is loaded before the profile is written over it, and the operator's trigger mode is back at the end.
+        $script:ioLog.IndexOf('set MMEMory.LOAD.STATe') | Should BeLessThan $script:ioLog.IndexOf('set SENSe(1).SWEep.POINts')
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+        # …and the session measures on it like on its own.
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        (Invoke-BenchOp capture $script:captureArgs).artifacts.Count | Should Be 1
+    }
+    It 'калибровка не возвращается: <Case> — профиль всё равно поставлен, причина в ответе' -TestCases @(
+        @{ Case = 'coefficients'; Text = 'не совпали'; Loaded = $true }, @{ Case = 'correction'; Text = 'нет полной коррекции'; Loaded = $true },
+        @{ Case = 'file'; Text = 'изменён или утерян'; Loaded = $false }, @{ Case = 'gone'; Text = 'нет на ПК'; Loaded = $false },
+        @{ Case = 'hash'; Text = 'не тот'; Loaded = $false }, @{ Case = 'grid'; Text = 'другой сетке'; Loaded = $false },
+        @{ Case = 'acm'; Text = 'описание АКМ'; Loaded = $false }, @{ Case = 'serial'; Text = 'другом приборе'; Loaded = $false }) {
+        param($Case, $Text, $Loaded)
+        $stored = Save-TestCalibration; $wanted = Get-TestWanted $stored
+        $state = Get-VnaCalibrationPath $wanted.session_id '.sta'; $meta = Get-VnaCalibrationPath $wanted.session_id '.json'
+        Start-NextSession
+        switch ($Case) {
+            'coefficients' { $script:coefficientShift = 0.00001 }
+            'correction' { $script:correction.S21 = 'C?' }
+            'file' { [IO.File]::AppendAllText($state, 'x') }
+            'gone' { Remove-Item -LiteralPath $meta }
+            'hash' { $wanted.state_sha256 = 'f' * 64 }
+            'grid' { $saved = Read-VnaJson $meta; $saved.profile.points = 3; Write-VnaJson $meta $saved }
+            'acm' { $script:manifest.kits[0].definition.max_hz = 19e9 }
+            'serial' { $saved = Read-VnaJson $meta; $saved.serial = 'other'; Write-VnaJson $meta $saved }
+        }
+        $result = Invoke-BenchOp apply_profile @{ profile = $script:profile; calibration = $wanted }
+        $result.calibration.loaded | Should Be $false
+        $result.calibration.reason | Should Match $Text
+        $result.profile.points | Should Be 2
+        (& $script:owner).calibration | Should BeNullOrEmpty
+        # Loaded and not proven: it must not read «Кор» on the instrument. Refused before loading: nothing was touched.
+        ($script:ioLog -contains 'set MMEMory.LOAD.STATe') | Should Be $Loaded
+        $script:ioValues['SENSe(1).CORRection.STATe'] | Should Be (-not $Loaded)
+        { Invoke-BenchOp acm_confidence @{ profile = $script:profile; module_serial = '26140008' } } | Should Throw 'после калибровки АКМ'
+    }
+    It 'округление файла до одинарной точности калибровку не портит, а файл, который не записался, не отменяет её' {
+        $stored = Save-TestCalibration; Start-NextSession
+        $script:coefficientShift = 0.0000005
+        (Invoke-BenchOp apply_profile @{ profile = $script:profile; calibration = (Get-TestWanted $stored) }).calibration.loaded | Should Be $true
+        [void](Invoke-BenchOp begin_calibration $script:beginArgs)
+        Mock Read-S2CalibrationTerm { throw 'COM: нет такой команды' }
+        $result = Invoke-BenchOp save_calibration @{ method = 'acm'; traces = $script:profile.traces; store = $true }
+        $result.correction.S11 | Should Be 'COR'
+        $result.stored | Should BeNullOrEmpty
+        $result.store_warning | Should Match 'нет такой команды'
     }
 }

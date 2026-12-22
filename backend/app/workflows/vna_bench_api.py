@@ -40,6 +40,7 @@ from sqlalchemy.orm import object_session
 
 from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
+from app.modules.production import vna_failures as failures
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.adapter_band import adapter_band, pooled_file_text
 from app.modules.production.adapter_files import adapter_file_problem
@@ -134,6 +135,7 @@ ADHOC_NUMBER_MAX = 64   # заводской № своей сборки (про
 # "flex" stays only to show the bend checks already made (history, an old open session); it is no longer started.
 CHECKS = {"flex": "flex", "weekly": "control_standard", "monthly": "kit_standards"}
 CHECK_NAMES = {v: k for k, v in CHECKS.items()}
+SWEPT_ON_SCREEN = (*ITEMS, "control_standard", "kit_standards")   # the bend check memorizes graphs of its own screen
 LOG = logging.getLogger(__name__)
 JUDGE_ERRORS = (ProductionValidationError, VnaDataError, ValueError, KeyError)
 VERDICT_CODES = {"pass": "pass", "border": "border", "fail": "fail", "not_judged": "not_assessed"}
@@ -288,6 +290,11 @@ class Target(StrictModel):
     @classmethod
     def _factory_number(cls, value: str | None) -> str | None:
         return adhoc_number(value)
+
+
+class StopInput(Version):
+    """«Прервать сеанс»: stopping gives the instrument back its state of before the session, with the calibration of then."""
+    drop_calibration: bool = False   # the operator confirmed that the valid calibration of the session is lost
 
 
 class ItemInput(Version):
@@ -587,6 +594,10 @@ def _refusal(row, run, all_runs):
     if all_runs and all_runs[-1]["run_id"] == run["run_id"]:
         if row.error and row.error.startswith("Пару нельзя разделить"):   # vna_pair_split.SplitRefusal (T6)
             return dict(code=PAIR_SPLIT_REFUSAL, message=row.error)
+        if bench.failed_command(row) is not None:
+            return None   # its command failed: the session says so once, with «Повторить» (`_failure`)
+        if not row.error and any(s.get("left") for _, s in _run_steps(row, run["run_id"])):
+            return dict(code="refused", message="Замер не снят: ВАЦ не выполнил шаг — измерьте ещё раз")
         return dict(code=bench.refusal_code(row.error), message=row.error) if row.error else None
     return dict(code="stopped", message="Прервано — начат следующий объект или проверка")
 
@@ -595,6 +606,10 @@ def _steps_view(uow, row, commands, items):
     """The calibration's steps for the screen: since 26.11.2026 one «Калибровка АКМ» (acm_calibrate → «Кор» → the
     device reading that makes it valid); an old session that still holds the confidence test and LOAD shows all four."""
     calibration = _latest_run(row, ("calibration",))
+    if calibration is not None and row.calibration_check_id is not None:
+        # A recalibration refused before it began left the accepted one in force: that one is the session's calibration.
+        left = {(s.get("item") or {}).get("run_id") for s in row.steps if s.get("left")}
+        calibration = next((r for r in reversed(_runs(row)) if r["kind"] == "calibration" and r["run_id"] not in left), calibration)
     if calibration is None:
         # Not started yet: it starts only on the «Калибровать АКМ» click (`run_step`) — shown pending, as before.
         return [_step_view(row, "calibration", "pending", None, None)] if row.snapshot.get("acm") else []
@@ -652,9 +667,31 @@ def _step_view(row, key, status, text, command) -> dict:
     if status in ("failed", "refused") and row.error:
         refusal = dict(code=bench.refusal_code(row.error), message=row.error)
     if command is not None and command.status == "failed":
-        refusal = dict(code=bench.refusal_code(command.result.get("error", "")), message=command.result.get("error", ""))
+        error = command.result.get("error", "")
+        refusal = dict(code=bench.refusal_code(error), message=failures.operator_text(
+            command.op, error, OP_LABELS.get(command.op, command.op)))
     return dict(key=key, status=status, result_text=text, refusal=refusal,
                 finished_at=command.finished_at if command else None)
+
+
+def _failure(row, commands, now, can_retry: bool) -> dict | None:
+    """The failed command the session stands on, or has just left behind: what happened and what to do in the operator's
+    words, the raw text of the agent apart (`detail`, for «Подробности»). None — the last command did not fail."""
+    last = commands[-1] if commands else None
+    if last is None or last.status not in ("failed", "uncertain") or row.state not in ("recovery_required", "ready") or not row.error:
+        return None
+    error = (last.result or {}).get("error")
+    return dict(text=failures.operator_text(last.op, error, OP_LABELS.get(last.op, last.op), retry=can_retry,
+                                            calibrated=not bench.calibration_refusal(row.calibrated_at, now)),
+                detail=failures.operator_detail(error))
+
+
+def _screen_note(row) -> str | None:
+    """The last item went without its own screen (`bench.on_plain_screen`): why S2VNA shows no norm lines."""
+    runs = _runs(row)
+    if not runs or not any((s.get("item") or {}).get("plain_screen") for _, s in _run_steps(row, runs[-1]["run_id"])):
+        return None
+    return "ВАЦ не принял экран изделия — замер снят на простом экране без линий нормы; на результат ERP это не влияет"
 
 
 def _command_view(row, commands):
@@ -668,6 +705,8 @@ def _command_view(row, commands):
         label = f"экран «{step['item']['name']}» на ВАЦ"
     if command.op == "capture" and step.get("label"):
         label = "развёртка: " + step["label"]
+    if len(commands) > 1 and (commands[-2].result or {}).get("reissued"):
+        label += " — повтор: ПК не получил ответ ERP"
     return dict(label=label, state="queued" if command.status == "pending" else "running",
                 since=command.claimed_at or command.created_at)
 
@@ -1722,6 +1761,8 @@ def _state(uow, principal, now, vna=None, row=None):
         items = repository.items(row.id)
         runs = _runs(row)
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
+        can_retry = bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal))
+        failure = _failure(row, commands, now, can_retry)
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
@@ -1729,8 +1770,8 @@ def _state(uow, principal, now, vna=None, row=None):
                        **_close_without_vna_view(uow, principal, row, commands, now),
                        vna_wait=_vna_wait(uow, row, commands, now),
                        # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
-                       can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
-                       error=row.error or None, steps=_steps_view(uow, row, commands, items),
+                       can_retry=can_retry, failure=failure, screen_note=_screen_note(row),
+                       error=failure["text"] if failure else row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
                        profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
@@ -1785,7 +1826,7 @@ def _profile_view(row) -> dict:
 
 def _view_screen_id(row) -> str | None:
     """The saved screen the operator put on S2VNA, while it is still there (the next item or check replaces it)."""
-    applied = [s for s in row.steps if s["op"] == "apply_screen"]
+    applied = [s for s in row.steps if s["op"] == "apply_screen" and not s.get("left")]
     item = (applied[-1].get("item") or {}) if applied else {}
     return item.get("screen_id") if item.get("kind") == "view" else None
 
@@ -1902,8 +1943,8 @@ def _version(row, version):
         raise Refusal("stale", "Состояние уже изменилось — экран обновлён, повторите действие")
 
 
-RECOVERY_TEXT = ("Ответ ВАЦ потерян — нажмите «Восстановить» на карточке сеанса: прибор остановится и вернёт "
-                 "настройки оператора")
+RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «Повторить», а если его нет — {failures.STOP_BUTTON}: прибор остановится и "
+                 "вернёт настройки оператора")
 
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False):
@@ -1919,7 +1960,12 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             repository = VnaSessionRepository(uow.session)
             repository.lock(row)
             if row.state == "recovery_required" and not recovery:
-                raise Refusal("recovery_required", RECOVERY_TEXT)
+                if not bench.leavable(row):
+                    raise Refusal("recovery_required", RECOVERY_TEXT)
+                # 22.12.2026: a failed screen, sweep or reading stands in nobody's way — the operator goes on, the calibration
+                # stays. Part of the action below: under the version he saw, undone with it when it is refused.
+                _lost_capture_matings(uow, row, now)
+                repository.leave(row, now, own_version=False)
             action(uow, repository, row)
             state = _state(uow, principal, now, row=row)
             uow.commit()
@@ -2649,6 +2695,9 @@ def _lost_capture_matings(uow, row, now) -> None:
     current = row.steps[row.step] if row.step < len(row.steps) else {}
     if row.state != "recovery_required" or current.get("op") != "capture":
         return
+    last = row.last_command
+    if last is not None and last.op == "capture" and failures.outcome((last.result or {}).get("error")) == failures.UNSENT:
+        return   # it never reached the instrument: the same connection is swept when it is repeated
     kind, entries = _capture_entries(row, current.get("item") or {})
     with uow.session.begin_nested():
         _matings(uow, f"vna-{kind}-lost-{row.id}-{row.step}-{row.version}", entries, row, now)
@@ -2821,9 +2870,9 @@ def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, pr
             repository.act(row, "cancel_item", row.version, row.step, now)
         if row.state != "ready":
             raise Refusal("device_busy", "Калибровку сейчас начать нельзя — дождитесь окончания команды")
-        # 11.5: redo the calibration in the same session; the operator has connected the ACM.
-        repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True), now, error="",
-                          **bench.UNCALIBRATED)
+        # 11.5: redo the calibration in the same session; the operator has connected the ACM. The one in force ends when
+        # the instrument begins the new one (`_judge`): a refusal before that («АКМ не подключён») must not cost it.
+        repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True), now, error="")
     return _act(factory, session_id, principal, now, action)
 
 
@@ -2836,11 +2885,18 @@ def _session_journal(uow, principal, row, now, event_type, **details):
 
 
 @router.post(PREFIX + "/sessions/{session_id}/abort")
-def abort(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+def abort(session_id: UUID, payload: StopInput, principal: Person, now: Now, factory: Factory):
     """Stop the running command, or recover a session whose device answer was lost (abort, then restore the
-    operator's backup). The opener or an administrator (journaled when it is someone else's session)."""
+    operator's backup). The opener or an administrator (journaled when it is someone else's session).
+    `restore` puts back the calibration of before the session: a valid one is given up only knowingly (22.12.2026)."""
     def action(uow, repository, row):
         _version(row, payload.version)
+        failed = bench.failed_command(row)
+        if (not payload.drop_calibration and not bench.calibration_refusal(row.calibrated_at, now)
+                and (failed is None or failed.op not in failures.STOPPING)):   # a stop that failed was confirmed already
+            raise Refusal("calibration_loss", "Калибровка сеанса ещё действует. Если прервать сеанс, она будет стёрта, а прибор "
+                                              "вернётся к калибровке, которая была до сеанса, — мерить по ней нельзя. Обновите "
+                                              "страницу и подтвердите, что сеанс нужно прервать")
         if row.operator_id != principal.actor.id:
             _session_journal(uow, principal, row, now, "production.vna_bench_session_stopped_by_admin")
         if row.state in ("recovery_required",):
@@ -2855,13 +2911,14 @@ def abort(session_id: UUID, payload: Version, principal: Person, now: Now, facto
 def retry(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
     """«Повторить» (owner 01.12.2026): the answer of a harmless step (screen, sweep, device reading, memory) was lost —
     re-read the device and, with the calibration intact, run the step again in the same session, keeping the
-    calibration. A calibration step or a settings write keeps the strict «Восстановить». The opener or an admin."""
+    calibration. A step that never reached the instrument runs again as it is, whatever it was (22.12.2026). A lost
+    calibration step or settings write leaves only the stop. The opener or an admin."""
     def action(uow, repository, row):
         _version(row, payload.version)
         if row.operator_id != principal.actor.id and not _admin(principal):
             raise Refusal("forbidden", "Повторить шаг может оператор сеанса или администратор", 403)
         if not bench.retryable(row):
-            raise Refusal("stale", "Повторить нельзя: потерян ответ шага калибровки или настройки — нажмите «Восстановить»")
+            raise Refusal("stale", f"Повторить этот шаг нельзя — нажмите {failures.STOP_BUTTON}")
         _lost_capture_matings(uow, row, now)
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
@@ -4009,7 +4066,7 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         screen = bench.fit_screen(Screen.model_validate(meta["screen"]), _profile(row))
         # The item's adapters come off on S2VNA already while it is being connected (owner 02.12.2026).
         deembed = _deembed_spec(uow, row, meta)
-        if (screen_hash(screen) == bench.last_screen_hash(row.steps)
+        if (screen_hash(screen) == bench.shown_screen_hash(row.steps)
                 and (_held_deembed(uow, row) or {}).get("hash") == (deembed["hash"] if deembed["ports"] else None)):
             return
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
@@ -4149,7 +4206,8 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
         steps = [bench.step("device_status", item=head)]
         # The item's de-embedding on S2VNA again when a calibration (or another item's view) switched it off meanwhile.
         deembed, holding = _deembed_spec(uow, row, meta), _held_deembed(uow, row)
-        if (holding or {}).get("hash") != (deembed["hash"] if deembed["ports"] else None) and bench.last_screen(row.steps):
+        if bench.last_screen(row.steps) and (bench.shown_screen_hash(row.steps) != hash_ or (holding or {}).get("hash") != (
+                deembed["hash"] if deembed["ports"] else None)):
             steps.append(bench.screen_step(bench.last_screen(row.steps), head, deembed))
             holding = deembed if deembed["ports"] else None
         steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
@@ -5135,7 +5193,7 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
         if not phases or not pending:
             raise Refusal("stale", "Проверка не ожидает подключения")
         phase, profile, meta = pending[0], _profile(row), {k: v for k, v in run.items() if k != "first_step"}
-        hash_ = bench.last_screen_hash([s for _, s in _run_steps(row, check_id)])
+        hash_ = screen_hash(_run_screen(row, check_id))
         # One group per standard and calibration: a recalibrated series gets a new group from connection 1.
         group = str(uuid5(UUID(check_id), f"{phase['target']}:{phase['standard']}:{row.calibration_check_id}"))
         item = bench.connection(meta, phase["target"], phase["connection_no"] or 1, group,
@@ -5153,7 +5211,7 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
                 steps.append(bench.step("store_memory", dict(screen_hash=hash_, traces=memorized), item=meta))
         else:
             steps = [bench.capture_step(profile, hash_, phase["label"], item, human=False)]
-            if hash_ != bench.last_screen_hash(row.steps):
+            if hash_ != bench.shown_screen_hash(row.steps):
                 # The operator put another view on S2VNA meanwhile: a check sweeps on its own screen (memory, lines).
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
@@ -5171,6 +5229,7 @@ def complete_command(uow, row, command_id, payload, now):
     command = repository.complete(row, command_id, payload.expected_version, payload.expected_step, payload.result,
                                   payload.error, now, backup_saved=payload.backup_saved, advance=False)
     if command is None:
+        _after_failure(repository, row, now)
         return
     if command.op == "release":
         if (row.steps[row.step].get("item") or {}).get("unrestored"):
@@ -5193,14 +5252,31 @@ def complete_command(uow, row, command_id, payload, now):
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
-    if recover := decision.pop("recover", None):
-        repository.require_recovery(row, now, recover)
-        return
     repository.proceed(row, now, **decision)
+
+
+def _after_failure(repository, row, now) -> None:
+    """A command failed with a known answer of the agent (`vna_failures.follow_up`): a refused calibration step leaves the
+    session open for another try; an item whose screen S2VNA refused goes on with a plain one. Everything else waits for
+    the operator — «Повторить» or any other action; nothing here ever stops the session."""
+    failed = bench.failed_command(row)
+    step = row.steps[row.step] if row.step < len(row.steps) else {}
+    if failed is None or step.get("op") != failed.op:
+        return
+    item, tail = step.get("item") or {}, row.steps[row.step + 1:]
+    error = failed.result.get("error")
+    what = failures.follow_up(failed.op, error, reissued=failures.REISSUES, calibration=item.get("kind") == "calibration",
+                              sweeps=item.get("kind") in SWEPT_ON_SCREEN and not item.get("plain_screen"))
+    if what == failures.LEAVE:
+        repository.leave(row, now, error=error)
+    elif what == failures.PLAIN_SCREEN:
+        repository.leave(row, now, instead=bench.on_plain_screen(_profile(row), step, tail))
 
 
 def _judge(uow, repository, row, command, item, now) -> dict:
     op, result = command.op, command.result
+    if op == "begin_calibration":
+        return dict(**bench.UNCALIBRATED)
     if op == "acm_calibrate":
         # Refuse before anything is written: record_batch also queues audit events that a savepoint rollback would
         # not take back, so a refused calibration must not reach it.
@@ -5217,12 +5293,12 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if op == "device_status" and item.get("kind") == "calibration":
         return _calibrated(uow, repository, row, command, now)
     if op == "device_status" and item.get("kind") == "retry_check":
-        # «Повторить»: the calibration is still active (time, «Кор», VNA temperature) — the lost step runs again;
-        # otherwise the strict path: stop and restore (the calibration is gone anyway).
+        # «Повторить»: the calibration is still active (time, «Кор», VNA temperature) — the lost step runs again.
+        # Otherwise it is gone, as before any item: the session stays open and waits for a new one.
         refusal = (bench.calibration_refusal(row.calibrated_at, now)
                    or bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
                    or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))
-        return dict(recover=f"{refusal} — повторить нельзя; нажмите «Восстановить»") if refusal else {}
+        return dict(tail=[], error=refusal, **bench.UNCALIBRATED) if refusal else {}
     if op == "device_status":
         refusal = (bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
                    or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))

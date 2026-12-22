@@ -8,10 +8,11 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary,
                         String, Text, UniqueConstraint, Uuid, select, text, update)
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
 from app.shared.persistence import Base
 from . import vna_bench as bench
+from . import vna_failures as failures
 from . import vna_sessions as domain
 from .vna_bench_protocol import ARINST_WIRE_OPS, OPS_V2, command_args, validate_result_v2, validate_result_v3
 from .vna_deembed import DEEMBED_FILE
@@ -118,6 +119,12 @@ class VnaSessionRow(Base):
         Uuid, ForeignKey("production_vna_checks.id", ondelete="RESTRICT", name="fk_vna_sessions_calibration_check"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    @property
+    def last_command(self) -> "VnaCommandRow | None":
+        """The newest command of the session (its version grows with every change); read only where a failure is judged."""
+        return object_session(self).scalar(select(VnaCommandRow).where(VnaCommandRow.session_id == self.id)
+                                           .order_by(VnaCommandRow.expected_version.desc()).limit(1))
 
 
 class VnaCommandRow(Base):
@@ -334,6 +341,7 @@ class VnaSessionRepository:
             self._abort(row, now)
         elif is_bench and action == "retry" and bench.retryable(row):
             # «Повторить»: the device is read again, then the lost step re-issued in the same session (owner 01.12.2026).
+            # Nothing happened on the instrument (a command that never left ERP's PC): the same step, without a reading.
             steps = row.steps[:row.step] + bench.retry_steps(row) + row.steps[row.step + 1:]
             check = steps[row.step]
             self._change(row, now, steps=steps, state=self._executing(row, check["op"]), error="")
@@ -506,7 +514,7 @@ class VnaSessionRepository:
         if command.status != "claimed" or (row.state == "aborting" and command.op not in ("abort", "restore")):
             raise domain.SessionConflict("Команда не ожидает результат")
         self.expect(row, version, step)
-        state = row.state
+        state, reissue = row.state, False
         if error:
             saved, artifacts = {"error": error}, []
             if backup_saved is not None:
@@ -514,6 +522,12 @@ class VnaSessionRepository:
             # Only a completed prepare failure explicitly preceding backup can release the physical lease.
             # Missing information, timeouts, cancelled commands and later operations remain conservative.
             state = "failed" if command.op == "prepare" and backup_saved is False else "recovery_required"
+            # 22.12.2026: an old agent's command that never reached the instrument goes out again at once, unseen by the
+            # operator — the session stays where it is (bench only: `advance=False`).
+            reissue = not advance and protocol(row) == 2 and failures.follow_up(
+                command.op, error, reissued=self._reissued(command)) == failures.REISSUE
+            if reissue:
+                state, saved["reissued"] = row.state, True
         elif protocol(row) == 3:
             saved, artifacts = validate_result_v3(command.op, command.args, row.instrument_serial, result), []
         elif protocol(row) == 2:
@@ -524,7 +538,7 @@ class VnaSessionRepository:
         changes = {}
         if protocol(row) == 3 and error:
             changes["snapshot"] = bench.arinst_invalidated(row.snapshot, error)
-        self._change(row, now, state=state, error=error or "", **changes)
+        self._change(row, now, state=state, error="" if reissue else error or "", **changes)
         command.status, command.finished_at = ("failed" if error else "done"), now
         command.result, command.result_hash = saved, digest
         self.session.flush()
@@ -545,6 +559,8 @@ class VnaSessionRepository:
                               **({"deembedded": True} if artifact.file_name == DEEMBED_FILE else {})), created_at=now))
         self.session.flush()
         if error:
+            if reissue:
+                self._enqueue(row, command.op, command.args, now)
             return None
         if protocol(row) == 3 and command.op == "abort":
             self._change(row, now, state="aborted", error="")
@@ -558,6 +574,39 @@ class VnaSessionRepository:
         else:
             return command
         return None
+
+    def _reissued(self, command) -> int:
+        """How often this very step already went out again in a row (a manual «Повторить» starts a new row)."""
+        before = self.session.scalars(select(VnaCommandRow).where(
+            VnaCommandRow.session_id == command.session_id, VnaCommandRow.expected_step == command.expected_step,
+            VnaCommandRow.op == command.op, VnaCommandRow.expected_version < command.expected_version)
+            .order_by(VnaCommandRow.expected_version.desc()).limit(failures.REISSUES))
+        count = 0
+        for found in before:
+            if not (found.result or {}).get("reissued"):
+                break
+            count += 1
+        return count
+
+    def leave(self, row, now, *, error: str = "", instead: list | None = None, own_version: bool = True):
+        """Bench: the failed step is over and stays in the history with its mark (`bench.last_screen_hash`); its unsent rest
+        is dropped. The session is ready again — the calibration as it was — or goes on with `instead`.
+        `own_version=False` — part of the operator's next action, in one transaction and under the version he saw."""
+        last = bench.failed_command(row)
+        if last is None:
+            raise domain.SessionConflict("Сеанс изменился — обновите шаг")
+        became = failures.outcome((last.result or {}).get("error"))
+        steps = [*row.steps[:row.step], {**row.steps[row.step], "left": became}, *(instead or [])]
+        values = dict(steps=steps, step=row.step + 1, error=error[:2000],
+                      state=self._executing(row, instead[0]["op"]) if instead else "ready")
+        if own_version:
+            self._change(row, now, **values)
+        else:
+            for name, value in values.items():
+                setattr(row, name, value)
+            self.session.flush()
+        if instead:
+            self._enqueue(row, instead[0]["op"], instead[0]["args"], now)
 
     def store_artifact(self, row, command, name, payload, evidence, now):
         """Immutable bounded JSON beside the ordinary Planar trace artifacts."""
@@ -591,10 +640,6 @@ class VnaSessionRepository:
         self._next(row, row.step + 1, now)
         if error:
             self._change(row, now, error=error[:2000])
-
-    def require_recovery(self, row, now, error: str):
-        """Bench: the re-read before «Повторить» showed the calibration gone — the strict recovery path again."""
-        self._change(row, now, state="recovery_required", error=error[:2000])
 
     def abandon(self, row, now):
         """Bench: the admin's release without restoring was accepted — control ended, nothing is recorded."""

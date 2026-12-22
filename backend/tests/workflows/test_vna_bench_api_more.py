@@ -504,7 +504,8 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
         row = session.scalar(select(VnaSessionRow))
         assert row.calibration_check_id == check_id   # the same calibration, no new one
         assert [s["item"]["kind"] for s in row.steps if s["op"] == "device_status"].count("retry_check") == 1
-    # The calibration gone meanwhile («Кор» lost): the re-read refuses and the strict path stays.
+    # The calibration gone meanwhile («Кор» lost): the re-read says so, and the session waits for a new one (22.12.2026: it
+    # used to leave nothing but the stop).
     env["stub"].errors["apply_screen"] = "ВАЦ не ответил"
     measure(env, view)
     env["stub"].drive()
@@ -514,8 +515,8 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()
     view = state(env)
-    assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
-    assert "повторить нельзя" in view["session"]["error"] and "Восстановить" in view["session"]["error"]
+    assert view["session"]["state"] == "ready" and not view["calibration"]["valid"]
+    assert "Статус коррекции не «Кор» на S21" in view["session"]["error"] and "откалибруйте заново" in view["session"]["error"]
 
 
 def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
@@ -528,7 +529,7 @@ def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
     refused = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]
-    assert refused["code"] == "stale" and "Восстановить" in refused["message"]
+    assert refused["code"] == "stale" and "«Прервать сеанс" in refused["message"]
 
 
 def test_stand_adapters_are_judged_again_before_every_assembly_sweep(env, monkeypatch):
