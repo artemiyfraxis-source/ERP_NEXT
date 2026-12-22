@@ -17,7 +17,7 @@ import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -656,7 +656,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       loadError={loadError}
       openChecks={session && canAct ? () => setPanel("checks") : undefined}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
-      visible header={(strip) => <>
+      visible header={(strip, chosen) => <>
     {head}
     {strip}
     {menuError && <div className="error-banner" role="alert">{menuError}</div>}
@@ -701,8 +701,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         }}>{busy === "waive-restore"
           ? "Снимаем блокировку…" : "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)"}</button>}
     </div>}
-    {session && <BenchFailure session={session} canRecover={canRecover} busy={Boolean(busy)} busyKey={busy} onStop={abortCommand}
-      onRetry={() => void act("retry", () => vnaBenchApi.retry(session.id, session.version))}
+    {session && <BenchFailure session={session} chosen={chosen} canRecover={canRecover} busy={Boolean(busy)} busyKey={busy} onStop={abortCommand}
+      onRetry={(said) => void act("retry", () => vnaBenchApi.retry(session.id, session.version, said))}
       onReleaseUnrestored={canEdit && session.can_release_unrestored ? releaseUnrestored : null} />}
     {session?.screen_note && <p className="machine-muted">{session.screen_note}</p>}
     </>} />
@@ -921,7 +921,9 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, abort, abortBusy = false }: {
-  linkedNumber?: string; state: VnaBenchState; header: (strip: ReactNode) => ReactNode; visible: boolean; loadError?: string;
+  linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
+  /** Шапка над рабочим местом: полоса состояния и что выбрано на экране — полоса неудачи сверяет с потерянным. */
+  header: (strip: ReactNode, chosen: BenchChosen) => ReactNode;
   /** «Пора проверить ВАЦ — проверить» в строке состояния. */
   openChecks?: () => void;
   /** «Прервать» идущий замер — в строке действия (VNA-T1b), без второй серой полосы; abortBusy — идёт другое действие окна. */
@@ -934,7 +936,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 }) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
-  const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.items.at(-1)?.target ?? null);
+  // Страницу открыли заново на неудачном шаге — на экране потерянное, с его переходами.
+  const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.failure?.target ?? session?.items.at(-1)?.target ?? null);
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
@@ -1538,7 +1541,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <h3>Замена {link.number}: подходят по разъёмам</h3>
       <ReplaceTable items={link.replace!.items} label={link.replace!.label} />
     </section>) : null;
-  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />)}
+  const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null };
+  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}
     {candidates && candidates.length === 0 && (missing
