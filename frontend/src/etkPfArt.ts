@@ -632,7 +632,7 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
     const model = harnessModel(config, housingOf);
     const single = model && !overviewWired(model) ? pfBranch(operations, source, config, batch, true) : null;
     if (single) return { main: { svg: pfBranchSvg(single) }, layers: "" };
-    const harness = model ? drawn(harnessOverview(model)) : etkDrawHarness(topology, pins);
+    const harness = model ? drawn(harnessOverview(model)) : etkDrawHarness(topology, pins, document);
     if (harness) main = { svg: harness };
   }
   // Ветвь — разъём с проводами и всем, что на них надето, одним рисунком (слоёв под ним нет: они на рисунке).

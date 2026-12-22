@@ -187,11 +187,11 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
   </table>;
   if (task) {
     return <EtkFold block="schema" className="etk-schema" lazy summary={`Схема Э4${connections.length ? " и таблица соединений" : ""}`}>
-      <EtkHarnessE4 project={task.project} index={task.index} taskId={task.taskId} model={wireMapModel(raw, value as EtkTopologyData | null, harnessPins(list))} />
+      <EtkHarnessE4 project={task.project} index={task.index} taskId={task.taskId} model={wireMapModel(raw, value as EtkTopologyData | null, harnessPins(list), document)} />
       {table && <EtkFold block="links" className="etk-links-fold" summary={`Таблица соединений · ${connections.length}`}>{table}</EtkFold>}
     </EtkFold>;
   }
-  const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list));
+  const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list), document);
   if (!svg && !connections.length) return null;
   return <EtkFold block="schema" className="etk-schema" summary={`${svg ? "Схема жгута" : "Таблица соединений"}${svg && connections.length > 0 ? " и таблица соединений" : ""}`}>
     {svg && <div className="etk-harness"><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
@@ -236,7 +236,8 @@ function ProductText({ text }: { text: string }) {
 
 /** «Что взять / Сколько / Откуда»: сначала полуфабрикаты с прошлой операции (название — то же, что в её «Результате»),
  *  потом комплектующие с артикулом; у каждой строки видно, откуда брать. */
-function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null }) {
+function PickList({ semis, parts, fields, semiFrom, route = null, letters }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null;
+  /** Операция: буква конца в строке контакта (`etkEndLetter`). */ letters?: unknown }) {
   const crimp = fields && typeof fields === "object" ? fields as Record<string, unknown> : {};
   return <table className="etk-pick" aria-label="Что взять">
     <thead><tr><th>Что взять</th><th className="num">Сколько</th><th>Откуда</th></tr></thead>
@@ -259,7 +260,7 @@ function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: Et
           <b>{row.art || row.name || "—"}</b>
           {row.kd && <small>по КД: {row.kd}, аналог</small>}
           {row.art && row.name && <small>{row.name}</small>}{row.grn && <small>ГРН {row.grn}</small>}
-          {etkContactSpecs(crimp, row.art).map((spec) => <small key={spec} className="etk-spec"><MarkMissing text={spec} /></small>)}
+          {etkContactSpecs(crimp, row.art, letters).map((spec) => <small key={spec} className="etk-spec"><MarkMissing text={spec} /></small>)}
         </td>
         <td className="num">{quantity(row) || "—"}</td>
         <td className="etk-pick-from">{etkPartSource(row)}</td>
@@ -473,7 +474,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
     <EtkSection label="Вход" number={next()}>
-      {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
+      {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw}
         semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
       : installMarks ? null : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
@@ -537,7 +538,7 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
     || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
   return {
     input: hasInput || installMarks ? <>
-      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} route={route} />}
+      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw} semiFrom={etkSemiSource(route, position)} route={route} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
     </> : undefined,
     // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
@@ -765,7 +766,7 @@ function editContext(operation: EtkOperation, batch: string, sketchUrl: string, 
     chips: <EtkParamBlock params={params} />,
     input: operation.components?.length || operation.semis?.length || installMarks
       ? <>{operation.components?.length || operation.semis?.length
-        ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(null, operation.position || 0)} /> : null}
+        ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw} semiFrom={etkSemiSource(null, operation.position || 0)} /> : null}
         {installMarks && <MarksView marks={placed} batch={batch} caption="Места установки меток" />}</> : undefined,
     sketch: figure || sketchUrl ? <div className="etk-fig-row">
       {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}

@@ -86,10 +86,10 @@ function callerRenders(doc: Row): Record<string, string> {
   const own = ops(doc);
   own.forEach((operation, index) => {
     const arts = [...new Set((operation.components as Row[] | undefined ?? []).map((row) => String(row.art ?? "")))];
-    out[`specs ${index + 1}`] = JSON.stringify(arts.map((art) => etkContactSpecs((operation.fields ?? {}) as Row, art)));
+    out[`specs ${index + 1}`] = JSON.stringify(arts.map((art) => etkContactSpecs((operation.fields ?? {}) as Row, art, operation)));
   });
-  out["harness"] = etkDrawHarness(doc.topology as EtkTopologyData | undefined, {});
-  out["wire map"] = JSON.stringify(wireMapModel(doc.connections, (doc.topology ?? null) as EtkTopologyData | null, {}));
+  out["harness"] = etkDrawHarness(doc.topology as EtkTopologyData | undefined, {}, doc);
+  out["wire map"] = JSON.stringify(wireMapModel(doc.connections, (doc.topology ?? null) as EtkTopologyData | null, {}, doc));
   etkPfGroups(etkRouteOf(doc), own as unknown as EtkPfOperation[]).forEach((group, index) => {
     out[`pf art ${index + 1}`] = JSON.stringify(etkPfArt({ group, document: doc, operations: group.ops.map((position) => own[position - 1]).filter(Boolean) }));
   });
@@ -155,8 +155,13 @@ const MAIN: Record<string, Record<string, string>> = {
   },
 };
 
-/* Те же документы через виды вызывающих (снимок origin/main 01f6db9aa до их правки, тем же способом). */
-const MAIN_CALLERS: Record<string, Record<string, string>> = {};
+/* Те же документы через виды вызывающих (снимок origin/main 3cd73f151 до их правки, тем же способом). */
+const MAIN_CALLERS: Record<string, Record<string, string>> = {
+  "713К.4": { specs: "8ee36956eaa602be", harness: "8e720a6bcf941190", "wire map": "d35c539472bfb51d", "pf art": "fa5f51fabfb19b41", "sheet task": "1516aac1c02a299f", "td kit": "afcd59a941a197a9" },
+  "SMA RG316": { specs: "ef54e407bf6904bb", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "df674f047ab3e63c", "sheet task": "a24293a7b0023f87", "td kit": "4481426fabb7e50a" },
+  "716К коаксиал": { specs: "12a9e8ce2e1742a7", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "6d73914ce27c5d4f", "sheet task": "bf87e45702cb7c81", "td kit": "96bd6351c63228b1" },
+  "ds1071": { specs: "9d72653381f81193", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "38aa129addb4c241", "sheet task": "9dd928e1c6c93ee5", "td kit": "285449b9fa36e2e1" },
+};
 
 describe("документ без endLetters — как на main, байт в байт", () => {
   it.each(Object.keys(FIXTURES))("%s: экран, оба режима листа, обе печати и числа", (name) => {
@@ -265,6 +270,28 @@ describe("документ с endLetters «АБ»: одна буква во вс
       });
       expect(set([...html.matchAll(/<td>([АБВ])(?:, [^<]*)?<\/td>/g)].map((match) => match[1]))).not.toContain("В");
     });
+  });
+});
+
+describe("документ с endLetters «АБ»: виды вызывающих", () => {
+  const harness = withLetters(docOf(harnessFixture)), wire = withLetters(docOf(wireFixture));
+  const sides = (text: string) => set([...text.matchAll(/сторона ([\p{Lu}])/gu)].map((match) => match[1]));
+
+  it("схема жгута (экран, печать комплекта, комплект ТД): «сторона А / Б»; без ключа — «А / В»", () => {
+    expect(sides(etkDrawHarness(harness.topology as EtkTopologyData, {}, harness))).toEqual(["А", "Б"]);
+    expect(sides(etkDrawHarness(docOf(harnessFixture).topology as EtkTopologyData, {}, docOf(harnessFixture)))).toEqual(["А", "В"]);
+    // Схема связей (распиновка, таблица соединений) печатается вместо схемы жгута — без них печати рисуют схему жгута.
+    const bare = { ...harness, connections: [], build_config: { ...(harness.build_config as Row), pinout: undefined } };
+    expect(sides(buildTdKitHtml(tdModel(bare)))).toEqual(["А", "Б"]);
+    expect(sides(buildPrintDocumentHtml("ТК", etkPrintPages(card(bare), [])))).toEqual(["А", "Б"]);
+  });
+
+  it("«Комплектующие»: строка контакта «Конец А» кириллицей; без ключа — прежняя латиница «Конец A»", () => {
+    const specs = (doc: Row) => ops(doc).flatMap((operation) => ((operation.components as Row[] | undefined) ?? [])
+      .flatMap((row) => etkContactSpecs((operation.fields ?? {}) as Row, row.art, operation)));
+    expect(specs(wire).join("\n")).toMatch(/^Конец А · /m);
+    expect(specs(docOf(wireFixture)).join("\n")).toMatch(/^Конец A · /m);
+    expect(buildPrintDocumentHtml("ТК", etkPrintPages(card(wire), []))).toContain("Конец А · ");
   });
 });
 
