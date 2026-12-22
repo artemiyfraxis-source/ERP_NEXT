@@ -75,7 +75,7 @@
 - [СИ applicability](si-applicability-limit.md) — 1.30 never the owner's; assembly rule Γ1+Γ2
 - [СИ concessions](si-owner-concessions.md) — СИ.034 to 12 GHz; later status unknown
 - [Shrink default КВТ](shrink-default-kvt.md) — ETK tube without maker → КВТ same type/size
-- [Owner time](owner-time-berlin.md) — Berlin time only, never MSK
+- [Owner time](owner-time-berlin.md) — Berlin is the one time of the ERP, server and shop PCs; never MSK
 - [Equipment names](equipment-naming.md) — Research article; no seller ranges, no shop slang
 - [ERP devbox](erp-devbox.md) — Future home of ERP_NEXT; SSH, own stand
 - [One value per column](one-value-per-column.md) — Row per position with action; no stacked cells, no expanders
@@ -107,3 +107,4 @@
 - [Crimp norm gap](crimp-norm-nearest-plus-10.md) — No norm for the section → nearest section +10 %, marked calculated
 - [Look at windows](coordinator-looks-at-every-window.md) — Coordinator judges every after-shot before merge
 - [Release look](release-look-opens-the-screens.md) — Open every tab that reads a changed field; API diff is not enough
+- [Server CI account](server-ci-account.md) — Fenced account runs CI and stands; no Claude on the server

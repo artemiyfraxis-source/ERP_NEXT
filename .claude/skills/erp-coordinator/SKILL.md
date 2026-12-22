@@ -62,6 +62,12 @@ order you will merge them, and no push per commit.
   Alembic migrations, stock/money quantities, generators, data importers, a hard bug, a domain plan; haiku — lookups,
   log/CI digests, mechanical edits without code string literals (re-check literals yourself). Split a screen out of
   an opus task instead of upgrading it.
+- Owner 22.12.2026: «ты же сам решаешь как агентов запускать, на какой модели и на каком размышлении и давать ли
+  им ультракод». Model, reasoning effort (`effort` on the Agent call) and multi-agent workflows are YOUR call per task
+  — never ask. A screen REDESIGN is Opus + mockups first + `design-critique` on the after-shots (four redesign-sized
+  screen lanes went to Sonnet without a critique on 21.12 and all needed must-fixes); a PR that deletes data, migrates,
+  or changes counts of pieces or money gets the `review-pr` workflow, not one reviewer. The account limit is the cap.
+- After every context compaction or resume invoke this skill with the Skill tool before dispatching anything.
 - Never `git stash` anywhere (one stack for all worktrees); never commit or switch branches in the main checkout.
 
 ## Review — sized by risk
@@ -86,6 +92,11 @@ order you will merge them, and no push per commit.
 3. Release = one batch; a migration preferably alone; the server free of rehearsals; no active `update-server.yml`
    run → `gh workflow run update-server.yml`, wait in the background, then a read-only check of the changed screen on
    prod (memory `prod-screen-check`). Broken → tell the owner at once.
+   Prod-copy rehearsals run in PARALLEL, each in its own compose project (the server has 24 cores and 61 GB, load
+   under 1 at night); only a release and a prod data write are exclusive. A rehearsal script takes no stdin (one that
+   reads credentials hangs silently) and never needs a per-PR copy — pass branch and SHAs as arguments. One-screen
+   state before every report: `bash ../erp-coord-1208/status.sh`. Dependent lanes start from the READY head of the PR
+   they follow (stacked), not after its merge; they merge fresh `main` before the final push.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
    before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;

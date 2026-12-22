@@ -1678,7 +1678,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     </div></PageWindow>;
   const discardWindow = discardAsk && <PageWindow label="Удалить черновик ЭТК" width={560} close={() => setDiscardAsk(false)}><div className="panel">
       <GenWindowHead title={`Удалить черновик ЭТК ${card.project} · ${card.item_index}?`} close={() => setDiscardAsk(false)} />
-      <p>Собранный черновик от {formatServerMoment(card.updated_at)} пропадёт; форма генератора останется, ЭТК можно собрать заново.</p>
+      {/* Проекта нет (сервер: «Карточка набора … не найдена») — собрать ЭТК заново не из чего: диалог не обещает пересборку. */}
+      <p>{/^Карточка набора «.+» не найдена/.test(kitError ?? "")
+        ? <>Собранный черновик от {formatServerMoment(card.updated_at)} пропадёт. Проекта больше нет: после удаления собрать ЭТК заново будет нельзя.</>
+        : <>Собранный черновик от {formatServerMoment(card.updated_at)} пропадёт; форма генератора останется, ЭТК можно собрать заново.</>}</p>
       <div className="form-actions">
         <button type="button" className="secondary" onClick={() => setDiscardAsk(false)}>Отмена</button>
         <button type="button" className="primary danger" onClick={() => void deleteGenerated()}>Удалить черновик</button>
