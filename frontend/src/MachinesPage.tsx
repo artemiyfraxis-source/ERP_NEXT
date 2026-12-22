@@ -241,6 +241,8 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const routeError = resolved?.route === route ? resolved.error : "";
   const sourceReady = !hasSource || Boolean(incoming);
   const otkHandled = useRef("");
+  /** Ссылка на ВАЦ (`tab=vna` / `otk_serial`), а прибора в реестре нет: страница говорит об этом, а не молча уходит в список. */
+  const [analyserLink, setAnalyserLink] = useState(false);
   const wantsBench = useRef(urlParam("tab") === "vna" || Boolean(urlParam("otk_serial").trim()));
   const [chosen, setView] = useState<View | null>(initialView ?? (wantsBench.current ? "equipment" : null));
   useEffect(() => {
@@ -297,11 +299,14 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     if (freshLink) otkHandled.current = otkSerial!;
     const row = rows.find((item) => drivesBench(item, benchNumber)) ?? rows.find((item) => item.vna === "s2vna");
     setOpen(row ?? (benchNumber ? "bench" : null));
+    setAnalyserLink(true);
   }, [data, benchNumber, rows, otkSerial]);
   // Открытая карточка Planar держит `&tab=vna` в адресе — её можно сохранить закладкой.
   const opened = equipment ? (sourceReady ? rows.find((row) => row.equipment_id === equipment) ?? null : null)
     : hasSource ? null : open === "bench" ? null : open && (rows.find((row) => row.key === open.key) ?? open);
   const benchOpen = open === "bench" || opened?.vna === "s2vna";
+  // Ни одного анализатора (ни S2VNA, ни Arinst) агенты не видят и рабочее место ВАЦ не отвечает; пропадает, когда прибор появился.
+  const noAnalyser = analyserLink && !opened && !benchNumber && !rows.some((row) => row.vna);
   useEffect(() => {
     const url = new URL(window.location.href);
     if ((url.searchParams.get("tab") === "vna") === benchOpen) return;
@@ -322,9 +327,10 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   useEffect(() => { if (!showSites) setSite(""); }, [showSites]);
   const activeSite = showSites ? site : "";
   const atSite = (row: MachineRow) => !activeSite || (row.kind === "machine" && row.site === activeSite);
-  /** «Только подключённые» — на связи сейчас (координатор 21.11.2026), а не «есть агент»: станок — связь «На связи»;
-   *  принтер и прибор — ещё и сам виден агенту («Принтер виден», «Подключён»). */
-  const connected = (row: MachineRow) => row.link.code === "ok" && (row.kind === "machine" || row.state.tone === "ok");
+  /** «Только подключённые» скрывает только то, что не на связи: нет агента, агент молчит, агент не видит принтер/прибор
+   *  («… не найден»). Подключённое остаётся в любом состоянии — «Ошибка печати», занято, нет бумаги: именно тогда его и ищут.
+   *  Станок и ОБ.019/ОБ.099 — связь «На связи»; принтер, прибор, ВНА — связь «На связи» и агент их видит. */
+  const connected = (row: MachineRow) => row.link.code === "ok" && !/не найден/i.test(row.state.text);
   const connectedCount = found.filter((row) => atSite(row) && connected(row)).length;
   const siteCount = (which: Site) => found.filter((row) => (!which || (row.kind === "machine" && row.site === which)) && (!onlyConnected || connected(row))).length;
   const shown = view !== "equipment" ? [] : found.filter((row) => atSite(row) && (!onlyConnected || connected(row))).sort(byNumber);
@@ -338,6 +344,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   return <section className="page machines-page">
     <header className="page-head"><h1>Оборудование</h1></header>
     {routeError && <div className="error-banner" role="alert">{routeError}</div>}
+    {noAnalyser && <p className="warning-inline" role="status">Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой — заведите его в «Средствах измерений» или загрузите замер файлом.</p>}
     {hasSource && resolved?.route !== route && <p className="empty">Проверка задания…</p>}
     {equipment && sourceReady && data && !opened && <p className="error-banner" role="alert">Станок из ссылки не найден — откройте инструкцию заново</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}

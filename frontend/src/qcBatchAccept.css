@@ -1,0 +1,9 @@
+/* «Принять партию» (обход 21.12, L03): цель галочки «Отсеять» — вся ячейка; список прокручивается внутри окна,
+   нижняя строка действий видна всегда. */
+.qca .qca-body { min-height: 0; }
+.qca-table td.qca-cb-cell { padding: 0; }
+.qca-cb { display: flex; align-items: center; justify-content: center; min-height: 32px; cursor: pointer; }
+@media (pointer: coarse) {
+  .qca-cb { min-height: 40px; min-width: 40px; }
+  .qca-table td input[type="checkbox"] { width: 20px; height: 20px; }
+}

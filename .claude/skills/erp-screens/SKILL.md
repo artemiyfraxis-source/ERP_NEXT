@@ -1,6 +1,6 @@
 ---
 name: erp-screens
-description: Mandatory rules and procedure for creating or changing ANY ERP_NEXT screen (React page, card, form, table, ETK view, planning board). Use before touching frontend/src/*.tsx or styles.css, and when the owner sends a screenshot with a UI complaint («шакально», «не читаемо», «кривой вид», «сделай как в гугле»).
+description: Mandatory before creating or changing ANY ERP_NEXT screen (frontend/src/*.tsx, styles.css) or on an owner screenshot with a UI complaint («шакально», «не читаемо», «кривой вид», «сделай как в гугле»).
 ---
 
 # ERP_NEXT screens — rules of this production
@@ -8,9 +8,11 @@ description: Mandatory rules and procedure for creating or changing ANY ERP_NEXT
 The owner runs a cable-assembly shop. His yardstick is the legacy Google sheets he ran before: «твоя задача делать лучше, а не
 хуже». **The old Google screens were a reference for behaviour and block order only**, not for the look: do not copy
 Google's visuals (owner, 2026-09-30: «не тяни дизайн из гугла … придерживайся общего стиля … можно лучше»).
-Visuals follow the ERP's own style (section 5) and should read better than the sheet. Every screen is judged by a fitter, a master, a technologist or a buyer who must read it at a glance
-on a 27" monitor (2560 px), a 16" laptop (~1536×864 CSS px — owner, 04.10: «на 16 дюймах склад не читаемый») or a
-12.7" tablet (~1400 px, touch). Every screen change is checked at all three; key columns fit 1536 px without sideways scroll. Generic design advice
+Visuals follow the ERP's own style (section 5) and should read better than the sheet. Every screen is judged by a
+fitter, a master, a technologist or a buyer who must read it at a glance on a 27" monitor, a laptop (owner, 04.10:
+«на 16 дюймах склад не читаемый»), the shop's 1024 px tablets/PCs or a phone. **One width standard: every screen and
+window change is checked at 2560, 1920, 1366, 1024 and 390 px**; key columns fit 1366 px without sideways scroll.
+Generic design advice
 (`design-critique`) applies on top; where it conflicts, this file wins. Data-heavy screens (tables, boards, load
 charts) also follow `erp-dense-ui` — the style yardstick for density, type, color and numbers. Live machine cards
 and control screens follow `erp-machine-hmi` (status first, commands with their own result, setpoint vs machine,
@@ -57,17 +59,45 @@ ISO `2026-10-01`. When adding a date display, extract a shared helper instead of
   instead of a hand-made table. A clickable row is clickable as a whole (cursor + hover), not just its name.
 - No browser-default look: no bare `fieldset/legend`, no default selects without the app style, no giant
   headings next to tiny text (h1 22, h2 16, body 14, table 13).
-- No frame inside a frame inside a frame. No column of identical buttons (14 × «Назначить»): select, then act
-  once, or put the action in the row's hover/menu.
-- Blocks, cards, tabs keep the order and names of the Google screen unless there is a reason, written in
-  `docs/migration/RUNLOG.md`. Their look is the ERP's own (tokens, cards, `DataTable`), not Google's.
+- No frame inside a frame inside a frame. No column of identical buttons as the only way to act (14 × «Назначить»):
+  the action on a row sits IN that row, in the cell it belongs to («Принять» next to the place, «Печать» next to the
+  label count), visible without hover (owner 10.12).
+- Blocks, cards, tabs keep the order and names of the Google screen unless there is a reason, written in the PR body
+  «Решено агентом — проверить». Their look is the ERP's own (tokens, cards, `DataTable`), not Google's.
 - Tablet: touch targets ≥40 px (`pointer: coarse`), sidebar behind «☰», nothing scrolls sideways except a
   wide table inside its own wrapper.
 - Anything that opens a record to view or edit it (cards, forms, «Правка», calendars) is a modal window
   (`PageWindow.tsx`), never a side panel or an inline block (owner 14.10). Exception: «Запросы КП» → «Внести КП»
   stays an inline list (owner 23.10). Edit windows hold just the fields and «Сохранить».
-- One value per cell, every field in its own column, no grey second value line; one row per position with its action
+- One value per cell, every field in its own column, no grey second value line (one exception: an operation code
+  under its Russian name, §3a); one row per position with its action
   in that row; no expand-to-see rows; a value shared by many rows shown once at its level (owner 17.11).
+
+## 3a. Window principles (usability pass 09.12; owner 10.12)
+
+- **Start**: home is «Сегодня» for the role («Мои дела», not tiles repeating the menu); a «Сейчас» strip on a work
+  screen; menu by person, «Моя работа» first.
+- **One object — one card** (project, item, lot, machine, request): a fact strip with **one main button for the next
+  step**; first tab «Где сейчас», last tab one «История» (who, when, было → стало).
+- **Window width comes from its KIND, never a pixel number in the component** (owner 10.12): confirm 30 % (440–560 px);
+  form S (one field column) 30 % (560–720); form M (two) 50 % (900–1200); form L (three, or a small table) 70 %
+  (1180–1600); table window ≥ 66 % (≥ 1152 px where possible) up to 96 %, spare width to text columns. No sideways
+  scroll while the screen has room; past 96 % the table scrolls inside, first and action columns pinned. Height
+  ≤ 92 %, header and action row pinned. Phone (≤ 640 px): full screen. On 1366 no window gets narrower than it was.
+- **Window parts**: header — title, breadcrumb, right «Копировать», «⋯», ×. Decision on top, reference text below and
+  collapsed. A pinned action row; ONE main button, bottom right, a verb with a number («Принять 50 шт»). Dangerous
+  actions left in that row, red, confirmed. × and Esc close, asking if unsaved; no «Закрыть» button. A window over a
+  window only to confirm the irreversible. Errors under each field plus one line «Не сохранено: исправьте N полей».
+  Pick or scan instead of typing; the last choice is remembered.
+- Audit/coordinator decisions, not owner rules (change with a reason in the PR body): «Отмена» right, next to the main
+  button; a bulk button («Принять все N», «Взять отмеченные») only for 2+ rows, placed per the screen's pattern.
+- **Lists**: one toolbar order — search (also scan) · filter chips with counts · «Колонки» · «Excel» · «+ Запись»
+  right; filters named positively («Без техкарты»); a row click opens the record; numbers link to their source.
+- **Words**: confirm only in an ERP window, verb button; a refusal says why and where to fix it. One state — one word
+  everywhere; no «Готов» while the main action is impossible; quantities with a unit; nothing only by drag.
+- Owner notes: a group header is one short line; an empty table lays its columns over the full width; no per-field
+  «как у проекта / не менять» selects; two sections covering one flow → propose merging them in the first render; the
+  operation code may be a grey second line under the Russian name; a new screen gets a prod-shaped demo-seed card.
 
 ## 4. States
 
@@ -75,6 +105,8 @@ Every async view has three honest states: loading (short, `.empty` «Загру�
 «Нет заданий на 01.10 — назначьте операцию слева»), error (`.error-banner` with `failureText()`; «Нет связи с
 ERP» when offline). A spinner that can hang forever is a bug. No fetch on every tab open when the data is
 already in the DB.
+Big lists: preload the data, keep windowing for lists over a few hundred rows (rendering all froze prod for 42 s on
+1529 rows, 08.12); time the screen on prod with a Playwright script before calling it fast.
 
 ## 5. Use what exists (don't invent a parallel style)
 
@@ -98,30 +130,39 @@ A new colour, radius or font size is a token in `:root`, not a literal in one co
 6. **Результат** — полуфабрикат (name, qty, unit) and расчётное время.
 Parameter chips (аппликатор, высота обжима, отрыв, время) stay in the header. Print (`etkPrint.ts`) follows
 the same order.
+Connector pictures: 3D only on the catalog series card; ETK sketches use two flat views (top + mounting side); harness
+pictures draw the real connector in top view, wire exit toward the harness, latch/slots on top — never a labelled box.
 
 ## 7. Procedure — every screen change
 
 0. **Renders before code (owner, 04.12.2026).** A redesign or a new screen starts with an HTML mockup on the ERP
-   tokens, shot with Playwright at 1536 px for every state, saved under `docs/design/<topic>-<date>/`. Never ASCII
-   sketches in chat. The owner gets GitHub links, never local paths: a README embedding the PNGs, HTML via
-   raw.githack.com pinned to the commit SHA ([[owner-cant-open-artifacts]]). Never park on approval (owner 08.12):
+   tokens, shot with Playwright at the five standard widths for every state, saved under `docs/design/<topic>-<date>/`.
+   Never ASCII sketches in chat. The owner gets GitHub links, never local paths or artifacts: a README embedding the
+   PNGs, HTML via raw.githack.com pinned to the commit SHA. Never park on approval (owner 08.12):
    run `design-critique` on the renders, decide, build; wait only where he said «жду моего да». When he names a model
    screen («как приёмка»), copy its structure (sections, one board per flow, where actions live), not only its style.
    Small fixes (one label, one column) skip this step.
 1. **Reference.** The owner's screenshot or the existing ERP screen (the legacy Google system's code is never a reference).
    Take from it the behaviour and block order, not the look. Write down in 3–5 lines what it does right and
    what we do better.
-2. **Demo up (cloud/Linux):** `bash scripts/demo/run-demo.sh` → API + built frontend on
-   http://127.0.0.1:8021 over `backend/demo.db` with seeded data (Windows: `scripts/demo/run-demo.ps1`).
-   After a frontend edit: `cd frontend && npx vite build`, the API serves the new build.
-3. **Shots before:** `node scripts/demo/shoot.mjs <section> ["name=?section=…&project=…"]` → PNGs at 27" and
-   tablet in `/tmp/erp-shots` plus a lint of visible text (English ids, raw codes, «без кода», stuck
-   loading, sideways scroll). Commit the ones you show under `docs/screens/<topic>-<MMDD>/` (never `git add -f` under `.claude/plans/`).
+2. **Demo up:** `ERP_API_PORT=<port> bash scripts/demo/run-demo.sh` → API + built frontend over `backend/demo.db`
+   with seeded data (Windows: `run-demo.ps1 -ApiPort <p> -WebPort <p>`). Port 8021 (and 5176) only in the owner's
+   own session; workers use the ports from their brief, never 8041–8046. After a frontend edit:
+   `cd frontend && npx vite build`, the API serves the new build.
+3. **Shots before:** `ERP_URL=http://127.0.0.1:<port> node scripts/demo/shoot.mjs <section>
+   ["name=?section=…&project=…"]` → PNGs in
+   `/tmp/erp-shots` plus a lint of visible text (English ids, raw codes, «без кода», stuck loading, sideways scroll);
+   widths the script does not shoot — a Playwright viewport of that size — so every change is seen at 2560, 1920,
+   1366, 1024 and 390. Commit the ones you show under `docs/screens/<topic>-<MMDD>/` (never `git add -f` under
+   `.claude/plans/`).
 4. **Change**, then **shots after**. LOOK at every PNG (Read tool): exit 0 proves nothing. Run the
    `design-critique` skill on the after-shots against the reference and fix every critical/moderate finding.
    Every lint finding is fixed or justified in the reply.
    Then `ui-guidelines-audit` on the changed `.tsx`/`.css` (focus, keyboard, labels, tabular numbers) — fix or justify.
-5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). Reply to the owner with
-   before/after links, 2–5 Russian lines.
+   A redesign: put the built result NEXT TO the render and list the differences — on data shaped like prod (block
+   counts, long texts, banners), not only demo cards; repeat on prod read-only after the release (owner 11.12: a
+   standing rule, «а то часто получается нейрослоп»).
+5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). A session the owner talks to
+   directly replies with before/after links, 2–5 Russian lines; a worker puts them in its report.
 
 Hub: [[erp-next-hub]].

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.modules.techcards import etk_builder
 from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.operation_cards import OperationCardStep, OperationCardTemplate
 
@@ -561,6 +562,31 @@ def test_the_trunk_tube_names_its_end_offsets_when_the_generator_sends_them():
     assert "торец со стороны В — расстояние нет в карте" in " ".join(texts(one))
     plain = build(trunk_tube())["operations"][0]
     assert "trunkGap" not in plain["fields"] and "по чертежу" in " ".join(texts(plain)) and "торец" not in " ".join(texts(plain))
+
+
+def test_a_zero_offset_is_a_value_flush_with_the_connectors_not_a_gap_in_the_card():
+    """L07 (21.12.2026, 389К.3 КБ3): «0» typed for one end — the tube starts flush with the connectors; only an empty value is
+    «нет в карте». Only for a config of the new wording (`etkWording` 1, sent by the generator host from now on): every card
+    built before keeps its words, so the automatic refresh of issued cards changes nothing."""
+    def built(gap: dict[str, str], wording: bool = True) -> dict[str, Any]:
+        return build_etk({**config(trunk_tube(trunkGap=gap)), **({"etkWording": 1} if wording else {})}, CARDS)["operations"][0]
+
+    flush = built({"A": "0", "B": "200"})
+    joined = " ".join(texts(flush))
+    assert "торец со стороны А — вплотную к разъёмам стороны А; торец со стороны В — на 200 мм от разъёмов стороны В" in joined
+    assert "нет в карте" not in joined
+    assert flush["fields"]["trunkGap"] == {"A": "0", "B": "200"}
+    empty = built({"A": "", "B": "200"})
+    assert "торец со стороны А — расстояние нет в карте" in " ".join(texts(empty)) and empty["fields"]["trunkGap"] == {"B": "200"}
+    zeros = built({"A": "0", "B": "0,0"})
+    assert "trunkGap" not in zeros["fields"] and "торец" not in " ".join(texts(zeros))
+    # Built before (no `etkWording`): the same words as on main — a zero is «нет в карте».
+    old = built({"A": "0", "B": "200"}, wording=False)
+    assert "торец со стороны А — расстояние нет в карте" in " ".join(texts(old)) and old["fields"]["trunkGap"] == {"B": "200"}
+    assert build_etk(config(trunk_tube(trunkGap={"A": "0", "B": "200"})), CARDS) == \
+        etk_builder._build_etk(config(trunk_tube(trunkGap={"A": "0", "B": "200"})), CARDS)
+    stored = build_etk({**config(trunk_tube(trunkGap={"A": "0", "B": "200"})), "etkWording": 1}, CARDS)["build_config"]
+    assert "etkWording" not in stored
 
 
 def test_a_cut_sheet_names_both_times_by_meaning_only_for_rules_5():

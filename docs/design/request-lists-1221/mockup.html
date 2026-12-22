@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Заявки и окно заявки — макет 21.12</title>
+<!-- Invented, real-shaped data: long names, a 100-line calculation batch, withdrawn and cancelled lines. -->
+<style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--accent:#f0f1f5;--muted:#5f6b85;--border:#e2e4ea;--danger:#b91c1c;font-family:"Open Sans",-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--foreground);background:var(--background)}
+*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:240px 1fr;min-height:100vh;font-size:14px}
+aside{background:var(--card);border-right:1px solid var(--border);padding:16px 12px;font-size:13px}aside b{font-size:18px;letter-spacing:.06em}aside p{margin:6px 8px}aside .on{background:#e3f5f1;border-radius:6px;padding:4px 8px;color:#00806f;font-weight:600}
+main{padding:24px 34px;min-width:0}h1{font-size:22px;margin:8px 0 16px;font-weight:600}h1 small{font-size:12px;background:#eef1f4;border-radius:999px;padding:2px 8px;margin-left:8px;color:var(--muted);font-weight:500;vertical-align:middle}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.ph{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px}.ph h2{font-size:16px;margin:0;font-weight:600}.ph span{font-size:12px;color:var(--muted)}
+.tools{display:flex;gap:8px;margin-bottom:10px}.search{flex:1;max-width:560px;height:34px;border:1px solid var(--border);border-radius:8px;padding:0 10px;display:flex;align-items:center;color:var(--muted);font-size:13px}
+.btn{height:34px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:0 12px;font-size:13px;font-weight:600;display:inline-flex;align-items:center;white-space:nowrap}.sp{flex:1}
+.btn.sm{height:26px;padding:0 10px;font-size:12px}.btn.pr{background:var(--primary);border-color:var(--primary);color:#fff}.btn.dg{color:var(--danger)}
+.chips{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}.chip{border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;background:#fff}.chip.on{background:var(--primary);border-color:var(--primary);color:#fff;font-weight:600}
+.hint{font-size:13px;margin:0 0 10px;padding:8px 12px;border-radius:8px;background:#fff7e6;color:#7a4a00}
+.scroll{overflow:auto;border:1px solid var(--border);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{background:#f3f6f6;color:var(--muted);font-size:12px;font-weight:600;text-align:left;padding:7px 8px;white-space:nowrap;border-bottom:1px solid var(--border)}
+td{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:middle;white-space:nowrap}
+tbody tr:nth-child(even){background:#f8f9fb}tbody tr:hover{background:#e9f7f4;cursor:pointer}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}td.id{font-weight:700;font-variant-numeric:tabular-nums slashed-zero}td.name{white-space:normal;min-width:240px}td.dim{color:var(--muted)}
+td.cb,th.cb{width:30px}
+.st{display:inline-block;height:20px;line-height:20px;border-radius:999px;padding:0 8px;font-size:12px;font-weight:600;background:#eef1f4;color:#3d4a5c}
+.st.info{background:#e6f0fb;color:#1d5fa8}.st.warn{background:#fff3d6;color:#8a5a00}.st.ok{background:#e3f5f1;color:#00806f}.st.bad{background:#f3f4f6;color:#6b7280;text-decoration:line-through}
+.foot{font-size:12px;color:var(--muted);margin-top:8px;display:flex;justify-content:space-between;align-items:center}
+/* window */
+.overlay{position:fixed;inset:0;background:rgba(0,26,24,.35);display:flex;align-items:flex-start;justify-content:center;padding-top:40px}
+.win{width:clamp(900px,50vw,1200px);max-height:calc(100vh - 80px);overflow:auto;background:#fff;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25);padding:18px}
+.wh{display:flex;align-items:center;gap:10px;margin-bottom:12px}.wh h2{margin:0;font-size:18px;font-weight:600}.wh .x{margin-left:auto;font-size:20px;color:var(--muted)}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 16px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:#fafbfc;margin-bottom:14px}
+.facts div{display:grid;gap:2px}.facts dt{font-size:12px;color:var(--muted)}.facts dd{margin:0;font-size:13px;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px}.grid .w2{grid-column:span 2}.grid .w4{grid-column:1/-1}
+label{display:grid;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.f{height:34px;border:1px solid #cfd6d5;border-radius:8px;padding:0 10px;display:flex;align-items:center;font-size:13px;color:var(--foreground);background:#fff;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.f.sel:after{content:"▾";margin-left:auto;color:#8a95a8}.f.ta{height:56px;align-items:flex-start;padding-top:8px;white-space:normal}.f.num{justify-content:flex-end;font-variant-numeric:tabular-nums}
+.f.ro{background:#f3f6f6;border-color:var(--border)}
+.wa{display:flex;gap:8px;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}.wa small{color:var(--muted);font-size:12px}
+.note{font-size:13px;padding:8px 12px;border-radius:8px;background:#e6f0fb;color:#1d5fa8;margin-bottom:12px}
+body.touch td{height:40px}body.touch .btn.sm{height:34px}
+.state{display:none}.state.show{display:block}
+</style></head>
+<body>
+<aside><b>FRAXIS</b><p style="margin-top:24px">Главная</p><p style="color:#5f6b85;font-size:11px;margin-top:18px">СНАБЖЕНИЕ</p><p>Оформить заявку</p><p id="nav-mine">Мои заявки</p><p id="nav-all">Заявки</p><p>Запросы КП</p><p>Закупка</p></aside>
+<main id="main"></main>
+<script>
+const NEW = "Новый";
+const pts = ["ЦАР", "ЖУК"];
+const base = [
+  ["SM-20261221-41", NEW, "21.12.2026", "Орлова Анна", "Провод МГТФ 0,12 мм² белый", "614К.1", "1,5", "м", "ЦАР", "28.12.2026", "Срочно", "—", "—"],
+  ["SM-20261221-40", NEW, "21.12.2026", "Орлова Анна", "Кабель коаксиальный RG-316 двойной экран, 50 Ом, фторопластовая оболочка, коричневый, бухта 100 м", "614К.1", "15,5", "м", "ЦАР", "28.12.2026", "Срочно", "—", "—"],
+  ["SM-20261221-39", NEW, "21.12.2026", "Орлова Анна", "Разъём SMA вилка на кабель RG-316 под обжим, прямой, позолоченный центральный контакт", "614К.1", "24", "шт", "ЖУК", "28.12.2026", "Срочно", "—", "—"],
+  ["SM-20261221-38", "Отменено", "21.12.2026", "Орлова Анна", "Термоусадочная трубка с клеевым слоем 3:1, 9,5 мм, чёрная", "614К.1", "12,75", "м", "ЖУК", "28.12.2026", "Срочно", "—", "—"],
+  ["SM-20261220-17", "Жду счет", "20.12.2026", "Орлова Анна", "Клемма JST XH 2,54 мм, 4 pin, розетка", "621К.2", "1 200", "шт", "ЦАР", "27.12.2026", "Срочно", "Петров Сергей", "30.12.2026"],
+  ["SM-20261220-16", "В оплату", "20.12.2026", "Орлова Анна", "Кабель КСПВГ 4×0,5", "621К.2", "300", "м", "ЦАР", "26.12.2026", "Срочно", "Петров Сергей", "29.12.2026"],
+  ["SM-20261219-08", "Отменено", "19.12.2026", "Орлова Анна", "Лента полиимидная 10 мм × 33 м", "621К.2", "8", "шт", "ЖУК", "25.12.2026", "Очень срочно", "Петров Сергей", "—"],
+  ["SM-20261219-07", "В пути", "19.12.2026", "Орлова Анна", "Гильзы НШВИ 0,75 мм², красные", "614К.1", "500", "шт", "ЦАР", "24.12.2026", "Очень срочно", "Петров Сергей", "23.12.2026"],
+  ["SM-20261218-03", "Готово", "18.12.2026", "Орлова Анна", "Флюс-гель ФТС, 10 мл", "—", "6", "шт", "ЦАР", "22.12.2026", "Не срочно", "Петров Сергей", "20.12.2026"],
+];
+const calc = Array.from({ length: 100 }, (_, i) => [`SM-20261221-${String(i + 1).padStart(2, "0")}`, NEW, "21.12.2026", "Смирнов Илья",
+  ["Разъём Molex Micro-Fit 3.0, 12 pin, розетка на кабель", "Контакт Micro-Fit 3.0 обжимной, 20–24 AWG, лента", "Провод НВ-4 0,5 мм² красный", "Трубка ТУТ 2:1, 3 мм, прозрачная"][i % 4],
+  "707К.3", ["40", "1 250", "37,5", "0,000001"][i % 4], ["шт", "шт", "м", "шт"][i % 4], pts[i % 2], "05.01.2027", "Не срочно", "—", "—"]);
+const tone = (s) => s === NEW ? "" : s === "Отменено" ? "bad" : s === "Готово" ? "ok" : s === "Жду счет" ? "warn" : "info";
+const chip = (s) => `<span class="st ${tone(s)}">${s}</span>`;
+
+function mine() {
+  const rows = base.map((r) => `<tr><td class="id">${r[0]}</td><td>${chip(r[1])}</td><td class="name">${r[4]}</td><td>${r[5]}</td><td class="num">${r[6]}</td><td>${r[7]}</td><td>${r[8]}</td><td class="num">${r[9]}</td><td>${r[10]}</td><td class="${r[11] === "—" ? "dim" : ""}">${r[11]}</td><td class="num ${r[12] === "—" ? "dim" : ""}">${r[12]}</td><td>${r[1] === NEW ? '<span class="btn sm">В закупку</span>' : ""}</td></tr>`).join("");
+  return `<h1>Мои заявки <small>19</small></h1>
+  <div class="panel"><div class="ph"><h2>Мои позиции</h2><span>Всего 19</span></div>
+  <div class="tools"><div class="search">Поиск по моим заявкам — «Найти» ищет во всех</div><span class="btn">Найти</span><span class="btn">Фильтры</span><span class="sp"></span><span class="btn">Колонки</span><span class="btn">Excel</span></div>
+  <p class="hint">3 новые заявки ещё не в закупке — закупщик увидит их после «В закупку». Щелчок по строке — исправить или отозвать.</p>
+  <div class="scroll"><table><thead><tr><th>ID</th><th>Статус</th><th>Наименование</th><th>Проект</th><th class="num">Кол-во</th><th>Ед.</th><th>Склад</th><th class="num">Срок закупки</th><th>Приоритет</th><th>Закупщик</th><th class="num">Ожид. дата</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="foot"><span>Показано 9 из 19</span><span class="btn sm">Показать ещё</span></div></div>`;
+}
+function all() {
+  const rows = [...base.slice(0, 3), ...calc.slice(0, 14)].map((r) => `<tr><td class="cb">☐</td><td class="id">${r[0]}</td><td>${chip(r[1])}</td><td class="num">${r[2]}</td><td>${r[3]}</td><td class="name">${r[4]}</td><td>${r[5]}</td><td class="num">${r[6]}</td><td>${r[7]}</td><td>${r[8]}</td><td class="num">${r[9]}</td><td>${r[1] === NEW ? '<span class="btn sm">В закупку</span>' : ""}</td></tr>`).join("");
+  return `<h1>Заявки <small>137</small></h1>
+  <div class="panel"><div class="ph"><h2>Все заявки</h2><span></span></div>
+  <div class="tools"><div class="search">Поиск по заявкам — «Найти» ищет во всех</div><span class="btn">Найти</span><span class="btn">Фильтры</span><span class="sp"></span><span class="btn">Колонки</span><span class="btn">Excel</span></div>
+  <div class="chips"><span class="chip">Все · 137</span><span class="chip on">Ждут переноса · 103</span><span class="chip">В работе · 21</span><span class="chip">Ждут счёт · 4</span><span class="chip">Ждут оплаты · 2</span><span class="chip">Выполнено · 5</span><span class="chip">Отменено · 2</span></div>
+  <div class="scroll"><table><thead><tr><th class="cb">☐</th><th>ID</th><th>Статус</th><th class="num">Дата запроса</th><th>Инициатор</th><th>Наименование</th><th>Проект</th><th class="num">Кол-во</th><th>Ед.</th><th>Склад</th><th class="num">Срок закупки</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="foot"><span>Показано 100 из 103</span><span class="btn sm">Показать ещё</span></div></div>`;
+}
+function field(label, value, cls = "", wide = "") { return `<label class="${wide}">${label}<span class="f ${cls}">${value}</span></label>`; }
+function windowNew() {
+  return `<div class="overlay"><div class="win"><div class="wh"><h2>Заявка SM-20261221-41</h2>${chip(NEW)}<span class="x">×</span></div>
+  <dl class="facts"><div><dt>Назначение</dt><dd>614К.1.002</dd></div><div><dt>Проект</dt><dd>614К.1</dd></div><div><dt>Инициатор</dt><dd>Орлова Анна</dd></div><div><dt>Дата запроса</dt><dd>21.12.2026</dd></div>
+  <div><dt>Цель</dt><dd>Коммерческий проект</dd></div><div><dt>Приоритет</dt><dd>Срочно</dd></div><div><dt>Сумма заявки</dt><dd>57,00 ₽</dd></div><div><dt>Тип задачи</dt><dd>Закупка</dd></div></dl>
+  <div class="grid">${field("Наименование *", "Провод МГТФ 0,12 мм² белый", "", "w2")}${field("Тип", "Комплектующие", "sel")}${field("Артикул КД", "—")}
+  ${field("Кол-во *", "15", "num")}${field("Ед. изм. *", "м", "sel")}${field("Склад (куда доставить) *", "ЦАР — г. Москва, ул. 6-я Радиальная, д. 17", "sel", "w2")}
+  ${field("Срок закупки *", "28.12.2026")}${field("План. дата *", "04.01.2027")}${field("Категория", "Общепром", "sel")}${field("Док. качества *", "Нет", "sel")}
+  ${field("Цена", "—", "num")}${field("Цена с НДС", "38,00", "num")}${field("Ссылка", "https://www.chipdip.ru/product/mgtf-0-12", "", "w2")}
+  ${field("Комментарий", "Для доработки жгута 614К.1-03; нужно 15 м, не 1,5", "ta", "w4")}</div>
+  <div class="wa"><span class="btn pr">Сохранить</span><span class="btn dg">Отозвать заявку</span><span class="sp"></span><small>Цель и проект не меняются — неверный проект: отзовите и оформите заново</small></div></div></div>`;
+}
+function windowWork() {
+  return `<div class="overlay"><div class="win"><div class="wh"><h2>Заявка SM-20261220-17</h2>${chip("Жду счет")}<span class="x">×</span></div>
+  <p class="note">Заявка в закупке — исправить или отозвать её нельзя. Напишите закупщику: Петров Сергей.</p>
+  <dl class="facts"><div><dt>Закупщик</dt><dd>Петров Сергей</dd></div><div><dt>Поставщик</dt><dd>ООО «ЧипДип»</dd></div><div><dt>№ заказа</dt><dd>ЧД-90215</dd></div><div><dt>Ожид. дата</dt><dd>30.12.2026</dd></div>
+  <div><dt>Сумма закупки</dt><dd>9 636,00 ₽</dd></div><div><dt>Назначение</dt><dd>621К.2.001</dd></div><div><dt>Инициатор</dt><dd>Орлова Анна</dd></div><div><dt>Дата запроса</dt><dd>20.12.2026</dd></div></dl>
+  <div class="grid">${field("Наименование", "Клемма JST XH 2,54 мм, 4 pin, розетка", "ro", "w2")}${field("Тип", "Комплектующие", "ro")}${field("Артикул КД", "—", "ro")}
+  ${field("Кол-во", "1 200", "ro num")}${field("Ед. изм.", "шт", "ro")}${field("Склад (куда доставить)", "ЦАР — г. Москва, ул. 6-я Радиальная, д. 17", "ro", "w2")}
+  ${field("Срок закупки", "27.12.2026", "ro")}${field("План. дата", "05.01.2027", "ro")}${field("Категория", "ОП", "ro")}${field("Док. качества", "Да", "ro")}
+  ${field("Цена", "—", "ro num")}${field("Цена с НДС", "9,80", "ro num")}${field("Ссылка", "—", "ro", "w2")}${field("Комментарий", "—", "ro ta", "w4")}</div></div></div>`;
+}
+const states = { mine, all, "window-new": () => mine() + windowNew(), "window-work": () => mine() + windowWork() };
+function show() {
+  const key = location.hash.slice(1) || "mine";
+  const [state, touch] = key.split(":");
+  document.body.classList.toggle("touch", touch === "touch");
+  document.getElementById("main").innerHTML = states[state]();
+  document.getElementById("nav-mine").className = state === "all" ? "" : "on";
+  document.getElementById("nav-all").className = state === "all" ? "on" : "";
+}
+window.addEventListener("hashchange", show); show();
+</script>
+</body></html>

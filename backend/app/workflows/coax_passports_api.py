@@ -23,6 +23,7 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.passport_documents import RegisterItem, passport_register
 from app.modules.production.qc_items import (SAMPLE_MODES, VswrWitness, accepted_by_batch, latest_reviews,
                                              vswr_withheld, witness_of)
+from app.modules.production.traceability import SerialStatus
 from app.modules.production.vswr import HELD as VSWR_HELD, HELD_NAME
 from app.modules.techcards.etk_builder import otk_control
 from app.shared.http_auth import Principal, section_allowed
@@ -37,6 +38,7 @@ router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
 
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
+REWORK = "rework"   # изделие «На доработке» (ОТК вернуло монтажнику): паспорта нет до сдачи после доработки
 NOT_ACCEPTED = "not_accepted"   # изделие ещё не принято ОТК (паспорт — после приёмки, и у измеренной сборки тоже)
 BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
 # «Годно» через переход без подтверждённых данных (СТО ФРАК-002, #1151): паспорта нет до подтверждения контролёра.
@@ -50,7 +52,7 @@ PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
 BORDER_OPEN, BORDER_AWAITING = "open", "awaiting_controller"
 BORDER_REASONS = {BORDER_OPEN: "старый замер «на границе» (до 04.12.2026) — нужен новый замер",
                   BORDER_AWAITING: "старый замер «на границе» (до 04.12.2026), перемер тоже на границе — ждёт решения контролёра"}
-REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
+REASONS = {REWORK: "после доработки — снова в ОТК", REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан", ETK_UNREAD: ETK_UNREAD_TEXT}
 
 
@@ -106,6 +108,12 @@ def _status(item: RegisterItem, witness: VswrWitness | None) -> str:
         return NO_NUMBER
     if item.document is not None:
         return ISSUED
+    # Решение ОТК по изделию — раньше замера: брак и доработка не «не измерено». «Допускается» (conceded) и принятое
+    # после доработки уже не «Брак» / «На доработке» в статусе изделия, так что отдельной проверки им не нужно.
+    if item.status == SerialStatus.DEFECT.value:
+        return REJECTED
+    if item.status == SerialStatus.REWORK.value:
+        return REWORK
     if witness is not None and not witness.passes:
         if witness.outcome is None:
             return UNMEASURED
@@ -211,7 +219,8 @@ def _day(value: datetime | None) -> str | None:
 
 
 def _last(rows: list[tuple[RegisterItem, str]]) -> str | None:
-    dates = [item.document.issued_at if item.document else item.measured_at for item, _status, _w in rows]
+    """Последняя ВЫДАЧА паспорта проекта (`issued_at` архива); замер и приёмка сюда не входят — выдач не было, даты нет."""
+    dates = [item.document.issued_at for item, _status, _w in rows if item.document is not None]
     dates = [value for value in dates if value is not None]
     return _day(max(dates)) if dates else None
 
@@ -242,11 +251,11 @@ def passport_projects(
         projects.append({
             "project": project, "customer": customer_of(project),
             "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status, _witness_ in rows),
-            "issued": sum(status == ISSUED for _item, status, _witness_ in rows), "last_date": _last(rows),
+            "issued": sum(status == ISSUED for _item, status, _witness_ in rows), "last_issued": _last(rows),
             # Заводские номера изделий — для поиска по FRX… во вкладке «Паспорта» (в таблице не показываются).
             "numbers": sorted({item.factory_number for item, _status, _witness_ in rows if item.factory_number}),
         })
-    projects.sort(key=lambda row: (row["last_date"] or "", row["project"]), reverse=True)
+    projects.sort(key=lambda row: (row["last_issued"] or "", row["project"]), reverse=True)
     return {"projects": projects}
 
 

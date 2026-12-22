@@ -668,9 +668,10 @@ function tubeLabel(value: string): string {
 }
 
 /** «Длина по КД» как она хранится в ЭТК («264мм», выдана сборщиком) — на экран с пробелом перед единицей: «264 мм», как
- *  «±3 мм» рядом (обход 08.12, techcards1:TC-20). Хранимое значение не меняется — выданные ЭТК не перевыпускаются. */
+ *  «±3 мм» рядом (обход 08.12, techcards1:TC-20), десятичная запятая вместо точки: «255.5мм» → «255,5 мм» (обход 21.12,
+ *  TC-10). Хранимое значение не меняется — выданные ЭТК не перевыпускаются. */
 export function etkLengthKdText(value: unknown): string {
-  return str(value).trim().replace(/(\d)\s*(мм|mm)$/i, "$1 мм");
+  return str(value).trim().replace(/(\d)\.(\d)/g, "$1,$2").replace(/(\d)\s*(мм|mm)$/i, "$1 мм");
 }
 
 /** Отрезки трубок операции резки (`cutTut`): вид, число на изделие и длина; не резка трубок — пусто. */
@@ -1618,6 +1619,12 @@ function firstText(source: Row[], keys: string[]): string {
   return "";
 }
 
+/** Конец, к которому относится режим пайки операции: сторона операции "B" — конец B, иначе A. Одна функция для таблицы
+ *  чисел (etkParams) и чипов шапки «У станка» (etkHeadChips). */
+export function etkSolderEnd(operation: Row): "A" | "B" {
+  return operation.side === "B" ? "B" : "A";
+}
+
 function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   const f = obj(operation.fields), key = end === "A" ? "a" : "b";
   const entries = etkCrimpEnds(f).filter((entry) => entry.ends.includes(end));
@@ -1657,7 +1664,7 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   }
   // Пайка: жало и температура — на стороне операции (значение ERP вместо карты — помечено «типовое»).
   const solder = solderMode(operation);
-  if (solder && (operation.side === "B" ? "B" : "A") === end) {
+  if (solder && etkSolderEnd(operation) === end) {
     out.push([solder.method === "bath" ? "Ванна" : "Жало", `${solder.tip}${solder.tipAssumed ? ` ${ETK_TYPICAL}` : ""}`],
       ["Температура", `${solder.temperature}${solder.tolerance ? ` (${solder.tolerance})` : ""}${solder.temperatureAssumed ? ` ${ETK_TYPICAL}` : ""}`]);
   }

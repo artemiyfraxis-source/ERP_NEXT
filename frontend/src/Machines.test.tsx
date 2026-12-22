@@ -259,6 +259,19 @@ it("«Только подключённые» keeps only what is on line now, no
   expect(screen.getByText("СИ.002")).toBeTruthy();
 });
 
+it("«Только подключённые» keeps a connected printer in an error state and hides one with no agent", async () => {
+  const broken: MachineRow = { ...TSC, key: "printer:pc:broken", device: "Godex ZX420", pc: "Маркировка",
+    link: { code: "ok", text: "На связи", tone: "ok" }, state: { text: "Ошибка печати", tone: "danger" } };
+  const none: MachineRow = { ...TSC, key: "printer:pc:none", device: "Zebra ZD220", pc: "Склад-3",
+    link: { code: "not_installed", text: "Нет агента", tone: "neutral" }, state: { text: "—", tone: "neutral" } };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ now: "2026-12-22T10:00:00+03:00", rows: [broken, none], families: FAMILIES }));
+  render(<MachinesPage />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Только подключённые/ }));
+  expect(screen.getByText("Godex ZX420")).toBeTruthy();
+  expect(screen.queryByText("Zebra ZD220")).toBeNull();
+});
+
 it("hides an МФУ-or-scanner tile the agent has not seen for a day until «Показать отключённые»", async () => {
   const mfp: MachineRow = { ...TSC, key: "printer:pc-a:canon", name: "МФУ Canon iR C3326", device: "Canon iR C3326 UFR II", pc: "DESKTOP-PTA57QF",
     link: { code: "ok", text: "На связи", tone: "ok" }, state: { text: "Принтер виден", tone: "ok" },
@@ -555,4 +568,20 @@ it("shortens cutting capabilities to «Резка + …», drops duplicates and 
     .toBe("Опрессовка терминалов, Резка + разделка, маркировка");
   expect(shortOperations(["Резка линейных материалов", "Плазменная зачистка"])).toBe("Резка линейных материалов, Плазменная зачистка");
   expect(shortOperations([])).toBe("");
+});
+
+it("the old «ОТК → ВАЦ» link without an analyser in the registry says so instead of landing silently", async () => {
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  machines([], [OB019, TSC]);
+  render(<MachinesPage canQuality />);
+  expect(await screen.findByText(/Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой/)).toBeTruthy();
+});
+
+it("the «no analyser» banner is not shown when an Arinst analyser is known, and goes away when one appears", async () => {
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  const ARINST: MachineRow = { ...PLANAR, key: "device:arinst", inventory: "СИ.001", vna: "arinst" };
+  machines([], [OB019, ARINST]);
+  render(<MachinesPage canQuality />);
+  await screen.findByText("СИ.001");
+  expect(screen.queryByText(/Анализатор не подключён: в реестре СИ/)).toBeNull();
 });

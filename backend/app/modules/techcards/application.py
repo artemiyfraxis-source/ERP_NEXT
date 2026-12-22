@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -18,6 +18,8 @@ from app.shared.clock import MOSCOW, as_utc
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
+from . import card_holds
+from .card_holds import Hold
 from .project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError
 from .operation_cards import (
     OperationCardTemplate,
@@ -26,7 +28,7 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from .etk_builder import _route_ops, build_etk
+from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, issued_document_changes, newly_accepted, normalized_key,
     open_warnings, with_accepted,
@@ -53,6 +55,9 @@ class TechcardRepository(Protocol):
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
+    def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
+    def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
+    def delete_card(self, card: ProjectTechcard) -> dict[str, int]: ...
 
 
 class OperationCardRepository(Protocol):
@@ -525,9 +530,23 @@ def _changed_what(changes: Sequence[Mapping[str, Any]]) -> str:
     return ", ".join(names[:3]) + (f" и ещё {len(names) - 3}" if len(names) > 3 else "")
 
 
+def _without_mark(text: str) -> str:
+    """A not-acceptable warning without its service mark: «…, заведите карточку операции (принятием не снимается)» →
+    «…, заведите карточку операции»."""
+    return re.sub(r"\s*\(?" + re.escape(NOT_ACCEPTABLE) + r"\)?\s*$", "", text).strip()
+
+
 def _refuse_open_warnings(document: Mapping[str, Any] | None) -> None:
     """An ETK is never issued with a server-side warning that was neither fixed nor accepted (coordinator, 10.12.2026)."""
-    left = open_warnings(document)
+    # A generator screen check is stored as the form wrote it («• «Провод …» … вне диапазона …»): shown without the marker.
+    left = [text.lstrip("•·- ").strip() for text in open_warnings(document)]
+    # «Принятием не снимается» (оплётки без способа, операция без карточки — L07): причина их не закрывает, сказать прямо.
+    hard = [_without_mark(text) for text in left if NOT_ACCEPTABLE in text]
+    if hard:
+        listed = "; ".join(hard[:3]) + (f" и ещё {len(hard) - 3}" if len(hard) > 3 else "")
+        raise TechcardValidationError(
+            f"ЭТК не выпущена: {listed}. Принять как есть нельзя — исправьте в генераторе и сохраните ЭТК заново."
+        )
     if left:
         listed = "; ".join(left[:3]) + (f" и ещё {len(left) - 3}" if len(left) > 3 else "")
         raise TechcardValidationError(
@@ -841,6 +860,103 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         ))
         uow.commit()
         return updated
+
+
+def holds_for_cards(
+    uow: UnitOfWork, cards: list[ProjectTechcard], now: datetime,
+) -> dict[UUID, tuple[list[Hold], list[str]]]:
+    """Per card: (why it cannot be deleted, old drafts that would go with it). Its own state, its children, the
+    neighbour modules that point at it and the generator / assembly drafts of its КБ touched in the last 24 hours —
+    a fixed number of statements for all the cards, so the list can ask for a whole page at once."""
+    own = uow.techcards.own_holds(cards)
+    session = getattr(uow, "session", None)
+    neighbours: dict[UUID, list[Hold]] = {}
+    drafts: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    if session is not None:
+        from app.workflows.techcard_holds import bulk_draft_state, bulk_neighbour_holds  # lazy: reads the neighbours' tables
+
+        neighbours = bulk_neighbour_holds(session, cards)
+        drafts = bulk_draft_state(session, cards, now)
+    result: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    for card in cards:
+        holds: list[Hold] = []
+        if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
+            holds.append(card_holds.ISSUED)
+        if card.document is not None:
+            holds.append(card_holds.HAS_ETK)
+        fresh, old = drafts.get(card.id, ([], []))
+        holds += [*own[card.id], *neighbours.get(card.id, []), *fresh]
+        result[card.id] = (holds, old)
+    return result
+
+
+def _card_holds(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> tuple[list[Hold], list[str]]:
+    return holds_for_cards(uow, [card], now)[card.id]
+
+
+def _lost_with_card(card: ProjectTechcard) -> list[str]:
+    """What the card itself carries that goes with it (a card without a document keeps only these)."""
+    lost: list[str] = []
+    if card.inputs:
+        lost.append("ввод генератора")
+    if card.overrides:
+        lost.append("правки операций")
+    if card.manual_operation_keys:
+        lost.append("ручные операции")
+    if card.review_note:
+        lost.append("заметка проверки")
+    if card.deadline:
+        lost.append(f"срок {card.deadline.strftime('%d.%m.%Y')}")
+    return lost
+
+
+def preview_project_techcard_delete(card_id: UUID, now: datetime, uow: UnitOfWork) -> dict[str, Any]:
+    """What «Удалить карточку ТК» would do now, for its confirm window: the refusals, what is lost with the card and the
+    old drafts that go with it. Informational — `delete_project_techcard` decides again under the lock."""
+    with uow:
+        card = uow.techcards.get(card_id)
+        if card is None:
+            raise KeyError(f"Project techcard not found: {card_id}")
+        holds, old = _card_holds(uow, card, now)
+        return {"holds": [hold.text for hold in holds], "steps": [hold.step for hold in holds if hold.step],
+                "lost": _lost_with_card(card), "drafts": old}
+
+
+def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """«Удалить карточку ТК»: only a card nothing rests on. One transaction, in this order: the project lock (the same
+    one the writers that create a holder take), the card and its holders read under it, the version-guarded delete."""
+    with uow:
+        current = uow.techcards.get_for_delete(command.card_id)
+        if current is None:
+            raise KeyError(f"Project techcard not found: {command.card_id}")
+        if current.version != command.expected_version:
+            raise TechcardValidationError(_changed_meanwhile(current, _last_revision(uow, current)))
+        holds, old_drafts = _card_holds(uow, current, command.now)
+        if holds:
+            raise TechcardValidationError(
+                f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(hold.text for hold in holds))
+        removed = uow.techcards.delete_card(current)
+        old = {
+            "id": str(current.id), "project": current.project, "item_index": current.item_index,
+            "product_name": current.product_name, "source_calculation": current.source_calculation,
+            "deadline": current.deadline.isoformat() if current.deadline else None, "status": current.status.value,
+            "version": current.version, "revision": current.revision, "review_note": current.review_note,
+            "manual_operation_keys": list(current.manual_operation_keys), "derived_hash": current.derived_hash,
+            "issued_at": current.issued_at.isoformat() if current.issued_at else None,
+            "inputs": current.inputs, "overrides": current.overrides,
+            "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
+        }
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=current.id, event_type="techcards.project_card_deleted",
+            actor=command.actor, occurred_at=command.now,
+            details={"project": current.project, "item_index": current.item_index,
+                     "черновики генератора": str(removed["generator_drafts"]),
+                     "черновики сборки": str(removed["assembly_drafts"]),
+                     "ушли черновики": "; ".join(old_drafts),
+                     "было": json.dumps(old, ensure_ascii=False, default=str)},
+        ))
+        uow.commit()
+        return current
 
 
 def _card_to_template(
@@ -1236,6 +1352,67 @@ def create_operation_templates_in(
         repo.edit(operation.code, edit, changed_at=now, changed_by=actor.name)
         card = card.with_edit(edit, changed_at=now, changed_by=actor.name)
     return [card]
+
+
+# «Создать шаблон» для операции, которая уже есть в справочнике операций (БД.ОП), а шаблона техкарты у неё нет — строки
+# закупки и другие операции только справочника (обход 21.12, TCT-15). Строка БД.ОП не создаётся и не меняется: код,
+# название и нормы времени остаются её. `find_operation(uow, code)` — (код, как он записан в БД.ОП; название; причина
+# архива или None), операции нет — None.
+OperationLookup = Callable[[Any, str], "tuple[str, str, str | None] | None"]
+
+
+def create_template_for_operation(
+    code: object, actor: Actor, now: datetime, uow: UnitOfWork, find_operation: OperationLookup,
+) -> OperationCardTemplate:
+    """The blank card template of an operation that already has its БД.ОП row and no template, in one transaction with
+    the check; journaled. Refused: no code, no such operation, an archived one, a template already there."""
+    wanted = str(code or "").strip()
+    if not wanted:
+        raise TechcardValidationError("Укажите номер операции")
+    with uow:
+        serialise = getattr(uow, "serialise", None)
+        if callable(serialise):
+            serialise()
+        found = find_operation(uow, wanted)
+        if found is None:
+            raise TechcardValidationError(
+                f"Операции «{wanted}» нет в справочнике операций (БД.ОП) — заведите её кнопкой «Новая операция»")
+        stored_code, name, archived = found
+        if archived is not None:
+            why = f" (причина: {archived})" if archived else ""
+            raise TechcardValidationError(f"Операция «{stored_code}» в архиве{why} — верните её из архива, потом заводите шаблон")
+        if any(row.code.casefold() == stored_code.casefold() for row in uow.operation_cards.sheets()):
+            raise TechcardValidationError(
+                f"У операции «{stored_code}» шаблон техкарты уже есть — откройте его в «Шаблонах техкарт»")
+        [card] = create_operation_templates_in(NewOperation(stored_code, " ".join(name.split()) or stored_code), actor, now, uow)
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=UUID("00000000-0000-0000-0000-000000000018"),
+            event_type="techcards.operation_template_created", actor=actor, occurred_at=now,
+            details={"code": stored_code, "name": card.title, "template": card.source_id},
+        ))
+        uow.commit()
+    return card
+
+
+TEMPLATE_IMPACT_SHOWN = 10
+
+
+def cards_waiting_for_template(code: str, uow: UnitOfWork) -> tuple[int, list[str]]:
+    """Issued ETKs holding an operation of `code` without its card (`card` empty): the automatic refresh gives each of them a
+    revision «обновлено по справочнику» once the template exists. (count, up to 10 «проект · КБ», in list order)."""
+    wanted = code.strip().casefold()
+    found: list[str] = []
+    if not wanted:
+        return 0, found
+    for card in uow.techcards.list():
+        if card.status is not TechcardStatus.ISSUED or not isinstance(card.document, Mapping):
+            continue
+        for op in card.document.get("operations") or []:
+            if (isinstance(op, Mapping) and not op.get("card")
+                    and str(op.get("code") or op.get("opNum") or "").strip().casefold() == wanted):
+                found.append(f"{card.project} · {card.item_index}")
+                break
+    return len(found), found[:TEMPLATE_IMPACT_SHOWN]
 
 
 # Кто «сохранил» шаблон поставки ERP: по этой подписи сид отличает свой шаблон от пересохранённого человеком.

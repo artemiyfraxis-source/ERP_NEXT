@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from decimal import Decimal
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 from uuid import UUID
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -18,7 +19,11 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
+    case,
+    false,
     func,
+    literal,
     or_,
     select,
     update,
@@ -38,6 +43,7 @@ from app.shared.persistence import (
 )
 
 from .domain import Request, RequestStatus
+from .retransfer import PendingTransfer
 from .composition import CalcComposition, CompositionConflict
 
 
@@ -95,6 +101,13 @@ class RequestRow(Base):
             "creation_index",
             name="uq_requests_actor_creation_item",
         ),
+        # 0268 (RQ-16): new rows never carry a negative price or a planned date before the deadline; rows that did
+        # before 21.12.2026 are marked `legacy_unchecked` by the migration and keep moving through their statuses.
+        CheckConstraint("legacy_unchecked OR (price IS NULL OR price >= 0)", name="ck_requests_price_not_negative"),
+        CheckConstraint("legacy_unchecked OR (price_with_vat IS NULL OR price_with_vat >= 0)",
+                        name="ck_requests_price_with_vat_not_negative"),
+        CheckConstraint("legacy_unchecked OR (planned_date >= procurement_deadline)",
+                        name="ck_requests_planned_not_before_deadline"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -137,6 +150,8 @@ class RequestRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     purpose_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     designation_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    # Set only by migration 0268 on old rows that break a check above; `add` drops it once such a row obeys them.
+    legacy_unchecked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     __mapper_args__ = {
         "version_id_col": version,
@@ -169,6 +184,41 @@ class RequestDesignationRow(Base):
     creation_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     purpose: Mapped[str] = mapped_column(String(128), primary_key=True)
     designation: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+
+def _preset_conditions(base, staged: bool) -> dict:
+    """The chips of «Заявки» in SQL, the same rules as `stages.presets_of` (tested against each other)."""
+    from .stages import CANCELLED, DONE, PRESETS
+
+    status = base.c.status
+    zero = literal(0)
+    lines = func.coalesce(base.c.lines, 0) if staged else zero
+    count = (lambda column: func.coalesce(column, 0)) if staged else (lambda column: zero)
+    has_lines = lines > 0
+    closed = or_(and_(has_lines, count(base.c.open if staged else None) == 0),
+                 and_(~has_lines, status.in_((DONE, CANCELLED))))
+    done = and_(closed, or_(count(base.c.done if staged else None) > 0, and_(~has_lines, status == DONE)))
+    conditions = {
+        "new": status == "Новый",
+        "in_work": and_(status == "В работе", ~closed),
+        "awaiting_invoice": count(base.c.invoice if staged else None) > 0,
+        "to_pay": count(base.c.pay if staged else None) > 0,
+        "done": done,
+        "cancelled": and_(closed, ~done),
+    }
+    assert list(conditions) == list(PRESETS)
+    return conditions
+
+
+def _obeys_checks(row: RequestRow) -> bool:
+    """The rules of 0268 (`ck_requests_*`): prices ≥ 0, planned date ≥ deadline."""
+    return ((row.price is None or row.price >= 0) and (row.price_with_vat is None or row.price_with_vat >= 0)
+            and row.planned_date >= row.procurement_deadline)
+
+
+def _designation_base(designation: str, purpose: str) -> str:
+    head, dot, number = str(designation or "").rpartition(".")
+    return head if dot and head and number.isdigit() else purpose
 
 
 def _request_row(request: Request) -> RequestRow:
@@ -308,23 +358,28 @@ class SqlAlchemyRequestRepository:
         stored = self.session.get(RequestRow, request.id)
         if stored is None:
             self.session.add(row)
+            # One allocation per designation base of the batch (RQ-15: two customer projects in one batch are two
+            # bases under one purpose); the base is what precedes «.NNN» — the purpose itself for other requests.
+            base = _designation_base(request.designation, request.purpose)
             allocation = self.session.get(
                 RequestDesignationRow,
-                (request.actor.id, request.creation_key, request.purpose),
+                (request.actor.id, request.creation_key, base),
             )
             if allocation is None:
                 self.session.add(
                     RequestDesignationRow(
                         actor_id=request.actor.id,
                         creation_key=request.creation_key,
-                        purpose=request.purpose,
+                        purpose=base,
                         designation=request.designation,
                     )
                 )
             return
         for column in RequestRow.__table__.columns:
-            if column.name != "id":
+            if column.name not in ("id", "legacy_unchecked"):
                 setattr(stored, column.name, getattr(row, column.name))
+        if stored.legacy_unchecked and _obeys_checks(stored):
+            stored.legacy_unchecked = False  # brought into line: the 0268 checks protect the row again
 
     def get(self, request_id: UUID) -> Request | None:
         row = self.session.get(RequestRow, request_id)
@@ -376,16 +431,122 @@ class SqlAlchemyRequestRepository:
         ]
 
     def by_initiator(
-        self, actor_id: UUID, limit: int, offset: int, search: str = ""
+        self, actor_id: UUID, limit: int, offset: int, search: str = "", stages=None,
     ) -> list[Request]:
+        """Newest first, the closed-without-result ones last (L21): withdrawn, and — with ``stages``, Procurement's
+        per-request aggregate as in `list_page` — those whose purchase lines were all cancelled."""
+        if stages is None:
+            last = case((RequestRow.status == "Отменено", 1), else_=0)
+            statement = select(RequestRow).where(RequestRow.actor_id == actor_id, *_search_filter(search))
+        else:
+            base = (select(RequestRow.id, RequestRow.status, stages.c.lines, stages.c.invoice, stages.c.pay,
+                           stages.c.open, stages.c.done)
+                    .outerjoin(stages, stages.c.request_id == RequestRow.id)
+                    .where(RequestRow.actor_id == actor_id, *_search_filter(search))).subquery()
+            last = case((_preset_conditions(base, True)["cancelled"], 1), else_=0)
+            statement = select(RequestRow).join(base, base.c.id == RequestRow.id)
         statement = (
-            select(RequestRow)
-            .where(RequestRow.actor_id == actor_id, *_search_filter(search))
-            .order_by(RequestRow.created_at.desc(), RequestRow.creation_index.desc())
+            statement.order_by(last, RequestRow.created_at.desc(), RequestRow.creation_index.desc())
             .limit(limit)
             .offset(offset)
         )
         return [_request_domain(row) for row in self.session.scalars(statement)]
+
+    def list_page(
+        self, search: str, preset: str, limit: int, offset: int, stages=None,
+    ) -> tuple[list[UUID], int, dict[str, int], int]:
+        """«Заявки» (RQ-02/RQ-09): the page's ids, the total under ``preset``, the chip counts and «Все» — one
+        statement (window sums over the whole search, the chip filter outside them), a second one only for a page past
+        the end. ``stages`` — Procurement's per-request aggregate of its lines
+        (columns request_id, lines, invoice, pay, open, done; `ProcurementLineStageLookup.stage_aggregate`); None —
+        nothing handed off is known, the request's own status stands."""
+        columns = [RequestRow.id, RequestRow.status, RequestRow.created_at, RequestRow.creation_index]
+        if stages is not None:
+            base = (select(*columns, stages.c.lines, stages.c.invoice, stages.c.pay, stages.c.open, stages.c.done)
+                    .outerjoin(stages, stages.c.request_id == RequestRow.id))
+        else:
+            base = select(*columns)
+        base = base.where(*_search_filter(search)).subquery()
+        conditions = _preset_conditions(base, stages is not None)
+        sums = [func.count().over().label("everything"), *(
+            func.sum(case((condition, 1), else_=0)).over().label(f"n_{key}") for key, condition in conditions.items())]
+        chosen = conditions[preset] if preset else literal(True)
+        # Cancelled and withdrawn requests last (walk 21.12.2026, L21): what still moves comes first.
+        windowed = select(base.c.id, base.c.created_at, base.c.creation_index,
+                          case((chosen, 1), else_=0).label("chosen"),
+                          case((conditions["cancelled"], 1), else_=0).label("last"), *sums).subquery()
+        rows = self.session.execute(
+            select(windowed).where(windowed.c.chosen == 1)
+            .order_by(windowed.c.last, windowed.c.created_at.desc(), windowed.c.creation_index, windowed.c.id)
+            .limit(limit).offset(offset)
+        ).all()
+        if rows:
+            everything = int(rows[0].everything)
+            counts = {key: int(getattr(rows[0], f"n_{key}") or 0) for key in conditions}
+        else:  # an empty chip or a page past the end: the totals alone
+            totals = self.session.execute(select(func.count(), *(
+                func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions.values()
+            )).select_from(base)).one()
+            everything, counts = int(totals[0]), dict(zip(conditions, (int(value) for value in totals[1:])))
+        return [row.id for row in rows], counts[preset] if preset else everything, counts, everything
+
+    def by_ids(self, request_ids: Sequence[UUID]) -> list[Request]:
+        """The requests of one list page, in the order of ``request_ids``."""
+        ids = list(request_ids)
+        if not ids:
+            return []
+        rows = {row.id: row for row in self.session.scalars(select(RequestRow).where(RequestRow.id.in_(ids)))}
+        return [_request_domain(rows[item]) for item in ids if item in rows]
+
+    def pending_procurement_transfers(self, request_ids: Sequence[UUID]) -> dict[UUID, list[PendingTransfer]]:
+        """Transfers to Procurement not consumed yet (not a procurement line), per request: waiting ones and dead
+        letters (the outbox gave up after its attempts), told apart. Only the keys of the asked requests are read."""
+        keys = {f"request:{item}:procurement:v": item for item in request_ids}
+        if not keys:
+            return {}
+        rows = self.session.execute(
+            select(OutboxMessageRow.idempotency_key, OutboxMessageRow.created_at, OutboxMessageRow.dead_lettered_at)
+            .where(
+                OutboxMessageRow.topic == "procurement.requested",
+                OutboxMessageRow.published_at.is_(None),
+                or_(*(OutboxMessageRow.idempotency_key.startswith(prefix, autoescape=True) for prefix in keys)),
+            )
+        )
+        found: dict[UUID, list[PendingTransfer]] = {}
+        for key, created_at, dead_at in rows:
+            prefix = str(key).rsplit("v", 1)[0] + "v"
+            if prefix in keys:
+                found.setdefault(keys[prefix], []).append(PendingTransfer(created_at, dead_at is not None))
+        return found
+
+    def close_failed_transfers(self, request_id: UUID, now) -> list[UUID]:
+        """A confirmed repeat replaces the dead-lettered transfers of the request: they are locked (FOR UPDATE, so
+        «повторить» in «Системный журнал» waits and then finds them closed) and closed — published_at set, the reason
+        in last_error. Returns the ids closed; the caller compares them with the dead letters its plan saw."""
+        rows = self.session.scalars(
+            select(OutboxMessageRow).where(
+                OutboxMessageRow.topic == "procurement.requested",
+                OutboxMessageRow.published_at.is_(None),
+                OutboxMessageRow.dead_lettered_at.is_not(None),
+                OutboxMessageRow.idempotency_key.startswith(f"request:{request_id}:procurement:v", autoescape=True),
+            ).with_for_update()
+        ).all()
+        for row in rows:
+            row.published_at = now
+            row.last_error = ((row.last_error or "") + " · закрыто: заявка передана в закупку повторно")[:1000]
+        return [row.id for row in rows]
+
+    def withdrawal_reasons(self, request_ids: Sequence[UUID]) -> dict[UUID, str]:
+        """RQ-10: the reason of each withdrawal (`requests.request_withdrawn` in the journal), one statement."""
+        ids = list(request_ids)
+        if not ids:
+            return {}
+        rows = self.session.execute(
+            select(AuditEventRow.aggregate_id, AuditEventRow.details)
+            .where(AuditEventRow.event_type == "requests.request_withdrawn", AuditEventRow.aggregate_id.in_(ids))
+            .order_by(AuditEventRow.occurred_at)
+        )
+        return {aggregate: str((details or {}).get("reason") or "") for aggregate, details in rows}
 
     def count_by_initiator(self, actor_id: UUID, search: str = "") -> int:
         statement = (

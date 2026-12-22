@@ -5,6 +5,9 @@ describe("notificationKind", () => {
   it("names equipment setup notifications without exposing their internal kind", () => {
     expect(notificationKind("equipment_setup")).toEqual({ label: "Наладка оборудования", tone: "info" });
   });
+  it("names the ETK refresh notice about БД.ОП time norms", () => {
+    expect(notificationKind("etk_norms")).toEqual({ label: "Нормы времени в ЭТК", tone: "info" });
+  });
   it("names every kind the backend producers send in Russian", () => {
     const labels = ["digest", "disposal", "error", "nonconformity", "quarantine", "ready", "ship", "security", "leave", "status", "info",
       "arrival", "production"]

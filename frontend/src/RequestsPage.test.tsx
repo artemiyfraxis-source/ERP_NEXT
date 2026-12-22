@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestsPage } from "./RequestsPage";
 import type { Principal, RequestRow, RequestSchema } from "./api";
+import type { RequestListRow } from "./requestsApi";
 
 const principal: Principal = {
   user: {
@@ -51,6 +52,13 @@ function json(body: unknown, status = 200) {
   });
 }
 
+/* RQ-09: «Заявки» are a server page with chip counts over every request. */
+const counts = { new: 0, in_work: 0, awaiting_invoice: 0, to_pay: 0, done: 0, cancelled: 0 };
+function page(requests: RequestListRow[], extra: Record<string, unknown> = {}) {
+  return json({ requests, total: requests.length, all: requests.length, counts: { ...counts, new: requests.length }, limit: 100, offset: 0, ...extra });
+}
+const isList = (path: string) => path.startsWith("/api/requests?");
+
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); }); // выбранный чип таблицы запоминается
 
 describe("RequestsPage", () => {
@@ -85,9 +93,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests" && (init?.method ?? "GET") === "GET") {
-        return json({ requests: [row] });
-      }
+      if (isList(path)) return page([row]);
       if (path === "/api/requests/handoff" && init?.method === "POST") {
         return json({ accepted: [row.id] });
       }
@@ -104,14 +110,16 @@ describe("RequestsPage", () => {
     expect(await screen.findByText("Заявка передана в закупку: строка в блоке «В работе» на странице «Закупка»")).toBeInTheDocument();
   });
 
-  it("re-transfers a request in work as a new revision after confirmation", async () => {
-    const inWork = { ...row, status: "В работе" };
+  it("re-transfers only the uncovered quantity, naming the stage and quantity in the confirmation (RQ-03)", async () => {
+    const inWork = {
+      ...row, status: "В работе", stage: "Отменено", quantity: "200", unit: "м",
+      retransfer_quantity: "200", procurement_lines: "«Отменено» 200 м",
+    };
+    const bought = { ...row, id: "bought", legacy_id: "REQ-2", status: "В работе", stage: "Готово", retransfer_quantity: null, retransfer_reason: "уже в закупке" };
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests" && (init?.method ?? "GET") === "GET") {
-        return json({ requests: [inWork] });
-      }
+      if (isList(path)) return page([inWork, bought]);
       if (path === "/api/requests/handoff" && init?.method === "POST") {
         return json({ accepted: [row.id] });
       }
@@ -121,45 +129,110 @@ describe("RequestsPage", () => {
 
     render(<RequestsPage principal={principal} />);
     expect(screen.queryByRole("button", { name: "В закупку" })).not.toBeInTheDocument();
-    // По умолчанию открыт чип «Ждут переноса»: строка «В работе» — под чипом «В работе».
-    fireEvent.click(await screen.findByRole("button", { name: /^В работе · / }));
-    const button = await screen.findByRole("button", { name: "Повторно в закупку" });
+    await screen.findByText("REQ-2");
+    expect(screen.getAllByRole("button", { name: "Повторно в закупку" })).toHaveLength(1); // not on the bought one
+    const button = screen.getByRole("button", { name: "Повторно в закупку" });
     fireEvent.click(button);
     expect(fetchMock).not.toHaveBeenCalledWith("/api/requests/handoff", expect.anything());
     fireEvent.click(button);
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/requests/handoff",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ request_ids: [row.id], retransfer: true }) }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ request_ids: [row.id], retransfer: true, replace_failed: false }) }),
     ));
     expect(confirm).toHaveBeenCalledTimes(2);
-    expect(await screen.findByText("Заявка перенесена повторно: в закупке новая ревизия")).toBeInTheDocument();
+    expect(confirm.mock.calls[0][0]).toContain("Сейчас в закупке: «Отменено» 200 м.");
+    expect(confirm.mock.calls[0][0]).toContain("Новой строкой уйдёт: 200 м.");
+    expect(await screen.findByText("Повторно в закупку ушло 200 м: в закупке новая строка")).toBeInTheDocument();
   });
 
-  it("counts requests by procurement stage in the status chips", async () => {
-    const stages = ["В работе", "Жду счет", "В оплату", "Готово", "Готово / Отменено", "Отменено", "Готово / В пути"];
-    const rows = [
-      row,
-      ...stages.map((stage, index) => ({ ...row, id: `stage-${index}`, status: "В работе", stage })),
-    ];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      if (String(input) === "/api/requests/schema") return json(schema);
-      return json({ requests: rows });
+  it("a repeat over a failed earlier transfer says so and confirms closing it (RQ-03)", async () => {
+    const failed = {
+      ...row, status: "В работе", stage: "В работе", quantity: "5", unit: "шт", retransfer_quantity: "5",
+      procurement_lines: null, retransfer_failed: "прежняя передача от 21.12 12:40 не дошла до закупки (ошибка фонового задания) — при повторе она будет закрыта",
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      if (isList(path)) return page([failed]);
+      if (path === "/api/requests/handoff" && init?.method === "POST") return json({ accepted: [row.id] });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<RequestsPage principal={principal} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Повторно в закупку" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests/handoff", expect.objectContaining({
+      body: JSON.stringify({ request_ids: [row.id], retransfer: true, replace_failed: true }),
+    })));
+    expect(confirm.mock.calls[0][0]).toContain("Внимание: прежняя передача от 21.12 12:40 не дошла до закупки");
+    expect(confirm.mock.calls[0][0]).toContain("Сейчас в закупке: строк нет.");
+  });
+
+  it("shows the server's chip counts over every request and asks the server for the chosen chip (RQ-09)", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      return page([row], {
+        total: 412, all: 2140,
+        counts: { new: 412, in_work: 300, awaiting_invoice: 301, to_pay: 300, done: 300, cancelled: 300 },
+      });
     });
 
     render(<RequestsPage principal={principal} />);
-    expect(await screen.findByRole("button", { name: "Ждут переноса · 1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "В работе · 4" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Ждут счёт · 1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Ждут оплаты · 1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Выполнено · 2" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Отменено · 1" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Ждут переноса · 412" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Все · 2140" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут счёта · 301" })).toBeInTheDocument();
+    expect(screen.getAllByText("Показано 1 из 412").length).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenCalledWith("/api/requests?preset=new&limit=100&offset=0", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Выполнены · 300" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests?preset=done&limit=100&offset=0", expect.anything()));
+    expect(screen.getByRole("button", { name: "Показать ещё" })).toBeInTheDocument();
+  });
+
+  it("an answer without the totals (older API, cached answer) does not crash: the chips count the rows at hand", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      return json({ requests: [row, { ...row, id: "w", legacy_id: "REQ-2", status: "В работе", stage: "Жду счет" }] });
+    });
+
+    render(<RequestsPage principal={principal} />);
+    expect(await screen.findByText("REQ-2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Все · 2" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут переноса · 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут счёта · 1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Показать ещё" })).not.toBeInTheDocument();
+  });
+
+  it("a failed load of «Мои заявки» shows the error, not «Ваших заявок пока нет» and a zero (RQ-11)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ detail: "Сервер недоступен" }, 500));
+
+    render(<RequestsPage principal={principal} view="mine" />);
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText("Ваших заявок пока нет.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Оформить первую заявку" })).not.toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
+  });
+
+  it("«Мои заявки» show the priority; the deadline it follows is in the window (RQ-08, L21)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
+      requests: [{ ...row, priority: "Очень срочно", procurement_deadline: "2999-12-21" }], total: 1,
+    }));
+
+    render(<RequestsPage principal={principal} view="mine" />);
+    expect((await screen.findAllByText("Очень срочно")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("columnheader", { name: /Приоритет/ })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: /^Срок/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Разъём"));
+    expect(within(await screen.findByRole("dialog")).getByText("21.12.2999")).toBeInTheDocument();
   });
 
   it("keeps view-only users read-only and hides the hand-off to procurement", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       if (String(input) === "/api/requests/schema") return json(schema);
-      return json({ requests: [row] });
+      return page([row]);
     });
 
     render(
@@ -173,7 +246,7 @@ describe("RequestsPage", () => {
       />,
     );
 
-    expect(await screen.findByText("Последние заявки")).toBeInTheDocument();
+    expect(await screen.findByText("Все заявки")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Оформить" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "В закупку" })).not.toBeInTheDocument();
   });
@@ -181,7 +254,7 @@ describe("RequestsPage", () => {
   it("offers «В закупку» by the edit grant on procurement, whatever the level is called", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       if (String(input) === "/api/requests/schema") return json(schema);
-      return json({ requests: [row] });
+      return page([row]);
     });
 
     render(<RequestsPage principal={{ ...principal, roles: ["operator"], access_level: "operator", permissions: { requests: "view", procurement: "edit" } }} />);
@@ -193,13 +266,13 @@ describe("RequestsPage", () => {
     const inWork = { ...row, id: "in-work", legacy_id: "REQ-2", status: "В работе" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       if (String(input) === "/api/requests/schema") return json(schema);
-      return json({ requests: [row, inWork] });
+      return page([row, { ...inWork, retransfer_quantity: "1" }]);
     });
 
     render(<RequestsPage principal={{ ...principal, roles: ["commercial"], access_level: "operator", permissions: { requests: "edit", procurement: "view" } }} />);
 
     expect(await screen.findByRole("button", { name: "В закупку" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^В работе · / }));
+    expect(screen.getByText("REQ-2")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Повторно в закупку" })).not.toBeInTheDocument();
   });
 
@@ -225,7 +298,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path.startsWith("/api/requests/mine")) {
-        return json({ requests: [{ ...row, stage: "Жду счет" }], total: 1, limit: 50, offset: 0 });
+        return json({ requests: [{ ...row, status: "В работе", stage: "Жду счет" }], total: 1, limit: 50, offset: 0 });
       }
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -233,7 +306,7 @@ describe("RequestsPage", () => {
     render(<RequestsPage principal={principal} view="mine" />);
 
     expect(await screen.findByText("REQ-1")).toBeInTheDocument();
-    expect(screen.getByText("Жду счёт")).toHaveClass("status-chip");
+    expect(screen.getAllByText("Ждёт счёта").find((element) => element.closest("td"))).toHaveClass("tone-warn"); // L21: one vocabulary, not the server's «Жду счет»
     expect(screen.getByRole("heading", { name: "Мои заявки", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Оформить" })).not.toBeInTheDocument();
     // Server-side filter by actor id: the shared /api/requests list is never fetched for this view.
@@ -285,7 +358,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests") return json({ requests: [row] });
+      if (isList(path)) return page([row]);
       throw new Error(`Unexpected request: ${path}`);
     });
 
@@ -295,20 +368,20 @@ describe("RequestsPage", () => {
     expect(await screen.findByRole("button", { name: "Оформить" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Оформить заявку", level: 1 })).toBeInTheDocument();
     expect(screen.queryByText("REQ-1")).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/requests")).toBe(false);
+    expect(fetchMock.mock.calls.some(([input]) => isList(String(input)))).toBe(false);
   });
 
   it("NAV-SECTIONS: «Заявки» is the list only — a request is made in «Оформить заявку»", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests") return json({ requests: [row] });
+      if (isList(path)) return page([row]);
       throw new Error(`Unexpected request: ${path}`);
     });
 
     render(<RequestsPage principal={{ ...principal, roles: ["tech_lead"], access_level: "tech_lead", permissions: { requests: "edit" } }} />);
 
-    expect(await screen.findByText("Последние заявки")).toBeInTheDocument();
+    expect(await screen.findByText("Все заявки")).toBeInTheDocument();
     expect(screen.queryByText("Новая заявка")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Оформить" })).not.toBeInTheDocument();
   });
@@ -316,14 +389,14 @@ describe("RequestsPage", () => {
   it("RQ-IMPORT-UI: «Вставить из Excel» reports unrecognized headers instead of silently dropping them", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       if (String(input) === "/api/requests/schema") return json(schema);
-      if (String(input) === "/api/requests") return json({ requests: [] });
+      if (isList(String(input))) return page([]);
       throw new Error(`Unexpected request: ${String(input)}`);
     });
 
     render(<RequestsPage principal={principal} view="create" />);
     await screen.findByRole("button", { name: "Оформить" });
     fireEvent.click(screen.getByRole("button", { name: "Вставить из Excel" }));
-    fireEvent.change(screen.getByPlaceholderText(/Вставь сюда диапазон из Excel/), {
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон из Excel/), {
       target: { value: "Наименование\tЦвет\nРазъём\tкрасный" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
@@ -352,7 +425,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests" && (init?.method ?? "GET") === "GET") return json({ requests: [] });
+      if (isList(path)) return page([]);
       if (path === "/api/requests/import/calc" && init?.method === "POST") {
         return json({ ...preview, warnings: ["Проект «591К.3» не найден в реестре открытых проектов — импорт не заблокирован (переходный период)"] });
       }
@@ -367,7 +440,7 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Из расчёта" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Загрузить" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Вставь ссылку");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Вставьте ссылку на расчёт");
     fireEvent.change(screen.getByLabelText("Ссылка на расчёт"), {
       target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" },
     });
@@ -383,8 +456,8 @@ describe("RequestsPage", () => {
     expect(screen.getByLabelText("Док. качества, строка 1")).toHaveValue("Да");
     expect(screen.getByLabelText("Док. качества, строка 1")).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Ед., строка 1"), { target: { value: "компл" } });
-    fireEvent.change(screen.getByLabelText("Дедлайн (на всю пачку) *"), { target: { value: "2026-10-01" } });
-    fireEvent.change(screen.getByLabelText(/Точка отгрузки \(на всю пачку\)/), { target: { value: "Москва" } });
+    fireEvent.change(screen.getByLabelText("Срок закупки (на всю пачку) *"), { target: { value: "2026-10-01" } });
+    fireEvent.change(screen.getByLabelText(/Склад \(куда доставить, на всю пачку\)/), { target: { value: "Москва" } });
     fireEvent.change(screen.getByLabelText(/План. дата — всем/), { target: { value: "2026-10-20" } });
     fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
 
@@ -394,7 +467,8 @@ describe("RequestsPage", () => {
     ));
     const [, init] = fetchMock.mock.calls.find(([reqInput]) => String(reqInput) === "/api/requests/import")!;
     const body = JSON.parse(String(init?.body));
-    expect(body).toMatchObject({ project: "591К.3", delivery_point: "Москва", procurement_deadline: "2026-10-01" });
+    // RQ-07: a customer project's calculation buys for «Коммерческий проект» (the purpose select is fixed to it).
+    expect(body).toMatchObject({ project: "591К.3", purpose: "Коммерческий проект", delivery_point: "Москва", procurement_deadline: "2026-10-01" });
     expect(body.items[0]).toMatchObject({ name: "DB-9M", unit: "компл", category: "ОП", quality_document: "Да", planned_date: "2026-10-20" });
     expect(await screen.findByText(/Создано заявок из расчёта: 1/)).toBeInTheDocument();
   });
@@ -435,7 +509,8 @@ describe("RequestsPage", () => {
     render(<RequestsPage principal={principal} view="create" />);
     await screen.findByRole("button", { name: "Оформить" });
     fireEvent.click(screen.getByRole("button", { name: "Из расчёта" }));
-    fireEvent.change(screen.getByPlaceholderText(/Вставь сюда диапазон листа ЗКП/), {
+    fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "614К.1" } });
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон листа ЗКП/), {
       target: { value: "Тип\tОбозначение\tНа проект\tБез НДС\nКабель\tМГТФ\t2\t10" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
@@ -443,6 +518,39 @@ describe("RequestsPage", () => {
     expect(await screen.findByDisplayValue("МГТФ")).toBeInTheDocument();
     const [, init] = fetchMock.mock.calls.find(([reqInput]) => String(reqInput) === "/api/requests/import/parse")!;
     expect(JSON.parse(String(init?.body)).grid[1]).toEqual(["Кабель", "МГТФ", "2", "10"]);
+    expect(JSON.parse(String(init?.body)).project).toBe("614К.1"); // RQ-07: the fallback names its project
+  });
+
+  it("«Из расчёта»: an empty план. дата is marked in its cell and «1 200,50» goes as a number (RQ-05/RQ-06)", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      if (path === "/api/requests/import/parse") {
+        return json({ project: "", items: [{ item_type: "Кабель", name: "МГТФ", quantity: "2", price: "1 200,50", price_with_vat: "1 440,60", link: null, country: null, unit: "м", quality_document: "", planned_date: null }] });
+      }
+      if (path === "/api/requests/import" && init?.method === "POST") return json({ requests: [row], warnings: [] }, 201);
+      if (isList(path)) return page([]);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(<RequestsPage principal={principal} view="create" />);
+    await screen.findByRole("button", { name: "Оформить" });
+    fireEvent.click(screen.getByRole("button", { name: "Из расчёта" }));
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон листа ЗКП/), {
+      target: { value: "Тип\tОбозначение\tНа проект\tБез НДС\nКабель\tМГТФ\t2\t10" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
+    await screen.findByDisplayValue("МГТФ");
+    fireEvent.change(screen.getByLabelText(/Склад \(куда доставить, на всю пачку\)/), { target: { value: "Москва" } });
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+
+    await waitFor(() => expect(screen.getByLabelText(/План. дата, строка 1/)).toHaveAttribute("title", "Укажите план. дату"));
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/requests/import")).toBe(false);
+    fireEvent.change(screen.getByLabelText(/План. дата — всем/), { target: { value: "2027-01-20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests/import", expect.objectContaining({ method: "POST" })));
+    const [, init] = fetchMock.mock.calls.find(([reqInput]) => String(reqInput) === "/api/requests/import")!;
+    expect(JSON.parse(String(init?.body)).items[0]).toMatchObject({ price: "1200.50", price_with_vat: "1440.60", planned_date: "2027-01-20" });
   });
   it("T7: Enter moves down, on the last row it adds a row; copy and remove work per row", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -486,7 +594,7 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Скачать шаблон (.csv)" }));
     expect(click).toHaveBeenCalled();
 
-    fireEvent.change(screen.getByPlaceholderText(/Вставь сюда диапазон из Excel/), {
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон из Excel/), {
       target: { value: "НАИМЕНОВАНИЕ *\tКОЛ-ВО *\tАРТИКУЛ КД\tССЫЛКА\tЦЕНА\tПЛАН. ДАТА\nРазъём\t3\tАБВ.1\thttps://x.test\t10\t05.11.2026" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
@@ -501,7 +609,7 @@ describe("RequestsPage", () => {
       const path = String(input);
       if (path.startsWith("/api/requests/mine")) {
         return json({
-          requests: [{ ...row, stage: "В пути", buyer: "Петров", supplier: "ООО Ромашка", order_number: "З-17", expected_arrival: "2026-10-03", procurement_sum: "1500.00" }],
+          requests: [{ ...row, status: "В работе", stage: "В пути", buyer: "Петров", supplier: "ООО Ромашка", order_number: "З-17", expected_arrival: "2026-10-03", procurement_sum: "1500.00" }],
           total: 1,
           limit: 50,
           offset: 0,
@@ -512,11 +620,17 @@ describe("RequestsPage", () => {
 
     render(<RequestsPage principal={principal} view="mine" />);
 
-    expect(await screen.findByText("Петров")).toBeInTheDocument();
-    expect(screen.getByText("ООО Ромашка")).toBeInTheDocument();
-    expect(screen.getByText("З-17")).toBeInTheDocument();
-    expect(screen.getByText("03.10.2026")).toBeInTheDocument();
-    expect(screen.getByText("1\u202f500", { normalizer: (text) => text })).toBeInTheDocument(); // числовая колонка DataTable — по-русски: разряды, без «.00»
+    // RQ-14 / L21: the list keeps the expected delivery; buyer, supplier, order and sum are in the request window.
+    expect(await screen.findByText("03.10.2026")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Разъём"));
+    const window = await screen.findByRole("dialog", { name: "Заявка REQ-1" });
+    expect(within(window).getByText("Петров")).toBeInTheDocument();
+    expect(within(window).getByText("ООО Ромашка")).toBeInTheDocument();
+    expect(within(window).getByText("З-17")).toBeInTheDocument();
+    expect(within(window).getByText("1\u202f500,00 ₽", { normalizer: (text) => text })).toBeInTheDocument();
+    expect(within(window).getByText(/исправить или отозвать её нельзя/)).toBeInTheDocument();
+    expect(within(window).queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+    fireEvent.click(within(window).getByRole("button", { name: "Закрыть окно" }));
 
     fireEvent.change(screen.getByLabelText("Искать во всех моих заявках"), { target: { value: "кабель" } });
     fireEvent.click(screen.getByRole("button", { name: "Найти" }));
@@ -528,7 +642,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests" && (init?.method ?? "GET") === "GET") return json({ requests: [row, second] });
+      if (isList(path)) return page([row, second]);
       if (path === "/api/requests/handoff" && init?.method === "POST") return json({ accepted: [row.id, second.id] });
       throw new Error(`Unexpected request: ${path}`);
     });

@@ -1,6 +1,6 @@
 ---
 name: eskd-harness-drawing
-description: ESKD drawing set for a cable harness (СБ A3, Э4 A3, спецификация A4) as DXF + PDF via ezdxf. Use on «сделай чертёж», «чертёж жгута», «чертёж по ЕСКД», «СБ / Э4 / спецификация», «поправь чертёж», «перевыпусти чертёж».
+description: ESKD harness drawing set (СБ, Э4, спецификация) as DXF + PDF. Use on «сделай чертёж», «чертёж жгута», «чертёж по ЕСКД», «поправь чертёж», «перевыпусти чертёж».
 ---
 
 # ESKD harness drawing set (СБ + Э4 + спецификация)

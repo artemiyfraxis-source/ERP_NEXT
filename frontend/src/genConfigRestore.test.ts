@@ -26,9 +26,11 @@ const issued = (data: GenData, S: GenState): Row => {
   const formed = stuck ? { ...S, selectedTemplates: stuck } : S;
   return formConfig(data, formed)!;
 };
+/** Подгонка формы в проде ограничена по времени (FIT_MS); тесты проверяют сам подбор, а не скорость машины CI: без часов, только бюджет построений. */
+const restoreOf = (data: GenData, config: unknown) => stateFromConfig(data, config, { ms: Infinity });
 const roundTrip = (data: GenData, S: GenState) => {
   const cfg = issued(data, S);
-  const back = stateFromConfig(data, cfg)!;
+  const back = restoreOf(data, cfg)!;
   return { cfg, back, again: formConfig(data, back.S) };
 };
 
@@ -160,7 +162,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     Object.assign(wire, { outerDiameter: 2.5, conductorDiameter: 1.29 });
     stored.refOwned = { "wires/0/outerDiameter": 2.5, "wires/0/conductorDiameter": 1.29 };
     (stored.ops as Row[]).forEach((op) => { op.terminalNorm = { applicator: "⚠ НЕТ ДАННЫХ" }; op.shrinkRequirements = []; });
-    expect(stateFromConfig(data, stored)!.lost).toEqual([]);
+    expect(restoreOf(data, stored)!.lost).toEqual([]);
   });
 
   it("an older stored shape without a snapshot: equipment of the card templates, linear timing, machine identity — all from the references", () => {
@@ -174,7 +176,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
       op.markKit = { equipment: {}, norms: {} };
     });
     expect("gen_state" in stored).toBe(false);
-    const back = stateFromConfig(data, stored)!;
+    const back = restoreOf(data, stored)!;
     expect(back.lost).toEqual([]);
     expect(restoreNote(back.lost).text).toMatch(/параметры формы совпадают/);
     // Станок, который сервер переименовал по модели БД.ОБ или убрал (обеспечивающее оборудование), — тоже справочные данные.
@@ -188,7 +190,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const stored = JSON.parse(JSON.stringify(cfg)) as Row;
     (stored.ops as Row[]).forEach((op) => ENRICHED.op.forEach((key) => { op[key] = { from: "references" }; }));
-    expect(stateFromConfig(data, stored)!.lost).toEqual([]);
+    expect(restoreOf(data, stored)!.lost).toEqual([]);
   });
 
   it("names every difference in Russian: unknown keys are «прочие параметры», never a code; order is named with other lines", () => {
@@ -233,6 +235,12 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     expect(back.lost).toContain("операция «Операция демо» не повторяется");
   });
 
+  it("the time cap is the only thing that leaves the full harness unrestored (the CI flake: a slow runner spends FIT_MS)", () => {
+    const cfg = issued(DSA, fullHarness(DSA));
+    expect(stateFromConfig(DSA, cfg, { ms: 0 })!.lost[0]).toBe(FIT_STOPPED);
+    expect(restoreOf(DSA, cfg)!.lost).toEqual([]);
+  });
+
   it("one edit — one wire length — changes only that wire's lengths", () => {
     const { cfg, back } = roundTrip(data, kb6(data));
     const S = { ...back.S, wires: back.S.wires.map((w) => ({ ...w, length: w.length - 210 })) };
@@ -253,7 +261,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
 
   it("a wire that left the kit is named in the notice, never dropped silently", () => {
     const { cfg } = roundTrip(data, kb6(data));
-    const back = stateFromConfig({ ...data, components: KB6.filter((c) => c.id !== "kit-0") }, cfg)!;
+    const back = restoreOf({ ...data, components: KB6.filter((c) => c.id !== "kit-0") }, cfg)!;
     expect(back.lost[0]).toBe("кабеля «НВ4 1,5 красный» нет в составе");
     expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК; не восстановлено: кабеля «НВ4 1,5 красный» нет в составе;.* — проверьте перед выпуском\.$/);
     expect(back.lost.filter((line) => line.includes("НВ4 1,5 красный") && line.includes("составе"))).toHaveLength(1);
@@ -297,7 +305,7 @@ describe("other tabs", () => {
     const S: GenState = { ...emptyState(), tab: "rework", rework: { ...emptyRework(), compId: "incoming", length: "250", quantity: "10", ends: "AB",
       treatment: "tin", stripLen: "5", mark: true, markRows: [newMarkRow({ target: "Изделие", text: "П1", material: "", place: "free", qty: "1" })] } };
     const cfg = formConfig(data, S)!;
-    const back = stateFromConfig(data, cfg)!;
+    const back = restoreOf(data, cfg)!;
     expect(back.lost).toEqual([]);
     expect(formConfig(data, back.S)).toEqual(cfg);
   });
@@ -305,6 +313,11 @@ describe("other tabs", () => {
   it("compares as the server does: no form snapshot, no kit outside operations, no hand-drawn route", () => {
     expect(comparableConfig({ ops: [], gen_state: { v: 1 }, kitNotInOperations: ["x"], route: { source: "manual" } })).toEqual({ ops: [] });
     expect(comparableConfig({ route: { source: "generated" } })).toEqual({ route: { source: "generated" } });
+  });
+
+  it("ignores the norms the ETK refresh issued from БД.ОП (the form takes them from БД.ОП itself)", () => {
+    const accepted = [{ opKey: "coaxPinA", index: 2, type: "coaxPin", code: "SDR_COAX_pin", field: "tPrep", value: "150" }];
+    expect(comparableConfig({ ops: [], operationNormsAccepted: accepted, operationNormsFromReference: [{ field: "tPrep" }] })).toEqual({ ops: [] });
   });
 });
 
@@ -322,8 +335,8 @@ function releaseFixtureNow() {
   const stored = { ...cfg, ops: (cfg.ops as Row[]).map((op) => ({ ...op,
     equipmentTools: [{ position: 0, tool: "EW-DEMO | Автомат демо", inventory_number: "ОБ.900", equipment_model_id: "demo", name: "EW-DEMO | Автомат демо", inventory: "ОБ.900" }],
     linearTiming: { rollSpeed: "0,5", toolSeconds: "0,2", toolOps: "2" } })) };
-  const back = stateFromConfig(data, stored)!;
+  const back = restoreOf(data, stored)!;
   expect(back.lost).toEqual([]);
-  expect(formConfig(data, back.S)).toEqual(formConfig(data, stateFromConfig(data, issued)!.S));
+  expect(formConfig(data, back.S)).toEqual(formConfig(data, restoreOf(data, issued)!.S));
   return { issued, restored: { ...formConfig(data, back.S)!, gen_state: genSnapshot(data.components, back.S, {}, {}) } };
 }

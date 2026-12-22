@@ -8,9 +8,10 @@
 обязательно…» вместо типов, которые проверяются сами.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import base64
 import binascii
+import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
@@ -34,7 +35,9 @@ from app.modules.references.application import FieldEdit
 from app.modules.references.domain import (
     TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab, archive_key,
 )
-from app.modules.references.application import archived_operation_facts
+from app.modules.references.application import (
+    OPERATION_NAME_KEY, archived_operation_codes, archived_operation_facts, operation_code,
+)
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
 from app.workflows.operation_archive import (
@@ -61,7 +64,12 @@ from .application import (
     card_version,
     preview_project_techcard_changes,
     new_operation,
+    cards_waiting_for_template,
+    create_template_for_operation,
+    delete_project_techcard,
+    holds_for_cards,
     discard_project_techcard_draft,
+    preview_project_techcard_delete,
     edit_project_operation,
     issue_project_techcard,
     rebuild_project_techcard,
@@ -74,7 +82,7 @@ from .domain.coax import построить_коакс
 from .domain.harness import Провод, Разъём, Сборка, построить
 from .etk_read import IssuedLots, card_views
 from .td_grades import reference_grades
-from .project_cards import OperationSketch, ProjectTechcard, TechcardRevision, TechcardValidationError, document_sketches
+from .project_cards import OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError, document_sketches
 from .project_cards import operation_key as etk_operation_key
 from .operation_cards import OperationCardTemplate
 from .grapher_import import GrapherComponent, GrapherImportError, read_export
@@ -732,6 +740,65 @@ def create_operation_endpoint(
     }
 
 
+class OperationTemplatePayload(BaseModel):
+    """«Создать шаблон» операции справочника: `code` — её «Номер» в БД.ОП."""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(default="", max_length=255)
+
+
+def _reference_operation(uow: NewOperationUnitOfWork, code: str) -> tuple[str, str, str | None] | None:
+    """The БД.ОП row of `code` (case as stored, the name, the archive reason or None); none — None."""
+    wanted = code.casefold()
+    archived = archived_operation_codes(uow)
+    # The rows that mention the code first (a search, not the whole БД.ОП); not among them — the whole tab, once.
+    for query, limit in ((code, 500), ("", 100_000)):
+        for record in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query=query, limit=limit):
+            stored = operation_code(record.fields)
+            if stored and stored.casefold() == wanted:
+                return stored, str(record.fields.get(OPERATION_NAME_KEY) or ""), archived.get(archive_key(stored))
+    return None
+
+
+def _template_impact(uow_factory: Callable[[], UnitOfWork], code: str) -> dict:
+    with uow_factory() as uow:
+        count, cards = cards_waiting_for_template(code, uow)
+    return {"count": count, "cards": cards}
+
+
+@router.post("/techcards/operations/template", status_code=201)
+def create_operation_template_endpoint(
+    payload: OperationTemplatePayload,
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    references_factory: Annotated[
+        Callable[[], ReferencesUnitOfWork] | None,
+        Depends(optional_references_uow_factory),
+    ],
+) -> dict:
+    """«Создать шаблон» для операции, что уже есть в справочнике (строки закупки и прочие операции только БД.ОП):
+    пустой шаблон техкарты с кодом и названием строки. Строка БД.ОП не создаётся и не меняется; право — «Шаблоны
+    техкарт» на правку. Шаблон уже есть, операции нет или она в архиве — 422 с причиной."""
+    card = _run(lambda: create_template_for_operation(
+        payload.code, principal.actor, now, NewOperationUnitOfWork(uow_factory()), _reference_operation))
+    return {"code": card.code, "name": card.title.split(" | ", 1)[-1],
+            "template": _operation_card_result(card, detail=True, norms=_operation_norms(references_factory)),
+            # «ЭТК, которые получат ревизию ночью: N» — выданные ЭТК с этой операцией без карточки (автоматическая пересборка).
+            "etk_revisions": _template_impact(uow_factory, card.code)}
+
+
+@router.get("/techcards/operations/template-impact")
+def operation_template_impact(
+    code: Annotated[str, Query(max_length=255)],
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """До «Создать шаблон»: сколько выданных ЭТК держат операцию `code` без карточки — они получат автоматическую ревизию
+    «обновлено по справочнику», когда шаблон появится. {count, cards: до 10 «проект · КБ»}."""
+    return _template_impact(uow_factory, code)
+
+
 class ArchivePayload(BaseModel):
     code: str = Field(default="", max_length=255)
     reason: str = Field(default="", max_length=1_000)  # optional; its limit is checked with a Russian message inside
@@ -852,12 +919,20 @@ def card_summary(card: ProjectTechcard) -> dict:
 
 @router.get("/techcards/projects", dependencies=[Depends(techcards_view_principal)])
 def project_techcards(
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """The list of project cards as summaries (`card_summary`); `GET /techcards/projects/{id}` gives one card whole."""
     with uow_factory() as uow:
         cards = uow.techcards.list()
-    return {"items": [card_summary(card) for card in cards]}
+        # «Удалить карточку ТК» is offered only where it can succeed: for the never-built cards the answer carries what
+        # holds each one (short words), computed for the whole page in a fixed number of statements.
+        never_built = [card for card in cards if card.document is None and card.status is TechcardStatus.DRAFT]
+        held = holds_for_cards(uow, never_built, now) if never_built else {}
+    return {"items": [
+        {**card_summary(card), **({"delete_holds": [hold.short for hold in held[card.id][0]]} if card.id in held else {})}
+        for card in cards
+    ]}
 
 
 @router.post("/techcards/projects", status_code=201)
@@ -1063,6 +1138,33 @@ def discard_project_etk_draft(
     return etk.one(card)
 
 
+@router.get("/techcards/projects/{card_id}/delete-preview")
+def project_techcard_delete_preview(
+    card_id: UUID,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """Окно подтверждения «Удалить карточку ТК»: что держит, что пропадёт вместе с карточкой, какие старые черновики уйдут."""
+    return _run(lambda: preview_project_techcard_delete(card_id, now, uow_factory()))
+
+
+@router.delete("/techcards/projects/{card_id}")
+def delete_project_techcard_card(
+    card_id: UUID,
+    payload: VersionPayload,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Удалить карточку ТК»: только карточку, на которую ничего не опирается (не выдавалась, без ЭТК, ревизий, выпусков
+    ТД, заданий, комплектации); иначе 422 с тем, что её держит."""
+    card = _run(lambda: delete_project_techcard(ChangeProjectTechcardCommand(
+        card_id=card_id, expected_version=payload.version, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"id": str(card.id), "project": card.project, "item_index": card.item_index}
+
+
 @router.put("/techcards/projects/{card_id}/operations/{operation_key:path}")
 def edit_project_etk_operation(
     card_id: UUID,
@@ -1133,6 +1235,69 @@ def _shown_mm(value: Decimal) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
+_CUT_LENGTH = re.compile(r"(\d+(?:[.,]\d+)?)\s*мм")
+
+
+def _cut_length_mm(length_kd: object) -> Decimal | None:
+    """The cut length of a wire cut, mm, from the ETK's «Длина по КД» («255.5мм»; a batch of lengths «180 мм ×3, 200 мм
+    ×1» — the shortest): what a strip is checked against. None — not known (no length in the ETK)."""
+    found = []
+    for number in _CUT_LENGTH.findall(str(length_kd or "")):
+        try:
+            value = Decimal(number.replace(",", "."))
+        except InvalidOperation:
+            continue
+        if value.is_finite() and value > 0:
+            found.append(value)
+    return min(found) if found else None
+
+
+def _stored_strip_mm(strip: Mapping[str, Any], side: str) -> Decimal | None:
+    """The stored strip of `side`, mm (empty — 0); not a number — None (any sent value is a change)."""
+    try:
+        value = Decimal(str(strip.get("len" + side.upper()) or "0").replace(",", "."))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _other_strip_mm(strip: Mapping[str, Any], values: Mapping[str, tuple[Decimal, str]], side: str,
+                    cut: Decimal | None) -> Decimal:
+    """The strip of the other end, as it will be after this correction (sent now, else stored); not stripped — 0. A stored
+    size that is itself out of the cut (an old card: 0, the whole length) does not bound this side — it is not being edited."""
+    other = "b" if side == "a" else "a"
+    if other in values:
+        return values[other][0]
+    if not strip.get(other):
+        return Decimal(0)
+    value = _stored_strip_mm(strip, other)
+    if value is None or value <= 0 or (cut is not None and value >= cut):
+        return Decimal(0)
+    return value
+
+
+def _refuse_strip_out_of_cut(shown: str, value: Decimal, cut: Decimal | None, other: Decimal) -> None:
+    """TC-02 (обход 21.12): a strip is more than nothing and leaves insulation between the ends — under the cut length
+    minus the other end's strip. 0 or 300 on a 255,5 mm wire never makes a revision."""
+    top = (cut - other - _SIZE_STEP) if cut is not None else _SIZE_LIMIT - _SIZE_STEP
+    if value > 0 and value <= top:
+        return
+    if cut is None:
+        raise HTTPException(status_code=422, detail=f"{shown}: число от 0,01 до 999,99 мм")
+    if top < _SIZE_STEP:
+        raise HTTPException(status_code=422, detail=f"{shown}: провод длиной {_shown_length(cut)} мм не оставляет места "
+                                                     f"под зачистку — другой конец зачищается на {_shown_length(other)} мм")
+    rest = f", другой конец — {_shown_length(other)} мм" if other > 0 else ""
+    raise HTTPException(status_code=422, detail=f"{shown}: от 0,01 до {_shown_mm(top)} мм — длина реза "
+                                                 f"{_shown_length(cut)} мм{rest}")
+
+
+def _shown_length(value: Decimal) -> str:
+    """«255,5», «260» — a length as the ETK writes it, with a decimal comma."""
+    text = format(value.normalize(), "f")
+    return text.replace(".", ",")
+
+
 # `:path`: an operation key may hold slashes (`PRS_HKИ/НВИ/РПИ::…`) and the server sees a `%2F` already decoded. The
 # PUT above takes any tail, so a longer sibling route of another method keeps its own suffix (this one does).
 # `techcards` view on top: the router opens to template / generator readers too, and they never edit a project ETK.
@@ -1173,21 +1338,28 @@ def edit_project_etk_sizes(
     if operation.get("type") not in _WIRE_CUTS or not isinstance(strip, dict):
         raise HTTPException(status_code=422, detail="Размеры правятся только у резки провода с разделкой")
     strip, changes = dict(strip), []
+    values: dict[str, tuple[Decimal, str]] = {}
     for key, text in sizes.items():
         side, label = ETK_SIZE_SIDES[key]
         shown = f"{label.capitalize()} ({_SIZE_SIDE_NAMES[side]})"
         value = _size_mm(shown, text)
         if not strip.get(side):
             raise HTTPException(status_code=422, detail=f"{shown}: эта сторона провода не разделывается")
+        # Only a side whose size changes is a correction (and is checked): the same value sent again — nothing to do, even
+        # where an old card holds a size the rule would refuse today.
+        if _stored_strip_mm(strip, side) != value:
+            values[side] = (value, shown)
+    cut = _cut_length_mm((operation.get("fields") or {}).get("lengthKd"))
+    for side, (value, shown) in values.items():
+        _refuse_strip_out_of_cut(shown, value, cut, _other_strip_mm(strip, values, side, cut))
+    for side, (value, _shown) in values.items():
+        label = ETK_SIZE_SIDES["strip_front_mm" if side == "a" else "strip_back_mm"][1]
         old = str(strip.get("len" + side.upper()) or "")
-        try:
-            unchanged = Decimal(old.replace(",", ".") or "0") == value
-        except InvalidOperation:
-            unchanged = False
-        if unchanged:
-            continue
+        before = _stored_strip_mm(strip, side) if old.strip() else None
         strip["len" + side.upper()] = format(value.normalize(), "f")
-        changes.append(f"{label} {old or '—'} → {_shown_mm(value)} мм")
+        # TC-10 (обход 21.12): прежнее значение — тем же видом, что новое («5,50 → 6,00 мм»), не сырой строкой «5.5».
+        was = _shown_mm(before) if before is not None and before.is_finite() else (old or "—")
+        changes.append(f"{label} {was} → {_shown_mm(value)} мм")
     if not changes:
         return etk.one(card)
     edited = {**operation, "fields": {**operation["fields"], "strip": strip}}

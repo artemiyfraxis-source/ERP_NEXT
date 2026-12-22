@@ -37,7 +37,7 @@ it("взятая марка проходит выдачу и открытие: �
   const config = formConfig(WITH_REF, S)!;
   expect(wireNames(config)).toContain(MARK);
   expect(wireNames(formConfig(WITH_REF, harness(WITH_REF))!)).not.toContain(MARK);
-  const back = stateFromConfig(WITH_REF, config)!;
+  const back = stateFromConfig(WITH_REF, config, { ms: Infinity })!;
   expect(back.lost).toEqual([]);
   expect(back.S.compMarks).toEqual({ [compMarkKey("НВ4 0,2 красный")]: MARK });
   expect(formConfig(WITH_REF, back.S)).toEqual(config);
@@ -49,7 +49,7 @@ it("взятая марка проходит выдачу и открытие: �
 it("название, которого нет в справочнике, меткой не становится (потеря остаётся видимой)", () => {
   const S = taken(WITH_REF);
   const config = formConfig(WITH_REF, S)!;
-  const back = stateFromConfig({ ...WITH_REF, cableRecords: [] }, config)!;
+  const back = stateFromConfig({ ...WITH_REF, cableRecords: [] }, config, { ms: Infinity })!;
   expect(back.S.compMarks).toBeUndefined();
   expect(restoreLosses(formConfig({ ...WITH_REF, cableRecords: [] }, back.S), config as never).length).toBeGreaterThan(0);
 });

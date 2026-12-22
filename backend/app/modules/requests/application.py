@@ -7,11 +7,12 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, DecimalException
-from typing import Protocol, Sequence
+from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
 from .composition import CompositionRepository, CompositionSeed, save_composition
+from .retransfer import RetransferLookup, guard_retransfer, with_quantity
 
 from .domain import (
     UNITS,
@@ -19,9 +20,11 @@ from .domain import (
     ProcurementRequestedSnapshot,
     Request,
     RequestDraft,
+    RequestEdit,
     RequestStatus,
     ValidationError,
     create_request_batch,
+    request_changes,
     build_procurement_requested_snapshot,
     CALC_MAX_COLUMNS,
     CalcItem,
@@ -45,7 +48,7 @@ class RequestRepository(Protocol):
         """Every request of one project (by № ПРОЕКТА, ЦЕЛЬ or ОБОЗНАЧЕНИЕ, exact key), newest first."""
         ...
     def by_initiator(
-        self, actor_id: UUID, limit: int, offset: int, search: str = ""
+        self, actor_id: UUID, limit: int, offset: int, search: str = "", stages=None,
     ) -> Sequence[Request]:
         """RQ-MINE: server-side «Мои заявки», newest first, paginated."""
         ...
@@ -206,6 +209,10 @@ class HandoffRequestsCommand:
     # buyer's. `own_only` — without «Заявки»/«Снабжение» on edit only one's own requests (by initiator id).
     as_buyer: bool = True
     own_only: bool = False
+    # RQ-03: the person confirmed a repeat over a failed (dead-lettered) earlier transfer; it is closed.
+    replace_failed: bool = False
+    # L21: request id → the version the screen showed («В закупку» from the request window); None — no check.
+    expected_versions: Mapping[UUID, int] | None = None
 
 
 def _creation_fingerprint(command: CreateRequestsCommand) -> str:
@@ -353,7 +360,10 @@ def create_requests(
 def handoff_requests(
     command: HandoffRequestsCommand,
     uow: UnitOfWork,
+    covers: RetransferLookup | None = None,
 ) -> list[OutboxMessage]:
+    """``covers`` — Procurement's lines of the requests: with it a retransfer sends only what no live line covers and
+    is refused when nothing is left (RQ-03, 21.12.2026); the HTTP API always passes it."""
     request_ids = list(dict.fromkeys(command.request_ids))
     if not request_ids:
         raise ValidationError("Не выбрано ни одной заявки")
@@ -366,19 +376,31 @@ def handoff_requests(
                 raise KeyError(f"Request not found: {request_id}")
             if command.own_only and request.actor.id != command.actor.id:
                 raise PermissionError("Передать в закупку можно только свои заявки")
+            expected = (command.expected_versions or {}).get(request_id)
+            if expected is not None and expected != request.version:
+                raise StaleRequestVersion(
+                    f"Заявку {request.legacy_id} уже изменили (статус «{request.status.value}») — обновите её"
+                )
             requests[request_id] = request
 
         messages: dict[UUID, OutboxMessage] = {}
         pending: list[tuple[Request, ProcurementRequestedSnapshot, OutboxMessage]] = []
         for request_id in request_ids:
             request = requests[request_id]
+            quantity = None
             if command.retransfer:
                 if not command.as_buyer:
                     raise ValidationError("Повторно в закупку передаёт закупщик")
+                if covers is not None:
+                    quantity = guard_retransfer(
+                        request, uow.requests, covers, replace_failed=command.replace_failed, now=command.now,
+                        actor=command.actor, audit=uow.audit)
                 request = request.retransfer(command.actor)
             elif request.status is RequestStatus.NEW:
                 request = request.start_procurement(command.actor) if command.as_buyer else request.queue_for_procurement()
             line = build_procurement_requested_snapshot(request, today=command.now.date())
+            if quantity is not None:
+                line = with_quantity(line, quantity)
             existing_message = uow.outbox.by_idempotency_key(line.idempotency_key)
             if existing_message is not None:
                 messages[request_id] = existing_message
@@ -417,18 +439,138 @@ def handoff_requests(
         return [messages[request_id] for request_id in request_ids]
 
 
+class StaleRequestVersion(RuntimeError):
+    """The window was opened on an older version of the request: someone changed or handed it over meanwhile."""
+
+
+@dataclass(frozen=True)
+class EditRequestCommand:
+    """RQ-10: «Сохранить» in the request window. ``expected_version`` — the version the window was opened on;
+    ``own_only`` — without «Заявки» on edit only one's own request (by initiator id), as «В закупку»."""
+
+    request_id: UUID
+    expected_version: int
+    edit: RequestEdit
+    actor: Actor
+    now: datetime
+    own_only: bool = True
+
+
+@dataclass(frozen=True)
+class WithdrawRequestCommand:
+    """RQ-10: «Отозвать» in the request window — «Новый» → «Отменено»."""
+
+    request_id: UUID
+    expected_version: int
+    actor: Actor
+    now: datetime
+    own_only: bool = True
+    reason: str = ""  # why it is withdrawn: required, kept in the journal and shown in the request window
+
+
+WITHDRAW_REASON_LIMIT = 500
+
+
+def _editable(uow: UnitOfWork, request_id: UUID, expected_version: int, actor: Actor, own_only: bool) -> Request:
+    request = uow.requests.get(request_id)
+    if request is None:
+        raise KeyError(f"Request not found: {request_id}")
+    if own_only and request.actor.id != actor.id:
+        raise PermissionError("Исправить или отозвать можно только свою заявку")
+    if request.version != expected_version:
+        raise StaleRequestVersion(
+            f"Заявку {request.legacy_id} уже изменили (статус «{request.status.value}») — закройте окно и откройте её снова"
+        )
+    return request
+
+
+def edit_request(command: EditRequestCommand, uow: UnitOfWork) -> Request:
+    """Nothing changed → the request as it is, no new version and no journal line."""
+    with uow:
+        request = _editable(uow, command.request_id, command.expected_version, command.actor, command.own_only)
+        corrected = request.correct(command.edit, today=command.now.date())
+        changes = request_changes(request, corrected)
+        if not changes:
+            return request
+        uow.requests.add(corrected)
+        uow.audit.add(
+            AuditEvent(
+                id=uuid4(),
+                aggregate_id=corrected.id,
+                event_type="requests.request_updated",
+                actor=command.actor,
+                occurred_at=command.now,
+                # «changes» — one line the journal shows as is («изменения: Кол-во: 1,5 → 15; …»), «fields» — the same
+                # per field for a reader.
+                details={
+                    "legacy_id": corrected.legacy_id,
+                    "changes": "; ".join(f"{label}: {change}" for label, change in changes.items()),
+                    "fields": changes,
+                },
+            )
+        )
+        uow.commit()
+        return corrected
+
+
+def withdraw_request(command: WithdrawRequestCommand, uow: UnitOfWork) -> Request:
+    """No way back (no «вернуть» in this lane): a withdrawn request is history; the person files a new one.
+
+    Requests linked to a «Состав ЗКП» line or filed by «Заказать недостающее» go to purchasing at once («В работе»), so
+    they never reach here as «Новый»; «Заказать недостающее» counts a withdrawn request as nothing ordered."""
+    reason = " ".join(command.reason.split())
+    if not reason:
+        raise ValidationError("Укажите причину отзыва")
+    if len(reason) > WITHDRAW_REASON_LIMIT:
+        raise ValidationError(f"Причина отзыва — не длиннее {WITHDRAW_REASON_LIMIT} знаков")
+    with uow:
+        request = _editable(uow, command.request_id, command.expected_version, command.actor, command.own_only)
+        withdrawn = request.withdraw()
+        uow.requests.add(withdrawn)
+        uow.audit.add(
+            AuditEvent(
+                id=uuid4(),
+                aggregate_id=withdrawn.id,
+                event_type="requests.request_withdrawn",
+                actor=command.actor,
+                occurred_at=command.now,
+                details={"legacy_id": withdrawn.legacy_id, "reason": reason},
+            )
+        )
+        uow.commit()
+        return withdrawn
+
+
+def get_request(request_id: UUID, uow: UnitOfWork) -> tuple[Request, str | None]:
+    """RQ-10: one request as it is stored now (the window's «Обновить и оставить мой ввод») and why it was withdrawn."""
+    with uow:
+        request = uow.requests.get(request_id)
+        if request is None:
+            raise KeyError(f"Request not found: {request_id}")
+        return request, withdrawal_reasons(uow, [request]).get(request.id)
+
+
+def withdrawal_reasons(uow: UnitOfWork, requests: Sequence[Request]) -> dict[UUID, str]:
+    """Why the withdrawn ones of ``requests`` were withdrawn (journal), one statement; nothing asked — none."""
+    ids = [item.id for item in requests if item.status is RequestStatus.CANCELLED]
+    reader = getattr(uow.requests, "withdrawal_reasons", None)
+    return dict(reader(ids)) if ids and callable(reader) else {}
+
+
 def recent_requests(limit: int, uow: UnitOfWork, search: str = "") -> list[Request]:
     with uow:
         return list(uow.requests.recent(limit, search.strip()))
 
 
 def my_requests(
-    actor_id: UUID, limit: int, offset: int, uow: UnitOfWork, search: str = ""
+    actor_id: UUID, limit: int, offset: int, uow: UnitOfWork, search: str = "", stages=None,
 ) -> tuple[list[Request], int]:
     """RQ-MINE: replaces the client-side name filter over the latest 200 rows."""
     search = search.strip()
     with uow:
-        items = list(uow.requests.by_initiator(actor_id, limit, offset, search))
+        # ``stages`` (Procurement's aggregate, `listing.stage_aggregate_of`): cancelled purchases sort last too (L21)
+        items = list(uow.requests.by_initiator(actor_id, limit, offset, search, stages) if stages is not None
+                     else uow.requests.by_initiator(actor_id, limit, offset, search))
         total = uow.requests.count_by_initiator(actor_id, search)
     return items, total
 
@@ -450,15 +592,34 @@ def _reorder_draft(original: Request, payload: dict[str, str | None]) -> Request
         unit=unit if unit.casefold() in {item.casefold() for item in UNITS} else original.unit,
         quality_document=original.quality_document,
         procurement_deadline=original.procurement_deadline,
-        planned_date=original.planned_date,
+        # An old request may hold a planned date before its deadline or a negative price (accepted before 21.12.2026);
+        # the reorder is a new row, which the database checks (0268): the planned date moves up to the deadline.
+        planned_date=max(original.planned_date, original.procurement_deadline),
         project_reference=original.project_reference,
         category=original.category,
         design_article=original.design_article,
         link=None,  # a new supplier is looked for: SUPPLYMAP clears ССЫЛКА
-        price=original.price,
-        price_with_vat=original.price_with_vat,
-        comment=f"Отмена дозавоза {payload.get('legacy_id') or ''}: новый поставщик".strip(),
+        price=original.price if original.price is None or original.price >= 0 else None,
+        price_with_vat=(
+            original.price_with_vat if original.price_with_vat is None or original.price_with_vat >= 0 else None
+        ),
+        comment=" ".join((
+            f"Отмена дозавоза {payload.get('legacy_id') or ''}: новый поставщик".strip(),
+            *_reorder_notes(original),
+        )),
     )
+
+
+def _reorder_notes(original: Request) -> list[str]:
+    """What the reorder changed of an old request's values, said in its КОММЕНТАРИЙ (seen in «Заявки» and the journal's
+    «Заявка создана»), never dropped silently."""
+    notes = []
+    if original.planned_date < original.procurement_deadline:
+        notes.append(f"План. дата {original.planned_date:%d.%m.%Y} была раньше срока закупки — поставлен срок.")
+    for label, value in (("Цена", original.price), ("Цена с НДС", original.price_with_vat)):
+        if value is not None and value < 0:
+            notes.append(f"{label} прежней заявки {value} отрицательная — не перенесена.")
+    return notes
 
 
 def dispatch_next_reorder_requested(now: datetime, uow: DispatchUnitOfWork) -> Request | None:

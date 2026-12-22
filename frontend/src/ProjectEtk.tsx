@@ -27,6 +27,8 @@ import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange 
 import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, pfSourceText, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt, etkPfOpsShown, type PfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
+import { etkEditedAt, etkOperationTitle } from "./etkOpHead";
+import { pfPending } from "./pfPropose";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { PfWorkerStrip } from "./PfWorkerStrip";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
@@ -48,7 +50,7 @@ import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
 import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges, revisionSummary } from "./etkRevisions";
-import { acceptedFromDocument, checkId, openDocumentWarnings, type AcceptedEntry } from "./tcGenCheck";
+import { acceptedFromDocument, checkId, issueStopText, openDocumentWarnings, splitFormWarnings, withEtkWording, type AcceptedEntry } from "./tcGenCheck";
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
@@ -458,9 +460,10 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     <header className="etk-op-head">
       <span className="operation-number">{number}</span>
       <div>
-        <h3>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</h3>
+        {/* Название — то же, что «У станка» и строки «Проверки» (etkOperationTitle, TC-18); без документа карты — как было. */}
+        <h3>{document ? etkOperationTitle(raw, document) : <>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</>}</h3>
         <small><span title={showCode && opCode(operation) ? opCode(operation) : undefined}>операция {number} из {total}</span>
-          {operation.edited && <b className="tr-edited"> · правлена {operation.edited.at}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}
+          {operation.edited && <b className="tr-edited"> · правлена {etkEditedAt(operation.edited.at)}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}
           {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает"> · {ARCHIVED_OPERATION_MARK}</b>}</small>
         {etkCardSourceNote(operation) && <small className="etk-card-source">{etkCardSourceNote(operation)}</small>}
       </div>
@@ -469,8 +472,6 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     <EtkParamBlock params={etkParams(raw)} />
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
-    {/* Макет TC-MOCK 02: рисунок, числа этого изделия и присоединения — над таблицей хода, те же блоки, что у «У станка». */}
-    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} /></div>}
     <EtkSection label="Вход" number={next()}>
       {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
         semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
@@ -488,10 +489,15 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
         <thead><tr><th scope="col" className="num">№</th><th scope="col">Тип</th><th scope="col">Описание</th><th scope="col">Допуск (число)</th><th scope="col">Норма (ссылка)</th></tr></thead>
         <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
       </table></EtkSection> : null}
+    {/* Куда какой провод — к ходу операции (присоединения, концы «× N»), как у «У станка». */}
+    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} part="links" /></div>}
     {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} table />}
-    {(sketch || (figure && !document)) && <EtkSection label="Эскиз" number={next()}>
+    {/* Эскиз — пятым блоком СТО (erp-screens §6): рисунок, числа этого изделия, своя картинка технолога — те же, что «У станка». */}
+    {document ? <EtkSection label="Эскиз" number={next()}>
+      <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} sketch={sketch} part="sketch" /></div>
+    </EtkSection> : (sketch || figure) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
-        {figure && !document && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
+        {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
         {sketch}
       </div>
     </EtkSection>}
@@ -643,8 +649,10 @@ export function DefectsView({ text, code, number, alwaysOpen = false, table = fa
   </details>;
 }
 
-/** Название операции, как в шапке листа: позиционный номер вместо разъёма («Резка — 1») не приклеивается. */
-export function operationName(operation: EtkOperation): string {
+/** Название операции, как в шапке листа: с документом карты — общее название всех видов (etkOperationTitle); без него —
+ *  название карточки и разъём, позиционный номер вместо разъёма («Резка — 1») не приклеивается. */
+export function operationName(operation: EtkOperation, document?: unknown): string {
+  if (document && typeof document === "object") return etkOperationTitle(operation as Record<string, unknown>, document);
   const connector = String(operation.connector ?? "").trim();
   return etkTitle(operation) + (connector && !/^\d+$/.test(connector) ? ` — ${connector}` : "");
 }
@@ -869,6 +877,35 @@ export function sizeValue(text: string): string {
   return /^[+-]?\d+(\.\d+)?$/.test(value) ? String(Number(value)) : value;
 }
 
+const decimal = (text: unknown) => {
+  const value = String(text ?? "").trim().replace(",", ".");
+  return /^\d+(\.\d+)?$/.test(value) ? Number(value) : null;
+};
+const mmText = (value: number) => (Math.round(value * 100) / 100).toString().replace(".", ",");
+
+/** Предел зачистки конца (как сервер, `_refuse_strip_out_of_cut`, обход 21.12 TC-02): больше нуля и меньше длины реза минус
+ *  зачистка другого конца (набранная сейчас, иначе из ЭТК). Длина реза — «Длина по КД» операции (у партии разной длины —
+ *  самая короткая); нет её — предел 999,99 мм. Пусто — размер годится; иначе текст отказа для поля. */
+export function stripSizeProblem(operation: EtkOperation, key: string, values: Record<string, string>): string {
+  const { strip, sides } = stripSides(operation);
+  const own = sides.find(([, , name]) => name === key);
+  if (!own) return "";
+  const value = decimal(values[key]);
+  const cuts = [...String(record(record(operation).fields).lengthKd ?? "").matchAll(/(\d+(?:[.,]\d+)?)\s*мм/g)]
+    .map((match) => Number(match[1].replace(",", "."))).filter((item) => item > 0);
+  const cut = cuts.length ? Math.min(...cuts) : null;
+  const other = STRIP_SIZES.find(([side]) => side !== own[0])!;
+  // Другой конец — набранный сейчас, иначе из ЭТК; хранимый размер вне длины реза (старая карта: 0, вся длина) не ограничивает.
+  const typed = sides.some(([, , name]) => name === other[2]) && sizeValue(values[other[2]] ?? "") !== sizeValue(String(strip[other[1]] ?? "").replace(".", ","));
+  const raw = strip[other[0]] ? decimal(typed ? values[other[2]] : strip[other[1]]) ?? 0 : 0;
+  const otherValue = !typed && (raw <= 0 || (cut !== null && raw >= cut)) ? 0 : raw;
+  const top = cut === null ? 999.99 : Math.round((cut - otherValue - 0.01) * 100) / 100;
+  if (value === null) return "нужно число, мм";
+  if (value > 0 && value <= top) return "";
+  if (cut === null) return "от 0,01 до 999,99 мм";
+  return `от 0,01 до ${mmText(top)} мм — длина реза ${mmText(cut)} мм${otherValue > 0 ? `, другой конец — ${mmText(otherValue)} мм` : ""}`;
+}
+
 function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: ProjectTechcard; operation: EtkOperation; onSaved: (updated: ProjectTechcard) => void; onStart?: () => void; onDirty?: (dirty: boolean) => void }) {
   const { strip, sides } = stripSides(operation);
   const initial = Object.fromEntries(sides.map(([, len, key]) => [key, String(strip[len] ?? "").replace(".", ",")]));
@@ -883,6 +920,9 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
   useEffect(() => { reportDirty.current?.(dirty); }, [dirty]);
   useEffect(() => () => reportDirty.current?.(false), []);
   if (!hasStripSizes(operation)) return null;
+  // Предел — до отправки: 0 или зачистка длиннее провода не уходят на сервер и не выпускают ревизию (TC-02).
+  const limits = Object.fromEntries(changed.map(([, , key]) => [key, stripSizeProblem(operation, key, values)]));
+  const blocked = Object.values(limits).some(Boolean);
   async function save() {
     onStart?.();
     setBusy(true); setError("");
@@ -898,12 +938,15 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
   const errorSide = sides.find(([, , , label]) => error.startsWith(`${label.split(",")[0]}:`));
   // In the operation header, next to the strip values it changes: two short inputs and one button.
   return <div className="etk-sizes" role="group" aria-label="Размеры зачистки" data-reports-dirty="">
-    {sides.map(([, , key, label]) => <label key={key}><small>{label}</small>
-      <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => { setValues({ ...values, [key]: event.target.value }); setError(""); }}
-        aria-invalid={errorSide?.[2] === key || undefined} aria-describedby={errorSide?.[2] === key ? `etk-size-error-${key}` : undefined} />
-      {errorSide?.[2] === key && <small id={`etk-size-error-${key}`} className="tc-field-error" role="alert">{error.slice(error.indexOf(":") + 1).trim()}</small>}
-    </label>)}
-    <button type="button" className="primary small" disabled={busy || !changed.length} onClick={() => void save()}>
+    {sides.map(([, , key, label]) => {
+      const problem = limits[key] || (errorSide?.[2] === key ? error.slice(error.indexOf(":") + 1).trim() : "");
+      return <label key={key}><small>{label}</small>
+        <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => { setValues({ ...values, [key]: event.target.value }); setError(""); }}
+          aria-invalid={Boolean(problem) || undefined} aria-describedby={problem ? `etk-size-error-${key}` : undefined} />
+        {problem && <small id={`etk-size-error-${key}`} className="tc-field-error" role="alert">{problem}</small>}
+      </label>;
+    })}
+    <button type="button" className="primary small" disabled={busy || !changed.length || blocked} onClick={() => void save()}>
       Сохранить размеры — ревизия {card.revision + 1}</button>
     {error && !errorSide && <p className="error-banner" role="alert">{error}</p>}
   </div>;
@@ -1081,7 +1124,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
       nameEditable={false}
       initial={editDraft(operationName(operation), operation.card)}
       window={{
-        title: `Правка операции ${operation.position || index + 1} «${operationName(operation)}»`,
+        title: `Правка операции ${operation.position || index + 1} «${operationName(operation, card.document)}»`,
         subtitle: `${card.project} · ${card.item_index} · ревизия ${card.revision}`,
         tooltip: opCode(operation) ? `Карта операции ${opCode(operation)}` : undefined,
       }}
@@ -1186,6 +1229,22 @@ function stamp(value: string | null | undefined) {
   return formatDateTime(value);
 }
 
+/** Непринятые предупреждения выданной ЭТК (ETK-MACHINE, 22.12.2026): «Полный по СТО» и тот, кто правит техкарты, видят
+ *  плашку со списком; «У станка» без права правки — одну строку, список раскрывается по щелчку. Работу у станка они не
+ *  меняют: исправляет или принимает их технолог. */
+function OpenWarnings({ items, full }: { items: Array<{ id: string; title: string; text: string }>; full: boolean }) {
+  const { mode } = useEtkSheetMode();
+  const rows = <ul>{items.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>;
+  if (full || mode === "full") return <div className="warning-inline etk-open-warnings" role="status">
+    <strong>Есть непринятые предупреждения: {items.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
+    {rows}
+  </div>;
+  return <details className="etk-open-chip">
+    <summary>Непринятые предупреждения: {items.length} — исправит технолог</summary>
+    {rows}
+  </details>;
+}
+
 /** Вкладка «ТК КБn»: одна строка о карте и действия, схема жгута один раз, схема ПФ и операция под ней, журнал
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
@@ -1287,6 +1346,15 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   const [tab, setTab] = useState<EtkSheetTab>("ops");
   const tabsId = useId();
   useEffect(() => setTab("ops"), [card.id]);
+  // «Настроить ПФ» (обход 21.12, TC-13): вкладка «Схема ПФ» и её «Править схему» — та же кнопка, что у технолога на вкладке.
+  const [pfSetup, setPfSetup] = useState(false);
+  useEffect(() => {
+    if (!pfSetup || tab !== "scheme") return;
+    setPfSetup(false);
+    const panel = window.document.getElementById(`${tabsId}-panel-scheme`);
+    const edit = [...(panel?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === "Править схему");
+    edit?.click();
+  }, [pfSetup, tab, tabsId]);
   const reportEditing = useRef(onEditingChange);
   reportEditing.current = onEditingChange;
   const editingChanged = useCallback((value: boolean) => { setEditing(value); reportEditing.current?.(value); }, []);
@@ -1314,8 +1382,8 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   const openWarnings = openDocumentWarnings(card.document);
   const bannerShown = issued && !task && readsJournal && openWarnings.length > 0;
   const buildWarnings = etkBuildWarnings(card.document, bannerShown);
-  // Неснимаемое принятием (способ оплёток, G4): выпуск закрыт с причиной, окно принятия не открывается.
-  const issueStop = openWarnings.some((item) => item.noAccept) ? "Выпуск закрыт: не задан способ присоединения оплёток к контактам — выберите его в генераторе" : "";
+  // Неснимаемое принятием (способ оплёток G4, операция без карточки): выпуск закрыт с причиной, окно принятия не открывается.
+  const issueStop = issueStopText(openWarnings);
   function issueClick() {
     if (issueStop) return;
     if (openWarnings.length) { setIssueAsk(true); return; }
@@ -1404,7 +1472,8 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   } : undefined;
   const footerActions = shellOn && compactHead ? <EtkSheetFooter info={footerInfo} title={revisionLine} hidden={editing}
     left={<>{headActions}{canGenerate && onRebuild && <button type="button" className="secondary small" onClick={onRebuild}>Пересобрать</button>}</>}>
-    {canPrint && list.length > 0 && <>
+    {/* Вкладка «Комплект ТД (ЕСТД)» печатает своё — листы ЭТК там не предлагаются (обход 21.12, TC-15: пять кнопок печати). */}
+    {canPrint && list.length > 0 && tab !== "td" && <>
       {tab === "ops" && <button type="button" className="secondary" onClick={() => printSheets([position])}>Печать листа операции</button>}
       <button type="button" className="secondary" onClick={() => printSheets()}>Листы всех операций</button>
       <button type="button" className="primary" onClick={printFullSet}>Печать комплекта</button>
@@ -1451,9 +1520,11 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}
       onIssue={(reason) => void issue(openWarnings.map((item) => ({ key: item.id, text: `${item.title}. ${item.text}`, reason })))} />}
     {/* Выданная ЭТК с предупреждением, которое появилось при автоматической ревизии и никем не принято. */}
-    {bannerShown && <div className="warning-inline etk-open-warnings" role="status">
-      <strong>Есть непринятые предупреждения: {openWarnings.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
-      <ul>{openWarnings.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>
+    {bannerShown && <OpenWarnings items={openWarnings} full={canEdit} />}
+    {/* Схема «ПФ на операцию» (до разбивки) — то же, что чип списка «ПФ не настроены», теперь и в окне карты (TC-13). */}
+    {shellOn && canEdit && pfPending(card) && <div className="warning-inline etk-pf-pending" role="status">
+      <span>ПФ не настроены — разложите операции по ПФ. </span>
+      <button type="button" className="secondary small" onClick={() => { setTab("scheme"); setPfSetup(true); }}>Настроить ПФ</button>
     </div>}
     {goneProject && <div className="warning-inline etk-gone" role="status"><p>Проект {card.project} удалён — черновик ЭТК {card.item_index} можно только посмотреть: выдать или пересобрать его нельзя. Удалить черновик — кнопкой «Удалить черновик ЭТК» в блоке генератора.</p></div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -1545,6 +1616,7 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const hostShowsNotice = (onDone?.length ?? 0) >= 2;
   // Форма генератора ключует состояние по `card.id`: пока панель жива, он остаётся прежним, даже когда карточку завели.
   const shownId = useRef(given.id);
   const card = given.id === shownId.current ? given : { ...given, id: shownId.current };
@@ -1581,9 +1653,12 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
   }, [card.project, card.item_index]);
 
   // Схема ПФ и «Проверка» генератора — сборка ЭТК без записи; версия карты — та, что открыта (сервер её не сверяет).
+  // Проверки экрана генератора (провод вне диапазона контакта, операция без карточки) уходят в конфиг сборки — сервер пишет их
+  // в ЭТК, и лист требует то же решение, что «Проверка» (обход 21.12, TC-01).
   const buildPreview = useCallback(async (config: Record<string, unknown>, accepted?: AcceptedEntry[]) => {
     const base = await real();
-    return techcardsApi.buildPreview(base.id, base.version, config, accepted);
+    const sent = splitFormWarnings(config, accepted);
+    return techcardsApi.buildPreview(base.id, base.version, withEtkWording(sent.config), sent.accepted);
   }, [real]);
 
   /** true — записано (черновик или выпуск); отказ сервера — исключением: генератор показывает его строкой «Проверки». */
@@ -1594,7 +1669,8 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
     try {
       const base = await real();
       const wasIssued = base.status === "Выдана";
-      let updated = await techcardsApi.autoBuild(base.id, base.version, config, draftId, generatorOrigin, accepted);
+      const sent = splitFormWarnings(config, accepted);
+      let updated = await techcardsApi.autoBuild(base.id, base.version, withEtkWording(sent.config), draftId, generatorOrigin, sent.accepted);
       let message: string;
       if (wasIssued) {
         message = updated.revision > base.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${base.revision} остаётся, новая не выпущена`;
@@ -1609,9 +1685,11 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
         message = `Черновик ЭТК сохранён ${formatDateTime(updated.updated_at)}, не выпущен`;
       }
       onChange(updated);
-      const warningCount = warnings(updated.document).length;
-      const text = `${message}${warningCount ? ` · предупреждений сборки: ${warningCount}` : ""}`;
-      setNotice(text);
+      // Сколько осталось решить — тем же счётом, что «Проверка» и окно выпуска листа (непринятые, TC-09).
+      const open = openDocumentWarnings(updated.document).length;
+      const text = `${message}${open ? ` · не принято предупреждений: ${open}` : ""}`;
+      // Хозяин, который берёт итог словами (`onDone(card, message)`), показывает его сам — второй строки нет (TC-09).
+      if (!hostShowsNotice) setNotice(text);
       onDone?.(updated, text);
       return true;
     } finally { setBusy(false); }

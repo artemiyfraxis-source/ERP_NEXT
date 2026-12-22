@@ -207,6 +207,141 @@ class Request:
         _validate_actor(actor)
         return replace(self, version=self.version + 1, procurement_actor=actor)
 
+    def correct(self, edit: RequestEdit, *, today: date) -> Request:
+        """RQ-10 (walk 21.12.2026): the initiator fixes a request while it is «Новый» — nobody in purchasing has it yet.
+        НАЗНАЧЕНИЕ and № ПРОЕКТА stay: they gave the request its designation («591К.3.004»); a wrong project is withdrawn
+        and filed anew. A new version, so a concurrent «В закупку» or a second window loses (version check)."""
+        _ensure_new(self, "исправить")
+        draft = validate_edit(self, edit, today)
+        return replace(
+            self,
+            version=self.version + 1,
+            priority=derive_priority(draft.procurement_deadline, today),
+            line_sum=calculate_line_sum(draft.price_with_vat, draft.quantity),
+            delivery_point=draft.delivery_point,
+            name=draft.name,
+            item_type=draft.item_type,
+            category=draft.category or DEFAULT_CATEGORY,
+            design_article=draft.design_article,
+            quantity=draft.quantity,
+            unit=draft.unit,
+            link=draft.link,
+            quality_document=draft.quality_document,
+            procurement_deadline=draft.procurement_deadline,
+            planned_date=draft.planned_date,
+            price=draft.price,
+            price_with_vat=draft.price_with_vat,
+            comment=draft.comment,
+        )
+
+    def withdraw(self) -> Request:
+        """RQ-10: the initiator takes back a request nobody in purchasing has seen — «Отменено», kept as history."""
+        _ensure_new(self, "отозвать")
+        return replace(self, status=RequestStatus.CANCELLED, version=self.version + 1)
+
+
+@dataclass(frozen=True)
+class RequestEdit:
+    """What the request window changes (RQ-10): every field of the line except НАЗНАЧЕНИЕ and № ПРОЕКТА."""
+
+    delivery_point: str
+    name: str
+    item_type: str | None
+    quantity: Decimal
+    unit: str
+    quality_document: str | None
+    procurement_deadline: date
+    planned_date: date
+    category: str | None = None
+    design_article: str | None = None
+    link: str | None = None
+    price: Decimal | None = None
+    price_with_vat: Decimal | None = None
+    comment: str | None = None
+
+
+def _ensure_new(request: Request, verb: str) -> None:
+    if request.status is RequestStatus.NEW:
+        return
+    if request.status is RequestStatus.CANCELLED:
+        raise ValidationError(f"Заявка {request.legacy_id} уже отозвана — {verb} её нельзя")
+    raise ValidationError(
+        f"Заявка {request.legacy_id} уже передана в закупку — {verb} её нельзя; напишите закупщику"
+    )
+
+
+def validate_edit(request: Request, edit: RequestEdit, today: date) -> RequestDraft:
+    """The edited fields pass the rules of a new request (`validate_draft`, `check_storable`); НАЗНАЧЕНИЕ and № ПРОЕКТА
+    are not edited, so they are not checked again — an old request filed before a purpose rule stays correctable.
+    A срок закупки in the past is refused only when it was changed (an old request keeps its own)."""
+    neutral = RequestDraft(
+        purpose=STATIC_PURPOSES[0],
+        project_reference=None,
+        delivery_point=edit.delivery_point,
+        name=edit.name,
+        item_type=edit.item_type,
+        quantity=edit.quantity,
+        unit=edit.unit,
+        quality_document=edit.quality_document,
+        procurement_deadline=edit.procurement_deadline,
+        planned_date=edit.planned_date,
+        category=edit.category,
+        design_article=edit.design_article,
+        link=edit.link,
+        price=edit.price,
+        price_with_vat=edit.price_with_vat,
+        comment=edit.comment,
+    )
+    draft = replace(
+        validate_draft(neutral, today), purpose=request.purpose, project_reference=request.project_reference,
+    )
+    deadline = draft.procurement_deadline
+    if deadline != request.procurement_deadline and deadline < today:
+        raise ValidationError(
+            f"срок закупки {deadline:%d.%m.%Y} уже прошёл — укажите сегодня ({today:%d.%m.%Y}) или позже"
+        )
+    check_storable(draft)
+    return draft
+
+
+# Russian names of the fields the request window changes, in the window's order — for the journal of an edit.
+EDIT_FIELD_LABELS = (
+    ("name", "Наименование"),
+    ("item_type", "Тип"),
+    ("design_article", "Артикул КД"),
+    ("quantity", "Кол-во"),
+    ("unit", "Ед. изм."),
+    ("delivery_point", "Склад"),
+    ("procurement_deadline", "Срок закупки"),
+    ("planned_date", "План. дата"),
+    ("category", "Категория"),
+    ("quality_document", "Док. качества"),
+    ("price", "Цена"),
+    ("price_with_vat", "Цена с НДС"),
+    ("link", "Ссылка"),
+    ("comment", "Комментарий"),
+)
+
+
+def _shown(value: object) -> str:
+    if value is None or value == "":
+        return "—"
+    if isinstance(value, date):
+        return f"{value:%d.%m.%Y}"
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f").replace(".", ",")
+    return str(value)
+
+
+def request_changes(before: Request, after: Request) -> dict[str, str]:
+    """«Кол-во»: «1,5 → 15» for every field the edit changed."""
+    changes: dict[str, str] = {}
+    for field, label in EDIT_FIELD_LABELS:
+        old, new = getattr(before, field), getattr(after, field)
+        if old != new:
+            changes[label] = f"{_shown(old)} → {_shown(new)}"
+    return changes
+
 
 @dataclass(frozen=True)
 class ProcurementRequestedSnapshot:
@@ -263,12 +398,14 @@ def apply_quality_document_rule(category: str | None, value: str | None) -> str:
 def apply_draft_defaults(draft: RequestDraft, today: date | None = None) -> RequestDraft:
     """Fill the fields the employee left out (None); what was typed is never touched."""
     today = today or date.today()
+    deadline = draft.procurement_deadline or today + timedelta(days=DEFAULT_DEADLINE_DAYS)
     return replace(
         draft,
         delivery_point=DELIVERY_POINTS[0] if draft.delivery_point is None else draft.delivery_point,
         item_type=DEFAULT_ITEM_TYPE if draft.item_type is None else draft.item_type,
-        procurement_deadline=draft.procurement_deadline or today + timedelta(days=DEFAULT_DEADLINE_DAYS),
-        planned_date=draft.planned_date or today + timedelta(days=DEFAULT_PLANNED_DAYS),
+        procurement_deadline=deadline,
+        # Never before the deadline (RQ-16, 21.12.2026): a far deadline moves the default planned date with it.
+        planned_date=draft.planned_date or max(today + timedelta(days=DEFAULT_PLANNED_DAYS), deadline),
     )
 
 
@@ -355,6 +492,18 @@ def validate_draft(
     return normalized
 
 
+def check_storable(draft: RequestDraft) -> None:
+    """What the database holds for every new request (migration 0268, walk 21.12.2026 RQ-16), refused here first so
+    every writer — the form, an import, «Состав ЗКП», the techcard, a reorder — gets the same words, not a failed flush.
+    ``draft`` has its dates filled (`apply_draft_defaults`)."""
+    deadline, planned = draft.procurement_deadline, draft.planned_date
+    if deadline is not None and planned is not None and planned < deadline:
+        raise ValidationError(f"плановая дата {planned:%d.%m.%Y} раньше срока закупки {deadline:%d.%m.%Y}")
+    for label, value in (("Цена", draft.price), ("Цена с НДС", draft.price_with_vat)):
+        if value is not None and value < 0:
+            raise ValidationError(f"{label} не может быть отрицательной")
+
+
 def derive_priority(deadline: date, today: date) -> str:
     days = (deadline - today).days
     if days <= 3:
@@ -422,7 +571,9 @@ def create_request_batch(
     normalized_drafts = []
     for index, item in enumerate(drafts, start=1):
         try:
-            normalized_drafts.append(validate_draft(item, now.date(), directory_purposes))
+            normalized = validate_draft(item, now.date(), directory_purposes)
+            check_storable(normalized)
+            normalized_drafts.append(normalized)
         except ValidationError as error:
             if str(error).startswith("Позиция "):
                 raise
@@ -435,7 +586,7 @@ def create_request_batch(
     for creation_index, item in enumerate(normalized_drafts):
         legacy_id = next_legacy_id(allocated_ids, now.date())
         allocated_ids.append(legacy_id)
-        group = _text(designation_base) or item.purpose
+        group = _text(designation_base) or designation_group(item)
         if group not in designation_by_purpose:
             designation = next_designation(group, allocated_designations)
             designation_by_purpose[group] = designation
@@ -475,6 +626,14 @@ def create_request_batch(
             )
         )
     return requests
+
+
+def designation_group(item: RequestDraft) -> str:
+    """RQ-15 (21.12.2026): a customer project's requests are numbered by the project («614К.1.001»), as an import from
+    its calculation is, not all together as «Коммерческий проект.001»; every other purpose by itself."""
+    if item.purpose == COMMERCIAL_PURPOSE and _text(item.project_reference):
+        return _text(item.project_reference)
+    return item.purpose
 
 
 def build_procurement_requested_snapshot(
@@ -681,7 +840,7 @@ def parse_zpk(grid: Sequence[Sequence[object]]) -> list[CalcItem]:
     return items
 
 
-def build_import_drafts(payload: CalcImport) -> list[RequestDraft]:
+def build_import_drafts(payload: CalcImport, directory_purposes: Sequence[str] | None = None) -> list[RequestDraft]:
     """`importRequests_` gates, in its order and wording; nothing is created when one fails.
 
     One deadline for the whole batch (so one priority), the point is mandatory for «Закупка»,
@@ -706,10 +865,15 @@ def build_import_drafts(payload: CalcImport) -> list[RequestDraft]:
     # so a calc project outside the RQ-4 format stays only in НАЗНАЧЕНИЕ instead of blocking the batch.
     project = _text(payload.project)
     project_reference = project if project_reference_valid(project) else None
+    # RQ-07 (21.12.2026): the purposes are checked as the manual form checks them; a customer project's calculation
+    # always buys for «Коммерческий проект», whatever the batch's purpose said.
+    purpose = payload.purpose
+    if directory_purposes is not None and _commercial_reference(project):
+        purpose = COMMERCIAL_PURPOSE
     drafts: list[RequestDraft] = []
     for item in items:
         draft = RequestDraft(
-            purpose=payload.purpose,
+            purpose=purpose,
             delivery_point=_text(payload.delivery_point),
             name=item.name,
             item_type=item.item_type,
@@ -726,7 +890,7 @@ def build_import_drafts(payload: CalcImport) -> list[RequestDraft]:
             price_with_vat=item.price_with_vat,
         )
         try:
-            drafts.append(validate_draft(draft))
+            drafts.append(validate_draft(draft, None, directory_purposes))
         except ValidationError as error:
             raise ValidationError(f"{error}: {_text(item.name)}") from error
     return drafts
