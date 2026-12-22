@@ -55,6 +55,9 @@ def test_the_table_of_answers():
     assert failures.follow_up("device_status", lost, calibration=True) == failures.RETRY   # a finished ACM calibration is read again
     for op in ("prepare", "apply_profile", "release", "abort", "restore"):
         assert failures.follow_up(op, said) == failures.follow_up(op, lost) == failures.STOP
+    # The profile written before a recalibration: refused — the session stays open; its outcome unknown — a stop.
+    assert failures.follow_up("apply_profile", said, calibration=True) == failures.LEAVE
+    assert failures.follow_up("apply_profile", lost, calibration=True) == failures.STOP
     assert failures.follow_up("apply_screen", "ВАЦ: прежняя COM-операция могла продолжиться") == failures.STOP
 
 

@@ -360,6 +360,50 @@ def test_a_recalibration_that_never_began_keeps_the_valid_calibration(env):  # n
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
 
 
+def test_a_recalibration_after_an_item_writes_the_profile_first(env):  # noqa: F811
+    """СИ.002, 17.12.2026: the agent begins a calibration on the profile's own traces and limit lines, the item's screen had
+    replaced them — every recalibration after the first item was refused, only a stop and a new session helped."""
+    view = calibrate(env)
+    assert [op for op, _ in commands(env)] == ["prepare", "apply_profile", "begin_calibration", "acm_calibrate",
+                                               "save_calibration", "device_status"]   # nothing on S2VNA yet: as before
+    measure(env, view)
+    env["stub"].drive()
+    view, first = state(env), calibration_id(env)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    assert state(env)["calibration"]["valid"]   # until the instrument begins the new one
+    env["stub"].drive()
+    view = state(env)
+    assert [op for op, _ in commands(env)][-5:] == ["apply_profile", "begin_calibration", "acm_calibrate", "save_calibration",
+                                                    "device_status"]
+    assert view["calibration"]["valid"] and calibration_id(env) != first
+    assert [(s["key"], s["status"]) for s in view["session"]["steps"]] == [("calibration", "passed")]
+    # The profile took the item's screen off S2VNA: the same item shows it again.
+    screens = len(commands(env, "apply_screen"))
+    preview(env, view)
+    env["stub"].drive()
+    assert len(commands(env, "apply_screen")) == screens + 1
+
+
+@pytest.mark.parametrize("error, times", [("ВАЦ: проверка чтением не совпала: SENSe(1).SWEep.POINts", None), (TIMED_OUT, 3)])
+def test_a_recalibration_whose_profile_is_not_written_keeps_the_calibration(env, error, times):  # noqa: F811
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    view, kept = state(env), calibration_id(env)
+    fail(env, "apply_profile", error, times=times)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    assert view["calibration"]["valid"] and calibration_id(env) == kept and "begin_calibration" not in [
+        op for op, _ in commands(env)][-3:]
+    text = view["session"]["failure"]["text"]
+    assert ("не дошла до ВАЦ" in text) if times else ("Прежняя калибровка действует" in text), text
+    measure(env, view)   # whatever it was, the next item goes on
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and calibration_id(env) == kept
+
+
 def test_after_a_stop_the_old_step_is_never_repeated(env):  # noqa: F811
     """`restore` loads the state saved BEFORE the session, with its own calibration: S2VNA then says «Кор» for a
     calibration ERP knows nothing about. A restore that failed after loading must not offer «Повторить» of the item."""

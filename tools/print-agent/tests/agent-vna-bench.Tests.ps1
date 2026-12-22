@@ -1384,6 +1384,18 @@ Describe 'ВАЦ 2.16.0: медленная или неудачная коман
         return Read-VnaJson (Get-VnaCommandPath $Command)
     }
 
+    It 'калибровка после экрана изделия: на экране ERP агент её не начинает, после профиля — начинает (СИ.002, 17.12.2026)' {
+        # ERP sends apply_profile before begin_calibration once an item's screen stood on S2VNA; this agent and 2.15.2 alike.
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        { Invoke-BenchOp begin_calibration $script:beginArgs } | Should Throw 'проверка чтением не совпала'
+        [void](Invoke-BenchOp apply_profile @{ profile = $script:profile })
+        (Invoke-BenchOp begin_calibration $script:beginArgs).definition_hash | Should Match '^[0-9a-f]{64}$'
+        # A sweep on the screen that is no longer there is refused; a release still names it.
+        { Invoke-BenchOp capture $script:captureArgs } | Should Throw
+        (Invoke-BenchOp release @{ screen_hash = $script:benchHash }).released | Should Be $true
+    }
+
     Context 'связь процесса команды с ERP (моки живут до конца блока — Pester 3)' {
     It 'проверка сеанса от агента: процесс команды не открывает своего соединения с ERP' {
         Set-WorkerMocks

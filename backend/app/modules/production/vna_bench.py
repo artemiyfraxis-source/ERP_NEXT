@@ -273,11 +273,22 @@ def last_screen(steps: list[dict]) -> Screen | None:
 
 
 def shown_screen_hash(steps: list[dict]) -> str | None:
-    """The screen on S2VNA now. None — none of ERP's, or a later one failed half-way and nobody knows what is there."""
+    """The screen on S2VNA now. None — none of ERP's (the profile writes its own four traces over it), or a later one failed
+    half-way and nobody knows what is there."""
     for found in reversed(steps):
-        if found["op"] == "apply_screen" and found.get("left") != failures.UNSENT:
-            return None if found.get("left") else found["args"]["screen_hash"]
+        if found["op"] in ("apply_screen", "apply_profile") and found.get("left") != failures.UNSENT:
+            return None if found.get("left") or found["op"] == "apply_profile" else found["args"]["screen_hash"]
     return None
+
+
+def profile_overlaid(steps: list[dict]) -> bool:
+    """An ERP screen stands where the profile put its own four traces and limit lines. The agent begins a calibration only on
+    those (Assert-S2Profile): СИ.002, 17.12.2026 15:43 — the only recalibration ever tried after an item was refused with
+    «проверка чтением не совпала: …LIMit.DATA», and only a new session helped."""
+    for found in reversed(steps):
+        if found["op"] in ("apply_screen", "apply_profile") and found.get("left") != failures.UNSENT:
+            return found["op"] == "apply_screen" or bool(found.get("left"))
+    return False
 
 
 # Ops after which S2VNA holds no ERP de-embedding: the profile write and a calibration switch the fixture simulator off.
@@ -305,15 +316,17 @@ def release_step(hash_: str | None) -> dict:
     return step("release", dict(screen_hash=hash_), item=dict(kind="close"))
 
 
-def calibration_steps(snapshot: dict, *, acm_connected: bool = False) -> list[dict]:
+def calibration_steps(snapshot: dict, *, acm_connected: bool = False, done: list | tuple = ()) -> list[dict]:
     """11.2: the ACM calibration on the session profile, «Кор» checked, then the device read once more — its accepted
     reading (ready, the same ACM, «Кор» on every trace, readable temperatures) makes the calibration valid and gives the
     temperatures it holds. The confidence test and LOAD on each port were dropped by the owner (26.11.2026).
-    `acm_connected` — the operator's click already says the ACM is on the cables (no separate confirmation)."""
+    `acm_connected` — the operator's click already says the ACM is on the cables (no separate confirmation); `done` — the
+    steps of the session so far: after an item's screen the profile is written again first (`profile_overlaid`)."""
     profile, acm = Profile.model_validate(snapshot["profile"]), snapshot["acm"]
     calibration = run("calibration")
     standard = Standard(kind="ACM", ports=[1, 2], label="Подключите АКМ", kit_ports=[1, 2])
     return [
+        *([step("apply_profile", dict(profile=profile), item=calibration)] if profile_overlaid(done) else []),
         step("begin_calibration", dict(method="acm", kit_id=acm["id"], kit_fingerprint=fingerprint(acm["definition"]),
                                        standards=[standard], orientation="both"), item=calibration),
         step("acm_calibrate", dict(ports=[1, 2], kit_ports=[1, 2], module_serial=acm["serial"], start_hz=profile.start_hz,
@@ -455,9 +468,14 @@ def retryable(row) -> bool:
     return failures.outcome(error) == failures.UNSENT or last.op == "device_status" or row.calibration_check_id is not None
 
 
+def of_calibration(row, command) -> bool:
+    """The command is a step of an ACM calibration run (the profile written before a new one included)."""
+    return command.expected_step < len(row.steps) and (row.steps[command.expected_step].get("item") or {}).get("kind") == "calibration"
+
+
 def leavable(row) -> bool:
     """Any other action of the operator may leave the failed step behind (`VnaSessionRepository.leave`)."""
-    return retryable(row) and row.last_command.op in failures.LEAVABLE
+    return retryable(row) and (row.last_command.op in failures.LEAVABLE or of_calibration(row, row.last_command))
 
 
 def retry_steps(row) -> list[dict]:

@@ -79,7 +79,7 @@ def follow_up(op: str, error: str | None, *, reissued: int = 0, calibration: boo
     if result == RESTART or op in STOPPING:
         return STOP
     if result == REFUSED:
-        if op in CALIBRATING or op == "read_kit" or (op == "device_status" and calibration):
+        if op in CALIBRATING or op == "read_kit" or (op in ("device_status", "apply_profile") and calibration):
             return LEAVE
         if op == SCREEN and sweeps:
             return PLAIN_SCREEN
@@ -144,7 +144,7 @@ def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = F
     said = _sentence(error)
     if said and not said[:2].isupper():
         said = said[:1].lower() + said[1:]
-    kept = " Прежняя калибровка действует." if op in CALIBRATING and calibrated else ""
+    kept = " Прежняя калибровка действует." if calibrated and op in (*CALIBRATING, "apply_profile") else ""
     return f"Шаг «{step}» не выполнен: {said or 'прибор вернул ошибку'}.{kept}{press}"
 
 

@@ -46,6 +46,7 @@ URL = "/api/production/vna-bench"
 SERIAL, ACM_SERIAL = "26030095", "26140008"
 OPS = ["device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"]
 TEMPS = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
+OVER_A_SCREEN = "ВАЦ: ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA"
 KIT = [dict(label="OPEN-F", type="OPEN"), dict(label="SHORT-F", type="SHORT"), dict(label="LOAD-F", type="LOAD"),
        dict(label="MA6666A", type="THRU")]
 
@@ -107,6 +108,8 @@ class Agent:
         self.s2vna_skew = 0.0
         self.downloads = []
         self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
+        self.screen_on = None     # the ERP screen on S2VNA; None — the profile's own four traces
+        self.applied = None       # owner.json of the agent: the last screen it put on in this session
 
     def sweep(self, profile):
         if self.corrupt:
@@ -132,9 +135,14 @@ class Agent:
         if op in self.errors:
             return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                         expected_step=command["expected_step"], error=self.errors[op])
+        if refusal := self.screen_refusal(op, args):
+            return dict(session_id=command["session_id"], expected_version=command["expected_version"],
+                        expected_step=command["expected_step"], error=refusal)
         if op == "prepare":
+            self.applied = None
             result.update(ready=True, backup_id=str(uuid4()), state_saved=True, kit_assignments_saved=True)
         elif op == "apply_profile":
+            self.screen_on = None
             result.update(profile=args["profile"])
         elif op == "begin_calibration":
             result.update(kit_fingerprint=args["kit_fingerprint"], definition_hash="a" * 64)
@@ -154,6 +162,7 @@ class Agent:
                           correction={t: "OFF" if t in self.lost_correction else "COR" for t in ("S11", "S21", "S12", "S22")},
                           screen_hash=None)
         elif op == "apply_screen":
+            self.screen_on = self.applied = args["screen_hash"]
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
             if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
                 result.update(deembed_hash=args["deembed"]["hash"])
@@ -183,6 +192,18 @@ class Agent:
             result.update(restored=True)
         return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                     expected_step=command["expected_step"], result=result)
+
+    def screen_refusal(self, op, args) -> str:
+        """What agent.ps1 refuses about the screen: a calibration begins on the profile's own traces and limit lines only
+        (Assert-S2Profile; СИ.002, 17.12.2026 15:43), a sweep and a memory — on the very screen they name
+        (Assert-S2BenchReady), a release names the last screen put on in this session."""
+        if op == "begin_calibration" and self.screen_on:
+            return OVER_A_SCREEN
+        if op in ("capture", "store_memory") and args["screen_hash"] != self.screen_on:
+            return "ВАЦ: экран S2VNA изменён после настройки из ERP; повторите настройку экрана из ERP"
+        if op == "release" and args["screen_hash"] not in (None, self.applied):
+            return "ВАЦ: экран ERP с этим отпечатком не применялся в этой сессии"
+        return ""
 
     def network(self, command, sha256):
         response = TestClient(app).get(f"/api/stock/vna/sessions/{command['session_id']}/deembed/{sha256}",

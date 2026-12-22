@@ -685,7 +685,7 @@ def _failure(row, commands, now, can_retry: bool) -> dict | None:
     on, so no step of the screen would say why. None — the last command did not fail, or its own step shows the reason."""
     last = commands[-1] if commands else None
     if last is None or last.status not in ("failed", "uncertain") or not row.error or not (
-            row.state == "recovery_required" or (row.state == "ready" and last.op in failures.CALIBRATING and row.calibration_check_id)):
+            row.state == "recovery_required" or (row.state == "ready" and row.calibration_check_id and bench.of_calibration(row, last))):
         return None
     error = (last.result or {}).get("error")
     return dict(text=failures.operator_text(last.op, error, OP_LABELS.get(last.op, last.op), retry=can_retry,
@@ -1870,9 +1870,9 @@ def _profile_view(row) -> dict:
 
 
 def _view_screen_id(row) -> str | None:
-    """The saved screen the operator put on S2VNA, while it is still there (the next item or check replaces it)."""
+    """The saved screen the operator put on S2VNA, while it is still there (the next item, check or calibration replaces it)."""
     applied = [s for s in row.steps if s["op"] == "apply_screen" and not s.get("left")]
-    item = (applied[-1].get("item") or {}) if applied else {}
+    item = (applied[-1].get("item") or {}) if applied and bench.shown_screen_hash(row.steps) else {}
     return item.get("screen_id") if item.get("kind") == "view" else None
 
 
@@ -2917,7 +2917,7 @@ def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, pr
             raise Refusal("device_busy", "Калибровку сейчас начать нельзя — дождитесь окончания команды")
         # 11.5: redo the calibration in the same session; the operator has connected the ACM. The one in force ends when
         # the instrument begins the new one (`_judge`): a refusal before that («АКМ не подключён») must not cost it.
-        repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True), now, error="")
+        repository.append(row, bench.calibration_steps(row.snapshot, acm_connected=True, done=row.steps), now, error="")
     return _act(factory, session_id, principal, now, action)
 
 

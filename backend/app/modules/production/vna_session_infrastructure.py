@@ -327,7 +327,7 @@ class VnaSessionRepository:
             if protocol(row) == 3:
                 raise domain.SessionConflict("Для Arinst используйте шаги SOL/THRU")
             # СТО ФРАК-002-2026 п. 11.5: a lost calibration is redone in the same session; nothing of the old one stays.
-            self.append(row, bench.calibration_steps(row.snapshot), now, **bench.UNCALIBRATED)
+            self.append(row, bench.calibration_steps(row.snapshot, done=row.steps), now, **bench.UNCALIBRATED)
         elif is_bench and action == "close" and row.state == "ready":
             closing = bench.arinst_step("release") if protocol(row) == 3 else bench.release_step(bench.last_screen_hash(row.steps))
             self.append(row, [closing], now)
