@@ -844,9 +844,10 @@ def _two_vilka_item(env):
     return card(env, "СИ.199", (port(), port()), name="Переход 3,5 мм вилка – вилка")
 
 
-def test_a_si_suggestion_keeps_a_true_symmetric_orientation_and_orients_a_mixed_one_by_mating(env, monkeypatch):
-    """Review #1548 r4/r5, both ports: «3,5 мм розетка – 3,5 мм розетка» keeps the declared orientation (the planner's
-    ВО.004); «3,5 мм розетка – SMA розетка» is oriented by mating whatever was declared, as `_adapter_chain` does."""
+def test_a_si_suggestion_keeps_the_side_said_of_an_adapter_that_stands_either_way(env, monkeypatch):
+    """Both ports: «3,5 мм розетка – 3,5 мм розетка» keeps the side said of it (the planner's ВО.004), and so does «3,5 мм розетка
+    – SMA розетка» (review of #1624; in #1548 a flag could not be told from a default, so it was oriented by mating — which it
+    still is when nothing is said)."""
     _port_adapters(env)   # the plane: the outer 3,5 мм вилка of СИ.006 / СИ.007
     calibrate(env)
     points = profile_points(env)
@@ -861,8 +862,10 @@ def test_a_si_suggestion_keeps_a_true_symmetric_orientation_and_orients_a_mixed_
     for port_no, side in ((1, "left"), (2, "right")):
         _declare_raw(env, port_no, [dict(instrument_id=str(true_ff), reversed=True)])
         assert plan(env, target)["fixture_suggestion"][side] == [dict(instrument_id=str(true_ff), reversed=True)]
-        _declare_raw(env, port_no, [dict(instrument_id=str(mixed), reversed=True)])
-        assert plan(env, target)["fixture_suggestion"][side] == [dict(instrument_id=str(mixed), reversed=False)]
+        for said, stands in ((True, True), (False, False), (None, False)):
+            _declare_raw(env, port_no, [])
+            _declare_raw(env, port_no, [dict(instrument_id=str(mixed), reversed=said)])
+            assert plan(env, target)["fixture_suggestion"][side] == [dict(instrument_id=str(mixed), reversed=stands)]
         _declare_raw(env, port_no, [])
 
 

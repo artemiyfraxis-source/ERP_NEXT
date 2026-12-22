@@ -243,7 +243,7 @@ MAX_FIXTURES = 3   # fixtures per side of a СИ: 3,5 F–F + a simple SMA adapt
 
 class Fixture(StrictModel):
     instrument_id: UUID
-    reversed: bool = False   # its side 2 faces VNA port 1
+    reversed: bool | None = None   # port 1: its side 2 faces the VNA; port 2: its side 1 does. None — the request does not say
 
 
 class Target(StrictModel):
@@ -309,7 +309,7 @@ class ChainInput(Version):
 
 class KitFixture(StrictModel):
     instrument_id: UUID
-    reversed: bool = False   # port 1 side: its side 2 faces the cable; port 2 side: its side 1 faces the cable
+    reversed: bool | None = None   # port 1 side: its side 2 faces the cable; port 2 side: its side 1 faces the cable
 
 
 class KitSubject(StrictModel):
@@ -356,7 +356,8 @@ class PortsInput(Version):
 
 class StandLink(StrictModel):
     instrument_id: UUID
-    reversed: bool = False   # its side 2 faces VNA port 1 (port 1) / its side 1 faces port 2 (port 2)
+    # Its side 2 faces VNA port 1 (port 1) / its side 1 faces port 2 (port 2). None — not said: never taken for «as measured».
+    reversed: bool | None = None
     source: Literal["proposed-confirmed", "scan", "picked", "carried-over"] = "picked"
 
 
@@ -1032,29 +1033,47 @@ def _toward_item(side: str, reversed_: bool) -> str:
     return "B" if (side == "left") != bool(reversed_) else "A"
 
 
-def _as_on_stand(row, details: dict, port: int, fixture, number: str) -> bool:
-    """How a fixture named by a request stands (a СИ, a pair, a measure): as the request says; a like-ended one declared on
-    this port — as declared. A request that says the other side is refused: one of the two is wrong, and the program cannot
-    know which."""
-    declared = stand_api.declared_turns(row.snapshot, details).get((port, str(fixture.instrument_id)))
-    if declared is None:
-        return fixture.reversed
-    if "reversed" in fixture.model_fields_set and fixture.reversed != declared:
+def _turn_mark(port: int) -> str:
+    """The tick «turned» of a fixture on this port, by the side it brings to the VNA: as measured, side 1 is at port 1 and
+    side 2 at port 2."""
+    return f"сторона {kc.cable_side(port, True)} к ВАЦ"
+
+
+def _as_on_stand(turns: dict, port: int, fixture, number: str) -> bool:
+    """How a fixture named by a request stands (a СИ, a pair, a measure): as the request says; not said — as said on the stand
+    (`turns`, `vna_stand_api.declared_turns`), else as measured. A request that says another side than the stand is refused:
+    one of the two is wrong, and the program cannot know which."""
+    declared = turns.get((port, str(fixture.instrument_id)))
+    if declared is None or fixture.reversed is None:
+        return bool(fixture.reversed if declared is None else declared)
+    if fixture.reversed != declared:
         raise ValueError(f"{number} на стенде стоит стороной {kc.cable_side(port, declared)} к порту {port}, а для замера указан "
                          f"стороной {kc.cable_side(port, fixture.reversed)} — поверните его на стенде или исправьте отметку "
-                         "«сторона 2 к ВАЦ»")
+                         f"«{_turn_mark(port)}»")
     return declared
 
 
+def _stand_turns(row) -> dict:
+    """`vna_stand_api.declared_turns` of the session; nothing is read while the stand holds no link."""
+    if not any(stand_api.selectable_links(row.snapshot).values()):
+        return {}
+    return stand_api.declared_turns(row.snapshot, RfRepository(object_session(row)).list())
+
+
 def _sides_on_stand(uow, row, target: Target) -> dict[str, list[Fixture]]:
-    """The fixtures of a СИ or a pair per side, as they stand (`_as_on_stand`)."""
-    sides = {side: _side_chain(target, side) for side in ("left", "right")}
-    if not any(sides.values()) or not any(stand_api.selectable_links(row.snapshot).values()):
-        return sides
-    details = RfRepository(uow.session).list()
+    """The fixtures of a СИ or a pair per side, each with the side it stands by (`_as_on_stand`)."""
+    turns = _stand_turns(row)
     number = lambda key: getattr(uow.instruments.get(key), "inventory_number", None) or "Переход"  # noqa: E731
-    return {side: [one.model_copy(update=dict(reversed=_as_on_stand(row, details, port, one, number(one.instrument_id))))
-                   for one in sides[side]] for port, side in ((1, "left"), (2, "right"))}
+    return {side: [one.model_copy(update=dict(reversed=_as_on_stand(turns, port, one, number(one.instrument_id))))
+                   for one in _side_chain(target, side)] for port, side in ((1, "left"), (2, "right"))}
+
+
+def _named_sides(row, port_of: Callable[[int], int], fixtures) -> list[tuple[str, bool]]:
+    """(card id, turned) of the fixtures a request names, in its order: the side it says, else the one said on the stand —
+    what a sweep started by this very request was corrected by. `port_of` — the port of the k-th one."""
+    turns = _stand_turns(row) if any(one.reversed is None for one in fixtures) else {}
+    return [(str(one.instrument_id), bool(turns.get((port_of(k), str(one.instrument_id))) if one.reversed is None else one.reversed))
+            for k, one in enumerate(fixtures)]
 
 
 def _side_chain(target: Target, side: str) -> list[Fixture]:
@@ -1479,7 +1498,10 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
                 problem = problem or (f"Переход {card.inventory_number} ({' – '.join(_face_text(f) for f in faces)}) не "
                                       f"стыкуется с {last_name} ({_face_text(face)})")
                 reversed_, onward, onward_if = False, away, rf.interfaces[1 if index == 0 else 0]
-            reversed_ = turns.get((port, instrument_id), reversed_)   # like-ended: the far end is the same either way
+            if (said := turns.get((port, instrument_id))) is not None:   # it can stand either way: as said on the stand
+                reversed_ = said
+                onward, onward_if = ((toward, rf.interfaces[0 if index == 0 else 1]) if said else
+                                     (away, rf.interfaces[1 if index == 0 else 0]))
             file, file_problem = file_of(instrument_id)
             usable = file is not None and not file_problem
             correction = corrected and usable
@@ -3348,10 +3370,10 @@ def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
         # The plan's own token says the whole chain with its files (`_refuse_changed_chain`, below); a СИ says it in full anyway.
         if same and (lost["kind"] == "instrument" or chosen.chain_token is None) and not _same_links(row, lost, chosen.target):
             raise Refusal("other_target", f"«Повторить» относится к {name} {_links_text(uow, _chain_links(row, lost))}, а на экране "
-                                          f"выбрано {name} {_chosen_links_text(uow, chosen.target)} — верните прежние переходы или "
+                                          f"выбрано {name} {_chosen_links_text(uow, row, chosen.target)} — верните прежние переходы или "
                                           "измерьте выбранное заново")
     elif lost["kind"] == "kit_characterization":
-        same = single and chosen.capture is not None and _same_capture(lost, chosen.capture)
+        same = single and chosen.capture is not None and _same_capture(row, lost, chosen.capture)
     else:
         same = single and chosen.check_id == lost["run_id"]
     if not same and lost["kind"] in CHECK_NAMES:
@@ -3370,8 +3392,8 @@ def _same_links(row, lost: dict, target: Target) -> bool:
     (`/ports`, the stand) it does not: every object takes them, and changing them leaves the failed step behind."""
     links = {port: [one for one in _chain_links(row, lost) if one["port"] == port] for port in (1, 2)}
     if target.kind == "instrument":
-        return all([(one["instrument_id"], one["reversed"]) for one in links[port]] == [
-            (str(one.instrument_id), one.reversed) for one in _side_chain(target, side)] for port, side in ((1, "left"), (2, "right")))
+        return all([(one["instrument_id"], one["reversed"]) for one in links[port]] == _named_sides(
+            row, lambda _k, port=port: port, _side_chain(target, side)) for port, side in ((1, "left"), (2, "right")))
     own = lost.get("adhoc") or lost
     session = {str(i) for i in _mounted(row).values()} | {
         one.instrument_id for found in stand_api.selectable_links(row.snapshot).values() for one in found}
@@ -3390,10 +3412,10 @@ def _same_links(row, lost: dict, target: Target) -> bool:
     return True
 
 
-def _chosen_links_text(uow, target: Target) -> str:
+def _chosen_links_text(uow, row, target: Target) -> str:
     if target.kind == "instrument":
-        return _links_text(uow, [dict(port=port, instrument_id=str(one.instrument_id), reversed=one.reversed)
-                                 for port, side in ((1, "left"), (2, "right")) for one in _side_chain(target, side)])
+        return _links_text(uow, [dict(port=port, instrument_id=key, reversed=turned) for port, side in ((1, "left"), (2, "right"))
+                                 for key, turned in _named_sides(row, lambda _k, port=port: port, _side_chain(target, side))])
     if target.chain1 is None and target.chain2 is None and target.port1 is None and target.port2 is None:
         return "через переходы автоподбора"
     listed = ((1, target.chain1 if target.chain1 is not None else [target.port1]),
@@ -3417,7 +3439,8 @@ def _chosen_name(uow, row, chosen: RetryInput) -> str:
         return _object_name(uow, dict(
             kind="kit_characterization", standard_id=capture.standard_id, piece_label=piece.piece_label if piece else "мера не из набора",
             number=number(capture.fixture_id) if capture.fixture_id else "",
-            fixtures=[dict(number=number(f.instrument_id), reversed=f.reversed) for f in capture.fixtures]))
+            fixtures=[dict(number=number(f.instrument_id), reversed=turned) for f, (_key, turned) in zip(
+                capture.fixtures, _named_sides(row, lambda k: k + 1, capture.fixtures))]))
     return "другое"
 
 
@@ -3709,7 +3732,7 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
                 raise ValueError(f"{number}: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм "
                                  "розетка – розетка")
             cards[key] = (fixture_card, fixture_rf)
-    mismatch = "{} не стыкуется с {} — проверьте порядок или «сторона 2 к ВАЦ»"
+    mismatch = "{} не стыкуется с {} — проверьте порядок или «{}»"
     for index, side in enumerate(("left", "right")):
         if not sides[side]:
             continue
@@ -3719,11 +3742,11 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
             inner = _toward_item(side, fixture.reversed)
             outer = _end_face(fixture_rf, "A" if inner == "B" else "B")
             if previous[1] and outer and not _mates(previous[1], outer):
-                raise ValueError(mismatch.format(fixture_card.inventory_number, previous[0]))
+                raise ValueError(mismatch.format(fixture_card.inventory_number, previous[0], _turn_mark(index + 1)))
             previous = (fixture_card.inventory_number, _end_face(fixture_rf, inner))
         number, face = (ends or {}).get(side) or (item.inventory_number, _end_face(item_rf, "A" if side == "left" else "B"))
         if previous[1] and face and not _mates(previous[1], face):
-            raise ValueError(mismatch.format(previous[0], number))
+            raise ValueError(mismatch.format(previous[0], number, _turn_mark(index + 1)))
     if refusal := _worn_refusal([dict(instrument_id=key, number=one.inventory_number) for key, (one, _) in cards.items()],
                                 _worn(uow, list(cards)), stand_api.ANOTHER_OF_THE_KIND):
         return "adapter_uncharacterized", refusal
@@ -3981,8 +4004,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if problem:
                 card_, _ = refused("adapter_uncharacterized" if first or over else "no_adapter", problem)
                 # An exhausted one corrects nothing: not «Поправка … учтена» beside its own refusal (review #1580).
-                standing = [{**one, "characterized": one["characterized"] and one["instrument_id"] not in worn}
-                            for one in _chain_view(chain)]
+                standing = [{**one, "characterized": one["characterized"] and one["instrument_id"] not in worn,
+                             "reversed": link["reversed"]} for one, link in zip(_chain_view(chain), chain)]
                 return {**card_, "adapters": standing, "adapter_choices": port_choices,
                         "adapter_to_measure": _chain_view([first])[0] if first and not over else None,
                         "chain": dict(ports=walked["ports"], manual=any(manual), warnings=walked["warnings"])}, None
@@ -4109,7 +4132,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             raise ValueError("Позиция изделия выходит за количество задания")
         numbers = _port_adapter_numbers(row.snapshot)
         numbers = numbers if len(numbers) == 2 else [None, None]
-        port_choices = _assembly_port_choices(uow, assembly.get("adapters") or [], _snapshot_permanent(row.snapshot))
+        planned_links = assembly.get("adapters") or []
+        port_choices = _assembly_port_choices(uow, planned_links, _snapshot_permanent(row.snapshot))
         # The operator's choice for this item, else the session's mounted adapters where they fit this КБ's ports.
         mounted = _mounted(row)
         # T4b: the stand's one mounted link of the plan's kind, when it differs from the planner's pick.
@@ -4125,6 +4149,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
         turned = _turned_as_declared(uow, row, assembly)
         assembly = turned or assembly
+        said = dict(choice_sides=_choice_sides(row, planned_links, port_choices)) if judge_again else {}   # the answer of `/plan`
 
         def shown(adapters, applied: bool = True) -> list[dict]:
             # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1). A
@@ -4151,8 +4176,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 problem = refusal.message
         if problem:
             card_, _ = refused("adapter_uncharacterized", problem)
-            return {**card_, "adapters": shown(adapters, applied=False),
-                    "adapter_choices": _port_choices_view(port_choices, worn, adapters)}, None
+            return {**card_, **said, "adapters": [{**one, "reversed": a["reversed"]} for one, a in zip(
+                shown(adapters, applied=False), adapters)],
+                "adapter_choices": _port_choices_view(port_choices, worn, adapters)}, None
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
         spec = _screen(uow, "assembly")
         plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"],
@@ -4172,7 +4198,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                          task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"),
                          **({"assembly": assembly} if not row.snapshot.get("assembly") or ports or turned or judge_again else {}),
                          **({"ports": ports} if ports else {}))
-        return plan, meta
+        return {**plan, **said}, meta
     except (ProductionValidationError, VnaDataError, ValueError) as error:
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
@@ -4243,6 +4269,25 @@ def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset
     return result
 
 
+def _replacement_turned(details: dict, planned: dict, wanted: UUID) -> bool:
+    """How an adapter put in place of the plan's own one stands: by its interface order, as the planner put that one."""
+    same_order = _adapter_faces(details, wanted) == _adapter_faces(details, UUID(planned["instrument_id"]))
+    return planned["reversed"] if same_order else not planned["reversed"]
+
+
+def _choice_sides(row, planned: list[dict], choices: dict) -> dict[tuple[int, str], bool]:
+    """{(port, card id): turned} — how each adapter offered for a port of a КБ would stand (`_choose_ports`, then the stand)."""
+    if not any(choices.values()):
+        return {}
+    details, turns, sides = RfRepository(object_session(row)).list(), _stand_turns(row), {}
+    for port, side in ((1, "left"), (2, "right")):
+        for one in choices.get(side) or ():
+            own = next(a for a in planned if a["side"] == side)
+            key = (port, one["instrument_id"])
+            sides[key] = turns.get(key, _replacement_turned(details, own, UUID(one["instrument_id"])))
+    return sides
+
+
 def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, now) -> dict:
     """The operator's stand adapters per port instead of the planner's (owner 02.12.2026: «N8B140 стоял на порту 1»):
     each must be an adapter of the same kind as the plan's on that port; its orientation follows its interface order,
@@ -4268,9 +4313,8 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
         if str(wanted) == planned[0]["instrument_id"]:
             continue
         card, rf = _card(uow, wanted)
-        same_order = _adapter_faces(details, wanted) == _adapter_faces(details, UUID(planned[0]["instrument_id"]))
         entry = dict(side=side, order=planned[0]["order"], instrument_id=str(wanted), inventory_number=card.inventory_number,
-                     reversed=planned[0]["reversed"] if same_order else not planned[0]["reversed"])
+                     reversed=_replacement_turned(details, planned[0], wanted))
         _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None,
                        row.snapshot.get("vna_model") or bench.VNA_MODEL)
         if not entry["correction"] and entry.get("gamma_bound") is None:
@@ -4283,16 +4327,29 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 
 def _turned_as_declared(uow, row, assembly: dict) -> dict | None:
-    """The КБ data with each like-ended adapter of its chain by the side the stand declares, the plan's own one and the chosen
+    """The КБ data with each adapter that can stand either way by the side said on the stand, the plan's own one and the chosen
     one alike (the judgement does not depend on it: the bounds take the worse end). None — there is nothing to turn: the run
-    keeps what it kept."""
+    keeps what it kept. Refused: a 3,5 мм – SMA adapter turned with its SMA end onto the precision plane — the planner never
+    puts it so (owner 03.12.2026), and a КБ behind it is not measured."""
     adapters = assembly.get("adapters") or []
-    if not adapters or not any(stand_api.selectable_links(row.snapshot).values()):
-        return None
-    turns = stand_api.declared_turns(row.snapshot, RfRepository(uow.session).list())
+    turns = _stand_turns(row) if adapters else {}
     turned = [{**a, "reversed": turns.get((1 if a["side"] == "left" else 2, a["instrument_id"]), a["reversed"])}
               for a in adapters]
-    return {**assembly, "adapters": turned} if turned != adapters else None
+    if turned == adapters:
+        return None
+    details = RfRepository(uow.session).list()
+    for port, side in ((1, "left"), (2, "right")):
+        plane = _planes(row, details)[port - 1]
+        first = min((a for a in turned if a["side"] == side), key=lambda a: a["order"], default=None)
+        if first is None or plane.interface is None or plane.interface.series != PRECISION:
+            continue
+        facing = kc.cable_side(port, first["reversed"])
+        end = details[UUID(first["instrument_id"])].interfaces[facing - 1]
+        if end.series != PRECISION:
+            raise ValueError(f"{first['inventory_number']} на стенде стоит стороной {facing} ({_face_text(_face(end))}) к порту {port} "
+                             f"({plane.number}, {_face_text(_face(plane.interface))}) — обычный SMA на прецизионный разъём не ставят: "
+                             "разверните переход и отметьте это на стенде")
+    return {**assembly, "adapters": turned}
 
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
@@ -4549,29 +4606,37 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
                 links += [dict(one, port=port) for port, side in ((1, "left"), (2, "right")) for one in suggestion[side]]
             if warnings := _resource_warnings(uow, links):
                 answer["resource_warnings"] = warnings
-            return _with_sides(uow, answer, _chain_links(row, meta) if meta is not None else [])
+            return _with_sides(uow, row, answer, _chain_links(row, meta) if meta is not None else [])
 
 
-def _with_sides(uow, answer: dict, links: list[dict]) -> dict:
-    """How the adapters of the plan stand, for the window. `adapters[].reversed` — as the correction takes it: a proposal
-    confirmed on the stand sends this very value back, else the КБ would be corrected from the other side than planned (its
-    planner turns a like-ended adapter on port 2). `side_to_port` — `vna_stand_api.side_to_port`, wherever the answer names
-    an adapter on a port. `links` — the chain of the plan."""
-    details = RfRepository(uow.session).list()
+def _with_sides(uow, row, answer: dict, links: list[dict]) -> dict:
+    """How the adapters of the plan stand, for the window (`vna_stand_api.side_view`: `turnable`, `side_to_port`), wherever the
+    answer names an adapter on a port. `adapters[]` and `adapter_choices` get `reversed` as well — the side the correction
+    counts on, for a choice the one it would count on; None in a choice — its connectors tell. A window that puts such an
+    adapter on the stand sends this value back or null, never a default `false`: the КБ planner turns a like-ended adapter on
+    port 2. `links` — the chain of an accepted plan; a refused one says the sides itself."""
+    details, turns = RfRepository(uow.session).list(), _stand_turns(row)
     at = {one["instrument_id"]: one for one in links}
+    counted = answer.pop("choice_sides", {})
 
-    def said(one: dict, port: int) -> dict:
-        return {**one, "side_to_port": stand_api.side_to_port(details.get(UUID(one["instrument_id"])), port, one["reversed"])}
+    def said(one: dict, port: int, turned: bool | None) -> dict:
+        return {**one, "reversed": turned, **stand_api.side_view(details.get(UUID(one["instrument_id"])), port, turned)}
+
+    def choice(one: dict, port: int) -> dict:
+        key = (port, one["instrument_id"])   # an own assembly takes one that can stand either way as measured
+        return said(one, port, counted.get(key, turns.get(key, False)) if stand_api.turnable(details.get(UUID(key[1]))) else None)
     if answer.get("adapters"):
-        answer["adapters"] = [said({**one, "reversed": at[one["instrument_id"]]["reversed"]}, at[one["instrument_id"]]["port"])
-                              if one["instrument_id"] in at else one for one in answer["adapters"]]
+        answer["adapters"] = [said(one, 1 if one["end"] == "A" else 2, at.get(one["instrument_id"], one)["reversed"])
+                              for one in answer["adapters"]]
+    if choices := answer.get("adapter_choices"):
+        answer["adapter_choices"] = {f"port{port}": [choice(one, port) for one in choices[f"port{port}"]] for port in (1, 2)}
     for key in ("chain", "stand"):   # an own assembly; a СИ
         if (found := answer.get(key)) and "ports" in found:
-            answer[key] = {**found, "ports": [{**port, "adapters": [said(one, port["port"]) for one in port["adapters"]]}
+            answer[key] = {**found, "ports": [{**port, "adapters": [said(one, port["port"], one["reversed"]) for one in port["adapters"]]}
                                               for port in found["ports"]]}
     if suggestion := answer.get("fixture_suggestion"):
-        answer["fixture_suggestion"] = {**suggestion, "choices": {
-            side: [said(one, port) for one in suggestion["choices"][side]] for port, side in ((1, "left"), (2, "right"))}}
+        answer["fixture_suggestion"] = {**suggestion, "choices": {side: [said(one, port, one["reversed"]) for one in suggestion[
+            "choices"][side]] for port, side in ((1, "left"), (2, "right"))}}
     return answer
 
 
@@ -6883,7 +6948,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
             if len({f.instrument_id for f in payload.fixtures}) != len(payload.fixtures):
                 raise ValueError("Оснастки на портах 1 и 2 должны быть разными экземплярами")
             fixtures, worn = [], _worn(uow, [f.instrument_id for f in payload.fixtures])
-            details = RfRepository(uow.session).list() if payload.fixtures else {}
+            turns = _stand_turns(row)
             for port, fixture in enumerate(payload.fixtures, start=1):
                 card = _fixture_card(uow, fixture.instrument_id)
                 # An F–F over its mating resource holds no piece; captured by itself (`fixture_id`) it is not asked.
@@ -6894,7 +6959,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                     raise Refusal("no_fixture_file", f"Сначала снимите оснастку {card.inventory_number} в диапазоне "
                                                      f"«{kc.BAND_LABELS[band]}» на текущей калибровке", 422)
                 fixtures.append(dict(instrument_id=str(card.id), number=card.inventory_number,
-                                     reversed=_as_on_stand(row, details, port, fixture, card.inventory_number),
+                                     reversed=_as_on_stand(turns, port, fixture, card.inventory_number),
                                      command_id=found["command_id"], artifact_id=found["artifact_id"],
                                      sha256=found["sha256"]))
             arrangement, inner = {}, []
@@ -6913,15 +6978,15 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload))
+    return _act(factory, session_id, principal, now, action, again=lambda row, item: _same_capture(row, item, payload))
 
 
-def _same_capture(item: dict, subject: KitSubject) -> bool:
+def _same_capture(row, item: dict, subject: KitSubject) -> bool:
     """The very piece through the very fixtures as they stand, or the very fixture between the cables."""
     if subject.fixture_id is not None:
         return item.get("standard_id") is None and item.get("instrument_id") == str(subject.fixture_id)
     return (item.get("standard_id"), _kit_fixtures(item.get("fixtures"))) == (
-        str(subject.standard_id), [(str(f.instrument_id), f.reversed) for f in subject.fixtures])
+        str(subject.standard_id), _named_sides(row, lambda k: k + 1, subject.fixtures))
 
 
 def _kit_fixtures(fixtures) -> list[tuple]:
