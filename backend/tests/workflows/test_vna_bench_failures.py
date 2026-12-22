@@ -6,7 +6,6 @@ within 10 s, before any call to the instrument. Two of them were the screen of t
 against the stub agent and hold the rules that came out of it (`production/vna_failures.py`).
 """
 
-import inspect
 from copy import deepcopy
 from datetime import timedelta
 from types import SimpleNamespace
@@ -18,7 +17,7 @@ from sqlalchemy import func, select
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
-from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRepository, VnaSessionRow
+from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, URL, _events, _legacy_border_assembly,  # noqa: F401
@@ -1124,21 +1123,41 @@ def test_while_the_acm_is_on_the_cables_a_second_tab_wears_nothing(env):  # noqa
     assert _on_the_cables(env) == start
 
 
-def test_two_refused_presses_at_once_are_one_connection(env, monkeypatch):  # noqa: F811
-    """Two tabs, or a request sent again after a timeout: the second one comes in between the reading and the lock of the first."""
+@pytest.mark.parametrize("connection, meanwhile, joints, marked", [
+    (1, "the same, refused", 1, True), (1, "the same, accepted", 1, False), (1, "another one, accepted", 2, False),
+    (1, "its screen", 1, False), (2, "the same, accepted", 1, False), (2, "another one, accepted", 2, False)])
+def test_what_a_second_tab_does_before_the_wear_is_written(env, monkeypatch, connection, meanwhile, joints, marked):  # noqa: F811
+    """Two tabs, or a request sent again after a timeout: the second one comes in between the refusal of the first and its own write.
+    The same press is one joint — refused as well, or accepted: then its sweep counts it. After anything else accepted the refused one
+    is still counted, without a mark: the next press is another connection."""
     calibrate(env)
-    _over(env)
-    start, view = _on_the_cables(env), state(env)
-    locked, inside = VnaSessionRepository.lock, []
+    path, said = "/items", dict(target=dut(env))
+    if connection == 2:
+        measure(env, state(env))
+        env["stub"].drive()
+        _legacy_border_item(env)
+        path, said = f"/items/{state(env)['session']['items'][0]['id']}/connections", {}
+    start, view, book, inside = _on_the_cables(env), state(env), api._book_refused, []
 
-    def lock(repository, row):
-        if not inside and api.REFUSED_BOOKED not in row.snapshot and any(f.function == "_book_refused" for f in inspect.stack()[:3]):
+    def press(expect=200, **more):
+        return post(env, session_path(view, path), {"version": view["session"]["version"], **said, **more}, expect)
+
+    def an_old_plan():
+        assert press(409, chain_token="old")["detail"]["code"] == "chain_changed"
+    second = {"the same, refused": an_old_plan, "the same, accepted": press, "its screen": lambda: preview(env, view),
+              "another one, accepted": lambda: measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))}
+
+    def booked(*args):
+        if not inside:
             inside.append(1)
-            assert measure(env, view, expect=409)["detail"]["code"] == "calibration_expired"
-        return locked(repository, row)
-    monkeypatch.setattr(VnaSessionRepository, "lock", lock)
-    assert measure(env, view, expect=409)["detail"]["code"] == "calibration_expired"
-    assert inside and _on_the_cables(env) == [count + 1 for count in start]
+            second[meanwhile]()
+        return book(*args)
+    monkeypatch.setattr(api, "_book_refused", booked)
+    an_old_plan()
+    assert inside and (api.REFUSED_BOOKED in _untouched(env)[3]) == marked
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + joints for count in start]
+    assert not _events(env, "production.vna_bench_matings_not_counted")
 
 
 @pytest.mark.parametrize("audit", [True, False])
