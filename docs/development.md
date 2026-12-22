@@ -25,18 +25,34 @@
 `.github/workflows/check.yml` — 17 job'ов (backend ×10, frontend ×3, сборка, `migrations-pg`, `restore-drill`, итоговый
 `check`); имена job'ов читает `scripts/ops/pr-gate.sh`. Где они идут, решает переменная репозитория `CI_RUNNER`:
 
-- не задана (или любое значение, кроме `erp-ci`) — облачные исполнители GitHub, как раньше;
-- `erp-ci` — свои исполнители (метка `erp-ci`).
+- не задана (или любое другое значение) — облачные исполнители GitHub;
+- `erp-ci` — все job'ы на своих исполнителях (метка `erp-ci`);
+- `split` — пополам: на своих backend 3, 4, 7, 8, 9, frontend 1, сборка, `migrations-pg` и `check`; на GitHub —
+  остальные шарды и `restore-drill`. Кто где — записано один раз в строках `runs-on` файла `check.yml`.
 
 ```bash
 gh variable set CI_RUNNER --body erp-ci   # на свои исполнители
+gh variable set CI_RUNNER --body split    # пополам
 gh variable delete CI_RUNNER              # назад на GitHub — сразу, без PR
 ```
 
 `gh variable delete CI_RUNNER` — тот же рубильник, если сервер цеха начал отвечать медленнее под проверками.
 Ручной запуск на выбранных исполнителях: `gh workflow run check.yml --ref <ветка> -f runner=erp-ci` (или
-`-f runner=github`). Если job упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие:
+`-f runner=split`, `-f runner=github`). Если job упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие:
 `gh run rerun <id> --failed`.
+
+Полный прогон своей ветки без перевода PR из черновика (тесты идут не на ноутбуке). Ветка должна быть отправлена на
+GitHub; проверяется её последний коммит, `gh pr ready` не нужен:
+
+```bash
+gh workflow run check.yml --ref <ветка>
+gh run list --workflow check.yml --branch <ветка> --event workflow_dispatch -L 1   # номер прогона
+gh run watch <id> --exit-status                                                    # в фоне
+gh run cancel <id>                                                                 # новый коммит — старый прогон снять
+```
+
+Ручные прогоны друг друга не отменяют и занимают общих исполнителей — один на готовую работу, не на каждый коммит.
+Перед слиянием всё равно нужен прогон самого PR: он проверяет ветку вместе со свежим `main`.
 
 Чужой код и свои исполнители — что есть на самом деле:
 
