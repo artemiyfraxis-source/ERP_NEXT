@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ApiError, productionApi, vnaCaptureApi, type ProductionInstrument } from "./api";
+import { ApiError, productionApi, rfInterfacesApi, vnaCaptureApi, type ProductionInstrument } from "./api";
 import { VnaBench, connectionPrompt, dueText, vswrSpread, phaseHint, targetTitle } from "./VnaBench";
 import {
   refusalText,
@@ -1070,21 +1070,48 @@ it("keeps three decimals in the connections table when the repeats differ visibl
 const pairPlan: VnaBenchPlan = { ...plan, pair_series: "BNC", pair_choices: [{ instrument_id: "si-051", number: "СИ.051", name: "Переход BNC–SMA", text: "BNC" }] };
 const pairVerdict = { code: "pass" as const, worst_vswr: 1.08, worst_mhz: 3100, norm_vswr: 1.15, uncertainty: 0.02, reason: null, final: true };
 
-it("offers the pair select from plan.pair_choices and sends pair_with; none removes it", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035, verdict: pairVerdict })] }) }));
+it("a face of another series: the pair is chosen on the stand from plan.pair_choices and sent as pair_with; «Убрать» removes it", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(pairPlan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  vi.spyOn(rfInterfacesApi, "get").mockResolvedValue({ rf: { interfaces: [{ series: "SMA", body: "вилка" }, { series: "BNC", body: "вилка" }] } } as never);
   render(<VnaBench canEdit />);
-  await openSettings();
-  const select = await screen.findByLabelText("Парный переход (деление пары)");
-  expect(optionTexts(select)).toEqual(["нет", "СИ.051 · Переход BNC–SMA"]);
-  expect(select).toHaveValue("");
-  fireEvent.change(select, { target: { value: "si-051" } });
+  await findObject("СИ.035");
+  await lamp("Нужна пара");
+  await waitFor(() => expect(document.querySelector(".vb-read")).toHaveTextContent("Сторона 2 у СИ.035 — BNC вилка, к порту она не подключится. Мерить нужно в паре с переходом, у которого BNC розетка и SMA."));
+  const scheme = screen.getByRole("group", { name: "Цепочка подключения" });
+  expect(scheme).toHaveTextContent("Парный переход — выберитеподойдут СИ.051");
+  expect(screen.getByRole("button", { name: "Измерить" })).toHaveClass("secondary");
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать парный переход" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Парный переход для СИ.035" })).getByRole("button", { name: "Взять в пару СИ.051" }));
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, pair_with: "si-051" }));
+  await lamp("Готов к замеру");
+  expect(document.querySelector(".vb-read")).toHaveTextContent("Свинтите СИ.035 и СИ.051 по BNC.");
+  expect(document.querySelector(".vb-read table")).toHaveTextContent(/порт 1СИ\.035.+порт 2СИ\.051/);
+  expect(document.querySelector(".vb-item")).toHaveTextContent("ПараСИ.051");
+  await openSettings();
   expect(settingsSummary()).toMatch(/ · напрямую, парный переход$/);
-  fireEvent.change(screen.getByLabelText("Парный переход (деление пары)"), { target: { value: "" } });
+  expect(screen.queryByLabelText("Парный переход (деление пары)")).toBeNull();   // one control, on the stand
+  fireEvent.click(within(scheme).getByRole("button", { name: "Изменить пару СИ.051" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Парный переход для СИ.035" })).getByRole("button", { name: "Убрать СИ.051" }));
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", si035));
   expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("pair_with");
+  await lamp("Нужна пара");
+});
+
+it("the server's refusal about the open side takes the state line; «Измерить» is off, the pair is still one press away", async () => {
+  const said = "Сторона 2 (BNC вилка) не подключится к порту 2. Подойдёт парный СИ.051";
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...pairPlan, refusal: { code: "no_adapter", message: said } });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("СИ.035");
+  await lamp("Нужна пара");
+  expect(screen.getAllByText(said)).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Выбрать парный переход" })).toBeEnabled();
 });
 
 it("has no pair select when the plan offers no choices; the key carries the pair", async () => {

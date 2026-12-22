@@ -161,6 +161,8 @@
 .vb-scheme .frame { z-index: 1; margin: calc(var(--pad) * .6) 0 var(--foot); border: 1px solid var(--chip-box); border-radius: 8px; background: var(--card); }
 .vb-scheme .frame[data-state="unfit"] { border-color: var(--tone-danger); } .vb-scheme .frame:is([data-state="carried"], [data-state="unused"]) { border-color: var(--warn-border); }
 .vb-scheme .frame[data-state="proposed"] { border: 1.5px dashed var(--warn-border); background: transparent; }
+.vb-scheme .frame[data-state="wanted"] { border: 2px dashed var(--warn-border); background: var(--warn-soft); } .vb-scheme .frame[data-state="spare"] { border-style: dashed; background: transparent; }
+.vb-scheme .mate-text { z-index: 2; display: grid; align-content: start; gap: 4px; min-width: 0; padding: 0 calc(var(--gap) * .6); overflow: hidden; font-size: var(--fs-row); line-height: 1.35; overflow-wrap: anywhere; }
 .vb-scheme .act { z-index: 2; align-self: end; margin: 0 1px calc(var(--foot) + 1px); }
 .vb .vb-scheme .act button { width: 100%; min-height: 44px; padding: 0 calc(var(--gap) * .6); border: 0; border-top: 1px solid var(--sheet-line); border-radius: 0 0 6px 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; text-align: left; }
 .vb .vb-scheme .act button:hover:not(:disabled) { background: var(--bg-teal-7); }
@@ -185,6 +187,7 @@
 .vb .drawing text.side, .vb .drawing text.cap { font-size: var(--fs-cap); font-weight: 400; fill: var(--muted-foreground); }
 .vb .drawing .case { fill: var(--foreground); } .vb .drawing .vna > text, .vb .drawing .vna > text.cap { fill: var(--card); }
 .vb .drawing .part[data-state="unfit"] > .body { stroke: var(--tone-danger); fill: var(--bg-red-5); } .vb .drawing .part[data-state="unfit"] > text { fill: var(--tone-danger); }
+.vb .drawing .part[data-state="empty"], .vb .drawing .part[data-state="empty"] g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .part[data-state="empty"] > text { fill: var(--muted-foreground); }
 .vb .drawing .part[data-state="proposed"] > .body { stroke: var(--tone-warn); stroke-dasharray: 5 4; }
 .vb .drawing .item { stroke: var(--fg-teal-2); } .vb .drawing .item text { fill: var(--fg-teal-2); } .vb .drawing .item .lead { fill: none; stroke-width: calc(var(--nut) * .13); }
 .vb .drawing .ghost, .vb .drawing .ghost g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .ghost text { fill: var(--muted-foreground); }

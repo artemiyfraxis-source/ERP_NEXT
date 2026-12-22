@@ -18,6 +18,8 @@ export function parseFaces(text: string | null | undefined, faces?: string[] | n
 
 /** 3,5 мм и SMA стыкуются между собой (то же правило, что у сервера: `mating_key`). */
 const matingKey = (series: string): string => /^(3,5 мм|SMA)$/u.test(series) ? "SMA" : series;
+/** Конец серии портов ВАЦ (SMA / 3,5 мм): остальные серии подключают через переход или в паре. */
+export const isPortSeries = (face: Face | null | undefined): boolean => Boolean(face && matingKey(face.series) === "SMA");
 export const mates = (a: Face | null | undefined, b: Face | null | undefined): boolean =>
   Boolean(a && b && matingKey(a.series) === matingKey(b.series) && a.male !== b.male);
 export const sameFace = (a: Face, b: Face): boolean => a.series === b.series && a.male === b.male;
@@ -65,6 +67,6 @@ export function schemeColumns(width: number, row: number, one: number, two: numb
     { fold: 2, cable: 0, adapter: nut * 2.8, least: 98 * unit, item: nut * 5 }];
   const needs = (step: Step) => base.label + base.end + 2 * (step.cable + step.adapter + base.plane) + links * step.least + step.item;
   const step = width > 0 ? steps.find((one) => needs(one) <= width) ?? steps[3] : steps[0];
-  const link = links ? Math.min(Math.max(137 * unit, nut * 6.26), step.least + Math.max(0, width - needs(step)) / links) : 0;
+  const link = links ? Math.min(links > 2 ? Math.max(104 * unit, nut * 4.8) : Math.max(137 * unit, nut * 6.26), step.least + Math.max(0, width - needs(step)) / links) : 0;
   return { ...base, fold: step.fold, cable: step.cable, adapter: step.adapter, link, item: step.item, needs: needs(step) };
 }

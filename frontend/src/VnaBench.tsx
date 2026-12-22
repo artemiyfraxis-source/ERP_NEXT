@@ -11,6 +11,7 @@ import VnaQueue from "./VnaQueue";
 import { loadVnaQueue } from "./vnaQueueApi";
 import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
+import { parseFaces, type Face } from "./vnaStandDraw";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
 import { ReplaceMenu, VnaStand } from "./VnaStand";
@@ -948,6 +949,17 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [choosing, setChoosing] = useState(false);
   /** Отказ записи стенда по клавише пульта. */
   const [standError, setStandError] = useState("");
+  const [pairOpen, setPairOpen] = useState(false);
+  // Концы измеряемого СИ — по его карточке: какой из них чужой серии и куда он смотрит.
+  const measuredId = target?.kind === "instrument" && !target.kit ? target.instrument_id : "";
+  const [ownFaces, setOwnFaces] = useState<{ id: string; faces: [Face, Face] | null } | null>(null);
+  useEffect(() => {
+    if (!measuredId) return;
+    let live = true;
+    Promise.resolve().then(() => rfInterfacesApi.get(measuredId)).then(({ rf }) => { if (live) setOwnFaces({ id: measuredId, faces: rf.interfaces.length === 2 ? parseFaces("", rf.interfaces.map((one) => `${one.series} ${one.body}`)) : null }); })
+      .catch(() => { if (live) setOwnFaces(null); });   // без карточки схема говорит «сторона 1», «сторона 2»
+    return () => { live = false; };
+  }, [measuredId]);
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
@@ -1047,15 +1059,25 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }, [linkedNumber]);
 
   /** Верхняя частота или пара изменились — тот же объект, новый план. */
-  function retarget(change: Partial<{ fmax_ghz: number | null; pair_with: string | null }>) {
+  function retarget(change: Partial<{ fmax_ghz: number | null }>) {
     if (!target) return;
     const next = { ...target, ...change } as VnaBenchTarget;
-    if (next.kind === "instrument" && !next.pair_with) delete next.pair_with;  // без пары поля нет — обычный замер
     if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
       if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
     }
     setTarget(next);
     void loadPlan(next);
+  }
+
+  /** Парный переход СИ: паре сервер цепочку не подбирает — она меряется через то, что стоит; без пары план снова подбирает сам. */
+  function choosePair(id: string | null) {
+    if (target?.kind !== "instrument") return;
+    const next = { ...target };
+    delete next.pair_with; delete next.pair_number;
+    if (id) next.pair_with = id;
+    const planned = followStand(next, state);
+    setSuggested(null); setTarget(planned);
+    void loadPlan(planned);
   }
 
   /** Что стоит на портах: по каждому порту одна запись `POST …/stand` со всем списком его звеньев. Обе — подряд, вторая уже с
@@ -1332,7 +1354,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
-    return <button type="button" className={`${todo && action.kind === "measure" ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
+    return <button type="button" className={`${(todo || pairWanted) && action.kind === "measure" ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={buttonReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
   const remeasure = canEdit && session && plan && !plan.refusal && target ? () => setRemeasureAsked(true) : null;
@@ -1430,13 +1452,6 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
             ["Затухание", batch.norm.loss?.status === "ok" && batch.norm.loss.loss_max_db != null ? `≤ ${formatNumber(batch.norm.loss.loss_max_db, { digits: 1, minDigits: 1 })} дБ` : ""]] : [])]} />
           {target.kind === "instrument" && <div className="vna-bench-chain">
             {fixtureError && <p className="error-banner" role="alert">{fixtureError} <button type="button" className="secondary" onClick={() => setFixtureAttempt((value) => value + 1)}>Повторить загрузку оснастки</button></p>}
-            {(plan.pair_choices?.length || target.pair_with) && <label className="vna-bench-pair">Парный переход (деление пары)
-              <select name="vna-pair-with" value={target.pair_with ?? ""} disabled={busy || inProgress}
-                onChange={(event) => retarget({ pair_with: event.target.value || null })}>
-                <option value="">нет</option>
-                {(plan.pair_choices ?? []).map((pair) => <option key={pair.instrument_id} value={pair.instrument_id}>{pair.number} · {pair.name}</option>)}
-              </select>
-            </label>}
             <label className="vna-bench-fmax">Верхняя частота, ГГц
               <input name="vna-fmax" autoComplete="off" spellCheck={false} inputMode="decimal" value={fmaxText} disabled={busy || inProgress} aria-invalid={Boolean(fmaxError)}
                 aria-describedby={fmaxError ? "vna-bench-fmax-error" : undefined}
@@ -1456,12 +1471,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const kbEnds = target?.kind === "assembly" && overview?.task.id === target.task_id ? overview.norm.ends ?? [] : [];
   const articleOf = (side: string) => kbEnds.find((end) => end.side === side)?.article ?? "";
   const chainLocked = Boolean(busy) || inProgress;
-  const standChain = buildStandChain({ state, session, target, itemTitle: standTitle, ends: [articleOf("A"), articleOf("B")], targetCard: item?.target_card, plan: shownPlan, fixtures,
+  const standChain = buildStandChain({ state, session, target, itemTitle: standTitle, ends: [articleOf("A"), articleOf("B")], targetCard: item?.target_card, itemFaces: ownFaces?.id === measuredId ? ownFaces.faces : null, plan: shownPlan, fixtures,
     suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null });
-  const todo = kitMode ? null : standTodo(standChain);
+  const pair = kitMode ? null : standChain.pair, pairWanted = Boolean(pair?.gap);
+  const todo = kitMode || pairWanted ? null : standTodo(standChain);
   const block = kitMode ? null : standChain.block;
   const standStatus: StandStatus = kitMode ? { tone: "neutral", text: "Набор мер", detail: action.reason || undefined }
-    : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo });
+    : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo, pair });
   // Причина недоступной клавиши, если её не сказало состояние.
   const buttonReason = !canEdit || !actionReason || calibrationAction && !cleaned && !blockedStart && !busy || actionReason === standStatus.detail || standStatus.tone === "danger" || block || (!target && action.kind === "measure") ? "" : actionReason;
   const standLocked = !session ? "" : inProgress || running ? "Идёт замер"
@@ -1526,7 +1542,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (todo && canEdit) { const plannedNumbers = ([1, 2] as const).flatMap((port) => (standChain.views?.[port - 1].proposal ? standChain.views[port - 1].rows.filter((row) => row.state === "proposed") : [])).map((row) => row.number);
       return <><TodoTable todo={todo} />{detail}{tail}{todo.kind === "swap" && plannedNumbers.length > 0 && <p className="vb-hint vb-before-keys">{todo.ports.some((one) => one.remove.length) ? `«Измерить» до замены возьмёт поправку ${plannedNumbers.join(" и ")}, а не того, что стоит.` : `«Измерить» уже берёт поправку ${plannedNumbers.join(" и ")}: поставьте до замера.`}</p>}</>; }
     if (!target) return <>{detail ?? <p className="vb-hint">Отсканируйте изделие или СИ либо выберите его под схемой.</p>}{tail}</>;
-    if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && <p className="cap">{plan.connection_hint}</p>}
+    if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">{pair?.partner ? `Свинтите ${standChain.item?.number} и ${pair.partner.number} по ${pair.series}. ` : ""}Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && !pair?.partner && <p className="cap">{plan.connection_hint}</p>}
       {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}</p>}{tail}</>;
     return <>{detail}{canEdit && block?.faults?.length ? <p className="vb-hint">Замените {block.faults.map((fault) => fault.number).join(" и ")} на схеме.</p> : null}{tail}</>;
   }
@@ -1536,6 +1552,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {calibrationAction && !calibrating && session && canEdit && <label className="vb-clean"><input type="checkbox" name="vna-cleaned" checked={cleaned} disabled={busy}
         onChange={(event) => setCleaned(event.target.checked)} /> Разъёмы осмотрены и почищены</label>}
       {todo && canEdit && !calibrationAction && action.kind !== "open" && <button type="button" className="primary vna-big" disabled={Boolean(standLocked) || busy} onClick={() => void applyTodo()}>{doing}</button>}
+      {pairWanted && canEdit && !calibrationAction && action.kind === "measure" && Boolean(pair?.choices.length) && <button type="button" className="primary vna-big" disabled={Boolean(standLocked) || busy} onClick={() => setPairOpen(true)}>Выбрать парный переход</button>}
       {primary()}</>;
   const lamp: StandStatus = measuringOther ? { tone: "neutral", text: "Идёт замер" }
     : resultUp && item ? big ? { tone: big.tone === "ok" ? "ok" : big.tone === "danger" ? "danger" : "warn", text: `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}` } : standStatus
@@ -1550,7 +1567,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (target.kind === "assembly") { const serials = batch?.serials.filter((serial) => serial.in_sample !== false || serial.latest) ?? [], done = serials.filter((serial) => serial.latest).length;
       return <dl className="vb-item">{field("Изделие", target.serial || `изделие № ${target.position}`, "no")}{field("Наименование", target.name, "name")}{field("Проект", batch?.task.project)}{field("КБ", batch?.task.item?.trim() || target.item)}
         {common}{serials.length > 0 && field("Измерено", <>{done} из {serials.length}{serials.length <= 12 && <span className="vb-count" aria-hidden="true">{serials.map((serial, index) => <i key={serial.position} className={index < done ? "on" : ""} />)}</span>}</>)}</dl>; }
-    if (target.kind === "instrument") return <dl className="vb-item">{field("СИ", target.number, "no")}{field("Наименование", target.name, "name")}{field("Зав. №", target.serial_number)}{common}</dl>;
+    if (target.kind === "instrument") return <dl className="vb-item">{field("СИ", target.number, "no")}{field("Наименование", target.name, "name")}{field("Пара", pair?.partner?.number)}{field("Зав. №", target.serial_number)}{common}</dl>;
     return <dl className="vb-item">{field("Своя сборка", item?.target.kind === "adhoc" && item.target.factory_number || adhocNumber || "без номера", "no")}{field("Наименование", target.name || `${target.connector_a} – ${target.connector_b}`, "name")}{field("Кабель", target.cable)}
       {field("Длина", `${formatNumber(target.length_mm, { digits: 0 })} мм`)}{common}
       {!item?.verdict && <div><dt><label htmlFor="vna-adhoc-number">Заводской №</label></dt><dd><input id="vna-adhoc-number" name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно" value={adhocNumber} disabled={inProgress} onChange={(event) => setAdhocNumber(event.target.value)} /></dd></div>}</dl>;
@@ -1591,7 +1608,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         </li>)}
       </ul>}
       {itemFields()}
-      {!kitMode && <VnaStand chain={standChain} editable={canEdit && session?.owned !== false} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} adapters={adapterChoice} onAdapter={onAdapter} />}
+      {!kitMode && <VnaStand chain={standChain} editable={canEdit && session?.owned !== false} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} adapters={adapterChoice} onAdapter={onAdapter} pairOpen={pairOpen} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
       {plan && (plan.adapter_to_measure || plan.adapter_note) && correction()}
       {picking ? <div className="vb-choose">{(session || choosing) && configurator}{!choosing && <VnaQueue onTake={(task, serial) => void takeFromQueue(task, serial)} onTakeInstrument={(id) => void takeInstrument(id)} measuredStamp={recentKey} />}{!choosing && !session && <CalibrationFacts state={state} />}</div>
         : !kitMode && !wrongCalibration && chartBand ? <VnaPlot title="КСВН" band={chartBand} norm={norm ?? batch?.norm.vswr_max ?? null} uncertainty={verdict?.uncertainty ?? plan?.uncertainty ?? null} curve={curve} earlier={earlier}

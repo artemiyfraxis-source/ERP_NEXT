@@ -1,7 +1,7 @@
 import type { ProductionInstrument } from "./api";
 import { formatDayMonth, formatNumber } from "./format";
 import { formatServerClock, serverDay, viewerDay } from "./serverTime";
-import { parseFaces, type Face } from "./vnaStandDraw";
+import { type Face, isPortSeries, mates, parseFaces, placeFixed, placeLink } from "./vnaStandDraw";
 import { verdictBig } from "./vswrLegacyBorder";
 import {
   fixtureChain, refusalText,
@@ -63,10 +63,12 @@ export interface StandCandidate extends VnaBenchIdent { id: string; number: stri
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
 export interface StandItem extends VnaBenchIdent { title: string; kind: "instrument" | "assembly" | "adhoc";
   /** Артикулы разъёмов сторон А и Б (или 1 и 2 у СИ); неизвестен — "". */
-  ends: [string, string] }
+  ends: [string, string] ; number?: string; /** Концы СИ: сторона 1, сторона 2. */ faces?: [Face, Face] | null }
 export interface StandChain {
   source: "session" | "card" | "none";
   /** Сеанса нет · калибровки нет (на портах АКМ, снимаемых переходов в тракте нет) · калибровка действует. */
+  /** Парный переход СИ с концом чужой серии; null — не нужен. */
+  pair: StandPair | null;
   stage: "closed" | "uncalibrated" | "calibrated";
   /** Стенд собран на один порт: порт 2 свободен. */
   onePort: boolean;
@@ -183,6 +185,23 @@ export const withoutAdapter = (choice: StandPortChoice | null): { without_port_a
   return ports.length ? { without_port_adapter: ports } : {};
 };
 
+/** Парный замер СИ: у него один конец SMA / 3,5 мм, другой — чужой серии. Второй переход пары навинчивают на чужой конец. */
+export interface StandPair {
+  series: string;
+  /** К какому порту смотрит чужой конец СИ; в собранной паре СИ всегда у порта 1, пара — у порта 2. */
+  side: 1 | 2;
+  /** Чужой конец СИ; карточка не читается — null. */
+  face: Face | null;
+  partner: (StandPart & { id: string; faces: [Face, Face] | null }) | null;
+  choices: (StandPart & { id: string })[];
+  /** Чужому концу не к чему подключиться: ни пары, ни перехода этой серии на порту. */
+  gap: boolean;
+  /** Что сказать: отказ сервера, пока его нет — своими словами; "" — пара собрана или не нужна. */
+  text: string;
+  /** Пара не годится — слова сервера. */
+  fault: string;
+}
+
 export interface StandInput {
   state: VnaBenchState | null | undefined;
   session: VnaBenchSession | null;
@@ -192,6 +211,8 @@ export interface StandInput {
   /** Артикулы разъёмов сторон КБ — из ЭТК задания. */
   ends?: [string, string];
   targetCard?: VnaBenchIdent | null;
+  /** Концы измеряемого СИ по карточке (сторона 1, сторона 2). */
+  itemFaces?: [Face, Face] | null;
   plan: VnaBenchPlan | null;
   fixtures: ProductionInstrument[] | null;
   suggested: { ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null;
@@ -235,6 +256,27 @@ const linkReasons = (link: VnaStandLink): StandReason[] => {
   return out;
 };
 
+/** Парный переход измеряемого СИ; null — оба конца СИ подключаются к портам сами. */
+function pairOf(input: StandInput, ports: readonly StandPort[], rows: Record<1 | 2, StandRow[]>, drawnOf: (port: 1 | 2) => StandRow[], nameOf: (id: string) => StandPart): StandPair | null {
+  const { target, plan } = input;
+  if (target?.kind !== "instrument" || !plan || !(plan.pair_series || plan.pair_choices?.length || target.pair_with)) return null;
+  const choices = (plan.pair_choices ?? []).map((one) => ({ id: one.instrument_id, number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn }));
+  const chosen = target.pair_with ? choices.find((one) => one.id === target.pair_with) ?? { id: target.pair_with, ...nameOf(target.pair_with), ...(target.pair_number ? { number: target.pair_number } : {}) } : null;
+  const at = input.itemFaces?.findIndex((one) => !isPortSeries(one)) ?? -1, face = at < 0 ? null : input.itemFaces![at];
+  const side: 1 | 2 = !chosen && at === 0 ? 1 : 2, series = plan.pair_series || face?.series || "";
+  // Чем заканчивается порт: последний стоящий переход, без переходов — плоскость калибровки.
+  const fixed = placeFixed(parseFaces(ports[side - 1].cables[0]?.text), parseFaces(ports[side - 1].permanent[0]?.text));
+  const plane = ports[side - 1].permanent.length ? fixed.adapter.outer : fixed.cable.outer;
+  const endOf = (list: StandRow[]): Face | null => list.reduce<Face | null>((before, row) => placeLink(row.faces, before, side, Boolean(row.reversed)).outer, plane);
+  const fits = (list: StandRow[]) => face ? mates(face, endOf(list)) : list.some((row) => row.faces?.some((one) => one.series === series));
+  const gap = !chosen && !fits(drawnOf(side)) && !fits(rows[side].filter((row) => row.index === null));
+  const code = plan.refusal?.code, said = plan.refusal ? refusalText(plan.refusal) : "";
+  const other = face ? `${series} ${face.male ? "розетка" : "вилка"}` : `разъём ${series}`;
+  return { series, side, face, choices, gap, fault: chosen && code === "pair_invalid" ? said : "",
+    partner: chosen && { ...chosen, faces: parseFaces(chosen.text) },
+    text: !gap ? "" : code === "no_adapter" ? said : `${face ? `Сторона ${at + 1} у ${target.number} — ${series} ${face.male ? "вилка" : "розетка"}` : `У ${target.number} один конец — ${series}`}, к порту ${face ? "она" : "он"} не подключится. Мерить нужно в паре с переходом, у которого ${other} и SMA.${choices.length ? "" : " В реестре такого перехода нет."}` };
+}
+
 /** Что стоит на портах и через что пойдёт замер: стоящее — из `state.stand`, цепочка замера — из плана. */
 export function buildStandChain(input: StandInput): StandChain {
   const { state, session, target, plan, fixtures, suggested } = input;
@@ -262,7 +304,9 @@ export function buildStandChain(input: StandInput): StandChain {
   const planned = { 1: plannedOf(1), 2: plannedOf(2) };
   // Цепочка замера известна: план есть и либо годится, либо отказ назвал переходы.
   const byPlan = Boolean(target && plan && (!plan.refusal || planned[1].length || planned[2].length));
-  const ready = byPlan && !plan?.refusal;
+  // СИ ждёт пару, а цепочки у него ещё нет: про стоящие переходы план ничего не сказал.
+  const waitsPair = target?.kind === "instrument" && Boolean(plan?.pair_series || plan?.pair_choices?.length) && !target.pair_with && !planned[1].length && !planned[2].length;
+  const ready = byPlan && !plan?.refusal && !waitsPair;
   const resourceOf = (port: 1 | 2, id: string, number: string): { warning: string; resourceNote: string } => {
     const one = plan?.resource_warnings?.find((entry) => entry.instrument_id === id && entry.port === port), text = one ? withoutNumber(one.text, number) : "";
     return one?.status === "unknown" ? { warning: "", resourceNote: text } : { warning: text, resourceNote: "" };
@@ -325,9 +369,10 @@ export function buildStandChain(input: StandInput): StandChain {
     ends: target.kind === "adhoc" ? [target.connector_a, target.connector_b] : input.ends ?? ["", ""],
     ...(target.kind === "instrument" ? { article: input.targetCard?.article || fixtures?.find((card) => card.id === target.instrument_id)?.article || "",
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
-      serial_number: target.serial_number } : {}),
+      serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null } : {}),
   } : null;
-  return { source: base.source, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
+  const pair = pairOf(input, base.ports, { 1: both[0].rows, 2: both[1].rows }, drawnOf, nameOf);
+  return { source: base.source, pair, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
 }
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
@@ -350,6 +395,7 @@ export type StandTone = "neutral" | "ok" | "warn" | "danger";
 export interface StandStatus { tone: StandTone; text: string; detail?: string }
 
 export interface StatusInput {
+  pair?: StandPair | null;
   state: VnaBenchState;
   session: VnaBenchSession | null;
   target: VnaBenchTarget | null;
@@ -400,6 +446,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (action.kind === "open") return { tone: "warn", text: "Нужна другая калибровка" };
   if (!target && input.todo) return { tone: "warn", text: "Проверьте стенд" };
   if (!target) return { tone: "neutral", text: "Стенд готов" };
+  if (input.pair?.gap && !item?.verdict?.final) return { tone: "warn", text: "Нужна пара", detail: input.pair.text };
   if (plan?.refusal) {
     // Незаполненное место — не отказ: его ещё соберут.
     return input.block?.kind === "incomplete" ? { tone: "warn", text: "Нет перехода", detail: input.block.cause } : { tone: "danger", text: "Замер невозможен", detail: refusalText(plan.refusal) };

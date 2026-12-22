@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { formatDay, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import type { StandRefusal, VnaBenchIdent, VnaStandLinkInput } from "./vnaBenchApi";
-import { placeFixed, placeLink, parseFaces, schemeColumns, turnable, type Face, type Placed } from "./vnaStandDraw";
-import type { StandCandidate, StandChain, StandPart, StandPortChoice, StandPortView, StandRow } from "./vnaStandModel";
+import { isPortSeries, placeFixed, placeLink, parseFaces, schemeColumns, turnable, type Face, type Placed } from "./vnaStandDraw";
+import type { StandCandidate, StandChain, StandPair, StandPart, StandPortChoice, StandPortView, StandRow } from "./vnaStandModel";
 import "./VnaStand.css";
 
 /* Стенд ВАЦ (вариант Б, docs/screens/vna-stand-1222/designs): тракт нарисован один раз, и он же таблица — под каждой деталью её
@@ -62,12 +62,13 @@ function Cable({ span, y, left, right, number, size }: { span: Span; y: number; 
     {x2 - x1 > tag * 0.75 && <><rect className="body" x={n(m - tag / 2)} y={n(y - size * 0.42)} width={n(tag)} height={n(size * 0.84)} rx={n(size * 0.42)} /><text x={n(m)} y={n(y)}>{number}</text></>}</g>;
 }
 /** Изделие: два конца и кабель между ними; у СИ — один корпус. Серию концов сервер не присылает: виден только пол — ответный тракту. */
-function Item({ span, y, left, right, marks, size, solid }: { span: Span; y: number; left: Face | null; right: Face | null; marks: [string, string]; size: number; solid: boolean }) {
+function Item({ span, y, left, right, marks, number, size, solid }: { span: Span; y: number; left: Face | null; right: Face | null; marks: [string, string]; number?: string; size: number; solid: boolean }) {
   const gap = Math.max(2, size * 0.1), a = span.from + gap, b = span.to - gap, x1 = a + depth(left) * size, x2 = b - depth(right) * size, q = size * 0.8;
   const drop = size * 0.98, run = size * 0.2, turn = Math.min(size * 0.7, Math.max(0, x2 - x1 - 2 * (q + run)) / 3.2);
   return <g className="part item"><Connector x={a} y={y} d={-1} face={left} size={size} /><Connector x={b} y={y} d={1} face={right} size={size} />
     {solid ? <rect className="body" x={n(x1)} y={n(y - size * 0.42)} width={n(Math.max(0, x2 - x1))} height={n(size * 0.84)} rx="2" />
       : <path className="lead" d={`M${n(x1 + q)} ${n(y)}h${n(run)}c${n(turn)} 0 ${n(turn * 0.5)} ${n(drop)} ${n(turn * 1.5)} ${n(drop)}H${n(x2 - q - run - turn * 1.5)}c${n(turn)} 0 ${n(turn * 0.5)} ${n(-drop)} ${n(turn * 1.5)} ${n(-drop)}h${n(run)}`} />}
+    {solid && number && x2 - x1 > size * 4.4 && <text x={n((x1 + x2) / 2)} y={n(y)}>{number}</text>}
     {[[x1, marks[0]], [x2 - q, marks[1]]].map(([x, mark]) => <g key={String(mark)}><rect className="body" x={n(x as number)} y={n(y - q / 2)} width={n(q)} height={n(q)} rx="2" /><text x={n((x as number) + q / 2)} y={n(y)}>{mark}</text></g>)}</g>;
 }
 
@@ -92,7 +93,7 @@ function Resource({ row, wide }: { row: StandRow; wide: boolean }) {
 /** Открытое окно: переход на порту (`row`) или место для нового. */
 interface Pick { port: 1 | 2; index: number; row: StandRow | null; replacing: boolean }
 
-export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", adapters = null, onAdapter }: {
+export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair }: {
   chain: StandChain;
   /** Управляет ли этот человек стендом: без права кнопок нет. */
   editable?: boolean;
@@ -108,6 +109,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   notice?: string;
   /** Калибровать с переходом на кабеле или без него; null — сервер выбора не даёт. */
   adapters?: StandPortChoice | null; onAdapter?: (port: 1 | 2, off: boolean) => void;
+  /** Окно выбора парного перехода открывают с места на схеме и с пульта; `onPair(null)` — без пары. */
+  pairOpen?: boolean; onPairOpen?: (open: boolean) => void; onPair?: (id: string | null) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, row: 13, nut: 22, draw: 46 });
@@ -125,7 +128,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const [parts, setParts] = useState(false);
   const calibrated = chain.stage === "calibrated";
   const one = calibrated ? chain.drawn[1] : [], two = calibrated ? chain.drawn[2] : [];
-  const columns = schemeColumns(size.width, size.row, one.length, two.length, size.nut);
+  const pair = calibrated ? chain.pair : null;
+  const columns = schemeColumns(size.width, size.row, one.length, two.length + (pair ? 1 : 0), size.nut);
   const { fold } = columns;
   const can = editable && Boolean(chain.views);
   const width = Math.max(size.width, columns.needs);
@@ -137,7 +141,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const bare = (port: 1 | 2) => known && fold < 2 && !choice?.options[port] && !chain.ports[port - 1].permanent.length;
   const fixedOf = (port: 1 | 2) => fold === 2 ? ["adapter"] : bare(port) ? ["cable"] : ["cable", "adapter"];
   const zoneOf = (port: 1 | 2) => ({ from: port === 1 ? `${fixedOf(1)[0]}1` : `${fixedOf(2).at(-1)}2`, wide: fixedOf(port).length });
-  const names = ["label", ...fixedOf(1).map((name) => `${name}1`), "plane1", ...one.map((_, index) => `a${index}`), "item", ...two.map((_, index) => `b${two.length - 1 - index}`), "plane2", ...fixedOf(2).reverse().map((name) => `${name}2`), "end"];
+  const names = ["label", ...fixedOf(1).map((name) => `${name}1`), "plane1", ...one.map((_, index) => `a${index}`), ...(pair?.side === 1 ? ["mate"] : []), "item", ...(pair?.side === 2 ? ["mate"] : []), ...two.map((_, index) => `b${two.length - 1 - index}`), "plane2", ...fixedOf(2).reverse().map((name) => `${name}2`), "end"];
   const widthOf = (name: string) => name === "item" ? 0 : name === "label" ? columns.label : name === "end" ? columns.end : name.startsWith("cable") ? columns.cable : name.startsWith("adapter") ? columns.adapter
     : name.startsWith("plane") ? columns.plane : columns.link;
   const rest = width - names.reduce((sum, name) => sum + widthOf(name), 0);
@@ -155,6 +159,11 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const against = (face: Face | null): Face | null => face && { series: "", male: !face.male, angled: false };
   const reach = (port: 1 | 2) => placed[port].at(-1)?.outer ?? planeFace(port);
   const y = size.draw * 0.46;
+  // СИ с известными концами: в паре конец SMA у порта 1, иначе сторона 1 — к порту 1.
+  const itemOwn = chain.item?.kind === "instrument" ? chain.item.faces ?? null : null, flipped = Boolean(pair?.partner && itemOwn && isPortSeries(itemOwn[1]) && !isPortSeries(itemOwn[0]));
+  const itemFaces: [Face, Face] | null = itemOwn && (flipped ? [itemOwn[1], itemOwn[0]] : itemOwn);
+  const mateFaces: [Face | null, Face | null] = pair?.partner?.faces ? isPortSeries(pair.partner.faces[0]) ? [pair.partner.faces[1], pair.partner.faces[0]] : pair.partner.faces
+    : pair ? (([foreign, port]) => pair.side === 2 ? [foreign, port] : [port, foreign])([pair.face ? { ...pair.face, male: !pair.face.male } : { series: pair.series, male: false, angled: false }, against(reach(pair.side))]) as [Face | null, Face | null] : [null, null];
 
   const cells = (name: string, values: ReactNode[], titles: (string | undefined)[] = []) => values.map((value, index) => value === null ? null
     : <div key={`${name}-${index}`} className="c" style={at(name, index + 3)} title={titles[index]}>{value}</div>);
@@ -169,7 +178,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     return [cable && (fold ? [<div key={`cn${port}`} className="ends fold-number" style={at(`cable${port}`, 1)}><b>{cable.number}</b></div>, !cable.grn && <div key={`cg${port}`} className="c fold-number tone-warn" style={at(`cable${port}`, 5)}>без ГРН</div>] : [ends(`cable${port}`, ...flip(c)), cells(`cable${port}`, own(cable))]),
       adapter && [ends(`adapter${port}`, ...flip(a)), cells(`adapter${port}`, own(adapter).map((value, index) => off(port) ? <span key={index} className="taken-off">{value}</span> : value))]];
   };
-  const long = one.length > 1 || two.length > 1, wide = !long && columns.link >= 10.5 * size.row;   // помещается ли причина словами и полоска ресурса
+  const long = Boolean(pair) || one.length > 1 || two.length > 1, wide = !long && columns.link >= 10.5 * size.row;   // помещается ли причина словами и полоска ресурса
   const linkCells = (row: StandRow, name: string, place: Placed) => {
     const words = row.reasons.map((reason) => reason.text).join("; ");
     return [<div key={`${name}-frame`} className="frame" data-state={row.state} data-fault={row.state === "unfit" || undefined} style={at(name, 1, last)} />,
@@ -187,7 +196,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
     return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
-      onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > 12.1 * size.row ? "+ Переход" : "+"}</button> : <span />; };
+      onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > 12.1 * size.row ? pair ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const unnamed = fold === 2 ? chain.ports.flatMap((port) => [...port.cables, ...port.permanent]).filter((part) => !part.grn) : [];
   const lines = (chain.views ?? []).flatMap((view) => [
@@ -197,7 +206,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     ...view.rows.filter((row) => row.warning).map((row) => `${row.number} на порту ${row.port}: ${row.warning}`)]);
   const item = chain.item;
   const roomy = rest > 140 * size.row / 13 + size.nut * 0.6 + 6;   // обе стороны изделия в одну строку
-  const marks: [string, string] = item?.kind === "instrument" ? ["1", "2"] : ["А", "Б"];
+  const marks: [string, string] = item?.kind === "instrument" ? flipped ? ["2", "1"] : ["1", "2"] : ["А", "Б"];
 
   return <section className="vb-stand" aria-label="Стенд">
     {notice && <p className="error-banner" role="alert">{notice}</p>}
@@ -223,20 +232,28 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
             {adapter && <g className={off(port) ? "taken-off" : undefined}><Adapter span={spans[`adapter${port}`]} y={y} left={pair(a)[0]} right={pair(a)[1]} number={adapter.number} size={size.nut} /></g>}</g>; })}
         {one.map((row, index) => <Adapter key={row.key} span={spans[`a${index}`]} y={y} left={placed[1][index].inner} right={placed[1][index].outer} number={row.number} sides={sideNumbers(placed[1][index], 1)} size={size.nut} state={row.state} />)}
         {two.map((row, index) => <Adapter key={row.key} span={spans[`b${index}`]} y={y} left={placed[2][index].outer} right={placed[2][index].inner} number={row.number} sides={sideNumbers(placed[2][index], 2)} size={size.nut} state={row.state} />)}
-        {item && calibrated && <Item span={spans.item} y={y} left={against(reach(1))} right={against(reach(2))} marks={marks} size={size.nut} solid={item.kind === "instrument"} />}
+        {item && calibrated && <Item span={spans.item} y={y} left={itemFaces?.[0] ?? against(reach(1))} right={itemFaces?.[1] ?? against(reach(2))} marks={marks} number={item.number} size={size.nut} solid={item.kind === "instrument"} />}
+        {pair && <Adapter span={spans.mate} y={y} left={mateFaces[0]} right={mateFaces[1]} number={pair.partner?.number ?? "?"} size={size.nut} state={pair.partner ? pair.fault ? "unfit" : "kept" : "empty"} />}
         {(!calibrated || !item) && (() => { const m = (spans.item.from + spans.item.to) / 2, w = size.nut * 6.4, x1 = m - w / 2 + depth(against(planeFace(1))) * size.nut, x2 = m + w / 2 - depth(against(planeFace(2))) * size.nut;
           return <g className="part ghost">{!calibrated && <><Connector x={m - w / 2} y={y} d={-1} face={against(planeFace(1))} size={size.nut} /><Connector x={m + w / 2} y={y} d={1} face={against(planeFace(2))} size={size.nut} /></>}
             <rect className="body" x={n(x1)} y={n(y - size.nut * 0.85)} width={n(x2 - x1)} height={n(size.nut * 1.7)} rx="4" /><text x={n(m)} y={n(y)}>{calibrated ? "Изделие или СИ" : "АКМ"}</text></g>; })()}
       </svg>
       {([1, 2] as const).map(calibratedPart)}
       {one.map((row, index) => linkCells(row, `a${index}`, placed[1][index]))}{two.map((row, index) => linkCells(row, `b${index}`, placed[2][index]))}
-      {item && calibrated ? <>{roomy && <div className="ends" style={at("item", 1)}><span>сторона {marks[0]}</span><span>сторона {marks[1]}</span></div>}
+      {item && calibrated ? <>{itemFaces ? ends("item", itemFaces[0], itemFaces[1]) : roomy && <div className="ends" style={at("item", 1)}><span>сторона {marks[0]}</span><span>сторона {marks[1]}</span></div>}
         <h3 className="visually-hidden-text">{item.title}</h3>
         {item.kind === "instrument" ? <div className="c" style={at("item", 3)}>{item.article}</div>
           : roomy ? <div className="c pair" style={at("item", 3)}>{item.ends.map((article, index) => <span key={index}>{article}</span>)}</div>
             : item.ends.map((article, index) => article && <div key={index} className="c" style={at("item", 3 + index)} title={`сторона ${marks[index]}: ${article}`}>{article}</div>)}
         {item.kind === "instrument" && [<div key="s" className="c" style={at("item", 4)}>{item.serial_number || ""}</div>, <div key="g" className="c" style={at("item", 5)}>{item.grn || ""}</div>]}</>
         : calibrated ? <div className="c middle" style={at("item", 3, 2)}>ещё не выбрано</div> : <div className="ends middle" style={at("item", 1)}><span>{acm ? `${acm}, ` : ""}к обоим портам</span></div>}
+      {pair && (pair.partner ? [<div key="mf" className="frame" data-state={pair.fault ? "unfit" : "kept"} data-fault={pair.fault || undefined} style={at("mate", 1, last)} />, ends("mate", mateFaces[0], mateFaces[1]),
+        cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />]),
+        <div key="mw" className={`c mate-word${pair.fault ? " bad" : ""}`} style={at("mate", 9)} title={pair.fault || undefined}>{pair.fault ? "не годится" : "в паре"}</div>]
+        : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
+          <div key="mw" className="mate-text" style={at("mate", 3, 7)} title={pair.text || undefined}><b>{pair.gap ? "Парный переход — выберите" : "Парный переход — если мерить в паре"}</b>
+            <span>{pair.choices.length ? `подойдут ${pair.choices.slice(0, 3).map((entry) => entry.number).join(", ")}${pair.choices.length > 3 ? ` и ещё ${pair.choices.length - 3}` : ""}` : "в реестре подходящего нет"}</span></div>])}
+      {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);
         return one && <div key={`ch${port}`} className="seg-tabs choice" data-port={port} role="group" aria-label={`Калибровка порта ${port}: переход${one.number ? ` ${one.number}` : ""}`} style={at(from, last, 1, columns)}>
@@ -248,6 +265,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     {(lines.length > 0 || unnamed.length > 0) && <div className="vb-lines">{lines.map((text) => <p key={text}>{text}</p>)}{unnamed.length > 0 && <p>ГРН не задан: {unnamed.map((part) => part.number).join(", ")}</p>}</div>}
     {/* «Идёт замер» уже сказано на лампе: вторая строка только сдвигала бы график. */}
     {locked && locked !== "Идёт замер" && can && <p className="vb-locked" role="status">{locked}</p>}
+    {pair && pairOpen && onPair && <PairWindow pair={pair} number={chain.item?.number ?? ""} locked={locked} pick={onPair} close={() => onPairOpen?.(false)} />}
     {pick && chain.views && <LinkWindow chain={chain} pick={pick} view={chain.views[pick.port - 1]} locked={locked} declare={declare} find={find} close={() => setPick(null)} />}
     {parts && <PageWindow label="Внутри калибровки" size="l" close={() => setParts(false)}><div className="panel vna-window"><div className="vna-window-head"><h2>Внутри калибровки</h2><button type="button" className="secondary" onClick={() => setParts(false)} aria-label="Закрыть">×</button></div>
       <div className="vb-list"><table><thead><tr>{["Порт", "Номер", "Что это", "Артикул", "Зав. №", "ГРН"].map((text) => <th key={text} scope="col">{text}</th>)}</tr></thead>
@@ -312,5 +330,19 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
       <tbody>{list.map((one) => <tr key={one.id}><td><b>{one.number}</b></td><td>{one.name || "—"}</td><td>{one.article || "—"}</td><td>{one.serial_number || "—"}</td><td>{one.grn || "—"}</td><td>{one.text}</td>{notes && <td>{one.note}</td>}
         <td>{one.standing ? <span className="machine-muted">{one.standing}</span> : <button type="button" className="secondary" disabled={off} aria-label={`Поставить ${one.number}`} onClick={() => put(one)}>Поставить</button>}</td></tr>)}</tbody></table></div>
       : <p className="machine-muted">{chain.item ? "Списка подходящих для этого места нет: введите или отсканируйте номер." : "Список подходящих появится, когда выбрано изделие. Сейчас введите или отсканируйте номер."}</p>}
+  </div></PageWindow>;
+}
+
+/** Парный переход: что подходит по реестру; выбор сразу меняет план, прибор ничего не делает. */
+function PairWindow({ pair, number, locked, pick, close }: { pair: StandPair; number: string; locked: string; pick: (id: string | null) => void; close: () => void }) {
+  const title = `Парный переход для ${number}`, choose = (id: string | null) => { pick(id); close(); };
+  return <PageWindow label={title} size="l" close={close}><div className="panel vna-window vb-window">
+    <div className="vna-window-head"><h2>{title}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>
+    {(pair.fault || pair.text) && <p className={pair.fault ? "error-banner" : "vb-window-what"} role={pair.fault ? "alert" : undefined}>{pair.fault || pair.text}</p>}
+    {!pair.text && !pair.fault && <p className="vb-window-what">Два перехода свинчивают по {pair.series} и меряют вместе, потом замер делят на каждый.</p>}
+    {pair.partner && <div className="vb-window-acts"><button type="button" className="secondary" disabled={Boolean(locked)} onClick={() => choose(null)}>Убрать {pair.partner.number}</button></div>}
+    <div className="vb-list"><table aria-label="Подходят в пару"><thead><tr>{["Номер", "Название", "Артикул", "Зав. №", "ГРН", "Разъёмы"].map((text) => <th key={text} scope="col">{text}</th>)}<th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
+      <tbody>{pair.choices.map((one) => <tr key={one.id}><td><b>{one.number}</b></td><td>{one.name || "—"}</td><td>{one.article || "—"}</td><td>{one.serial_number || "—"}</td><td>{one.grn || "—"}</td><td>{one.text}</td>
+        <td>{one.id === pair.partner?.id ? <span className="machine-muted">в паре</span> : <button type="button" className="secondary" disabled={Boolean(locked)} aria-label={`Взять в пару ${one.number}`} onClick={() => choose(one.id)}>Взять в пару</button>}</td></tr>)}</tbody></table></div>
   </div></PageWindow>;
 }

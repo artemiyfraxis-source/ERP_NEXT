@@ -86,7 +86,17 @@ const siPlan = { ...plan(undefined, { band_mhz: [1, 18000], norm_vswr: 1.1, norm
     fixture_suggestion: { left: [{ instrument_id: "ВО.914", reversed: false }], right: [{ instrument_id: "ВО.915", reversed: false }], choices: { left: [ff1, ff3].map((one) => ({ ...choice(one), reversed: false, measured: true })), right: [ff2, ff3].map((one) => ({ ...choice(one), reversed: false, measured: true })) } } };
 const siDone = (extra) => ({ ...done, target: si, plan: siPlan, recorded_to: "карточка ВО.935", label_instrument_id: "si-935", label_instrument_ids: ["si-935"], trace: assembly(1.06, 4870, 2200, 0).map((point) => ({ ...point, mhz: point.mhz * 3 })),
   connections: [{ no: 1, status: "passed", max_vswr: 1.06, max_mhz: 14610, measured_at: at("14:34") }], verdict: { code: "pass", worst_vswr: 1.06, worst_mhz: 14610, norm_vswr: 1.1, uncertainty: 0.02, reason: null, final: true }, ...extra });
+// СИ с концом чужой серии: меряется в паре (`plan.pair_choices`, `pair_with`)
+const tnc = { kind: "instrument", instrument_id: "si-tnc", number: "ВО.935", name: "Переход коаксиальный SMA вилка – TNC вилка", serial_number: "TST-935" };
+const mate = (number) => ({ instrument_id: number, number, name: "Переход коаксиальный", article: "TNC-SMA-FM", serial_number: `TST-${number.slice(-3)}`, grn: `FRX.26.900${number.slice(-3)}`, text: "TNC розетка – SMA вилка" });
+const pairPlan = { ...plan(undefined, { band_mhz: [1, 11000], norm_vswr: 1.15, norm_source: "паспорт изготовителя", connection_hint: "Пара ВО.935 (SMA→TNC) + ВО.972 (TNC→SMA), свинчена по TNC" }), pair_series: "TNC", pair_choices: [mate("ВО.972"), mate("ВО.973")] };
+const pairSaid = "Сторона 2 (TNC вилка) не подключится к порту 2: там 3,5 мм розетка перехода ВО.915. Подойдут парные ВО.972 и ВО.973";
+const FACES = { "si-tnc": [["SMA", "вилка"], ["TNC", "вилка"]], "si-935": [["3,5 мм", "вилка"], ["3,5 мм", "вилка"]] };
 const scenes = {
+  "pair-none": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan },
+  pair: { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
+  "pair-refusal": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, norm_vswr: 1.15, refusal: { code: "no_adapter", message: pairSaid, problems: [{ instrument_id: null, port: 2, code: "no_adapter", text: pairSaid }] } } },
+  "pair-window": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход" },
   result: { state: { session: withEarlier({ items: [...earlier, done] }), stand: both }, plan: usual, count: 3 },
   ready: { state: { session: withEarlier(), stand: both }, scan: kb, plan: usual },
   chain2: { state: { session: withEarlier(), stand: stand([good[0], near[0]], [good[1], near[1]]) }, scan: kb, plan: chainPlan },
@@ -157,7 +167,9 @@ for (const [width, height] of sizes) {
       return json(route, { targets: [], screens: [["assembly", "ОТК — кабельная сборка"], ["adapter", "ОТК — переход"], ["one_port", "Один порт"], ["engineer", "Инженер"]].map(([purpose, name]) => ({ id: purpose, name, purpose, active: true, is_default: true, version: 1 })) });
     });
     await page.route("**/api/production/vswr/tasks/**", (route) => json(route, overview(scene.count ?? 2, name === "fail")));
-    await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: [] }) : route.fallback());
+    await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: [{ id: "si-tnc", inventory_number: "ВО.935", name: tnc.name, article: "SMA-TNC-MM", serial_number: "TST-935", warehouse_grn: "FRX.26.900935", files: [] }] }) : route.fallback());
+    await page.route("**/api/production/instruments/*/rf-interfaces", (route) => { const own = FACES[decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2))];
+      return own ? json(route, { rf: { version: 1, role: "adapter", interfaces: own.map(([series, body]) => ({ series, body, center: "", impedance_ohm: 50, f_max_ghz: 18, f_confirmed: true, f_source: "" })) } }) : json(route, { detail: "нет" }, 404); });
     page.on("pageerror", (error) => { bad += 1; console.log("pageerror:", error.message); });
     page.on("response", (response) => { if (response.status() >= 400 && !scene.capture) console.log("http", response.status(), response.url().replace(BASE, "")); });
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
@@ -168,7 +180,8 @@ for (const [width, height] of sizes) {
       await page.waitForTimeout(700);
     }
     if (scene.click) { await page.locator(scene.click).click(); await page.waitForTimeout(300); }
-    if (scene.press) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.waitForTimeout(500); }
+    if (scene.then) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.getByRole("button", { name: scene.then, exact: true }).click(); await page.waitForTimeout(500); }
+    else if (scene.press) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.waitForTimeout(500); }
     await page.waitForTimeout(400);
     await page.screenshot({ path: path.join(OUT, `${name}-${width}.png`) });
     const seen = await page.evaluate(() => {

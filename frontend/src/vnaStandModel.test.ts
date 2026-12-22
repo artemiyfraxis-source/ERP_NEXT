@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
@@ -276,4 +276,27 @@ it("a device that is not ready is said before «Стенд готов»; the rea
   expect(status({ state: waiting, gate })).toEqual({ tone: "warn", text: "Прибор не готов", detail: gate });
   expect(status({ state: { ...waiting, session: null }, session: null, action: { kind: "open", label: "Открыть сеанс" }, gate })).toEqual({ tone: "warn", text: "Сеанс не открыт", detail: gate });
   expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate }).text).toBe("Нет связи с ВАЦ");
+});
+
+describe("pair of a СИ with a face of another series", () => {
+  const sma = { series: "SMA", male: true, angled: false }, tnc = { series: "TNC", male: true, angled: false };
+  const target = { kind: "instrument" as const, instrument_id: "si", number: "ВО.935", name: "Переход", serial_number: null };
+  const pairPlan = { ...plan, adapters: undefined, pair_series: "TNC", pair_choices: [{ instrument_id: "m", number: "ВО.972", name: "Переход", text: "TNC розетка – SMA вилка" }] } as VnaBenchPlan;
+  const build = (extra: Partial<Parameters<typeof buildStandChain>[0]>, two: VnaStandLink[] = []) => { const at = withStand([], two);
+    return buildStandChain({ state: at, session: at.session, target, itemTitle: "x", plan: pairPlan, fixtures: null, suggested: null, itemFaces: [sma, tnc], ...extra }).pair; };
+  it("stands at the port its foreign face looks to; nothing there mates it — a gap", () => {
+    expect(build({})).toMatchObject({ side: 2, gap: true, partner: null, series: "TNC" });
+    expect(build({ itemFaces: [tnc, sma] })).toMatchObject({ side: 1, gap: true });
+    expect(build({ itemFaces: null })).toMatchObject({ side: 2, gap: true, face: null });   // the card is not read: the series is enough
+    expect(build({ plan: { ...pairPlan, pair_choices: [] } })?.text).toContain("В реестре такого перехода нет.");
+  });
+  it("an adapter of that series on the port closes the gap; a chosen partner always stands at port 2", () => {
+    const faces = ["SMA вилка", "TNC розетка"], own = link("t1", "ВО.980", { text: "SMA вилка – TNC розетка" });
+    expect(build({}, [{ ...own, status: { ...own.status!, faces } }])).toMatchObject({ gap: false, text: "" });
+    expect(build({ target: { ...target, pair_with: "m" }, itemFaces: [tnc, sma] })).toMatchObject({ side: 2, gap: false, partner: { number: "ВО.972" } });
+  });
+  it("a refused pair says why on the partner; a СИ with SMA on both ends has no pair", () => {
+    expect(build({ target: { ...target, pair_with: "m" }, plan: { ...pairPlan, refusal: { code: "pair_invalid", message: "Не свинчиваются" } } })).toMatchObject({ gap: false, fault: "Не свинчиваются" });
+    expect(build({ plan: { ...pairPlan, pair_series: undefined, pair_choices: undefined } })).toBeNull();
+  });
 });

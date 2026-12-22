@@ -32,6 +32,9 @@ export const VnaSteps = ({ at, items }: { at: number; items: ReactNode[] }) => <
 
 /** Куда подключить изделие: сторона — деталь, на которую её навернуть, — порт. */
 export function JoinTable({ chain }: { chain: StandChain }) {
+  if (chain.pair?.partner) return <table className="vb-swap"><thead><tr><th scope="col"><span className="visually-hidden-text">порт</span></th><th scope="col">SMA-конец</th><th scope="col">к переходу</th></tr></thead>
+    <tbody>{([1, 2] as const).map((port) => <tr key={port}><th scope="row">порт {port}</th><td>{port === 1 ? chain.item?.number : chain.pair!.partner!.number}</td>
+      <td className="put">{chain.drawn[port].at(-1)?.number || chain.ports[port - 1].permanent.at(-1)?.number || chain.ports[port - 1].cables.at(-1)?.number || "—"}</td></tr>)}</tbody></table>;
   const names = chain.item?.kind === "instrument" ? ["1", "2"] : ["А", "Б"];
   const end = (port: 1 | 2) => chain.drawn[port].at(-1)?.number || chain.ports[port - 1].permanent.at(-1)?.number || chain.ports[port - 1].cables.at(-1)?.number || "—";
   return <table className="vb-swap" data-kind="join"><thead><tr><th scope="col">сторона</th><th scope="col">{([1, 2] as const).every((port) => chain.drawn[port].length || chain.ports[port - 1].permanent.length) ? "к переходу" : "к чему"}</th><th scope="col">порт</th></tr></thead>

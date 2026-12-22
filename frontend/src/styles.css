@@ -5717,7 +5717,7 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-chain { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 24px; }
 .vna-bench-chain label, .vna-bench-fmax { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
 .vna-bench-fixture { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.vna-bench-fixture select, .vna-bench-pair select { min-width: 280px; max-width: 340px; }
+.vna-bench-fixture select { min-width: 280px; max-width: 340px; }
 .vna-bench-halves { display: grid; gap: 2px; font-size: 13px; }
 .vna-bench-halves p { margin: 0; }
 .vna-bench-fmax input { width: 120px; font-variant-numeric: tabular-nums; }
