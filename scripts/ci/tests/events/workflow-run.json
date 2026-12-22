@@ -1,0 +1,13 @@
+{
+  "action": "completed",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "sender": {
+    "login": "alice",
+    "id": 1001
+  },
+  "workflow_run": {
+    "id": 1
+  }
+}
