@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Исправить позицию — рендер</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/shipping.css">
+<link rel="stylesheet" href="../../../frontend/src/productionIntake.css">
+<link rel="stylesheet" href="../../../frontend/src/intakeCardWindow.css">
+<link rel="stylesheet" href="../../../frontend/src/deliveryFields.css">
+<link rel="stylesheet" href="../../../frontend/src/itemCorrection.css">
+<style>body { min-height: 100vh; background: var(--background, #f4f6f8); } .state { display: none; } </style></head>
+<body>
+<template id="fix">
+<div class="dialog-overlay"><div class="page-window" data-size="table"><section class="panel board-window item-fix">
+  <header class="page-head"><h2>Исправить позицию · 900К.2 КБ7</h2><button class="win-x" aria-label="Закрыть окно">×</button></header>
+  <dl class="item-fix-facts"><div><dt>Акт приёмки</dt><dd>FRX.26.000009</dd></div><div><dt>Принято как</dt><dd>КБ7 · Жгут стойки питания, 7 жил</dd></div>
+    <div><dt>Осталось по акту</dt><dd>58 шт</dd></div><div><dt>Дата приёмки</dt><dd>15.12.2026</dd></div><div><dt>Принял</dt><dd>Кладовщик</dd></div></dl>
+  <div class="item-fix-form">
+    <label>На самом деле это<select><option>КБ5 · Жгут стойки питания, 5 жил</option></select></label>
+    <label>Сколько, шт<input value="58" class="ship-qty"></label>
+    <label class="item-fix-reason">Причина<input value="приняли КБ5 как КБ7"></label>
+  </div>
+  <div class="item-fix-body is-wide">
+    <div class="item-fix-part"><h3>Что изменится</h3><div class="board-table-wrap"><table class="board-table">
+      <thead><tr><th>КБ</th><th>Наименование</th><th class="num">Заказано</th><th class="num">Принято</th><th class="num">Упаковано</th><th class="num">Отгружено</th><th class="num">Разрешено упаковать</th><th>Акт приёмки</th><th class="num">В акте</th></tr></thead>
+      <tbody><tr><td class="bt-kb">КБ7</td><td class="bt-name item-fix-text">Жгут стойки питания, 7 жил</td><td class="num" data-label="Заказано">60</td><td class="num" data-label="Принято"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Упаковано"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Отгружено"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Разрешено"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td data-label="Акт приёмки">FRX.26.000009</td><td class="num" data-label="В акте"><span class="item-fix-was">58 →</span> <span class="item-fix-now">0</span></td></tr>
+      <tr><td class="bt-kb">КБ5</td><td class="bt-name item-fix-text">Жгут стойки питания, 5 жил</td><td class="num" data-label="Заказано">60</td><td class="num" data-label="Принято"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Упаковано"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Отгружено"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Разрешено"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td data-label="Акт приёмки">новый</td><td class="num" data-label="В акте"><span class="item-fix-was">0 →</span> <span class="item-fix-now">58</span></td></tr></tbody></table></div></div>
+    <div class="item-fix-part item-fix-places"><h3>Где исправить</h3><div class="board-table-wrap"><table class="board-table">
+      <thead><tr><th>Где</th><th class="num">КБ7 там, шт</th><th class="num">Исправить, шт</th><th>Станет</th></tr></thead>
+      <tbody><tr class="item-fix-group"><td class="item-fix-text" colspan="4">PL900К.2-1 · Закрыта <span class="muted">· в отправке: КБ7 60 → 2; КБ5 2 → 60</span></td></tr>
+      <tr class="item-fix-place"><td class="bt-kb">Короб 1</td><td class="num" data-label="КБ7 там, шт">2</td><td class="num" data-label="Исправить, шт"><input value="0"></td><td class="item-fix-text muted" data-label="Станет">без изменений</td></tr>
+      <tr class="item-fix-place"><td class="bt-kb">Короб 5</td><td class="num" data-label="КБ7 там, шт">15</td><td class="num" data-label="Исправить, шт"><input value="15"></td><td class="item-fix-text" data-label="Станет">КБ9 — 5, КБ5 — 15</td></tr>
+      <tr class="item-fix-place"><td class="bt-kb">Короб 6</td><td class="num" data-label="КБ7 там, шт">15</td><td class="num" data-label="Исправить, шт"><input value="15"></td><td class="item-fix-text" data-label="Станет">КБ5 — 15, КБ9 — 5</td></tr>
+      <tr class="item-fix-place"><td class="bt-kb">Короб 7</td><td class="num" data-label="КБ7 там, шт">14</td><td class="num" data-label="Исправить, шт"><input value="14"></td><td class="item-fix-text" data-label="Станет">КБ10 — 4, КБ5 — 14</td></tr>
+      <tr class="item-fix-place"><td class="bt-kb">Короб 8</td><td class="num" data-label="КБ7 там, шт">14</td><td class="num" data-label="Исправить, шт"><input value="14"></td><td class="item-fix-text" data-label="Станет">КБ5 — 14, КБ10 — 6</td></tr></tbody></table></div></div>
+    <ul class="item-fix-notes"><li>КБ7: принято останется 2 из 60 — КБ снова ждёт приёмки</li><li>PL900К.2-1: напечатанные PL и DN — с прежним составом; новая печать — уже с исправленным</li><li>УПД — вложенный файл, не меняется: проверьте его</li></ul>
+  </div>
+  <footer class="item-fix-foot"><small class="muted">КБ5 получит новый акт и ГРН. Этикетки не печатаются.</small><button class="secondary">Отмена</button><button class="primary">Исправить 58 шт: КБ7 → КБ5</button></footer>
+</section></div></div>
+</template>
+<template id="start">
+<div class="dialog-overlay"><div class="page-window" data-size="table"><section class="panel board-window item-fix">
+  <header class="page-head"><h2>Исправить позицию · 900К.2 КБ7</h2><button class="win-x" aria-label="Закрыть окно">×</button></header>
+  <dl class="item-fix-facts"><div><dt>Принято как</dt><dd>КБ7 · Жгут стойки питания, 7 жил</dd></div><div><dt>Осталось по акту</dt><dd>58 шт</dd></div><div><dt>Дата приёмки</dt><dd>15.12.2026</dd></div><div><dt>Принял</dt><dd>Кладовщик</dd></div></dl>
+  <div class="item-fix-form with-act">
+    <label class="item-fix-act">Акт приёмки<select><option>FRX.26.000009 · 58 шт · 15.12.2026</option></select></label>
+    <label>На самом деле это<select><option>выберите КБ</option></select></label>
+    <label>Сколько, шт<input value="58" class="ship-qty"></label>
+    <label class="item-fix-reason">Причина<input placeholder="например: приняли КБ5 как КБ7"></label>
+  </div>
+  <div class="empty">Выберите верную КБ — покажем, что изменится</div>
+  <footer class="item-fix-foot"><small class="muted">Верная КБ получит новый акт и ГРН. Этикетки не печатаются.</small><button class="secondary">Отмена</button><button class="primary" disabled>Исправить 58 шт</button></footer>
+</section></div></div>
+</template>
+<template id="record">
+<div class="dialog-overlay"><div class="page-window" data-size="table"><section class="panel intake-window board-window">
+  <header class="page-head board-window-head"><div><h2>900К.2 · ООО «Пример» · PL900К.2-1</h2></div></header>
+  <div class="board-positions"><div class="icw-fold-row"><button class="intake-fold">▾ Позиции (16)</button></div><div class="board-table-wrap"><table class="board-table">
+    <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th class="num">Заказано</th><th class="num">Набрано</th><th class="num">Недобор</th><th aria-label="Исправление"></th></tr></thead>
+    <tbody><tr><td class="bt-kb">КБ5</td><td data-label="Наименование">Жгут стойки питания, 5 жил</td><td data-label="ГРН">FRX.26.000001, FRX.26.000018</td><td class="num" data-label="Заказано">60 шт</td><td class="num" data-label="Набрано">60 шт</td><td class="num muted" data-label="Недобор">—</td><td class="bt-act"><button class="link-button">Исправить позицию…</button></td></tr>
+    <tr><td class="bt-kb">КБ7</td><td data-label="Наименование">Жгут стойки питания, 7 жил</td><td data-label="ГРН">FRX.26.000002</td><td class="num" data-label="Заказано">2 шт</td><td class="num" data-label="Набрано">2 шт</td><td class="num muted" data-label="Недобор">—</td><td class="bt-act"><button class="link-button">Исправить позицию…</button></td></tr></tbody></table></div></div>
+  <section class="item-fix-record"><h3>Исправления позиций</h3><div class="board-table-wrap"><table class="board-table">
+    <thead><tr><th>Исправлено</th><th class="num">Кол-во</th><th>Новый ГРН</th><th>Был ГРН</th><th>Причина</th><th>Когда</th><th>Кто</th><th aria-label="Отмена"></th></tr></thead>
+    <tbody><tr><td class="bt-kb">КБ7 → КБ5</td><td class="num" data-label="Кол-во">58 шт</td><td data-label="Новый ГРН">FRX.26.000018</td><td data-label="Был ГРН">FRX.26.000009</td><td class="item-fix-text" data-label="Причина">приняли КБ5 как КБ7</td><td data-label="Когда">22.12 14:10</td><td data-label="Кто">Руководитель</td><td class="bt-act"><button class="link-button">Отменить…</button></td></tr>
+    <tr class="is-undone"><td class="bt-kb">КБ7 → КБ6</td><td class="num" data-label="Кол-во">58 шт</td><td data-label="Новый ГРН">FRX.26.000017</td><td data-label="Был ГРН">FRX.26.000009</td><td class="item-fix-text" data-label="Причина">приняли не ту</td><td data-label="Когда">22.12 13:52</td><td data-label="Кто">Руководитель</td><td class="item-fix-text" data-label="Отмена">отменено 22.12 14:02, Руководитель: выбрали не ту КБ</td></tr></tbody></table></div></section>
+</section></div></div>
+</template>
+<template id="undo">
+<div class="dialog-overlay"><div class="page-window" data-size="l"><section class="panel board-window item-fix">
+  <header class="page-head"><h2>Отменить исправление · КБ7 → КБ5, 58 шт</h2><button class="win-x" aria-label="Закрыть окно">×</button></header>
+  <dl class="item-fix-facts"><div><dt>Исправил</dt><dd>Руководитель, 22.12 14:10</dd></div><div><dt>Причина</dt><dd>приняли КБ5 как КБ7</dd></div></dl>
+  <div class="item-fix-part"><h3>Вернётся как было</h3><div class="board-table-wrap"><table class="board-table">
+    <thead><tr><th>КБ</th><th>Наименование</th><th class="num">Заказано</th><th class="num">Принято</th><th class="num">Упаковано</th><th class="num">Отгружено</th><th class="num">Разрешено упаковать</th><th>Акт приёмки</th><th class="num">В акте</th></tr></thead>
+    <tbody><tr><td class="bt-kb">КБ7</td><td class="bt-name item-fix-text">Жгут стойки питания, 7 жил</td><td class="num" data-label="Заказано">60</td><td class="num" data-label="Принято"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Упаковано"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Отгружено"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td class="num" data-label="Разрешено"><span class="item-fix-was">2 →</span> <span class="item-fix-now">60</span></td><td data-label="Акт приёмки">FRX.26.000009</td><td class="num" data-label="В акте"><span class="item-fix-was">0 →</span> <span class="item-fix-now">58</span></td></tr>
+    <tr><td class="bt-kb">КБ5</td><td class="bt-name item-fix-text">Жгут стойки питания, 5 жил</td><td class="num" data-label="Заказано">60</td><td class="num" data-label="Принято"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Упаковано"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Отгружено"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td class="num" data-label="Разрешено"><span class="item-fix-was">60 →</span> <span class="item-fix-now">2</span></td><td data-label="Акт приёмки">FRX.26.000018</td><td class="num" data-label="В акте"><span class="item-fix-was">58 →</span> <span class="item-fix-now">0</span></td></tr></tbody></table></div></div>
+  <ul class="item-fix-notes"><li>УПД — вложенный файл, не меняется: проверьте его</li></ul>
+  <label class="item-fix-reason">Почему отменяете<input placeholder="например: выбрали не ту КБ"></label>
+  <footer class="item-fix-foot"><small class="muted">Строки, короба и ГРН PL900К.2-1 станут прежними. В акте FRX.26.000018 штук не останется.</small><button class="secondary">Не отменять</button><button class="secondary danger">Отменить исправление 58 шт</button></footer>
+</section></div></div>
+</template>
+<script>const state = new URLSearchParams(location.search).get("state") || "fix"; document.body.append(document.getElementById(state).content.cloneNode(true));</script>
+</body></html>

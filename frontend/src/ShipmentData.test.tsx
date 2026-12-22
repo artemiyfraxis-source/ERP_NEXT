@@ -109,6 +109,15 @@ describe("ShipmentDataWindow read-only mode", () => {
   });
 
   const historical = { ...shipment, status: "Закрыта", shipped_at: "2026-10-25", track_number: "TRK-42" };
+  it("отправка старше 30 дней: «Исправления позиций» говорят, как исправить; недавняя и неотгруженная — молчат", () => {
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    for (const [value, shown] of [[{ ...historical, shipped_at: day(45) }, true], [{ ...historical, shipped_at: day(3) }, false], [shipment, false]] as const) {
+      const view = render(<ShipmentDataWindow shipment={value} canEdit={false} close={() => undefined} onSaved={() => undefined} />);
+      const hint = screen.queryByText("Отправка старше 30 дней: позицию в ней исправляет руководитель командной строкой на сервере.");
+      if (shown) expect(hint).toBeInTheDocument(); else expect(hint).toBeNull();
+      view.unmount();
+    }
+  });
   it("saves only the edited recipient in the shipment head", async () => {
     const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, contact: "Петров", version: 5 } });
     const close = vi.fn();

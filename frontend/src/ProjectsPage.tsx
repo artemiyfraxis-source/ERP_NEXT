@@ -21,6 +21,11 @@ import { projectsListApi, type ProjectList } from "./projectsApi";
    номер, заказчик, сборки с тиражом и состав каждой. Список — плотная таблица (UX-проход 09.12.2026, макет manager 01);
    открытая карточка и её вкладка — в адресе (`?section=projects&project=…&tab=…`): F5 и «Назад» браузера ведут туда же. */
 
+/** Итог «Создать проект из расчёта»: что заведено и какие строки не взяты. Вне компонента — оболочка при переходе к
+ *  карточке монтирует раздел заново. */
+interface CreatedSummary { project: string; note: string; bad: boolean }
+let createdSummary: CreatedSummary | null = null;
+
 export function ProjectsPage({ principal }: { principal: Principal }) {
   const canEdit = principal.permissions.projects === "edit";
   const canRequest = principal.permissions.newrequest === "edit";
@@ -31,7 +36,16 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
     window.addEventListener("popstate", listener);
     return () => window.removeEventListener("popstate", listener);
   }, []);
-  if (place.project) return <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />;
+  const [created, setCreated] = useState(createdSummary);
+  const keepCreated = (next: CreatedSummary | null) => { createdSummary = next; setCreated(next); };
+  // Ушли с карточки — итог больше не нужен.
+  useEffect(() => { if (createdSummary && createdSummary.project !== place.project) { createdSummary = null; setCreated(null); } }, [place.project]);
+  if (place.project) return <>
+    {created?.project === place.project && <div className={created.bad ? "warning-banner" : "success-banner"} role={created.bad ? "alert" : "status"}>
+      {created.note}{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
+    </div>}
+    <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />
+  </>;
   const tab = place.list;
   // «Коммерческие» — проекты заказчиков; «Внутренние» — собственные проекты компании.
   return <>
@@ -40,16 +54,18 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
         <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => { setProjectsListTab(key); setPlace(projectsPlace()); }}>{label}</button>)}
     </div>
     {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} />
-      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} />}
+      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} created={keepCreated} />}
   </>;
 }
 
-function ProjectsHub({ canEdit, canRequest, principal }: { canEdit: boolean; canRequest: boolean; principal: Principal }) {
+function ProjectsHub({ canEdit, canRequest, principal, created }: {
+  canEdit: boolean; canRequest: boolean; principal: Principal; created: (result: CreatedSummary) => void;
+}) {
   const [list, setList] = useState<ProjectList | null>(null);
   const [error, setError] = useState("");
   const [flash] = useState<Flash | null>(takeFlash);
-  const [notice, setNotice] = useState(flash?.tone === "ok" ? flash.text : "");
-  const [warning, setWarning] = useState(flash?.tone === "warn" ? flash.text : "");
+  const [notice] = useState(flash?.tone === "ok" ? flash.text : "");
+  const [warning] = useState(flash?.tone === "warn" ? flash.text : "");
   const [creating, setCreating] = useState(false);
 
   async function load() {
@@ -63,7 +79,7 @@ function ProjectsHub({ canEdit, canRequest, principal }: { canEdit: boolean; can
       {canEdit && <div className="page-actions"><button className="primary" onClick={() => setCreating(true)}>Создать проект из расчёта</button></div>}</header>
     {creating && <CreateFromCalc canRequest={canRequest} close={() => setCreating(false)} done={(project, note, bad) => {
       setCreating(false);
-      if (bad) setWarning(note); else setNotice(note);
+      created({ project, note, bad });
       openProjectInUrl(project);
     }} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -81,12 +97,19 @@ function dateAfter(days: number) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+const PRINTER_CONSUMABLE = " — расходник маркиратора";
+
 /** Итог «Сразу создать заявки на закупку» для строки после заведения проекта. */
 function requestsNote(res: KitsetLoadResult): string {
   const made = res.requests;
   if (!made) return "";
   if (made.existing) return `заявки по проекту уже есть (${made.existing}) — новые не созданы`;
-  return `заявок на закупку ${made.created}` + (made.skipped.length ? `, без количества пропущены: ${made.skipped.join(", ")}` : "");
+  // Причина в самой строке — только у расходника маркиратора («Маркировка кабеля — расходник маркиратора, …»).
+  const printer = made.skipped.filter((text) => text.includes(PRINTER_CONSUMABLE));
+  const noQuantity = made.skipped.filter((text) => !text.includes(PRINTER_CONSUMABLE));
+  return `заявок на закупку ${made.created}`
+    + (noQuantity.length ? `, без количества пропущены: ${noQuantity.join(", ")}` : "")
+    + (printer.length ? `, расходник маркиратора не закупаем: ${printer.map((text) => text.split(PRINTER_CONSUMABLE)[0]).join(", ")}` : "");
 }
 
 function CreateFromCalc({ canRequest, close, done }: {
