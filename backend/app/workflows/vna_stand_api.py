@@ -37,6 +37,7 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
+from app.modules.production.kit_characterization_run import cable_side
 from app.modules.production.mating_infrastructure import InstrumentMatingRow, MatingRepository
 from app.modules.production.matings import RESOURCE_WAY
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
@@ -366,6 +367,30 @@ def _file_reason(adapter: Adapter) -> str:
     if not adapter.has_file:
         return "файла снятия нет"
     return f"файл снятия не годится: {adapter.file_problem}" if adapter.file_problem else ""
+
+
+# ---- which side of a like-ended adapter faces the port (22.12.2026) ------------------------------------------------------
+# Its two ends are the same connector, so mating cannot tell how it stands, and its file is not the same from both sides:
+# corrected from the wrong one, the item is off by the difference of the adapter's two reflections. Only the operator knows.
+
+def like_ended(rf: RfDetails | None) -> bool:
+    """`_symmetric` for a card of the registry."""
+    return rf is not None and len(rf.interfaces) == 2 and face_of(rf.interfaces[0]) == face_of(rf.interfaces[1])
+
+
+def declared_turns(snapshot: dict, details: dict) -> dict[tuple[int, str], bool]:
+    """{(port, card id): its `reversed`} of the like-ended links declared on the stand — what every engine corrects by.
+    Absent: not declared, or its port still waits for a confirmation of «из прошлого раза» — there the engine keeps its own
+    default (the own assembly: as measured; the КБ planner: side 1 toward the port, on both ports). `details` — {card id:
+    RF data}."""
+    return {(port, one.instrument_id): one.reversed for port, links in selectable_links(snapshot).items() for one in links
+            if like_ended(details.get(UUID(one.instrument_id)))}
+
+
+def side_to_port(rf: RfDetails | None, port: int, reversed_: bool) -> int | None:
+    """What the window says of a like-ended adapter: the side (1 — the marked one) that faces the VNA port. None — its
+    connectors tell by themselves."""
+    return cable_side(port, reversed_) if like_ended(rf) else None
 
 
 def _symmetric(adapter: Adapter) -> bool:
@@ -762,11 +787,13 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
         views = []
         for order, link in enumerate(stand["ports"][port]):
             adapter, card = adapters.get(link.instrument_id), cards.get(link.instrument_id)
-            faces = [_face(p) for p in registry.get(card.id).interfaces] if card is not None else []
+            rf = registry.get(card.id) if card is not None else None
+            faces = [_face(p) for p in rf.interfaces] if rf is not None else []
             views.append(dict(order=order, instrument_id=link.instrument_id,
                               number=card.inventory_number if card else "", name=card.name if card else "",
                               **_ident(card), text=" – ".join(_face_text(f) for f in faces if f[0]),
-                              reversed=link.reversed, source=link.source, set_at=_when(link.set_at),
+                              reversed=link.reversed, side_to_port=side_to_port(rf, port, link.reversed),
+                              source=link.source, set_at=_when(link.set_at),
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
                               status=(asdict(link_status(adapter, top, today))
                                       if adapter is not None and problem is None else None),
@@ -787,6 +814,6 @@ PORTS_REFUSED = "Стенд этого сеанса задан окном сте
 
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
-           "card_lines", "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
+           "card_lines", "declare", "declared_turns", "face_of", "like_ended", "side_to_port", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
            "PORTS_REFUSED", "StandRefused", "judge_port", "plane_for", "read_stand_stored", "port_lines", "refusal_problems", "selectable_links", "stand_json", "stand_state", "stored_links",
            "unconfirmed"]
