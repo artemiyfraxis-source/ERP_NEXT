@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ApiError, failureText, productionApi, type ProductionInstrument } from "./api";
+import { ApiError, failureText, productionApi, type InstrumentLabelForms, type ProductionInstrument } from "./api";
 import { formatNumber } from "./format";
+import { InstrumentKitTags } from "./InstrumentKitTags";
+import { formatSize } from "./markingApi";
 import { PageWindow } from "./PageWindow";
 import "./labelPrint.css";
 
@@ -20,9 +22,15 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
   const [preview, setPreview] = useState<"loading" | "ready" | "failed">("loading");
   const [queued, setQueued] = useState<number | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  // Свои этикетки прибора; null — ещё не пришли, старый сервер или ошибка: окно работает как для общей этикетки.
+  const [own, setOwn] = useState<InstrumentLabelForms | null>(null);
+  const [tab, setTab] = useState<"card" | "lid" | "tags">("card");
   const count = Number(copies) * instruments.length;
   const valid = Number.isInteger(Number(copies)) && Number(copies) >= 1 && Number(copies) <= 5;
   const first = instruments[0];
+  const firstId = first?.id;
+  const form = own?.forms.find((item) => item.form === tab);
+  const wrongRoll = form && own?.roll && (own.roll.width_mm !== form.width_mm || own.roll.height_mm !== form.height_mm);
 
   useEffect(() => {
     let active = true;
@@ -33,6 +41,18 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       .finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (bulk || !firstId) return;
+    let active = true;
+    productionApi.instrumentLabelForms(firstId).then((answer) => { if (active && Array.isArray(answer?.forms)) setOwn(answer); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [bulk, firstId]);
+
+  const choose = (next: "card" | "lid" | "tags") => {
+    if (next === tab || busy) return;
+    setTab(next); setPreview("loading"); setQueued(null); setUncertain(false); setError(""); setCopies("1");
+  };
 
   async function refreshAgent() {
     setChecking(true); setError("");
@@ -57,7 +77,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       if (!status.online) return;
       submitted = true;
       if (bulk) await productionApi.printInstrumentLabels(instruments.map((item) => item.id), Number(copies));
-      else await productionApi.printInstrumentLabel(first.id, Number(copies));
+      else await productionApi.printInstrumentLabel(first.id, Number(copies), tab === "lid" ? "lid" : "card");
       setQueued(count);
     } catch (reason) {
       if (submitted && (!(reason instanceof ApiError) || reason.status >= 500)) setUncertain(true);
@@ -70,8 +90,18 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
     <div className="panel instrument-window">
       <header className="page-head"><h2>Печать этикеток</h2><button type="button" className="secondary small" disabled={busy} onClick={requestClose}>Закрыть</button></header>
       <p>{bulk ? `Записей: ${formatNumber(instruments.length)}` : `${first?.inventory_number ?? ""} · ${first?.name ?? ""}`}</p>
+      {own && own.forms.length > 1 && <div className="seg-tabs" role="group" aria-label="Что печатать">
+        {own.forms.map((item) => <button key={item.form} type="button" className={tab === item.form ? "on" : ""} aria-pressed={tab === item.form}
+          disabled={busy} onClick={() => choose(item.form)}>{item.title}</button>)}
+        <button type="button" className={tab === "tags" ? "on" : ""} aria-pressed={tab === "tags"} disabled={busy} onClick={() => choose("tags")}>
+          Бирки мер{own.tags.length > 0 ? ` · ${formatNumber(own.tags.length)}` : ""}</button>
+      </div>}
+      {tab === "tags" && own ? <InstrumentKitTags tags={own.tags} problem={own.tags_problem} close={requestClose} /> : <>
+      {form && <p className={wrongRoll ? "warning-inline" : "muted-text"} role={wrongRoll ? "status" : undefined}>
+        {wrongRoll && own?.roll ? `Нужен рулон ${formatSize(form)} мм, а в настройках печати — ${formatSize(own.roll)} мм. Поставьте нужный рулон перед печатью.`
+          : `Рулон ${formatSize(form)} мм`}</p>}
       <div className="label-print">
-        {first && <img className="label-preview" src={productionApi.instrumentLabelUrl(first.id, first.version)}
+        {first && <img className="label-preview" key={tab} src={productionApi.instrumentLabelUrl(first.id, first.version, tab === "lid" ? "lid" : "card")}
           alt={`Предпросмотр этикетки ${first.inventory_number}`} onLoad={() => setPreview("ready")} onError={() => setPreview("failed")} />}
         {preview === "loading" && <p className="empty" role="status">Загрузка предпросмотра…</p>}
         {preview === "failed" && <div className="error-banner" role="alert">Не удалось загрузить предпросмотр этикетки</div>}
@@ -93,6 +123,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       </div>
       <p role="status">Этикеток: {formatNumber(Number.isFinite(count) ? count : 0)}</p>
       {count > 200 && <div className="error-banner" role="alert">Не более 200 этикеток за один раз</div>}
+      </>}
     </div>
   </PageWindow>;
 }

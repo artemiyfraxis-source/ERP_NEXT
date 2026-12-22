@@ -11,16 +11,22 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 import re
 
+from sqlalchemy import select
+
+from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
 from app.modules.production.instrument_passport_sheet import verification_word
 from app.modules.production.instrument_serials import article_of
 from app.modules.production.instrument_validity import due_day
 from app.modules.production.kit_characterization_run import TORQUE_PRECISION, TORQUE_SMA
 from app.modules.production.rf_interfaces import RfDetails
+from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION
+from app.modules.production.rf_kit_characterization_infrastructure import RfKitStandardRow, RfStandardCharacterizationRow
 from app.modules.production.traceability import InstrumentKind, InstrumentStatus, MeasurementInstrument
-from app.modules.warehouse.labels.instrument_kinds import ACM, KIT, LID, VNA, LidRow, form_content
-from app.modules.warehouse.labels.template import LabelContent
+from app.modules.warehouse.labels.instrument_kinds import ACM, FORM_FORMATS, FORM_TITLES, KIT, LID, VNA, LidRow, form_content
+from app.modules.warehouse.labels.template import FORMATS, LabelContent
 from app.modules.warehouse.marking_render import Geometry, Rect, render as render_tag
+from app.shared.clock import MOSCOW
 
 ROLE_FORMS = {"vna": VNA, "auto_calibration": ACM, "solt_kit": KIT, "load_kit": KIT}
 # The registry's own column («База данных» → «СИ» → «Добавить столбец»): the last day of the maker's characterization of an
@@ -59,11 +65,11 @@ KITS = {
     LOADS_DEFINITION: _SMA_MF06,
     CHARACTERIZED_DEFINITION: _SMA_MF06,
 }
+# (the word on the tag, the row of the lid sheet): the sheet names the tag's word, so a tag is matched to its row.
 MEASURES = {"SHORT": ("КЗ", "Короткое замыкание (КЗ)"), "OPEN": ("ХХ", "Холостой ход (ХХ)"),
-            "LOAD": ("Нагр.", "Согласованная нагрузка"), "THRU": ("ПЕРЕМ", "Перемычка")}
+            "LOAD": ("СН", "Согласованная нагрузка (СН)"), "THRU": ("Перем.", "Перемычка (Перем.)")}
 GENDERS = {"female": "розетка", "male": "вилка"}
-SHORT_GENDERS = {"female": "роз.", "male": "вил."}
-LETTERS = {"female": "Р", "male": "В"}
+LETTERS = {"female": "р", "male": "в"}
 
 # The wrap tag of one measure: the 10 × 60 mm self-laminating label of the marking printer ОБ.102, its printed end turned
 # along the wrap — «КЗ розетка» with 1.6 mm capitals is 13 mm long and does not fit across the 10 mm.
@@ -72,12 +78,44 @@ TAG_GEOMETRY = Geometry(width_mm=60, height_mm=10, rotation=90, zones=[Rect(x=1,
 
 
 @dataclass(frozen=True)
+class Piece:
+    kind: str
+    gender: str
+    gender2: str | None
+    f_max_ghz: float
+    mark: str = ""  # the measure's own number; "" — ERP does not know it
+
+
+@dataclass(frozen=True)
 class KitPieces:
-    """The kit's registry of measures: published generation, the day of its newest revision, marks by signature."""
+    """The kit's registry of measures: published generation, the day of its newest revision, the registered measures."""
 
     generation: int = 0
     characterized_on: date | None = None
-    marks: tuple[tuple[tuple[str, str, str | None], str], ...] = ()
+    registered: tuple[Piece, ...] = ()
+
+
+ORDER = ("SHORT", "OPEN", "LOAD", "THRU")
+
+
+def kit_measures(rf: RfDetails, pieces: KitPieces) -> tuple[Piece, ...]:
+    """What the kit consists of: its registry of measures when one is kept, else the composition the card states
+    (`kit_definition`). The count, the lid sheet and the tags all read this one list; () — the card says nothing."""
+    if pieces.registered:
+        return tuple(sorted(pieces.registered, key=lambda p: (ORDER.index(p.kind), p.gender if p.kind != "THRU" else "", p.mark)))
+    spec = KITS.get(rf.kit_definition)
+    return tuple(Piece(*piece) for piece in spec.pieces) if spec else ()
+
+
+def kit_pieces_in(session, kit_id) -> KitPieces:
+    details = session.get(RfDetailsRow, kit_id)
+    rows = session.scalars(select(RfKitStandardRow).where(RfKitStandardRow.kit_instrument_id == kit_id)).all()
+    current = [row.current_revision_id for row in rows if row.current_revision_id]
+    moments = session.scalars(select(RfStandardCharacterizationRow.created_at).where(
+        RfStandardCharacterizationRow.id.in_(current))).all() if current else []
+    days = [(moment if moment.tzinfo is None else moment.astimezone(MOSCOW)).date() for moment in moments]
+    return KitPieces(details.characterization_generation if details else 0, max(days, default=None),
+                     tuple(Piece(row.kind, row.gender, row.gender2, row.f_max_hz / 1e9, row.piece_label) for row in rows))
 
 
 @dataclass(frozen=True)
@@ -139,14 +177,14 @@ def model_of(item: MeasurementInstrument) -> str:
 
 
 def characterized_until(item: MeasurementInstrument) -> date | None:
-    """The day of the card's column; anything but a whole date is «not given» — never a guess."""
+    """The day of the card's column, ДД.ММ.ГГГГ only; anything but a whole date is «not given» — never a guess."""
     text = str(item.custom_fields.get(CHARACTERIZED_UNTIL) or "").strip()
-    for form in ("%d.%m.%Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, form).date()
-        except ValueError:
-            continue
-    return None
+    if not re.fullmatch(r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}", text):
+        return None
+    try:
+        return datetime.strptime(text, "%d.%m.%Y").date()
+    except ValueError:
+        return None
 
 
 def _barred(item: MeasurementInstrument) -> State | None:
@@ -159,18 +197,18 @@ def _barred(item: MeasurementInstrument) -> State | None:
 
 
 def vna_state(item: MeasurementInstrument, today: date) -> State:
-    if barred := _barred(item):
-        return barred
-    word = verification_word(item)
-    if not word or item.verified_at is None or item.verification_due is None:
-        return State("НЕ ДЛЯ ПРИЁМКИ", False, "В карточке нет поверки")
+    if item.status is InstrumentStatus.INACTIVE:
+        return State("НЕ ДЛЯ ПРИЁМКИ", False, "Не используется")
+    word = verification_word(item) or "Поверка"
+    if item.verification_due is None:
+        return State(f"{word.upper()} НЕ УКАЗАНА", False, "Для приёмки не применять")
     due = due_day(item.verification_due)
     if due < today:
         return State(f"{word.upper()} ИСТЕКЛА {_day(due)}", False, "Для приёмки не применять")
     done = "Аттестован" if word == "Аттестация" else "Поверен"
     number = (item.verification_number or "").strip()
     match = FIF_NUMBER.fullmatch(number)
-    return State(f"{done.upper()} ДО {_day(due)}", True, _join(f"{done} {_day(due_day(item.verified_at))}",
+    return State(f"{done.upper()} ДО {_day(due)}", True, _join(f"{done} {_day(due_day(item.verified_at))}" if item.verified_at else "",
                  f"запись ФИФ {match[1]}" if match else f"№ {number}" if number else ""))
 
 
@@ -237,11 +275,17 @@ def _kit_title(item: MeasurementInstrument, spec: KitSpec | None) -> str:
     return f"Меры {spec.model} · {_series(spec.series)}" if spec else item.name.strip()
 
 
+def _measures_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "мера"
+    return "меры" if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14) else "мер"
+
+
 def kit_content(item: MeasurementInstrument, rf: RfDetails, pieces: KitPieces, today: date, *, code: str) -> LabelContent:
-    state, spec = kit_state(item, rf, pieces, today), KITS.get(rf.kit_definition)
+    state, spec, count = kit_state(item, rf, pieces, today), KITS.get(rf.kit_definition), len(kit_measures(rf, pieces))
     ohms = {port.impedance_ohm for port in rf.interfaces} - {None}
     details = ((_join(_band(rf, spec.f_max_ghz), f"{_ghz(next(iter(ohms)))} Ом" if len(ohms) == 1 else ""),
-                f"{len(spec.pieces)} мер · состав в крышке") if spec else ("", ""))
+                f"{count} {_measures_word(count)} · состав в крышке") if spec else ("", ""))
     return form_content(KIT, item.inventory_number, state.text, fit_for_use=state.fit, code=code, model=_kit_title(item, spec),
                         serial=_serial(item, spec.serial_word if spec else "Зав. №"), details=details,
                         notes=(state.note, _sentence(_join(f"Работать при {spec.ambient}" if spec and spec.ambient else "",
@@ -251,10 +295,8 @@ def kit_content(item: MeasurementInstrument, rf: RfDetails, pieces: KitPieces, t
 def lid_content(item: MeasurementInstrument, rf: RfDetails, pieces: KitPieces, today: date) -> LabelContent:
     """The composition sheet; ValueError — the card does not say what the kit consists of."""
     spec, state = _spec(rf), kit_state(item, rf, pieces, today)
-    marks = dict(pieces.marks)
-    rows = tuple(LidRow(MEASURES[kind][1], f"{GENDERS[gender]} – {GENDERS[second]}" if second else GENDERS[gender],
-                        f"до {frequency(top)}", marks.get((kind, gender, second), ""))
-                 for kind, gender, second, top in spec.pieces)
+    rows = tuple(LidRow(MEASURES[p.kind][1], f"{GENDERS[p.gender]} – {GENDERS[p.gender2]}" if p.gender2 else GENDERS[p.gender],
+                        f"до {frequency(p.f_max_ghz)}", p.mark) for p in kit_measures(rf, pieces))
     return form_content(LID, item.inventory_number, state.text, fit_for_use=state.fit, model=_kit_title(item, spec),
                         serial=_serial(item, spec.serial_word), notes=(state.note,), rows=rows)
 
@@ -266,19 +308,73 @@ def _spec(rf: RfDetails) -> KitSpec:
     return spec
 
 
-def tag_texts(item: MeasurementInstrument, rf: RfDetails) -> tuple[str, ...]:
-    """One tag per measure: the kit's number, what it is, and the upper band where the kit's measures differ in it."""
-    spec = _spec(rf)
-    banded = len({top for *_, top in spec.pieces}) > 1
+def _tag_number(inventory_number: str, mark: str) -> str:
+    """The first line of a tag: the measure's own number, else the kit's. «903-5» of the kit «ВО.903» reads «ВО.903-5»."""
+    kit = inventory_number.strip()
+    if not mark:
+        return kit
+    prefix, dot, digits = kit.rpartition(".")
+    return f"{prefix}{dot}{mark}" if dot and mark.startswith(f"{digits}-") else mark
+
+
+def tag_texts(item: MeasurementInstrument, rf: RfDetails, pieces: KitPieces = KitPieces()) -> tuple[str, ...]:
+    """One tag per measure: its number, what it is, and the upper band where the kit's measures differ in it. The words
+    are never cut and the type size is one for all; ValueError — a number too long for the tag."""
+    _spec(rf)
+    measures = kit_measures(rf, pieces)
+    banded = len({piece.f_max_ghz for piece in measures}) > 1
     texts = []
-    for kind, gender, second, top in spec.pieces:
-        word = MEASURES[kind][0]
-        name = (f"{word} {LETTERS[gender]}–{LETTERS[second]}" if second
-                else f"{word} {(SHORT_GENDERS if kind == 'LOAD' else GENDERS)[gender]}")
-        texts.append("\n".join([item.inventory_number.strip(), name, *([f"≤ {frequency(top)}"] if banded else [])]))
+    for piece in measures:
+        ends = f"{LETTERS[piece.gender]}–{LETTERS[piece.gender2]}" if piece.gender2 else GENDERS[piece.gender]
+        texts.append("\n".join([_tag_number(item.inventory_number, piece.mark), f"{MEASURES[piece.kind][0]} {ends}",
+                                *([f"≤ {frequency(piece.f_max_ghz)}"] if banded else [])]))
     return tuple(texts)
 
 
 def tag_png(text: str) -> bytes:
     """The very raster the marking printer gets with the turned 10 × 60 profile."""
     return render_tag(text, TAG_GEOMETRY)[0]
+
+
+CARD, SHEET = "card", "lid"  # what a person asks to print: the instrument's own label, the sheet for a kit's lid
+
+
+def label_form(rf: RfDetails, asked: str = CARD) -> str | None:
+    """The built-in form of this card's label; None — the shared «instrument» label."""
+    own = ROLE_FORMS.get(rf.role)
+    if asked == SHEET:
+        if own != KIT:
+            raise ValueError("Лист состава бывает только у набора мер")
+        return LID
+    return own
+
+
+def own_content(session, item: MeasurementInstrument, rf: RfDetails, today: date, form: str, *, type_line: str,
+                code: str) -> LabelContent:
+    if form == VNA:
+        return vna_content(item, rf, today, type_line=type_line, code=code)
+    if form == ACM:
+        return acm_content(item, rf, today, vna_number=_calibrated_vna(session, item), code=code)
+    pieces = kit_pieces_in(session, item.id)
+    return lid_content(item, rf, pieces, today) if form == LID else kit_content(item, rf, pieces, today, code=code)
+
+
+def _calibrated_vna(session, item: MeasurementInstrument) -> str:
+    """The number of the VNA the АКМ is registered under («Родитель» of the card); "" — none or not a VNA."""
+    if item.parent_id is None or RfRepository(session).get(item.parent_id).role != "vna":
+        return ""
+    parent = SqlAlchemyInstrumentRepository(session).get(item.parent_id)
+    return parent.inventory_number if parent else ""
+
+
+def forms_view(item: MeasurementInstrument, rf: RfDetails) -> list[dict]:
+    """The labels this card has of its own; [] — only the shared one."""
+    own = ROLE_FORMS.get(rf.role)
+    asked = [(CARD, own)] if own else []
+    if own == KIT and rf.kit_definition in KITS:
+        asked.append((SHEET, LID))
+    result = []
+    for name, form in asked:
+        width, height = FORMATS[FORM_FORMATS[form]]
+        result.append({"form": name, "title": FORM_TITLES[form], "width_mm": width, "height_mm": height})
+    return result

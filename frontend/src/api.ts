@@ -1903,6 +1903,17 @@ export interface InstrumentFile {
   deletable?: boolean;
 }
 
+/** Своя этикетка прибора (ВАЦ, АКМ, набор мер): у остальных `forms` пуст — печатается общая. */
+export interface InstrumentLabelForm { form: "card" | "lid"; title: string; width_mm: number; height_mm: number }
+export interface InstrumentLabelForms {
+  forms: InstrumentLabelForm[];
+  /** Рулон принтера склада по настройкам печати; null — не настраивали. */
+  roll: { width_mm: number; height_mm: number } | null;
+  tags: { text: string; png_b64: string }[];
+  /** Почему бирок нет, хотя состав набора известен. */
+  tags_problem?: string;
+}
+
 export interface ProductionInstrument {
   id: string;
   legacy_unit_id?: string | null;
@@ -5182,9 +5193,12 @@ export const productionApi = {
   instruments: () => api<{ instruments: ProductionInstrument[] }>("/api/production/instruments"),
   instrumentLabelAgent: () => api<{ online: boolean; qr_link_enabled: boolean; qr_warning?: string }>("/api/production/instruments/label-agent"),
   instrumentPassportUrl: (id: string) => `/api/production/instruments/${encodeURIComponent(id)}/passport.pdf`,
-  instrumentLabelUrl: (id: string, stamp: number | string = 0) => `/api/production/instruments/${encodeURIComponent(id)}/label.png?t=${stamp}`,
-  printInstrumentLabel: (id: string, copies: number) =>
-    api<{ status: "queued"; job_ids: string[] }>(`/api/production/instruments/${encodeURIComponent(id)}/label`, { method: "POST", body: JSON.stringify({ copies }) }),
+  instrumentLabelUrl: (id: string, stamp: number | string = 0, form: InstrumentLabelForm["form"] = "card") =>
+    `/api/production/instruments/${encodeURIComponent(id)}/label.png?t=${stamp}${form === "card" ? "" : `&form=${form}`}`,
+  instrumentLabelForms: (id: string) => api<InstrumentLabelForms>(`/api/production/instruments/${encodeURIComponent(id)}/label-forms`),
+  printInstrumentLabel: (id: string, copies: number, form: InstrumentLabelForm["form"] = "card") =>
+    api<{ status: "queued"; job_ids: string[] }>(`/api/production/instruments/${encodeURIComponent(id)}/label`, {
+      method: "POST", body: JSON.stringify({ copies, ...(form === "card" ? {} : { form }) }) }),
   printInstrumentLabels: (ids: string[], copies: number) =>
     api<{ status: "queued"; job_ids: string[] }>("/api/production/instruments/labels", { method: "POST", body: JSON.stringify({ ids, copies }) }),
   assignInstrumentSerial: (id: string, version: number) =>
