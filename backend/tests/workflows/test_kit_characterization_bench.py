@@ -7,6 +7,7 @@ themselves (fixtures removed) on its 1 MHz grid, refuse what is not proven and p
 import cmath
 import math
 from collections import Counter
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -629,6 +630,27 @@ def test_a_piece_refused_for_its_fixture_has_worn_the_cable(env):
     for _ in range(2):
         assert sweep(env, view, None, male, 422)["detail"]["code"] == "no_fixture_file"
     assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == {cable1: 1}
+
+
+@pytest.mark.parametrize("subject, stood, port1, port2", [
+    ("OPEN female", False, 1, 0), ("THRU female", False, 1, 1), ("fixture", False, 1, 1), ("OPEN male", False, 1, 0),
+    ("OPEN male", True, 0, 0), ("fixture", True, 0, 0)])
+def test_a_refused_piece_wears_the_cables_as_its_sweep_would(env, subject, stood, port1, port2):
+    """The calibration is over with the piece on: the ends of the cables by the same rule as an accepted «Снять» — a fixture that stands
+    on its cable already is not put on again."""
+    view, fa = open_kit_session(env), str(env["ids"]["fa"])
+    view = sweep(env, view, fixture_networks()["fa"], {"fixture_id": fa})
+    if not stood:   # a pass takes the fixture off both cables
+        view = sweep(env, view, piece_network("THRU", "female", fixture_networks()), {"standard_id": env["pieces"][("THRU", "female")]})
+    kind, _, gender = subject.partition(" ")
+    body = {"fixture_id": fa} if kind == "fixture" else {"standard_id": env["pieces"][(kind, gender)],
+                                                         "fixtures": [{"instrument_id": fa}] if gender == "male" else []}
+    start, cables = ends(env), [(c["instrument_id"], c["end"]) for c in labels(env, view)[1]["cables"]]
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    for _ in range(2):
+        assert act(env, view, "/characterization/captures", body, 409)["detail"]["code"] == "calibration_expired"
+    now = ends(env)
+    assert [now[cable] - start[cable] for cable in cables] == [port1, port2]
 
 
 @pytest.mark.parametrize("sweep_result", ["accepted", "lost"])
