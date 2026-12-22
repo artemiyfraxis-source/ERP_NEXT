@@ -3389,6 +3389,11 @@ def _sma_and_foreign(rf: RfDetails | None) -> tuple[int, tuple[str, str]] | None
     return (sma[0], foreign) if foreign[0] and foreign[1] in ("вилка", "розетка") else None
 
 
+def _sma_face(rf: RfDetails) -> tuple[str, str]:
+    """The SMA / 3,5 мм face of a card that has exactly one (`_sma_and_foreign`)."""
+    return _face(rf.interfaces[_sma_and_foreign(rf)[0]])
+
+
 def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
     """«Парный переход (деление пары)»: the registry adapters in use (`_offered`) whose foreign face mates the item's and
     whose other face is SMA / 3,5 мм. None — the item has no face of another series (its plan stays as before)."""
@@ -4174,24 +4179,28 @@ def _plug_of(face) -> str:
     return f"{getattr(face, 'shown', face[0])} {'розетка' if face[1] == 'вилка' else 'вилка'}"
 
 
-def _gap_way(plane, face, found: list[dict], unfit: list[tuple[str, str]], partners: list[dict]) -> str:
+def _gap_way(plane, face, found: list[dict], unfit: list[tuple[str, str]], partners: list[dict],
+             others: list[dict] = ()) -> str:
     """What to do about a side that does not fit its port: put a measured adapter there; else measure a fitting one first —
     in a pair with the item, when that is how such an adapter is measured (T6); else why the fitting ones may not stand
-    there, or what the registry lacks, with the partners of a pair."""
+    there, or what the registry lacks, with the partners of a pair. `others` — the side is a chosen partner's: the partners
+    that sit on the port as it stands, the second way out."""
     def named(links):
         kinds: dict[str, list[str]] = {}
         for one in links:
             kinds.setdefault(one["text"], []).append(one["number"])
         return " или ".join(f"{text} ({', '.join(numbers)})" for text, numbers in kinds.items())
+    instead = f" или возьмите в пару переход {named(others)}" if others else ""
     if measured := [one for one in found if one["measured"]]:
-        return f"поставьте переход {named(measured)}"
+        return f"поставьте переход {named(measured)}{instead}"
     if found:
         together = {one["instrument_id"] for one in found} <= {one["instrument_id"] for one in partners}
         return (f"подходит переход {named(found)}, но файла замера у него нет: "
-                + ("измерьте изделие в паре с ним" if together else "сначала померьте его"))
+                + ("измерьте изделие в паре с ним" if together else "сначала померьте его") + instead)
     return ((f"годного перехода нет: {', '.join(f'{number} — {why}' for number, why in unfit)}" if unfit
              else f"в реестре нет перехода {_plug_of(plane)} – {_plug_of(face)}")
-            + (f"; изделие можно измерить в паре с переходом {named(partners)}" if partners else ""))
+            + (f"; изделие можно измерить в паре с переходом {named(partners)}" if partners else "")
+            + (f"; возьмите в пару переход {named(others)}" if others else ""))
 
 
 def _item_ports(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | None = None) -> list[dict]:
@@ -4230,8 +4239,12 @@ def _item_ports(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | No
         view["adapters"], unfit = closing(side, meets, face)
         # A pair is screwed together and split at its joint of another series: it never measures the SMA side.
         partners = [] if who or face[0] == "SMA" else _pair_choices(uow, row, item, item_rf) or []
+        # The partner's SMA does not reach port 2 (owner's bench 22.12.2026: «SMA вилка – TNC розетка» against a вилка):
+        # besides an adapter, another partner whose SMA sits there as it is.
+        others = [one for one in _pair_choices(uow, row, item, item_rf) or [] if _mates(meets, _sma_face(
+            details[UUID(one["instrument_id"])]))] if who and side == "right" else []
         view["reason"] = (f"{what} ({_face_text(face)}) не стыкуется с портом {port} ({on_port}, {_face_text(meets)}) — "
-                          + _gap_way(meets, face, view["adapters"], unfit, partners))
+                          + _gap_way(meets, face, view["adapters"], unfit, partners, others))
     return out
 
 

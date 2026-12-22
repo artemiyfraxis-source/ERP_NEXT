@@ -137,6 +137,34 @@ def test_the_adapter_that_closes_the_gap_is_proposed_and_measured_through(env, s
     assert item["verdict"] and "stand" not in item["plan"]   # the answer only: a stored plan is what it was
 
 
+def test_the_owners_live_pair_of_22_12_a_plug_partner_on_a_plug_port(env):  # noqa: F811
+    """Production planned it and the stand said «Готов к замеру»: ВО.311 «SMA вилка – TNC вилка» in a pair with ВО.055
+    «SMA вилка – TNC розетка», a F–F on port 1, nothing on port 2 — the partner's вилка against the вилка of СИ.007."""
+    stand = owners_bench(env)
+    second = _stand_card(env, "СИ.010", "Переход ADP1A-35F-35F", FF)
+    file_of(env, second, "СИ.010")
+    plug = adapter(env, "ВО.055", (port("SMA"), port("TNC", male=False)), NORMS["TNC"][0])
+    pair = {**stand.target, "pair_with": plug}
+    found = shown(env, pair)
+    text = ("ВО.055 (SMA вилка) не стыкуется с портом 2 (СИ.007, 3,5 мм вилка) — поставьте переход 3,5 мм розетка – 3,5 мм "
+            "розетка (СИ.010) или возьмите в пару переход SMA розетка – TNC розетка (ВО.041, ВО.042)")
+    assert refusal(found) == ("no_adapter", text) and found["stand"]["can_build"] is False
+    one, two = found["stand"]["ports"]
+    assert (one["fits"], two["fits"], two["item_face"], two["port_face"]) == (True, False, "SMA вилка", "3,5 мм вилка")
+    # On the port only what reaches it: the F–F that is still free, never a partner of the pair.
+    assert [a["number"] for a in two["adapters"]] == ["СИ.010"] and "fixture_suggestion" not in found
+    before = stored(env)
+    assert press(env, pair, expect=409)["detail"] == dict(code="no_adapter", message=text) and stored(env) == before
+    # Way out 1: the F–F on port 2.
+    assert refusal(shown(env, {**pair, "right": [dict(instrument_id=str(second))]})) is None
+    # Way out 2: the partner whose SMA is a розетка, on the very same stand.
+    clean = shown(env, {**stand.target, "pair_with": stand.closing[0]})
+    assert refusal(clean) is None and clean["stand"]["can_build"] is True and "fixture_suggestion" not in clean
+    assert clean["connection_hint"] == (
+        "Пара ВО.311 (SMA→TNC) + ВО.041 (TNC→SMA), свинчена по TNC; SMA ВО.311 — к порту 1 через СИ.008 → СИ.006, SMA ВО.041 "
+        "— к порту 2 через СИ.007")
+
+
 def test_both_sides_are_named_when_nothing_is_on_the_ports_yet(env):  # noqa: F811
     stand = owners_bench(env, measured=(True, False))
     found = shown(env, dict(kind="instrument", instrument_id=stand.item))
@@ -218,6 +246,22 @@ def test_a_wrong_adapter_on_the_side_keeps_its_own_refusal_and_the_stand_says_wh
     assert found["stand"]["can_build"] is False and found["stand"]["reason"] == (
         "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.048, SMA вилка) — поставьте переход SMA розетка – TNC "
         "розетка (ВО.041)")
+
+
+def test_the_side_meets_the_last_adapter_of_a_longer_chain(env):  # noqa: F811
+    """Two in a row on port 2: СИ.010 (3,5 мм розетка – розетка) on the port, then a SMA вилка – вилка that the TNC of the
+    item cannot reach; what is missing is looked for after the last one."""
+    stand = owners_bench(env, measured=(True, False))
+    second = _stand_card(env, "СИ.010", "Переход ADP1A-35F-35F", FF)
+    file_of(env, second, "СИ.010")
+    plugs = adapter(env, "ВО.047", (port("SMA"), port("SMA")), "mil-55339-55", measured=True)
+    chain = [dict(instrument_id=str(second)), dict(instrument_id=plugs)]
+    found = shown(env, {**stand.target, "right": chain})
+    two = found["stand"]["ports"][1]
+    assert (two["on_port"], two["port_face"], two["fits"]) == ("ВО.047", "SMA вилка", False)
+    assert [a["number"] for a in two["adapters"]] == ["ВО.041", "ВО.042"]
+    whole = shown(env, {**stand.target, "right": [*chain, dict(instrument_id=stand.closing[0], reversed=True)]})
+    assert refusal(whole) is None and whole["stand"]["ports"][1]["on_port"] == "ВО.041"
 
 
 def test_a_pair_that_does_not_reach_its_port_is_refused_too(env):  # noqa: F811
