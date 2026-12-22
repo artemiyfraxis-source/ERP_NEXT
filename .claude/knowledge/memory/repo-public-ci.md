@@ -13,5 +13,6 @@ On 10.10.2026 GitHub Actions stopped starting jobs (billing / spending limit). T
 
 **Why:** owner's call — «никто не будет заходить», nothing critical in the repo; he does not want warnings about it.
 **How to apply:** treat the repo as before — commit docs, reports and data as usual, don't lecture about publicity.
-Only real credentials (passwords, API keys, the server SSH key, Google service-account JSON) stay out of git, as they
-always did. RULES.md «Repo stays private» line updated to match. Related: [[erp-merge-gotchas]].
+Out of git: real credentials (passwords, API keys, the server SSH key, Google service-account JSON), private addresses
+(hosts, LAN/VPN IPs, server account names), staff names, production screenshots and customer data; no vulnerability
+write-ups. RULES.md «Repo stays private» line updated to match. Related: [[erp-merge-gotchas]].

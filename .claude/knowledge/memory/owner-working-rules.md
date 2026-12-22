@@ -9,9 +9,9 @@ metadata:
 ---
 
 - Global style and attribution: see global `CLAUDE.md` / `.claude/team/RULES.md`.
-- Find answers in git, the DB mirror, code and project knowledge. Decide disputed points yourself; mark «решено агентом — проверить» in `docs/migration/RUNLOG.md`.
+- Find answers in git, the DB mirror, code and project knowledge. Decide disputed points yourself; list them in the PR body «Решено агентом — проверить» (RUNLOG.md is frozen history).
 - Routing: Claude directs, Codex does the volume → [[claude-directs-codex]].
-- Standing authority: the named coordinator session (see [[multi-session-board]]) merges a PR once CI `check` is green on the exact head SHA (every job read), runs `gh workflow run update-server.yml`, then checks the changed screen on prod; worker sessions stop at «PR ready» and message it. A lone owner session with no board is its own coordinator. Migrations follow the current Alembic head; keep one head; only the coordinator assigns numbers.
+- Standing authority: the coordinator session named by the SessionStart line (`coordinator.txt`, `erp-coordinator` skill; see [[multi-session-board]]) merges a PR once CI `check` is green on the exact head SHA (every job read), runs `gh workflow run update-server.yml`, then checks the changed screen on prod; worker sessions stop at «PR ready» and message it. A lone owner session with no coordinator line merges or releases only if the user's task says so (CLAUDE.md). Migrations follow the current Alembic head; keep one head; only the coordinator assigns numbers.
 - Merge each green PR as parallel work finishes; run one server update after the last PR in the batch. An urgent production fix may ship earlier. First check `gh run list --workflow update-server.yml`; do not release during another active run.
 - Owner 25.10; 12.11 owner reconfirmed: no announce rule for the owner's releases. Shared release contract: `.claude/team/RULES.md`.
 - Merge chains: never combine head-branch deletion with a guarded merge; verify merge success before deletion.
