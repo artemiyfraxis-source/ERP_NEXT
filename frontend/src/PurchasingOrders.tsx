@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ApiError, failureText, procurementApi, type ApplyOrderDocumentInput, type ProcurementLine } from "./api";
 import { DataTable, readSaved, writeSaved, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatDayMonth } from "./format";
-import { serverDay, shopToday } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { projectLabel, useInternalProjects } from "./internalProjects";
 import { openSection, urlParam } from "./navigation";
 import { OrderBoard, dropResult, orderSumText } from "./PurchasingOrderBoard";

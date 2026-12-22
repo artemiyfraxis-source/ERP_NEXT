@@ -7,6 +7,7 @@ import { machineLink } from "./ProjectEtk";
 import { resetOpenDowntimes } from "./downtimeApi";
 import { captureQueueRefresh } from "./test/queueRefresh";
 import { etkSheetFullMode } from "./test/etkFullMode";
+import { addDays, shopToday, shopWallMoment } from "./serverTime";
 
 const principal: Principal = {
   user: {
@@ -781,8 +782,9 @@ it("groups the operator queue by plan day and hides start for a completed operat
     user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },
     roles: ["operator"], access_level: "operator", permissions: { myops: "edit" },
   };
-  const now = new Date();
-  const at = (days: number, hour: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).toISOString();
+  // «Сегодня» и «завтра» цеха — как их считает очередь, на любом ПК.
+  const today = shopToday();
+  const at = (days: number, hour: number) => new Date(shopWallMoment(addDays(today, days), hour * 60)).toISOString();
   const done: ProductionTask = { ...task, id: "70000000-0000-0000-0000-000000000009", number: "ПЗ-0009", operations: [{
     ...task.operations[0], planned_start: at(0, 9), planned_finish: at(0, 23),
     fact: { good: "10", defect: "0", processed: "10" }, state: "выполнена", mates: ["Мастер"],

@@ -4,7 +4,7 @@ import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectWindow } from "./ProjectWindow";
 import { message } from "./projectsShared";
-import { serverDay, shopToday } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { projectEditApi, type RunPreview, type RunSaved } from "./projectsApi";
 
 /* Правки карточки проекта маленькими окнами (UX-проход 09.12.2026, макет manager 06 «Изменить тираж»): было → станет,

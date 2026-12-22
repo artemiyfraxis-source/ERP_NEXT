@@ -633,7 +633,7 @@ export function absenceOver(personId: string, start: number, finish: number, abs
     && dayMoment(item.from_date, 0) < Math.max(finish, start + 1) && start < dayMoment(addDays(item.to_date, 1), 0));
 }
 
-/** Целые часы смены цеха в день — отметки шкалы «День», подписанные по часам смотрящего. */
+/** Целые часы смены цеха в день — отметки шкалы «День», подписанные по часам цеха. */
 export function shiftHours(day: string, shift: ProductionShift, timeZone?: string): Array<{ moment: number; label: string }> {
   const from = Math.ceil(minutes(shift.start) / 60);
   const to = Math.floor(minutes(shift.finish) / 60);

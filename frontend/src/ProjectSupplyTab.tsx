@@ -8,7 +8,7 @@ import { CANDIDATE_LEGEND, candidateTone, matchText } from "./stockCandidates";
 import { supplyApi, type SupplyLine } from "./supplyApi";
 import { message } from "./projectsShared";
 import { formatQty } from "./format";
-import { serverDay, shopToday } from "./serverTime";
+import { shopToday } from "./serverTime";
 import "./projectSupply.css";
 
 /* «Стадия» одним словом (владелец 12.10.2026): счётчики сверху идут в том же порядке и тех же цветах. */

@@ -14,7 +14,7 @@ import { KitsetCardView } from "./ProjectCardView";
 import { ProjectsTable } from "./ProjectsTable";
 import { ProjectWindow } from "./ProjectWindow";
 import { purposeLabel } from "./purposeLabels";
-import { addDays, serverDay, shopToday } from "./serverTime";
+import { addDays, shopToday } from "./serverTime";
 import { projectsListApi, type ProjectList } from "./projectsApi";
 
 /* «Проекты» — SUPPLYMAP erptechmap (PortalApp.html openKitsetHub / openKitsetCard). Проект заводится из расчёта:

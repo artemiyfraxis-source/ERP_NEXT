@@ -20,7 +20,7 @@ import {
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
 import { formatDateTime, formatDay } from "./format";
-import { serverDay, shopToday } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { openPrintHtml } from "./print";
 
 export type EtkStationPrintOptions = {

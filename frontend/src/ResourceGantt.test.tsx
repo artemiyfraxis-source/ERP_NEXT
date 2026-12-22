@@ -4,6 +4,7 @@ import { ApiError, type ProductionOperation, type ProductionOperator, type Produ
 import { rangeDays } from "./masterBoardModel";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 import { ResourceGantt, type ResourceGanttProps } from "./ResourceGantt";
+import { parseServerTime } from "./serverTime";
 
 const NOW = new Date("2026-12-07T14:20:00+01:00").getTime();
 const people: ProductionOperator[] = [
@@ -430,7 +431,7 @@ const shortOp = (id: string, position: number, hour: number, minutes = 20) => {
 
 describe("свободное время — только впереди (walk 17.12, Missed)", () => {
   const free = (now: string, days: string[]) => {
-    render(<ResourceGantt {...props({ tasks: [], now: new Date(now).getTime(), days })} />);
+    render(<ResourceGantt {...props({ tasks: [], now: parseServerTime(now)!.getTime(), days })} />);
     return rowOf("Петров Пётр").querySelector("small")?.textContent ?? "";
   };
   it("четверг после полудня: неделя — остаток четверга и пятница, а не 35 ч", () => {

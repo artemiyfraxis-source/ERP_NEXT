@@ -6,7 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
-import { addDays, formatServerClock, serverDay, shopToday, viewerDay } from "./serverTime";
+import { addDays, formatServerClock, shopToday, viewerDay } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
@@ -15,7 +15,7 @@ const STALE_TEXT = "План изменился — обновите предл�
 // Номер будущего задания в расчёте (backend autoplan.NEW_TASK_PREFIX): номер ПЗ дадут при применении.
 const NEW_PREFIX = "Новое · ";
 
-/** Момент плана по часам смотрящего: день, «дд.мм» и «чч:мм». */
+/** Момент плана по часам цеха: день, «дд.мм» и «чч:мм». */
 function parts(value: string) {
   const day = viewerDay(value);
   return day ? { day, short: `${day.slice(8, 10)}.${day.slice(5, 7)}`, time: formatServerClock(value) } : { day: value, short: value, time: "" };

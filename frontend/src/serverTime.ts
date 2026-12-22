@@ -54,14 +54,28 @@ export function knownZone(zone: string): boolean {
 export interface WallParts { year: number; month: number; day: number; hour: number; minute: number; second: number }
 
 /** Стенные часы момента в поясе (по умолчанию — цеха). */
+// Доска и Гант спрашивают одни и те же моменты тысячи раз за отрисовку: ответы Intl запоминаются (с потолком).
+const CACHE_LIMIT = 20_000;
+const WALL_CACHE = new Map<string, WallParts>();
+const MOMENT_CACHE = new Map<string, number>();
+function remember<T>(cache: Map<string, T>, key: string, value: T): T {
+  if (cache.size >= CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+
 export function wallParts(moment: number | Date, zone: string = SHOP_ZONE): WallParts {
+  const time = typeof moment === "number" ? moment : moment.getTime();
+  const key = `${zone}|${Math.floor(time / 1000)}`;
+  const known = WALL_CACHE.get(key);
+  if (known) return known;
   const parts: Record<string, string> = {};
-  for (const part of zoneFormat(zone).formatToParts(typeof moment === "number" ? moment : moment.getTime())) parts[part.type] = part.value;
-  return {
+  for (const part of zoneFormat(zone).formatToParts(time)) parts[part.type] = part.value;
+  return remember(WALL_CACHE, key, {
     year: Number(parts.year), month: Number(parts.month), day: Number(parts.day),
     // Старые движки без hourCycle пишут полночь как «24».
     hour: Number(parts.hour) % 24, minute: Number(parts.minute), second: Number(parts.second),
-  };
+  });
 }
 
 /** Смещение пояса от UTC в момент, мс (Берлин зимой — 3 600 000). */
@@ -75,12 +89,13 @@ export function zoneOffsetMs(moment: number, zone: string = SHOP_ZONE): number {
 export function zonedMoment(year: number, month: number, day: number, hour = 0, minute = 0, second = 0, ms = 0,
   zone: string = SHOP_ZONE): number {
   const wall = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  const key = `${zone}|${wall}`;
+  const known = MOMENT_CACHE.get(key);
+  if (known !== undefined) return known;
   const before = wall - zoneOffsetMs(wall - DAY_MS, zone);
   const after = wall - zoneOffsetMs(wall + DAY_MS, zone);
   const fits = (moment: number) => moment + zoneOffsetMs(moment, zone) === wall;
-  if (fits(before)) return before;
-  if (fits(after)) return after;
-  return before;
+  return remember(MOMENT_CACHE, key, fits(before) ? before : fits(after) ? after : before);
 }
 
 const DAY_PARTS = /^(\d{4})-(\d{2})-(\d{2})$/;

@@ -47,7 +47,7 @@ function draftProblem(draft: Draft): string {
   if (draft.password && (passwordLength < 8 || passwordLength > 128)) return "Пароль — от 8 до 128 символов";
   return "";
 }
-/** «до 14:32» — the end of a sign-in lock, by the viewer's clock. */
+/** «до 14:32» — the end of a sign-in lock, by the shop's clock. */
 const lockTime = (iso: string) => formatServerClock(iso);
 /** The lock is still on now (the list may be read a while ago). */
 const lockedNow = (user: Employee) => Boolean(user.login_locked_until && (parseServerTime(user.login_locked_until)?.getTime() ?? 0) > shopNow().getTime());

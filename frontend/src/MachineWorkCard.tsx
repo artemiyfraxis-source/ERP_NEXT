@@ -3,7 +3,7 @@ import { ApiError, failureText } from "./api";
 import { etkFailure } from "./machinesApi";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
-import { formatServerClock, formatServerMoment, serverDay, shopToday } from "./serverTime";
+import { formatServerClock, formatServerMoment, shopToday } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
 import { identityVerdict, lastRecord, lineNeeds, nextLine, plus, queueLines, setupVerdict, verdictText, verdictWord, type LineEtk, type QueueLine } from "./machineWorkModel";
@@ -35,7 +35,7 @@ const num = (value: string | number | null | undefined) => formatNumber(value, {
 const pieces = (value: string | number | null | undefined) => Math.max(0, Math.trunc(Number(value) || 0));
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);
 const titleOf = (row: MachineRow) => [row.inventory, row.name].filter(Boolean).join(" · ");
-// Times by the viewer's clock, as «Сейчас» on the same card (09.12.2026: «Сейчас 13:03» next to «Простой с 15:03»).
+// Times by the shop's clock, as «Сейчас» on the same card (09.12.2026: «Сейчас 13:03» next to «Простой с 15:03»).
 const clock = (value: string | null | undefined) => formatServerClock(value) || EMPTY;
 /** Зачистка: размеры; полная разделка — обычный режим и словами не повторяется, частичная — исключение, её видно сразу. */
 function StripCell({ value, mode }: { value: string | null; mode: string | null }) {

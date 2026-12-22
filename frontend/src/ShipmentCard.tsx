@@ -1,7 +1,7 @@
 import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
-import { serverDay, shopToday } from "./serverTime";
+import { shopToday } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";

@@ -10,9 +10,8 @@ export function pfKey(task: BoardTask, position: number, operationId?: string | 
   return operationId && !task.pending ? operationId : `${task.techcard_id ?? task.id}:${position}`;
 }
 
-const pad = (value: number) => String(value).padStart(2, "0");
 
-/** «08.12 09:00» — день.месяц и время по часам смотрящего (как плановые окна на Ганте). */
+/** «08.12 09:00» — день.месяц и время по часам цеха (как плановые окна на Ганте). */
 export function momentText(value: number): string {
   return formatServerMoment(value);
 }

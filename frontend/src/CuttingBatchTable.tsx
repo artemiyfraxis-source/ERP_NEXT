@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
 import { PageWindow } from "./PageWindow";
 import { formatNumber } from "./format";
-import { addDays, localInputMoment, serverDay, shopToday } from "./serverTime";
+import { addDays, localInputMoment, shopToday } from "./serverTime";
 import { batchItems, type CuttingAssignOptions, type CuttingGroup, type CuttingKind, type CuttingLine, type CuttingStrip } from "./cuttingGroups";
 
 const mm = (value: number | null | undefined) => value == null ? "—" : formatNumber(value);

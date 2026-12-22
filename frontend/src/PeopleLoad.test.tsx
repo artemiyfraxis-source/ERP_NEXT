@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProductionAbsence, ProductionOperator, ProductionShift, ProductionTask } from "./api";
 import { LoadLegend, PeopleLoadGrid, absenceLabel, dayPart, loadLevel, loadThresholdsText, peopleLoad, shiftCapacity } from "./PeopleLoad";
 import { BERLIN, NEW_YORK, YEKATERINBURG, inBrowserZone } from "./test/browserZone";
+import { formatServerClock } from "./serverTime";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:00", breaks: [], effective_hours: "7" };
 const busy = { id: "o1", name: "Иванов Иван", site: "ЦАР" } as unknown as ProductionOperator;
@@ -45,7 +46,7 @@ it("панель дня показывает часть операции в эт
 it("dayPart режет окно сменой дня", () => {
   const item = { start: new Date("2026-10-05T16:08:00+02:00").getTime(), finish: new Date("2026-10-06T15:57:00+02:00").getTime() } as Parameters<typeof dayPart>[0];
   const second = dayPart(item, "2026-10-06", shift);
-  expect(new Date(second.start).getHours()).toBe(9);
+  expect(formatServerClock(second.start)).toBe("09:00");
   expect(second.resumed).toBe("пн");
   expect(second.continues).toBe("");
 });
