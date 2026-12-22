@@ -7,7 +7,8 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
+// The picked site lives in the address (`?site=`, SHELL-21): without resetting it a test starts on the site the previous one picked.
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/"); });
 
 function project(overrides: Partial<WorkloadProject>): WorkloadProject {
   return {

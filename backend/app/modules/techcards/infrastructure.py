@@ -8,10 +8,14 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
+from sqlalchemy.orm.exc import StaleDataError
+
+from . import card_holds
+from .card_holds import Hold
 
 from app.shared.persistence import Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 from app.shared.advisory_lock import lock_project_run
-from app.shared.project_number import normalize_project_number
+from app.shared.project_number import digit_stem, normalize_project_number
 
 from .harness_infrastructure import (
     SqlAlchemyHarnessComponentRepository, SqlAlchemyHarnessRevisionRepository, SqlAlchemyHarnessRouteRepository,
@@ -196,6 +200,12 @@ def _sketch(row: OperationSketchRow) -> OperationSketch:
 class SqlAlchemyTechcardRepository:
     def __init__(self, session: Session):
         self.session = session
+        # The session's identity map holds rows weakly. A card read for an edit (`get`) stays referenced until the unit of work ends, so its
+        # save is an UPDATE guarded by the row version — never an INSERT of a card deleted meanwhile
+        # (test_a_build_that_read_the_card_before_the_delete_cannot_bring_it_back fails without it). Only the FIRST 16 rows
+        # of a unit of work are pinned: a loop over many cards must keep one unit of work per card (as
+        # `etk_refresh._refresh_one` does); past the bound `save` behaves as before.
+        self._read: dict[UUID, ProjectTechcardRow] = {}
 
     @staticmethod
     def _domain(row: ProjectTechcardRow) -> ProjectTechcard:
@@ -223,7 +233,26 @@ class SqlAlchemyTechcardRepository:
 
     def get(self, card_id: UUID) -> ProjectTechcard | None:
         row = self.session.get(ProjectTechcardRow, card_id)
+        if row is not None and len(self._read) < 16:
+            self._read[card_id] = row
         return self._domain(row) if row is not None else None
+
+    def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None:
+        """The card read UNDER the project lock (taken first): what the delete decides on cannot change before it ends.
+        A rename that moved the card to another project meanwhile makes it lock again."""
+        for _ in range(3):
+            project = self.session.scalar(select(ProjectTechcardRow.project).where(ProjectTechcardRow.id == card_id))
+            if project is None:
+                return None
+            lock_project_run(self.session, project)
+            row = self.session.get(ProjectTechcardRow, card_id)
+            if row is None:
+                return None
+            self.session.refresh(row)
+            if row.project == project:
+                self._read[card_id] = row
+                return self._domain(row)
+        raise StaleDataError("Проект карточки менялся во время удаления — повторите")
 
     def by_key(self, project: str, item_index: str) -> ProjectTechcard | None:
         row = self.session.scalar(
@@ -333,6 +362,64 @@ class SqlAlchemyTechcardRepository:
         ).rowcount or 0
         cards = self.session.execute(delete(ProjectTechcardRow).where(ProjectTechcardRow.id.in_(ids))).rowcount or 0
         return cards, revisions, td_issues
+
+    def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]:
+        """What of the cards' own children keeps them — revisions, ТД issues, sketches, a final assembly result (the
+        learning corpus) — in four statements for all the cards. Leftover generator / assembly DRAFTS do not hold here."""
+        from app.modules.fulfillment.domain import item_index_key
+
+        from .assembly_drafts_infrastructure import AssemblyDraftRow
+
+        ids = [card.id for card in cards]
+        have = {
+            hold: set(self.session.scalars(select(model.project_card_id).where(model.project_card_id.in_(ids))))
+            for hold, model in ((card_holds.REVISIONS, TechcardRevisionRow), (card_holds.TD_ISSUES, TdIssueRow),
+                                (card_holds.SKETCHES, OperationSketchRow))
+        }
+        stems = {digit_stem(normalize_project_number(card.project)) for card in cards}
+        final: set[tuple[str, str]] = set()
+        query = select(AssemblyDraftRow.project, AssemblyDraftRow.item_index).where(AssemblyDraftRow.status == "final")
+        if "" not in stems:
+            query = query.where(or_(*[AssemblyDraftRow.project.like(f"%{stem}%") for stem in sorted(stems)]))
+        for project, item in self.session.execute(query):
+            final.add((normalize_project_number(project), item_index_key(item)))
+        result: dict[UUID, list[Hold]] = {}
+        for card in cards:
+            holds = [hold for hold, owners in have.items() if card.id in owners]
+            if (normalize_project_number(card.project), item_index_key(card.item_index)) in final:
+                holds.append(card_holds.FINAL_ASSEMBLY)
+            result[card.id] = holds
+        return result
+
+    def _position_rows(self, model, card: ProjectTechcard, *conditions) -> list:
+        """Rows of `model` (project + item_index as text) that name this card's project and КБ, normalised."""
+        from app.modules.fulfillment.domain import item_index_key
+
+        key, wanted = normalize_project_number(card.project), item_index_key(card.item_index)
+        return [
+            row for row in self.session.scalars(select(model).where(*conditions))
+            if normalize_project_number(row.project) == key and item_index_key(row.item_index) == wanted
+        ]
+
+    def delete_card(self, card: ProjectTechcard) -> dict[str, int]:
+        """Delete one card under the project lock; the row's version guards against a concurrent writer (a build that
+        saved first makes this DELETE match no row → StaleDataError → 409). The card's leftover generator and assembly
+        drafts go with it, so a card made again for the КБ starts clean. Returns what was removed besides the card."""
+        from .assembly_drafts_infrastructure import AssemblyDraftRow
+        from .generator_drafts_infrastructure import GeneratorDraftRow
+
+        lock_project_run(self.session, card.project)
+        removed = self.session.execute(delete(ProjectTechcardRow).where(
+            ProjectTechcardRow.id == card.id, ProjectTechcardRow.version == card.version,
+        )).rowcount
+        if removed != 1:
+            raise StaleDataError("Карточка проекта изменена конкурентно")
+        generator = self._position_rows(GeneratorDraftRow, card)
+        assembly = self._position_rows(AssemblyDraftRow, card, AssemblyDraftRow.status == "draft")
+        for row in (*generator, *assembly):
+            self.session.delete(row)
+        self.session.flush()
+        return {"generator_drafts": len(generator), "assembly_drafts": len(assembly)}
 
     def revisions(self, card_id: UUID) -> list[TechcardRevision]:
         rows = self.session.scalars(

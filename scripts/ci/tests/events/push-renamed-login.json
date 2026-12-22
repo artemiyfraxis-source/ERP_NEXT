@@ -1,0 +1,13 @@
+{
+  "ref": "refs/heads/main",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "pusher": {
+    "name": "alice"
+  },
+  "sender": {
+    "login": "alice",
+    "id": 6666
+  }
+}
