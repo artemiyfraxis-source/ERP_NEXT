@@ -43,6 +43,9 @@
 .wl-bottlenecks span { color: var(--tone-danger); }
 .wl-bottlenecks.muted span { color: inherit; }
 .wl-note { font-size: 13px; }
+.wl-noetk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wl-noetk ul { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 4px; max-height: 168px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.wl-noetk li span { display: inline-block; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 
 @media (pointer: coarse) {
   .wl button { min-height: 40px; }

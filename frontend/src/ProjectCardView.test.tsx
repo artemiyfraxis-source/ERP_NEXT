@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { kitsetsApi, techcardsApi, type KitsetAssembly, type KitsetCard, type Principal, type ProjectTechcard } from "./api";
+import { ApiError, kitsetsApi, techcardsApi, type KitsetAssembly, type KitsetCard, type Principal, type ProjectTechcard } from "./api";
 import { KitsetCardView } from "./ProjectCardView";
 import { projectNowApi } from "./projectsApi";
 
@@ -68,6 +68,66 @@ describe("KitsetCardView", () => {
     expect(document.activeElement).toBe(items[items.length - 1]);
     fireEvent.keyDown(items[items.length - 1], { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  /** Отказ сервера: слово в слово то, что карточка получила заранее в `delete_refusal`. */
+  const REFUSAL = "У проекта 713К.4 есть выданные ЭТК: 2 (КБ1, КБ2) и выпуски ТД: 3, их хранят 5 лет — удалить нельзя. Вместо удаления проект закрывают: "
+    + "этап ▾ → «Отгружено», если заказ выполнен, или «Отменён» — он уходит в «Закрытые».";
+  const held: KitsetCard = { ...card, delete_holds: ["выданные ЭТК (2)", "выпуски ТД (3)"], delete_refusal: REFUSAL };
+  const openMenu = async () => fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 713К.4" }));
+
+  it("a project with issued ЭТК offers no delete: the menu row names what holds it, the window says it in the server's words", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(held);
+    const remove = vi.spyOn(kitsetsApi, "remove");
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await openMenu();
+    expect(screen.queryByRole("menuitem", { name: /Удалить проект/ })).toBeNull();
+    const row = screen.getAllByRole("menuitem").at(-1)!;
+    expect(row.textContent).toBe("Удалить нельзя — держит: выданные ЭТК (2), выпуски ТД (3)");
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog", { name: "Проект 713К.4 удалить нельзя" });
+    expect(within(dialog).getByText(REFUSAL)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Удалить/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("whoever only views the project sees neither the delete nor what holds it", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue({ ...held, calc_source: "https://docs.google.com/spreadsheets/d/x/edit" });
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit={false} canRequest={false} />);
+    await openMenu();
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Открыть расчёт"]);
+  });
+
+  it("an answer without the new fields (old server) offers the delete as before; issued meanwhile — the refusal as is, then the reason in the menu", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValueOnce(card).mockResolvedValue(held);
+    const remove = vi.spyOn(kitsetsApi, "remove").mockRejectedValue(new ApiError(REFUSAL, 409, REFUSAL));
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Удалить проект…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Удалить проект 713К.4" })).getByRole("button", { name: "Удалить проект 713К.4" }));
+    const refused = await screen.findByRole("dialog", { name: "Проект 713К.4 не удалён" });
+    expect(within(refused).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(refused).queryByText(/Проект уйдёт целиком/)).toBeNull();
+    expect(within(refused).queryByRole("button", { name: /Удалить/ })).toBeNull();
+    const close = within(refused).getByRole("button", { name: "Закрыть" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+    expect(remove).toHaveBeenCalledTimes(1);
+    await openMenu();
+    expect(await screen.findByRole("menuitem", { name: "Удалить нельзя — держит: выданные ЭТК (2), выпуски ТД (3)" })).toBeInTheDocument();
+  });
+
+  it("a failure that is not a refusal keeps the delete window and its button for another try", async () => {
+    vi.spyOn(kitsetsApi, "remove").mockRejectedValue(new ApiError("Сервер не ответил", 502, "Сервер не ответил"));
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Удалить проект…" }));
+    const dialog = screen.getByRole("dialog", { name: "Удалить проект 713К.4" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Удалить проект 713К.4" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Сервер не ответил");
+    expect(within(dialog).getByRole("button", { name: "Удалить проект 713К.4" })).toBeEnabled();
   });
 
   const forty = (patch: (n: number) => Partial<KitsetAssembly> = () => ({})): KitsetCard => ({ ...card,

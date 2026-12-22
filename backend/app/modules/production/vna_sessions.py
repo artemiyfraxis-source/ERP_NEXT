@@ -198,11 +198,15 @@ class Captured(Applied):
 
 class Aborted(Result):
     stopped: Literal[True]
-    calibration_cleared: Literal[True]
+    # Read back since agent 2.16.0 (the envelope asks for it, `read_back`): true — no calibration is active on the instrument.
+    # The stop itself never clears one; agents before 2.16.0 always say true. null — S2VNA did not answer the reading.
+    calibration_cleared: bool | None
 
 
 class Restored(Result):
     restored: Literal[True]
+    # Agent 2.16.0: the state of before the session brought its own calibration back — S2VNA reads «Кор» for one ERP never made.
+    correction_active: bool | None = None
 
 
 RESULTS = dict(prepare=Prepared, apply_profile=Applied, begin_calibration=CalibrationBegun,
@@ -340,6 +344,8 @@ def validate_result(op: str, args: dict, serial: str, raw: dict) -> tuple[dict, 
         if sum(len(data) for _, data in artifacts) > ARTIFACT_LIMIT:
             raise ValueError("Суммарный объём трасс превышает 6 МиБ")
     saved = result.model_dump(mode="json")
+    if op == "restore" and "correction_active" not in raw:
+        saved.pop("correction_active")   # an agent before 2.16.0: the receipt as it came
     if artifacts:
         saved["artifacts"] = [dict(file_name=a.file_name, traces=a.traces,
                                     sha256=hashlib.sha256(data).hexdigest()) for a, data in artifacts]

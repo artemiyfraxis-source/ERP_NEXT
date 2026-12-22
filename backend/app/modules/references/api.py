@@ -3,6 +3,8 @@ from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
 """HTTP contract for editable maps and the technology catalog."""
 
 from collections.abc import Callable
+from dataclasses import replace
+import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal, Sequence
 
@@ -10,14 +12,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.shared.clock import moscow_now
 from app.workflows.stock_article import read_stock_article
 from app.workflows.equipment_instruments import instrument_passports
 from app.shared.http_auth import (
     Principal, references_edit_principal, references_import_principal, references_maps_edit_principal,
-    references_maps_view_principal, references_view_principal, refuse_api_tokens,
+    references_maps_view_principal, references_view_principal, refuse_api_tokens, require_section,
 )
 
 from .add_rights import may_rename, refuse_moves, refuse_renames, references_add_principal
@@ -29,6 +31,10 @@ from .application import (
     replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
+from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
+from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
+from .domain import ARCHIVABLE_TABS
+from .infrastructure import BUSY_REASON, lock_busy
 from .domain import archive_key
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
@@ -65,6 +71,8 @@ from .technology import (
     wire_section,
 )
 
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/references", tags=["references"])
 
@@ -149,6 +157,9 @@ def _run(operation):
     try: return operation()
     except ReferenceValidationError as error: raise HTTPException(status_code=422, detail=str(error)) from error
     except IntegrityError as error: raise HTTPException(status_code=409, detail="Справочник изменён конкурентно") from error
+    except DBAPIError as error:  # another command holds the record (`hold`): said at once, not a hang nor a 500
+        if lock_busy(error): raise HTTPException(status_code=409, detail=BUSY_REASON) from error
+        raise
 
 
 def _maps(entries) -> dict:
@@ -259,10 +270,18 @@ def tech_operations(
             raise HTTPException(status_code=422, detail="Список «Терминалы / Наконечники» бывает только у БД.ТЕР")
         tab = ter_tab(ter_kind)
     with uow_factory() as uow:
-        records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q, limit=limit)
+        shelved = archived_record_facts(uow) if tab is None or set(tab_family(tab)) & set(ARCHIVABLE_TABS) else {}
+        # the archived records are taken out before the limit applies: a short picker search keeps its active matches
+        records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q,
+                                           limit=limit + len(shelved))
         archived = archived_operation_facts(uow) if tab == TechOperationTab.OPERATION else {}
         if archived and not include_archived:
             records = [item for item in records if archive_key(operation_code(item.fields)) not in archived]
+        # A record of a base «В архив» (L15): out of the list the pickers and the screen read, unless `include_archived`;
+        # then in, marked, and after every active row — a reader that takes the first match takes the active one.
+        archived_count = sum(1 for item in records if item.id in shelved and (not family or item.tab == tab))
+        records = ([item for item in records if item.id not in shelved][:limit]
+                   + ([item for item in records if item.id in shelved] if include_archived else []))
         metadata = uow.tech_operations.metadata()
         own = custom_columns(tab, uow) if tab is not None else []
         catalog_columns = material_columns(tab, uow) if tab in MATERIAL_CATALOG_TABS else None
@@ -298,6 +317,7 @@ def tech_operations(
         "columns": columns,
         "custom_columns": own,
         **({"removed_columns": removed} if tab in MATERIAL_CATALOG_TABS else {}),
+        **({"archived_count": archived_count} if tab in ARCHIVABLE_TABS else {}),
         "records": [{
             "id": str(item.id), "tab": item.tab.value, "display_text": item.display_text,
             "source_sheet": item.source_sheet, **({"cable_kind": item.cable_kind} if item.cable_kind else {}),
@@ -312,6 +332,7 @@ def tech_operations(
             **({"equipment_model_id": str(item.equipment_model_id)} if item.equipment_model_id else {}),
             **({"archived": True, **_archive_json(archived[archive_key(operation_code(item.fields))])}
                if archived and archive_key(operation_code(item.fields)) in archived else {}),
+            **({"archived": True, **_archive_json(shelved[item.id])} if item.id in shelved else {}),
             **extras.get(item.id, {}),
         } for item in records],
     }
@@ -325,7 +346,8 @@ def resolve_terminal_norm(
 ) -> dict:
     with uow_factory() as uow:
         metadata = uow.tech_operations.metadata()
-        records = uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=40_000)  # contacts and lugs
+        records = resolvable_records(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=40_000),  # contacts, lugs
+                                     archived_record_reasons(uow))
     if metadata is None or metadata["schema_version"] != TECH_SNAPSHOT_SCHEMA_VERSION:
         raise HTTPException(
             status_code=409,
@@ -451,6 +473,10 @@ def bases(
     with uow_factory() as uow:
         counts = uow.tech_operations.counts()
         gauges = len(uow.cable_structure.gauges())
+        shelved = set(archived_record_reasons(uow))
+        for record_tab in uow.tech_operations.tabs_of(shelved).values():  # an archived record counts in no list
+            if counts.get(record_tab):
+                counts[record_tab] -= 1
     return {
         "bases": [
             {
@@ -463,7 +489,7 @@ def bases(
         # Tab chips of «База данных»: every base (each its own table: «ter», «lug», «prov», «cab_coax»…), and the cable
         # kinds as «Кабели и провода» shows them (the coax D-table cables without a row included).
         "tabs": {tab.value: counts.get(tab, 0) for tab in TechOperationTab},
-        "cables": cable_counts(list_cables(uow_factory())),
+        "cables": cable_counts(row for row in list_cables(uow_factory()) if not _shelved_row(row, shelved)),
         "gauges": gauges,
     }
 
@@ -572,10 +598,15 @@ def _cable_json(row: CableRow, catalog: CableCatalog | None = None, cells: dict[
     return result
 
 
+def _shelved_row(row: CableRow, shelved) -> bool:
+    return row.record is not None and row.record.id in shelved
+
+
 @router.get("/cables")
 def cables(
     _principal: Annotated[Principal, Depends(references_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+    include_archived: bool = False,
 ) -> dict:
     """«Кабели и провода»: БД.ПРОВ rows in the list each stores — коаксиальные / монтажные / многожильные; each list has
     its own columns (`columns_by_kind`: the list's, then the owner's of it; `custom_columns_by_kind` — the owner's;
@@ -587,12 +618,24 @@ def cables(
     мм²» with the number of wires on each size. `connector_cells` — every coax row's connectors once (id → cells),
     the rows name theirs in `connector_ids`."""
     catalog = cable_catalog(uow_factory())
+    with uow_factory() as uow:
+        shelved = archived_record_facts(uow)
+    # «В архив» (L15): an archived cable leaves the lists unless `include_archived` (then marked, after the active rows);
+    # an archived connector leaves «Совместимые разъёмы».
+    catalog = replace(catalog, connectors={key: [item for item in items if item.id not in shelved]
+                                           for key, items in catalog.connectors.items()})
+    active = [row for row in catalog.rows if not _shelved_row(row, shelved)]
+    archived_rows = [row for row in catalog.rows if _shelved_row(row, shelved)]
     cells: dict[str, dict] = {}
-    rows = [_cable_json(row, catalog, cells) for row in catalog.rows]
+    rows = [_cable_json(row, catalog, cells) for row in active]
+    if include_archived:
+        rows += [{**_cable_json(row, catalog, cells), "archived": True, **_archive_json(shelved[row.record.id])}
+                 for row in archived_rows]
     return {"columns": list(BASE_COLUMNS[TechOperationTab.WIRE]) + catalog.columns, "custom_columns": catalog.columns,
             "columns_by_kind": catalog.columns_by_kind, "custom_columns_by_kind": catalog.custom_by_kind,
             "removed_columns_by_kind": catalog.removed_by_kind,
-            "counts": cable_counts(catalog.rows),
+            "counts": cable_counts(active),
+            "archived_counts": cable_counts(archived_rows),
             "rows": rows,
             "connector_cells": cells,
             "gauges": [_gauge_json(gauge, catalog.usage.get(gauge.id, 0)) for gauge in catalog.gauges]}
@@ -1162,6 +1205,109 @@ def delete_material_record(
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Запись связана с другими документами") from error
     return {"id": str(record.id)}
+
+
+# «В архив» / «Вернуть из архива» of a mistaken record and «Где используется» before it (owner 21.12.2026 via L15):
+# «Справочник» on edit; «добавлять» (`erprefadd`) does not; no scope is named — an API token never passes.
+references_archive_principal = require_section(
+    "erpref", "edit", detail="Переносить записи в архив и возвращать их может только редактор справочника.",
+)
+
+
+class BroughtCell(BaseModel):
+    field: str = Field(max_length=255)
+    old: str = Field(default="", max_length=20_000)
+    new: str = Field(default="", max_length=20_000)
+
+
+class RecordArchiveBody(BaseModel):
+    reason: str = Field(default="", max_length=1_000)  # required; its limit is checked with a Russian message inside
+    # «Вернуть из архива»: the cells the window showed as brought up to date (`/return-plan`); any other plan — 409
+    brought: list[BroughtCell] | None = Field(default=None, max_length=500)
+
+
+def _archive_record(record_id: UUID, body: RecordArchiveBody, principal: Principal, now: datetime, uow_factory,
+                    archive: bool) -> dict:
+    command = RecordArchiveCommand(
+        record_id=record_id, reason=body.reason, actor=principal.actor, now=now, archive=archive,
+        brought=None if body.brought is None else tuple((cell.field, cell.old, cell.new) for cell in body.brought))
+    try:
+        return _run_edit(lambda: set_record_archived(command, uow_factory()))
+    except RecordArchiveConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/tech-operations/{record_id}/archive")
+def archive_record(
+    record_id: UUID,
+    body: RecordArchiveBody,
+    principal: Annotated[Principal, Depends(references_archive_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«В архив»: the record leaves the lists and pickers; nothing is deleted, whatever names it keeps resolving it. The
+    reason is required. 409 — it is already archived."""
+    return _archive_record(record_id, body, principal, now, uow_factory, True)
+
+
+@router.post("/tech-operations/{record_id}/unarchive")
+def unarchive_record(
+    record_id: UUID,
+    body: RecordArchiveBody,
+    principal: Annotated[Principal, Depends(references_archive_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«Вернуть из архива» (the reason is required). 409 — it is not in the archive any more."""
+    return _archive_record(record_id, body, principal, now, uow_factory, False)
+
+
+@router.get("/tech-operations/{record_id}/usage")
+def record_usage(
+    record_id: UUID,
+    _principal: Annotated[Principal, Depends(references_archive_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«Где используется» — information for the «В архив» window, never a gate: the first places by name, how many in
+    all, and whether the search finished (`complete`; a search over ~2 s or a failure says so — archiving is safe
+    either way). Read-only, no lock. Asked apart from `/reissue`, so it never waits on it."""
+    from app.workflows.reference_usage import record_usage as find_usage
+    return _run_edit(lambda: find_usage(record_id, uow_factory))
+
+
+@router.get("/tech-operations/{record_id}/return-plan")
+def record_return_plan(
+    record_id: UUID,
+    _principal: Annotated[Principal, Depends(references_archive_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """The cells «Вернуть из архива» brings up to date from an active row of the same mark / article (field, old, new):
+    the window shows them and sends them back, `/unarchive` writes exactly these. Quick — it reads one base and never
+    waits for the check of the issued ETKs (`/reissue`). An active record brings nothing."""
+    with uow_factory() as uow:
+        open_tables(uow)
+        record = uow.tech_operations.get(record_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Запись справочника не найдена")
+        archived = set(archived_record_reasons(uow))
+        plan = bring_up_to_date_plan(record, uow, archived - {record_id}) if record_id in archived else ()
+    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
+
+
+@router.get("/tech-operations/{record_id}/reissue")
+def record_reissue(
+    record_id: UUID,
+    request: Request,
+    _principal: Annotated[Principal, Depends(references_archive_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """What «В архив» / «Вернуть из архива» changes in the issued ETKs, said before the action: the cards that get a new
+    revision (`cards`; `checked` of `total` evaluated within the time budget, `more` not), the active twin they move to
+    and whether revisions are automatic (`auto`) — `etk_refresh.reissue_preview`; `touches` False — nothing a card reads
+    changes, no card had to be checked; `failed` — the ETKs could not be read."""
+    from app.workflows.etk_refresh import reissue_preview
+    techcards = getattr(request.app.state, "techcards_uow_factory", None)
+    return _run_edit(lambda: reissue_preview(record_id, uow_factory, techcards if callable(techcards) else None))
 
 
 @router.get("/tech-operations/crimp-codes")

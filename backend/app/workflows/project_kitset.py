@@ -55,6 +55,7 @@ from app.workflows.item_names import ReferenceNames, StockNames, reference_recor
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.qc_pieces import BoxJournal
 from app.modules.production.traceability import ProductionBox
 from app.modules.production.plan import (
     kit_stage_key,
@@ -136,6 +137,7 @@ from app.modules.shipping.application import (
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
+from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
@@ -959,6 +961,8 @@ class KitsetFacts:
     # Production boxes and the ids of the boxes ОТК inspected: the ladder's «Готово» / «ОТК» stages.
     boxes: tuple[ProductionBox, ...] = ()
     inspected: frozenset[UUID] = frozenset()
+    # Брак коробки ОТК (`qc_pieces.BoxJournal`): коробки R / C и должное по браку — для штук «Готово» / «ОТК».
+    box_journal: BoxJournal = BoxJournal()
     # Ids of the tasks with a work session: the ladder's «В работе».
     worked: frozenset[UUID] = frozenset()
     # КБ runs (kit_stage_key → pieces, `issued_runs`): «Готово» / «ОТК» only once the whole run is made.
@@ -967,15 +971,17 @@ class KitsetFacts:
     kitsets: tuple[Kitset, ...] = ()
 
 
-def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID]]:
-    """Boxes, ОТК-inspected box ids and ids of ``tasks`` someone worked on (the ladder's «В работе») through the
-    production unit of work; a store without them reads empty."""
+def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID], BoxJournal]:
+    """Boxes, ОТК-inspected box ids, ids of ``tasks`` someone worked on (the ladder's «В работе») and the box-reject
+    journal's boxes (`qc_pieces.BoxJournal`) through the production unit of work; a store without them reads empty."""
     boxes, qc = getattr(uow, "boxes", None), getattr(uow, "qc", None)
     worked_of = getattr(getattr(uow, "production", None), "worked", None)
     worked = frozenset(worked_of([task.id for task in tasks])) if callable(worked_of) and tasks else frozenset()
     if boxes is None or qc is None:
-        return (), frozenset(), worked
-    return tuple(boxes.list(limit=100_000)), frozenset(qc.inspected_box_ids()), worked
+        return (), frozenset(), worked, BoxJournal()
+    inspected = frozenset(qc.inspected_box_ids())
+    # Журнал брака коробки пишет только приёмка ОТК: нет проверок — читать нечего.
+    return tuple(boxes.list(limit=100_000)), inspected, worked, qc.box_journal() if inspected else BoxJournal()
 
 
 def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) -> KitsetFacts:
@@ -990,7 +996,8 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         listed = tuple(uow.production.list(limit=10_000))
         return listed, tuple(uow.plan_events.list_with_latest_progress()), tuple(uow.plan_projects.list()), _qc_facts(uow, listed)
 
-    tasks, events, projects, (boxes, inspected, worked) = read(production, read_production, ((), (), (), ((), frozenset(), frozenset())))
+    tasks, events, projects, (boxes, inspected, worked, box_journal) = read(
+        production, read_production, ((), (), (), ((), frozenset(), frozenset(), BoxJournal())))
     cards, kitsets = read(techcards, lambda uow: (
         tuple(uow.techcards.list()), tuple(uow.kitsets.list()) if hasattr(uow, "kitsets") else (),
     ), ((), ()))
@@ -1003,6 +1010,7 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, kitsets),
         kitsets=kitsets,
@@ -1032,10 +1040,11 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         boxes = tuple(uow.boxes.for_tasks(ids)) if ids else ()
         own = {box.id for box in boxes}
         inspected = frozenset(box_id for box_id in uow.qc.inspected_box_ids() if box_id in own) if own else frozenset()
-        return tasks, events, projects, boxes, inspected, worked
+        box_journal = uow.qc.box_journal() if own else BoxJournal()
+        return tasks, events, projects, boxes, inspected, worked, box_journal
 
-    tasks, events, projects, boxes, inspected, worked = read(
-        production, read_production, ((), (), (), (), frozenset(), frozenset()),
+    tasks, events, projects, boxes, inspected, worked, box_journal = read(
+        production, read_production, ((), (), (), (), frozenset(), frozenset(), BoxJournal()),
     )
     cards = read(techcards, lambda uow: tuple(uow.techcards.for_project(project)))
     return KitsetFacts(
@@ -1047,6 +1056,7 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, (kitset,)),
         kitsets=(kitset,),
@@ -1060,6 +1070,7 @@ def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
     stage_facts, marks = kit_stage_facts(
         cards=facts.cards, tasks=facts.tasks, fulfillment=facts.fulfillment, goods=facts.goods, marks=raw,
         boxes=facts.boxes, inspected=facts.inspected, worked=facts.worked, runs=facts.runs,
+        box_journal=facts.box_journal,
     )
     marks = {key: replace(mark, skipped=raw[key].skipped) if key in raw else mark for key, mark in marks.items()}
     return stage_facts, marks
@@ -2119,6 +2130,11 @@ def issue_from_kitset(
 # ── Удаление проекта каскадом (tcKitsetDelete) ──────────────────────────
 
 
+class KitsetHeld(KitsetValidationError):
+    """The project has issued documents (ETKs, ТД kits): nobody deletes it. The text is what the screen shows, word for
+    word."""
+
+
 def delete_kitset(
     project: str, actor: Actor, now: datetime,
     techcards_uow: Callable[[], TechcardsUnitOfWork],
@@ -2128,31 +2144,33 @@ def delete_kitset(
     requests_uow: Callable[[], RequestsUnitOfWork] | None = None,
     procurement_uow: Callable[[], ProcurementUnitOfWork] | None = None,
 ) -> dict[str, Any]:
-    """The card goes everywhere at once: composition and spec, the registry row, issued techcards with their
-    revisions, finished-goods rows without movement, and the project's tails that never moved
+    """The card goes everywhere at once: composition and spec, the registry row, techcards that were never issued,
+    finished-goods rows without movement, and the project's tails that never moved
     (`purge_project_tails`: the project's whole journal in the production plan — blockers, deadlines, «Проверка ТК»,
     «Отметка плана», so a project created again under the number starts clean; tasks without work, kit requests
     without issue, purchase requests with their procurement lines while nothing was ordered, invoiced or paid).
     Anything with movement stays and is named in ``tails.kept``; ``journal.deleted`` counts the removed journal
     rows. КД stays too, as in
     `tcKitsetDelete`: its register rows (with the files) outlive the card and show up again when the project is
-    loaded from the calculation anew."""
+    loaded from the calculation anew.
+    A project with an issued ETK or a ТД kit past its draft is not deleted at all (`KitsetHeld`, owner's retention rule:
+    techcards and documentation are kept five years) — it is closed by its stage instead; nothing is written then."""
     project = str(project or "").strip()
     if not project:
         raise KitsetValidationError("Не указан номер проекта")
     with techcards_uow() as uow:
+        # The project lock before anything is read: «Выдать ЭТК» takes the same one to save the card, so an issue is
+        # either seen by the check below or comes after the delete and finds no card.
+        lock_project_run(uow.session, project)
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+        holds = uow.techcards.project_holds(kitset.project)
+        if holds:
+            raise KitsetHeld(project_refusal(kitset.project, holds))
         lines = kitset.lines
         uow.kitsets.delete(kitset.project)
-        canon = project_key(kitset.project)
-        cards = revisions = td_issues = 0
-        for name in {card.project for card in uow.techcards.list() if project_key(card.project) == canon}:
-            dropped = uow.techcards.delete_project(name)
-            cards += dropped[0]
-            revisions += dropped[1]
-            td_issues += dropped[2]
+        cards, td_issues = uow.techcards.delete_project(kitset.project)
         _audit(uow, kitset.project, "techcards.kitset_deleted", actor, now, {
             "lines": str(lines), "cards": str(cards),
         })
@@ -2188,7 +2206,8 @@ def delete_kitset(
             tails_error = f"Журнал, задания, запросы на комплектацию и заявки проекта не удалены: {error}"
     return {
         "project": kitset.project, "deleted": lines, "erp": erp,
-        "cards": {"cards": cards, "revisions": revisions, "td_issues": td_issues}, "gp": gp,
+        # Ревизий среди удалённого не бывает: проект, у которого они есть, не удаляется.
+        "cards": {"cards": cards, "revisions": 0, "td_issues": td_issues}, "gp": gp,
         "journal": journal, "tails": tails, "tails_error": tails_error,
     }
 

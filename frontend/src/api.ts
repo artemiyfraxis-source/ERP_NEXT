@@ -1754,7 +1754,11 @@ export interface QcPlan {
     mode: VswrControl["mode"]; every: number | null; total: number; measured: number; failed: number;
     max_vswr: number | null; norm_vswr_max: number | null; band_mhz: [number | null, number | null] | null;
     norm_status: "ok" | "undefined"; norm_reason: string;
-    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
+    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string;
+      /** «нужен новый замер после доработки»: замер изделия не в счёт, паспорта по нему нет; нет ключа — в счёт. */
+      vswr_gap?: string;
+      /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+      passport_available?: boolean }>;
   } | null;
   defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
@@ -1770,6 +1774,10 @@ export interface VswrSerialRow {
   /** Изделие входит в требуемые замеры (выборка 1 из N — первое и каждое N-е). */
   in_sample: boolean;
   latest: VswrMeasurement | null;
+  /** «нужен новый замер после доработки»: замер был до доработки — не в счёт; "" или нет ключа — в счёт. */
+  vswr_gap?: string;
+  /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+  passport_available?: boolean;
 }
 export interface VswrTaskOverview {
   task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string; version?: number; status?: string };
@@ -1842,6 +1850,13 @@ export interface CableAssemblyPassport {
   inspected_at: string | null;
   /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
   certificate?: PassportCertificate | null;
+  /** Выдаётся ли паспорт (сервер: принято ОТК, действующий годный замер); false или нет ключа — лист не печатается. */
+  passport_available?: boolean;
+  /** Почему не выдаётся: ЭТК не прочитана, нет годного замера; `archived.reason` — у изделия с выданным раньше паспортом. */
+  etk_unread?: string;
+  withheld?: string | unknown[] | null;
+  refused?: unknown;
+  archived?: { reason?: string } | null;
   /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
   public_url?: string;
   /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
@@ -1902,6 +1917,22 @@ export interface InstrumentFile {
   /** false: запись журнала (замер ВАЦ) или эталонная кривая — удалять нельзя (СТО ФРАК-002-2026, 15.4). */
   deletable?: boolean;
 }
+
+/** Своя этикетка прибора (ВАЦ, АКМ, набор мер): у остальных `forms` пуст — печатается общая. */
+export interface InstrumentLabelForm { form: "card" | "lid"; title: string; width_mm: number; height_mm: number }
+export interface InstrumentLabelForms {
+  forms: InstrumentLabelForm[];
+  /** Рулон принтера склада по настройкам печати; null — не настраивали. */
+  roll: { width_mm: number; height_mm: number } | null;
+  tags: { text: string; png_b64: string }[];
+  /** Почему бирок нет, хотя состав набора известен. */
+  tags_problem?: string;
+  /** Почему нет листа в крышку, хотя состав набора известен. */
+  lid_problem?: string;
+}
+export interface LabelSize { width_mm: number; height_mm: number }
+/** Размеры для печати списка: рулон из настроек (null — не настраивали), общая этикетка и приборы со своей. */
+export interface InstrumentLabelSizes { roll: LabelSize | null; shared: LabelSize; own: Record<string, LabelSize> }
 
 export interface ProductionInstrument {
   id: string;
@@ -2596,6 +2627,8 @@ export interface CablesResult {
   /** Столбцы, убранные из списка 25.10.2026: в таблице их нет, карточка строки их показывает и правит. */
   removed_columns_by_kind?: Partial<Record<CableKind, string[]>>;
   counts: Record<CableKind, number>;
+  /** Записи каждого списка в архиве (чип «Архив · N»). */
+  archived_counts?: Record<CableKind, number>;
   rows: CableRow[];
   gauges?: WireGauge[];
   /** «Совместимые разъёмы» of every coax row, each connector once: id → the cells the card shows. */
@@ -2699,7 +2732,8 @@ export interface TechOperationRecord {
   fields: Record<string, string>;
   material_group?: string;
   classification_status?: "classified" | "unknown";
-  /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». */
+  /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». Записи баз (терминалы,
+   *  наконечники, разъёмы, расходники, кабели) — тоже: архивная приходит только с `include_archived`, после действующих. */
   archived?: boolean;
   archive_reason?: string;
   archive_by?: string;
@@ -2750,6 +2784,24 @@ export interface WireDiaResult {
   records: Array<{ id: string; display_text: string; source_sheet: string; fields: Record<string, string> }>;
 }
 
+export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
+export type RecordUsage = { places: string[]; total: number; complete: boolean };
+/** Что «В архив» / «Вернуть из архива» меняет в выданных ЭТК (до действия): какие получат новую редакцию (`cards`), сколько
+ *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`; пусто — запись этого ключа остаётся только в архиве), включено ли автоматическое обновление ЭТК (`auto`). */
+export type RecordReissue = {
+  cards: Array<{ card_id: string; project: string; item: string; product: string }>;
+  /** Не получат редакцию, а встанут на проверку технолога. */
+  review?: Array<{ card_id: string; project: string; item: string; product: string }>;
+  total: number; checked: number; more: number; twin: string; auto: boolean;
+  /** Выданные ЭТК прочитать не удалось. */
+  failed?: boolean;
+  /** false — действие ничего не меняет в том, что читают ЭТК: проверять нечего. */
+  touches: boolean;
+  /** Контакт с усилием отрыва: от него могут зависеть расчётные усилия других контактов (их ЭТК не проверены). */
+  pull?: boolean;
+};
+export type BroughtCell = { field: string; old: string; new: string };
+
 export interface TechOperationResult {
   metadata: null | {
     schema_version: number;
@@ -2760,6 +2812,8 @@ export interface TechOperationResult {
   columns?: string[];
   custom_columns?: string[];
   removed_columns?: string[];
+  /** Сколько записей этой базы в архиве (чип «Архив · N»); у баз без архива — нет. */
+  archived_count?: number;
   records: TechOperationRecord[];
 }
 
@@ -5182,9 +5236,13 @@ export const productionApi = {
   instruments: () => api<{ instruments: ProductionInstrument[] }>("/api/production/instruments"),
   instrumentLabelAgent: () => api<{ online: boolean; qr_link_enabled: boolean; qr_warning?: string }>("/api/production/instruments/label-agent"),
   instrumentPassportUrl: (id: string) => `/api/production/instruments/${encodeURIComponent(id)}/passport.pdf`,
-  instrumentLabelUrl: (id: string, stamp: number | string = 0) => `/api/production/instruments/${encodeURIComponent(id)}/label.png?t=${stamp}`,
-  printInstrumentLabel: (id: string, copies: number) =>
-    api<{ status: "queued"; job_ids: string[] }>(`/api/production/instruments/${encodeURIComponent(id)}/label`, { method: "POST", body: JSON.stringify({ copies }) }),
+  instrumentLabelUrl: (id: string, stamp: number | string = 0, form: InstrumentLabelForm["form"] = "card") =>
+    `/api/production/instruments/${encodeURIComponent(id)}/label.png?t=${stamp}${form === "card" ? "" : `&form=${form}`}`,
+  instrumentLabelForms: (id: string) => api<InstrumentLabelForms>(`/api/production/instruments/${encodeURIComponent(id)}/label-forms`),
+  instrumentLabelSizes: () => api<InstrumentLabelSizes>("/api/production/instruments/label-sizes"),
+  printInstrumentLabel: (id: string, copies: number, form: InstrumentLabelForm["form"] = "card") =>
+    api<{ status: "queued"; job_ids: string[] }>(`/api/production/instruments/${encodeURIComponent(id)}/label`, {
+      method: "POST", body: JSON.stringify({ copies, ...(form === "card" ? {} : { form }) }) }),
   printInstrumentLabels: (ids: string[], copies: number) =>
     api<{ status: "queued"; job_ids: string[] }>("/api/production/instruments/labels", { method: "POST", body: JSON.stringify({ ids, copies }) }),
   assignInstrumentSerial: (id: string, version: number) =>
@@ -5522,6 +5580,18 @@ export const referencesApi = {
   createRecord: (tab: TechOperationTab, fields: Record<string, string>) =>
     api<TechOperationRecord>("/api/references/tech-operations", { method: "POST", body: JSON.stringify({ tab, fields }) }),
   deleteRecord: (id: string) => api<{ id: string }>(`/api/references/tech-operations/${id}`, { method: "DELETE" }),
+  /** «В архив» / «Вернуть из архива» записи базы; причина обязательна. 409 — состояние уже другое (обновите список). */
+  archiveRecord: (id: string, reason: string) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/archive`, {
+    method: "POST", body: JSON.stringify({ reason }) }),
+  /** `brought` — ячейки, которые окно показало как переписываемые; сервер перепишет только их, иначе 409. */
+  unarchiveRecord: (id: string, reason: string, brought: BroughtCell[]) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
+    method: "POST", body: JSON.stringify({ reason, brought }) }),
+  /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
+  recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
+  /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
+  recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
     api<{ inventory: string; row: string }>(`/api/references/tech-operations/equipment-number?${new URLSearchParams({ type })}`),
   deleteEquipment: (id: string) => api<{ id: string }>(`/api/references/equipment/${id}`, { method: "DELETE" }),
@@ -6272,6 +6342,9 @@ export interface KitsetCard {
   kit_picked?: boolean;
   tc_manual?: ProjectMarkerManual;
   kit_manual?: ProjectMarkerManual;
+  /** Что держит проект от удаления (словами для строки меню) и отказ сервера целиком; пусто — удалить можно. */
+  delete_holds?: string[];
+  delete_refusal?: string;
 }
 
 export interface KitsetJournalEvent {
