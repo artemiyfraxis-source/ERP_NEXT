@@ -906,10 +906,20 @@ def supply_lines(
     no rows → «со склада» if the spec has a ГРН or the line is already kitted (reserved/issued/off-book), else «не заведено».
     """
     lines: dict[str, dict[str, Any]] = {}
+    # A mark with a ГРН in one КБ is a position of the project: picked and bought quantities come without a КБ, so its
+    # need counts every КБ too.
+    stocked = {
+        _article_key(component.article) for assembly in kitset.live_assemblies for component in assembly.components
+        if component.lot is not None and is_printed_mark(component.article, component.name)
+    }
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             key = _article_key(component.article)
-            if not key or component.tolling or is_printer_consumable(component):
+            if not key or component.tolling:
+                continue
+            if is_printer_consumable(component) and not (
+                key in stocked and is_printed_mark(component.article, component.name)
+            ):
                 continue
             unit = component_unit(component, reference_units)
             line = lines.get(key)
@@ -1006,32 +1016,44 @@ def component_unit(component: KitComponent, reference_units: Mapping[str, str] |
     return unit_for_type(component.type, f"{component.article} {component.name}", reference_unit=reference)
 
 
+_TAPE_WORD = re.compile(r"\bлент(?:а|ы|у|е|ой)?\b", re.I)
+_TAPE_KIND = re.compile(r"vell|vl-s641|этикет|маркиров", re.I)
+_TAPE_LEAD = re.compile(r"\s*(?:лент(?:а|ы)\b|vell|vl-s641|этикет|маркиров)", re.I)
+
+
 def _is_label_tape(component: KitComponent) -> bool:
-    """Same rule as tcGenMarks.coaxMarkDefaults: printer labels, not ordinary mounting tapes."""
-    text = f"{component.type} {component.article} {component.name}"
-    return bool(re.search(r"лент", text, re.I) and re.search(r"vell|vl-s641|этикет|маркиров", text, re.I))
+    """The printer's label tape, not an ordinary mounting one. Narrower than tcGenMarks.coaxMarkDefaults: the type, the
+    article or the name starts with a word of the rule, and «лента» is a word of its own — «Кабель ленточный,
+    маркировка синяя» is a cable."""
+    fields = (component.type, component.article, component.name)
+    text = " ".join(fields)
+    return bool(
+        _TAPE_WORD.search(text) and _TAPE_KIND.search(text) and any(_TAPE_LEAD.match(field) for field in fields)
+    )
 
 
-# «Маркировка 2/1мм», «Маркировка "CAN2 + Зав.номер" 6/3мм», bare «Маркировка»: the row says what is printed.
-_MARK_LEAD = re.compile(r"\s*маркировка(?!\w)", re.I)
-# Bought tags, whatever the row is called: heat-shrink TMS-SCE sleeves and «хлястик».
-_BOUGHT_TAG = re.compile(r"tms-?sce|хлястик", re.I)
-# A maker's part number: one unbroken code of 5+ characters with a digit or a hyphen and a Latin letter, or with four
-# digits in a row («TMS-SCE-1/4», «0828734»); «2/1мм», «CAN2» and «поз. 12» are not.
-_MAKER_CODE = re.compile(r"(?<!\S)(?=\S*(?:\d{4}|[a-z]))(?=\S*[\d-])[a-z0-9][a-z0-9./_-]{4,}(?!\S)", re.I)
+# The whole text of a printed mark, nothing after it: «Маркировка» alone or with ONE of — a quoted print with an optional
+# tube size, a tube size, what is marked, a designator (XS5).
+_TUBE_SIZE = r"\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?\s*мм"
+_PRINTED_MARK = re.compile(
+    r"маркировка(?:"
+    rf"\s*(?:\"[^\"]+\"|«[^»]+»)(?:\s*{_TUBE_SIZE})?"
+    rf"|\s+(?:{_TUBE_SIZE}|кабеля|провода|жгута|соединителей|разъ[её]ма|разъ[её]мов|флажок|децимальный\s+номер"
+    r"|[a-zа-яё]{1,3}\d{1,3})"
+    r")?", re.I,
+)
+_POSITION = re.compile(r"поз\.?\s*\d+", re.I)
 
 
 def is_printed_mark(article: str, name: str) -> bool:
-    """A mark the shop prints itself (owner 22.12.2026, 820К.: «Маркировка 2/1мм — 6928 шт» in every kit): the article
-    or the name starts with the word «Маркировка». A bought tag is not one: TMS-SCE, «хлястик», or a maker's part
-    number in the other field (article «0828734», name «Маркировка клемм»)."""
-    fields = (str(article or ""), str(name or ""))
-    other = [text for text in fields if not _MARK_LEAD.match(text)]
-    return (
-        len(other) < len(fields)
-        and not any(_BOUGHT_TAG.search(text) for text in fields)
-        and not any(_MAKER_CODE.search(text) for text in other)
-    )
+    """A mark the shop prints itself (owner 22.12.2026, 820К.: «Маркировка 2/1мм — 6928 шт» in every kit). A whitelist:
+    the name is one of the known texts of a mark (`_PRINTED_MARK`) and the article adds nothing — empty, «поз. N», the
+    name again or such a text too. Anything else («Маркировка клемм WAGO», article «248-501») stays in the kit: an
+    extra row is safer than a lost part. A row without a name goes by its article, as in the kit request."""
+    article, name = str(article or "").strip(), str(name or "").strip()
+    if not _PRINTED_MARK.fullmatch(name or article):
+        return False
+    return not article or bool(_POSITION.fullmatch(article) or _PRINTED_MARK.fullmatch(article))
 
 
 def is_printer_consumable(component: KitComponent) -> bool:

@@ -420,7 +420,7 @@ def test_a_printed_mark_wants_a_reserve_only_with_a_grn_bound_to_it():
     assert list(wants) == [kitset_reserve.row_key("КБ1", "P"), kitset_reserve.row_key("КБ1", "Маркировка кабеля")]
 
 
-def test_marks_left_in_an_old_kit_request_do_not_call_it_outdated():
+def test_marks_left_in_an_old_kit_request_are_named_apart_from_old_quantities():
     from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest
     from app.modules.techcards.kitsets import KitComponent
 
@@ -437,9 +437,11 @@ def test_marks_left_in_an_old_kit_request_do_not_call_it_outdated():
         )
 
     mark = FulfillmentLine.create(article="Маркировка 2/1мм", name="Маркировка 2/1мм", unit="шт", requirement=Decimal("40"))
-    assert kitset_reserve.open_stale_kits(card, [request("20", mark)]) == []
+    named = {"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}
+    # A waiting mark keeps the kit from «Укомплектован»: the card offers the recount that drops it.
+    assert kitset_reserve.open_stale_kits(card, [request("20", mark)]) == [{**named, "marks": 1, "old_quantities": False}]
     assert kitset_reserve.open_stale_kits(card, [request("20", mark.mark_off_book())]) == []
-    # The banner still speaks for every other position.
-    assert [item["index"] for item in kitset_reserve.open_stale_kits(card, [request("30", mark)])] == ["КБ1"]
+    assert kitset_reserve.open_stale_kits(card, [request("30", mark)]) == [{**named, "marks": 1, "old_quantities": True}]
+    assert kitset_reserve.open_stale_kits(card, [request("30", mark.mark_off_book())]) == [named]
     other = replace(mark, article="ТУТ 2/1", name="ТУТ 2/1")
-    assert [item["index"] for item in kitset_reserve.open_stale_kits(card, [request("20", other)])] == ["КБ1"]
+    assert kitset_reserve.open_stale_kits(card, [request("20", other)]) == [named]

@@ -81,12 +81,19 @@ function dateAfter(days: number) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+const PRINTER_CONSUMABLE = " — расходник маркиратора";
+
 /** Итог «Сразу создать заявки на закупку» для строки после заведения проекта. */
-function requestsNote(res: KitsetLoadResult): string {
+export function requestsNote(res: KitsetLoadResult): string {
   const made = res.requests;
   if (!made) return "";
   if (made.existing) return `заявки по проекту уже есть (${made.existing}) — новые не созданы`;
-  return `заявок на закупку ${made.created}` + (made.skipped.length ? `, без количества пропущены: ${made.skipped.join(", ")}` : "");
+  // Причина в самой строке — только у расходника маркиратора («Маркировка кабеля — расходник маркиратора, …»).
+  const printer = made.skipped.filter((text) => text.includes(PRINTER_CONSUMABLE));
+  const noQuantity = made.skipped.filter((text) => !text.includes(PRINTER_CONSUMABLE));
+  return `заявок на закупку ${made.created}`
+    + (noQuantity.length ? `, без количества пропущены: ${noQuantity.join(", ")}` : "")
+    + (printer.length ? `, расходник маркиратора не закупаем: ${printer.map((text) => text.split(PRINTER_CONSUMABLE)[0]).join(", ")}` : "");
 }
 
 function CreateFromCalc({ canRequest, close, done }: {

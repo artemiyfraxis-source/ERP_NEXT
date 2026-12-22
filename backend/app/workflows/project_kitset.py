@@ -913,7 +913,7 @@ def create_kitset_requests(
     items, skipped, source_rows = [], [], []
     consumables = 0
     for item in extract.items:
-        if is_printer_consumable(KitComponent(article=item.name, type=item.item_type)):
+        if is_printer_consumable(KitComponent(article="", name=item.name, type=item.item_type)):
             skipped.append(f"{item.name} — расходник маркиратора, закупка по составу не требуется")
             consumables += 1
             continue

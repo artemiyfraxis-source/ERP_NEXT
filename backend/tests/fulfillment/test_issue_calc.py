@@ -147,6 +147,12 @@ def test_preview_leaves_out_what_the_marking_printer_uses_up_and_says_so(fulfill
     plain, marked = preview(GRID), preview([*GRID, *rows])
 
     assert set(plain) == {"project", "lines"}  # nothing left out: the answer is what it was
-    assert marked["note"] == "расходник маркиратора — в заявку не идёт: 2 строки"
+    assert marked["note"] == (
+        "расходник маркиратора — в заявку не идёт: 2 строки (Лента Vell VL-S641, Маркировка 2/1мм)"
+    )
+    many = preview([*GRID, *([str(n), "Др", f"Маркировка XS{n}", "1", "", "", "", ""] for n in range(1, 8))])
+    assert many["note"].endswith(
+        ": 7 строк (Маркировка XS1, Маркировка XS2, Маркировка XS3, Маркировка XS4, Маркировка XS5 и ещё 2)"
+    )
     assert marked["lines"][:len(plain["lines"])] == plain["lines"]
     assert [line["name"] for line in marked["lines"][len(plain["lines"]):]] == ["TMS-SCE-1K-1/4-2.0-4"]

@@ -713,36 +713,57 @@ def test_database_refuses_a_second_live_exclusion_of_one_kb(kitset_session):
 
 
 PRINTED_MARKS = (
-    "Маркировка 2/1мм", "Маркировка 4/2мм", "Маркировка кабеля", 'Маркировка "CAN2 + Зав.номер" 6/3мм', "Маркировка",
-    "Маркировка соединителей", "Маркировка децимальный номер", "  маркировка 2/1мм", "МАРКИРОВКА КАБЕЛЯ",
+    "Маркировка", "Маркировка 2/1мм", "Маркировка 4,8/2,4 мм", 'Маркировка "TEST-1 + Зав.номер" 6/3мм', 'Маркировка "ABC"',
+    "Маркировка «ВХОД 1» 4/2мм", "Маркировка кабеля", "Маркировка провода", "Маркировка жгута", "Маркировка соединителей",
+    "Маркировка разъёма", "Маркировка разъемов", "Маркировка флажок", "Маркировка децимальный номер", "Маркировка XS7",
+    "Маркировка A3", "  маркировка 2/1мм ", "МАРКИРОВКА КАБЕЛЯ",
 )
 
 
 @pytest.mark.parametrize("text", PRINTED_MARKS)
-def test_a_printed_mark_is_known_by_the_leading_word_of_the_article_or_the_name(text):
+def test_a_printed_mark_is_one_of_the_known_texts(text):
     """Owner 22.12.2026, «Набор · 820К.»: «Маркировка 2/1мм — 6928 шт» stood in every kit."""
-    assert kitsets.is_printer_consumable(KitComponent(article=text, name=text))
-    assert kitsets.is_printer_consumable(KitComponent(article=text))
-    assert kitsets.is_printer_consumable(KitComponent(article="", name=text))
-    assert kitsets.is_printer_consumable(KitComponent(article="поз. 12", name=text))
-    assert kitsets.is_printer_consumable(KitComponent(article=text, name="Трубка белая 2/1мм"))
+    for article, name in ((text, text), (text, ""), ("", text), ("поз. 12", text), ("Маркировка", text)):
+        assert kitsets.is_printer_consumable(KitComponent(article=article, name=name)), (article, name)
 
 
 @pytest.mark.parametrize("article,name", [
-    ("TMS-SCE-1K-1/4-2.0-4", "Бирка термоусаживаемая"),
-    ("TMS-SCE-1K-1/4-2.0-4", "Маркировка кабеля"),
+    ("248-501", "Маркировка клемм WAGO"),
+    ("248-501", "Маркировка кабеля"),
+    ("WAGO 793-501", "Маркировка WMB"),
+    ("DEK 5/5", "Маркировка"),
+    ("ZB 5", "Маркировка"),
+    ("У-134", "Маркировка кабеля"),
+    ("TMS SCE 1/4", "Маркировка кабеля"),
+    ("0828734,", "Маркировка кабеля"),
+    ("", "Маркировка клемм Phoenix Contact UC-TM 5 0818085"),
+    ("Маркировка клемм Phoenix Contact UC-TM 5 0818085", ""),
+    ("", "Маркировка, разъём DB-9M"),
+    ("Трубка белая 2/1мм", "Маркировка 2/1мм"),
+    ("Маркировка 2/1мм", "Трубка белая 2/1мм"),
     ("Маркировка кабеля", "TMS-SCE-1K-1/4-2.0-4"),
-    ("0828734", "Маркировка клемм"),
+    ("", 'Маркировка "ABC" TMS-SCE'),
+    ("", "Маркировка 2/1мм белая"),
     ("Хлястик", "Хлястик"),
     ("Маркировка хлястик", ""),
     ("ТУТ 2/1", "ТУТ 2/1"),
-    ("ТУТ 2/1", "Трубка под маркировку"),
     ("Бирка маркировочная", ""),
     ("Маркировочная трубка 2/1мм", ""),
     ("Лента монтажная 3M", ""),
+    ("Кабель ленточный 10х0,08", "Кабель ленточный, маркировка синяя"),
+    ("", "Кабель, лента экрана, маркировка синяя"),
+    ("", "Маркировка ленточного кабеля"),
 ])
-def test_bought_tags_and_ordinary_material_are_not_printed_marks(article, name):
+def test_anything_else_stays_in_the_kit(article, name):
     assert not kitsets.is_printer_consumable(KitComponent(article=article, name=name))
+
+
+@pytest.mark.parametrize("article,kind,name", [
+    ("Лента Vell VL-S641", "Др", ""), ("VL-S641", "Лента", ""), ("LABEL-18", "Др", "Лента для этикеток"),
+    ("Vell VL-S641 лента 18 мм", "Др", ""), ("Маркировочная лента 12 мм", "Др", ""),
+])
+def test_the_printer_tape_is_still_a_consumable(article, kind, name):
+    assert kitsets.is_printer_consumable(KitComponent(article=article, type=kind, name=name))
 
 
 def test_a_mark_with_a_bound_grn_is_real_stock_while_the_tape_is_skipped_as_before():
@@ -777,3 +798,16 @@ def test_a_kb_of_marks_only_has_nothing_to_pick_and_says_why():
         "набирать нечего: все позиции — расходник маркиратора"
     )
     assert kitsets.nothing_to_pick(assembly) == ""
+
+
+def test_a_mark_with_a_grn_in_one_kb_counts_the_need_of_every_kb():
+    """Picked and bought quantities come without a КБ, so the need of the position must not leave a КБ out."""
+    mark = {"art": "Маркировка кабеля", "type": "Др", "name": "Маркировка кабеля", "per": "4"}
+    kitset = manual_kitset(project="820К.1", customer="З", who="Т", now=NOW, assemblies=[
+        {"index": index, "name": "Жгут", "run": "10", "components": [mark]} for index in ("КБ1", "КБ2")
+    ])
+    assert supply_lines(kitset, []) == ()
+    kitset, _ = kitset.with_edits([{"index": "КБ1", "art": mark["art"], "lot": {"warehouse": "ЦАР", "grn": "G-1"}}],
+                                  who="Т", now=NOW)
+    (line,) = supply_lines(kitset, [], kitted=[SupplyStock(mark["art"], mark["name"], Decimal("40"), unit="шт")])
+    assert (line.need, line.kbs, line.kitted, line.short) == (Decimal("80"), ("КБ1", "КБ2"), Decimal("40"), Decimal("40"))

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProjectsPage, deleteSummary, kitBatch } from "./ProjectsPage";
+import { ProjectsPage, deleteSummary, kitBatch, requestsNote } from "./ProjectsPage";
 import { productionPlanApi, type KbProgressState } from "./api";
 
 // Редактор чертежа — внутри карточки проекта вкладкой; сам редактор в jsdom не нужен, достаточно заглушки с «← Назад».
@@ -712,6 +712,14 @@ describe("ProjectsPage", () => {
     expect(JSON.parse(String(init?.body)).requests).toEqual({
       purpose: "Обеспечение производства", delivery_point: "Москва", procurement_deadline: "2026-10-06",
     });
+  });
+
+  it("names the printer's consumables apart from the rows without a quantity", () => {
+    const note = (skipped: string[]) => requestsNote({ requests: { created: 5, existing: 0, skipped } } as unknown as Parameters<typeof requestsNote>[0]);
+    expect(note(["DB-9M", "Маркировка кабеля — расходник маркиратора, закупка по составу не требуется"]))
+      .toBe("заявок на закупку 5, без количества пропущены: DB-9M, расходник маркиратора не закупаем: Маркировка кабеля");
+    expect(note(["DB-9M"])).toBe("заявок на закупку 5, без количества пропущены: DB-9M");
+    expect(note([])).toBe("заявок на закупку 5");
   });
 
   it("shows purposes in words, its own text when the calculation cannot be read, and asks before closing a filled window", async () => {

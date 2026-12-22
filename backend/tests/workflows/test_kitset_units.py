@@ -324,3 +324,12 @@ def test_a_recount_still_refuses_to_cut_other_covered_positions(factory):  # noq
     part = FulfillmentLine.create(article="43025-0400", name="43025-0400", unit="шт", requirement=Decimal("30"))
     with pytest.raises(FulfillmentValidationError, match="нужно убрать ещё 20"):
         recount(factory, card, run="5", lines=(part.mark_off_book(),))
+
+
+def test_the_same_run_drops_waiting_marks_and_the_kit_can_be_completed(factory):  # noqa: F811
+    """«Пересчитать заявку» of the card: an old kit whose only open line is a mark."""
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    part = FulfillmentLine.create(article="43025-0400", name="43025-0400", unit="шт", requirement=Decimal("30"))
+    after, result = recount(factory, card, mark_line("60"), run="15", lines=(part.mark_off_book(),))
+    assert result["changed"] and [line.article for line in after.lines] == ["43025-0400"]
+    assert after.mark_complete().status is FulfillmentStatus.COMPLETE
