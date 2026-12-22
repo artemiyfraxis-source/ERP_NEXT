@@ -122,7 +122,7 @@ describe("OffBookQtyPopover: количество, якорь, нажатие м
     send("2,5");
     expect(onConfirm).toHaveBeenLastCalledWith("2.5");
     send("0,0000001");
-    expect(screen.getByRole("alert")).toHaveTextContent("Укажи число больше нуля");
+    expect(screen.getByRole("alert")).toHaveTextContent("Укажите число больше нуля");
     expect(onConfirm).toHaveBeenCalledTimes(1);
     send("0,0000015");
     expect(onConfirm).toHaveBeenLastCalledWith("0.000002");

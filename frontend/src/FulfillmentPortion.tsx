@@ -4,7 +4,7 @@ import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, t
 import { kbName, overReportOf, portionMax, purposeTitle } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey, positionNeeds } from "./fulfillmentShared";
 import { formatDayMonth, plural } from "./format";
-import { PageWindow } from "./PageWindow";
+import { PageWindow, type PageWindowSize } from "./PageWindow";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import "./fulfillmentBoard.css";
 
@@ -27,11 +27,12 @@ const number = (value: string | number, digits = 3) => Number(value).toLocaleStr
 const qty = (value: string | number, unit: string) => `${number(value)} ${unit}`;
 const lotText = (grn: string | null, pkg: string | null, offBook: boolean) => offBook && !grn ? "есть, не заведено" : `${grn ?? "—"}${pkg ? ` · ${pkg}` : ""}`;
 
-export function Shell({ label, title, sub, meta, close, width, children }: { label: string; title: ReactNode; sub?: ReactNode; meta?: ReactNode; close: () => void; width: number; children: ReactNode }) {
-  return <PageWindow label={label} close={close} width={width}>
+/** `dirty` — вписанное ещё не отправлено: Esc, «×» и «Отмена» (`data-window-close`) сначала спрашивают. */
+export function Shell({ label, title, sub, meta, close, size, dirty = false, children }: { label: string; title: ReactNode; sub?: ReactNode; meta?: ReactNode; close: () => void; size: PageWindowSize; dirty?: boolean; children: ReactNode }) {
+  return <PageWindow label={label} close={close} size={size} dirty={dirty}>
     <div className="panel fb-portion">
       <header className="page-head"><h2>{title}</h2>{meta}{sub && <span className="fb-portion-sub">{sub}</span>}
-        <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+        <button type="button" className="fb-window-x" data-window-close="" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {children}
     </div>
   </PageWindow>;
@@ -128,7 +129,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     }
   }
 
-  return <Shell label={`Выдать на N шт · ${kbName(request)}`} width={960} close={close}
+  return <Shell label={`Выдать на N шт · ${kbName(request)}`} size="l" close={close} dirty={!result && (text.trim() !== String(max) || Boolean(receiver.typed.trim()))}
     title={<>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {result && <ResultBanner text={result} />}
@@ -140,13 +141,14 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fb-portion-pick">
       <label>Выдать сейчас
-        <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} onChange={(event) => setText(event.target.value)} /></label>
+        <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} aria-describedby={valid || max < 1 ? undefined : "fb-portion-error"} onChange={(event) => setText(event.target.value)} /></label>
       <span className="muted">шт</span>
       <div className="fb-presets" role="group" aria-label="Быстрый выбор">
         {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} aria-pressed={pieces === value} onClick={() => setText(String(value))}>{value}</button>)}
         <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
       </div>
-      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : `Введите число от 1 до ${max}`}</span>
+      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : null}</span>
+      {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до {max}</span>}
     </div>
     <ReceiverSelect choice={receiver} />
     <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
@@ -168,7 +170,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     </tbody></table></div>
     <div className="fulfillment-actions">
       {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
       </>}
     </div>
@@ -215,7 +217,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     }
   }
 
-  return <Shell label={`Закрыть остаток · ${kbName(request)}`} width={820} close={close}
+  return <Shell label={`Закрыть остаток · ${kbName(request)}`} size="l" close={close} dirty={!result && Boolean(reason.trim())}
     title={<>Закрыть остаток · {kitTitle(request)}</>}
     sub={<>Выдано <b>{issued}</b> из {total} шт</>} meta={<WinMeta request={request} />}>
     {result && <ResultBanner text={result} />}
@@ -252,7 +254,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     </>}
     <div className="fulfillment-actions">
       {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Больше не выдавать</button>
       </>}
     </div>
@@ -287,7 +289,7 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
     }
   }
 
-  return <Shell label={`Подтвердить сверх выданного · ${kbName(request)}`} width={560} close={close}
+  return <Shell label={`Подтвердить сверх выданного · ${kbName(request)}`} size="m" close={close}
     title={<>Сдано больше, чем выдано · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {result && <ResultBanner text={result} />}
@@ -301,7 +303,7 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
     <p className="muted">КБ уменьшится на {pieces} шт — станет {(request.kb_quantity ?? 0) - pieces}. Резерв, который больше не нужен, вернётся на склад; выданное и списанное остаётся.</p>
     <div className="fulfillment-actions">
       {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={busy || pieces < 1} onClick={() => void run()}>Подтвердить {pieces} шт</button>
       </>}
     </div>

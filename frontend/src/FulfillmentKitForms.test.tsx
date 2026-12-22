@@ -172,23 +172,22 @@ it("«+ Заявка» opens in a window, takes «5,5» as 5.5, names the item f
   fireEvent.click(await screen.findByRole("button", { name: "+ Заявка" }));
   const dialog = await screen.findByRole("dialog", { name: "Новая заявка на комплектацию" });
   const form = within(dialog).getByRole("form", { name: "Новая заявка на комплектацию" });
-  // Имя первым, артикул вторым; два артикула — две строки списка.
-  const options = within(within(form).getByRole("listbox")).getAllByRole("option").map((option) => option.textContent ?? "");
-  expect(options[0]).toMatch(/^Разъём · CON-1 — доступно 10\s*шт$/);
-  expect(options).toHaveLength(2);
-  fireEvent.click(within(form).getByRole("option", { name: /^Разъём · CON-1/ }));
-  const qty = within(form).getByLabelText("Кол-во");
+  // Таблица по местам: место, позиция, артикул, доступно, сколько; два артикула — две строки.
+  const stock = within(form).getByRole("table", { name: "Наименования на складе" });
+  const rows = within(stock).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent?.replace(/\s/g, " ")));
+  expect(rows).toEqual([["1A1", "Разъём", "CON-1", "10 шт"], ["1A2", "Разъём (другой)", "CON-2", "5 шт"]]);
+  const qty = within(form).getByLabelText("Сколько: Разъём");
   fireEvent.change(qty, { target: { value: "5,5" } });
   expect(qty).toHaveValue("5,5");
-  expect(within(form).getByRole("button", { name: "Добавить" })).toBeEnabled();
+  expect(within(form).getByRole("button", { name: "Добавить: Разъём" })).toBeEnabled();
   fireEvent.change(qty, { target: { value: "12,5" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Добавить" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Добавить: Разъём" }));
   // Не хватает — положительным числом, не «−2,5».
   expect(within(form).getByText(/^Не хватает на складе: Разъём — 2,5\s*шт/)).toBeInTheDocument();
   expect(within(form).queryByText(/−/)).not.toBeInTheDocument();
   fireEvent.change(within(form).getByLabelText("Назначение"), { target: { value: "Тест 999К.1 / КБ7" } });
   fireEvent.change(within(form).getByLabelText("Дедлайн"), { target: { value: "2026-12-20" } });
-  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку (1 поз.)" }));
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toMatchObject({
     lines: [

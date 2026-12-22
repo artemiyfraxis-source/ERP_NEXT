@@ -1,5 +1,5 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentRequest } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey } from "./fulfillmentShared";
@@ -19,6 +19,14 @@ const lotNames = (lines: FulfillmentLine[]) => [...new Set(lines.filter((line) =
 interface Position { key: string; article: string; name: string; unit: string; issued: number; lines: FulfillmentLine[] }
 interface Entry { good: string; defectReturned: string; defectMissing: string }
 const EMPTY: Entry = { good: "", defectReturned: "", defectMissing: "" };
+
+/** Впечатанное количество есть хоть в одной строке. */
+const typed = (entries: Record<string, Entry>) => Object.values(entries).some((entry) => Boolean(entry.good.trim() || entry.defectReturned.trim() || entry.defectMissing.trim()));
+/** Форма говорит окну, есть ли в ней вписанное; ушла — нет. */
+function useReportDirty(dirty: boolean, onDirty?: (dirty: boolean) => void) {
+  useEffect(() => { onDirty?.(dirty); }, [dirty]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onDirty?.(false), []);  // eslint-disable-line react-hooks/exhaustive-deps
+}
 
 /** Позиции возврата: артикул + название + единица, выдано — сумма по строкам; без выданного возвращать нечего. */
 function positionsOf(request: FulfillmentRequest): Position[] {
@@ -51,12 +59,13 @@ function spread(position: Position, entry: Entry, place: string) {
 }
 
 /** Форма разбора возврата одной КБ; `run` выполняет операцию (карточка — через mutate страницы, окно — со своим итогом). */
-export function ReturnPanel({ request, busy, run, onCancel }: {
-  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void;
+export function ReturnPanel({ request, busy, run, onCancel, onDirty }: {
+  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
 }) {
   const positions = useMemo(() => positionsOf(request), [request]);
   const [place, setPlace] = useState(request.return_location ?? "");
   const [entries, setEntries] = useState<Record<string, Entry>>({});
+  useReportDirty(typed(entries) || place.trim() !== (request.return_location ?? "").trim(), onDirty);
   const entryOf = (key: string) => entries[key] ?? EMPTY;
   const set = (key: string, field: keyof Entry, value: string) => setEntries((current) => ({ ...current, [key]: { ...entryOf(key), ...current[key], [field]: value } }));
 
@@ -115,7 +124,7 @@ export function ReturnPanel({ request, busy, run, onCancel }: {
     </div>
     {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место возврата.</div>}
     <div className="fulfillment-actions">
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Назад</button>}
+      {onCancel && <button type="button" className="secondary" data-window-close="" onClick={onCancel}>Отмена</button>}
       {request.status === "КБ Выдана" && <button type="button" className="secondary" disabled={busy || !place.trim() || placeTooLong}
         onClick={() => run(async () => { await fulfillmentApi.returned(request.id, request.version, place.trim()); return { message: `Возврат принят: ${kbName(request)} — разобрать можно позже в «Возвращено»` }; })}>Принять, разобрать позже</button>}
       <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>{nothingEntered ? `Провести: всё израсходовано (${spent.length} поз.)` : `Провести: списать ${spent.length} поз., вернуть ${back.length}`}</button>
@@ -129,6 +138,7 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
+  const [dirty, setDirty] = useState(false);
   if (!request) return null;
   const run = async (operation: () => Promise<{ message: string }>) => {
     setBusy(true); setError("");
@@ -137,14 +147,14 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
     finally { setBusy(false); }
   };
   const title = request.status === "КБ Возвращена" ? "Разнести возврат" : "Комплект вернулся";
-  return <Shell label={`${title} · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
+  return <Shell label={`${title} · ${kbName(request)}`} size="l" close={close} dirty={dirty} meta={<WinMeta request={request} />}
     title={<>{title} · {kitTitle(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
-    </> : <ReturnPanel key={`${request.id}:${request.version}`} request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
+    </> : <ReturnPanel key={`${request.id}:${request.version}`} request={request} busy={busy} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
   </Shell>;
 }
 
@@ -179,12 +189,13 @@ function spreadNow(position: StockPosition, entry: Entry, place: string) {
 }
 
 /** Форма «Вернуть на склад» одной КБ: что возвращается сейчас, с учётом уже возвращённого. */
-export function ReturnToStockPanel({ request, busy, run, onCancel }: {
-  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void;
+export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
+  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
 }) {
   const positions = useMemo(() => stockPositionsOf(request), [request]);
   const [place, setPlace] = useState("");
   const [entries, setEntries] = useState<Record<string, Entry>>({});
+  useReportDirty(typed(entries) || place.trim() !== "", onDirty);
   const entryOf = (key: string) => entries[key] ?? EMPTY;
   const set = (key: string, field: keyof Entry, value: string) => setEntries((current) => ({ ...current, [key]: { ...entryOf(key), ...current[key], [field]: value } }));
 
@@ -239,7 +250,7 @@ export function ReturnToStockPanel({ request, busy, run, onCancel }: {
     </div>
     {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место на складе: у партии нет своей ячейки.</div>}
     <div className="fulfillment-actions">
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Назад</button>}
+      {onCancel && <button type="button" className="secondary" data-window-close="" onClick={onCancel}>Отмена</button>}
       <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>Вернуть на склад</button>
     </div>
   </div>;
@@ -251,6 +262,7 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
+  const [dirty, setDirty] = useState(false);
   if (!request) return null;
   const run = async (operation: () => Promise<{ message: string }>) => {
     setBusy(true); setError("");
@@ -258,13 +270,13 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
     catch (reason) { setError(actionFailure(reason, "Не удалось вернуть на склад")); stale(); }
     finally { setBusy(false); }
   };
-  return <Shell label={`Вернуть на склад · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
+  return <Shell label={`Вернуть на склад · ${kbName(request)}`} size="l" close={close} dirty={dirty} meta={<WinMeta request={request} />}
     title={<>Вернуть на склад · {kitTitle(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
-    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
+    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
   </Shell>;
 }
