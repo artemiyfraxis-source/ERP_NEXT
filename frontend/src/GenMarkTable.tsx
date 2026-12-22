@@ -168,7 +168,12 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   live.current = { rows, onChange };
   const api = useRef<MarkRowApi | null>(null);
   if (!api.current) {
-    const set = (index: number, patch: Partial<MarkRow>) => live.current.onChange(live.current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    // Цель или надпись набраны заново — прежней строки до перевода карты (`old`) у метки больше нет.
+    const set = (index: number, patch: Partial<MarkRow>) => live.current.onChange(live.current.rows.map((row, i) => {
+      if (i !== index) return row;
+      const { old, ...own } = row;
+      return { ...own, ...(old && !("target" in patch) && !("text" in patch) ? { old } : {}), ...patch };
+    }));
     api.current = {
       set,
       setTarget: (index, target) => set(index, { target, ...(markTargetIsBranch(target) && live.current.rows[index]?.place === "conn" ? { place: "body" as MarkPlace } : {}) }),

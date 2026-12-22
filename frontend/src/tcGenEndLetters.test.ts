@@ -2,9 +2,9 @@
 // @ts-ignore — типы node в проекте не подключены; эталон пишется только намеренно (TC_LETTERS_GOLDEN_OUT)
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
+import { autoConfig, generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { harness663, harness663Wrap, harness708k5, harnessKb14, D663, W } from "./tcGenComplex663.fixture";
-import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, endNameOf_, GEN_RULES_,
+import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, endNameOf_, convertRules_, GEN_RULES_,
   GEN_RULES_LETTERS_, initState, jacketCoreText_, makeGen, newMarkRows_, sideRu_, updateEndpoint, withEndNames_, type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
 import { pickData, pickHarness, REF_NOW } from "./tcGenOpsPick.fixture";
 import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
@@ -23,8 +23,9 @@ import { lMinusMissing } from "./terDbSave";
 
 /*
  * Правила генератора 7 (22.12): концы провода «А» / «Б». Выданные карты (правила 6 и ниже) — те же байты сборки и операций:
- * эталон ниже снят кодом main a77a806f0 ДО правок (TC_LETTERS_GOLDEN_OUT=<файл> npx vitest run src/tcGenEndLetters.test.ts
- * пишет новый — только намеренно). Формы — фикстуры генератора (межплатная, сложная, ствол, коакс, FAKRA, доработка).
+ * эталон ниже снят кодом main, не веткой: 20 форм (120 отпечатков) — a77a806f0 до правок, ещё 7 форм с «topology-lugs» по
+ * «wire-marks» (42) — чистая выгрузка main 361ad2497 (`git archive`), где и прежние 120 сошлись
+ * (TC_LETTERS_GOLDEN_OUT=<файл> npx vitest run src/tcGenEndLetters.test.ts пишет новый — только намеренно). Формы — фикстуры генератора (межплатная, сложная, ствол, коакс, FAKRA, доработка).
  */
 
 /** `extra` — тексты формы вне сборки (формула длины реза с припусками концов). */
@@ -197,6 +198,13 @@ function markNamedB1(): Case {
   return { D, S: { ...S, mark: true, endpoints: S.endpoints.map((e) => (e.id === a1.id ? { ...e, label: "Б1" } : e.side === "B" ? { ...e, label: "" } : e)),
     markRows: [newMarkRow({ target: "Разъём Б1 (SMR-02V-B)", text: "Б1", material: "Маркировка \"C\" 4/2мм", place: "conn", qty: "1", len: "15" }), newMarkRow({ target: "Разъём Б2 (из чертежа)", text: "Б2", place: "conn", qty: "1" })] } };
 }
+/** Метки на проводах «откуда → куда»: надпись конца берёт метка его разъёма (В1 — без обозначения). */
+function wireMarksOn(): Case {
+  const S = fullHarness();
+  return { D: DSA, S: { ...S, endpoints: S.endpoints.map((e) => (e.side === "B" ? { ...e, label: "" } : e)), mark: true,
+    markRows: [newMarkRow({ target: "Разъём В1 (I-DS1071-SCB01X3)", text: "В1", place: "conn", qty: "1" }), newMarkRow({ target: "Разъём В2 (I-DS1071-SCB02X3)", text: "Питание", place: "conn", qty: "1" })],
+    wireMarks: { enabled: true, kind: "tube", mat: "", len: "", dist: "" } }, extra: (gen) => gen.wireMarkList_() };
+}
 
 const FORMS: Array<{ name: string; build: () => Case }> = [
   { name: "pick", build: () => { const D = pickData(REF_NOW); return { D, S: pickHarness(D) }; } },
@@ -225,6 +233,7 @@ const FORMS: Array<{ name: string; build: () => Case }> = [
   { name: "sheathed-rotor-solder", build: () => sheathed({ rotor: true, solder: true }) },
   { name: "coax-dsub", build: coaxDsub },
   { name: "mark-named-b1", build: markNamedB1 },
+  { name: "wire-marks", build: wireMarksOn },
 ];
 const OLD_RULES: Array<number | null> = [null, 2, 3, 4, 5, 6];
 
@@ -411,6 +420,12 @@ const GOLDEN: Record<string, string> = {
   "mark-named-b1 · правила 4": "d6b4d0254f778de8",
   "mark-named-b1 · правила 5": "01e27b370a2d0dfc",
   "mark-named-b1 · правила 6": "b7a0e26382b0ecc0",
+  "wire-marks · правила —": "bb1686462d7ba61b",
+  "wire-marks · правила 2": "46e1cac31236f5aa",
+  "wire-marks · правила 3": "798dc3aee9c8c2d3",
+  "wire-marks · правила 4": "798dc3aee9c8c2d3",
+  "wire-marks · правила 5": "d732f44cc021c6af",
+  "wire-marks · правила 6": "9e372034f9d5933b",
 };
 
 describe("выданные карты (правила 6 и ниже): сборка и операции — байт в байт как до правил 7", () => {
@@ -420,6 +435,23 @@ describe("выданные карты (правила 6 и ниже): сборк
   if (out) writeFileSync(out, JSON.stringify(now, null, 1) + "\n");
   it("эталон покрывает все формы и версии правил", () => {
     expect(Object.keys(now).sort()).toEqual(Object.keys(GOLDEN).sort());
+  });
+  // Форма эталона и правда даёт свои операции — иначе она молча перестала бы их проверять.
+  const FAMILY: Record<string, RegExp[]> = {
+    "topology-lugs": [/^Зачистка под наконечник .+ — конец В, 7 мм$/, /^Опрессовка наконечника .+ — конец В$/],
+    "topology-cable": [/^Разделка оболочки кабеля 1, конец В/, /^Подготовка экрана кабеля 1, конец В/, /^Обрезка и изоляция незадействованных жил кабеля 1, конец В/, /^Зачистка жил кабеля 1, конец В/, /^Зачистка жил под сросток, кабель 1, конец В/],
+    "sheathed": [/^Резка ТУТ на место разделки А, В/, /^Надеть трубки \(стороны А и В\)/, /^Разделка кабеля под обжим В1/, /^Усадка ТУТ на месте разделки В/],
+    "sheathed-rotor-solder": [/оболочка А 20 мм, В 35 мм/, /^Зачистка жил под пайку В1/, /^Пайка разъёма В1/, /^Сборка корпуса после пайки В1/],
+    "coax-dsub": [/оболочка А 20 мм, В 15 мм/, /^Оплётки на контакты В1/, /^Пайка разъёма В1/],
+    "mark-named-b1": [/^Надеть метки X1 «Б1»/, /«Б2»/],
+    "wire-marks": [/«В1»/, /проводов/],
+  };
+  it.each(Object.keys(FAMILY))("форма «%s» содержит свои операции", (name) => {
+    const base = FORMS.find((f) => f.name === name)!.build(), at6 = output({ ...base, S: at(base.S, 6) });
+    for (const family of FAMILY[name]) expect(at6.ops.map((op) => op.label).filter((label) => family.test(label)), String(family)).not.toEqual([]);
+    if (name === "sheathed-rotor-solder") expect(JSON.stringify(at6.extra)).toContain("L+ ст.А: 5, пайка ст.В: +6");
+    if (name === "sheathed") expect(JSON.stringify(at6.extra)).toContain("L+ ст.В: 5");
+    if (name === "wire-marks") expect((at6.extra as { rows: Array<{ textB: string }> }).rows.map((r) => r.textB)).toEqual(expect.arrayContaining([expect.stringMatching(/В1\.\d/), expect.stringMatching(/Питание\.\d/)]));
   });
   it.each(Object.keys(GOLDEN))("%s", (key) => {
     expect(now[key]).toBe(GOLDEN[key]);
@@ -466,7 +498,8 @@ const strayLetters = (text: string) => [...text.matchAll(/(?<![\p{L}\d.\-/])[ВB
 
 type Built = { cfg: Record<string, unknown>; ops: Array<Record<string, unknown>>; warnings: string[] };
 const builtAt = (form: Case, rules: number): Built => {
-  const out = output({ D: form.D, S: at(form.S, rules) });
+  // Правила 7 — переводом карты, как в форме («Перевести»).
+  const out = output({ D: form.D, S: rules === 7 ? convertRules_(at(form.S, 6)) : at(form.S, rules) });
   return { cfg: out.cfg as Record<string, unknown>, ops: out.ops as unknown as Array<Record<string, unknown>>, warnings: out.warnings };
 };
 const texts = (b: Built) => [
@@ -728,9 +761,11 @@ describe("имя конца «Б1» — везде, где его читают; 
     const { D, S } = form("real-splices");
     const marked = { ...at(S, 6), markRows: [mark("Разъём В1 (I-DS1071-SCB01X3)", "В1"), mark("Ветвь В2", "Питание"), mark("Провод НВ4 В1", "В1")] };
     expect(withEndNames_(marked)).toBe(marked);
-    const next = withEndNames_({ ...marked, genRules: 7 });
+    const next = convertRules_(marked);
     expect(next.markRows.map((r) => [r.target, r.text])).toEqual([["Разъём Б1 (I-DS1071-SCB01X3)", "Б1"], ["Ветвь Б2", "Питание"], ["Провод НВ4 В1", "В1"]]);
-    expect(withEndNames_({ ...next, genRules: 6 }).markRows.map((r) => [r.target, r.text])).toEqual(marked.markRows.map((r) => [r.target, r.text]));
+    expect(withEndNames_({ ...next, genRules: 6 })).toEqual(marked);
+    // Без явного перевода (новая карта, строка из чертежа или состава) меняется только цель: печатается то, что видно в таблице.
+    expect(withEndNames_({ ...marked, genRules: 7 }).markRows.map((r) => [r.target, r.text])).toEqual([["Разъём Б1 (I-DS1071-SCB01X3)", "В1"], ["Ветвь Б2", "Питание"], ["Провод НВ4 В1", "В1"]]);
     expect(makeGen(D, { ...marked, genRules: 7 }).markConnectors_().filter((c) => c.name.startsWith("Б"))).toEqual([expect.objectContaining({ key: "В1", name: "Б1" }), expect.objectContaining({ key: "В2", name: "Б2" })]);
   });
 
@@ -769,7 +804,7 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     const old = press({ ...at(S, 6), markRows: [] });
     expect(old.markRows.length).toBe(S.endpoints.length);
     expect(press(old).markRows).toHaveLength(old.markRows.length);
-    const moved = press(withEndNames_({ ...old, genRules: 7 }));
+    const moved = press(convertRules_(old));
     expect(moved.markRows).toHaveLength(old.markRows.length);
     expect(moved.markRows.map((r) => r.text)).toEqual(expect.arrayContaining(["Б1", "Б2"]));
     // Надпись «В1» при цели «Б1» (карта переведена раньше): вторая трубка не появляется.
@@ -778,6 +813,79 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     // Своя надпись у разъёма — не та же метка: строка с именем конца добавляется, как и раньше.
     const own = { ...moved, markRows: moved.markRows.map((r) => (r.text === "Б1" ? { ...r, text: "Питание" } : r)) };
     expect(press(own).markRows).toHaveLength(old.markRows.length + 1);
+  });
+
+  it("«Перевести» и «Вернуть прежние» возвращают метки как были — и набранное руками «Б1», и строку из чертежа, и позицию состава; сборка — те же байты", () => {
+    const { D, S } = form("713k4");
+    const base = { ...at(S, 6), mark: true, endpoints: S.endpoints.map((e) => (e.side === "B" ? { ...e, label: "" } : e)),
+      markRows: [mark("Разъём В1 (XHP-2)", "Б1"), mark("Разъём Б2 (из чертежа)", "Б2"), mark("Разъём В1", "В1"), { ...mark("Разъём В2", "В2"), kit: "Маркировка \"В2\" 4/2мм" }] };
+    const there = convertRules_(base), back = withEndNames_({ ...there, genRules: 6 });
+    expect(there.markRows.map((r) => [r.target, r.text])).toEqual([["Разъём Б1 (XHP-2)", "Б1"], ["Разъём Б2 (из чертежа)", "Б2"], ["Разъём Б1", "Б1"], ["Разъём Б2", "В2"]]);
+    expect(back).toEqual(base);
+    expect(JSON.stringify(makeGen(D, back).buildConfig())).toBe(JSON.stringify(makeGen(D, base).buildConfig()));
+    // По этим названиям считается отпечаток введённого времени: перевод и возврат его не снимают и у операций меток.
+    const titles = (st: GenState, oldLetters = false) => makeGen(D, st, { oldLetters }).getActiveOps().map((op) => op.label);
+    expect(titles(there, true)).toEqual(titles(base));
+    // `old` — память формы: в сборку не идёт ни по каким правилам.
+    expect(JSON.stringify(makeGen(D, there).buildConfig())).not.toMatch(/"old"/);
+    // Повторный перевод карты, уже пишущей «А/Б» (метка правил 3), набранную «В1» не трогает.
+    const typed = { ...at(S, 3), endLetters: END_LETTERS_AB_, endpoints: base.endpoints, markRows: [mark("Разъём Б1", "В1")] };
+    expect(convertRules_(typed).markRows.map((r) => [r.target, r.text])).toEqual([["Разъём Б1", "В1"]]);
+  });
+
+  it("новая карта: трубка состава «Маркировка \"В1\"» печатается, как показана в таблице, — в форме и в пакетной сборке", () => {
+    const { D: D0 } = form("trunk-both");
+    const kitRow = C("mk", "Маркировка", "Маркировка \"В1\" 4/2мм", 1);
+    const D = { ...D0, components: [...D0.components, kitRow] };
+    const marksOf = (config: unknown) => ((config as { ops: Array<{ marks?: Array<{ target: string; text: string }> }> }).ops || []).flatMap((op) => (op.marks || []).filter((m) => "text" in m).map((m) => m.text));
+    const S = withEndNames_({ ...initState(D), genRules: GEN_RULES_ });
+    const row = S.markRows.find((r) => r.kit)!;
+    expect(row.text).toBe("В1");
+    expect(row).not.toHaveProperty("old");
+    const built = makeGen(D, { ...S, mark: true }).getActiveOps().flatMap((op) => (op.marks || []).flatMap((m) => ("text" in m ? [[m.target, m.text]] : [])));
+    expect(built.length).toBeGreaterThan(0);
+    built.forEach((pair) => expect(pair).toEqual([row.target, "В1"]));
+    const batch = form("kb14").D;
+    const { config, error } = autoConfig({ ...batch, components: [...batch.components, kitRow], assemblyInfo: { "Индекс": "КБ14", "Наименование": "Кабельная сборка 450мм" } });
+    expect(error).toBe("");
+    expect(config).toMatchObject({ endLetters: "АБ" });
+    expect([...new Set(marksOf(config))]).toEqual(["В1"]);
+  });
+
+  it("окно перевода называет и смену меток на проводах", () => {
+    const { D, S } = form("wire-marks");
+    const rows = makeGen(D, at(S, 6)).rulesDiff_().filter((r) => /печатается/.test(r.what));
+    expect(rows.map((r) => r.what)).toEqual(["Надпись на метке — 1 метка (печатается на трубке)", expect.stringMatching(/^Маркировка проводов — \d+ (метка|метки|меток) \(печатается на проводе\)$/)]);
+    expect(rows[1].before).toMatch(/В1\.\d/);
+    expect(rows[1].after).toMatch(/Б1\.\d/);
+    expect(rows[1].after).not.toMatch(/В1\.\d/);
+    const own = makeGen(D, { ...at(S, 6), markRows: S.markRows.map((r) => ({ ...r, text: "Свой" })) }).rulesDiff_();
+    expect(own.filter((r) => /печатается/.test(r.what))).toEqual([]);
+  });
+
+  it("«Б1» занято обозначением другого разъёма: разъём В1 зовётся ключом и в метке провода, и «По разъёмам» — два разъёма одинаково не печатаются", () => {
+    const { D, S } = form("wire-marks");
+    const a1 = S.endpoints.find((e) => e.side === "A")!.id;
+    const taken = { ...at(S, 7), endpoints: S.endpoints.map((e) => (e.id === a1 ? { ...e, label: "Б1" } : e)), markRows: [mark("Разъём Б1", "Вход")] };
+    const gen = makeGen(D, taken);
+    const names = gen.markConnectors_().map((c) => c.name);
+    expect(names).toEqual(expect.arrayContaining(["Б1", "В1"]));
+    expect(new Set(names).size).toBe(names.length);
+    // «Вход» — метка разъёма А1 с обозначением «Б1»; разъёму В1 она не достаётся: метки проводов те же, что при обозначении «5».
+    const free = makeGen(D, { ...taken, endpoints: S.endpoints.map((e) => (e.id === a1 ? { ...e, label: "5" } : e)), markRows: [mark("Разъём 5", "Вход")] });
+    expect(gen.wireMarkList_().rows.map((r) => [r.textA, r.textB])).toEqual(free.wireMarkList_().rows.map((r) => [r.textA, r.textB]));
+    expect(gen.wireMarkList_().rows.some((r) => r.textA.startsWith("Вход"))).toBe(true);
+    const press = (s: GenState): GenState => { const connectors = makeGen(D, s).markConnectors_(); return { ...s, markRows: mergeMarkRows(s.markRows, newMarkRows_(s.markRows, markRowsByConnectors(connectors, "Маркировка"), connectors)) }; };
+    const once = press({ ...taken, markRows: [] });
+    expect(press(once).markRows).toHaveLength(once.markRows.length);
+    expect(once.markRows.map((r) => r.text)).toEqual(names);
+  });
+
+  it("предупреждение «Обозначение … у 2 разъёмов» называет их именами: правила 7 — «Б1, Б2», прежние — «В1, В2»", () => {
+    const { D, S } = form("pick");
+    const twice = (rules: number) => makeGen(D, { ...at(S, rules), endpoints: S.endpoints.map((e) => (e.side === "B" && /^X[34]$/.test(e.label) ? { ...e, label: "X3" } : e)) }).validate().warnings.filter((w) => /^Обозначение X3/.test(w)).join();
+    expect(twice(6)).toContain("(В1, В2)");
+    expect(twice(7)).toContain("(Б1, Б2)");
   });
 
   it("окно перевода называет смену надписи на трубке своей строкой; без меток её нет", () => {

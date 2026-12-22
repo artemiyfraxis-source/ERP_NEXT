@@ -553,11 +553,12 @@ function withSerialTemplate_(D: GenData, S: GenState): GenState {
 
 /** Метки по КД хранят «Что маркируем» словами («Разъём В1 (XHP-2)»): у разъёма без обозначения это имя конца — оно идёт за
  *  правилами карты («Разъём Б1» по правилам 7, прежние — «В1»), и карта, переведённая на новые правила, не печатает «В1»
- *  рядом с «Б1». Надпись метки (`text`, печатается на трубке) идёт следом, только если это то же имя конца, что подставила
- *  «По разъёмам»; любая другая надпись не трогается. Имя, которое носит разъём по чертежу (обозначение «Б1» / «В1» у любого
- *  конца), — не запасное: такая метка указывает на него и не переименовывается; занято новое имя — метка остаётся с прежним
- *  (её разъём находит markEp_). */
-export function withEndNames_(S: GenState, ab = endLettersAB_(S)): GenState {
+ *  рядом с «Б1». Имя, которое носит разъём по чертежу (обозначение «Б1» / «В1» у любого конца), — не запасное: такая метка
+ *  указывает на него и не переименовывается; занято новое имя — метка остаётся с прежним (markName_).
+ *  Надпись метки (`text`, печатается на трубке) меняется только явным переводом карты (`convert`): имя конца, что подставила
+ *  «По разъёмам», идёт следом; набранная надпись и позиция состава (`kit` — трубка с готовой надписью) — как есть. Перевод
+ *  запоминает строку (`old`), и «Вернуть прежние» возвращает её до буквы — и ту, где «Б1» набрали руками. */
+export function withEndNames_(S: GenState, ab = endLettersAB_(S), convert = false): GenState {
   if (!S.markRows?.length) return S;
   const real = new Set(S.endpoints.map((e) => (e.label || "").trim()).filter(Boolean));
   const renames = S.endpoints.filter((e) => e.side === "B").flatMap((e, i) => ((e.label || "").trim() ? [] : [[`${ab ? "В" : "Б"}${i + 1}`, `${ab ? "Б" : "В"}${i + 1}`]]))
@@ -565,12 +566,20 @@ export function withEndNames_(S: GenState, ab = endLettersAB_(S)): GenState {
   let changed = false;
   const markRows = S.markRows.map((row) => {
     const hit = renames.find(([from]) => markTargetIs(row.target || "", from));
-    if (!hit) return row;
+    const target = hit ? row.target.replace(` ${hit[0]}`, ` ${hit[1]}`) : row.target;
+    const { old, ...own } = row;
+    if (!hit && !(ab ? convert : old)) return row;
     changed = true;
-    return { ...row, target: row.target.replace(` ${hit[0]}`, ` ${hit[1]}`), text: row.text.trim() === hit[0] ? hit[1] : row.text };
+    if (ab && convert) return { ...own, target, text: hit && !row.kit && row.text.trim() === hit[0] ? hit[1] : row.text, old: { target: row.target, text: row.text } };
+    if (!ab && old) return { ...own, ...old };
+    return { ...row, target };
   });
   return changed ? { ...S, markRows } : S;
 }
+
+/** Перевод карты на последние правила («Перевести», настройки чужой карты): метки — withEndNames_. Карта уже с «А/Б» (метка
+ *  правил опущена до 3) переводится без смены надписей: «В1» на ней набрали руками. */
+export const convertRules_ = (S: GenState): GenState => withEndNames_({ ...S, genRules: GEN_RULES_ }, true, !endLettersAB_(S));
 
 /** «По разъёмам» второй раз: строка разъёма без обозначения, у которого метка с именем конца уже есть («В1» или «Б1» — карта
  *  могла сменить правила, а надпись остаться), не дописывается — иначе на разъём напечатают две трубки. */
@@ -1813,7 +1822,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const by = new Map<string, Endpoint[]>();
     S.endpoints.forEach((e) => { const d = connDesignation_(e.label); const key = `${d.toLowerCase()}${sheetRules_() ? `|${e.side}` : ""}`; if (d) by.set(key, [...(by.get(key) || []), e]); });
     return [...by.values()].filter((list) => list.length > 1).map((list) =>
-      `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endKey_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
+      `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endName_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
   }
   /** Разъём в названиях операций (b3, 17.12): обозначение по чертежу («X8», «XS1»), если задано, иначе ключ формы «А1».
    *  Подпись-название («GIMBAL», надпись метки «I3») — не обозначение: названия остаются с ключом, как до 17.12. */
@@ -4779,10 +4788,13 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     return (S.markRows || []).filter((row) => markRowActive(row) && markIsTp80e(row.material) && !(kdMarkDia_(row.target) > 0))
       .map((row) => `Ø под меткой «${row.text.trim() || row.target.trim()}» неизвестен — взята трубка Ø ${mmRu(big)}`);
   }
-  /** Разъём метки: по обозначению или имени конца, иначе по ключу разъёма без обозначения (withEndNames_ оставляет «В1», когда
-   *  «Б1» — обозначение другого разъёма; по прежним правилам имя и ключ — одно и то же). */
-  const markEp_ = (target: string): Endpoint | null => S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endName_(ep)))
-    || S.endpoints.find((ep) => !(ep.label || "").trim() && markTargetIs(target, endKey_(ep))) || null;
+  /** Имя разъёма в метках по КД: обозначение, без него — имя конца («Б1»); занято оно обозначением другого разъёма — ключ
+   *  («В1»), чтобы два разъёма не звались одинаково (по прежним правилам имя и ключ — одно и то же). */
+  const markName_ = (ep: Endpoint): string => {
+    const own = (ep.label || "").trim(), name = own || endName_(ep);
+    return !own && name !== endKey_(ep) && S.endpoints.some((e) => (e.label || "").trim() === name) ? endKey_(ep) : name;
+  };
+  const markEp_ = (target: string): Endpoint | null => S.endpoints.find((ep) => markTargetIs(target, markName_(ep))) || null;
   /** Разъём (или наконечник с обозначением) метки по «Что маркируем»: «Разъём X1 (DB-9F)». */
   function kdMarkEp_(target: string): Endpoint | null {
     if (!target || target === WHOLE_HARNESS) return null;
@@ -4801,8 +4813,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Обозначение разъёма в метке: надпись его метки изделия (10.12, G14: «A6», «I3» — как на ветви), иначе то, что задал
    *  технолог («XS1»), иначе X1, X2… подряд — сторона А, потом В, как в схеме ПФ. */
   const xDesig_ = (ep: Endpoint) => {
-    const own = (ep.label || "").trim();
-    const name = own || endName_(ep);
+    const own = (ep.label || "").trim(), name = markName_(ep);
     const mark = S.mark ? (S.markRows || []).find((row) => row.text.trim() && !/[|{]/.test(row.text) && markTargetIs(row.target, name)) : undefined;
     return mark?.text.trim() || own || `X${[...endpointsOnSide_("A"), ...endpointsOnSide_("B")].findIndex((e) => e.id === ep.id) + 1}`;
   };
@@ -6713,10 +6724,10 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
    *  `path` — где отличие в build_config (проверка полноты: каждое отличие сборки — строка здесь). */
   function rulesDiff_(): RulesChange[] {
     if (!rulesBehind_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
-    const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
+    const converted = convertRules_(S), next = makeGen(D, converted);
     // Те же новые правила, но с прежними буквами концов: отличие сборки, которого нет у неё, — только смена букв (правила 7),
     // в окне — одной строкой «Буквы концов провода», а не переименованием каждой операции.
-    const plain = makeGen(D, { ...S, genRules: GEN_RULES_ }, { oldLetters: true });
+    const plain = makeGen(D, converted, { oldLetters: true });
     let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
     let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [], opsPlain: OpSpec[] = [];
     let lettersBefore: unknown, lettersAfter: unknown, realPaths = new Set<string>();
@@ -6751,10 +6762,18 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const letterRows: RulesChange[] = lettersBefore === lettersAfter ? [] : [{ what: "Буквы концов провода в подписях",
       before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters", paths: ["endLetters", ...letterPaths] }];
     // Надпись метки — то, что напечатают на трубке: своей строкой, а не внутри «букв концов» (`path` пустой — место в них уже названо).
-    if (letterRows.length && S.mark) {
-      const renamedMarks = withEndNames_({ ...S, genRules: GEN_RULES_ }).markRows.flatMap((row, i) => (row.text !== S.markRows[i].text ? [[S.markRows[i].text.trim(), row.text]] : []));
-      const n = renamedMarks.length, list = (at: 0 | 1) => [...new Set(renamedMarks.map((pair) => pair[at]))].join(", ");
-      if (n) letterRows.push({ what: `Надпись на метке — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на трубке)`, before: list(0), after: list(1), path: "" });
+    const printed = (title: string, where: string, pairs: Array<[string, string]>) => {
+      const n = pairs.length, list = (at: 0 | 1) => { const all = [...new Set(pairs.map((pair) => pair[at]))]; return `${all.slice(0, 6).join(", ")}${all.length > 6 ? ` … ещё ${all.length - 6}` : ""}`; };
+      if (n) letterRows.push({ what: `${title} — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на ${where})`, before: list(0), after: list(1), path: "" });
+    };
+    if (letterRows.length && S.mark) printed("Надпись на метке", "трубке", converted.markRows.flatMap((row, i): Array<[string, string]> => (row.text !== S.markRows[i].text ? [[S.markRows[i].text.trim(), row.text]] : [])));
+    // Метки на проводах берут надпись метки разъёма («XS1.1 to В1.2»): её смена печатается и на проводе.
+    if (letterRows.length) {
+      const now = new Map(next.wireMarkList_().rows.map((row) => [row.key, row])), full = wireMarkKindOf(S.wireMarks) === "laser" && S.wireMarks?.laser?.mode === "full";
+      printed("Маркировка проводов", "проводе", wireMarkList_().rows.flatMap((row): Array<[string, string]> => {
+        const other = now.get(row.key);
+        return other ? ([[row.textA, other.textA], ...(full ? [] : [[row.textB, other.textB]])] as Array<[string, string]>).filter(([was, will]) => was !== will) : [];
+      }));
     }
     const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
       ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
@@ -6854,7 +6873,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const conn = getCompById(e.connId);
       // Имя для людей (метка печатается в ЭТК: «Разъём Б1»); поиск конца по метке понимает и ключ, и имя (kdMarkEp_).
       // `key` — ключ конца, когда имя без обозначения по чертежу отличается от него («Б1» при ключе «В1», правила 7).
-      const own = (e.label || "").trim(), name = own || endName_(e), key = endKey_(e);
+      const own = (e.label || "").trim(), name = markName_(e), key = endKey_(e);
       return { ...(!own && key !== name ? { key } : {}), name, art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,
     wireQtyFromTerms_: (wires: Comp[]) => {

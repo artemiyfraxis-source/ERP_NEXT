@@ -56,6 +56,7 @@ import {
   endLetterRu_,
   endLettersAB_,
   withEndNames_,
+  convertRules_,
   newMarkRows_,
   switchGenTab,
   withCoaxVswrFromConfig,
@@ -598,7 +599,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // привязана к кабелям засева.
     const init = initState(D);
     // Новая карта — по правилам генератора 17.12 (GEN_RULES_); собранная открывается по своим (снимок без версии — прежние).
-    const base = { ...(card.document?.build_config ? init : { ...complexByHand(init), genRules: GEN_RULES_ }), opOrder: restored ? [] : opOrderFromConfig(card.document?.build_config) };
+    const base = { ...(card.document?.build_config ? init : withEndNames_({ ...complexByHand(init), genRules: GEN_RULES_ })), opOrder: restored ? [] : opOrderFromConfig(card.document?.build_config) };
     // Старая карта «Сложной сборки» открывается на своей вкладке (иначе эвристика состава показывала «Межплатную»).
     const onTab = !restored && savedComplex(card.document?.build_config) ? switchGenTab(base, "complex") : base;
     // Собранная карта без меток по КД открывается без засева меток из состава (10.12) — пересборка та же, что была; принтер меток —
@@ -714,7 +715,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const config = copyOffer.from.document?.build_config;
     const back0 = restoreFromSnapshot(components, initState(D), copyOffer.snap);
     // Настройки чужой карты в новую — новая сборка: правила 17.12.
-    const back = { ...back0, S: withEndNames_({ ...back0.S, genRules: GEN_RULES_ }) };
+    const back = { ...back0, S: convertRules_(back0.S) };
     // Те же шаги, что при открытии собранной карты со снимком формы: контроль КСВН и ОТК — из сборки источника.
     const form = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
     setManual(emptyManual()); setComplexTopology(undefined); setAccepted({}); setFailure(null);
@@ -1037,7 +1038,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const rows = found?.design ? markRowsFromHarness(found.design, kitMarkArt()) : [];
       const note = !found?.design ? "У позиции нет чертежа жгута." : rows.length ? "" : "В чертеже жгута нет обозначений разъёмов и маркировки проводов.";
       setMarkDrawing({ busy: false, note });
-      if (rows.length) update((current) => ({ ...current, markRows: mergeMarkRows(current.markRows, rows) }));
+      // Карта с «А/Б»: цель строки — как её назовёт сборка («Разъём Б1»), надпись — как в чертеже.
+      if (rows.length) update((current) => { const next = { ...current, markRows: mergeMarkRows(current.markRows, rows) }; return endLettersAB_(next) ? withEndNames_(next) : next; });
     } catch (reason) {
       setMarkDrawing({ busy: false, note: reason instanceof Error ? reason.message : "Чертёж жгута не прочитан" });
     }
@@ -1698,10 +1700,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <p>{rulesRows.length ? `Изменится ${rulesRows.length} ${plural(rulesRows.length, "пункт", "пункта", "пунктов")} — всё, что в собранной карте будет иначе. До сохранения перевод можно вернуть.`
         : "Сборка по новым правилам не отличается от нынешней."}</p>
       {rulesRows.length > 0 && <DataTable label="Что изменится" rows={rulesRows} rowKey={(row) => String(row.n)} renderAll columns={RULES_COLUMNS} />}
+      {rulesRows.length > 0 && Object.keys(accepted).length > 0 && <p className="opt-note">Принятые замечания с названием конца нужно принять заново.</p>}
       {/* Подвал окна липкий: «Перевести» видна при длинном списке (на 1366 — 28 строк). */}
       <div className="form-actions" style={{ position: "sticky", bottom: 0, zIndex: 2, background: "var(--card)", padding: "10px 0", borderTop: "1px solid var(--border)" }}>
         <button type="button" className="secondary" onClick={() => setRulesAsk(false)}>Отмена</button>
-        <button type="button" className="primary" onClick={() => { update((current) => withEndNames_({ ...current, genRules: GEN_RULES_ })); setRulesAsk(false); }}>Перевести</button>
+        <button type="button" className="primary" onClick={() => { update(convertRules_); setRulesAsk(false); }}>Перевести</button>
       </div>
     </div></PageWindow>;
   const discardWindow = discardAsk && <PageWindow label="Удалить черновик ЭТК" width={560} close={() => setDiscardAsk(false)}><div className="panel">

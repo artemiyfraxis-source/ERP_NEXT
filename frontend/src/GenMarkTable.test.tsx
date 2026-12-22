@@ -124,3 +124,16 @@ it("флажки печатает маркиратор карты операци
   rerender(<MarkTable {...props} plan={{ line: "1 метка · печать: портативный принтер TP80E", where: "" }} />);
   expect(screen.getByLabelText("Чем печатаем метки")).toBeTruthy();
 });
+
+it("правка цели или надписи убирает память о строке до перевода карты (`old`); количество — нет", () => {
+  const old = { target: "Разъём В1", text: "В1" };
+  let rows = [{ ...newMarkRow({ target: "Разъём Б1", text: "Б1", qty: "1" }), old }];
+  const table = () => <MarkTable enabled onEnabled={() => undefined} hint="" onChange={(next) => { rows = next as typeof rows; }} targets={[]} kitMarks={[]} comps={[]} mats={[]} rows={rows} />;
+  const { rerender } = render(table());
+  fireEvent.change(screen.getByLabelText("На изделие 1"), { target: { value: "2" } });
+  expect(rows[0]).toMatchObject({ qty: "2", old });
+  rerender(table());
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "Насос" } });
+  expect(rows[0]).toMatchObject({ target: "Разъём Б1", text: "Насос", qty: "2" });
+  expect(rows[0]).not.toHaveProperty("old");
+});
