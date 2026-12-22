@@ -1,6 +1,6 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
-  SPLICE_REST_, WRAP_SLOTS_, compMarkKey, emptyRework, initState, isReferenceMark, makeGen, opOrderFromConfig, savedComplex, withOtkFromConfig, splMethodFromConfig, switchGenTab, type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
+  END_LETTERS_AB_, SPLICE_REST_, WRAP_SLOTS_, compMarkKey, emptyRework, initState, isReferenceMark, makeGen, opOrderFromConfig, savedComplex, withOtkFromConfig, splMethodFromConfig, switchGenTab, type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
 } from "./tcGenLogic";
 import { markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
@@ -532,13 +532,15 @@ export const FIT_STOPPED = "подбор формы остановлен по в
 /** Сборка, которую восстанавливает stateFromConfig (коакс и «Ручная сборка» — своими путями). */
 export const restorable = (config: unknown) => isRow(config) && config.mode !== "coax" && config.mode !== "manual" && rows(config.ops).length > 0;
 
-/** Правила генератора сборки (`build_config.genRules`) — в форму; нет поля — прежние правила (поле убирается). */
-export function rulesFromConfig<T extends { genRules?: number }>(S: T, config: unknown): T {
+/** Правила генератора сборки (`build_config.genRules`) — в форму; нет поля — прежние правила (поле убирается). Буквы концов
+ *  «А/Б» (`endLetters`) — своим полем: метка правил может быть опущена до 3, а карта всё равно пересобирается с «Б». */
+export function rulesFromConfig<T extends Pick<GenState, "genRules" | "endLetters">>(S: T, config: unknown): T {
   const v = isRow(config) && typeof config.genRules === "number" && config.genRules > 0 ? config.genRules : 0;
-  if (v) return { ...S, genRules: v };
-  if (S.genRules === undefined) return S;
+  const letters = isRow(config) && config.endLetters === END_LETTERS_AB_;
+  if (!v && !letters && S.genRules === undefined && S.endLetters === undefined) return S;
   const next = { ...S };
-  delete next.genRules;
+  if (v) next.genRules = v; else delete next.genRules;
+  if (letters) next.endLetters = END_LETTERS_AB_; else delete next.endLetters;
   return next;
 }
 
@@ -546,7 +548,7 @@ export function stateFromConfig(D: GenData, config: unknown, limits: { builds?: 
   if (!restorable(config) || !isRow(config)) return null;
   const target = comparableConfig(config);
   if (config.mode === "rework") {
-    const S = withOtkFromConfig(reworkFromConfig(D, config), config);
+    const S = rulesFromConfig(withOtkFromConfig(reworkFromConfig(D, config), config), config);
     return { S, lost: restoreLosses(formConfig(D, S), target) };
   }
   const { S: seeded0, missing, gone: parts } = seedFromConfig(D, config);

@@ -104,7 +104,8 @@ export function pinoutScheme(ends: PinoutEnd[], units: PinUnit[], housings: Reco
   }));
   return {
     connectors: ends.map((end) => ({
-      id: end.id, key: end.key, side: end.side, conn: end.conn, pins: housings[end.conn]?.n || pinCountFromArt(end.conn) || 0,
+      // `name` — имя конца для людей («Б1» по правилам 7), когда оно не сам ключ; связи и `data-*` — по `key`.
+      id: end.id, key: end.key, ...(end.name && end.name !== end.key ? { name: end.name } : {}), side: end.side, conn: end.conn, pins: housings[end.conn]?.n || pinCountFromArt(end.conn) || 0,
       series: (housings[end.conn]?.title || "").trim(), designation: info.designations?.[end.id] ?? "", terminal: info.terminals?.[end.id] ?? "",
     })),
     wires: units.map((u) => {
