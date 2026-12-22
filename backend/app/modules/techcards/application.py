@@ -1300,13 +1300,16 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             if hand:
                 fresh = _as_template_fills(current, operation, templates)[0]
                 live = _same_whole(operation, fresh)
+                if live:  # what comes back with the builder's operation beside the new text: the link to the machine
+                    changes = [*(changes or []), *_return_changes(operation, fresh)]
                 operation = fresh if live else {**operation, "edited": _edit_mark(command.actor, command.now)}
                 updated = current.edit_operation(command.operation_key, operation, command.now, live=live)
                 operation = next(item for item in updated.document["operations"] if operation_key(item) == command.operation_key)
         # The edit rides along with the inputs; an edit that went into the template too follows the template again.
         updated = _with_operation_override(updated, command.operation_key, None if live else {
             "operation": operation,
-            "base_template_version": (((current.document or {}).get("source") or {}).get("templates") or {}).get(
+            # An edit that went into the template and stays a hand edit is one of the template as just written.
+            "base_template_version": version or (((current.document or {}).get("source") or {}).get("templates") or {}).get(
                 str(stored.get("template_id") or "").strip(), ""),
             "card_template_version": version or _edited_over(current, stored, uow),
         })

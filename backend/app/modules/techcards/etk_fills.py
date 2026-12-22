@@ -39,12 +39,18 @@ _FIELD_VALUES: dict[str, tuple[dict[str, Any], dict[str, str]]] = {
     "длина коаксиала": ({}, {"cut": _VALUE}), "оплётка HFM": ({}, {"hfm": _VALUE}), "отрезки ТУТ": ({}, {"tubes": _VALUE}),
     "цвет разъёма": ({}, {"connColor": _VALUE}),
 }
-# Fills that take the first suitable line whatever it says: only the operations that bring the value and the cards made for them.
+# The operations that bring a value (`etk_builder._fields`, `_coax_control_values`) and the cards the generator puts them on: a fill
+# is looked for there, and on the card of such an operation whatever its code. The tube cuts have a «тестовый рез» too, but no
+# tolerance of their own to fill it with. Fills not named here find their line by words no other card has.
+_CUTS = (frozenset(builder.CUT_TYPES) | {"coaxCut"}, re.compile(r"^CUT_(?:WIRE|COAX)", re.IGNORECASE))
+_CRIMPS = (builder.CRIMP_TYPES, re.compile(r"^PRS_(?:TERMINAL|НШВИ|ТМЛ|[HН][KК]И)|^CUT_.*crimp", re.IGNORECASE))
 _ONLY_ON: dict[str, tuple[frozenset[str], re.Pattern[str]]] = {
-    "аппликатор": (frozenset({"prsTerm"}), re.compile(r"^PRS_(?!FAKRA|HFM|MHF|\w*coax)", re.IGNORECASE)),
+    "допуск реза": _CUTS, "высота обжима": _CRIMPS, "усилие отрыва": _CRIMPS, "расчётная высота обжима": _CRIMPS,
+    "аппликатор": (builder.CRIMP_TYPES - {"cutWireCrimp"}, re.compile(r"^PRS_(?:TERMINAL|НШВИ|ТМЛ|[HН][KК]И)", re.IGNORECASE)),
     "аппликатор станка": (frozenset({"cutWireCrimp"}), re.compile(r"^CUT_.*crimp", re.IGNORECASE)),
     "заглубление контакта": (frozenset({"coaxHousing"}), re.compile(r"^INS_housing_COAX", re.IGNORECASE)),
-    "длина коаксиала": (frozenset({"coaxCut"}), re.compile(r"^CUT_COAX", re.IGNORECASE)),
+    # A coax without its own cut card is cut by the wire's (tcGenLogic.ts: CUT_COAX_auto, else CUT_WIRE_auto).
+    "длина коаксиала": (frozenset({"coaxCut"}), re.compile(r"^CUT_(?:COAX|WIRE_auto)", re.IGNORECASE)),
     "оплётка HFM": (frozenset({"coaxCut"}), re.compile(r"^CUT_COAX", re.IGNORECASE)),
     "отрезки ТУТ": (frozenset({"coaxInsTut"}), re.compile(r"^INS_(?:TUT|MARK_LABEL)", re.IGNORECASE)),
     "цвет разъёма": (frozenset({"coaxConnColor"}), re.compile(r"^MARK_CONN", re.IGNORECASE)),

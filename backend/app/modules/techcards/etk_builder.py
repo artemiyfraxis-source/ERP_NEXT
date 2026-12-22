@@ -2402,6 +2402,7 @@ def _coax_components(op: Mapping[str, Any], config: Mapping[str, Any], *, manual
 
 
 CUT_TYPES = {"cutWire", "cutWireStrip", "cutWireCrimp"}
+CRIMP_TYPES = frozenset({"prsTerm", "cutWireCrimp"})  # crimp a terminal: its height, pull force and applicator come with it
 PIECE_TYPES = {"twist", "tin", "heatTut", "insWrap", "insMark", "seal", "lace", "pot"}
 TUT_TYPES = {"cutTut", "insTut", "endCap", "foldCore", "stripCable"}
 
@@ -3518,7 +3519,7 @@ def _crimp_ends(
     «Комплектующие» and the per-end header chips: ends A/B (one entry for both when the contact and its norms match),
     wires and section, applicator, crimp height, pull force, strip. An empty value is not in БД.ТЕР («не задано»)."""
     operation_type = str(op.get("type") or "")
-    if operation_type not in {"prsTerm", "cutWireCrimp"}:
+    if operation_type not in CRIMP_TYPES:
         return []
     sides = [("B" if op.get("side") == "B" else "A", op, op.get("terminalNorm"))]
     if _endpoint_b(op):

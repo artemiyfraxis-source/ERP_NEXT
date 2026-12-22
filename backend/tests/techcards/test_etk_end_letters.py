@@ -2220,7 +2220,9 @@ def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, 
     after = _stored(sessions, kept)
     [edit] = after.overrides["operations"].values()
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
-        assert edit["card_template_version"] == template_version(uow.operation_cards.get("cut-wire"))
+        now = template_version(uow.operation_cards.get("cut-wire"))
+    # Both say the template as this save has just written it: else every later revision would say it changed after the edit.
+    assert (edit["card_template_version"], edit["base_template_version"]) == (now, now)
     shown = letters_api.get(f"/api/techcards/projects/{kept['id']}/template-return/{_key_of(kept)}").json()["changes"]
     assert [item["field"] for item in shown] == ["Норма времени"]
     kept, document = more.json(), deepcopy(after.document)
@@ -2327,3 +2329,27 @@ def test_the_window_names_every_difference_in_the_letters_of_the_card():
     stored["title"], stored["card"]["name"] = "X | Старое имя", "Старое имя"
     fresh["title"], fresh["card"]["name"] = "X | Новое имя", "Новое имя"
     assert [item["field"] for item in _return_changes(stored, fresh)] == ["Название операции"]
+
+
+def test_the_revision_names_the_machine_link_that_comes_back_with_a_new_text(letters_api, monkeypatch):
+    """A new text with the tick over a hand edit that differs by nothing but the link the edit form drops: the operation goes back, and
+    the revision says both — the text and the machine."""
+    from app.modules.techcards import application
+    from tests.techcards.test_new_operation_api import _seed
+    template = _strip_template()
+    template["rows"].append(["Оборудование", "1", "BZW-50X | Станок резки провода", "", "", "", "ОБ.095"])
+    _seed(letters_api, [template])
+    kept = _try_steps(letters_api, _issued(letters_api, "P-401"), "Зачистить конец В по месту").json()
+    real = application.fresh_operation
+
+    def linked(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        for tool in (found or {"card": {"tooling": []}})["card"]["tooling"]:
+            if tool["section"] == "Оборудование":
+                tool["equipment_model_id"] = "станок-1"
+        return found
+    monkeypatch.setattr(application, "fresh_operation", linked)
+    saved = _try_steps(letters_api, kept, "Зачистить конец В по месту, ровно", to_template=True)
+    assert saved.status_code == 200 and saved.json()["manual_operation_keys"] == [], saved.text
+    revision = letters_api.get(f"/api/techcards/projects/{kept['id']}/revisions").json()["items"][-1]
+    assert [item["field"] for item in revision["diff"]["changes"]] == ["Шаг 1", "Станок"]
