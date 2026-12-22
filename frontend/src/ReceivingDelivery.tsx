@@ -587,13 +587,14 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const scan = useUpdScan(receivingApi.updScan, (answer, pages) => void propose(answer, pages, false));
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const busy = scan.scanning || matching;
-  // Сканер не выбран — «Сканировать» отключена и говорит почему, а главная кнопка ведёт к тому, что можно сделать сейчас.
-  const noScanner = !canScan || device.chosen ? ""
+  // На связи ровно один сканер — «Сканировать» возьмёт его без лишнего шага. Их несколько и ни один не выбран, или нет ни
+  // одного — отключена и говорит почему, а главная кнопка ведёт к тому, что можно сделать сейчас.
+  const noScanner = !canScan || device.chosen || device.only ? ""
     : device.checking ? "Проверяем сканеры…"
     : device.available === null ? "Сканировать нельзя: список сканеров недоступен — проверьте связь с ERP"
-    : device.available > 0 ? "Сканировать нельзя: сканер не выбран"
+    : device.available > 1 ? "Сканировать нельзя: сканер не выбран"
     : "Сканировать нельзя: сканеров в сети нет";
-  const canChoose = Boolean(noScanner) && !device.checking && (device.available ?? 0) > 0;
+  const canChoose = Boolean(noScanner) && !device.checking && (device.available ?? 0) > 1;
   const fileFirst = !canScan || (Boolean(noScanner) && !device.checking && !canChoose);
   const scanKey = canScan && <button type="button" className={noScanner && !device.checking ? "secondary" : "primary"} disabled={busy || Boolean(noScanner)}
     aria-describedby={noScanner ? "rcv-no-scanner" : undefined} onClick={() => void scan.fromScanner(scan.pages.length === 0)}>{scan.pages.length > 0 ? "+ Страница" : "Сканировать"}</button>;
@@ -614,7 +615,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
         <section className="panel rcv-win">
           <ReceivingFrame title="Принять по УПД" sub={group && `${group.supplier} · ${group.warehouse}`} close={() => { if (!busy) onClose(); }} error={error} foot={<>
             <p className="rcv-foot-note" id="rcv-no-scanner" role="status">{noScanner}
-              {canScan && !device.chosen && !device.checking && device.available === 0 && <> · <button type="button" className="link-button" disabled={busy} onClick={() => void scan.fromScanner(true)}>Как подключить сканер</button></>}
+              {canScan && fileFirst && <> · <button type="button" className="link-button" disabled={busy} onClick={device.openGuide}>Как подключить сканер</button></>}
             </p>
             <button type="button" className="secondary" disabled={scan.scanning} onClick={onClose}>Отмена</button>
             {noScanner && !device.checking ? <>{scanKey}{fileKey}</> : <>{fileKey}{scanKey}</>}

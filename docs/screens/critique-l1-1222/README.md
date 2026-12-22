@@ -38,7 +38,8 @@
 | Строка | ![](mockup-card-1366.png) | ![](after-card-1366.png) |
 | Возврат | ![](mockup-return-1366.png) | ![](after-return-1366.png) |
 | Возвращать нечего | — | ![](after-returnnone-1366.png) |
-| Сканер не выбран | — | ![](after-scanpick-1366.png) |
+| На связи один сканер | — | ![](after-scanonly-1366.png) |
+| Сканеров несколько, ни один не выбран | — | ![](after-scanpick-1366.png) |
 | Сканеров в сети нет | — | ![](after-scan-1366.png) |
 | Пусто | ![](mockup-empty-1366.png) | ![](after-empty-1366.png) |
 | Не загрузилось | ![](mockup-failed-1366.png) | ![](after-failed-1366.png) |

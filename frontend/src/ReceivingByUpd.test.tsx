@@ -184,6 +184,7 @@ it("«Склад → Поставка»: a scanned УПД awaited in «Приё�
 // --- сканер ---------------------------------------------------------------------------------------------------
 
 const SCANNER_PC: ScanAgentInfo = { id: "m-1", pc: "СКЛАД", scanners: [{ id: "s-1", name: "Pantum" }], version: "2.2.0", live: true };
+const OFFICE_PC: ScanAgentInfo = { id: "m-2", pc: "ОФИС", scanners: [{ id: "s-9", name: "Canon" }], version: "2.2.0", live: true };
 async function openScanStep(agents: ScanAgentInfo[] | null, chosen?: { agent_id: string; scanner_id: string }) {
   const calls = mockApi({ "POST /api/receiving/upd/scan-jobs": () => json({ id: "j9", status: "failed", error: "Нет бумаги" }) });
   vi.spyOn(identityApi, "uiSettings").mockResolvedValue({ views: chosen ? { "scan.device": chosen } : {} });
@@ -198,8 +199,22 @@ async function openScanStep(agents: ScanAgentInfo[] | null, chosen?: { agent_id:
 }
 const jobs = (calls: Call[]) => calls.filter((call) => call.path === "/api/receiving/upd/scan-jobs");
 
-it("no scanner chosen: «Выбрать сканер…» is the main key, «Сканировать» is off with the reason; the choice turns it on", async () => {
+it("exactly one scanner online and none chosen: «Сканировать» uses it at once, the line names it", async () => {
   const { window, calls } = await openScanStep([SCANNER_PC]);
+  const scanKey = window.getByRole("button", { name: "Сканировать" });
+  expect(scanKey).toBeEnabled();
+  expect(scanKey).toHaveClass("primary");
+  expect(window.getByTestId("scan-device")).toHaveTextContent("Сканер: Pantum · СКЛАД — единственный на связи");
+  expect(window.queryByRole("button", { name: "Выбрать сканер…" })).toBeNull();
+  expect(window.queryByText(/Сканировать нельзя/)).toBeNull();
+  fireEvent.click(scanKey);
+  await waitFor(() => expect(jobs(calls)).toHaveLength(1)); // без окна выбора
+  expect(jobs(calls)[0].body).toEqual({ agent_id: "m-1", target_scanner: "s-1" });
+  expect(screen.queryByRole("dialog", { name: "Выбор сканера" })).toBeNull();
+});
+
+it("two scanners online, none chosen: «Выбрать сканер…» is the main key, «Сканировать» is off with the reason; the choice turns it on", async () => {
+  const { window, calls } = await openScanStep([SCANNER_PC, OFFICE_PC]);
   const scanKey = window.getByRole("button", { name: "Сканировать" });
   expect(scanKey).toBeDisabled();
   expect(scanKey).toHaveAccessibleDescription("Сканировать нельзя: сканер не выбран");
@@ -219,7 +234,7 @@ it("no scanner chosen: «Выбрать сканер…» is the main key, «С�
 });
 
 it("no scanner in the network: «Файл…» is the main key and the setup guide is still one press away", async () => {
-  const { window } = await openScanStep([]);
+  const { window, calls } = await openScanStep([]);
   expect(window.getByRole("button", { name: "Сканировать" })).toBeDisabled();
   expect(window.getByText(/Сканировать нельзя: сканеров в сети нет/)).toBeInTheDocument();
   expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("primary");
@@ -227,12 +242,15 @@ it("no scanner in the network: «Файл…» is the main key and the setup gui
   vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new Error("нет"));
   fireEvent.click(window.getByRole("button", { name: "Как подключить сканер" }));
   expect(await screen.findByRole("dialog", { name: "Установка сканера" })).toBeInTheDocument();
+  expect(jobs(calls)).toHaveLength(0); // ссылка только показывает, как подключить
 });
 
 it("the scanner list did not load: the reason says so, a file still works", async () => {
   const { window } = await openScanStep(null);
-  expect(window.getByRole("button", { name: "Сканировать" })).toHaveAccessibleDescription("Сканировать нельзя: список сканеров недоступен — проверьте связь с ERP");
+  expect(window.getByRole("button", { name: "Сканировать" })).toHaveAccessibleDescription(/^Сканировать нельзя: список сканеров недоступен — проверьте связь с ERP/);
+  expect(window.getByRole("button", { name: "Сканировать" })).toBeDisabled();
   expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("primary");
+  expect(window.getByRole("button", { name: "Как подключить сканер" })).toBeEnabled();
 });
 
 it("a chosen scanner: «Сканировать» is the main key, as before", async () => {

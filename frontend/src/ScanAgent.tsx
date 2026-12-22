@@ -186,7 +186,8 @@ const deviceSnapshot = () => deviceState;
 
 /** Сканер этой учётки и список ПК на связи — одно состояние для строки `ScanDeviceLine` и кнопок экрана рядом с ней.
  *  `available` — сколько сканеров можно выбрать сейчас; null — список ещё не пришёл или недоступен. `checking` — выбор
- *  учётки и список ещё едут: «не выбран» говорить рано. */
+ *  учётки и список ещё едут: «не выбран» говорить рано. `only` — сканер не выбран, но на связи ровно один: «Сканировать»
+ *  возьмёт его сама (`useScanAgent.begin`). */
 export function useScanDevice(enabled = true) {
   const canScan = useCanScan();
   const { device: chosen, epoch: session } = useSyncExternalStore(subscribeDevice, deviceSnapshot, deviceSnapshot);
@@ -195,6 +196,7 @@ export function useScanDevice(enabled = true) {
   const [picking, setPicking] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [settled, setSettled] = useState(false);
+  const [guiding, setGuiding] = useState<number | null>(null);
   const request = useRef(0);
 
   async function refresh() {
@@ -215,8 +217,11 @@ export function useScanDevice(enabled = true) {
     return () => { request.current++; };
   }, [enabled, canScan, session, chosen?.agent_id, chosen?.scanner_id]);
 
-  const available = agents && agents.filter((item) => !unavailable(item)).reduce((sum, item) => sum + item.scanners.length, 0);
-  return { canScan, chosen, session, agents, offline, loading, checking: !settled || (loading && !agents), available, picking, setPicking,
+  const choices = agents && agents.filter((item) => !unavailable(item)).flatMap((agent) => agent.scanners.map((scanner) => ({ agent, scanner })));
+  const available = choices && choices.length;
+  const only = !chosen && choices?.length === 1 ? choices[0] : null;
+  return { canScan, chosen, session, agents, offline, loading, checking: !settled || (loading && !agents), available, only, picking, setPicking,
+    guiding, closeGuide: () => setGuiding(null), openGuide: () => setGuiding(session), refresh,
     openPicker: () => { setPicking(session); void refresh(); } };
 }
 export type ScanDeviceState = ReturnType<typeof useScanDevice>;
@@ -225,22 +230,23 @@ export type ScanDeviceState = ReturnType<typeof useScanDevice>;
  *  не рисуется. `state` — состояние экрана (`useScanDevice`), когда от выбора зависят и его кнопки. */
 export function ScanDeviceLine({ state }: { state?: ScanDeviceState } = {}) {
   const own = useScanDevice(!state);
-  const { canScan, chosen, session, agents, offline, loading, picking, setPicking, openPicker } = state ?? own;
+  const { canScan, chosen, session, agents, offline, loading, only, picking, setPicking, openPicker, guiding, closeGuide, refresh } = state ?? own;
 
   if (!canScan) return null;
   const { agent, scanner, missing } = resolveScanDevice(chosen, agents);
-  const text = !chosen ? "не выбран" : agent && scanner ? `${scannerName(scanner)} · ${agent.pc}`
+  const text = !chosen ? (state && only ? `${scannerName(only.scanner)} · ${only.agent.pc}` : "не выбран") : agent && scanner ? `${scannerName(scanner)} · ${agent.pc}`
     : loading ? "Проверяем выбранный сканер…" : "Выбранный сканер не найден";
   const reason = agent ? unavailable(agent) : "";
   const warning = chosen && !loading ? !agents ? "Список ПК недоступен — проверьте связь с ERP"
     : missing ? offlineMessage(chosen, agents, offline) : reason : "";
   return (
     <div className="scan-device" data-testid="scan-device">
-      <span aria-live="polite">Сканер: <b>{text}</b></span>
+      <span aria-live="polite">Сканер: <b>{text}</b>{state && only ? " — единственный на связи" : ""}</span>
       <button type="button" className="link-button" disabled={deviceUser === null} onClick={openPicker}>Сменить сканер</button>
       {warning ? <span className="warning-inline">{warning}</span> : null}
       {picking === session ? <ScanDevicePicker agents={agents} loading={loading} chosen={chosen} message={offlineMessage(chosen, agents, offline)} close={() => setPicking(null)}
         pick={(next) => { setScanDevice(next, session); setPicking(null); }} /> : null}
+      {guiding === session ? <ScanAgentGuide idle={(agents ?? []).map((item) => item.pc)} close={closeGuide} check={() => { closeGuide(); void refresh(); }} /> : null}
     </div>
   );
 }
