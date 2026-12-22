@@ -495,6 +495,10 @@ it("closes the adapter session and opens one for the КБ when the plan says the
   await findObject("ПЗ-0001/3");
   expect(await screen.findByText("Сеанс откалиброван на сетке перехода — для КБ откройте сеанс с заданием")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Откалибровать под этот объект" }));
+  const ask = await screen.findByRole("dialog", { name: "Откалибровать под этот объект?" });
+  expect(ask).toHaveTextContent(/калибровка до \d\d:\d\d пропадёт/);
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(within(ask).getByRole("button", { name: "Закрыть сеанс и открыть новый" }));
   await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 3));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ assembly: { task_id: "t1", operation_id: "op-vswr" } }));
 });
@@ -1103,7 +1107,7 @@ it("a face of another series: the pair is chosen on the stand from plan.pair_cho
   // the server sent no frequency, resource and control of the partner: a dash that says so, not an empty cell
   expect(within(scheme).getAllByTitle("Сервер эти данные о парном переходе не прислал").map((node) => node.textContent)).toEqual(["—", "—", "—"]);
   await openSettings();
-  expect(settingsSummary()).toMatch(/ · напрямую, парный переход$/);
+  expect(settingsSummary()).toMatch(/ · парный переход: [^·]+$/);
   expect(screen.queryByLabelText("Парный переход (деление пары)")).toBeNull();   // one control, on the stand
   fireEvent.click(within(scheme).getByRole("button", { name: "Изменить пару СИ.051" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "Парный переход для СИ.035" })).getByRole("button", { name: "Убрать СИ.051" }));
@@ -1163,6 +1167,8 @@ it("the owner's pair, press by press: вилка to вилка → the adapter g
   const choice = await screen.findByRole("table", { name: "Подходят в пару" });
   expect(within(choice).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([expect.stringMatching(/^ВО\.042.*встаёт сразу/), expect.stringMatching(/^ВО\.055.*нужен ещё переход/)]);
   fireEvent.click(within(choice).getByRole("button", { name: "Взять в пару ВО.055" }));
+  await lamp("Стенд с прошлого изделия");   // the adapter of port 1 was put on before this pair
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить стенд" }));
   await lamp("Нет перехода");
   const scheme = screen.getByRole("group", { name: "Цепочка подключения" });
   expect(scheme.querySelector(".drawing")).toHaveTextContent("ВО.055");   // the partner is on the scheme
@@ -1195,6 +1201,8 @@ it("the owner's pair on a stale plan: «Измерить» is refused with 409 i
   await findObject("ВО.311");
   fireEvent.click(await screen.findByRole("button", { name: "Выбрать парный переход" }));
   fireEvent.click(await screen.findByRole("button", { name: "Взять в пару ВО.055" }));
+  await lamp("Стенд с прошлого изделия");
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить стенд" }));
   await lamp("Готов к замеру");
   fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
   await waitFor(() => expect(measure).toHaveBeenCalledTimes(1));

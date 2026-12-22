@@ -280,3 +280,4 @@
 .vb .vb-read .error-banner { margin: 0; font-size: var(--fs-body); }
 .vb .vna-step.vb-kit { padding: 0; border: 0; background: none; }
 .vb .vb-read a { color: var(--fg-teal-2); }
+.vb .vb-past { display: grid; gap: 4px; padding-top: calc(var(--pad) * .5); border-top: 1px solid var(--sheet-line); } .vb .vb-past p > span { white-space: nowrap; } .vb .vb-keys .vb-why { grid-column: 1 / -1; }

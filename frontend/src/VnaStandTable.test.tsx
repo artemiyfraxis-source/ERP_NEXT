@@ -783,3 +783,129 @@ it("not calibrated and the plan could not be read: the lamp is about the calibra
   expect(mainKeys()).toEqual(["Откалибровать АКМ"]);
   expect(screen.getByRole("button", { name: "Повторить чтение плана" })).toHaveClass("secondary");
 });
+
+const alone = { kind: "instrument", instrument_id: "x1", number: "СИ.050", name: "Переход", serial_number: null } as unknown as VnaBenchTarget;
+const pairPlan = { ...plan, adapters: [], pair_series: "TNC", pair_choices: [{ instrument_id: "x2", number: "СИ.051", name: "Переход", text: "SMA вилка – TNC розетка", reversed: false }] } as unknown as VnaBenchPlan;
+const takePair = async () => {
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [alone] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(pairPlan);
+  render(<VnaBench canEdit />);
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "СИ.050" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать парный переход на схеме" }));
+};
+
+it("a pair chosen over a stand left by another item: «Взять в пару» confirms no port", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [link("a7", "СИ.077", ff)]));
+  await takePair();
+  fireEvent.click(await screen.findByRole("button", { name: "Взять в пару СИ.051" }));
+  await lamp("Стенд с прошлого изделия");
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить стенд" }));
+  await lamp("Готов к замеру");
+});
+
+it("an adapter put on for this very СИ before its pair was chosen is his own: nothing to confirm", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [link("a7", "СИ.077", ff)]));
+  const after = state([], [link("a8", "СИ.078", ff)], { session: session({ version: 4 }) });
+  vi.spyOn(vnaBenchApi, "stand").mockImplementation(async () => { read.mockResolvedValue(after); return after; });
+  await takePair();
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Закрыть" }));
+  const place = await openLink("СИ.077");
+  vi.mocked(vnaBenchApi.resolve).mockResolvedValue({ candidates: [{ ...alone, instrument_id: "a8", number: "СИ.078" } as VnaBenchTarget] });
+  fireEvent.change(within(place).getByLabelText("Скан или номер перехода"), { target: { value: "СИ.078" } });
+  fireEvent.submit(place.querySelector("form")!);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать парный переход на схеме" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Взять в пару СИ.051" }));
+  await lamp("Готов к замеру");
+});
+
+it("another pair scanned while a port is being written: the written port is not counted for it", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [link("a7", "СИ.077", ff)]));
+  await scanBare();
+  let answer = () => {};
+  const after = state([link("a6", "СИ.066", ff)], [], { session: session({ version: 4 }) });
+  vi.spyOn(vnaBenchApi, "stand").mockImplementation(() => new Promise((resolve) => { answer = () => { read.mockResolvedValue(after); resolve(after); }; }));
+  fireEvent.click(within(await openLink("СИ.077")).getByRole("button", { name: "Снять СИ.077" }));   // the pair А: port 2
+  vi.mocked(vnaBenchApi.resolve).mockResolvedValue({ candidates: [{ ...bare, instrument_id: "y1", number: "СИ.060", pair_with: "y2", pair_number: "СИ.061" } as unknown as VnaBenchTarget] });
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "СИ.060" } });
+  fireEvent.submit(screen.getByLabelText("Скан этикетки или номер").closest("form")!);
+  await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("СИ.060"));
+  const other = state([], [link("a7", "СИ.077", ff)], { session: session({ version: 4 }) });   // what А wrote is what stands
+  answer = ((send) => () => send())(answer); read.mockResolvedValue(other);
+  answer();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "y1", left: [{ instrument_id: "a6", reversed: false }] })));
+  await lamp("Стенд с прошлого изделия");
+  expect(console_()).toHaveTextContent("порт 1СИ.066");
+});
+
+it("«Не годен» while the VNA is off: the console says when it can be measured again, the next item stays open", async () => {
+  const off = state([link("a1", "СИ.008")], [], { session: session({ items: [failedItem(alone)] } as never) });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...off, device: { ...off.device, vna_online: false } });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
+  render(<VnaBench canEdit />);
+  await lamp("Не годен");
+  await waitFor(() => expect(console_()).toHaveTextContent("ВАЦ не на связи — перемерить можно, когда связь вернётся."));
+  expect(screen.getByRole("button", { name: "Перемерить" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Следующее СИ — сканируйте" })).toBeEnabled();
+  expect(mainKeys()).toEqual(["Следующее СИ — сканируйте"]);
+});
+
+it("the re-measure form is open, a view step is lost and the plan could not be read: the reason is on the console", async () => {
+  const view = { state: "recovery_required", command: null, can_retry: true, failure: { text: "Экран не переключился.", detail: null, go_on: true, name: null, target: null, capture: null, check_id: null } };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: session({ ...view, items: [failedItem(alone)] } as never) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [{ ...plan.adapters![0] }] } as VnaBenchPlan);
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перемерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Перемерить" }));
+  await screen.findByRole("button", { name: "Измерить заново" });
+  planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
+  const top = screen.getByLabelText(/^Верхняя частота/);
+  fireEvent.change(top, { target: { value: "5" } }); fireEvent.blur(top);   // the plan is read again
+  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
+  expect(mainKeys()).toEqual(["Повторить"]);
+});
+
+/* Окно открыли через часы после замера: калибровки уже нет. Лампа — о том, что сейчас, прошлый итог — строкой. */
+const expired = (over: object = {}, items: object[] = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, worst_vswr: 1.538 }, recorded_to: "карточка СИ.050", connections: [{ no: 1, status: "passed", max_vswr: 1.538, max_mhz: 1, measured_at: "2026-12-21T12:35:00+03:00" }] }]) => {
+  const now = state([], [], { session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-21T09:00:00+03:00" }], items } as never) });
+  return { ...now, calibration: { valid: false, calibrated_at: "2026-12-21T09:00:00+03:00", valid_until: "2026-12-21T13:00:00+03:00", reason: "Истекли 4 часа", temperatures: null }, device: { ...now.device, acm: { model: "ACM2520", serial: "1" }, ...over } } as unknown as VnaBenchState;
+};
+
+it("the calibration is over: the lamp says what is true now, the last result is a line under it", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(expired());
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  await lamp("Калибровка истекла");
+  expect(document.querySelector(".vb-read output")).toBeNull();   // no big number
+  const past = screen.getByRole("region", { name: "Последний результат" });
+  expect(past).toHaveTextContent(/Последний результат \d\d:35/);
+  expect(past).toHaveTextContent("· СИ.050 · Не годен 1,538");
+  expect(past).toHaveTextContent("карточка СИ.050");
+  expect(mainKeys()).toEqual(["Откалибровать заново"]);
+});
+
+it.each([
+  ["the link first", { vna_online: false, acm: null }, "Сейчас мешает: нет связи с ВАЦ"], ["then the АКМ", { acm: null }, "Сейчас мешает: АКМ не на связи — подключите его по USB"], ["then the tick", {}, "Отметьте, что разъёмы почищены"],
+])("one line above «Откалибровать» says what holds it: %s", async (_case, over, text) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(expired(over));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  const line = await waitFor(() => { const found = document.querySelector(".vb-keys .vb-why"); if (!found) throw new Error("no line"); return found; });
+  expect(line).toHaveTextContent(text);
+  expect(document.querySelectorAll(".vb-why")).toHaveLength(1);
+  if (text.startsWith("Отметьте")) {
+    fireEvent.click(document.querySelector(".vb-clean input")!);
+    await waitFor(() => expect(document.querySelector(".vb-why")).toBeNull());
+    expect(screen.getByRole("button", { name: "Откалибровать заново" })).toBeEnabled();
+  }
+});
+
+it("what a СИ is measured through is said by numbers, a missing pair — in words", async () => {
+  const { fixtureSummary } = await import("./VnaBench");
+  const number = (id: string) => ({ a: "СИ.014", b: "СИ.015", p: "СИ.074" })[id] ?? "";
+  const si = (extra: object) => ({ ...alone, ...extra }) as unknown as Parameters<typeof fixtureSummary>[0], one = (id: string) => [{ instrument_id: id, reversed: false }];
+  expect([fixtureSummary(si({}), number, false), fixtureSummary(si({ left: one("a"), right: one("b") }), number, false), fixtureSummary(si({ left: one("?") }), number, false)]).toEqual(["напрямую", "через СИ.014, СИ.015", "переходов в цепочке: 1"]);
+  expect([fixtureSummary(si({}), number, true), fixtureSummary(si({ left: one("a"), pair_with: "p" }), number, true), fixtureSummary(si({ pair_with: "?", pair_number: "СИ.099" }), number, true)]).toEqual(["парный переход: не выбран", "через СИ.014 · парный переход: СИ.074", "напрямую · парный переход: СИ.099"]);
+});

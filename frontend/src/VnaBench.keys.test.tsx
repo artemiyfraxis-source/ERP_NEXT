@@ -36,14 +36,14 @@ const failure = (over: object) => ({ state: "recovery_required", can_retry: true
 const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
   ready: () => ({}), "not calibrated": () => ({ steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }] }),
   "a view is lost": () => failure({}), "this sweep is lost": (target) => failure({ name: "она", target }), "another sweep is lost": () => failure({ name: "другая", target: { ...kb, position: 9 } }),
-  "must be repeated": () => failure({ go_on: false }), "only the stop is left": () => ({ ...failure({}), can_retry: false }),
+  "the VNA is off": () => ({ off: true }), "must be repeated": () => failure({ go_on: false }), "only the stop is left": () => ({ ...failure({}), can_retry: false }),
 };
 const verdict = (over: object) => ({ code: "pass", worst_vswr: 1.1, worst_mhz: 100, norm_vswr: 1.35, uncertainty: 0.02, reason: "", final: true, ...over });
 const ITEMS: Record<string, object | null> = { none: null, pass: verdict({}), fail: verdict({ code: "fail" }), "to decide": verdict({ code: "border", final: false, decision_needed: true }), "to confirm": verdict({ final: false, confirmation_needed: true }) };
 
 function bench(target: VnaBenchTarget, plan: object | null, stand: object[], step: object, item: object | null): VnaBenchState {
   const calibrated = !("steps" in step);
-  return { device: { pc_name: "ПК", agent_online: true, vna_online: true, agent_version: "2.16", instrument_number: "ВО.1", instrument_id: "v", model: "Planar", serial: "1", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
+  return { device: { pc_name: "ПК", agent_online: true, vna_online: !("off" in step), agent_version: "2.16", instrument_number: "ВО.1", instrument_id: "v", model: "Planar", serial: "1", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
     calibration: { valid: calibrated, calibrated_at: calibrated ? "2026-12-22T10:00:00+03:00" : null, valid_until: calibrated ? "2026-12-22T20:00:00+03:00" : null, reason: null, temperatures: null }, due: [],
     stand: { source: "session", ports: OWNER_PAIR.ports, stored: true, links: [{ port: 1, links: stand, unused: null }, { port: 2, links: [], unused: null }] },
     session: { id: "s1", version: 1, status: "open", state: "ready", owned: true, can_recover: true, error: null, started_at: "2026-12-22T10:00:00+03:00", operator: "x", command: null, checks: [], steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: null }],
@@ -53,7 +53,7 @@ const TASK = { task: { id: "t1", number: "ПЗ-1", name: "Кабель", quantit
   serials: [3, 4].map((position) => ({ position, serial_id: `x${position}`, serial_number: "x", factory_number: `FRX.1.КБ1.${position}`, status: "", attempts: 0, in_sample: true, latest: null })) };
 declare const process: { env: Record<string, string | undefined> };
 /** Все сочетания — 3000 окон, около двух минут: `VNA_KEYS=all`. В обычном прогоне план × шаг × итог перебираются полностью, а то, что стоит, —
- *  полностью без итога и по очереди с итогом: каждый стенд встречается с каждым планом, шагом и итогом. */
+ *  полностью без итога и в обычном сеансе, а на остальных шагах с итогом — по очереди: каждый стенд встречается с каждым планом, шагом и итогом. */
 const ALL = process.env.VNA_KEYS === "all";
 const QUIET = ["Готов к замеру", "Стенд готов", "Годен", "Не годен", "Набор мер"];   // лампа, которая ничего не объясняет
 /** Что не так с главной клавишей; "" — всё в порядке. */
@@ -61,14 +61,15 @@ function fault(): string {
   const keys = Array.from(document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")), lamp = document.querySelector(".vb-lamp strong")?.textContent ?? "";
   if (keys.length !== 1) return `${lamp}: ${JSON.stringify(keys.map((key) => key.textContent))}`;
   // форма ждёт причину — она сама просит её поле
-  return keys[0].disabled && QUIET.includes(lamp) && !(keys[0].closest("form") && !keys[0].closest("form")!.querySelector("input")!.value) ? `${lamp}: «${keys[0].textContent}» выключена без объяснения` : "";
+  const told = /не на связи|пока нельзя/u.test(document.querySelector(".vb-read")?.textContent ?? "");   // итог занял лампу — причина стоит под ним
+  return keys[0].disabled && QUIET.includes(lamp) && !told && !(keys[0].closest("form") && !keys[0].closest("form")!.querySelector("input")!.value) ? `${lamp}: «${keys[0].textContent}» выключена без объяснения` : "";
 }
 
 it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
   const wrong: string[] = [];
   const names = { plans: Object.keys(PLANS), stands: Object.keys(STANDS), items: Object.keys(ITEMS), steps: Object.keys(STEPS) };
   for (const [planned, [target, plan]] of Object.entries(PLANS)) for (const [stood, stand] of Object.entries(STANDS)) for (const [done, item] of Object.entries(ITEMS)) {
-    if (!ALL && item && names.stands.indexOf(stood) !== (names.plans.indexOf(planned) + names.items.indexOf(done) + names.steps.indexOf(step)) % names.stands.length) continue;
+    if (!ALL && step !== "ready" && item && names.stands.indexOf(stood) !== (names.plans.indexOf(planned) + names.items.indexOf(done) + names.steps.indexOf(step)) % names.stands.length) continue;
     if (target === kit && item) continue;   // мера набора итогом изделия не бывает
     const now = bench(target, plan, stand, STEPS[step](target), item as object | null);
     vi.spyOn(vnaBenchApi, "state").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "close").mockResolvedValue(now);
@@ -87,6 +88,9 @@ it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
     if (again && !again.disabled) {
       fireEvent.click(again);
       if (fault()) wrong.push(`${at} · the form — ${fault()}`);
+      const why = document.querySelector<HTMLInputElement>('input[name="remeasure-reason"]');
+      if (why) fireEvent.change(why, { target: { value: "проверка" } });
+      if (fault()) wrong.push(`${at} · the form with a reason — ${fault()}`);
     }
     cleanup(); vi.restoreAllMocks();
   }

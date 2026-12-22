@@ -348,6 +348,7 @@ it("says why the calibration does not serve the chosen КБ and recalibrates on 
   expect(await within(action).findByText(message)).toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();   // a valid calibration is never dropped by itself
   fireEvent.click(within(action).getByRole("button", { name: "Откалибровать на частой сетке" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Откалибровать на частой сетке?" })).getByRole("button", { name: "Закрыть сеанс и открыть новый" }));
   await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 7));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ step_mhz: 9.8 }));
 });
