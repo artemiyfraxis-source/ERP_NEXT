@@ -535,19 +535,50 @@ def test_a_reading_that_refuses_before_the_sweep_does_not_lose_the_connection(en
     assert {key: value - now[key] for key, value in ends(env).items() if value != now[key]} == once
 
 
-def test_a_kit_sweep_the_judge_refused_is_taken_again_on_the_same_connection(env):
+@pytest.mark.parametrize("refusal", ["unread", "unstable"])
+def test_a_kit_sweep_the_judge_refused_was_a_connection(env, refusal):
+    """A file that came broken says nothing about the joint: the piece stays, one connection. «Неустойчивое исключение оснастки» is
+    about the joint: the piece is screwed on again."""
     view = open_kit_session(env)
     (network, body), once = connected(env, view, "piece on a fixture")
-    fa = fixture_networks()["fa"]
-    view = sweep(env, view, fa, {"fixture_id": str(env["ids"]["fa"])})
+    fa, broken = str(env["ids"]["fa"]), lambda f: (0.02, 1e-14, 1e-14, 0.02)
+    view = sweep(env, view, broken if refusal == "unstable" else fixture_networks()["fa"], {"fixture_id": fa})
     view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
     start = ends(env)
-    env["stub"].corrupt = 1
-    view = sweep(env, view, None, body)   # the unreadable file of the bench's own stub
+    env["stub"].corrupt = int(refusal == "unread")
+    view = sweep(env, view, None if refusal == "unread" else network, body)
     assert view["session"]["state"] == "ready" and view["session"]["error"] and view["calibration"]["valid"]
     view = sweep(env, view, network, body)
-    assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
+    if refusal == "unread":
+        assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
+    else:
+        assert "Неустойчивое исключение оснастки" in view["session"]["error"]
+        once = {**once, (fa, "B"): once[(fa, "B")] + 1}   # the fixture has stayed on its cable, the piece has not
     assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == once
+
+
+@pytest.mark.parametrize("refused", ["another piece", "the same piece", "a calibration"])
+def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env, refused):
+    """The fixture stays on the cable between two pieces — unless a piece without it was screwed on in between: refused, its «Снять»
+    left no trace, and the fixture passed for mounted (review of #1623). A refusal about the same piece changes nothing."""
+    view, networks = open_kit_session(env), fixture_networks()
+    fa = str(env["ids"]["fa"])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    male = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    start = ends(env)
+    body = {"another piece": {"standard_id": env["pieces"][("OPEN", "female")]}, "the same piece": male, "a calibration": {}}[refused]
+    path = "/steps/calibration" if refused == "a calibration" else "/characterization/captures"
+    post(env, session_path(view, path), {"version": 1, **body}, 409)   # from an old page
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}
+    if refused == "the same piece":
+        assert delta == {(fa, "B"): 1}
+    else:
+        cable1 = next(key for key in delta if key[0] != fa)
+        assert delta == {cable1: 1, (fa, "A"): 1, (fa, "B"): 1}
 
 
 @pytest.mark.parametrize("other", ["turned", "the other fixture"])

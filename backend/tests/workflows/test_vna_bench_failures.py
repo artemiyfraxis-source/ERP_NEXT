@@ -825,7 +825,8 @@ def _through(kind, links):
     about = dict(
         instrument=dict(instrument_id="x", fixtures=links, pair=dict(instrument_id="y", reversed_a=False, reversed_b=True)),
         assembly=dict(task_id="t", product_position=1, assembly=dict(adapters=links)),
-        adhoc=dict(adhoc=dict(connector_a="A", connector_b="B", cable="C", length_mm=100.0, name="n", adapters=links)))[kind]
+        adhoc=dict(adhoc=dict(connector_a="A", connector_b="B", cable="C", length_mm=100.0, name="n", factory_number="FRX.M.1",
+                              adapters=links)))[kind]
     return dict(kind=kind, run_id="r", target="dut", connection_no=1, standard=None, **about)
 
 
@@ -838,6 +839,8 @@ def test_what_makes_two_presses_one_connection(kind):
     assert api._same_connection(ROW, item, _through(kind, [{**LINK, "file_id": "g", "sha256": "h"}]))
     for links in ([{**LINK, "side": "right"}], [{**LINK, "reversed": True}], [{**LINK, "instrument_id": "a9"}], [], [LINK, NEXT]):
         assert not api._same_connection(ROW, item, _through(kind, links)), links
+    # The next connection of a series: «отключите, поверните на 120° и подключите снова» — each press is another one.
+    assert not api._same_connection(ROW, {**item, "connection_no": 2}, {**item, "connection_no": 2})
     swapped = [{**LINK, "order": 1}, {**NEXT, "order": 0}]
     assert not api._same_connection(ROW, _through(kind, [LINK, NEXT]), _through(kind, swapped))
     assert not api._same_connection(ROW, item, {**item, "connection_no": 2})
@@ -849,6 +852,8 @@ def test_what_makes_another_object_or_a_turned_half_another_connection():
         assert not api._same_connection(ROW, pair, {**pair, "pair": {**pair["pair"], **change}}), change
     assert not api._same_connection(ROW, assembly, {**assembly, "product_position": 2})
     assert not api._same_connection(ROW, own, {**own, "adhoc": {**own["adhoc"], "factory_number": "FRX.M.2"}})
+    unnamed = {**own, "adhoc": {k: v for k, v in own["adhoc"].items() if k != "factory_number"}}
+    assert not api._same_connection(ROW, unnamed, deepcopy(unnamed))   # the next one of the batch looks just the same
     piece = dict(kind="kit_characterization", standard_id="s", fixtures=[dict(instrument_id="a1", reversed=False)])
     assert api._same_connection(ROW, piece, deepcopy(piece))
     for fixtures in ([], [dict(instrument_id="a1", reversed=True)], [dict(instrument_id="a2", reversed=False)]):
@@ -926,6 +931,92 @@ def test_the_controllers_decision_about_one_assembly_does_not_unscrew_the_next(e
     measure(env, state(env), second)
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"] is not None and matings(env, cable) == before + 1
+
+
+@pytest.mark.parametrize("turned_to", ["measured and refused", "only chosen"])
+@pytest.mark.parametrize("first, then", [("not read", "again"), ("view after a loss", "again"), ("sweep hung", "again"),
+                                         ("sweep unsent", "again"), ("sweep hung", "repeat"), ("sweep unsent", "repeat")])
+def test_another_object_on_the_screen_takes_the_first_one_off_the_cables(env, first, turned_to, then):  # noqa: F811
+    """СИ.009 is chosen (its screen goes onto the VNA) or its «Измерить» is refused — it has been measured, no reason given: it stands
+    between the cables now. СИ.035 after it is another connection, although not one sweep has come in between."""
+    calibrate(env)
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    measure(env, state(env), other)
+    env["stub"].drive()
+    if first == "not read":
+        env["stub"].corrupt = 1
+    else:
+        fail(env, "capture", *((NOT_SENT, 3) if first == "sweep unsent" else (HUNG, 1)))
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    if first == "view after a loss":
+        view = state(env)
+        screen = env["admin"].get(URL + "/screens").json()["screens"][0]["id"]
+        post(env, session_path(view, "/screen"), {"version": view["session"]["version"], "screen_id": screen})
+        env["stub"].drive()
+    view = state(env)
+    if turned_to == "only chosen":
+        post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": other})
+        env["stub"].drive()
+    else:
+        assert measure(env, view, other, expect=409, reason=" ")["detail"]["code"]
+    view = state(env)
+    if then == "repeat":
+        retry(env, view)
+    else:
+        measure(env, view)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+    assert api.PENDING_CONNECTION not in _untouched(env)[3]
+
+
+@pytest.mark.parametrize("refused", ["a check", "ports", "calibration"])
+@pytest.mark.parametrize("first", ["not read", "sweep hung", "sweep unsent"])
+def test_what_would_take_the_item_off_does_so_even_refused(env, first, refused):  # noqa: F811
+    """The control standard is on the cables, the check is refused (it has no reference curve); so are the adapter that is not in the
+    register and a calibration from an old page. The item after it is another connection."""
+    calibrate(env)
+    if first == "not read":
+        env["stub"].corrupt = 1
+    else:
+        fail(env, "capture", *((NOT_SENT, 3) if first == "sweep unsent" else (HUNG, 1)))
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    version = {"version": view["session"]["version"]}
+    if refused == "a check":
+        post(env, session_path(view, "/checks"), {**version, "kind": "weekly"}, 409)
+    elif refused == "ports":
+        post(env, session_path(view, "/ports"), {**version, "port1": str(uuid4())}, 404)
+    else:
+        post(env, session_path(view, "/steps/calibration"), {"version": 1}, 409)
+    assert state(env)["session"]["state"] == view["session"]["state"]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+
+
+@pytest.mark.parametrize("number", [None, "FRX.M.1"])
+def test_an_own_assembly_without_a_number_is_another_one_at_every_press(env, monkeypatch, number):  # noqa: F811
+    """A batch of like assemblies: the sweep of the first is lost, the second is screwed on. Only «Повторить» or a number says it is the
+    same one; in doubt the ledger counts more."""
+    monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
+    own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number=number)
+    calibrate(env)
+    cable, start = env["ids"]["cable1"], matings(env, env["ids"]["cable1"])
+    fail(env, "capture", HUNG, times=2)
+    measure(env, state(env), own)
+    env["stub"].drive()
+    retry(env, state(env))   # the very same one, whatever it is called
+    env["stub"].drive()
+    heal(env)
+    measure(env, state(env), own)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert matings(env, cable) - start == (1 if number else 2)
 
 
 @pytest.mark.parametrize("between", ["calibration", "another item", "ports", "a check"])

@@ -125,7 +125,7 @@ it("portion window: a number above the maximum blocks the button and asks no pre
   const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
   expect(input.value).toBe("30"); // 50 covered - 20 issued
   fireEvent.change(input, { target: { value: "31" } });
-  expect(within(dialog).getByText("Введите число от 1 до 30")).toBeInTheDocument();
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Набрано только на 30 шт — введите число от 1 до 30");
   expect(within(dialog).getByRole("button", { name: /^Выдать на/ })).toBeDisabled();
   expect(calls.filter((call) => call.path.includes("pieces=31"))).toHaveLength(0);
 });

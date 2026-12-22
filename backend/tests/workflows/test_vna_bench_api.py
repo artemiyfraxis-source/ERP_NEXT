@@ -2263,8 +2263,7 @@ def test_refused_sweep_holds_no_connection_and_the_same_connection_is_taken_agai
     with env["sessions"]() as session:
         refused = session.execute(select(func.count()).select_from(VnaBenchItemRow)).scalar()
         assert refused == 3   # three counted connections; the refused sweep is not a row
-    # Three connections: the refused sweep and the one after it are of the same (one count per real mating, 22.12.2026).
-    assert matings(env, env["ids"]["dut"]) == 2 * 3
+    assert matings(env, env["ids"]["dut"]) == 2 * 4                        # the refused sweep was a mating too
     view = state(env)
     post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
     with env["sessions"]() as session:
