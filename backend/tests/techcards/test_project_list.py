@@ -81,7 +81,9 @@ def test_the_list_answers_summaries_and_the_card_its_document(world):
 
     items = {item["id"]: item for item in client.get("/api/techcards/projects").json()["items"]}
 
-    assert all(set(item) == SUMMARY_KEYS for item in items.values())
+    # a never-built card also says what keeps it from being deleted (empty list = may be deleted); built cards do not
+    assert all(set(item) == SUMMARY_KEYS | ({"delete_holds"} if item["id"] == empty["id"] else set()) for item in items.values())
+    assert items[empty["id"]].pop("delete_holds") == []
     assert items[empty["id"]] | {"updated_at": "", "id": ""} == {
         "id": "", "version": 1, "project": "720К.", "item_index": "КБ1", "product_name": "Жгут", "deadline": None,
         "status": "Черновик", "revision": 0, "has_document": False, "operations": 0, "pf_pending": False,

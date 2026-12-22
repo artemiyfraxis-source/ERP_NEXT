@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import os
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -67,3 +68,40 @@ def stats_from_start(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from app.modules.production import norm_fact
     monkeypatch.setattr(norm_fact, "STATS_SINCE", datetime(2000, 1, 1, tzinfo=norm_fact.SHOP_TZ))
+
+
+def _override_name(value: object) -> str:
+    code = getattr(value, "__code__", None)
+    if code is not None:
+        return f"{code.co_filename}:{code.co_firstlineno}"
+    return repr(value)
+
+
+@pytest.fixture(autouse=True)
+def _dependency_overrides_guard():
+    """`app.main:app` is one object for the whole worker process: a test that leaves an entry in
+    `app.dependency_overrides` (a principal, a clock) hands it to whichever test runs next on that worker — in CI a real
+    login then got a stranger's principal («Только администратор.» at setup, 22.12.2026). The root autouse fixture is
+    set up before every function fixture and torn down after them, so what is left at its teardown is a leak: the dict
+    is put back to the snapshot (the next test is safe) and the leaking test fails, naming each key and where its
+    override was written. Overrides set by module/session fixtures are set up before this one — they are in the snapshot."""
+    main = sys.modules.get("app.main")  # never import the app just to guard it
+    before = dict(main.app.dependency_overrides) if main is not None else {}
+    yield
+    main = sys.modules.get("app.main")
+    if main is None:
+        return
+    live = main.app.dependency_overrides
+    leaked = [(key, value) for key, value in live.items() if key not in before or before[key] is not value]
+    removed = [key for key in before if key not in live]
+    if not leaked and not removed:
+        return
+    live.clear()
+    live.update(before)
+    lines = [f"  {getattr(key, '__qualname__', key)}: {_override_name(value)}" for key, value in leaked]
+    lines += [f"  {getattr(key, '__qualname__', key)}: removed (it was set by a wider-scope fixture)" for key in removed]
+    pytest.fail(
+        "The test left app.dependency_overrides changed (restored for the next test; pop it in the fixture or "
+        "test teardown):\n" + "\n".join(lines),
+        pytrace=False,
+    )

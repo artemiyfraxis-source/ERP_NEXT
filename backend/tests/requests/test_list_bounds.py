@@ -123,3 +123,37 @@ def test_a_page_of_5000_requests_costs_a_fixed_number_of_statements_and_reads_on
     assert sum("GROUP BY procurement_lines.source_request_id" in sql for sql in statements) == 1
     assert not any("procurement_lines" in sql and "GROUP BY" not in sql and "IN (" not in sql for sql in statements)
 
+
+
+def test_a_page_of_withdrawn_requests_adds_one_statement_for_their_reasons(stand, monkeypatch):
+    """L21: the reasons of the page's withdrawn requests come in one statement (`withdrawal_reasons`), so the cap is 7:
+    the 6 above + 1 — and it does not grow with the number of withdrawn rows."""
+    from app.shared.persistence import AuditEventRow
+
+    engine, sessions, _handed = stand
+    with sessions() as session:
+        ids = [row.id for row in session.query(RequestRow).filter(RequestRow.creation_key == "bulk")
+               .order_by(RequestRow.creation_index).limit(150)]
+        session.execute(update(RequestRow).where(RequestRow.id.in_(ids)).values(status="Отменено"))
+        session.execute(insert(AuditEventRow), [{
+            "id": uuid4(), "aggregate_id": item, "event_type": "requests.request_withdrawn", "actor_id": BUYER.id,
+            "actor_name": BUYER.name, "actor_department": BUYER.department, "occurred_at": NOW,
+            "details": {"legacy_id": "x", "reason": f"Причина {index}"},
+        } for index, item in enumerate(ids)])
+        session.commit()
+    statements = []
+
+    def count(_connection, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        response = TestClient(app).get("/api/requests", params={"preset": "cancelled", "limit": 100})
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["requests"]) == 100 and all(item.get("withdraw_reason", "").startswith("Причина")
+                                                for item in body["requests"] if item["status"] == "Отменено")
+    assert len(statements) <= 7, statements
+    assert sum("audit_events" in sql for sql in statements) == 1

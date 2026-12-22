@@ -1,0 +1,13 @@
+{
+  "action": "checks_requested",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "sender": {
+    "login": "alice",
+    "id": 1001
+  },
+  "merge_group": {
+    "head_sha": "0000000000000000000000000000000000000000"
+  }
+}

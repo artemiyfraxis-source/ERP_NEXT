@@ -18,6 +18,8 @@ from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
+from . import card_holds
+from .card_holds import Hold
 from .project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError
 from .operation_cards import (
     OperationCardTemplate,
@@ -53,6 +55,9 @@ class TechcardRepository(Protocol):
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
+    def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
+    def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
+    def delete_card(self, card: ProjectTechcard) -> dict[str, int]: ...
 
 
 class OperationCardRepository(Protocol):
@@ -855,6 +860,103 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         ))
         uow.commit()
         return updated
+
+
+def holds_for_cards(
+    uow: UnitOfWork, cards: list[ProjectTechcard], now: datetime,
+) -> dict[UUID, tuple[list[Hold], list[str]]]:
+    """Per card: (why it cannot be deleted, old drafts that would go with it). Its own state, its children, the
+    neighbour modules that point at it and the generator / assembly drafts of its КБ touched in the last 24 hours —
+    a fixed number of statements for all the cards, so the list can ask for a whole page at once."""
+    own = uow.techcards.own_holds(cards)
+    session = getattr(uow, "session", None)
+    neighbours: dict[UUID, list[Hold]] = {}
+    drafts: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    if session is not None:
+        from app.workflows.techcard_holds import bulk_draft_state, bulk_neighbour_holds  # lazy: reads the neighbours' tables
+
+        neighbours = bulk_neighbour_holds(session, cards)
+        drafts = bulk_draft_state(session, cards, now)
+    result: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    for card in cards:
+        holds: list[Hold] = []
+        if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
+            holds.append(card_holds.ISSUED)
+        if card.document is not None:
+            holds.append(card_holds.HAS_ETK)
+        fresh, old = drafts.get(card.id, ([], []))
+        holds += [*own[card.id], *neighbours.get(card.id, []), *fresh]
+        result[card.id] = (holds, old)
+    return result
+
+
+def _card_holds(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> tuple[list[Hold], list[str]]:
+    return holds_for_cards(uow, [card], now)[card.id]
+
+
+def _lost_with_card(card: ProjectTechcard) -> list[str]:
+    """What the card itself carries that goes with it (a card without a document keeps only these)."""
+    lost: list[str] = []
+    if card.inputs:
+        lost.append("ввод генератора")
+    if card.overrides:
+        lost.append("правки операций")
+    if card.manual_operation_keys:
+        lost.append("ручные операции")
+    if card.review_note:
+        lost.append("заметка проверки")
+    if card.deadline:
+        lost.append(f"срок {card.deadline.strftime('%d.%m.%Y')}")
+    return lost
+
+
+def preview_project_techcard_delete(card_id: UUID, now: datetime, uow: UnitOfWork) -> dict[str, Any]:
+    """What «Удалить карточку ТК» would do now, for its confirm window: the refusals, what is lost with the card and the
+    old drafts that go with it. Informational — `delete_project_techcard` decides again under the lock."""
+    with uow:
+        card = uow.techcards.get(card_id)
+        if card is None:
+            raise KeyError(f"Project techcard not found: {card_id}")
+        holds, old = _card_holds(uow, card, now)
+        return {"holds": [hold.text for hold in holds], "steps": [hold.step for hold in holds if hold.step],
+                "lost": _lost_with_card(card), "drafts": old}
+
+
+def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """«Удалить карточку ТК»: only a card nothing rests on. One transaction, in this order: the project lock (the same
+    one the writers that create a holder take), the card and its holders read under it, the version-guarded delete."""
+    with uow:
+        current = uow.techcards.get_for_delete(command.card_id)
+        if current is None:
+            raise KeyError(f"Project techcard not found: {command.card_id}")
+        if current.version != command.expected_version:
+            raise TechcardValidationError(_changed_meanwhile(current, _last_revision(uow, current)))
+        holds, old_drafts = _card_holds(uow, current, command.now)
+        if holds:
+            raise TechcardValidationError(
+                f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(hold.text for hold in holds))
+        removed = uow.techcards.delete_card(current)
+        old = {
+            "id": str(current.id), "project": current.project, "item_index": current.item_index,
+            "product_name": current.product_name, "source_calculation": current.source_calculation,
+            "deadline": current.deadline.isoformat() if current.deadline else None, "status": current.status.value,
+            "version": current.version, "revision": current.revision, "review_note": current.review_note,
+            "manual_operation_keys": list(current.manual_operation_keys), "derived_hash": current.derived_hash,
+            "issued_at": current.issued_at.isoformat() if current.issued_at else None,
+            "inputs": current.inputs, "overrides": current.overrides,
+            "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
+        }
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=current.id, event_type="techcards.project_card_deleted",
+            actor=command.actor, occurred_at=command.now,
+            details={"project": current.project, "item_index": current.item_index,
+                     "черновики генератора": str(removed["generator_drafts"]),
+                     "черновики сборки": str(removed["assembly_drafts"]),
+                     "ушли черновики": "; ".join(old_drafts),
+                     "было": json.dumps(old, ensure_ascii=False, default=str)},
+        ))
+        uow.commit()
+        return current
 
 
 def _card_to_template(

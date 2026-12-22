@@ -444,3 +444,125 @@ def test_postgresql_a_requeue_from_the_journal_never_lets_a_failed_transfer_be_b
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
 
+
+
+@pytest.mark.parametrize("window", ["edit", "withdraw"])
+def test_postgresql_the_request_window_and_in_procurement_at_once_one_wins(window):
+    """RQ-10: two connections read the «Новый» request at the same version; one saves the window («Сохранить» or
+    «Отозвать»), the other presses «В закупку». Exactly one wins on the version column; the loser's retry sees the
+    winner. Purchasing never receives a withdrawn request, nor the quantity from before an edit that won."""
+    import threading
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from sqlalchemy.schema import DropSchema
+
+    from app.modules.requests.api import _retry_transaction
+    from app.modules.requests.application import (
+        CreateRequestsCommand, EditRequestCommand, WithdrawRequestCommand, create_requests, edit_request,
+        withdraw_request,
+    )
+    from app.modules.requests.domain import RequestDraft, RequestEdit, ValidationError
+    from app.modules.requests.infrastructure import RequestDesignationRow, RequestRow
+    from app.shared.persistence import AuditEventRow, OutboxMessageRow
+
+    schema = f"erp_window_race_{uuid4().hex}"
+    admin, engine = _postgres_schema(schema)
+    try:
+        for table in (RequestRow, RequestDesignationRow, AuditEventRow, OutboxMessageRow):
+            table.__table__.create(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        owner = Actor(name="Орлова", department="КБ")
+        now = datetime(2026, 12, 21, 10, 0)
+        (request,) = create_requests(CreateRequestsCommand(
+            creation_key="window-race", actor=owner, now=now, drafts=(RequestDraft(
+                purpose="RND", delivery_point=None, name="Провод", item_type=None, quantity=Decimal("1.5"), unit="м",
+                quality_document=None, procurement_deadline=datetime(2026, 12, 28).date(),
+                planned_date=datetime(2027, 1, 10).date()),)), SqlAlchemyUnitOfWork(sessions))
+
+        gate, lock, reads = threading.Barrier(2, timeout=30), threading.Lock(), []
+
+        class Racing(SqlAlchemyUnitOfWork):
+            """Both first transactions read the request, then wait for each other before writing."""
+
+            def __enter__(self):
+                uow = super().__enter__()
+                read = uow.requests.get
+
+                def get(request_id):
+                    found = read(request_id)
+                    with lock:
+                        reads.append(1)
+                        first_round = len(reads) <= 2
+                    if first_round:
+                        gate.wait()
+                    return found
+
+                uow.requests.get = get
+                return uow
+
+        edit = RequestEdit(
+            delivery_point=request.delivery_point, name="Провод", item_type=request.item_type,
+            quantity=Decimal("15"), unit="м", quality_document=request.quality_document,
+            procurement_deadline=request.procurement_deadline, planned_date=request.planned_date,
+        )
+        outcomes: dict[str, str] = {}
+
+        def save():
+            if window == "edit":
+                command = EditRequestCommand(request_id=request.id, expected_version=1, edit=edit, actor=owner, now=now)
+                operation = lambda: edit_request(command, Racing(sessions))  # noqa: E731
+            else:
+                command = WithdrawRequestCommand(request_id=request.id, expected_version=1, actor=owner, now=now,
+                                                 reason="Ошиблась")
+                operation = lambda: withdraw_request(command, Racing(sessions))  # noqa: E731
+            try:
+                _retry_transaction(operation)
+                outcomes["window"] = "ok"
+            except (ValidationError, HTTPException) as error:
+                outcomes["window"] = str(getattr(error, "detail", error))
+            except Exception as error:  # noqa: BLE001 — a stale version is a refusal too
+                outcomes["window"] = f"{type(error).__name__}: {error}"
+
+        def hand_over():
+            command = HandoffRequestsCommand(request_ids=(request.id,), actor=owner, now=now, as_buyer=False)
+            try:
+                _retry_transaction(lambda: handoff_requests(command, Racing(sessions)))
+                outcomes["handoff"] = "ok"
+            except (ValidationError, HTTPException) as error:
+                outcomes["handoff"] = str(getattr(error, "detail", error))
+
+        threads = [threading.Thread(target=save), threading.Thread(target=hand_over)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        assert len(reads) >= 3, "the loser read again"
+        with sessions() as session:
+            stored = session.get(RequestRow, request.id)
+            messages = list(session.scalars(select(OutboxMessageRow)))
+        if window == "withdraw":
+            # Exactly one: withdrawn and never sent, or sent and the withdrawal refused.
+            assert sorted(outcomes.values()).count("ok") == 1, outcomes
+            if stored.status == "Отменено":
+                assert messages == [] and outcomes["window"] == "ok"
+            else:
+                assert stored.status == "В работе" and len(messages) == 1
+                assert "уже передана" in outcomes["window"] or "уже изменили" in outcomes["window"], outcomes
+        else:
+            assert outcomes["handoff"] == "ok"  # handing over an edited «Новый» request still works
+            assert stored.status == "В работе" and len(messages) == 1
+            sent = Decimal(messages[0].payload["calculated_quantity"])
+            if outcomes["window"] == "ok":  # the edit won: purchasing gets the edited quantity
+                assert stored.quantity == sent == Decimal("15")
+            else:  # the hand-over won: the edit is refused, nothing stale is stored or sent
+                assert stored.quantity == sent == Decimal("1.5")
+                assert "уже передана" in outcomes["window"] or "уже изменили" in outcomes["window"], outcomes
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
