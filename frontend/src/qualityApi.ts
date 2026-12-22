@@ -263,6 +263,8 @@ export interface QcRejectionRow {
   defect_number: string | null; defect_character: string; defect_description: string; status: string;
   version?: string; pieces?: QcRejectionPieceCounts; decision: QcRejectionDecision | null;
   task_id?: string; project?: string; item_index?: string;
+  /** КБ принимается ОТК по изделиям: действий по коробке нет — решение по изделию в карточке изделия. */
+  by_items?: boolean;
   /** Коробки R «Сдать после доработки» (без коробки допуска «как есть»); `inspected` — ОТК её уже проверил (отменить
    *  сдачу нельзя); `version` — версия коробки для отмены сдачи. */
   rework_boxes?: Array<{ id: string; number: string; code?: string | null; version?: number; inspected: boolean }>;

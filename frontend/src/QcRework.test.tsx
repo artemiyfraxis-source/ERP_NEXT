@@ -71,19 +71,19 @@ it("shows one row per decided box reject with each state in its own column and t
   const undecided = row({ id: "r50", defect_number: "Б-0050", rejected: 3, decision: null, pieces: { ...ZERO, pending: 3 } });
   tab([scrapped, row(), undecided]);
   const table = screen.getByRole("table", { name: "Доработка брака коробок" });
-  expect(within(table).getAllByRole("columnheader").map((th) => th.textContent)).toEqual(["Брак", "Проект", "КБ", "Решение", "Забраковано",
-    "На доработке", "Сдано после доработки — ждёт ОТК", "Принято после доработки", "Снова брак", "Допущено по акту", "Списано"]);
+  expect(within(table).getAllByRole("columnheader").map((th) => th.textContent)).toEqual(["Брак", "Проект", "КБ", "Забраковано",
+    "На доработке", "Сдано после доработки — ждёт ОТК", "Принято после доработки", "Снова брак", "Допущено по акту", "Списано", "Решение"]);
   // Должный брак — выше решённого без долга; брак без решения здесь не стоит (он во вкладке «Брак — решение»).
   expect(within(table).getAllByRole("row").slice(1).map((tr) => tr.getAttribute("aria-label"))).toEqual(["Брак Б-0047", "Брак Б-0044"]);
   expect(cell("Брак Б-0047", 1)).toHaveTextContent("831К");
   expect(cell("Брак Б-0047", 2)).toHaveTextContent("КБ4");
+  expect(cell("Брак Б-0047", 4)).toHaveTextContent(/1$/);
   expect(cell("Брак Б-0047", 5)).toHaveTextContent(/1$/);
-  expect(cell("Брак Б-0047", 6)).toHaveTextContent(/1$/);
-  expect(cell("Брак Б-0044", 10)).toHaveTextContent("3");
+  expect(cell("Брак Б-0044", 9)).toHaveTextContent("3");
   expect(screen.getByRole("row", { name: "Брак Б-0044" })).toHaveClass("quiet");
   // «Доработка» — не списание и не приёмка: в строке 831К ничего не «принято» и не «списано».
-  expect(cell("Брак Б-0047", 7)).toHaveTextContent("0");
-  expect(cell("Брак Б-0047", 10)).toHaveTextContent("0");
+  expect(cell("Брак Б-0047", 6)).toHaveTextContent("0");
+  expect(cell("Брак Б-0047", 9)).toHaveTextContent("0");
   expect([...screen.getByLabelText("Итог доработки").children].map((node) => node.textContent)).toEqual([
     "На доработке 1 шт", "Сдано после доработки — ждёт ОТК 1 шт", "Брак ждёт решения 3 шт — вкладка «Брак — решение»"]);
 });
@@ -115,15 +115,22 @@ it("offers each action only to who may do it and only in the state the server ac
   expect(rowActions(entryOf(row(), false), all)).toMatchObject({ handIn: false, scrap: true });
   // Коробку после доработки ОТК уже проверил — отменить сдачу нельзя.
   expect(rowActions(entryOf(row({ rework_boxes: [{ id: "bR", number: "R", inspected: true }] })), all).cancel).toBe(false);
+  // Решение исправлено (уже не «Доработка») — отменить сдачу сервер не даст.
+  const scrapDecision = { id: "d", disposition: "Списание" as const, decided_by: "", decided_at: hoursAgo(5), act_reference: "А" };
+  expect(rowActions(entryOf(row({ decision: scrapDecision })), all).cancel).toBe(false);
+  // КБ по изделиям (`by_items`) — никаких действий по коробке, решение в карточке изделия.
+  const items = row({ by_items: true, pieces: { ...ZERO, rework: 2 } });
+  expect(reworkRows([items], [project()])[0].batch).toBe(false);
+  expect(rowActions(entryOf(items, false), all)).toEqual({ handIn: false, scrap: false, cancel: false, replace: false });
   // Ничего на доработке — ни сдать, ни списать.
   const none = row({ pieces: { ...ZERO, accepted: 1, rejected_again: 1 }, rework_boxes: [{ id: "bR", number: "R", inspected: true }] });
   expect(rowActions(entryOf(none), all)).toEqual({ handIn: false, scrap: false, cancel: false, replace: false });
 
   tab([row()], { canHandIn: true, canDecide: false });
-  expect(within(cell("Брак Б-0047", 5)).getByRole("button", { name: "Сдать…" })).toBeInTheDocument();
-  expect(within(cell("Брак Б-0047", 5)).queryByRole("button", { name: "Списать…" })).toBeNull();
-  expect(within(cell("Брак Б-0047", 6)).getByRole("button", { name: "Отменить…" })).toBeInTheDocument();
-  expect(within(cell("Брак Б-0047", 3)).queryByRole("button", { name: "Исправить…" })).toBeNull();
+  expect(within(cell("Брак Б-0047", 4)).getByRole("button", { name: "Сдать…" })).toBeInTheDocument();
+  expect(within(cell("Брак Б-0047", 4)).queryByRole("button", { name: "Списать…" })).toBeNull();
+  expect(within(cell("Брак Б-0047", 5)).getByRole("button", { name: "Отменить…" })).toBeInTheDocument();
+  expect(within(cell("Брак Б-0047", 10)).queryByRole("button", { name: "Исправить…" })).toBeNull();
 });
 
 it("allows only the correction directions the server allows, with the reason for the others", () => {
@@ -152,7 +159,7 @@ it("hands in fewer pieces than are on rework, picked from the list or scanned, w
     "/api/production/qc/rejections/r47/rework-hand-in": () => json({ box: { id: "bR2", code: "831К.КБ4-05", number: "5" }, serial_ids: ["s31"], handed: 1, rest: 1, version: "v8" }),
   });
   const onChanged = tab([row({ pieces: { ...ZERO, rework: 2, rechecking: 1 } })]);
-  fireEvent.click(within(cell("Брак Б-0047", 5)).getByRole("button", { name: "Сдать…" }));
+  fireEvent.click(within(cell("Брак Б-0047", 4)).getByRole("button", { name: "Сдать…" }));
   const dialog = await screen.findByRole("dialog", { name: "Сдать после доработки Б-0047" });
   // Только штуки на доработке; сданная снова в списке не стоит.
   expect(await within(dialog).findByRole("checkbox", { name: "FRX.831К.КБ4.17" })).toBeInTheDocument();
@@ -297,4 +304,11 @@ it("adds the «Доработка» tab to the board with the count of its rows 
   fireEvent.click(within(dialog).getByRole("button", { name: "Списать 1 шт" }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   expect(calls[0]).toMatchObject({ path: "/api/production/qc/rejections", method: "GET" });
+});
+
+it("says where the decision lives for a КБ ОТК accepts by items and offers no box action there", () => {
+  tab([row({ by_items: true, pieces: { ...ZERO, rework: 2 } })]);
+  const rowNode = screen.getByRole("row", { name: "Брак Б-0047" });
+  expect(within(rowNode).queryAllByRole("button")).toEqual([]);
+  expect(within(rowNode).getByText("решение по изделию — в карточке изделия")).toBeInTheDocument();
 });

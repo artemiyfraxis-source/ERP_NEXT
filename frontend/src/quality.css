@@ -152,6 +152,7 @@
 .qcb-rework td.cellact { text-align: right; }
 .qcb-rework td.cellact .in { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .qcb-rework tr.quiet > td { color: var(--muted-foreground); }
+.qcb-rework .qcr-elsewhere { font-size: 12px; }
 @media (max-width: 640px) { .qcb-rework :is(th, td):first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
 /* Окна доработки: список изделий с отметкой, скан, итог «сдаётся k из n». */
 .qcr-picks { border: 1px solid var(--border); border-radius: 8px; overflow: auto; }
@@ -177,7 +178,13 @@
 .qcr-state { font-weight: 600; }
 /* `button.primary.danger` перекрывает общий вид отключённой кнопки: «Списать 2 шт» без причины не должна выглядеть нажимаемой. */
 .qc-reject button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
-@media (max-width: 640px) { .qcr-scan input { max-width: none; } }
+/* Телефон: заголовок окна — название, под ним проект и коробка; кнопка в строке коробки переносится, а не уезжает вбок. */
+@media (max-width: 640px) {
+  .qcr-scan input { max-width: none; }
+  .qcr-window > .manual-stock-head { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .qcr-picks td { overflow-wrap: anywhere; }
+  .qcr-picks td.act, .qcr-picks td.act button { white-space: normal; }
+}
 @media (pointer: coarse) { .qcr-picks td { height: 44px; } }
 
 /* «Мои задания»: доработка от ОТК в карточке финальной операции. */
