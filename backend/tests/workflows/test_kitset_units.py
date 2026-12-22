@@ -385,3 +385,22 @@ def test_a_cover_without_grn_taken_by_another_kbs_kit_does_not_cover_the_mark(fa
         uow.commit()
     line = supplied()
     assert (line.need, line.kitted, line.off_book, line.short) == (Decimal("40"), Decimal("0"), Decimal("0"), Decimal("40"))
+
+
+def test_a_bound_mark_without_an_article_does_not_close_the_same_mark_of_another_kb_by_name(factory):  # noqa: F811
+    """«Снабжение» has no position for a row without an article: what КБ1's kit holds of it is not КБ2's."""
+    from app.workflows.project_kitset import project_supply
+
+    lot = KitLot(None, "ЦАР", "FRX.26.0000001")
+    named = KitComponent(article="", type="Др", name=MARK, per_unit=Decimal("4"), lot=lot)
+    card = replace(kitset("708К.", 2), assemblies=(
+        KitAssembly("КБ1", "Жгут", Decimal("10"), (named,)),
+        KitAssembly("КБ2", "Жгут", Decimal("10"), (replace(named, article=MARK, name=MARK),)),
+    ))
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    first = next(request for request in requests(factory) if "КБ1" in request.purpose)
+    with factory() as uow:
+        uow.fulfillment.add(replace(first, version=first.version + 1, lines=(first.lines[0].mark_off_book(),)))
+        uow.commit()
+    (line,) = project_supply(card, None, None, factory)[0]
+    assert (line.kbs, line.need, line.kitted, line.short) == (("КБ2",), Decimal("40"), Decimal("0"), Decimal("40"))

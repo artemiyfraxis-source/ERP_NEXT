@@ -216,6 +216,16 @@ UNIT_FIX_HINT = ("единица заявки неверна → «Исправ�
                  "единица партии неверна → карточка партии на Складе")
 
 
+
+def _note_without(note: str | None, names: set[str]) -> str | None:
+    """A written НЕДОБОР without the parts about `names` («<имя>: …», «<имя> (ГРН): …»); the other parts stay as written.
+    None — nothing is left of it: НЕДОБОР is read from the lines again. `UNIT_FIX_HINT` holds a «; » of its own."""
+    if note is None:
+        return None
+    parts = [part.replace("\0", UNIT_FIX_HINT) for part in note.replace(UNIT_FIX_HINT, "\0").split("; ")]
+    kept = [part for part in parts if not any(part.startswith((f"{name}:", f"{name} (")) for name in names)]
+    return note if len(kept) == len(parts) else "; ".join(kept) or None
+
 def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
     """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
     A lot never changes the unit of a need (owner's walk 09.12: wire in «шт» turned a «24 м» need into «24 шт»); the text
@@ -1437,19 +1447,16 @@ class FulfillmentRequest:
         rest = tuple(line for line in self.lines if line.id not in wanted)
         if not rest:
             raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
-        return replace(self, lines=rest, shortfall_note=None, version=self.version + 1)
+        gone = {line.name or line.article for line in self.lines if line.id in wanted}
+        return replace(
+            self, lines=rest, shortfall_note=_note_without(self.shortfall_note, gone), version=self.version + 1,
+        )
 
-    def with_waiting(
-        self, lines: Sequence[tuple[int, FulfillmentLine]], *, removed_at: FulfillmentStatus, note: str | None = None,
-    ) -> FulfillmentRequest:
-        """The undo of `without_waiting`: the same waiting lines at their places. Only while the kit is still being picked
-        or stands where it stood at the removal (`removed_at`): a kit completed since does not get an open line back."""
-        if self.status not in {FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED} and not (
-            self.status is removed_at and self.status in DROP_WAITING_FROM
-        ):
-            raise FulfillmentValidationError(
-                f"Заявка {self.number} теперь «{self.state_word}» — ждущие позиции в неё не возвращают."
-            )
+    def with_waiting(self, lines: Sequence[tuple[int, FulfillmentLine]], *, note: str | None) -> FulfillmentRequest:
+        """The undo of `without_waiting`: the same waiting lines at their places and НЕДОБОР as it was written. The caller
+        checks that nothing else has changed in the kit since the removal (its version)."""
+        if self.status not in DROP_WAITING_FROM:
+            raise FulfillmentValidationError(f"Заявку {self.number} «{self.state_word}» не меняют.")
         if any(not line.waiting for _place, line in lines) or {line.id for _place, line in lines} & {
             line.id for line in self.lines
         }:

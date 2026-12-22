@@ -1668,13 +1668,15 @@ def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
     return stock
 
 
-def mark_positions(kitset: Kitset) -> set[tuple[str, str]]:
+def mark_positions(kitset: Kitset, *, by_name: bool = False) -> set[tuple[str, str]]:
     """(КБ, article) of the printed marks that ARE positions of their КБ: a ГРН is bound in the specification. In every
-    other КБ the mark is the printer's consumable."""
+    other КБ the mark is the printer's consumable. ``by_name`` — a row without an article too, by its name; «Снабжение»
+    has no position for such a row, so what its kit holds must not close the same mark of another КБ."""
     return {
         (item_index_key(assembly.index), _supply_key(component.article or component.name))
         for assembly in kitset.live_assemblies for component in assembly.components
-        if is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
+        if (component.article.strip() or by_name)
+        and is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
     }
 
 
