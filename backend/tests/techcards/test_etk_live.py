@@ -265,7 +265,7 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     card = _issued(client)
     other = _issued(client, "P-401")
     # Step 1 shows this product's wire and length in place of {{WIRE_NAME}} and {{LENGTH}}: it is no template's edit
-    # («identical or refuse», coordinator 23.12.2026) — nothing is saved.
+    # («identical or refuse», coordinator 22.12.2026) — nothing is saved.
     refused = _edit(client, card, "Отрезать провод ПВ3 черный ножом", to_template=True)
     assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
     assert _read(client, card)["revision"] == card["revision"]

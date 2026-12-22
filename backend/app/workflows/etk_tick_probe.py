@@ -1,4 +1,4 @@
-"""Read-only count for the rehearsal of #1568 (coordinator, 23.12.2026): «Сохранить также в шаблон» under «identical or
+"""Read-only count for the rehearsal of #1568 (coordinator, 22.12.2026): «Сохранить также в шаблон» under «identical or
 refuse» over the hand edits the shop already has.
 
     python -m app.workflows.etk_tick_probe [--database-url URL] [--list]

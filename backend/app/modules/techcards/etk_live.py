@@ -416,7 +416,7 @@ def edited_now(edited: Mapping[str, Any], seen: Mapping[str, Any] | None, filled
 def template_record(
     template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "",
 ) -> dict[str, Any]:
-    """The template record to save from the card edited in an ETK — «identical or refuse» (coordinator, 23.12.2026). For every
+    """The template record to save from the card edited in an ETK — «identical or refuse» (coordinator, 22.12.2026). For every
     element — a line of the safety text and of the defects, a step, its tolerance, each column of a tooling line — what the
     builder SHOWS for this card is compared with the template's OWN text:
     - shown word for word — an edit of it goes into the template;

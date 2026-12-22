@@ -1808,6 +1808,19 @@ def test_the_template_screen_never_writes_over_a_save_it_did_not_see(monkeypatch
     monkeypatch.setattr(SqlAlchemyOperationCardRepository, "edit", after_another_save)
     answer = put_card(letters_api, "/api/techcards/templates/cut-wire", EDIT)
     assert answer.status_code == 409 and "изменили после того, как вы открыли правку" in answer.text
+    # `application.edit_operation_record` — the same write without the БД.ОП row.
+    from datetime import datetime
+    from uuid import uuid4
+    from app.main import app
+    from app.modules.techcards.application import EditOperationRecordCommand, OperationCardChanged, card_version, edit_operation_record
+    from tests.factories import Actor
+    with app.state.techcards_uow_factory() as uow:
+        version = card_version(uow.operation_cards.get("cut-wire"))
+    with pytest.raises(OperationCardChanged):
+        edit_operation_record(EditOperationRecordCommand(
+            source_id="cut-wire", record={"name": "Резка", "steps": [{"kind": "Операция", "text": "Моя правка", "tolerance": ""}]},
+            actor=Actor(id=uuid4(), name="Т", department=""), now=datetime(2026, 12, 22, 9, 0), base_version=version),
+            app.state.techcards_uow_factory())
 
 
 def test_the_tick_probe_counts_and_writes_nothing(letters_api, sessions):
