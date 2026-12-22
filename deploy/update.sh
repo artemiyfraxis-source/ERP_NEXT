@@ -11,6 +11,7 @@
 #  5. switch the code; with migrations: stop api+worker → second dump (…-final, the exact pre-migration state) →
 #     snapshot → alembic upgrade head → snapshot → compare on production (rehearse.sh migrate-script);
 #  6. candidate becomes erp-next:latest, `up -d`, /api/health?db=1 must name the head revision;
+#     then the LAN HTTPS listener if it is installed (lan.sh up; its failure is only a note in the result);
 #  7. status/update-result.json {ok, step, message, revision, …} for the banner; exit 1 on any stop.
 # The API never migrates on start (backend/docker-entrypoint.sh): it refuses a database that is not at its head.
 set -euo pipefail
@@ -262,6 +263,14 @@ if ! cmp -s "$prod/deploy/Caddyfile" "$ERP_HOME/app.prev/deploy/Caddyfile"; then
   "$erp" up -d --force-recreate --no-deps caddy || echo "Caddy не пересоздан: новый Caddyfile не подхвачен" >&2
 fi
 
+# HTTPS в сети цеха — отдельный контейнер (deploy/lan.sh); не установлен → ничего не делает. Его сбой — только пометка в
+# итоге: сайт на порту 80 и снаружи работает. Итог публичный, поэтому без подробностей — они в журнале.
+lan_note=""
+if ! timeout 400 bash "$prod/deploy/lan.sh" up; then
+  lan_note="; LAN-вход не обновлён, причина в журнале"
+  echo "LAN-вход не обновлён" >&2
+fi
+
 # То, чего нет в SUPPLYMAP: шаблоны карт ERP и правки справочников (идемпотентно, ручные правки не трогает).
 step=post
 "$erp" cli python -m app.modules.techcards.seed_library --erp-only || echo "Шаблоны карт ERP не записаны" >&2
@@ -282,8 +291,8 @@ fi
 step=finished
 finished=1
 if [ "$migrate" = 1 ]; then
-  write_result true "установлена $code_rev; миграции до $head прошли репетицию и сверку"
+  write_result true "установлена $code_rev; миграции до $head прошли репетицию и сверку$lan_note"
 else
-  write_result true "установлена $code_rev; новых миграций нет"
+  write_result true "установлена $code_rev; новых миграций нет$lan_note"
 fi
 echo "OK: $code_rev"

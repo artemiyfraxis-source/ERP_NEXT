@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Исполнитель: пусто — по переменной CI_RUNNER; erp-ci — свои; github (любое другое) — GitHub"
+        description: "Исполнитель: пусто — по переменной CI_RUNNER; erp-ci — свои; split — пополам; github (любое другое) — GitHub"
         required: false
         default: ""
 
@@ -27,15 +27,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Where the jobs run: repository variable CI_RUNNER (docs/development.md, «Проверка PR»), for a manual run the input
-# `runner` first. Unset (or anything but `erp-ci`) — GitHub-hosted runners, each job its own image as before
+# `runner` first. Unset (or anything but `erp-ci` / `split`) — GitHub-hosted runners, each job its own image as before
 # (restore-drill needs ubuntu-24.04: 26.04 has no postgresql-client-16). `erp-ci` — our own runners (label erp-ci,
 # prepared by scripts/ci/); deleting the variable switches back at once, without a PR — also the switch when the shop
 # server slows down under CI. A fork PR's `runs-on` below falls back to GitHub, but a fork runs its OWN workflow file:
 # fork code stays off our runners only while the repository requires approval for runs of ALL outside contributors (a
 # precondition, see docs) and the runner's job gate holds (scripts/ci/check-event.py: this repository, allowed actors
 # only). The gate holds only as long as no job of this repository has gone bad — see docs/development.md.
-# PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
-# one own runner host, so a fixed host port would collide.
+# `split` — both pools, divided once and for all in the `runs-on` lines below: ours take 8 jobs (backend 3, 4, 7, 8, 9,
+# frontend 1, frontend-build, migrations-pg), so one gate fits our ten runners in a single wave; GitHub takes the
+# backend shards that measured longest (1, 2, 5, 6, 10), frontend 2, 3, restore-drill and `check` (a 3-second job that
+# would otherwise queue behind the whole next gate on our side).
+# PostgreSQL service containers publish 5432 on a free loopback port of 20000-29999 (job.services.postgres.ports):
+# several jobs share one own runner host, so a fixed host port would collide. The range lies below the system's
+# ephemeral ports (32768+): a port Docker picks there itself may already belong to an outgoing connection of the host,
+# which rootless Docker cannot see — «address already in use», a red job without a test failure (22.12.2026).
 
 jobs:
   # All jobs run side by side; `check` below needs every one of them and is the one status to read before a merge.
@@ -43,7 +49,7 @@ jobs:
   # (scripts/backend-shards.mjs + backend-test-timings.json): at 4 shards the slowest took ~9.5 min.
   backend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((inputs.runner || vars.CI_RUNNER) == 'erp-ci' || (inputs.runner || vars.CI_RUNNER) == 'split' && contains(fromJSON('[3, 4, 7, 8, 9]'), matrix.shard)) && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -95,7 +101,7 @@ jobs:
   # longest one (~10 min) once the backend was sharded. (fsModuleCache measured 03.12: no gain — transform is ~2 %.)
   frontend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((inputs.runner || vars.CI_RUNNER) == 'erp-ci' || (inputs.runner || vars.CI_RUNNER) == 'split' && contains(fromJSON('[1]'), matrix.shard)) && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -118,7 +124,7 @@ jobs:
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["erp-ci", "split"]'), (inputs.runner || vars.CI_RUNNER)) && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -158,7 +164,7 @@ jobs:
   # nonempty-permission refusal (verified to change nothing). The empty database always roundtrips.
   migrations-pg:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["erp-ci", "split"]'), (inputs.runner || vars.CI_RUNNER)) && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -168,7 +174,7 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: erp
         ports:
-          - 127.0.0.1::5432
+          - 127.0.0.1:20000-29999:5432
         options: >-
           --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d erp"
@@ -182,7 +188,7 @@ jobs:
       SNAPSHOTS: ${{ github.workspace }}/db-snapshots
     steps:
       - uses: actions/checkout@v4
-      - name: PostgreSQL address (random loopback port)
+      - name: PostgreSQL address (free loopback port)
         run: |
           port=${{ job.services.postgres.ports['5432'] }}
           echo "PG_ROOT=postgresql+psycopg://erp:erp@localhost:$port" >> "$GITHUB_ENV"
@@ -210,12 +216,14 @@ jobs:
           python -m pytest tests/procurement/test_stock_cover_postgres.py tests/procurement/test_stock_versions_postgres.py \
             tests/test_api_workers.py tests/production/test_resource_claims_postgres.py \
             tests/warehouse/test_grn_allocator.py tests/production/test_factory_number_postgres.py \
+            tests/warehouse/test_instrument_label_queue_postgres.py \
             tests/production/test_read_uow_postgres.py tests/workflows/test_production_registry_postgres.py \
             tests/workflows/test_production_registry_items_postgres.py \
             tests/workflows/test_vna_queue_postgres.py \
             tests/migrations/test_0265_kit_exclusions.py tests/production/test_plan_events_postgres.py \
             tests/migrations/test_0268_request_checks.py \
             tests/workflows/test_arbiter_close.py tests/workflows/test_etk_norm_edits_postgres.py \
+            tests/references/test_etk_pass_refdata_1222.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |
@@ -275,7 +283,7 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: postgres
         ports:
-          - 127.0.0.1::5432
+          - 127.0.0.1:20000-29999:5432
         options: >-
           --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d postgres"
