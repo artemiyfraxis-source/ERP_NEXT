@@ -50,7 +50,8 @@ it("a command that never reached the VNA: what happened in Russian, the raw text
    записало бы кривую СИ.009 как замер СИ.035. */
 const si = (number: string, extra: Partial<Extract<VnaBenchTarget, { kind: "instrument" }>> = {}): VnaBenchTarget => ({
   kind: "instrument", instrument_id: number, number, name: "Переход коаксиальный", serial_number: null, left: null, right: null, ...extra });
-const lost = (target: VnaBenchTarget, name: string) => state({ failure: { ...UNSENT, name, target, capture: null, check_id: null } });
+const lost = (target: VnaBenchTarget, name: string, through = "напрямую") =>
+  state({ failure: { ...UNSENT, name, target, through, chain_token: null, capture: null, check_id: null } });
 async function choose(found: VnaBenchTarget) {
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [found] });
   const scan = await screen.findByLabelText("Скан этикетки или номер");
@@ -85,6 +86,53 @@ it("another object chosen: «Повторить» is no longer the main key, can
   await choose(si("СИ.035"));   // вернулись — кнопка снова главная
   await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeEnabled());
   expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
+});
+
+/* Проверка #1610: развёртку повтора правят файлами переходов потерянного шага — на экране и на портах должны стоять они. */
+it("scanned again after another object, the lost one comes back with its adapters: «Повторить» is the main key again", async () => {
+  const plan = vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  const through = si("СИ.035", { left: [{ instrument_id: "СИ.061", reversed: false }], right: null });
+  show(lost(through, "СИ.035", "через СИ.061 (порт 1)"));
+  await screen.findByRole("button", { name: "Повторить: СИ.035" });
+  await choose(si("СИ.009"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
+  await choose({ kind: "instrument", instrument_id: "СИ.035", number: "СИ.035", name: "Переход коаксиальный", serial_number: null });   // скан знает только номер
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeEnabled());
+  expect(plan).toHaveBeenLastCalledWith("s1", through);
+});
+
+it("the same item through other adapters: the plan on the screen is not the lost one — the key steps back and names them", async () => {
+  const lostState = lost(si("СИ.035", { left: [{ instrument_id: "СИ.061", reversed: false }] }), "СИ.035", "через СИ.061 (порт 1)");
+  lostState.session!.failure!.chain_token = "было.СИ.061";
+  const planned = { screen_name: "ОТК — переход", band_mhz: [1, 18000], points: 2001, chain_token: "стало.СИ.062", traces: [], refusal: null, fixtures: [], warnings: [] };
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(planned as unknown as Awaited<ReturnType<typeof vnaBenchApi.plan>>);
+  show(lostState);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
+  expect(screen.getByRole("button", { name: "Повторить: СИ.035" }).closest("[role=alert]")).toHaveTextContent(
+    "На экране другие переходы или их файлы, а «Повторить» снимет СИ.035 через СИ.061 (порт 1). Измерьте заново — или верните прежние переходы.");
+});
+
+it("a lost phase of a check: «Повторить» is the main key only while nothing else is chosen", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  const failed = state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } });
+  show(failed);
+  const key = await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" });
+  expect(key).toHaveClass("primary");
+  await choose(si("СИ.035"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" })).toBeDisabled());
+  expect(screen.getByRole("button", { name: "Повторить: контрольная мера СИ.009" }).closest("[role=alert]")).toHaveTextContent(
+    "«Повторить» снимет фазу проверки: контрольная мера СИ.009. Измерьте выбранное — или начните проверку заново.");
+  expect(retry).not.toHaveBeenCalled();
+});
+
+it("the phase of a check is repeated with the check the screen is in", async () => {
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
+  const check = { id: "k1", version: 41, kind: "weekly" as const, status: "refused" as const, phases: [], result_text: null, refusal: null, started_at: FROM, finished_at: null };
+  show(state({ checks: [check], failure: { ...UNSENT, name: "контрольная мера СИ.009", target: null, through: null, chain_token: null, capture: null, check_id: "k1" } }));
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить: контрольная мера СИ.009" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { check_id: "k1" }));
 });
 
 it("stopping a calibrated session names the calibration that will be erased; «Не прерывать» sends nothing", async () => {

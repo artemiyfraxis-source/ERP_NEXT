@@ -1,7 +1,7 @@
 import { ConfirmWindow } from "./TaskCardWindows";
 import { formatServerClock } from "./serverTime";
 import type { VnaBenchCalibration, VnaBenchFailureView, VnaBenchSession, VnaRetrySaid } from "./vnaBenchApi";
-import { retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
+import { otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
 import "./VnaBenchFailure.css";
 
 /* Неудачная команда прибора и остановка сеанса (22.12.2026). В тот день рядом с «Повторить» стояла «Восстановить»: её
@@ -37,8 +37,10 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
   return <div className="vna-failure" role="alert" data-tone={stuck && !session.can_retry ? "danger" : "warn"}>
     <div className="vna-failure-text">
       <strong>{what}</strong>{" "}{rest && !other && <span>{rest}</span>}
-      {other && <span>На экране выбрано другое, а «Повторить» снимет {failure.name}. Измерьте выбранное — или подключите {failure.name} и
-        выберите его снова.</span>}
+      {other && <span>{otherLinks(failure, chosen)
+        ? `На экране другие переходы или их файлы, а «Повторить» снимет ${failure.name} ${failure.through}. Измерьте заново — или верните прежние переходы.`
+        : failure.check_id ? `На экране выбрано другое, а «Повторить» снимет фазу проверки: ${failure.name}. Измерьте выбранное — или начните проверку заново.`
+          : `На экране выбрано другое, а «Повторить» снимет ${failure.name}. Измерьте выбранное — или подключите ${failure.name} и выберите его снова.`}</span>}
       {failure.go_on && !other && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие или измерить это. Не помогает — «···», «Прервать сеанс».</span>}
       {failure.detail && <details><summary>Подробности</summary><code>{failure.detail}</code></details>}
     </div>

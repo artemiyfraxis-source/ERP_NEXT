@@ -737,15 +737,18 @@ def _lost_object(row) -> dict | None:
 
 def _lost_object_view(uow, row) -> dict:
     """The lost object for the key «Повторить: <name>» and, to compare with what the screen has chosen, in the form the screen
-    sends: `target` (an item's own, for a СИ with its stand links), `capture` («Характеристика мер») or `check_id`."""
+    sends: `target` (an item's own, with the stand links that were set for it), `capture` («Характеристика мер») or `check_id`.
+    `through` — its adapters in words, `chain_token` — the same as the plan's: is the chain on the screen the lost one?"""
     lost = _lost_object(row) if row.state == "recovery_required" else None
     kind = lost["kind"] if lost else None
-    target = _target_view(uow, lost) if kind in ITEMS else None
+    target, links = _target_view(uow, lost) if kind in ITEMS else None, _chain_links(row, lost) if kind in ITEMS else []
     if kind == "instrument":
-        links = _chain_links(row, lost)
         target.update({side: [dict(instrument_id=one["instrument_id"], reversed=one["reversed"]) for one in links if one["port"] == n]
                        or None for side, n in (("left", 1), ("right", 2))})
+    elif kind == "adhoc" and lost["adhoc"].get("chain_manual"):
+        target.update({f"chain{n}": [one["instrument_id"] for one in links if one["port"] == n] for n in (1, 2)})
     return dict(name=_object_name(uow, lost) if lost else None, target=target,
+                through=_links_text(uow, links) if target else None, chain_token=_chain_token(row, lost) if target else None,
                 capture=dict(standard_id=lost.get("standard_id"), fixture_id=lost.get("instrument_id"),
                              fixtures=[dict(instrument_id=f["instrument_id"], reversed=bool(f["reversed"]))
                                        for f in lost.get("fixtures") or ()]) if kind == "kit_characterization" else None,
@@ -766,8 +769,17 @@ def _object_name(uow, item: dict) -> str:
         through = ", ".join(f["number"] + (" развёрнута" if f["reversed"] else "") for f in item.get("fixtures") or ())
         return (item["piece_label"] if item.get("standard_id") else item["number"]) + (f" через {through}" if through else "")
     if kind == "kit_standards":
-        return f"мера {item.get('standard') or ''} набора {item['number']}" + (f", порт {item['port']}" if item.get("port") else "")
-    return f"контрольная мера {item['number']}"
+        return f"мера {item.get('standard') or ''} набора {item.get('number') or ''}" + (f", порт {item['port']}" if item.get("port") else "")
+    if kind == "control_standard":
+        return f"контрольная мера {item.get('number') or ''}".rstrip()
+    return "проверка кабелей"   # the bend check of an old session: it has no card
+
+
+def _links_text(uow, links: list[dict]) -> str:
+    """The adapters between the cables and the object, as the operator tells them apart."""
+    named = [f"{getattr(uow.instruments.get(UUID(one['instrument_id'])), 'inventory_number', None) or 'переход не из реестра'} (порт "
+             f"{one['port']}{', развёрнут' if one.get('reversed') else ''})" for one in links]
+    return "через " + ", ".join(named) if named else "напрямую"
 
 
 def _screen_note(row) -> str | None:
@@ -3287,13 +3299,56 @@ def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
                                        "ERP и не сообщает, что на ней выбрано")
     if lost["kind"] in ITEMS:
         same = chosen.target is not None and _same_target(lost, chosen.target)
+        if same and not _same_links(row, lost, chosen.target):
+            raise Refusal("other_target", f"«Повторить» относится к {name} {_links_text(uow, _chain_links(row, lost))}, а на экране "
+                                          f"выбрано {name} {_chosen_links_text(uow, chosen.target)} — верните прежние переходы или "
+                                          "измерьте выбранное заново")
     elif lost["kind"] == "kit_characterization":
         same = chosen.capture is not None and _same_capture(lost, chosen.capture)
     else:
         same = chosen.check_id == lost["run_id"]
+    if not same and lost["kind"] in CHECK_NAMES:
+        raise Refusal("other_target", f"«Повторить» относится к проверке «{name}», а на экране выбрано {_chosen_name(uow, row, chosen)} "
+                                      "— измерьте выбранное или начните проверку заново")
     if not same:
         raise Refusal("other_target", f"«Повторить» относится к {name}, а на экране выбрано {_chosen_name(uow, row, chosen)} — вернитесь "
                                       f"к {name} или измерьте выбранное заново")
+
+
+def _same_links(row, lost: dict, target: Target) -> bool:
+    """The adapters the screen shows are those of the lost step: its sweep is corrected by their files, whatever stands on the
+    ports now. A СИ names its whole chain; nothing named is «напрямую». For an own assembly and a КБ the program picks, and the
+    request carries only what a person has set — the chain of a port by hand, the adapter of a port: what the screen says must be
+    what the step has, and what was set by hand for the step the screen must say."""
+    links = {port: [one for one in _chain_links(row, lost) if one["port"] == port] for port in (1, 2)}
+    if target.kind == "instrument":
+        return all([(one["instrument_id"], one["reversed"]) for one in links[port]] == [
+            (str(one.instrument_id), one.reversed) for one in _side_chain(target, side)] for port, side in ((1, "left"), (2, "right")))
+    own = lost.get("adhoc") or lost
+    picked = {port: [a.get("manual") is False for a in own.get("adapters") or () if (a["side"] == "left") == (port == 1)] for port in (1, 2)}
+    for port, listed, named in ((1, target.chain1, target.port1), (2, target.chain2, target.port2)):
+        ids = [one["instrument_id"] for one in links[port]]
+        if listed is not None:
+            if [str(one) for one in listed] != ids:
+                return False
+        elif own.get("chain_manual") and not (picked[port] and all(picked[port])):
+            return False   # listed by hand then; an empty list leaves no trace of who has made it
+        elif named is not None and ids[:1] != [str(named)]:
+            return False
+        elif named is None and (own.get("ports") or {}).get(f"port{port}"):
+            return False
+    return True
+
+
+def _chosen_links_text(uow, target: Target) -> str:
+    if target.kind == "instrument":
+        return _links_text(uow, [dict(port=port, instrument_id=str(one.instrument_id), reversed=one.reversed)
+                                 for port, side in ((1, "left"), (2, "right")) for one in _side_chain(target, side)])
+    if target.chain1 is None and target.chain2 is None and target.port1 is None and target.port2 is None:
+        return "через переходы автоподбора"
+    listed = ((1, target.chain1 if target.chain1 is not None else [target.port1]),
+              (2, target.chain2 if target.chain2 is not None else [target.port2]))
+    return _links_text(uow, [dict(port=port, instrument_id=str(one)) for port, ids in listed for one in ids if one is not None])
 
 
 def _chosen_name(uow, row, chosen: RetryInput) -> str:
