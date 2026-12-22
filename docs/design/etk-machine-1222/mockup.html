@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Лист ЭТК у станка — макет (ETK-MACHINE, 22.12.2026)</title>
+<!-- Макет на токенах ERP: стили берутся из самого приложения, новые блоки — внизу. Данные выдуманы, форма — как у живых ЭТК. -->
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/EtkSheet.css">
+<link rel="stylesheet" href="../../../frontend/src/EtkOperationStation.css">
+<style>
+  body { margin: 0; background: #8f9b99; font-family: Inter, "Segoe UI", system-ui, sans-serif; color: var(--foreground); }
+  .mk-win { position: absolute; inset: 36px 32px 36px 32px; display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 12px; border-radius: 16px; background: var(--background, #fff); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  .mk-head { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .mk-head h2 { margin: 0; font-size: 16px; }
+  .mk-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 260px) minmax(0, 1fr); gap: 18px; }
+  .mk-pane { min-height: 0; overflow: auto; }
+  .mk-toc { overflow: auto; }
+  .mk-tag { margin-left: auto; padding: 2px 8px; border-radius: 6px; background: var(--chip-info-bg); color: var(--chip-info-fg); font-size: 12px; font-weight: 600; }
+  /* ── новое ── */
+  .etk-st-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .etk-st-chip-side { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  .etk-st-chip-end { display: grid; place-items: center; min-width: 34px; padding: 0 6px; border-radius: 8px; background: var(--bg-teal-11); color: var(--fg-teal-6); font-size: 18px; font-weight: 800; }
+  .etk-st-chip { display: grid; gap: 0; padding: 4px 10px; border-radius: 8px; background: var(--accent); min-width: 0; }
+  .etk-st-chip > span { color: var(--muted-foreground); font-size: 12px; line-height: 1.2; }
+  .etk-st-chip > b { font-size: 17px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .etk-st-chip .etk-st-typical { margin-left: 6px; vertical-align: 2px; }
+  .etk-warn-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 10px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; font-weight: 600; justify-self: start; cursor: pointer; }
+  .mk-foot { display: flex; align-items: center; gap: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; }
+  .mk-foot .acts { margin-left: auto; display: flex; gap: 8px; }
+  .mk-sec { color: var(--muted-foreground); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin: 4px 0 -6px; }
+  .mk-fig { height: 210px; display: grid; place-items: center; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted-foreground); background: var(--card); }
+</style>
+</head>
+<body>
+<div class="mk-win">
+  <div class="mk-head"><h2>Лист ТК</h2><b>Д-101 · КБ1</b><span class="muted">Жгут демонстрационный</span><span class="muted">ред. 3</span><span class="chip">Выдана</span><span>тираж <b>500 шт</b></span><span class="mk-tag" id="state-tag"></span></div>
+  <div id="warn"></div>
+  <div class="etk-tabbar etk-tabbar-compact"><div class="seg-tabs etk-tabs"><button class="on">Операции <span class="etk-tab-n" id="opcount">44</span></button><button>Схема ПФ <span class="etk-tab-n">16</span></button><button>Комплект ТД (ЕСТД)</button><button>Журнал <span class="etk-tab-n">3</span></button></div>
+    <div class="etk-mode"><span class="muted">Текст во всём документе</span><div class="seg-tabs etk-seg"><label class="on">У станка</label><label>Полный по СТО</label></div></div></div>
+  <div class="mk-body">
+    <nav class="etk-toc mk-toc" id="toc"></nav>
+    <div class="mk-pane"><article class="etk-st" id="op"></article></div>
+  </div>
+  <div class="mk-foot"><button class="secondary small">Пересобрать</button><span class="muted">Ред. 3 от 18.12.2026 · изменена операция 5</span>
+    <span class="acts"><button class="secondary">Печать листа операции</button><button class="secondary">Листы всех операций</button><button class="primary">Печать комплекта</button></span></div>
+</div>
+<script>
+const S = new URLSearchParams(location.search).get("state") || "crimp";
+const chip = (label, value, typical) => `<div class="etk-st-chip"><span>${label}</span><b>${value}${typical ? '<span class="etk-st-typical">типовое</span>' : ""}</b></div>`;
+const side = (end, chips) => `<div class="etk-st-chip-side" aria-label="Конец ${end}"><span class="etk-st-chip-end">${end}</span>${chips.join("")}</div>`;
+const fold = (title, take) => `<details class="etk-st-fold"><summary>${title}${take ? `<span class="etk-st-take">${take}</span>` : ""}</summary></details>`;
+const steps = (items) => `<section class="etk-st-box"><h4>Как делать <span class="etk-st-count">${items.length} шагов</span></h4><ol class="etk-st-steps">${items.map((s) => `<li><span>${s}</span></li>`).join("")}</ol></section>`;
+const checks = (rows) => `<section class="etk-st-box"><h4>Проверить</h4><table class="etk-st-table etk-st-checks"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${rows.map(([w, t, n]) => `<tr class="etk-st-measure"><th scope="row"><span class="etk-st-ctl">Контроль</span>${w}</th><td>${t}</td><td class="etk-st-norm">${n}</td></tr>`).join("")}</tbody></table></section>`;
+const head = (n, total, title, sub, chips) => `<header class="etk-st-head"><span class="operation-number">${n}</span><div class="etk-st-title"><h3>${title}</h3><p class="etk-st-sub"><span>операция ${n} из ${total}</span>${sub}</p>${chips ? `<div class="etk-st-chips" aria-label="Числа операции">${chips}</div>` : ""}</div><div class="etk-st-actions"><button class="secondary small">Печать листа</button></div></header>`;
+const sketch = (label) => `<div class="mk-sec">Эскиз</div><div class="mk-fig">${label}</div>`;
+const tail = (hand) => `${fold("Типовые дефекты · 4")}${sketch("рисунок операции, «Числа этого изделия» целиком, присоединения")}${hand ? `<p class="etk-st-hand"><span class="etk-st-hand-label">Сдать</span><span>${hand}</span></p>` : ""}${fold("Результат и расчётное время")}`;
+const states = {
+  crimp: { tag: "1 · обжим двух концов", n: 1, title: "Резка с обжимом А и Б (SYM-001T-P0.6 / T-DS1071-SC600) — 3 кабеля",
+    sub: `<span>ПФ 1 · Резка + обжим А и Б — X4→X6</span><b>5 с на шт. · подготовка 1 ч · на партию 48 мин</b>`,
+    chips: side("А", [chip("аппликатор", "A7"), chip("высота обжима", "0,85–0,95 мм"), chip("отрыв", "≥ 29,4 Н"), chip("зачистка", "2,5 мм")])
+      + side("Б", [chip("аппликатор", "A14"), chip("высота обжима", "0,68–0,73 мм"), chip("отрыв", "≥ 29,4 Н"), chip("зачистка", "3,2 мм")])
+      + `<div class="etk-st-chip-side">${chip("длина реза", "320 ±3 мм")}${chip("партия", "1 500 шт")}</div>`,
+    body: () => fold("Требование безопасности") + fold("Вход", "Взять: НВ4 0,2 белый — 160 м; НВ4 0,2 зелёный — 160 м; НВ4 0,2 жёлтый — 160 м")
+      + fold("Оснастка", "Станок резки и обжима ОБ.019 · аппликатор A7 · аппликатор A14")
+      + steps(["Заправить провода НВ4 0,2 белый, зелёный, жёлтый", "Задать длину реза 320 ±3 мм", "Зачистить конец А на 2,5 мм под контакт", "Зачистить конец Б на 3,2 мм под контакт", "Обжать конец А контактом SYM-001T-P0.6 (24 AWG): аппликатор A7, высота обжима 0,85–0,95 мм", "Обжать конец Б контактом T-DS1071-SC600 (24 AWG): аппликатор A14, высота обжима 0,68–0,73 мм"])
+      + checks([["Высота обжима", "Микрометр МК-25", "А: 0,85–0,95 мм · Б: 0,68–0,73 мм"], ["Отрыв", "Динамометр ДПУ-0,1", "≥ 29,4 Н"]])
+      + tail("Резка + обжим А и Б — 1 500 шт → ПФ 4 «Колодка X4 собрана»") },
+  solder: { tag: "2 · пайка", n: 12, title: "Пайка разъёма DB-9F — X2, сторона Б",
+    sub: `<span>ПФ 5 · Сторона Б собрана: провода припаяны к разъёму DB-9F</span><b>40 с на шт. · подготовка 5 мин · на партию 5 ч 38 мин</b>`,
+    chips: side("Б", [chip("жало", "клиновидное 2,4 мм"), chip("температура", "320 ±10 °C"), chip("зачистка", "3 мм")]) + `<div class="etk-st-chip-side">${chip("партия", "500 шт")}</div>`,
+    body: () => fold("Требование безопасности") + fold("Вход", "Взять: ПФ 4 — 500 шт; DB-9F — 500 шт; припой ПОС-61 — 0,25 кг")
+      + fold("Оснастка", "Паяльная станция ОБ.044")
+      + steps(["Облудить жилы на 3 мм", "Припаять провода к контактам по таблице присоединений", "В одной чашке — не более трёх проводов", "Промыть места пайки спиртом"])
+      + `<section class="etk-st-box"><h4>Присоединения X2 — DB-9F</h4><table class="etk-st-table etk-st-pins"><thead><tr><th class="num">Гнездо</th><th>Цвет</th><th>Провод</th></tr></thead><tbody><tr><td class="num"><b>1</b></td><td>белый</td><td>МГТФ 0,12</td></tr><tr><td class="num"><b>2</b></td><td>красный</td><td>МГТФ 0,12</td></tr><tr><td class="num"><b>5</b></td><td>чёрный</td><td>МГТФ 0,12</td></tr></tbody></table></section>`
+      + checks([["Пайка", "Лупа 4×", "по СТО ФРАК-001 п. 4.4"]]) + tail("") },
+  coax: { tag: "3 · коаксиал, разделка", n: 2, title: "Разделка кабеля RG-316 под пайку (А и Б)",
+    sub: `<span>ПФ 1 · Нарезанный и разделанный кабель</span><b>25 с на шт. · на партию 2 ч 05 мин</b>`,
+    chips: side("А", [chip("оболочка L3", "6 мм"), chip("оплётка L2", "4 мм"), chip("диэлектрик L1", "2 мм")]) + side("Б", [chip("оболочка L3", "8 мм"), chip("оплётка L2", "5 мм"), chip("диэлектрик L1", "2,5 мм")])
+      + `<div class="etk-st-chip-side">${chip("партия", "300 шт")}</div>`,
+    body: () => fold("Требование безопасности") + fold("Вход", "Взять: ПФ 1 — 300 шт")
+      + fold("Оснастка", "Стриппер коаксиальный ОБ.061")
+      + steps(["Снять оболочку конца А: L3 6 мм; конца Б: L3 8 мм", "Расплести и отогнуть оплётку: L2 4 мм / 5 мм", "Снять диэлектрик: L1 2 мм / 2,5 мм", "Проверить отсутствие порезов жилы"])
+      + checks([["Размеры разделки", "Штангенциркуль ШЦ-I", "по эскизу ±0,2 мм"]]) + tail("Разделанный кабель — 300 шт → ПФ 2") },
+  long: { tag: "4 · длинное название", n: 31, title: "Монтаж корпуса разъёма с фиксацией защёлки и установкой уплотнителя кабельного ввода — X12 «Датчик положения заслонки», сторона Б",
+    sub: `<span>ПФ 12 · Сторона Б собрана: разъёмы X9…X14 в корпусах, уплотнители кабельного ввода установлены</span><b>55 с на шт. · на партию 7 ч 40 мин</b>`,
+    chips: `<div class="etk-st-chip-side">${chip("партия", "500 шт")}</div>`,
+    body: () => fold("Требование безопасности") + fold("Вход", "Взять: 7 позиций") + fold("Оснастка", "Пресс ручной ОБ.071")
+      + steps(["Надеть уплотнитель на кабель до упора", "Вставить колодку в корпус до щелчка защёлки", "Затянуть гайку кабельного ввода"]) + checks([["Фиксация колодки", "", "колодка не выходит при усилии 20 Н"]]) + tail("") },
+};
+const st = states[S] || states.crimp;
+document.getElementById("state-tag").textContent = "макет · " + st.tag;
+document.getElementById("op").innerHTML = head(st.n, 44, st.title, st.sub, st.chips) + `<div class="etk-st-body"><div class="etk-st-main">${st.body()}</div></div>`;
+// Чип непринятых предупреждений «У станка» (полный список — по щелчку; в «Полном по СТО» и технологу — прежняя плашка).
+document.getElementById("warn").innerHTML = `<details class="etk-open-chip"><summary class="etk-warn-chip">Непринятые предупреждения: 2 — исправит технолог ▸</summary></details>`;
+// Оглавление 44 операций: активная строка переносится, как соседние.
+const names = ["Резка с обжимом А и Б — 3 кабеля", "Резка с обжимом А и зачисткой Б — 4 кабеля", "Резка с обжимом А и зачисткой Б — 2 кабеля", "Резка с зачисткой двух концов и лужением", "Резка с обжимом Б и зачисткой А", "Резка трубок", "Резка оплётки"];
+let toc = "", n = 0;
+for (let g = 1; g <= 16 && n < 44; g++) {
+  toc += `<div class="etk-toc-group"><div class="etk-toc-pf">ПФ ${g} · ${g === 1 ? "Резка + обжим А и Б" : g === 5 ? "Сторона Б собрана" : "Сборка " + g}</div>`;
+  for (let k = 0; k < (g < 13 ? 3 : 2) && n < 44; k++) { n++; const on = n === st.n; toc += `<button class="etk-toc-op${on ? " on" : ""}"><span class="etk-toc-n">${n}</span><span class="etk-toc-t">${names[(n - 1) % names.length]}</span></button>`; }
+  toc += `</div>`;
+}
+document.getElementById("toc").innerHTML = toc;
+setTimeout(() => document.querySelector(".etk-toc-op.on")?.scrollIntoView({ block: "center" }), 0);
+</script>
+</body>
+</html>

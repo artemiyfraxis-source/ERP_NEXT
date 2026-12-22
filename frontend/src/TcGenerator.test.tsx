@@ -220,6 +220,17 @@ it("shows the kit error instead of a hand-made composition", async () => {
   expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
 });
 
+it("L16: the delete-draft dialog does not promise a rebuild when the project is gone", async () => {
+  mockApi();
+  const built = { ...card, document: { operations: [] }, updated_at: "2026-09-23T10:00:00+03:00" };
+  const { unmount } = render(<TcGenerator card={built} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kitError="Карточка набора «P-100» не найдена" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Удалить черновик ЭТК" }));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить черновик ЭТК" });
+  expect(dialog).toHaveTextContent("Проекта больше нет: после удаления собрать ЭТК заново будет нельзя.");
+  expect(dialog).not.toHaveTextContent("можно собрать заново");
+  unmount();
+});
+
 it("keeps hand-typed times through other form edits and drops them with a note only when the operation disappears", async () => {
   mockApi((path) => (path.startsWith("/api/references/tech-operations?") && path.includes("tab=op")
     ? json({ metadata: null, columns: [], records: [{ id: "o1", tab: "op", display_text: "", source_sheet: "", fields: { opNumber: "CUT_WIRE_auto", opName: "Резка", tPrep: "30", tOp: "5", tMachine: "" } }] })
