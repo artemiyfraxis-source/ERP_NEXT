@@ -21,7 +21,7 @@ from app.workflows import vna_bench_api as api
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, _events, _legacy_border_item, assembly_session, calibrate,  # noqa: F401
                                                 capture, connect_next,
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
-                                                session_path, state, tokens_api)
+                                                second_cable, session_path, state, straight_bench, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -611,6 +611,7 @@ def test_the_retry_goes_only_through_the_adapters_of_the_lost_step(env):  # noqa
     """A through X is lost, the operator puts Y on the port and on the screen: the sweep would be corrected by the file of X and
     recorded as A's (review of #1610)."""
     from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)   # both cable ends are sockets: the plugs of the adapters mate on either port
     calibrate(env)
     x, y = (str(card(env, number, (face(), face()), data=network(profile_points(env), seed))) for number, seed in (("СИ.061", 1.0), ("СИ.062", 2.0)))
     item = str(card(env, "СИ.063", (face(male=False), face(male=False))))
@@ -658,6 +659,7 @@ def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch)
 def test_a_lost_own_assembly_is_known_by_its_number(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
     own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number="FRX.M.1")
+    second_cable(env, False)   # both cable ends are sockets again: the two plugs of the own assembly mate them directly
     calibrate(env)
     fail(env, "capture", HUNG, times=1)
     measure(env, state(env), own)
@@ -755,7 +757,7 @@ def test_the_same_item_through_another_fixture_is_another_connection(env):  # no
     """Never sent, then measured again with a fixture put on the port: the first connection was real all the same."""
     from tests.workflows.test_vna_fixture_chain import card, network, port, profile_points
     view = calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     fail(env, "capture", NOT_SENT, times=3)
     measure(env, view)
     env["stub"].drive()
