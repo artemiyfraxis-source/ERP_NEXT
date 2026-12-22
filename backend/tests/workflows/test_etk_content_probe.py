@@ -265,7 +265,7 @@ def cases() -> dict[str, tuple[Cards, Cards]]:
         ops = [op(1, code="CUT_NEYLON" if cut_before else "OP_X"),
                op(2, code="INS_terminal_X" if terminals else "OP_X"), op(3, code="INS_BRAID", steps=[step(text)])]
         return [card(ops, config={"ops": [{}, {}, {"wrapName": material}]})]
-    out["precut-braid-cut-again"] = (braid("Отрезать оплётку 110 мм."), braid("Взять нарезанный отрезок 110 мм."))
+    out["precut-braid-cut-again"] = (braid("Отрезать оплётку 200 мм."), braid("Взять нарезанный отрезок 200 мм."))
     out["glass-sleeve-melted"] = (braid("Оплавить торцы.", "Трубка стеклянная"), braid("Оплавить торцы.", "Оплётка"))
     out["braid-terminals-check-early"] = (braid("Проверить: терминалы смонтированы."),
                                           braid("Проверить: терминалы смонтированы.", terminals=True))
@@ -292,10 +292,10 @@ def cases() -> dict[str, tuple[Cards, Cards]]:
     def coax_cut(sizes: dict, text: str = "Задать ступени.", tolerance: str = "") -> Cards:
         return one(op(type="coaxCut", code="CUT_COAX+2strip", fields={"coax": sizes},
                       steps=[step(text, tolerance, kind="Контроль")]))
-    sizes = {"l1": "7", "l2": "11", "l3": "3"}
-    out["coax-size-to-drawing"] = (coax_cut({"l1": "7", "l2": "11"}), coax_cut(sizes))
+    sizes = {"l1": "5", "l2": "10", "l3": "2"}
+    out["coax-size-to-drawing"] = (coax_cut({"l1": "5", "l2": "10"}), coax_cut(sizes))
     out["coax-check-no-numbers"] = (coax_cut(sizes, "Проверить длины ступеней."),
-                                    coax_cut(sizes, "Проверить длины ступеней.", "L1 7 ±0,2"))
+                                    coax_cut(sizes, "Проверить длины ступеней.", "L1 5 ±0,2"))
     out["coax-check-no-tolerance"] = (coax_cut(sizes, "Проверить ступени."),
                                       coax_cut(sizes, "Проверить ступени.", "±0,2 мм"))
     out["contact-depth-see-base"] = (
@@ -307,14 +307,14 @@ def cases() -> dict[str, tuple[Cards, Cards]]:
     output = lambda norm: one(op(type="stripCable", code="STRIP_WIRE", result=[{"name": "Провода", "norm": norm}]),
                               config={"partQty": 100})
     out["output-by-cores"] = (output("400"), output("100"))
-    out["strip-output-not-batch"] = (output("400"), output("100"))
-    taken = lambda norm: one(op(semis=[{"name": "Кабель К — 1 шт по 900 мм", "norm": norm}]),
-                             config={"partQty": 60, "wires": [wire("Кабель К", cores=4)]})
-    out["input-by-cores"] = (taken("240"), taken("60"))
-    timed = lambda code, total: one(op(type="insTerm", code=code, time=[{"name": "t", "norm": total}]), {"tOp": "45"},
-                                    config={"partQty": 60})
-    out["rj45-time-by-cores"] = (timed("INS_RJ_cat5", "360"), timed("INS_RJ_cat5", "45"))
-    out["usb-time-by-cores"] = (timed("SDR_USB_A_2.0", "180"), timed("SDR_USB_A_2.0", "45"))
+    out["strip-output-not-batch"] = (output("90"), output("100"))
+    taken = lambda norm: one(op(semis=[{"name": "Кабель К — 1 шт по 500 мм", "norm": norm}]),
+                             config={"partQty": 50, "wires": [wire("Кабель К", cores=4)]})
+    out["input-by-cores"] = (taken("200"), taken("50"))
+    timed = lambda code, total: one(op(type="insTerm", code=code, time=[{"name": "t", "norm": total}]), {"tOp": "30"},
+                                    config={"partQty": 50})
+    out["rj45-time-by-cores"] = (timed("INS_RJ_cat5", "200"), timed("INS_RJ_cat5", "25"))
+    out["usb-time-by-cores"] = (timed("SDR_USB_A_2.0", "100"), timed("SDR_USB_A_2.0", "25"))
 
     out["tin-no-length"] = (one(op(type="tin")), one(op(type="tin", fields={"strip": "5"})))
     out["splice-no-wires"] = (one(op(type="splice")), one(op(type="splice", fields={"spliceSets": [{"n": 2}]})))
@@ -384,15 +384,15 @@ def cases() -> dict[str, tuple[Cards, Cards]]:
                       op(2, "insTerm", "INS_RJ_cat5", steps=[step("Оболочка снята по операции резки (40 мм).")])])]
     out["rj45-jacket-40mm"] = (rj("20"), rj("40"))
     usb = lambda art: one(op(code="SDR_USB_A_2.0", connector_article=art, steps=[step("Закрепить разъём USB-A 2.0.")]))
-    out["usb-a-title-on-micro"] = (usb("microUSB 5"), usb("USB-A штекер"))
+    out["usb-a-title-on-micro"] = (usb("Штекер micro М"), usb("Штекер USB-A"))
     serial = lambda name: one(op(connector=name))
     out["serial-placeholder-name"] = (serial("XS{№}"), serial("XS1"))
     out["no-gen-rules"] = ([card([])], [card([], config={"genRules": 6})])
     accepted = lambda reason: [card([], accepted_warnings=[{"key": "k", "reason": reason}])]
-    out["warning-accepted-dash"] = (accepted("-"), accepted("решение протокола"))
+    out["warning-accepted-dash"] = (accepted("-"), accepted("согласовано"))
     decimals = lambda text: one(op(code="CUT_WIRE+2strip", steps=[step(text)]))
-    out["decimal-point-and-comma"] = (decimals("Отрезать L 167.05 мм, зачистить 3,5 мм."),
-                                      decimals("Отрезать L 167,05 мм, зачистить 3,5 мм."))
+    out["decimal-point-and-comma"] = (decimals("Отрезать L 200.5 мм, зачистить 2,5 мм."),
+                                      decimals("Отрезать L 200,5 мм, зачистить 2,5 мм."))
 
     def after_contacts(contacts_first: bool) -> Cards:
         keys = ["coaxPinA", "coaxPinB", "coaxInsTut"] if contacts_first else ["coaxInsTut", "coaxPinA", "coaxPinB"]
@@ -405,6 +405,37 @@ def cases() -> dict[str, tuple[Cards, Cards]]:
 
 
 CASES = cases()
+
+
+def branch_cases() -> dict[str, tuple[str, Cards, Cards]]:
+    """The other branches of the detectors that have more than one: name → (id, hit, clean)."""
+    def press(*before: dict[str, Any]) -> Cards:
+        machine = op(len(before) + 1, "prsTerm", "PRS_TERMINAL_auto", side="A", opKey="prsTermA1",
+                     fields={"applicator": "S1", "wires": [wire()]})
+        return [card([*before, machine])]
+
+    cores = lambda key: op(1, "stripCable", "STRIP_X", opKey=key)
+    strip_wire, between = op(1, "stripCable", "STRIP_WIRE"), op(2)
+
+    def put_on(input_name: str) -> Cards:
+        return one(op(code="INS_TUT", steps=[step("Надеть до пайки и монтажа разъёма.")],
+                      semis=[{"name": input_name, "norm": "5"}]))
+
+    def coax_tube(contacts: int) -> Cards:
+        ops = [op(i, "coaxPinCrimp" if i <= contacts else "other") for i in (1, 2)]
+        ops.append(op(3, "coaxInsTut", "INS_TUT", steps=[step("Надеть до пайки и монтажа разъёма.")]))
+        return [card(ops, route=blocks([1], [2], [3]))]
+
+    return {
+        "own strip operation": ("stripped-end-on-automat", press(cores("stripCoresA1")), press(cores("stripCoresB1"))),
+        "STRIP_WIRE just before": ("stripped-end-on-automat", press(strip_wire), press(strip_wire, between)),
+        "input already soldered": ("before-solder-after-joint", put_on("Кабель с припаянным разъёмом"),
+                                   put_on("Кабель нарезан")),
+        "coax tube after both contacts": ("before-solder-after-joint", coax_tube(2), coax_tube(1)),
+    }
+
+
+BRANCHES = branch_cases()
 
 
 def write_dump(path: Path, cards: Cards) -> Path:
@@ -436,6 +467,21 @@ def test_detector(tmp_path, ident):
     assert hits(tmp_path, clean, ident) == {"cards": 0, "hits": 0}
 
 
+@pytest.mark.parametrize("name", sorted(BRANCHES))
+def test_detector_branch(tmp_path, name):
+    ident, bad, clean = BRANCHES[name]
+    assert hits(tmp_path, bad, ident) == {"cards": 1, "hits": 1}
+    assert hits(tmp_path, clean, ident) == {"cards": 0, "hits": 0}
+
+
+def test_applicator_letters_are_read_in_both_alphabets(tmp_path):
+    press = lambda applicator: one(op(code="PRS_TERMINAL_auto", fields={"applicator": applicator}))
+    assert hits(tmp_path, press("\u04214"), "automat-without-s")["hits"] == 0  # Cyrillic «С4»
+    assert hits(tmp_path, press("\u04104"), "automat-without-s")["hits"] == 1  # Cyrillic «А4»
+    assert hits(tmp_path, press("A4/\u04105"), "applicator-kinds-mixed")["hits"] == 0  # one kind, two alphabets
+    assert hits(tmp_path, press("A4/\u041c5"), "applicator-kinds-mixed")["hits"] == 1
+
+
 def test_old_shapes_do_not_break_any_detector(tmp_path):
     """A document of an old card: no recipe, no fields, no card, no route."""
     bare = {"project": "П-1", "item": "КБ1", "served": {"document": {"operations": [{}, {"card": None, "fields": None}]}}}
@@ -448,11 +494,9 @@ def test_old_shapes_do_not_break_any_detector(tmp_path):
 SECRET = "Секретный-текст-карточки"
 
 
-def _dump(tmp_path: Path, name: str = "dump.jsonl", extra_bad: bool = False, reverse: bool = False) -> Path:
+def _dump(tmp_path: Path, name: str = "dump.jsonl", broken: bool = False, reverse: bool = False) -> Path:
     cards = [card([op(1, type="tin", steps=[step(SECRET)])], item="КБ2"),
-             card([op(1, steps=[step(SECRET)])], item="КБ1")]
-    if extra_bad:
-        cards.append(card([op(1, type="tin")], item="КБ3"))
+             card([op(1, type="tin" if broken else "other", steps=[step(SECRET)])], item="КБ1")]
     return write_dump(tmp_path / name, cards[::-1] if reverse else cards)
 
 
@@ -496,16 +540,65 @@ def test_baseline_is_written_then_compared_and_growth_fails(tmp_path, capsys):
     assert b"\r" not in written and SECRET.encode() not in written
     assert probe.main(["--served", dump, "--baseline", str(base)]) == 0
     capsys.readouterr()
-    assert probe.main(["--served", str(_dump(tmp_path, "bad.jsonl", extra_bad=True)), "--baseline", str(base)]) == 1
+    assert probe.main(["--served", str(_dump(tmp_path, "bad.jsonl", broken=True)), "--baseline", str(base)]) == 1
     out = capsys.readouterr().out
     assert "стало больше: " in out and "tin-no-length" in out.splitlines()[-1]
     assert base.read_bytes() == written  # never overwritten
 
 
-def test_a_drop_against_the_baseline_passes(tmp_path):
-    base = tmp_path / "base.json"
-    assert probe.main(["--served", str(_dump(tmp_path, extra_bad=True)), "--baseline", str(base)]) == 0
-    assert probe.main(["--served", str(_dump(tmp_path, "fixed.jsonl")), "--baseline", str(base)]) == 0
+def _tins(path: Path, *fields: dict[str, Any]) -> str:
+    cards = [card([op(1, type="tin", fields=value)], item=f"КБ{number}") for number, value in enumerate(fields, 1)]
+    return str(write_dump(path, cards))
+
+
+def test_a_repaired_card_passes_against_the_baseline(tmp_path, capsys):
+    base = str(tmp_path / "base.json")
+    assert probe.main(["--served", _tins(tmp_path / "a.jsonl", {}, {}), "--baseline", base]) == 0
+    capsys.readouterr()
+    assert probe.main(["--served", _tins(tmp_path / "b.jsonl", {}, {"strip": "5"}), "--baseline", base]) == 0
+    line = next(row for row in capsys.readouterr().out.splitlines() if " tin-no-length " in row)
+    assert "-1 / -1" in line
+
+
+def test_a_dump_of_another_size_is_not_compared(tmp_path, capsys):
+    base = str(tmp_path / "base.json")
+    assert probe.main(["--served", _tins(tmp_path / "a.jsonl", {}, {}), "--baseline", base]) == 0
+    capsys.readouterr()
+    assert probe.main(["--served", _tins(tmp_path / "cut.jsonl", {}), "--baseline", base]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "базовый файл снят на 2" in out.err
+
+
+def test_growth_outside_only_still_fails(tmp_path, capsys):
+    base = str(tmp_path / "base.json")
+    assert probe.main(["--served", _tins(tmp_path / "a.jsonl", {"strip": "5"}), "--baseline", base]) == 0
+    capsys.readouterr()
+    assert probe.main(["--served", _tins(tmp_path / "b.jsonl", {}), "--baseline", base, "--only", "44"]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "стало больше: tin-no-length"
+    assert not any(" tin-no-length " in row for row in out.splitlines())
+
+
+def test_growth_of_a_reference_counter_does_not_fail(tmp_path, capsys):
+    """The fix adds the missing warning: «warned» (finding «—») grows, the silent defect goes."""
+    base = str(tmp_path / "base.json")
+
+    def dump(name: str, warnings: list[str]) -> str:
+        return str(write_dump(tmp_path / name, one(op(type="insTerm"), {"wires": [wire(qty=3)]}, warnings=warnings)))
+
+    assert probe.main(["--served", dump("a.jsonl", []), "--baseline", base]) == 0
+    capsys.readouterr()
+    assert probe.main(["--served", dump("b.jsonl", warn(1, "нет распиновки")), "--baseline", base]) == 0
+    out = capsys.readouterr().out
+    assert "+1 / +1" in next(row for row in out.splitlines() if " no-pinout-warned " in row)
+    assert "стало больше" not in out
+
+
+@pytest.mark.parametrize("value", ["99", "3,нет", "D"])
+def test_unknown_only_exits_2(tmp_path, capsys, value):
+    assert probe.main(["--served", str(_dump(tmp_path)), "--only", value]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "нет находки" in out.err
 
 
 @pytest.mark.parametrize("body", [
@@ -518,9 +611,10 @@ def test_not_a_served_dump_exits_2(tmp_path, capsys, body):
     assert "ошибка:" in capsys.readouterr().err
 
 
-def test_broken_baseline_exits_2(tmp_path):
+@pytest.mark.parametrize("body", ["[]", '{"detectors": {}}'], ids=["not-an-object", "no-card-count"])
+def test_broken_baseline_exits_2(tmp_path, body):
     base = tmp_path / "base.json"
-    base.write_text("[]", encoding="utf-8")
+    base.write_text(body, encoding="utf-8")
     assert probe.main(["--served", str(_dump(tmp_path)), "--baseline", str(base)]) == 2
 
 

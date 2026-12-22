@@ -18,8 +18,9 @@ the wording of the template that is wrong today, so a 0 may mean the text was me
 «синонимы» — the auditors' ids.
 
 `--baseline FILE`: no file — the counts are written there; a file — the counts are compared with it and any growth (cards
-or hits) gives exit 1. An existing baseline is never overwritten. Exit 2: the file is not a served dump, the baseline is
-unreadable or the id of `--list` is unknown.
+or hits) gives exit 1. Every detector is compared, whatever `--only` prints, except the reference counters «—»: a fix that
+adds a warning raises one of them. An existing baseline is never overwritten. Exit 2: the file is not a served dump, the
+baseline is unreadable or was taken on another number of cards, or the value of `--list` or `--only` is unknown.
 
 What a served document cannot tell:
   * finding 12 — «no row in БД.ТЕР» against «wire outside the maker's range»: both leave one warning «нет нормы терминала»
@@ -363,7 +364,8 @@ def _no_pinout_3plus(card, recipe, op):
 
 @op_detector("redblack-no-sign", "7", "F-F2", "a3 F1", basis=PHRASE)
 def _redblack_no_sign(_card, _recipe, op):
-    """A soldered red + black pair whose steps never say which colour is «+». Replaces the pole labels of F-F2."""
+    """A soldered red + black pair whose steps never say which colour is «+». Replaces the pole labels of F-F2.
+    0 по этой проверке не доказывает исправление — читать карту."""
     wires = _dicts(fields(op).get("wires"))
     if kind(op) != "solderConn" or code(op) in LUG_OR_SPLICE or units(wires) != 2:
         return False
@@ -437,12 +439,12 @@ def _double_one_wire(_card, recipe, op):
     return False
 
 
-@op_detector("norm-missing", "12", "a3 warnings")
+@op_detector("norm-missing", "12", "a3 warnings", basis=PHRASE)
 def _norm_missing(card, _recipe, op):
     return card.warned(op, "нет нормы терминала")
 
 
-@op_detector("norm-missing-comma", "12", "a2 4")
+@op_detector("norm-missing-comma", "12", "a2 4", basis=PHRASE)
 def _norm_missing_comma(card, recipe, op):
     return card.warned(op, "нет нормы терминала") and re.search(r"\d,\d", _str(_dict(recipe.get("ep")).get("termArt")))
 
@@ -471,19 +473,23 @@ def _unworked_end_crimp(_card, _recipe, op):
     return "1crimp" in code(op) and not (strip.get("a") and strip.get("b")) and "стороны В — нет в карте" in step_text(op)
 
 
-def _applicator_codes(op: dict[str, Any]) -> list[str]:
-    return [part.strip() for part in _str(fields(op).get("applicator")).split("/")]
+# БД.ТЕР kinds S / M / A, also typed with the Cyrillic letters «С», «М», «А».
+_LATIN_KIND = str.maketrans("АМС", "AMS")
+
+
+def _applicator(op: dict[str, Any]) -> str:
+    return _str(fields(op).get("applicator")).translate(_LATIN_KIND)
 
 
 @op_detector("applicator-kinds-mixed", "15", "F-H", "c12")
 def _applicator_mixed(_card, _recipe, op):
-    kinds = {part[0] for part in _applicator_codes(op) if re.fullmatch(r"[AMSАМС]\d+", part)}
+    kinds = {part.strip()[0] for part in _applicator(op).split("/") if re.fullmatch(r"[AMS]\d+", part.strip())}
     return code(op) == "PRS_TERMINAL_auto" and len(kinds) > 1
 
 
 @op_detector("automat-without-s", "15", "c12 last")
 def _automat_no_s(_card, _recipe, op):
-    return code(op) == "PRS_TERMINAL_auto" and "S" not in re.findall(r"\b([SMA])\d+", _str(fields(op).get("applicator")))
+    return code(op) == "PRS_TERMINAL_auto" and "S" not in re.findall(r"\b([SMA])\d+", _applicator(op))
 
 
 @op_detector("applicator-no-data", "15", "F-G3", "F13", basis=PHRASE)
@@ -555,14 +561,16 @@ def _tested(card: Card) -> bool:
 
 @detector("no-electrical-test", "19", "c27", basis=PHRASE)
 def _no_test(card: Card, _dump: Dump) -> Iterator[Hit]:
-    """Card-level. Coax included (c27 printed the wire cards only; the plan counts both)."""
+    """Card-level. Coax included (c27 printed the wire cards only; the plan counts both).
+    0 по этой проверке не доказывает исправление — читать карту."""
     if not _tested(card):
         yield 0, ""
 
 
 @detector("identical-wires-no-ringout", "19", "s16 identical", basis=PHRASE)
 def _identical_wires(card: Card, _dump: Dump) -> Iterator[Hit]:
-    """Card-level: two or more equal wires with two or more contacts in the inserts of both sides, no test."""
+    """Card-level: two or more equal wires with two or more contacts in the inserts of both sides, no test.
+    0 по этой проверке не доказывает исправление — читать карту."""
     sides = {_str(o.get("side")) for o in card.operations if kind(o) == "insTerm"
              and any((number(w.get("qty")) or 0) >= 2 and len(_list(w.get("pins"))) >= 2
                      for w in _dicts(fields(o).get("wires")))}
@@ -572,7 +580,8 @@ def _identical_wires(card: Card, _dump: Dump) -> Iterator[Hit]:
 
 @detector("same-name-wires-no-test", "19", "c27 wide", basis=PHRASE)
 def _same_name_wires(card: Card, _dump: Dump) -> Iterator[Hit]:
-    """Card-level: the wider test — equal wire names in one insert, two connectors, no test."""
+    """Card-level: the wider test — equal wire names in one insert, two connectors, no test.
+    0 по этой проверке не доказывает исправление — читать карту."""
     if card.config.get("coax") or _tested(card):
         return
     repeated = False
@@ -639,7 +648,7 @@ def _vswr_no_reason(card: Card, _dump: Dump) -> Iterator[Hit]:
         yield 0, ""
 
 
-@op_detector("no-wires", "25", "c29 F4", "c09 results")
+@op_detector("no-wires", "25", "c29 F4", "c09 results", basis=PHRASE)
 def _no_wires(card, _recipe, op):
     return card.warned(op, "не заданы провода")
 
@@ -1054,7 +1063,7 @@ def _tube_no_tolerance(_card, _recipe, op):
             and not any("±" in f"{_str(s.get('text'))}{_str(s.get('tolerance'))}" for s in steps(op)))
 
 
-@op_detector("two-marking-machines", "C·B3", "a3 F25 markers")
+@op_detector("two-marking-machines", "C·B3", "a3 F25 markers", basis=PHRASE)
 def _two_markers(_card, _recipe, op):
     names = [_str(t.get("name")) for t in tooling(op)]
     return (code(op) == "INS_MARK_AUTO" and any(n.startswith("Маркиратор") for n in names)
@@ -1081,7 +1090,7 @@ def _kit_unused(card: Card, _dump: Dump) -> Iterator[Hit]:
             yield 0, _str(row.get("key"))
 
 
-@op_detector("ties-named-tape", "C·B3", "a2 24 ties")
+@op_detector("ties-named-tape", "C·B3", "a2 24 ties", basis=PHRASE)
 def _ties(_card, _recipe, op):
     return ("стяжк" in code(op) and not op.get("components")
             and any("Лента намотана" in name for name in names_of(op.get("result"))))
@@ -1145,7 +1154,7 @@ def _accepted_dash(card: Card, _dump: Dump) -> Iterator[Hit]:
             yield 0, str(index)
 
 
-@op_detector("decimal-point-and-comma", "C·S1", "s16 separators")
+@op_detector("decimal-point-and-comma", "C·S1", "s16 separators", basis=PHRASE)
 def _mixed_separators(_card, _recipe, op):
     text = step_text(op)
     return code(op).startswith("CUT_WIRE") and re.search(r"L \d+\.\d", text) and re.search(r"\d,\d мм", text)
@@ -1234,9 +1243,8 @@ def card_lines(hits: list[tuple[str, int, str]], with_operations: bool) -> list[
 
 
 def report(cards: list[Card], found: dict[str, list[tuple[str, int, str]]], chosen: list[Detector], *,
-           baseline: dict[str, Any] | None = None, with_cards: bool = False) -> tuple[list[str], list[str]]:
-    """The printed lines and the ids whose count grew against the baseline."""
-    grown: list[str] = []
+           baseline: dict[str, Any] | None = None, with_cards: bool = False) -> list[str]:
+    """The printed lines of the chosen detectors."""
     head = f"карточек {len(cards)}, операций {sum(len(c.operations) for c in cards)}"
     title = f"{'№':<5} {'детектор':<31} {'карточки':>8} {'попадания':>9}  {'признак':<7}"
     title += f"  {'было':>11}  {'разница':>11}" if baseline is not None else ""
@@ -1253,18 +1261,28 @@ def report(cards: list[Card], found: dict[str, list[tuple[str, int, str]]], chos
                 before = f"{was['cards']} / {was['hits']}"
                 after = f"{delta[0]:+d} / {delta[1]:+d}"
                 line += f"  {before:>11}  {after:>11}"
-                if max(delta) > 0:
-                    grown.append(item.id)
         lines.append(f"{line}  {', '.join(item.aliases)}")
         if with_cards:
             lines += [f"      {entry}" for entry in card_lines(found[item.id], True)]
-    return lines, grown
+    return lines
 
 
-def read_baseline(path: Path) -> dict[str, Any]:
+def grown_since(found: dict[str, list[tuple[str, int, str]]], baseline: dict[str, Any]) -> list[str]:
+    """Ids whose count grew, over every detector but the reference counters «—»."""
+    grown = []
+    for item in sorted(DETECTORS, key=_order):
+        was, now = baseline.get(item.id), counts(found[item.id])
+        if item.finding != "—" and was and (now["cards"] > was["cards"] or now["hits"] > was["hits"]):
+            grown.append(item.id)
+    return grown
+
+
+def read_baseline(path: Path) -> tuple[int, dict[str, Any]]:
+    """The number of cards the baseline was taken on, and its counts."""
     try:
-        stored = json.loads(path.read_text(encoding="utf-8"))["detectors"]
-        return {key: {"cards": int(value["cards"]), "hits": int(value["hits"])} for key, value in stored.items()}
+        body = json.loads(path.read_text(encoding="utf-8"))
+        return int(body["cards_in_dump"]), {
+            key: {"cards": int(value["cards"]), "hits": int(value["hits"])} for key, value in body["detectors"].items()}
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise NotADump(f"базовый файл не читается ({type(exc).__name__})") from exc
 
@@ -1294,21 +1312,27 @@ def main(argv: list[str] | None = None) -> int:
         wanted = by_id(args.list) if args.list else None
         if args.list and wanted is None:
             raise NotADump(f"нет детектора «{args.list}» (или синоним общий для нескольких)")
-        baseline = read_baseline(args.baseline) if args.baseline and args.baseline.exists() else None
+        unknown = [part for part in (args.only or "").split(",") if part.strip() and not selected(part)]
+        if unknown:
+            raise NotADump(f"нет находки «{', '.join(unknown)}»")
+        stored = read_baseline(args.baseline) if args.baseline and args.baseline.exists() else None
         cards = read_dump(args.served)
+        if stored and stored[0] != len(cards):
+            raise NotADump(f"в дампе карточек {len(cards)}, базовый файл снят на {stored[0]}: сравнивать нельзя")
+        baseline = stored[1] if stored else None
         found = run(cards)
         if wanted is not None:
             for line in card_lines(found[wanted.id], args.cards):
                 print(line)
             return 0
-        lines, grown = report(cards, found, selected(args.only), baseline=baseline, with_cards=args.cards)
-        print("\n".join(lines))
+        print("\n".join(report(cards, found, selected(args.only), baseline=baseline, with_cards=args.cards)))
         if args.baseline and baseline is None:
             write_baseline(args.baseline, cards, found)
             print(f"базовые счётчики записаны: {args.baseline.name}")
     except NotADump as exc:
         print(f"ошибка: {exc}", file=sys.stderr)
         return 2
+    grown = grown_since(found, baseline) if baseline is not None else []
     if grown:
         print(f"стало больше: {', '.join(grown)}")
         return 1
