@@ -9,7 +9,7 @@ from app.main import app
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.procurement.domain import ProcurementStatus
 from app.modules.procurement.infrastructure import ProcurementLineRow
-from app.modules.production.infrastructure import ProductionDefectRow
+from app.modules.production.infrastructure import ProductionDefectRow, ProductionOperationOperatorRow
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
@@ -80,6 +80,19 @@ def test_the_buyers_rows_are_the_sections_of_his_today_page(buying):
     assert found["arrive"]["action"] == "" and coming["date"] == "2026-12-12"
 
 
+def test_deliveries_without_an_order_number_keep_their_own_days(buying):
+    client, seed = buying
+    way = dict(paid_at=datetime(2026, 12, 1, 10), order_number=None)
+    seed(_line(ProcurementStatus.IN_TRANSIT.value, supplier="ООО А", expected_arrival=date(2026, 12, 11), **way),
+         _line(ProcurementStatus.IN_TRANSIT.value, supplier="ООО Б", expected_arrival=date(2026, 12, 12), **way),
+         _line(ProcurementStatus.IN_TRANSIT.value, supplier="ООО Б", expected_arrival=date(2026, 12, 13), **way))
+    _as({"procurement": "edit"}, BUYER, level="tech_lead")
+    row = rows(client)["buy_arrive"]
+    assert row["label"] == "Скоро приедет"
+    assert [("ООО А" in item["title"] + item["detail"], item["date"]) for item in row["items"]] == [
+        (True, "2026-12-11"), (False, "2026-12-12")]
+
+
 def test_a_reader_of_procurement_gets_no_buyer_rows(buying):
     client, seed = buying
     seed(_line("В работе"))
@@ -131,6 +144,65 @@ def test_the_masters_rows_match_the_shop_now_and_the_unassigned_pf(production_ap
     asked = [item for item in rows(client)["shop_stuck"]["items"] if item["action"] == "К запросу"]
     if app.state.fulfillment_uow_factory:
         assert asked and asked[0]["params"] == {"q": "REQ.26.0000007", "request": request_id}
+
+
+def _launched(client, key, project, operator=None):
+    from tests.production.test_today import _assign, _launch
+
+    task = _launch(client, key, project, "КБ1", 10)
+    return _assign(client, task, 1, operator) if operator else task
+
+
+def test_a_cancelled_project_is_not_offered_for_assignment(production_api):  # noqa: F811
+    from app.modules.production.plan import PLAN_KINDS, PlanEvent, PlanProjectSnapshot
+    from tests.production.test_qc_board_projects import _snapshot
+
+    client, _operator = production_api
+    _launched(client, "home-c1", "811К.1")
+    _launched(client, "home-c2", "812К.1")
+    _snapshot(*(PlanProjectSnapshot(code, customer="Заказчик", deadline=date(2026, 10, 2), imported_at=datetime(2026, 9, 1))
+                for code in ("811К.1", "812К.1")))
+    with app.state.production_uow_factory() as uow:
+        uow.plan_events.add(PlanEvent("812К.1", datetime(2026, 9, 22, 9), "Менеджер", PLAN_KINDS["status"], value="Отменён"))
+        uow.commit()
+    _as(MASTER, level="superadmin")
+    listed = {row["project"] for row in client.get("/api/production/deadlines").json()["rows"] if row["unassigned"]}
+    assert listed == {"811К.1"} == {item["title"] for item in rows(client)["shop_unassigned"]["items"]}
+
+
+def test_a_jobs_own_deadline_is_not_an_operation(production_api):  # noqa: F811
+    from tests.production.test_qc_board_projects import _set_deadline
+
+    client, _operator = production_api
+    task = _launched(client, "home-d1", "813К.1")
+    _set_deadline(task, date(2026, 9, 20))
+    _as(MASTER, level="superadmin")
+    row = rows(client)["shop_late"]
+    [item] = row["items"]
+    assert row["count"] == 1 and (item["detail"], item["date"]) == ("срок задания прошёл", "2026-09-20")
+
+
+def test_defects_belong_to_the_site_of_their_job(production_api):  # noqa: F811
+    from tests.production.test_today import SECOND, ZHUK, _staff
+
+    client, _operator = production_api
+    _staff()
+    tasks = {"ЦАР": _launched(client, "home-s1", "821К.1"), "ЖУК": _launched(client, "home-s2", "822К.1")}
+    with app.state.production_uow_factory() as uow:
+        for task, person in zip(tasks.values(), (SECOND, ZHUK), strict=True):
+            uow.session.add(fill(ProductionOperationOperatorRow, operation_id=UUID(task["operations"][0]["id"]), operator_id=person))
+        for number, task in enumerate(tasks.values()):
+            uow.session.add(fill(ProductionDefectRow, number=f"Б-08{number}", task_id=UUID(task["id"]), quantity=1,
+                                 status="Ожидает решения", operation_id=UUID(task["operations"][0]["id"]), character="Порез"))
+        uow.commit()
+
+    def seen(actor_id=None, level="foreman"):
+        _as(MASTER, Actor(name="Мастер", department="Производство", **({"id": actor_id} if actor_id else {})), level=level)
+        return {item["title"] for item in rows(client)["shop_defects"]["items"]}
+
+    assert seen(SECOND) == {"821К.1 · КБ1"} and seen(ZHUK) == {"822К.1 · КБ1"}
+    # Администратор и сотрудник без участка — весь цех.
+    assert seen(level="superadmin") == seen() == {"821К.1 · КБ1", "822К.1 · КБ1"}
 
 
 def test_a_reader_of_production_gets_no_shop_rows(production_api):  # noqa: F811

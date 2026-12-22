@@ -552,8 +552,9 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                  list(uow.qc_reviews.for_task(task_id)),
                                  uow.vswr.latest_verdicts([serial.id for serial in serials]))
         defects = [item for item in uow.defects.list() if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
-        rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
-        rejection_boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
+        undecided = uow.qc.undecided_rejections()
+        rejections = [inspection for inspection, _box in undecided]
+        rejection_boxes = {box.id: box for _inspection, box in undecided}
         # QUALITY-12: кто зафиксировал брак коробки — контролёр приёмки коробки (пользователь ERP).
         inspector_ids = list({item.inspector_id for item in rejections if item.inspector_id})
         inspectors = ({row.id: row.name for row in uow.session.scalars(

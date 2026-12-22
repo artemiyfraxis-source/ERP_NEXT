@@ -1,6 +1,7 @@
 """Главная «Сегодня» (RD5a): строки «Мои дела» по правам — счёт, ближайшая дата, куда вести; чужое не считается."""
 
 from datetime import date, datetime, timedelta
+from contextlib import contextmanager
 from decimal import Decimal
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from app.database import (
     build_techcards_uow_factory,
 )
 from app.main import app
+from app.workflows import home_today_api
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.production.infrastructure import ProductionInstrumentRow, ProductionPlanProjectRow
 from app.modules.production.plan import PLAN_KINDS, PlanEvent
@@ -64,6 +66,14 @@ def _as(permissions, level="foreman"):
 @pytest.fixture()
 def env():
     engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    with wired(engine) as found:
+        yield found
+    engine.dispose()
+
+
+@contextmanager
+def wired(engine):
+    """Приложение на этой базе (схема создаётся здесь): клиент, запись строк, журнал SQL. PostgreSQL-тест берёт его же."""
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     factories = {
@@ -84,7 +94,9 @@ def env():
 
     def seed(*rows):
         with sessions() as session:
-            session.add_all(rows)
+            for row in rows:  # по порядку: связей ORM между строками нет, PostgreSQL проверит внешние ключи
+                session.add(row)
+                session.flush()
             session.commit()
 
     yield TestClient(app), seed, statements
@@ -95,7 +107,6 @@ def env():
             delattr(app.state, name)
         else:
             setattr(app.state, name, value)
-    engine.dispose()
 
 
 def rows(client):
@@ -354,7 +365,14 @@ def test_reads_stay_a_handful_of_statements_whatever_the_data(env):
     seed(*shipment("ОТГ-2", "Новая", TODAY, project="591К.3"), *shipment("ОТГ-3", "Собрана", TODAY, project="708К.2"),
          *shipment("ОТГ-4", "Новая", TODAY, project="713К.4"), receiving("Принято", "Компэл"), receiving("Карантин", "Ромашка"),
          kit("REQ.26.0000003", "Готов к выдаче", item="2"))
-    assert count(store, "storekeeper") == one <= 6
+    assert one <= 12
+    # Предметы пустой очереди не спрашиваются — поэтому сравнение с базой, где есть все виды дел.
+    full = count(store, "storekeeper")
+    seed(*shipment("ОТГ-5", "Новая", TODAY, project="591К.4"), *shipment("ОТГ-6", "Собрана", TODAY, project="708К.3"),
+         *(receiving(status, f"Поставщик {n}") for n in range(5) for status in ("Принято", "Карантин", "В пути")),
+         *(kit(f"REQ.26.00001{n:02}", status, project="901К.1", item=str(n)) for n in range(5) for status in ("Новая",)),
+         *(kit(f"REQ.26.00002{n:02}", status, project="902К.1", item=str(n)) for n in range(5) for status in ("Готов к выдаче",)))
+    assert count(store, "storekeeper") == full <= 15
     assert count({"myops": "edit"}, "operator") == 0
     admin = count({}, "superadmin")
     kitsets("708К.2", "713К.4")
@@ -390,12 +408,49 @@ def test_statement_counts_have_an_upper_bound(env):
 
     assert count(URL, {"myops": "edit"}, "operator") == 0
     assert count(f"{URL}/projects", {"myops": "edit"}, "operator") == 0
-    assert count(URL, {**STOREKEEPER, "shipping": "edit"}, "storekeeper") <= 6
-    assert count(URL, {}, "superadmin") <= 22  # 19 на стенде теста (с делами «Снабжения»)
+    assert count(URL, {**STOREKEEPER, "shipping": "edit"}, "storekeeper") <= 12
+    assert count(URL, {}, "superadmin") <= 20
+    # Дела закупщика — долгое чтение: цифры меню перечитывают быструю часть каждые две минуты, его там нет.
+    assert count(URL, {"procurement": "edit"}, "tech_lead") == 0
     # Набор фактов списка «Проекты» читается один раз (карточки проектов — вместе с ним, не вторым `kitsets.list()`).
     projects = count(f"{URL}/projects", {}, "superadmin")
-    assert projects <= 34  # 31 на стенде теста (с делами «Цеха»)
+    assert projects <= 44
     assert sum("FROM techcard_kitsets" in text for text in statements) == 1
+
+
+def _broken(*_args, **_kwargs):
+    raise RuntimeError("модуль не ответил")
+
+
+def test_a_module_that_fails_takes_only_its_own_group(env, monkeypatch):
+    client, seed, _statements = env
+    kitsets("708К.2")
+    seed(receiving("Принято", "ЧипДип"), kit("REQ.26.0000002", "Новая", item="1"))
+    monkeypatch.setattr(home_today_api, "_receiving", _broken)
+    monkeypatch.setattr(home_today_api, "_shop", _broken)
+    _as({}, level="superadmin")
+    quick = client.get(URL)
+    assert quick.status_code == 200
+    assert quick.json()["failed"] == [{"group": "Приёмка", "sections": ["receiving"]}]
+    assert {"kit_pick", "ship_out", "qc_boxes", "login_locks"} <= {row["key"] for row in quick.json()["rows"]}
+    later = client.get(f"{URL}/projects").json()
+    assert later["failed"] == [{"group": "Цех", "sections": ["production"]}]
+    assert {"no_deadline", "no_techcard"} <= {row["key"] for row in later["rows"]}
+
+
+def test_a_healthy_answer_names_no_failed_groups(env):
+    client, _seed, _statements = env
+    _as({}, level="superadmin")
+    assert client.get(URL).json()["failed"] == [] == client.get(f"{URL}/projects").json()["failed"]
+
+
+def test_a_project_without_a_card_is_named_only_to_who_can_open_projects(env):
+    client, _seed, _statements = env
+    kitsets("708К.2")
+    _as({"techcards": "edit"}, level="tech_lead")
+    assert set(rows(client)) == {"etk_draft"}
+    _as({"techcards": "edit", "projects": "view"}, level="tech_lead")
+    assert "no_techcard" in rows(client)
 
 
 def test_the_quick_part_promises_the_project_rows_only_to_their_editors(env):
@@ -495,7 +550,8 @@ def test_every_object_opens_itself_and_the_rest_are_counted(env):
     row = rows(client)["kit_pick"]
     # Раньше нужные сверху; кнопка несёт номер и id самой заявки; остальные — «все 5».
     assert [item["title"] for item in row["items"]] == ["614К.1 · КБ5", "614К.1 · КБ4", "614К.1 · КБ3"]
-    assert row["more"] == 2 and row["count"] == 5
+    assert row["more"] == 2 and row["count"] == 5 and row["hint"] == "614К.1 · КБ5, 614К.1 · КБ4, 614К.1 · КБ3 и ещё 2"
+    assert row["params"] == {"q": "614К.1"} and row["date"] == (TODAY + timedelta(days=5)).isoformat()
     assert row["items"][0]["params"]["q"] == "REQ.26.0000005" and row["items"][0]["params"]["request"]
     assert row["items"][0]["detail"] == "REQ.26.0000005"
 

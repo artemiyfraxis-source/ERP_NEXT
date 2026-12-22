@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import type { Principal, ProductionTask, ProductionWorkSession } from "./api";
+import type { CuttingGroup } from "./cuttingGroups";
 import type { NavItem } from "./navigation";
-import { DEEDS, deedGroups, helpDeeds, moscowDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
+import { DEEDS, deedGroups, failedGroups, groupVerb, helpDeeds, moscowDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayCuttingGroups, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 import { requestMatches } from "./fulfillmentBoardModel";
 import type { FulfillmentRequest } from "./api";
@@ -32,7 +33,9 @@ it("a deed with its objects counts objects, sorts by the nearest due date inside
     { ...row("done", "Комплектация", 0), action: "", items: [], more: 0 },
   ]);
   expect(view.groups[0].rows.map((entry) => entry.key)).toEqual(["issue", "pick", "wait"]);
-  expect(view.groups[0].count).toBe(7);
+  // «Ждём» — не дело: в числе группы и меню его нет.
+  expect(view.groups[0].count).toBe(6);
+  expect(sectionCounts([{ ...row("wait", "Комплектация", 1), action: "", items: [item("скоро", "2026-12-01")], more: 0 }])).toEqual({ receiving: 0 });
   expect(view.empty).toEqual([]);
   // Главная кнопка — у ближайшего срока, а не у первой строки сервера; «ждём» кнопки не имеет.
   expect(urgentKey(view.groups, 3)).toBe("issue:0");
@@ -92,6 +95,32 @@ it("the operation says the same verb as «Задания»", () => {
   expect(operationVerb(entry({}), session("o1", "Пауза"))).toBe("Продолжить");
   expect(operationVerb(entry({}), session("other", "В работе"))).toBe("");
   expect(operationVerb(entry({ readiness: { state: "waiting_stage", text: "" } as never }), null)).toBe("");
+});
+
+const cutting = (extra: Partial<CuttingGroup> = {}): CuttingGroup => ({
+  id: "g1", number: "ГР-0001", version: 1, recipe_version: 2, recipe_key: "k", kind: "cut", project: "614К.1", site: "ЦАР", state: "open", membership_frozen: false,
+  planned_start: "2026-12-10T08:00:00", planned_finish: "2026-12-10T10:00:00", norm_seconds: 0, session: null,
+  rows: [{ id: "m1", task_id: "t1", operation_id: "o1", position: 1, state: "waiting", membership_state: "active" }] as never, ...extra });
+
+it("a cutting group is today's work of the fitter", () => {
+  const ids = (...groups: CuttingGroup[]) => todayCuttingGroups(groups, "2026-12-10").map((group) => group.id);
+  expect(ids(cutting())).toEqual(["g1"]);
+  expect(ids(cutting({ planned_start: "2026-12-11T08:00:00" }), cutting({ rows: [{ ...cutting().rows[0], state: "done" }] as never }))).toEqual([]);
+  const run = (operator: string, status: string) => ({ operator_id: operator, status, cutting_group_id: "g1" }) as ProductionWorkSession;
+  expect(groupVerb(cutting(), null, "me")).toBe("Начать");
+  expect(groupVerb(cutting({ session: run("me", "В работе") }), null, "me")).toBe("Сдать…");
+  expect(groupVerb(cutting({ session: run("me", "Пауза") }), null, "me")).toBe("Продолжить");
+  expect(groupVerb(cutting({ session: run("other", "В работе") }), null, "me")).toBe("");
+  expect(groupVerb(cutting({ partial_view: true }), null, "me")).toBe("");
+});
+
+it("a group the server could not count keeps its place and goes to the person it belongs to", () => {
+  const failed = [{ group: "Приёмка", sections: ["receiving"] }, { group: "Цех", sections: ["production"] }];
+  const groups = deedGroups([row("a", "Приёмка", 1)], failed).groups;
+  expect(groups.map((group) => [group.title, group.count, Boolean(group.failed)])).toEqual([["Приёмка", 1, true], ["Цех", 0, true]]);
+  const master: Principal = { user: { id: "1", email: "", name: "", department: "Производство" }, roles: ["foreman"], access_level: "foreman",
+    permissions: { production: "edit", myops: "edit", receiving: "edit" } };
+  expect(failedGroups(failed, master, myWork(master))).toEqual({ own: [failed[1]], help: [failed[0]] });
 });
 
 it("collapses the same event about the same project into one line with all its unread ids", () => {

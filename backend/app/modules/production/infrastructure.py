@@ -3139,10 +3139,11 @@ class SqlAlchemyQcRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def _domain(self, row: ProductionQcInspectionRow) -> QcInspection:
-        instrument_ids = tuple(self.session.scalars(select(ProductionQcInstrumentRow.instrument_id).where(
-            ProductionQcInstrumentRow.inspection_id == row.id,
-        )))
+    def _domain(self, row: ProductionQcInspectionRow, instrument_ids: tuple[UUID, ...] | None = None) -> QcInspection:
+        if instrument_ids is None:
+            instrument_ids = tuple(self.session.scalars(select(ProductionQcInstrumentRow.instrument_id).where(
+                ProductionQcInstrumentRow.inspection_id == row.id,
+            )))
         return QcInspection(
             id=row.id, box_id=row.box_id, inspector_id=row.inspector_id,
             inspected_at=row.inspected_at, accepted=row.accepted,
@@ -3171,6 +3172,24 @@ class SqlAlchemyQcRepository:
             ProductionQcInspectionRow.rejected > 0,
         ).order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc()))
         return [self._domain(row) for row in rows]
+
+    def undecided_rejections(self) -> list[tuple[QcInspection, ProductionBox]]:
+        """Брак приёмки коробок без решения мастера, с самой коробкой, свежие первыми — двумя запросами на всю историю
+        (доска ОТК и дела мастера на главной)."""
+        found = self.session.execute(
+            select(ProductionQcInspectionRow, ProductionBoxRow)
+            .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+            .outerjoin(ProductionQcDecisionRow, ProductionQcDecisionRow.inspection_id == ProductionQcInspectionRow.id)
+            .where(ProductionQcInspectionRow.rejected > 0, ProductionQcDecisionRow.id.is_(None))
+            .order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc())
+        ).all()
+        instruments: dict[UUID, list[UUID]] = {}
+        if found:
+            for inspection_id, instrument_id in self.session.execute(select(
+                ProductionQcInstrumentRow.inspection_id, ProductionQcInstrumentRow.instrument_id,
+            ).where(ProductionQcInstrumentRow.inspection_id.in_([row.id for row, _box in found]))):
+                instruments.setdefault(inspection_id, []).append(instrument_id)
+        return [(self._domain(row, tuple(instruments.get(row.id, ()))), SqlAlchemyBoxRepository._domain(box)) for row, box in found]
 
     def box_inspections(self, *, since: datetime | None = None, task_ids=None) -> list[BoxInspectionRecord]:
         """Приёмки коробок одним запросом (с именем контролёра и кодом коробки): с `since` и/или по заданиям."""

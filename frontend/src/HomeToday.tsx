@@ -5,7 +5,7 @@ import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavCapabiliti
 import { countLabel, formatDayMonth } from "./format";
 import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
-import { isDoneCard } from "./ProductionQueue";
+import { cuttingTitle, isDoneCard } from "./ProductionQueue";
 import { OperationEtk } from "./ProductionWorkForms";
 import { notificationKind } from "./notificationLabels";
 import { notificationsApi, openNotificationPlace, type LinkedNotification } from "./notificationLinks";
@@ -53,11 +53,15 @@ export interface TodayRow {
   late?: boolean;
 }
 
+/** Группа, которую сервер не посчитал (её модуль ответил ошибкой): остальные строки пришли. `sections` — разделы работы,
+ *  по которым группа относится к человеку. */
+export interface TodayFailed { group: string; sections: string[]; late?: boolean }
+
 export const todayApi = {
-  /** Быстрая часть; `later: ["projects"]` — строки «Цех», «Проекты» и «Техкарты» придут отдельным запросом. */
-  rows: () => api<{ today: string; rows: TodayRow[]; later?: string[] }>("/api/today"),
-  /** Строки «Цех», «Проекты» и «Техкарты» — долгие чтения (до секунды): после остальной главной. */
-  projectRows: () => api<{ today: string; rows: TodayRow[] }>("/api/today/projects"),
+  /** Быстрая часть; `later: ["projects"]` — строки «Снабжение», «Цех», «Проекты» и «Техкарты» придут отдельным запросом. */
+  rows: () => api<{ today: string; rows: TodayRow[]; failed?: TodayFailed[]; later?: string[] }>("/api/today"),
+  /** Строки «Снабжение», «Цех», «Проекты» и «Техкарты» — долгие чтения (до секунды): после остальной главной. */
+  projectRows: () => api<{ today: string; rows: TodayRow[]; failed?: TodayFailed[] }>("/api/today/projects"),
 };
 
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
@@ -70,8 +74,9 @@ export function todayLine(serverDay: string): string {
   return `${WEEKDAYS[day.getDay()]}, ${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}.${day.getFullYear()}`;
 }
 
-/** `count` — сколько дел в группе: предметов (проект, заказ, заявка), а не штук и позиций внутри них. */
-export interface DeedGroup { title: string; count: number; rows: TodayRow[] }
+/** `count` — сколько дел в группе: предметов (проект, заказ, заявка), а не штук и позиций внутри них, и без строк, где
+ *  остаётся ждать. `failed` — группа (или часть её строк) не посчитана. */
+export interface DeedGroup { title: string; count: number; rows: TodayRow[]; failed?: TodayFailed }
 
 export const DEEDS = (count: number) => countLabel(count, ["дело", "дела", "дел"]);
 
@@ -86,23 +91,28 @@ export function rowItems(row: TodayRow): TodayItem[] {
 /** Сколько предметов у дела всего. */
 export const rowTotal = (row: TodayRow) => rowItems(row).length + (row.items?.length ? row.more ?? 0 : 0);
 
+/** Сколько в строке дел: «Ждём поставку» — не дело, нажать там нечего. */
+export const rowDeeds = (row: TodayRow) => (row.action && row.count > 0 ? rowTotal(row) : 0);
+
 const NO_DATE = "9999";
 /** Ближайший срок дела; у того, где делать нечего, срока нет — оно не поднимает группу. */
 const rowDate = (row: TodayRow) => row.action ? rowItems(row).map((item) => item.date ?? NO_DATE).sort()[0] : NO_DATE;
 
 /** Дела с работой — по группам, группы и дела внутри них по ближайшему сроку (без срока — в конце, порядок сервера),
  *  «ждём» — последним; пустые — отдельно. */
-export function deedGroups(rows: TodayRow[]): { groups: DeedGroup[]; empty: string[] } {
+export function deedGroups(rows: TodayRow[], failed: TodayFailed[] = []): { groups: DeedGroup[]; empty: string[] } {
   const groups = new Map<string, DeedGroup>();
   for (const row of rows) {
     if (row.count <= 0) continue;
     const group = groups.get(row.group) ?? { title: row.group, count: 0, rows: [] };
-    group.count += rowTotal(row);
+    group.count += rowDeeds(row);
     group.rows.push(row);
     groups.set(row.group, group);
   }
+  for (const item of failed) groups.set(item.group, { title: item.group, count: 0, rows: [], ...groups.get(item.group), failed: item });
   for (const group of groups.values()) group.rows.sort((a, b) => Number(!a.action) - Number(!b.action) || rowDate(a).localeCompare(rowDate(b)));
-  const ordered = [...groups.values()].sort((a, b) => rowDate(a.rows[0]).localeCompare(rowDate(b.rows[0])));
+  const first = (group: DeedGroup) => group.rows.length ? rowDate(group.rows[0]) : NO_DATE;
+  const ordered = [...groups.values()].sort((a, b) => first(a).localeCompare(first(b)));
   // «Выпустить ЭТК» → «выпустить ЭТК»: строчная только первая буква, сокращения остаются. «Ждём…» пустым не бывает делом.
   const empty = rows.filter((row) => row.count <= 0 && row.action).map((row) => row.label.charAt(0).toLowerCase() + row.label.slice(1));
   return { groups: ordered, empty: [...new Set(empty)] };
@@ -131,12 +141,20 @@ export function helpDeeds(rows: TodayRow[], principal: Principal, workItems: Nav
   return rows.filter((row) => !sections.has(row.section));
 }
 
+/** Чужие дела без своей кнопки в меню — «Могу помочь», свои — «Мои дела»: непосчитанные группы делятся так же, как строки. */
+export function failedGroups(failed: TodayFailed[], principal: Principal, workItems: NavItem[], capabilities: NavCapabilities = {}): { own: TodayFailed[]; help: TodayFailed[] } {
+  if (hasFullAccess(principal)) return { own: failed, help: [] };
+  const sections = new Set<string>(workItems.map((item) => item.id));
+  const mine = (item: TodayFailed) => item.sections.some((section) => sections.has(section));
+  return { own: failed.filter(mine), help: worksByDepartment(principal, capabilities) ? failed.filter((item) => !mine(item)) : [] };
+}
+
 /** Сколько дел ведёт в каждый раздел: цифры меню «Моя работа». «Снабжение» — три пункта меню одного раздела: одно
  *  число у всех трёх врало бы, его там нет. */
 export function sectionCounts(rows: TodayRow[]): Record<string, number> {
   const counts: Record<string, number> = {};
   // Число пункта — те же дела, что на главной: предметы; у ответа без предметов — его счёт, как прежде.
-  for (const row of rows) if (row.section !== "procurement") counts[row.section] = (counts[row.section] ?? 0) + (row.count > 0 && row.items?.length ? rowTotal(row) : Math.max(0, row.count));
+  for (const row of rows) if (row.section !== "procurement") counts[row.section] = (counts[row.section] ?? 0) + (!row.action ? 0 : row.items?.length ? rowDeeds(row) : Math.max(0, row.count));
   return counts;
 }
 
@@ -144,9 +162,11 @@ export function openRow(row: Pick<TodayItem, "section" | "params">) {
   openPlace(row.section, row.params);
 }
 
-/** `later` — строки второго запроса («Цех», «Проекты», «Техкарты»): не нужны (none), считаются (loading), не посчитаны
- *  (error, `laterError`). */
-export type TodayData = { today: string; rows: TodayRow[]; later: "none" | "loading" | "error"; laterError?: string; retryLater?: () => void };
+/** `later` — строки второго запроса («Снабжение», «Цех», «Проекты», «Техкарты»): не нужны (none), считаются (loading), не
+ *  посчитаны (error, `laterError`). `failed` — группы, которых сервер не посчитал; `retry` / `retryLater` — повторить
+ *  быструю часть / второй запрос. */
+export type TodayData = { today: string; rows: TodayRow[]; failed?: TodayFailed[]; later: "none" | "loading" | "error"; laterError?: string;
+  retry?: () => void; retryLater?: () => void };
 export type Load<T> = { state: "loading" } | { state: "error"; error: string; retry?: () => void } | { state: "ready"; data: T };
 
 /** «Мои дела» — для главной и цифр меню «Моя работа», двумя запросами. `quickKey` — перечитать быструю часть
@@ -168,6 +188,7 @@ export function useToday(principal: Principal | null, quickKey: unknown = 0, pro
     todayApi.rows()
       .then((result) => {
         if (!live) return;
+        const again = () => setAttempt((count) => count + 1);
         const later = (result.later ?? []).includes("projects");
         setWantsProjects(later);
         // Строки проектов остаются прежними до своего запроса; на главной до него — «считаю…».
@@ -175,7 +196,8 @@ export function useToday(principal: Principal | null, quickKey: unknown = 0, pro
           const kept = later && current.state === "ready" ? current.data.rows.filter((row) => row.late) : [];
           const stage = !later ? "none" : current.state === "ready" && current.data.later !== "none" ? current.data.later
             : onHome.current && !kept.length ? "loading" : "none";
-          return { state: "ready", data: { today: result.today ?? "", later: stage, rows: [...(result.rows ?? []), ...kept],
+          const failed = [...(result.failed ?? []), ...(later && current.state === "ready" ? (current.data.failed ?? []).filter((item) => item.late) : [])];
+          return { state: "ready", data: { today: result.today ?? "", later: stage, rows: [...(result.rows ?? []), ...kept], failed, retry: again,
             laterError: current.state === "ready" ? current.data.laterError : undefined,
             retryLater: current.state === "ready" ? current.data.retryLater : undefined } };
         });
@@ -184,21 +206,23 @@ export function useToday(principal: Principal | null, quickKey: unknown = 0, pro
         retry: () => { setLoad({ state: "loading" }); setAttempt((count) => count + 1); } }); });
     return () => { live = false; };
   }, [userId, level, quickKey, attempt]);
-  const failed = load.state === "error";
+  // Второй запрос — только когда быстрая часть уже на экране: пришедший раньше неё ответ было бы некуда положить.
+  const ready = load.state === "ready";
   useEffect(() => {
-    if (!userId || projectsKey === null || !wantsProjects || failed) return;
+    if (!userId || projectsKey === null || !wantsProjects || !ready) return;
     let live = true;
     setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: { ...current.data, later: "loading" } });
     todayApi.projectRows()
       .then((more) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
-        ...current.data, later: "none", laterError: undefined,
+        ...current.data, later: "none", laterError: undefined, retryLater: () => setLaterAttempt((count) => count + 1),
+        failed: [...(current.data.failed ?? []).filter((item) => !item.late), ...(more.failed ?? []).map((item) => ({ ...item, late: true }))],
         rows: [...current.data.rows.filter((row) => !row.late), ...(more.rows ?? []).map((row) => ({ ...row, late: true }))],
       } }); })
       .catch((reason) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
         ...current.data, later: "error", laterError: failureText(reason, "не посчитаны"), retryLater: () => setLaterAttempt((count) => count + 1),
       } }); });
     return () => { live = false; };
-  }, [userId, level, projectsKey, wantsProjects, laterAttempt, failed]);
+  }, [userId, level, projectsKey, wantsProjects, laterAttempt, ready]);
   return load;
 }
 
@@ -248,6 +272,40 @@ export function overdueDays(finish: string | null | undefined, serverDay: string
   if (!end) return 0;
   const dayStart = moscowDayEnd(serverDay).getTime() - 86_400_000;
   return end.getTime() >= dayStart ? 0 : Math.ceil((dayStart - end.getTime()) / 86_400_000);
+}
+
+/** Невыполненные группы резки на сегодня: идущие, запланированные до конца дня и без плана — то же правило, что у операций. */
+export function todayCuttingGroups(groups: CuttingGroup[], serverDay: string): CuttingGroup[] {
+  const end = moscowDayEnd(serverDay);
+  return groups.filter((group) => !cuttingRows(group).every((row) => row.state === "done")).filter((group) => {
+    const start = group.session ? null : parseServerTime(group.planned_start);
+    return !start || start < end;
+  });
+}
+
+/** Слово кнопки группы резки — как в её карточке: идёт у меня — «Сдать…» / «Продолжить», иначе «Начать»; идёт у другого,
+ *  открыта другая работа или группа видна не вся — пусто. */
+export function groupVerb(group: CuttingGroup, session: ProductionWorkSession | null, userId: string): string {
+  const running = group.session;
+  if (running && (session?.cutting_group_id === group.id || running.operator_id === userId)) return running.status === "Пауза" ? "Продолжить" : "Сдать…";
+  return running || session || group.partial_view ? "" : "Начать";
+}
+
+function CuttingCard({ group, session, userId, serverDay }: { group: CuttingGroup; session: ProductionWorkSession | null; userId: string; serverDay: string }) {
+  const verb = groupVerb(group, session, userId);
+  const late = overdueDays(group.planned_finish ?? group.planned_start, serverDay);
+  const plan = group.planned_start ? `план ${planWindow(group.planned_start, group.planned_finish)}` : "без плана";
+  return <article className={verb ? "home-op" : "home-op waiting"}>
+    <div className="home-op-text">
+      <h3>{cuttingTitle(group)}</h3>
+      <p className="home-op-where">{[group.project, plan].filter(Boolean).join(" · ")}{late > 0 && <> · <span className="tone-danger">просрочено на {countLabel(late, ["день", "дня", "дней"])}</span></>}</p>
+    </div>
+    <div className="home-op-actions">
+      {verb
+        ? <button type="button" className="primary" onClick={() => openPlace("myops", { operation: cuttingRows(group)[0]?.operation_id ?? "" })}>{verb}</button>
+        : <button type="button" className="secondary" disabled>{group.session ? "Идёт у другого" : session ? "Идёт другая работа" : "Начнёт мастер"}</button>}
+    </div>
+  </article>;
 }
 
 /** Слово главной кнопки — то же, что у этой работы в «Заданиях» (`MyQueue`): идёт у меня — «Сдать…» или «Продолжить»
@@ -303,12 +361,14 @@ function MyOperations({ principal, own, serverDay }: { principal: Principal; own
   }, [attempt]);
   const today = useMemo(() => load.state === "ready" && serverDay ? todayOperations(load.data.tasks, serverDay, load.data.groups) : null, [load, serverDay]);
   const session = load.state === "ready" ? load.data.session : null;
-  if (!own && !today?.open.length) return null;
+  const groups = useMemo(() => load.state === "ready" && serverDay ? todayCuttingGroups(load.data.groups, serverDay) : [], [load, serverDay]);
+  if (!own && !today?.open.length && !groups.length) return null;
   return <section className="home-ops" aria-label="Мои операции на сегодня">
     {load.state === "loading" && <div className="empty">Загрузка операций…</div>}
     {load.state === "error" && <LoadError text={load.error} retry={() => { setLoad({ state: "loading" }); setAttempt((count) => count + 1); }} />}
-    {today && !today.open.length && <div className="panel home-ops-empty">На сегодня операций нет — следующие назначит мастер.</div>}
+    {today && !today.open.length && !groups.length && <div className="panel home-ops-empty">На сегодня операций нет — следующие назначит мастер.</div>}
     {today?.open.map((item) => <OperationCard key={`${item.task.id}:${item.operation.id}`} item={item} session={session} openEtk={() => setEtk(item)} serverDay={serverDay} />)}
+    {groups.map((group) => <CuttingCard key={group.id} group={group} session={session} userId={principal.user.id} serverDay={serverDay} />)}
     {today && <p className="home-ops-foot">
       {today.done ? `Выполнено: ${today.done} · ` : ""}
       <button type="button" className="link-button" onClick={() => openPlace("myops")}>все мои операции — в «Задания» →</button>
@@ -364,13 +424,17 @@ function DeedLines({ row, shown, urgent }: { row: TodayRow; shown: number; urgen
   </>;
 }
 
-function DeedRows({ groups, shown, urgent }: { groups: DeedGroup[]; shown: number; urgent?: string }) {
+type Retries = { retry?: () => void; retryLater?: () => void };
+
+function DeedRows({ groups, shown, urgent, retries }: { groups: DeedGroup[]; shown: number; urgent?: string; retries: Retries }) {
   return <table className="home-deeds-table">
     <thead><tr><th scope="col">Что сделать</th><th scope="col">Что именно</th><th scope="col">Подробности</th><th scope="col">Срок</th><th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
     {groups.map((group) => <tbody key={group.title}>
       {/* Одна группа — заголовок ничего не добавляет: «Что сделать» уже сказано строкой. */}
-      {groups.length > 1 && <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title} · {DEEDS(group.count)}</th></tr>}
+      {(groups.length > 1 || group.failed) && <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title}{group.count > 0 && ` · ${DEEDS(group.count)}`}</th></tr>}
       {group.rows.map((row) => <DeedLines key={row.key} row={row} shown={shown} urgent={urgent} />)}
+      {group.failed && <tr className="home-group-failed"><td colSpan={5}><LoadError text={`«${group.title}»: дела не посчитаны`}
+        retry={group.failed.late ? retries.retryLater : retries.retry} /></td></tr>}
     </tbody>)}
   </table>;
 }
@@ -378,13 +442,14 @@ function DeedRows({ groups, shown, urgent }: { groups: DeedGroup[]; shown: numbe
 /** Предметов на дело: своих — до трёх, раньше нужные сверху; у того, кто видит дела всех, и в «Могу помочь» — по одному. */
 const OWN_ITEMS = 3;
 
-function Deeds({ load, help, everyone, pending, laterError, retryLater }: { load: Load<TodayRow[]>; help: TodayRow[]; everyone: boolean; pending: string[]; laterError: string; retryLater?: () => void }) {
-  const view = load.state === "ready" ? deedGroups(load.data) : null;
-  const helpView = deedGroups(help).groups;
+function Deeds({ load, help, failed, everyone, pending, laterError, retries }: { load: Load<TodayRow[]>; help: TodayRow[]; failed: { own: TodayFailed[]; help: TodayFailed[] };
+  everyone: boolean; pending: string[]; laterError: string; retries: Retries }) {
+  const view = load.state === "ready" ? deedGroups(load.data, failed.own) : null;
+  const helpView = deedGroups(help, failed.help).groups;
   const total = view?.groups.reduce((sum, group) => sum + group.count, 0) ?? 0;
   const shown = everyone ? 1 : OWN_ITEMS;
   // «Дел нет» — только когда посчитано всё: пока что-то считается или не ответило, об этом и сказано.
-  const counted = !pending.length && !laterError;
+  const counted = !pending.length && !laterError && !failed.own.length;
   return <section className="panel home-deeds" aria-labelledby="home-deeds-title">
     <header className="home-panel-head">
       <h2 id="home-deeds-title">Мои дела {view && total > 0 && <span className="home-count">{DEEDS(total)}</span>}</h2>
@@ -392,15 +457,15 @@ function Deeds({ load, help, everyone, pending, laterError, retryLater }: { load
     </header>
     {load.state === "loading" && <div className="empty">Загрузка…</div>}
     {load.state === "error" && <LoadError text={load.error} retry={load.retry} />}
-    {view && !view.groups.length && counted && <div className="empty home-empty">{helpView.length ? "Своих дел на сегодня нет." : "На сегодня дел нет."}</div>}
+    {view && total === 0 && counted && <div className="empty home-empty">{helpView.length ? "Своих дел на сегодня нет." : "На сегодня дел нет."}</div>}
     {/* Одна главная кнопка на экране — у дела, которое нужно раньше всех. */}
-    {view && view.groups.length > 0 && <DeedRows groups={view.groups} shown={shown} urgent={urgentKey(view.groups, shown)} />}
+    {view && view.groups.length > 0 && <DeedRows groups={view.groups} shown={shown} urgent={urgentKey(view.groups, shown)} retries={retries} />}
     {pending.length > 0 && <p className="home-deeds-pending" role="status">{pending.join(" · ")} — считаю…</p>}
-    {laterError && <LoadError text={laterError} retry={retryLater} />}
+    {laterError && <LoadError text={laterError} retry={retries.retryLater} />}
     {view && view.groups.length > 0 && view.empty.length > 0 && <p className="home-deeds-foot">Пусто: {view.empty.join(", ")}.</p>}
     {helpView.length > 0 && <>
       <p className="home-deeds-help muted">Могу помочь</p>
-      <DeedRows groups={helpView} shown={1} />
+      <DeedRows groups={helpView} shown={1} retries={retries} />
     </>}
   </section>;
 }
@@ -478,11 +543,13 @@ export function HomeToday({ principal, workItems, capabilities, showNotification
     [today, principal, workItems]);
   const help = useMemo(() => today.state === "ready" ? helpDeeds(today.data.rows, principal, workItems, capabilities) : [], [today, principal, workItems, capabilities]);
   const serverDay = today.state === "ready" ? today.data.today : "";
-  // Группы, что считаются вторым запросом, — те же, что покажет `myDeeds`: «Цех» — у своего «Ресурсного планирования»,
+  const failed = useMemo(() => failedGroups(today.state === "ready" ? today.data.failed ?? [] : [], principal, workItems, capabilities), [today, principal, workItems, capabilities]);
+  // Группы, что считаются вторым запросом, — те же, что покажет `myDeeds`: «Снабжение» и «Цех» — у своего «Ресурсного планирования»,
   // «Проекты» ведут в «Проекты»/план, «Техкарты» — в «Техкарты проектов»/«Проекты».
   const sees = (...ids: string[]) => hasFullAccess(principal) || workItems.some((item) => ids.includes(item.id));
   const later = today.state === "ready" ? today.data.later : "none";
   const waited = [
+    ...(canAct(principal, "procurement") && sees("procurement") ? ["Снабжение"] : []),
     ...(canAct(principal, "production") && sees("production") ? ["Цех"] : []),
     ...(canAct(principal, "projects") && sees("projects", "prodplan") ? ["Проекты"] : []),
     ...(canAct(principal, "techcards") && sees("techcards", "projects") ? ["Техкарты"] : []),
@@ -499,8 +566,8 @@ export function HomeToday({ principal, workItems, capabilities, showNotification
       <div className="home-main">
         {operator && <MyOperations principal={principal} own={workItems.some((item) => item.id === "myops") && !canAct(principal, "production")} serverDay={serverDay} />}
         {/* У монтажника без других дел (строк нет вовсе) — только его операции. */}
-        {!(operator && deeds.state === "ready" && !deeds.data.length && !help.length && !pending.length && !laterError) && <Deeds load={deeds} help={help} everyone={hasFullAccess(principal)} pending={pending} laterError={laterError}
-          retryLater={today.state === "ready" ? today.data.retryLater : undefined} />}
+        {!(operator && deeds.state === "ready" && !deeds.data.length && !help.length && !pending.length && !laterError && !failed.own.length && !failed.help.length) && <Deeds load={deeds} help={help} failed={failed} everyone={hasFullAccess(principal)} pending={pending} laterError={laterError}
+          retries={today.state === "ready" ? { retry: today.data.retry, retryLater: today.data.retryLater } : {}} />}
       </div>
       <aside className="home-side">
         {showNotifications && <Notifications />}

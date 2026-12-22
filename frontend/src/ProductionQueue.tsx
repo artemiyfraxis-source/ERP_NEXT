@@ -135,15 +135,17 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
   const keyOf = (task: ProductionTask) => `${task.id}:${task.operations[0]?.id}`;
   const taskByKey = new Map(standalone.map((task) => [keyOf(task), task]));
-  // `&operation=` (кнопка работы на главной): окно этой работы один раз; чужой или неизвестный номер — очередь как есть.
+  // `&operation=` (кнопка работы на главной): окно этой работы или её группы резки один раз; чужой или неизвестный номер —
+  // очередь как есть (как и группа, что уже стоит в «Сейчас»).
   const linked = useRef(urlParam("operation"));
   useEffect(() => {
-    if (!linked.current || !tasks.length) return;
+    if (!linked.current || !(tasks.length + cuttingGroups.length)) return;
     const task = tasks.find((item) => item.operations[0]?.id === linked.current);
+    const group = cuttingGroups.find((item) => cuttingRows(item).some((row) => row.operation_id === linked.current));
     linked.current = "";
     setUrlParam("operation", null);
-    if (task) setEtkOpen(keyOf(task));
-  }, [tasks]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (group) { if (nowEntry?.group?.id !== group.id) setGroupOpen(group.id); } else if (task) setEtkOpen(keyOf(task));
+  }, [tasks, cuttingGroups]); // eslint-disable-line react-hooks/exhaustive-deps
   const downtimeOf = (task: ProductionTask) => downtimes?.find((item) => item.task_id === task.id) ?? null;
 
   /** Всё, что нужно строке, полосе и окну одной работы. */
@@ -555,7 +557,7 @@ export function ownHanded(operation: ProductionOperation): number {
 }
 
 /** Название группы резки в строке очереди: вид работы, группа, сколько КБ. */
-function cuttingTitle(group: CuttingGroup): string {
+export function cuttingTitle(group: CuttingGroup): string {
   const rows = cuttingRows(group);
   const look = cuttingLook(group);
   const kind = look === "batch" ? cuttingKindTitle[group.kind ?? "cut"] : look === "mixed" ? "Резка" : cuttingKindTitle[look as CuttingKind];

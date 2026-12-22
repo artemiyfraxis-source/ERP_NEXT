@@ -617,6 +617,87 @@ it("«дел нет» is said only after a successful answer: a failed load says
   expect(within(deeds).queryByText(/Пусто/)).toBeNull();
 });
 
+it("one module's failure is said in its own group and repeated from there; the rest stays", async () => {
+  let broken = true;
+  const kit = { ...BUYER_ROW, key: "kit_pick", group: "Комплектация и выдача", label: "Набрать комплект", section: "kitting", action: "Набрать", count: 1, more: 0,
+    items: [{ ...BUYER_ROW.items[0], title: "614К.1 · КБ2", section: "kitting", params: { q: "REQ.26.0000002" } }] };
+  const storekeeper = as("storekeeper", { receiving: "edit", warehouse: "edit", fulfillment: "edit" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(storekeeper);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: broken ? [kit] : [kit, TODAY_ROWS[0]], failed: broken ? [{ group: "Приёмка", sections: ["receiving"] }] : [] });
+    if (path === "/api/notifications") return json({ unread: 0, notifications: [] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  expect(await within(deeds).findByRole("button", { name: "Набрать: 614К.1 · КБ2" })).toBeInTheDocument();
+  expect(within(deeds).getByText("«Приёмка»: дела не посчитаны")).toBeInTheDocument();
+  broken = false;
+  fireEvent.click(within(deeds).getByRole("button", { name: "Повторить" }));
+  expect(await within(deeds).findByText("ЧипДип, Компэл")).toBeInTheDocument();
+  expect(within(deeds).queryByText(/не посчитаны/)).toBeNull();
+});
+
+it("after «Повторить» the second request waits for the first: its rows are not lost and «считаю…» does not hang", async () => {
+  let quick = 0;
+  let answer: (value: Response) => void = () => undefined;
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === "/api/auth/me") return json(MANAGER);
+    if (path === "/api/today") {
+      quick += 1;
+      if (quick === 1) return json({ today: "2026-12-10", rows: [], later: ["projects"] });
+      if (quick === 2) return json({ detail: "База недоступна" }, 503);
+      return new Promise<Response>((resolve) => { answer = resolve; });
+    }
+    if (path === "/api/today/projects") return json({ today: "2026-12-10", rows: [{ ...TODAY_ROWS[0], key: "deadlines_hot", group: "Проекты", label: "Сроки горят", section: "prodplan", hint: "713К.4" }] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+  await screen.findByText("Сроки горят");
+  // Возврат на главную перечитывает обе части; быстрая не ответила — «Повторить».
+  fireEvent.click(screen.getByRole("button", { name: "Главная" }));
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  const retry = await within(deeds).findByRole("button", { name: "Повторить" });
+  await waitFor(() => expect(count(calls, "/api/today/projects")).toBeGreaterThan(0));
+  const before = count(calls, "/api/today/projects");
+  fireEvent.click(retry);
+  await waitFor(() => expect(quick).toBe(3));
+  expect(count(calls, "/api/today/projects")).toBe(before);  // первый ещё не ответил — второй не ушёл
+  answer(json({ today: "2026-12-10", rows: [], later: ["projects"] }));
+  expect(await within(deeds).findByText("Сроки горят")).toBeInTheDocument();
+  expect(within(deeds).queryByText(/считаю/)).toBeNull();
+  expect(count(calls, "/api/today/projects")).toBe(before + 1);
+});
+
+it("a fitter whose only work today is a cutting group sees it as work", async () => {
+  const group = { id: "g1", number: "ГР-0001", version: 1, recipe_version: 2, recipe_key: "k", kind: "cut", project: "614К.1", site: "ЦАР", state: "open", membership_frozen: false,
+    planned_start: "2026-12-10T08:00:00", planned_finish: "2026-12-10T10:00:00", norm_seconds: 0, session: null,
+    rows: [{ id: "m1", task_id: "t1", operation_id: "o1", position: 1, state: "waiting", membership_state: "active" }] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json({ ...as("operator", { myops: "edit" }), user: { ...principal.user, department: "Монтажный участок" } });
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [], failed: [], later: [] });
+    if (path === "/api/production/my") return json({ tasks: [], cutting_groups: [group] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes: [] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const work = await screen.findByRole("region", { name: "Мои операции на сегодня" });
+  expect(await within(work).findByText("Резка кабеля · группа ГР-0001 · 1 КБ")).toBeInTheDocument();
+  expect(within(work).queryByText(/операций нет/)).toBeNull();
+  fireEvent.click(within(work).getByRole("button", { name: "Начать" }));
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toMatchObject({ section: "myops" });
+});
+
 it("a master without operations of their own is not told to wait for a master", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
