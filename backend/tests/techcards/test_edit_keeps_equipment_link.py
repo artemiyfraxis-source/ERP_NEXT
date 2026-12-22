@@ -42,8 +42,9 @@ def _edited(tooling: list[dict[str, Any]], *stored: dict[str, Any], document: di
 @pytest.mark.parametrize(("line", "link"), [
     ({}, SMALL), ({"program": "П-7", "parameters": "300 мм"}, SMALL),
     ({"name": "BZW-886+Q2 | Станок резки провода, малый"}, SMALL),  # its note reworded
-    ({"name": "Станок резки, малый"}, SMALL),  # called otherwise under the same number
-    ({"inventory_number": "ОБ.094.2"}, SMALL), ({"inventory_number": ""}, SMALL),  # a unit of the model; the number erased
+    ({"name": "Станок резки, малый"}, ""),  # called otherwise: the number alone does not say it is the same machine
+    ({"inventory_number": "ОБ.094.2"}, ""),  # another number, also of the same base — another machine
+    ({"inventory_number": ""}, SMALL),  # the number erased, the name stays
     ({"section": "Инструмент"}, SMALL),  # moved to another section
     ({"name": "BZW-50X | Станок резки провода", "inventory_number": "ОБ.095"}, ""),  # another machine: its number says it
     ({"inventory_number": "ОБ.095"}, ""), ({"name": "BZW-50X | Станок", "inventory_number": ""}, ""),
@@ -66,13 +67,55 @@ def test_lines_are_told_apart_wherever_they_moved():
 def test_a_machine_changed_to_one_this_card_knows_takes_its_link():
     """The template lists both rotary machines; the technologist writes the other one in."""
     tools = [{"position": 0, "tool": "BZW-50X | Станок", "inventory_number": "ОБ.095", "name": "BZW-50X | Станок большой", "inventory": "ОБ.095", LINK: LARGE}]
-    document = {"build_config": {"ops": [{"equipmentTools": tools}, {"equipmentTools": None}, "мусор"]}, "operations": [{"card": {"tooling": [BZW]}}, {"card": None}]}
+    document = {"build_config": {"ops": [{"equipmentTools": tools}, {"equipmentTools": None}, "мусор"]}, "operations": [
+        {"card": {"tooling": [BZW]}}, {"card": None}]}
     other = _tool("BZW-50X | Станок", "ОБ.095")
     assert _edited([other], BZW, document=document) == [LARGE]
     assert _edited([_tool("BZW-50X | Станок")], BZW, document=document) == [LARGE]
-    twice = {**document, "operations": [{"card": {"tooling": [_tool("X", "ОБ.095", PRESS)]}}]}
-    assert _edited([other], BZW, document=twice) == [""]  # two models under one number — not guessed
+    twice = {**document, "operations": [{"card": {"tooling": [_tool("BZW-50X | Станок", "ОБ.095", PRESS)]}}]}
+    assert _edited([other], BZW, document=twice) == [""]  # two models of one name and number — not guessed
+    assert _edited([_tool("BZW-60 | Станок", "ОБ.095")], BZW, document=document) == [""]  # the number is known, the machine is not
+    # A new line in another section is not a machine, whatever it is called.
+    assert _edited([BZW, {**other, "section": "Инструмент"}], BZW, document=document) == [SMALL, ""]
     assert _edited([other], BZW, document=None) == [""]
+
+
+_PRESS = "Пресс пневматический для опрессовки кабельных контактов и наконечников"
+_CRIMPER = "Автомат для снятия изоляции и опрессовки контактов"
+_MHF = "Пресс пневматический для опрессовки радиочастотных разъемов"
+
+
+@pytest.mark.parametrize(("stored", "written"), [
+    # Rows of backend/data/reference-mirror/БД.ОБ.tsv: different machines under one base number.
+    (("SR-16M | " + _PRESS, "ОБ.006.1"), ("KS-4C | " + _PRESS, "ОБ.006.2")),
+    (("EW-50A | " + _CRIMPER, "ОБ.027.3"), ("WL-2.0ВТ | " + _CRIMPER, "ОБ.027.4")),
+    (("SR-IPEX | " + _MHF + " MHF-4 (1.37)", "ОБ.024.2"), ("SR-IPEX | " + _MHF + " MHF-1 (1.78)", "ОБ.024.4")),
+    (("CT-53D | Ванна паяльная", "ОБ.060.1"), ("PH-21C | Ванна паяльная", "ОБ.060.2")),
+])
+def test_two_machines_of_one_base_number_never_share_a_link(stored, written):
+    """The board and the cutting believe the link before the number: a foreign one sends the work to the wrong machine."""
+    old, new = _tool(*stored, SMALL), _tool(*written)
+    base = stored[1].rsplit(".", 1)[0]
+    assert _edited([new], old) == [""]
+    assert _edited([{**old, "inventory_number": written[1]}], old) == [""]  # the unit alone: the name may be stale, the number is not
+    # Both named by the base number only: the name is all that tells them apart — also when the ETK knows the first one.
+    known = {"operations": [{"card": {"tooling": [{**old, "inventory_number": base}]}}]}
+    assert _edited([{**new, "inventory_number": base}], {**old, "inventory_number": base}, document=known) == [""]
+    # The ETK knows the second one: its own link, not the first's.
+    known["operations"].append({"card": {"tooling": [_tool(*written, LARGE), _tool(written[0], base, LARGE)]}})
+    assert _edited([new], old, document=known) == [LARGE]
+    assert _edited([{**new, "inventory_number": base}], {**old, "inventory_number": base}, document=known) == [LARGE]
+
+
+def test_a_reworded_name_known_for_another_machine_takes_that_ones_link():
+    """Only words changed («малый» → «большой»), and this ETK knows a machine called exactly so: it is that one."""
+    small, large = _tool("BZW | Станок, малый", "ОБ.094", SMALL), _tool("BZW | Станок, большой", "ОБ.094", LARGE)
+    document = {"operations": [{"card": {"tooling": [small]}}]}
+    assert _edited([{**small, "name": large["name"]}], small, document=document) == [SMALL]
+    document["operations"].append({"card": {"tooling": [large]}})
+    assert _edited([{**small, "name": large["name"]}], small, document=document) == [LARGE]
+    document["operations"].append({"card": {"tooling": [{**large, LINK: PRESS}]}})
+    assert _edited([{**small, "name": large["name"]}], small, document=document) == [""]  # two models called so — not guessed
 
 
 def test_nothing_is_added_to_a_card_without_links_and_the_client_cannot_send_one():
@@ -141,7 +184,8 @@ def test_a_hand_edit_of_a_text_keeps_the_link(letters_api, sessions):  # noqa: F
 
 
 def test_the_correction_of_a_strip_length_keeps_the_link(letters_api, sessions):  # noqa: F811
-    """The setup technician's «правка размеров» goes the same way (`edit_project_operation`)."""
+    """The setup technician's «правка размеров» goes the same way (`edit_project_operation`); his «поправка после пробы» from the machine
+    card — `tests/workflows/test_machine_writes_api.py`."""
     _seed(letters_api, [_strip_template()])
     card = _linked_card(letters_api, sessions, "P-401")
     fixed = letters_api.patch(f"/api/techcards/projects/{card['id']}/operations/{_key(card['document']['operations'][0])}/sizes",
@@ -188,3 +232,42 @@ def test_an_edit_cannot_change_the_type_of_an_operation(letters_api, sessions): 
     saved = _save(letters_api, changed, "Зачистить по месту")
     assert saved.status_code == 200, saved.text
     assert saved.json()["document"]["operations"][0]["type"] == "cutWireStrip" and _links(saved.json()) == [["", SMALL]]
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_a_reworded_linked_line_goes_into_the_template_and_the_operation_follows_it(letters_api, sessions, hand):  # noqa: F811
+    """«Сохранить также в шаблон» of a machine line called a little otherwise: the builder does not link the new text yet, that is no
+    difference of the edit — the operation follows its template again, and the machine keeps its link."""
+    template = _strip_template()
+    template["rows"].append(["Оборудование", "1", BZW["name"], "", "", "", BZW["inventory_number"]])
+    _seed(letters_api, [template])
+    card = _issued(letters_api, "P-401")
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        stored = uow.techcards.get(UUID(card["id"]))
+        document = deepcopy(stored.document)
+        [machine] = [tool for tool in document["operations"][0]["card"]["tooling"] if tool["section"] == "Оборудование"]
+        machine[LINK] = SMALL
+        document["build_config"]["ops"][0]["equipmentTools"] = [{
+            "position": next(place for place, tool in enumerate(uow.operation_cards.get("cut-wire").tooling) if tool.section == "Оборудование"),
+            "tool": BZW["name"], "inventory_number": BZW["inventory_number"], "name": BZW["name"], "inventory": BZW["inventory_number"], LINK: SMALL}]
+        uow.techcards.save(replace(stored, document=document))
+        uow.commit()
+
+    def save(card: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        operation = deepcopy(card["document"]["operations"][0])
+        for tool in operation["card"]["tooling"]:
+            tool.pop(LINK, None)
+            if tool["section"] == "Оборудование":
+                tool["name"] = BZW["name"] + ", малый"
+        answer = letters_api.put(f"/api/techcards/projects/{card['id']}/operations/{_key(operation)}", json={
+            "version": card["version"], "operation": operation, **extra})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+    card = letters_api.get(f"/api/techcards/projects/{card['id']}").json()
+    if hand:
+        card = save(card)
+        assert card["manual_operation_keys"]
+    saved = save(card, to_template=True)
+    assert saved["manual_operation_keys"] == [] and saved["document"]["operations"][0]["card_source"] == "template"
+    [machine] = [tool for tool in saved["document"]["operations"][0]["card"]["tooling"] if tool["section"] == "Оборудование"]
+    assert (machine["name"], machine[LINK]) == (BZW["name"] + ", малый", SMALL)
