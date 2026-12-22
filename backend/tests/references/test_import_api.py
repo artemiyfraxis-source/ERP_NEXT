@@ -258,6 +258,17 @@ def test_two_spellings_of_one_article_in_a_load_are_one_row(loader):
     assert sorted(item["key"] for item in report["refused"]) == ["PHR 2", "zhr 5"]
 
 
+def test_a_decimal_comma_in_a_load_is_the_stored_row_not_a_second_one(loader):
+    """The ETK reads «НВИ 1,5-3» and «НВИ 1.5-3» as one lug (`technology._normalized_article`), so does a load."""
+    sessions, _tokens, _client, load = loader
+    report = load("ter", [{"fields": {"terArticle": "НВИ 1,5-3", "terStep": "3"}}]).json()
+    assert report["created"] == report["refused"] == [] and [item["key"] for item in report["updated"]] == ["НВИ 1,5-3"], report
+    with sessions() as session:
+        stored = {row.fields["terArticle"]: row.fields.get("terStep") for row in session.scalars(select(TerminalRecordRow))
+                  if "НВИ" in str(row.fields.get("terArticle"))}
+    assert stored == {"НВИ 1.5-3": "3"}  # the stored article keeps its spelling
+
+
 def test_the_audit_names_the_token_and_the_source(loader):
     sessions, _tokens, _client, load = loader
     assert load("coax", [{"fields": {"coaxArticle": "N-1", "coaxWire": "RG58"}}]).status_code == 200

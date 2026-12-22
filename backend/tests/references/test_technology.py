@@ -1,18 +1,28 @@
 from dataclasses import replace
 from decimal import Decimal
 
+import pytest
+
 from app.modules.references.technology import (
+    NO_ROW,
+    NO_VALUE,
+    OUT_OF_RANGE,
     TerminalRecord,
     OperationWorkload,
     WireWorkload,
+    cable_core_section,
     calculate_operation_time,
     WireSection,
     crimp_entry,
     fold_wire_section,
+    joint_wire_section,
+    matching_terminal_records,
     operation_minutes,
     parse_crimp_profiles,
     resolve_terminal,
+    row_wire_section,
     scaled_crimp_height,
+    terminal_card,
     terminal_record_for_section,
     wire_section,
 )
@@ -342,3 +352,144 @@ def test_scaled_height_down_forms_and_missing_value():
     tolerance = replace(MOLEX, crimp_height="16 AWG: 1,10 ± 0,05")
     item = resolve_terminal((tolerance,), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
     assert (item.crimp_height, item.calculated) == ("0,99 ± 0,05", True)
+
+
+# ── 22.12.2026: an article by any decimal sign, several wires in one contact, why a section has no norm ──
+
+SIZES = {"0.2": 24, "0.35": 22, "0.5": 20, "0.75": 18, "1": 17, "1.5": 16, "2.5": 14, "4": 12}
+LUG = TerminalRecord(article="НВИ 2.5-4", maker="КВТ", kind="обжимная клемма", applicator="M32", strip="5–6", awg_from="16", awg_to="14",
+                     mm2_from="1,5", mm2_to="2,5", pull_force_min="16 AWG: 135; 14 AWG: 200")
+SMALL_LUG = replace(LUG, article="НВИ 1.5-4", applicator="M31", awg_from="20", mm2_from="0,5", mm2_to="1,5", awg_to="16",
+                    pull_force_min="20 AWG: 60; 18 AWG: 90; 16 AWG: 135")
+
+
+def _wires(*names: str) -> WireSection:
+    return joint_wire_section([wire_section(name, SIZES) for name in names], SIZES)
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НВИ 2.5-4", "НВИ 2,5-4"), ("НВИ 2,5-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "нви 2,5 - 4"),
+    ("РПИ-М(н) 1,5-(6,3)", "РПИ-М(н) 1.5-(6,3)"),  # one of its two signs written the other way
+    ("НВИ 2.5-4", "КВТ НВИ 2,5-4"),  # after the maker's name
+])
+def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stored, asked):
+    row = replace(LUG, article=stored)
+    assert matching_terminal_records((SMALL_LUG, row), asked) == (row,)
+    bag = replace(LUG, article="REEL-1", article_bag=stored)
+    assert matching_terminal_records((SMALL_LUG, bag), asked) == (bag,)
+
+
+def test_what_was_found_before_the_comma_was_ignored_is_found_by_the_same_rows():
+    comma, dot = replace(LUG, article="НВИ 2,5-4", strip="1"), replace(LUG, article="НВИ 2.5-4", strip="2")
+    for records in ((comma, dot), (dot, comma)):
+        assert matching_terminal_records(records, "НВИ 2,5-4") == matching_terminal_records(records, "НВИ 2,5 - 4") == (comma,)
+        assert matching_terminal_records(records, "НВИ 2.5-4") == matching_terminal_records(records, "НВИ-2.5-4") == (dot,)
+    # A decimal sign is not a digit of the size: «25» is another lug.
+    assert matching_terminal_records((LUG,), "НВИ 2,6-4") == ()
+
+
+def test_an_archived_row_gives_way_to_the_active_one_where_only_the_decimal_sign_finds_them():
+    archived, active = replace(LUG, article="НВИ 2.5 4", archived_twin=True), replace(LUG, article="НВИ 2.5-4")
+    for records in ((archived, active), (active, archived)):
+        assert matching_terminal_records(records, "НВИ 2,5-4") == (active,)
+        # its own spelling is its own record, as before (L15)
+        assert matching_terminal_records(records, "НВИ 2.5 4") == (archived,)
+    assert matching_terminal_records((archived,), "НВИ 2,5-4") == (archived,)  # nobody else has it
+    assert "archived_twin" not in terminal_card({"terArticle": "НВИ 2.5 4"})  # not a cell of the contact card
+
+
+def test_wires_of_one_contact_are_one_section_the_sum_of_theirs():
+    joint = _wires("НВ4 1,5 красный", "НВ4 1,5 чёрный")
+    assert (joint.mm2, joint.wires, joint.label) == (Decimal("3"), 2, "3 мм² (12 AWG, два провода)")
+    assert _wires("НВ4 0,75", "НВ4 0,75").label == "1,5 мм² (16 AWG, два провода)"  # a row of the sizes table
+    assert _wires("НВ4 0,2", "НВ4 0,2", "НВ4 0,35").label == "0,75 мм² (18 AWG, три провода)"
+    assert _wires("UL1007 24AWG", "UL1007 24AWG").label == "0,4 мм² (22 AWG, два провода)"
+    assert _wires("UL1007 32AWG", "UL1007 32AWG").mm2 == Decimal("0.064")  # a size outside the AWG table: by the formula
+    # One wire is that wire; a wire of unknown section leaves the joint unknown — never the known one alone.
+    assert _wires("НВ4 1,5") == wire_section("НВ4 1,5", SIZES)
+    unknown = _wires("НВ4 1,5", "Жгут покупной")
+    assert (unknown.label, unknown.copper, unknown.wires) == ("", 0, 2)
+    # Sections from the reference rows: the AWG of exactly the sum or none, as for a folded core (review #1452).
+    row = row_wire_section({"Сечение, мм2": "0,35"}, SIZES)
+    assert joint_wire_section([row, row], SIZES).label == "0,7 мм² (два провода)"
+    quarter = row_wire_section({"Сечение, мм2": "0,25"}, SIZES)
+    assert joint_wire_section([quarter, quarter], SIZES).label == "0,5 мм² (20 AWG по сечению, два провода)"
+
+
+def test_two_wires_in_one_lug_are_judged_by_their_copper_together():
+    one = resolve_terminal((LUG,), "НВИ 2,5-4", (wire_section("НВ4 1,5", SIZES),))
+    assert (one.pull_force, one.applicator, one.by_section[0].found, one.by_section[0].reason) == ("135", "M32", True, "")
+
+    joint = _wires("НВ4 1,5", "НВ4 1,5")
+    two = resolve_terminal((LUG,), "НВИ 2,5-4", (joint,))
+    [row] = two.by_section
+    assert (row.section, row.crimp_height, row.pull_force, row.found, row.calculated) == (
+        "3 мм² (12 AWG, два провода)", "", "", False, False)
+    assert (row.reason, two.crimp_height, two.pull_force, two.applicator) == (OUT_OF_RANGE, "", "", "M32")
+    # The maker's mm² decide even where the row's AWG cells are wrong (14–12 beside 1,5–2,5 мм²): 12 AWG is no way in.
+    wrong = replace(LUG, awg_from="14", awg_to="12", pull_force_min="14 AWG: 200; 12 AWG: 275")
+    assert resolve_terminal((wrong,), "НВИ 2,5-4", (joint,)).by_section[0].reason == OUT_OF_RANGE
+
+    small = resolve_terminal((SMALL_LUG,), "НВИ 1,5-4", (_wires("НВ4 0,75", "НВ4 0,75"),)).by_section[0]
+    assert (small.pull_force, small.found) == ("135", True)  # 1,5 мм² together: not the 90 of one 0,75
+
+
+def test_a_joint_in_a_contact_tabled_by_awg_keeps_to_the_copper_of_the_table():
+    """SYM ends at 22 AWG = 0,33 мм². 2×26 AWG are 0,26 мм² — its 22 AWG line; 2×24 AWG are 0,4 мм², a fifth over, though
+    22 AWG is the nearest size: no norm. The «nearest +10 %» rule is for a wire beyond the table, not for two."""
+    inside = resolve_terminal((SYM,), "SYM-001T-P0.6", (_wires("UL1007 26AWG", "UL1007 26AWG"),)).by_section[0]
+    assert (inside.section, inside.crimp_height, inside.pull_force, inside.found) == (
+        "0,26 мм² (22 AWG, два провода)", "0,90 - 1,00", "34,3", True)
+    for wires in (("UL1007 24AWG",) * 2, ("UL1007 22AWG",) * 2):
+        outside = resolve_terminal((SYM, _contact("J-1", "JST", "63,7")), "SYM-001T-P0.6", (_wires(*wires),)).by_section[0]
+        assert (outside.crimp_height, outside.pull_force, outside.calculated, outside.reason) == ("", "", False, OUT_OF_RANGE)
+    # Rows per AWG: the sum lies between two of them, the terminal covers it — the nearest row, not a gap.
+    per_awg = tuple(replace(SYM, awg_from=awg, awg_to=awg, crimp_height=f"{awg} AWG: 0,{awg}") for awg in ("24", "22"))
+    assert resolve_terminal(per_awg, "SYM-001T-P0.6", (_wires("UL1007 26AWG", "UL1007 26AWG"),)).by_section[0].crimp_height == "0,22"
+
+
+def test_no_other_value_is_read_as_the_norm_of_a_joint_without_one():
+    plain = TerminalRecord(article="T-1", applicator="AP-1", awg_from="26", awg_to="22", crimp_height="0,85", pull_force_min="50")
+    alone = resolve_terminal((plain,), "T-1", (wire_section("UL1007 18AWG"),))
+    assert (alone.crimp_height, alone.pull_force) == ("0,85", "50")  # one wire: the old first-row fallback stays
+    for joint in (_wires("UL1007 22AWG", "UL1007 22AWG"), _wires("UL1007 26AWG", "Жгут покупной")):
+        two = resolve_terminal((plain,), "T-1", (joint,))
+        assert (two.crimp_height, two.pull_force, two.applicator) == ("", "", "AP-1")
+    # Beside wires that have a norm the operation's text says whose it is.
+    single, joint = wire_section("UL1007 24AWG"), _wires("UL1007 24AWG", "UL1007 24AWG")
+    mixed = resolve_terminal((SYM,), "SYM-001T-P0.6", (single, joint))
+    assert (mixed.crimp_height, mixed.pull_force) == ("24 AWG: 0,85 - 0,95", "24 AWG: 19,6")
+    assert resolve_terminal((SYM,), "SYM-001T-P0.6", (single,)).crimp_height == "0,85 - 0,95"
+
+
+def test_an_empty_norm_says_why():
+    def reason(records, article, section) -> str:
+        return resolve_terminal(records, article, (section,)).by_section[0].reason
+
+    thin = wire_section("UL1007 30AWG")
+    assert reason((SYM,), "NOPE", thin) == NO_ROW
+    assert reason((replace(SYM, awg_from="28", awg_to="26", crimp_height="28 AWG: 0,76; 26 AWG: 0,80"),), "SYM-001T-P0.6", thin) == OUT_OF_RANGE
+    assert reason((LUG,), "НВИ 2,5-4", wire_section("НВ4 0,75", SIZES)) == OUT_OF_RANGE
+    # The row is there and covers the wire, the cell is empty — or the row states no range at all: not «out of range».
+    assert reason((replace(SYM, awg_to="20"),), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == NO_VALUE
+    assert reason((TerminalRecord(article="B-1", crimp_height="22 AWG: 0,9"),), "B-1", wire_section("UL1007 30AWG")) == NO_VALUE
+    # 0,3 мм² between two rows of the sizes table has no AWG: inside SYM's range, only no line for it.
+    assert reason((SYM,), "SYM-001T-P0.6", row_wire_section({"Сечение, мм2": "0,3"}, SIZES)) == NO_VALUE
+    # A row with neither height nor force for the joint is no norm of it.
+    half = replace(LUG, pull_force_min="16 AWG: 135")
+    assert reason((half,), "НВИ 2,5-4", _wires("НВ4 1,0", "НВ4 1,0")) == NO_VALUE
+    # A maker's norm and a calculated one leave nothing to explain.
+    assert reason((SYM,), "SYM-001T-P0.6", wire_section("UL1007 26AWG")) == ""
+    assert reason((SYM,), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == ""
+
+
+@pytest.mark.parametrize(("name", "label"), [
+    ("ВВГнг(А)-0,66 2x1,5", "1,5 мм² (16 AWG)"), ("ВВГнг 3 х 2,5-0,66 чёрный", "2,5 мм² (14 AWG)"),
+    ("КДВВГ 3х1,0", "1 мм² (18 AWG)"), ("ВВГнг 3×1,5 ХЛ", "1,5 мм² (16 AWG)"),
+    ("КСПЭВ 2х0,50", ""),  # signal marks write the core's diameter there
+    ("U/UTP Cat 5e 4x2x0,52", ""), ("U/UTP 2x2x1,5", ""), ("ШТСПЭн 2х2-А", ""), ("Комби 4x2x0,52 + 2x1,5", ""),
+    ("Экран ВВГнг 2x1,5", ""),  # the braid of the cable, not its core
+    ("Сервопривод покупной", ""), ("", ""),
+])
+def test_a_cable_name_states_its_core_section_only_where_it_can_be_nothing_else(name, label):
+    assert cable_core_section(name, SIZES).label == label
