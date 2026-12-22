@@ -7,7 +7,7 @@
 // на размерной линии (ГОСТ 2.307). Холст 640 px, подписи не мельче 12.
 import { coaxKindTitle } from "./coaxNames";
 import { tubeShort } from "./etkPfScheme";
-import { etkEndLetter, etkEndSide } from "./etkEndLetter";
+import { etkEndLetter, etkEndSideIn } from "./etkEndLetter";
 import {
   BRASS, callouts, coaxFamily, coaxFamilyTitle, coaxGeometryKnown, connectorParts, DIEL, dimension, EDGE, EMPTY_STATE, endGraphics, extensionLine,
   INK, contactKind, JACKET, label, line, METAL, MUTED, partsExtent, partsSvg, rect, stepsOf, THIN, TUBE, type Callout, type CoaxEndState,
@@ -19,10 +19,13 @@ const f = (value: number) => value.toFixed(1);
 /** Стрелка направления действия (не размерная): остриё в (x, y). */
 const actionHead = (x: number, y: number, dir: 1 | -1) => `<path d="M${f(x)},${f(y)} l${9 * dir},-3.5 v7 z" fill="${INK}"/>`;
 
+/** Прежнее чтение стороны конца здесь: «В» или «B» (с учётом регистра) — конец B, остальное — A. */
+const LEGACY_SIDE = { a: /^$/, b: /^(?:В|B)$/ };
+
 /** Название конца в заголовке: «Сторона А — SMA-Male (вилка)»; типа разъёма нет — по артикулу. Сторона — из подписи конца
- *  («A»/«А», «B»/«В»/«Б»), буква — `etkEndLetter` документа (`source` — операция). */
+ *  (с `endLetters` — и «Б»; без ключа — как читалось раньше), буква — `etkEndLetter` документа (`source` — операция). */
 function endCaption(end: Row, source: unknown): string {
-  const side = etkEndLetter(source, etkEndSide(end.side) === "B" ? "B" : "A");
+  const side = etkEndLetter(source, etkEndSideIn(source, end.side, LEGACY_SIDE) === "B" ? "B" : "A");
   return `Сторона ${side} — ${coaxKindTitle(end) || str(end.connector || end.article).trim() || "разъём"}`;
 }
 

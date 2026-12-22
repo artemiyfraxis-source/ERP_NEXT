@@ -36,3 +36,14 @@ export function etkEndSide(value: unknown): "A" | "B" | "" {
   const text = (value == null ? "" : String(value)).trim();
   return /^[AА]$/i.test(text) ? "A" : /^[BВБ]$/i.test(text) ? "B" : "";
 }
+
+/** Как читало подпись стороны место до `endLetters`: «A»/«А» и «B»/«В» без учёта регистра, «Б» — не сторона. */
+export const ETK_LEGACY_SIDE = { a: /^(?:A|А)$/i, b: /^(?:B|В)$/i };
+
+/** Сторона по подписи из данных документа `source`: с `endLetters` — `etkEndSide` (и «Б»); без ключа — ровно как читало это
+ *  место раньше (`legacy`), чтобы выданный документ не изменился даже там, где прежнее чтение спорно. */
+export function etkEndSideIn(source: unknown, value: unknown, legacy: { a: RegExp; b: RegExp } = ETK_LEGACY_SIDE): "A" | "B" | "" {
+  if (etkEndLettersAB(source)) return etkEndSide(value);
+  const text = (value == null ? "" : String(value)).trim();
+  return legacy.a.test(text) ? "A" : legacy.b.test(text) ? "B" : "";
+}

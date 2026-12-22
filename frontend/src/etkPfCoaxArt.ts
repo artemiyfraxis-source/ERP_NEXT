@@ -14,7 +14,7 @@
 // только невидимый контур. Данные — `build_config.coax`, операции документа и маршрут: выданные ЭТК перевыпускать не нужно.
 import { coaxEndNames, coaxKindTitle } from "./coaxNames";
 import { tubeShort } from "./etkPfScheme";
-import { etkEndLetter, etkEndSide } from "./etkEndLetter";
+import { etkEndLetter, etkEndSideIn } from "./etkEndLetter";
 import type { EtkPfGroup } from "./etkRoute";
 
 type Row = Record<string, unknown>;
@@ -491,8 +491,8 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
   // Этикетки M1…: середина — по центру, у А / у В — рядом с разъёмом; расстояния не выдумываются.
   const marks = (extra.marks ?? []).slice(0, 6), tags: Array<[string, string]> = [];
   const slot = (placeName: string, index: number, total: number) => {
-    if (etkEndSide(placeName) === "A") return cableA + 22 + index * 34;
-    if (etkEndSide(placeName) === "B") return cableB - 22 - index * 34;
+    if (etkEndSideIn(extra.letters, placeName) === "A") return cableA + 22 + index * 34;
+    if (etkEndSideIn(extra.letters, placeName) === "B") return cableB - 22 - index * 34;
     return W / 2 + (index - (total - 1) / 2) * 40;
   };
   const groups: Record<string, number> = {};
@@ -503,7 +503,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
     body += `<g data-part="mark" data-tag="${tag}">` + rect(x - 13, x + 13, cy - 7, 14, "#fffef6", INK, 2) +
       (extra.protect ? rect(x - 16, x + 16, cy - 9, 18, "#cfe6ef", "#5f8796", 4, 'fill-opacity=".35" data-part="cover"') : "") +
       label(x, cy + 3.6, tag, 10, 800, INK) + "</g>";
-    const where = etkEndSide(mark.place) === "A" ? `у конца ${letterA}` : etkEndSide(mark.place) === "B" ? `у конца ${letterB}` : "середина";
+    const place = etkEndSideIn(extra.letters, mark.place), where = place === "A" ? `у конца ${letterA}` : place === "B" ? `у конца ${letterB}` : "середина";
     tags.push([tag, `${mark.text} · ${where}`]);
   });
   // Размер L — между лицами разъёмов, выносные линии сплошные тонкие.
@@ -600,8 +600,8 @@ export function assemblyLength(config: Row, name: string): { value: string; note
   return { value: text(value), source, note: source !== "name" && named > 0 && named !== value ? `в названии ${text(named)} мм — сверить с чертежом` : "" };
 }
 
-/** Сторона по подписи в данных: «A»/«А», «B»/«В»/«Б» (документы с `endLetters` пишут «Б»). */
-const sideOf = (value: unknown): Side | "" => etkEndSide(value);
+/** Сторона по подписи в данных: «A»/«А», «B»/«В»; документ `source` с `endLetters` — и «Б». */
+const sideOf = (value: unknown, source: unknown): Side | "" => etkEndSideIn(source, value);
 
 /** Состояние конца `side` после операций документа до `upto` включительно: что смонтировано, гильза, трубка на конце.
  *  Операции без стороны относятся к сторонам своего ПФ (маршрут), ПФ без стороны — к обоим концам. */
@@ -612,7 +612,7 @@ export function coaxEndStateAt(document: Row, side: Side, upto: number, end: Row
   const sidesOfBlock = (position: number): Side[] => {
     const block = blocks.find((item) => Array.isArray(item.ops) && (item.ops as unknown[]).map(Number).includes(position));
     const own = new Set((block ? (block.ops as unknown[]).map(Number) : [position])
-      .map((at) => sideOf(obj(obj(operations[at - 1]).fields).coaxEnd ? obj(obj(obj(operations[at - 1]).fields).coaxEnd).side : ""))
+      .map((at) => sideOf(obj(obj(operations[at - 1]).fields).coaxEnd ? obj(obj(obj(operations[at - 1]).fields).coaxEnd).side : "", document))
       .filter(Boolean) as Side[]);
     return own.size ? [...own] : ["A", "B"];
   };
@@ -623,7 +623,7 @@ export function coaxEndStateAt(document: Row, side: Side, upto: number, end: Row
     if (position > upto) return;
     const fields = obj(operation.fields), type = str(operation.type), code = str(operation.code);
     const own = obj(fields.coaxEnd);
-    const sides = Object.keys(own).length ? [sideOf(own.side) || "A"] : sidesOfBlock(position);
+    const sides = Object.keys(own).length ? [sideOf(own.side, document) || "A"] : sidesOfBlock(position);
     if (!sides.includes(side)) return;
     if (type === "coaxPin" || type === "coaxPinCrimp") state.contact = true;
     if (type === "coaxSupportCrimp") state.support = true;
@@ -670,7 +670,7 @@ export function coaxPfArt(group: EtkPfGroup, operations: Row[], config: Row, doc
         : coaxFinalState(end(index ? "B" : "A"), covers ? "" : tube))) as [CoaxEndState, CoaxEndState] : undefined,
     });
   }
-  const sides = [...new Set(operations.map((operation) => sideOf(obj(obj(operation.fields).coaxEnd).side)).filter(Boolean))] as Side[];
+  const sides = [...new Set(operations.map((operation) => sideOf(obj(obj(operation.fields).coaxEnd).side, config)).filter(Boolean))] as Side[];
   const side: Side = sides[0] ?? (str(operations[operations.length - 1].side) === "B" ? "B" : "A");
   if (types.some((type) => ["coaxHousing", "coaxSolderShield", "coaxCapScrew", "coaxCapCrimp"].includes(type))) {
     const own = end(side), state = coaxEndStateAt(doc, side, upto, own);
@@ -684,7 +684,7 @@ export function coaxPfArt(group: EtkPfGroup, operations: Row[], config: Row, doc
       const parts = obj(obj(operation.fields).coaxParts), code = str(operation.code);
       if (rows(obj(operation.fields).coaxMarks).length || /MARK_LABEL/i.test(code)) {
         marks.forEach((mark, index) => {
-          const place = sideOf(mark.place) || "middle";
+          const place = sideOf(mark.place, config) || "middle";
           items.push({ kind: "mark", place, tag: `M${index + 1}` });
           legend.push([`M${index + 1}`, `${mark.text} · ${place === "A" || place === "B" ? `у конца ${etkEndLetter(config, place)}` : "середина"}`]);
         });

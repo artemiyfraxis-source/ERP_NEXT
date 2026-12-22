@@ -1,27 +1,22 @@
 // Буква конца на листе ЭТК — одна функция (`etkEndLetter`, план ETK end letters, 22.12.2026): документ с `endLetters: "АБ"`
-// пишет концы «А» и «Б» во всех местах листа; документ без ключа — выданный, контролируемый — выглядит байт в байт как на main.
-// @ts-ignore — типы node в проекте не подключены: хеш снимка и выгрузка для сравнения
-import { createHash } from "node:crypto";
-// @ts-ignore — см. выше
-import { writeFileSync } from "node:fs";
-import { cleanup, render } from "@testing-library/react";
+// пишет концы «А» и «Б» во всех местах листа и его печатей. Что документ без ключа рисуется как на main — etkMainReference.test.ts.
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Principal, ProjectTechcard } from "./api";
+import type { Principal } from "./api";
 import { EtkOperationStation } from "./EtkOperationStation";
 import { wireMapModel } from "./EtkHarnessE4";
 import { EtkSheet } from "./ProjectEtk";
-import { etkContactSpecs, etkDrawHarness, etkParams, type EtkTopologyData } from "./etkDraw";
-import { etkBothEnds, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
-import { etkPfArt } from "./etkPfArt";
+import { etkTocGroups } from "./EtkSheetShell";
+import { etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
+import { etkBothEnds, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
+import { coaxPfArt } from "./etkPfCoaxArt";
 import { etkPrintPages } from "./etkPrint";
-import { etkPfGroups, etkRouteOf, type EtkPfOperation } from "./etkRoute";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkSheetModeKey } from "./etkSheetMode";
 import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkStationNumbers } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import { buildTdKitHtml } from "./tdPrintSheets";
-import type { TdPrintModel } from "./tdTypes";
-import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
+import { ETK_REF_TOC_ROUTE, ETK_REF_TOPOLOGY, etkRefCard as card, etkRefDocs, etkRefTdModel as tdModel, etkRefTocItems, etkRefTocTitle, freezeClock, thawClock } from "./test/etkMainRenders";
 import smaFixture from "./fixtures/coaxSmaRg316Rev1.json";
 import wireFixture from "./fixtures/ds1071OpenEndKb2.json";
 import harnessFixture from "./test/etk713k4Built.json";
@@ -32,8 +27,6 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); 
 
 const docOf = (fixture: unknown) => (((fixture as Row).document ?? fixture) as Row);
 const ops = (doc: Row) => doc.operations as Row[];
-const card = (document: Row) => ({ id: "c1", version: 3, project: "999К.9", item_index: "КБ1", product_name: "Демо", status: "Выдана", revision: 2,
-  issued_at: "2026-12-01T10:00:00", updated_at: "2026-12-01T10:00:00", document }) as unknown as ProjectTechcard;
 const viewer: Principal = { user: { id: "u-view", email: "t@x.ru", name: "Сотрудник", department: "" }, roles: [], permissions: { techcards: "view" } } as Principal;
 const quietFetch = () => vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
   new Response(JSON.stringify({ items: [], tasks: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -42,148 +35,9 @@ const quietFetch = () => vi.spyOn(globalThis, "fetch").mockImplementation(async 
 function withLetters(doc: Row): Row {
   const copy = structuredClone(doc);
   copy.build_config = { ...(copy.build_config as Row ?? {}), endLetters: "АБ" };
-  copy.operations = ops(copy).map((operation) => ({ ...operation, endLetters: "АБ" }));
+  copy.operations = (ops(copy) ?? []).map((operation) => ({ ...operation, endLetters: "АБ" }));
   return copy;
 }
-
-/* ── Выданные документы: снимок main ─────────────────────────────────────────────────────────────────────────────── */
-
-/** Идентификаторы React (`useId`) зависят от порядка отрисовки в процессе — не часть вида листа. */
-const plain = (html: string) => html.replace(/«r[0-9a-z]+»|:r[0-9a-z]+:/g, "«r»");
-
-/** Всё, что лист показывает по документу: числа шапки и таблицы, карточка операции у станка, экран «У станка» и «Полный по СТО»
- *  каждой операции, печать листов операций и печать комплекта. */
-function renders(doc: Row): Record<string, string> {
-  const out: Record<string, string> = {};
-  const own = ops(doc);
-  own.forEach((operation, index) => {
-    out[`chips ${index + 1}`] = JSON.stringify(etkHeadChips(operation));
-    out[`numbers ${index + 1}`] = JSON.stringify(etkStationNumbers(operation));
-    out[`params ${index + 1}`] = JSON.stringify(etkParams(operation));
-    const { container, unmount } = render(<EtkOperationStation operation={operation} allOps={own} document={doc} number={index + 1} total={own.length} />);
-    out[`station ${index + 1}`] = plain(container.innerHTML);
-    unmount();
-  });
-  quietFetch();
-  (["station", "full"] as const).forEach((mode) => {
-    if (mode === "full") window.localStorage.setItem(etkSheetModeKey(viewer.user.id), "full");
-    own.forEach((_operation, index) => {
-      const { container, unmount } = render(<EtkSheet card={card(doc)} principal={viewer} focus={{ position: index + 1 }} onChange={() => undefined} />);
-      out[`sheet ${mode} ${index + 1}`] = plain(container.innerHTML);
-      unmount();
-    });
-  });
-  window.localStorage.clear();
-  out["print station"] = plain(etkStationDocumentHtml("Листы", card(doc)));
-  out["print kit"] = plain(buildPrintDocumentHtml("ТК", etkPrintPages(card(doc), [])));
-  return out;
-}
-
-/** Виды, которые кормят вызывающие вне файлов листа (ProjectEtk, etkPrint, etkPfArt, tdPrintSheets): строки
- *  «Комплектующих», схема жгута и плоская схема Э4, рисунки ПФ, лист в окне задания монтажника, комплект ТД (ЕСТД). */
-function callerRenders(doc: Row): Record<string, string> {
-  const out: Record<string, string> = {};
-  const own = ops(doc);
-  own.forEach((operation, index) => {
-    const arts = [...new Set((operation.components as Row[] | undefined ?? []).map((row) => String(row.art ?? "")))];
-    out[`specs ${index + 1}`] = JSON.stringify(arts.map((art) => etkContactSpecs((operation.fields ?? {}) as Row, art, operation)));
-  });
-  out["harness"] = etkDrawHarness(doc.topology as EtkTopologyData | undefined, {}, doc);
-  out["wire map"] = JSON.stringify(wireMapModel(doc.connections, (doc.topology ?? null) as EtkTopologyData | null, {}, doc));
-  etkPfGroups(etkRouteOf(doc), own as unknown as EtkPfOperation[]).forEach((group, index) => {
-    out[`pf art ${index + 1}`] = JSON.stringify(etkPfArt({ group, document: doc, operations: group.ops.map((position) => own[position - 1]).filter(Boolean) }));
-  });
-  quietFetch();
-  own.forEach((_operation, index) => {
-    const { container, unmount } = render(<EtkSheet card={card(doc)} principal={viewer} task taskId="t1" focus={{ position: index + 1 }} onChange={() => undefined} />);
-    out[`sheet task ${index + 1}`] = plain(container.innerHTML);
-    unmount();
-  });
-  out["td kit"] = plain(buildTdKitHtml(tdModel(doc)));
-  return out;
-}
-
-function tdModel(doc: Row): TdPrintModel {
-  const person = (name: string, title = "") => ({ name, title });
-  return {
-    issue: {
-      id: "i1", version: 1, project_card_id: "p", change_no: 0, status: "active", status_label: "действует", etk_revision: 2, current_etk_revision: 2,
-      has_changes: false, sequence_no: 1, org_code: "ФРАК", method_code: "85", litera: "О1",
-      designations: { vtd: "ФРАК.10185.00007", mk: "ФРАК.10185.00007 МК", ke: "ФРАК.10185.00007 КЭ", ok: "ФРАК.10185.00007 ОК", ok_tk: "ФРАК.60102.00007", vm: "ФРАК.10185.00007 ВМ", vo: "ФРАК.10185.00007 ВО" },
-      signatories: { developer: person("Иванов И.И."), checker: person("Петров П.П."), normcontrol: person("Сидоров С.С."), approver: person("Козлов К.К.", "Главный инженер"), agreed_vp: person("", "") },
-      notice_no: "", reason: "", workshop: "Цех электромонтажа", site: "ЦАР",
-      created_at: "2026-10-20T10:00:00", created_by: "x", approved_at: null, annulled_at: null,
-    },
-    card: { ...card(doc), td_ops: {} },
-    sto_sections: {}, changes: [], sto: { designation: "СТО ФРАК-001-2026", revision: "2", title: "Типовые дефекты и критерии приёмки" },
-  } as unknown as TdPrintModel;
-}
-
-const sha = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
-
-/** Отпечаток каждого вида: все операции вида подряд («station 1», «station 2», …) — одна строка, её sha256 (16 знаков). */
-function prints(shown: Record<string, string>): Record<string, string> {
-  const kinds = new Map<string, string[]>();
-  Object.entries(shown).forEach(([key, value]) => {
-    const kind = key.replace(/ \d+$/, "");
-    kinds.set(kind, [...(kinds.get(kind) ?? []), `${key}\n${value}`]);
-  });
-  return Object.fromEntries([...kinds].map(([kind, parts]) => [kind, sha(parts.join("\n\n"))]));
-}
-
-const FIXTURES: Record<string, Row> = { "713К.4": docOf(harnessFixture), "SMA RG316": docOf(smaFixture), "716К коаксиал": docOf(coaxFixture), "ds1071": docOf(wireFixture) };
-
-/* Снимок origin/main a77a806f0 ДО правки (функциями этого файла): разметка 10,7 МБ на четыре документа, поэтому в тесте — её
-   sha256 по видам. Расхождение ищут выгрузкой: ETK_LETTERS_DUMP=<папка> npx vitest run src/etkEndLetters.test.tsx на main и на
-   ветке, затем diff файлов <документ>.raw.json. */
-const MAIN: Record<string, Record<string, string>> = {
-  "713К.4": {
-    chips: "23b1835d9b0d0d04", numbers: "05ae0fce1f3f6413", params: "47c5e060b3f58183", station: "1c4e96bb6d438558",
-    "sheet station": "ff897ac450a40e8b", "sheet full": "e46c0e779bc6f621", "print station": "ff0a770bc3dbb7c4", "print kit": "ffc4ffbc449a5d55",
-  },
-  "SMA RG316": {
-    chips: "695d90d6e23973dd", numbers: "f81f0fab99189438", params: "f0f7d9ff9b6734e3", station: "a18ad92d5bb2bee9",
-    "sheet station": "4301a761903cc71d", "sheet full": "add0eacf0ff27388", "print station": "c965f16142c44291", "print kit": "f61b64ba67dbed0e",
-  },
-  "716К коаксиал": {
-    chips: "f2e7396349cd0cf8", numbers: "b7b0991958b14356", params: "027ac479317e44a8", station: "c71989539c1f91d0",
-    "sheet station": "60572cf2a05cbd45", "sheet full": "58245299352be1f3", "print station": "39fcd4ae4dc017bc", "print kit": "e428904475486d3f",
-  },
-  "ds1071": {
-    chips: "0c068aac88a45448", numbers: "6b08a1ad6340054b", params: "98033784f276d07d", station: "3623d1859a4fd48e",
-    "sheet station": "758bc1084bf9ac6c", "sheet full": "122337f2e7bd383a", "print station": "4da1fb591ba3132f", "print kit": "8a14dea89aeabed0",
-  },
-};
-
-/* Те же документы через виды вызывающих (снимок origin/main 3cd73f151 до их правки, тем же способом). */
-const MAIN_CALLERS: Record<string, Record<string, string>> = {
-  "713К.4": { specs: "8ee36956eaa602be", harness: "8e720a6bcf941190", "wire map": "d35c539472bfb51d", "pf art": "fa5f51fabfb19b41", "sheet task": "1516aac1c02a299f", "td kit": "afcd59a941a197a9" },
-  "SMA RG316": { specs: "ef54e407bf6904bb", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "df674f047ab3e63c", "sheet task": "a24293a7b0023f87", "td kit": "4481426fabb7e50a" },
-  "716К коаксиал": { specs: "12a9e8ce2e1742a7", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "6d73914ce27c5d4f", "sheet task": "bf87e45702cb7c81", "td kit": "96bd6351c63228b1" },
-  "ds1071": { specs: "9d72653381f81193", harness: "c7eacb8ccadb7a65", "wire map": "6e4d25822a602869", "pf art": "38aa129addb4c241", "sheet task": "9dd928e1c6c93ee5", "td kit": "285449b9fa36e2e1" },
-};
-
-describe("документ без endLetters — как на main, байт в байт", () => {
-  it.each(Object.keys(FIXTURES))("%s: экран, оба режима листа, обе печати и числа", (name) => {
-    const shown = renders(FIXTURES[name]);
-    const dump = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.ETK_LETTERS_DUMP;
-    if (dump) {
-      writeFileSync(`${dump}/${name}.json`, JSON.stringify(prints(shown), null, 1));
-      writeFileSync(`${dump}/${name}.raw.json`, JSON.stringify(shown, null, 1));
-    }
-    expect(prints(shown)).toEqual(MAIN[name]);
-  }, 120_000);
-
-  it.each(Object.keys(FIXTURES))("%s: «Комплектующие», схема жгута и Э4, рисунки ПФ, окно задания, комплект ТД", (name) => {
-    const shown = callerRenders(FIXTURES[name]);
-    const dump = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.ETK_LETTERS_DUMP;
-    if (dump) {
-      writeFileSync(`${dump}/${name}.callers.json`, JSON.stringify(prints(shown), null, 1));
-      writeFileSync(`${dump}/${name}.callers.raw.json`, JSON.stringify(shown, null, 1));
-    }
-    expect(prints(shown)).toEqual(MAIN_CALLERS[name]);
-  }, 120_000);
-});
 
 /* ── Документ с endLetters: «А» и «Б» во всех местах ─────────────────────────────────────────────────────────────── */
 
@@ -255,21 +109,37 @@ describe("документ с endLetters «АБ»: одна буква во вс
     expect(set(shown.figure)).toEqual(["А", "Б"]);
   });
 
-  it("печать «У станка» и полный лист: буква конца — только «А»/«Б»", () => {
+  it("печать «У станка»: рисунки, таблицы чисел и шаги, что пишет лист, — ни одной «В» и латиницы как буквы конца", () => {
+    freezeClock();
+    try {
+      // 713К.4 — шаги листа (резка, обжим, лужение) пишет модель листа; у коаксиала шаги — текст сборщика (его задача), здесь
+      // проверяются рисунок и таблица чисел.
+      ([[harness, true], [sma, false]] as const).forEach(([doc, steps]) => {
+        const html = etkStationDocumentHtml("Листы", card(doc)).replace(/<style[\s\S]*?<\/style>/g, "");
+        const host = document.createElement("div");
+        host.innerHTML = html;
+        const figures = [...host.querySelectorAll(".fig")].flatMap((node) => figureLetters(node.innerHTML));
+        const numbers = [...host.querySelectorAll("td")].map((cell) => (cell.textContent ?? "").split(", ")[0])
+          .filter((where) => /^[\p{Lu}](?: и [\p{Lu}])?$/u.test(where)).flatMap((where) => where.split(" и "));
+        const shortSteps = steps ? [...host.querySelectorAll("ol li, .steps li")].flatMap((node) => endLetters(node.textContent ?? "")) : [];
+        const all = [...figures, ...numbers, ...shortSteps].filter((letter) => /^[АБВAB]$/.test(letter));
+        expect(all.filter((letter) => letter !== "А" && letter !== "Б")).toEqual([]);
+        expect(all).toContain("Б");
+      });
+    } finally { thawClock(); }
+  });
+
+  it("лист «Полный по СТО»: рисунок и заголовки сторон в числах — «Б», не «В» (шаги здесь — текст карты из шаблона, его пишет сборщик)", () => {
     quietFetch();
     window.localStorage.setItem(etkSheetModeKey(viewer.user.id), "full");
-    [harness, sma].forEach((doc) => {
-      const html = etkStationDocumentHtml("Листы", card(doc)).replace(/<style[\s\S]*?<\/style>/g, "");
-      const { container, unmount } = render(<EtkSheet card={card(doc)} principal={viewer} focus={{ position: 1 }} onChange={() => undefined} />);
-      const sheet = container.innerHTML;
-      unmount();
-      [html, sheet].forEach((text) => {
-        // Числа и шаги, которые лист пишет сам; тексты карт из шаблонов БД — дело сборщика (T1), они здесь не проверяются.
-        const letters = set(endLetters(text.replace(/<[^>]+>/g, " ")).filter((letter) => /[АБВAB]/.test(letter)));
-        expect(letters).toContain("Б");
-      });
-      expect(set([...html.matchAll(/<td>([АБВ])(?:, [^<]*)?<\/td>/g)].map((match) => match[1]))).not.toContain("В");
-    });
+    const { container, unmount } = render(<EtkSheet card={card(harness)} principal={viewer} focus={{ position: 3 }} onChange={() => undefined} />);
+    const figure = [...container.querySelectorAll(".etk-fig, .etk-st-figure")].flatMap((node) => figureLetters(node.innerHTML));
+    const titles = [...container.querySelectorAll("*")].filter((node) => !node.children.length && /^Сторона [\p{Lu}]$/u.test((node.textContent ?? "").trim()))
+      .map((node) => (node.textContent ?? "").trim().slice(-1));
+    unmount();
+    expect([...figure, ...titles].filter((letter) => letter !== "А" && letter !== "Б")).toEqual([]);
+    expect(figure).toContain("Б");
+    expect(titles).toContain("Б");
   });
 });
 
@@ -292,6 +162,110 @@ describe("документ с endLetters «АБ»: виды вызывающих
     expect(specs(wire).join("\n")).toMatch(/^Конец А · /m);
     expect(specs(docOf(wireFixture)).join("\n")).toMatch(/^Конец A · /m);
     expect(buildPrintDocumentHtml("ТК", etkPrintPages(card(wire), []))).toContain("Конец А · ");
+  });
+});
+
+describe("документ с endLetters «АБ»: редкие места (те же документы, что в эталоне main)", () => {
+  const docs = etkRefDocs();
+
+  it("физическая схема: ссылка на участок «конец Б» в таблице трубок", () => {
+    const keyed = { ...docs["физическая схема"], build_config: { ...(docs["физическая схема"].build_config as Row), endLetters: "АБ" } };
+    const text = (doc: Row) => JSON.stringify([etkTubePlacementRows(doc), etkDocumentConnectionRows(doc)]);
+    expect(text(docs["физическая схема"])).toMatch(/конец В/);
+    expect(text(keyed)).toMatch(/конец Б/);
+    expect(text(keyed)).not.toMatch(/конец В/);
+  });
+
+  it("одинаковые колодки: дальний конец «Ф-4 (сторона Б):4»", () => {
+    const shown = (doc: Row) => {
+      const { container, unmount } = render(<EtkOperationStation operation={ops(doc)[0]} allOps={ops(doc)} document={doc} number={1} total={2} />);
+      const text = container.textContent ?? "";
+      unmount();
+      return text;
+    };
+    expect(shown(docs["одинаковые колодки"])).toContain("Ф-4 (сторона В):4");
+    const keyed = withLetters(docs["одинаковые колодки"]);
+    expect(shown(keyed)).toContain("Ф-4 (сторона Б):4");
+    expect(shown(keyed)).not.toContain("(сторона В)");
+  });
+
+  it("резка коакса без программы разделки (HFM, Amphenol) и с размерами на проверку: строки «Сторона А/Б: размеры от торца …»", () => {
+    const lines = (operation: Row) => [...etkDrawCoax(operation).matchAll(/Сторона ([\p{Lu}]): размеры от торца/gu)].map((match) => match[1]);
+    const cuts = [...ops(docs["отдельные операции"]).filter((operation) => operation.type === "coaxCut"), ops(docs["716К коаксиал"])[0]];
+    expect(cuts.length).toBe(3);
+    cuts.forEach((operation) => {
+      expect(set(lines(operation))).toEqual(["А", "В"]);
+      expect(set(lines({ ...operation, endLetters: "АБ" }))).toEqual(["А", "Б"]);
+    });
+  });
+
+  it("отдельные операции: трубка на ствол «Б: 200 мм», резка коакса под пайку «Б» у торца и «Б: L1», корпус с прижимом «Сторона Б»", () => {
+    const [tube, braid, clamp, sleeve] = ops(docs["отдельные операции"]);
+    const keyed = (operation: Row) => etkFigure({ ...operation, endLetters: "АБ" });
+    expect(etkFigure(tube)).toContain("В: 200 мм");
+    expect(keyed(tube)).toContain("Б: 200 мм");
+    expect(etkFigure(braid)).toMatch(/>В<\/text>/);
+    expect(keyed(braid)).toMatch(/>Б<\/text>/);
+    expect(keyed(braid)).toMatch(/Б: L1/);
+    expect(keyed(braid)).not.toMatch(/>В<\/text>|В: L1/);
+    expect(etkFigure(clamp)).toContain("Сторона В");
+    expect(keyed(clamp)).toContain("Сторона Б");
+    expect(keyed(sleeve)).toContain("Сторона Б — ");
+    expect(keyed(sleeve)).not.toContain("Сторона В");
+  });
+
+  it("оглавление: одноимённые операции «(сторона Б)»", () => {
+    const titles = (items: Row[]) => etkTocGroups(ETK_REF_TOC_ROUTE as Parameters<typeof etkTocGroups>[0], items as Array<{ position?: number; side?: unknown }>, etkRefTocTitle)
+      .flatMap((group) => group.items.map((item) => item.title));
+    expect(titles(etkRefTocItems())).toContain("Пайка разъёма X1…X10 — TS-1 (сторона В)");
+    expect(titles(etkRefTocItems().map((item) => ({ ...item, endLetters: "АБ" })))).toEqual(["Пайка разъёма X1…X10 — TS-1 (сторона А)", "Пайка разъёма X1…X10 — TS-1 (сторона Б)", "Резка"]);
+  });
+
+  it("схема Э4 по топологии: «сторона Б» у разъёма документа с ключом", () => {
+    const subs = (source: unknown) => JSON.stringify(wireMapModel([], ETK_REF_TOPOLOGY as unknown as EtkTopologyData, {}, source));
+    expect(subs({})).toContain("сторона В");
+    expect(subs({ build_config: { endLetters: "АБ" } })).toContain("сторона Б");
+    expect(subs({ build_config: { endLetters: "АБ" } })).not.toContain("сторона В");
+  });
+
+  it("окно «Править операцию»: строка контакта в «Комплектующих» — «Конец А» кириллицей", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const technologist = { user: { id: "u-edit", email: "e@x.ru", name: "Орлова", department: "ТО" }, roles: ["tech_lead"], permissions: { techcards: "edit", erptctpl: "edit" } } as unknown as Principal;
+    const doc = withLetters(docOf(wireFixture));
+    const at = ops(doc).findIndex((operation) => ((operation.components as Row[] | undefined) ?? []).some((row) => etkContactSpecs((operation.fields ?? {}) as Row, row.art).length));
+    expect(at).toBeGreaterThanOrEqual(0);
+    render(<EtkSheet card={card(doc)} principal={technologist} focus={{ position: at + 1 }} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
+    const specs = [...document.querySelectorAll(".etk-spec")].map((node) => node.textContent ?? "");
+    expect(specs.some((text) => text.startsWith("Конец А · "))).toBe(true);
+    expect(specs.some((text) => /^Конец [AB] /.test(text))).toBe(false);
+  });
+});
+
+describe("документ без ключа: подпись стороны в данных читается, как на main", () => {
+  const smaOps = ops(docOf(smaFixture));
+  const parts = smaOps.find((operation) => operation.type === "coaxInsTut" && (((operation.fields as Row).coaxParts as Row | undefined)?.ends)) as Row;
+  const withSide = (operation: Row, side: string): Row => {
+    const own = (operation.fields as Row).coaxParts as Row;
+    return { ...operation, fields: { ...(operation.fields as Row), coaxParts: { ...own, ends: (own.ends as Row[]).map((item, index) => (index ? { ...item, side } : item)) } } };
+  };
+
+  it("надеть детали: конец с подписью «Б», «б», «в», «b» — на main это «Сторона А»; так и остаётся. С ключом «Б» — конец Б", () => {
+    ["Б", "б", "в", "b"].forEach((side) => {
+      const old = etkFigure(withSide(parts, side));
+      expect(old, side).not.toMatch(/Сторона [БВ] — /);
+    });
+    expect(etkFigure({ ...withSide(parts, "Б"), endLetters: "АБ" })).toContain("Сторона Б — ");
+  });
+
+  it("рисунок ПФ коакса: метка «у конца Б» в старом документе — «середина», как на main; с ключом — у конца Б", () => {
+    expect([etkEndSideIn({}, "Б"), etkEndSideIn({}, "в"), etkEndSideIn({ endLetters: "АБ" }, "Б"), etkEndSideIn({ build_config: { endLetters: "АБ" } }, "б")]).toEqual(["", "B", "B", "B"]);
+    const config = docOf(smaFixture).build_config as Row, coax = (config.coax ?? {}) as Row;
+    const marked = (letters: boolean) => ({ ...config, ...(letters ? { endLetters: "АБ" } : {}), coax: { ...coax, marks: [{ text: "M-1", place: "Б" }] } });
+    const finalGroup = { key: "f", name: "Изделие", ops: [1], final: true } as unknown as Parameters<typeof coaxPfArt>[0];
+    const art = (letters: boolean) => coaxPfArt(finalGroup, [smaOps[0]], marked(letters)) ?? "";
+    expect(art(false)).toContain("M-1 · середина");
+    expect(art(true)).toContain("M-1 · у конца Б");
   });
 });
 
