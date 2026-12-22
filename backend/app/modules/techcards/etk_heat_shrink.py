@@ -304,6 +304,13 @@ def _instruction(requirements: list[Mapping[str, Any]]) -> str:
     return "Температура усадки материала: " + "; ".join(requirement_text(item) for item in requirements) + "." + MODE_NOTE
 
 
+def is_requirement_step(text: object, tolerance: object) -> bool:
+    """A template step the material requirement takes the place of: the placeholder, or the known legacy default."""
+    old = str(text or "")
+    default_tolerance = bool(re.fullmatch(r"150\s*°\s*[CС]", str(tolerance or "").strip()))
+    return PLACEHOLDER in old or default_tolerance and (old == LEGACY_STEP or "правило цеха: на усадке 150 °C" in old)
+
+
 def apply_requirement_steps(operation: dict[str, Any]) -> None:
     """Replace only the material placeholder or the known legacy default, preserving approved programs."""
     requirements = (operation.get("fields") or {}).get("shrinkRequirements")
@@ -312,9 +319,7 @@ def apply_requirement_steps(operation: dict[str, Any]) -> None:
     text = _instruction(requirements)
     for step in operation["card"].get("steps") or []:
         old = str(step.get("text") or "")
-        default_tolerance = bool(re.fullmatch(r"150\s*°\s*[CС]", str(step.get("tolerance") or "").strip()))
-        legacy = default_tolerance and (old == LEGACY_STEP or "правило цеха: на усадке 150 °C" in old)
-        if step.get("material_requirement") or PLACEHOLDER in old or legacy:
+        if step.get("material_requirement") or is_requirement_step(old, step.get("tolerance")):
             if "правило цеха: на усадке 150 °C" in old:
                 step["material_action"] = "Усадить равномерным прогревом термовоздушной станцией. "
             step.update(text=step.get("material_action", "") + text,
