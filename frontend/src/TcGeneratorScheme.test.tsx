@@ -86,7 +86,7 @@ it("«Межплатная» I-DS1071 ↔ PHR-4: E4 tables for both connectors, 
   await screen.findByLabelText("Контакты А1: НВ4 0,2 красный");
   // Оба корпуса известны — провода встали пин-в-пин сами.
   await waitFor(() => expect(lines()).toHaveLength(4));
-  expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·3", "А1·4→Б1·4"]);
+  expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·3", "А1·4→В1·4"]);
   const a1 = table("А1");
   expect(a1).toHaveTextContent("XS1");
   for (const head of ["Цвет", "Сечение", "Марка", "Терминал", "Конт."]) expect(a1).toHaveTextContent(head);
@@ -97,7 +97,7 @@ it("«Межплатная» I-DS1071 ↔ PHR-4: E4 tables for both connectors, 
   // Перекрёст на торце: зелёный — с В1·4 на В1·3 (через руку) — линия сразу идёт на новый контакт.
   fireEvent.click(cell("В1", 4));
   fireEvent.click(cell("В1", 3));
-  expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·4", "А1·4→Б1·3"]);
+  expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·4", "А1·4→В1·3"]);
   expect(row("В1", 3)).toHaveAttribute("data-wires", "4");
   // Снять провод с контакта — линия к нему пропадает, остаётся «не задан» от другого конца.
   fireEvent.click(cell("В1", 1));
@@ -107,7 +107,7 @@ it("«Межплатная» I-DS1071 ↔ PHR-4: E4 tables for both connectors, 
   // Поставить его обратно с палитры — линия снова с контакта на контакт.
   fireEvent.click(chip(/^1\s*НВ4 0,2 красный/));
   fireEvent.click(cell("В1", 1));
-  expect(lines()).toContain("А1·1→Б1·1");
+  expect(lines()).toContain("А1·1→В1·1");
 
   // Свивка красного с чёрным: их линии свиты, подпись «свитая пара».
   const twist = screen.getByRole("switch", { name: /Свивка/ });
@@ -133,10 +133,10 @@ it("a multicore cable with a shield: cores in their colours, the shield on its o
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
   expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("4");
   // Оба корпуса известны — жилы встали пин-в-пин сами; экран ещё не на контакте.
-  await waitFor(() => expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·3", "А1·4→Б1·4"]));
+  await waitFor(() => expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·3", "А1·4→В1·4"]));
   fireEvent.change(screen.getByLabelText("Контакты А1: LiYCY 4x0,25"), { target: { value: "1-5" } });
   fireEvent.change(screen.getByLabelText("Контакты В1: LiYCY 4x0,25"), { target: { value: "1-5" } });
-  await waitFor(() => expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·3", "А1·4→Б1·4", "А1·5→Б1·5"]));
+  await waitFor(() => expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·3", "А1·4→В1·4", "А1·5→В1·5"]));
   // Жилы — цветами из БД.ПРОВ, экран — пятым контактом, без сечения.
   expect(row("А1", 2)).toHaveAttribute("data-wires", "1.2");
   expect(row("А1", 2).querySelector(".pin-links-swatch")!.getAttribute("fill")).not.toBe(row("А1", 1).querySelector(".pin-links-swatch")!.getAttribute("fill"));
@@ -175,13 +175,13 @@ it("«Сложная сборка»: three connectors on A, two on B — every t
   place(/^1\s*НВ4 0,2 красный/, "А1", 1); place(/^1\s*НВ4 0,2 красный/, "В1", 1);
   place(/^2\s*НВ4 0,2 черный/, "А2", 1); place(/^2\s*НВ4 0,2 черный/, "В1", 2);
   place(/^3\s*НВ4 0,2 белый/, "А3", 1); place(/^3\s*НВ4 0,2 белый/, "В2", 1);
-  expect(lines()).toEqual(["А1·1→Б1·1", "А2·1→Б1·2", "А3·1→Б2·1"]);
+  expect(lines()).toEqual(["А1·1→В1·1", "А2·1→В1·2", "А3·1→В2·1"]);
   expect([...scheme().querySelectorAll(".pin-links-table")].map((t) => t.getAttribute("data-end"))).toEqual(["А1", "А2", "А3", "В1", "В2"]);
   // Ответвление красного с А1·1 на В2·2 — сростком: вторая линия того же провода.
   fireEvent.click(cell("А1", 1));
   fireEvent.click(cell("В2", 2));
   fireEvent.click(within(screen.getByRole("group", { name: "Ответвление" })).getByRole("button", { name: "Добавить ответвление" }));
-  await waitFor(() => expect(lines()).toContain("А1·1→Б2·2"));
+  await waitFor(() => expect(lines()).toContain("А1·1→В2·2"));
   expect(row("В2", 2)).toHaveAttribute("data-wires");
 });
 
@@ -210,7 +210,7 @@ it("double crimp: a second wire into an occupied contact — one terminal less, 
   // Схема связей: оба провода в строке контакта и две линии в него.
   expect(row("В1", 1)).toHaveAttribute("data-wires", "1 2");
   expect(row("В1", 1)).toHaveTextContent("НВ4 0,2 красный + НВ4 0,2 черный");
-  expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·1", "А1·3→Б1·3", "А1·4→Б1·4"]);
+  expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·1", "А1·3→В1·3", "А1·4→В1·4"]);
 
   // Щелчок по контакту с двойным обжимом — «Убрать второй провод»: чёрный снят с В1, всё как было.
   fireEvent.click(cell("В1", 1));
@@ -264,14 +264,14 @@ it("the link scheme is driven by the mouse: click, drag and right-click on the t
   // Щелчок по строкам таблицы работает как по гнёздам торца: В1·4 → В1·3 меняет провода местами.
   fireEvent.click(row("В1", 4));
   fireEvent.click(row("В1", 3));
-  expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·4", "А1·4→Б1·3"]);
+  expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·4", "А1·4→В1·3"]);
   // Перетаскивание занятой строки на другую строку той же таблицы — то же самое, обратно.
   const target = row("В1", 4);
   (document as unknown as { elementFromPoint: () => Element }).elementFromPoint = () => target;
   fireEvent.pointerDown(row("В1", 3), { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
   fireEvent.pointerMove(window, { clientX: 40, clientY: 40, pointerId: 1 });
   fireEvent.pointerUp(window, { clientX: 40, clientY: 40, pointerId: 1 });
-  await waitFor(() => expect(lines()).toEqual(["А1·1→Б1·1", "А1·2→Б1·2", "А1·3→Б1·3", "А1·4→Б1·4"]));
+  await waitFor(() => expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·3", "А1·4→В1·4"]));
   // Правый щелчок по занятой строке снимает провод; × в строке делает то же.
   fireEvent.contextMenu(row("В1", 1));
   expect(row("В1", 1)).not.toHaveAttribute("data-wires");

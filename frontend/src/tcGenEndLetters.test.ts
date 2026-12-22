@@ -13,6 +13,7 @@ import { laceDefault_, laceEnds_ } from "./tcGenTrunk";
 import { planFromGenerator } from "./generatorToHarness";
 import { rulesFromConfig } from "./genConfigRestore";
 import { genParams } from "./manualLogic";
+import { pinoutScheme } from "./PinoutLinks";
 import { pinoutEnds, pinoutRecord, pinUnits } from "./pinoutCheck";
 import { genCards, schemeArt } from "./routeCards";
 import { deriveRoute, type RouteOp } from "./routeLogic";
@@ -557,6 +558,26 @@ describe("имя конца «Б1» — везде, где его читают; 
     expect(ends.map((e) => e.key)).toEqual(pinoutEnds(old.gen, old.S).map((e) => e.key));
     ends.forEach((e) => { expect(e.key).toMatch(/^[АВ]\d+$/); expect(e.name).toBe(e.key.replace("В", "Б")); });
     pinoutEnds(old.gen, old.S).forEach((e) => expect(e.name).toBe(e.key));
+  });
+
+  it("схема связей формы получает имя «Б<n>» рядом с ключом «В<n>»; по правилам 6 имени нет — печатается ключ", () => {
+    const [old, now] = gens("pick").map(({ gen, S }) => pinoutScheme(pinoutEnds(gen, S), pinUnits(gen, S), {}, {}).connectors as Array<{ key: string; name?: string; side: string }>);
+    expect(now.map((c) => c.key)).toEqual(old.map((c) => c.key));
+    now.filter((c) => c.side === "B").forEach((c) => { expect(c.key).toMatch(/^В\d+$/); expect(c.name).toBe(c.key.replace("В", "Б")); });
+    old.forEach((c) => expect(c).not.toHaveProperty("name"));
+  });
+
+  it("подпись разъёма, скопированная в сборку без обозначения по чертежу (партия обжима, «× N», таблица концов), — имена, не ключи", () => {
+    const labelsAt = (rules: number) => FORMS.flatMap(({ build }) => {
+      const { D, S } = build();
+      const cfg = makeGen(D, { ...at(S, rules), endpoints: S.endpoints.map((e) => ({ ...e, label: "" })) }).buildConfig() as { ops?: Array<{ ep?: { label?: string }; groupEnds?: Array<{ label?: string; other?: string }> }> };
+      return (cfg.ops || []).flatMap((op) => [op.ep?.label || "", ...(op.groupEnds || []).flatMap((r) => [r.label || "", r.other || ""])]).filter(Boolean);
+    });
+    const [old, now] = [labelsAt(6), labelsAt(7)];
+    expect(old.some((l) => /^В\d+(, В\d+)+$/.test(l))).toBe(true);
+    expect(now.some((l) => /^Б\d+(, Б\d+)+$/.test(l))).toBe(true);
+    expect(now.filter((l) => /(?<![\p{L}\d])В\d/u.test(l))).toEqual([]);
+    expect(now).toEqual(old.map(toAB));
   });
 
   it("схема ПФ формы: провода «А1:1 → Б1:1», торцы «Б1 · …», стадии «Сторона Б»; по правилам 6 — как было", () => {

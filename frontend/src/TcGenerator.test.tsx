@@ -83,7 +83,7 @@ it("pairs the pin lists of both ends in order and shows the crossover under the 
   expect(links.querySelectorAll("b")).toHaveLength(0);
   expect(links.querySelector(".pin-routes")).toBeNull();
   const svg = within(links).getByRole("img", { name: "Провода с контакта на контакт, сростки и хвосты" });
-  expect([...svg.querySelectorAll(".pin-links-line")].map((l) => `${l.getAttribute("data-a")}→${l.getAttribute("data-b")}`)).toEqual(["А1·1→Б1·2", "А1·2→Б1·1"]);
+  expect([...svg.querySelectorAll(".pin-links-line")].map((l) => `${l.getAttribute("data-a")}→${l.getAttribute("data-b")}`)).toEqual(["А1·1→В1·2", "А1·2→В1·1"]);
 });
 
 it("adds a missing coax connector to БД.КОАКС through the references record", async () => {
