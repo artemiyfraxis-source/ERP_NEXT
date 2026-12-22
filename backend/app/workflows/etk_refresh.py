@@ -643,8 +643,9 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     if not same_key and not plan:
         return result  # nothing a card reads changes
     if same_key and record.tab in TERMINAL_TABS:
-        own = TerminalRecord.from_fields(record.fields)
-        result["pull"] = bool(own.pull_force_min.strip() or own.crimp_height.strip())
+        # with no active twin the archived rows of the key join or leave the read ones together with it
+        moved = [TerminalRecord.from_fields(item.fields) for item in ([record] if twins else [record, *same_key])]
+        result["pull"] = any(item.pull_force_min.strip() or item.crimp_height.strip() for item in moved)
     if techcards_factory is None:
         return {**result, "failed": True}
     after = shelved - {record_id} if returning else shelved | {record_id}

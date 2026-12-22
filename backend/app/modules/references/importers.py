@@ -53,7 +53,7 @@ from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID
 
 from app.shared.bulk_import import (
-    DUPLICATE_REASON, MAX_IMPORT_ROWS, ImportRateLimiter, ImportRefusal, ImportReport as RowsReport, ImportRowIn,
+    AUDIT_KEYS_MAX, DUPLICATE_REASON, MAX_IMPORT_ROWS, ImportRateLimiter, ImportRefusal, ImportReport as RowsReport, ImportRowIn,
     ImportTable, ImportTooLarge, RowRefused, clean_value,
     STALE_REASON, row_key, run_import,
 )
@@ -62,7 +62,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
-    archived_record_reasons, hold_load, hold_records, row_savepoint,
+    archived_record_reasons, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -391,6 +391,7 @@ class ImportReport:
     rows_matched: int = 0
     hookups_created: int = 0
     hookups_updated: int = 0
+    archived_rows: list[str] = field(default_factory=list)  # archived colours the mark's cells went to
 
     @property
     def changed(self) -> int:
@@ -408,7 +409,8 @@ class ImportReport:
                 "updated": [{"key": item["key"], "changes": dict(item["changes"])} for item in self.updated],
                 "unchanged": self.unchanged, "refused": [dict(item) for item in self.refused],
                 "moved_out_of_montage": list(self.moved_out_of_montage), "gauges_added": list(self.gauges_added),
-                "gauge_mismatches": list(self.gauge_mismatches), "counts": self.counts()}
+                "gauge_mismatches": list(self.gauge_mismatches), "counts": self.counts(),
+                **({"archived_rows": list(self.archived_rows)} if self.archived_rows else {})}
 
     def changes_of(self, key: str) -> dict:
         entry = next((item for item in self.updated if item["key"] == key), None)
@@ -627,7 +629,7 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
                 done: set[str] = set()
                 for record in matched:
                     cells = _update(record, series, size, gauge, by_id, hookups, overrides, done, uow, now, report)
-                    _archived_colours_follow(record, cells, resting, uow)
+                    _archived_colours_follow(record, cells, resting, uow, report)
                 marks: dict[str, list[UUID]] = {}
                 for record in matched:
                     if record.cable_kind == CableKind.WIRE.value:
@@ -685,7 +687,7 @@ def _update(record: TechOperationRecord, series: SeedSeries, size: SeedSize, gau
 
 
 def _archived_colours_follow(record: TechOperationRecord, cells: Mapping[str, str],
-                             resting: dict[UUID, TechOperationRecord], uow: UnitOfWork) -> None:
+                             resting: dict[UUID, TechOperationRecord], uow: UnitOfWork, report: ImportReport) -> None:
     """The mark's cells the file has just written into an active colour go to its archived colours too (`resting`, kept
     up to date): no row of the file can write them, and a card that names one still reads it."""
     shared = {name: value for name, value in cells.items() if name not in WIRE_ROW_OWN}
@@ -698,6 +700,9 @@ def _archived_colours_follow(record: TechOperationRecord, cells: Mapping[str, st
         moved = replace(row, fields={**row.fields, **shared}, edited_in_erp=True)
         resting[row.id] = replace(moved, normalized_search=_search_text(moved))
         uow.tech_operations.save(resting[row.id])
+        name = row_name(row)
+        if name not in report.archived_rows:
+            report.archived_rows.append(name)
 
 
 def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping, uow: UnitOfWork, now: datetime,
@@ -835,7 +840,9 @@ class _Target:
 
     def audit(self, event: AuditEvent) -> None:
         self.flush()
-        self.uow.audit.add(replace(event, details={**event.details, "source": self.source}))
+        archived = list((getattr(self.uow.tech_operations, "archived_written", None) or {}).values())
+        self.uow.audit.add(replace(event, details={**event.details, "source": self.source,
+                                                   **({"archived_rows": archived[:AUDIT_KEYS_MAX]} if archived else {})}))
 
     def commit(self) -> None:
         self.uow.commit()
@@ -1146,16 +1153,22 @@ class _TechTarget(_Target):
                 found[key] = self._current(record)
         return found
 
-    def begin(self, changes: Mapping[str, Sequence[str]]) -> None:
+    def begin(self, changes: Mapping[str, Sequence[str]], new: Mapping[str, Mapping[str, Any]]) -> None:
         """Before the first write: the rows the load will write, held in one statement (`hold_load`; a dry run and SQLite
-        hold nothing). What was committed while it waited is read again, once: a record archived meanwhile is refused, a
-        cell somebody else has just changed is not overwritten, and every loaded key is looked up again — a row renamed
-        away from it is not written, a row that has it now gets no second one."""
-        if not changes:
+        hold nothing), then the identities of the rows it adds (`new`, `lock_new_identities`). What was committed while it
+        waited is read again, once: a record archived meanwhile is refused, a cell somebody else has just changed is not
+        overwritten, and every loaded key is looked up again — a row renamed away from it is not written, a row that has
+        it now gets no second one."""
+        if not changes and not new:
             return
-        hold_load(self.uow, self.records, [self.matched[key].id for key in changes])
+        coax = self.table.tab == TechOperationTab.COAX
+        hold_load(self.uow, self.records, [self.matched[key].id for key in changes],
+                  articles=[str(row.get("coaxArticle") or "") for row in new.values()] if coax else ())
         if not getattr(self.uow.tech_operations, "locks", False):
             return
+        if new:
+            self.uow.tech_operations.wait_briefly()
+            lock_new_identities(self.uow, self.table.tab, new.values())
         self.shelved = archived_record_reasons(self.uow)
         fresh = {record.id: record for record in self.uow.tech_operations.list(tab=self.table.tabs, query="", limit=100_000)}
         index = self._indexed(list(fresh.values()))
@@ -1325,6 +1338,7 @@ class _TechTarget(_Target):
         try:  # the equipment links refuse before writing (a supporting unit as the machine of an operation)
             self.uow.tech_operations.save(record)
             _join_group(record, self.uow)
+            _archived_follow_load(None, record, self.shelved, self.now, self.uow)
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         self.created |= forms
@@ -1382,7 +1396,7 @@ class _TechTarget(_Target):
         try:  # the mark's cells go to its other colours, the connector's — to the archived rows of its article
             if self.table.cables:
                 _same_wire_mark(record, updated, self.now, self.uow)
-            _archived_follow_load(record, updated, self.shelved, self.now, self.uow)
+            _archived_follow_load(record.fields, updated, self.shelved, self.now, self.uow)
         except (ReferenceValidationError, StaleRecordError) as error:
             raise RowRefused(str(error)) from error
 
@@ -1623,6 +1637,7 @@ def import_rows(table: str, uow: UnitOfWork, rows: Sequence[ImportRowIn], actor:
     name_refusals, source_numbers = [], []
     with uow:
         uow.tech_operations.locking = not dry_run
+        uow.tech_operations.archived_written = {}
         if table in TECH_TABLES:
             spec = TECH_TABLES[table]
             if spec.tab in EQUIPMENT_TABS:
@@ -1667,6 +1682,7 @@ def import_rows(table: str, uow: UnitOfWork, rows: Sequence[ImportRowIn], actor:
                     if 0 <= index < len(rows) and not rows[index].fields.get("equipmentKey"):
                         refusal.key = f"#{source_numbers[index]}"
             report.refused[:0] = name_refusals
+        report.archived_rows = list(uow.tech_operations.archived_written.values())
         return report
 
 

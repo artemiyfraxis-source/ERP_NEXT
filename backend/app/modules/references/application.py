@@ -64,6 +64,7 @@ class TechOperationRepository(Protocol):
     def delete(self, record_id: UUID) -> None: ...
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
+    def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
     def metadata(self) -> dict | None: ...
 
@@ -517,15 +518,18 @@ def hold_group(record: TechOperationRecord, uow, edits: Sequence[FieldEdit] = ()
     hold_records(uow, {record.id, *(other.id for other in others if _group_key(other) in keys)})
 
 
-def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: Iterable[str] = ()) -> None:
+def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: Iterable[str] = (),
+              articles: Iterable[str] = ()) -> None:
     """A load, before its first write: every row it will write — the changed rows (`record_ids`) and those they follow to —
     in ONE statement, over the rows of the base it has already read (`records`, the archived among them). The marks /
     articles found are kept for the load (`load_groups`), so a row does not read the whole base again for its siblings.
-    `marks` — the marks of the монтажные wires the load adds: a new colour writes the mark's structure into the others."""
+    `marks` — the marks of the монтажные wires the load adds: a new colour writes the mark's structure into the others.
+    `articles` — the articles of the БД.КОАКС rows it adds: an archived row of the article may follow a new one."""
     wanted = set(record_ids)
     groups: dict[tuple[str, str], set[UUID]] = {
         key: set() for record in records if record.id in wanted and (key := _group_key(record)) is not None}
     groups.update({("wire", key): set() for mark in marks if (key := cable_key(mark))})
+    groups.update({("coax", key): set() for article in articles if (key := _coax_article({"coaxArticle": article}))})
     if not wanted and not groups:
         return
     for record in records:
@@ -534,6 +538,30 @@ def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: It
     hold_records(uow, wanted.union(*groups.values()))
     uow.tech_operations.load_held = frozenset(wanted)
     uow.tech_operations.load_groups = groups
+
+
+def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
+    """A load, after its rows are held and before the base is read again: the identities of the rows it adds, all at once in
+    one order — two loads of one new key, or a load and «Сохранить запись», come one after the other and the second sees
+    the first one's row. The same locks one new record takes (`_check_unique`, a монтажный wire's mark)."""
+    keys = {cable_key(str(row.get(MARK_FIELD) or "")) for row in rows} if tab in CABLE_TABS else \
+        {key for row in rows for key, _words in _identities(tab, row)}
+    if keys := sorted(keys - {""}):
+        uow.tech_operations.lock_identities(family_root(tab).value, keys)
+
+
+def row_name(record: TechOperationRecord) -> str:
+    """A row of a mark / an article in one line: the mark and its colour, the connector and its cable."""
+    names = (cable_mark(record), record.fields.get(WIRE_COLOR_FIELD)) if record.tab in CABLE_TABS else \
+        (record.fields.get("coaxArticle") or record.fields.get("Артикул"), record.fields.get("coaxWire") or record.fields.get("Провод"))
+    return " · ".join(text for name in names if (text := str(name or "").strip()))
+
+
+def _note_archived(record: TechOperationRecord, uow) -> None:
+    """The archived rows a load wrote along with the rows of its file, for its report (`archived_written`, set by a load)."""
+    written = getattr(uow.tech_operations, "archived_written", None)
+    if written is not None and record.id in archive_of(uow):
+        written[record.id] = row_name(record)
 
 
 def _join_group(record: TechOperationRecord, uow) -> None:
@@ -558,8 +586,16 @@ def row_savepoint(uow: UnitOfWork) -> Iterator[None]:
         # pysqlite opens its transaction only at the first write: a SAVEPOINT before it would be the transaction
         # itself, and its RELEASE a commit — a dry run would write. Open it first (preview.db and the tests are SQLite).
         connection.exec_driver_sql("BEGIN")
-    with session.begin_nested():
-        yield
+    written = getattr(uow.tech_operations, "archived_written", None)
+    before = dict(written or {})
+    try:
+        with session.begin_nested():
+            yield
+    except BaseException:
+        if written is not None:  # undone with the row: not in the report either
+            written.clear()
+            written.update(before)
+        raise
 
 
 def _without_empty_cable_columns(tab: TechOperationTab, fields: dict[str, str]) -> dict[str, str]:
@@ -662,7 +698,11 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
         _check_wire_row(updated.fields, uow, record.id)
     uow.tech_operations.save(updated)
     _join_group(updated, uow)
-    if record.tab in CABLE_TABS and edited & {MARK_FIELD, *MIRRORED_FIELDS}:
+    if not primary:
+        _note_archived(updated, uow)
+    if siblings and record.tab in CABLE_TABS and edited & {MARK_FIELD, *MIRRORED_FIELDS}:
+        # the row the person edits moves the mark's structure; a colour that follows it has cells of its own that may
+        # differ (an archived one) — they are not the structure's
         _follow_wire_edit(uow, record, updated, edited, now)
     if siblings:
         _same_wire_mark(record, updated, now, uow)
@@ -726,6 +766,13 @@ COAX_ROW_OWN = frozenset({"Артикул", "coaxArticle", "Провод", "coax
                           "Примечание", "Источник данных"})
 
 
+def is_pair_cell(tab: TechOperationTab, name: object) -> bool:
+    """«HEX обжима, мм» of a БД.КОАКС row: the die of the ferrule on THIS cable (S-111F: RG-58 — 5,41, RG-174 — other), so
+    neither a load nor «Вернуть из архива» carries it to the row of another cable. An edit of the cell in the form still
+    writes the article's rows, as before the archive."""
+    return tab == TechOperationTab.COAX and str(name or "").strip().casefold().startswith("hex")
+
+
 def _coax_article(fields: Mapping[str, str]) -> str:
     return " ".join(str(fields.get("coaxArticle") or fields.get("Артикул") or "").casefold().split())
 
@@ -742,46 +789,53 @@ def article_siblings(record: TechOperationRecord, uow: UnitOfWork) -> list[TechO
     return [other for other in rows if other.id != record.id and _coax_article(other.fields) == article]
 
 
-def _archived_follow_load(before: TechOperationRecord, updated: TechOperationRecord, archived, now: datetime,
+def _write_property(updated: TechOperationRecord, sibling: TechOperationRecord, names: Iterable[str], known: set[str],
+                    now: datetime, uow: UnitOfWork) -> bool:
+    """The connector's cells `names` of `updated` into another row of its article, the way a cell is written."""
+    follow = tuple(FieldEdit(name, sibling.fields.get(name, ""), updated.fields.get(name, "")) for name in names
+                   if (name in sibling.fields or name in known) and sibling.fields.get(name, "") != updated.fields.get(name, ""))
+    if follow:
+        _edit_in(sibling.id, follow, now, uow, primary=False)
+    return bool(follow)
+
+
+def _archived_follow_load(before: Mapping[str, str] | None, updated: TechOperationRecord, archived, now: datetime,
                           uow: UnitOfWork) -> int:
-    """A loaded БД.КОАКС row (API, Excel). A load writes the rows its file names and nothing else — the active rows of
-    the article are the file's business. An archived one can be named by no file, and the ETK build, the worst КСВ and
-    the depth «all rows agree» still read it: it takes each written property all the active rows of the article now
-    agree on. While they differ («HEX обжима» by cable) it stays as it is. Returns the rows written."""
-    names = [name for name, value in updated.fields.items()
-             if name not in COAX_ROW_OWN and before.fields.get(name, "") != value]
-    if updated.tab != TechOperationTab.COAX or not archived or not names \
-            or _coax_article(before.fields) != _coax_article(updated.fields):
+    """A БД.КОАКС row written alone: a load (API, Excel) writes the rows its file names, a new row is one row
+    (`before` None). The other ACTIVE rows of the article are not touched, as before the archive. An archived one no file
+    can name, and the ETK build, the worst КСВ and the depth «all rows agree» still read it: its cell takes the written
+    value once no active row of the article holds the archived cell's own value — the readers then see only values active
+    rows hold. The cable pair's own cells (`is_pair_cell`) never. Returns the rows written."""
+    article = _coax_article(updated.fields)
+    if updated.tab != TechOperationTab.COAX or not archived or not article:
+        return 0
+    if before is not None and _coax_article(before) != article:
+        return 0
+    in_load = (getattr(uow.tech_operations, "load_groups", None) or {}).get(("coax", article))
+    if in_load is not None and not any(item in archived for item in in_load):
+        return 0  # nothing of the article is archived: no row is read again
+    names = [name for name, value in updated.fields.items() if name not in COAX_ROW_OWN
+             and not is_pair_cell(updated.tab, name) and (before or {}).get(name, "") != value]
+    if not names:
         return 0
     others = article_siblings(updated, uow)
-    if not any(other.id in archived for other in others):
-        return 0
-    agreed = tuple(FieldEdit(name, "", updated.fields[name]) for name in names if all(
-        other.fields.get(name, "") == updated.fields[name] for other in others if other.id not in archived))
-    return _same_article(updated, agreed, now, uow, only=archived)
+    active = [updated, *(other for other in others if other.id not in archived)]
+    known = set(_coax_card_columns()) | set(custom_columns(updated.tab, uow))
+    return sum(_write_property(updated, shelved, [
+        name for name in names if all(row.fields.get(name, "") != shelved.fields.get(name, "") for row in active)
+    ], known, now, uow) for shelved in others if shelved.id in archived)
 
 
-def _same_article(updated: TechOperationRecord, edits: tuple[FieldEdit, ...], now: datetime, uow: UnitOfWork,
-                  only=None) -> int:
+def _same_article(updated: TechOperationRecord, edits: tuple[FieldEdit, ...], now: datetime, uow: UnitOfWork) -> int:
     """Пишет правленые свойства разъёма в остальные строки того же артикула (тем же путём, что ячейку), архивные тоже: их
-    читает сборка ЭТК; возвращает, сколько строк поправлено. Не БД.КОАКС или правка только своих полей строки — ничего.
-    `only` — писать только в эти строки."""
+    читает сборка ЭТК; возвращает, сколько строк поправлено. Не БД.КОАКС или правка только своих полей строки — ничего."""
     if updated.tab != TechOperationTab.COAX:
         return 0
     names = [edit.field for edit in edits if edit.field not in COAX_ROW_OWN]
     if not names:
         return 0
     known = set(_coax_card_columns()) | set(custom_columns(updated.tab, uow))
-    written = 0
-    for sibling in article_siblings(updated, uow):
-        if only is not None and sibling.id not in only:
-            continue
-        follow = tuple(FieldEdit(name, sibling.fields.get(name, ""), updated.fields.get(name, "")) for name in names
-                       if (name in sibling.fields or name in known) and sibling.fields.get(name, "") != updated.fields.get(name, ""))
-        if follow:
-            _edit_in(sibling.id, follow, now, uow, primary=False)
-            written += 1
-    return written
+    return sum(_write_property(updated, sibling, names, known, now, uow) for sibling in article_siblings(updated, uow))
 
 
 def edit_record(command: EditRecordCommand, uow: UnitOfWork) -> TechOperationRecord:
@@ -1307,7 +1361,7 @@ def records_of_key(record: TechOperationRecord, uow) -> list[TechOperationRecord
 def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[FieldEdit, ...]:
     """«Вернуть из архива»: the cells the record takes from an active row of the same mark (a wire colour) or article (a
     БД.КОАКС connector × cable row) — an edit of the mark / the article writes them into the archived rows too, so
-    normally there is nothing to take; rows that already differed (a load, a legacy row) differ still, and the rows of one
+    normally there is nothing to take; rows that already differed (a legacy row, a load) differ still, and the rows of one
     mark / one article say the same (owner 19–20.10.2026: «у одного артикула не могут быть разные
     значения»). The window shows them (`/reissue`) before the return writes them; nothing written here."""
     if record.cable_kind == CableKind.WIRE.value:
@@ -1327,6 +1381,7 @@ def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[F
     given = sync_schema_fields(record.tab.value, source.fields) if record.tab == TechOperationTab.COAX else source.fields
     takes = {*record.fields, *stored_schema_keys(record.tab.value), *_row_own_columns(record, uow),
              *(_coax_card_columns() if record.tab == TechOperationTab.COAX else ())}
+    own = own | {name for name in (*given, *takes) if is_pair_cell(record.tab, name)}
     shared = {name: value for name, value in given.items() if name not in own and name in takes
               and not (record.tab == TechOperationTab.COAX and is_coax_cable_column(name))}
     after = {**record.fields, **shared}
@@ -1527,6 +1582,13 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
     _check_terminal_identity(tab, fields)
     fields = _check_numbers(tab, checked_against or {}, fields)
     _check_core_colors(CABLE_KIND_BY_TAB[tab] if tab in CABLE_TABS else None, fields)
+    if tab == TechOperationTab.COAX and getattr(uow.tech_operations, "locks", False):
+        # an archived row of the article may follow the new one (`_archived_follow_load`): the article's rows first, then
+        # the lock of the new row's identity — the order an edit and a load take them (a load holds them already)
+        key = ("coax", _coax_article(fields))
+        if key[1] and key not in (getattr(uow.tech_operations, "load_groups", None) or {}):
+            hold_records(uow, [other.id for other in uow.tech_operations.list(tab=tab, query="", limit=100_000)
+                               if _group_key(other) == key])
     _check_unique(tab, fields, uow)
     if tab == TechOperationTab.OPERATION:
         _check_operation_code(None, fields, uow)
@@ -1583,6 +1645,7 @@ def create_record(command: CreateRecordCommand, uow: UnitOfWork) -> TechOperatio
                                if _group_key(other) == key])
         record = _create_in(command.tab, fields, uow, command.cable_kind, command.ter_kind)
         _check_material_group(record.tab, record.fields)  # the tab the row was routed to (a shrink tube leaves «mat»)
+        _archived_follow_load(None, record, archived_record_reasons(uow), command.now, uow)
         _audit("references.tech_record_created", command.actor, command.now, {
             "record_id": str(record.id), "tab": record.tab.value,
         }, uow)
@@ -1726,6 +1789,7 @@ def link_stock_article(command: LinkStockCommand, uow: UnitOfWork) -> StockLinkR
             fields["Артикул контакта (REEL)"] = command.article.article.strip()
         with uow:
             record = _create_in(command.tab, fields, uow)
+            _archived_follow_load(None, record, archived_record_reasons(uow), command.now, uow)
             changes = _changes({}, record.fields, set(fields))
             entry = _journal(StockLinkEvent.CREATED, command, record, changes, uow)
             _audit("references.tech_record_created", command.actor, command.now,

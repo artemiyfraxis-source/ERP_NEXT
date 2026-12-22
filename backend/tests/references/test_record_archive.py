@@ -361,7 +361,7 @@ def _excel(sessions, tab, changes: dict[str, dict[str, str]]):
 
 
 @pytest.mark.parametrize("way", ["api", "excel"])
-def test_a_load_carries_the_connectors_cells_to_the_archived_row_once_the_active_ones_agree(references_api, way):  # noqa: F811
+def test_a_load_carries_the_connectors_cells_to_the_archived_row_once_no_active_one_holds_its_value(references_api, way):  # noqa: F811
     client = references_api
     sessions = _sessions(client)
     depth, hexagon = "Заглубление контакта, мм", "HEX обжима, мм"
@@ -385,9 +385,168 @@ def test_a_load_carries_the_connectors_cells_to_the_archived_row_once_the_active
     load({"RG-316": {depth: "0,9", hexagon: "3,2"}})
     stored = lambda row: _stored(sessions, row["id"]).fields  # noqa: E731
     assert [stored(row)[depth] for row in rows.values()] == ["0,9", "0,5"]  # a load writes the rows it names, as before
-    assert (stored(shelved)[depth], stored(shelved)[hexagon]) == ("0,5", "5,41")  # the active ones differ: nothing to follow
+    assert (stored(shelved)[depth], stored(shelved)[hexagon]) == ("0,5", "5,41")  # an active row still says 0,5: nothing to follow
     load({"RG-174": {depth: "0,9"}})
     assert (stored(shelved)[depth], stored(shelved)[hexagon]) == ("0,9", "5,41")
+
+
+def _run_link(sessions, record_id):
+    """«Привязать к записи» of a stock lot, answered as its route answers."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules.references.api import _run_edit
+    from app.modules.references.application import LinkStockCommand, link_stock_article
+    from app.modules.references.domain import StockArticle
+    app = FastAPI()
+
+    @app.post("/link")
+    def link():
+        command = LinkStockCommand(article=StockArticle(lot_id=uuid4(), warehouse="ЦАР", grn="FRX.26.0000099", package="1",
+                                                        article="GONE-1", name="К"), actor=ACTOR, now=NOW, record_id=record_id)
+        return _run_edit(lambda: link_stock_article(command, SqlAlchemyReferencesUnitOfWork(sessions)))
+    return TestClient(app).post("/link")
+
+
+def _article(client, sessions, article, **vswr):
+    """The rows of one connector by cable (`rg213` → «RG-213»), each with its КСВ."""
+    rows = {}
+    for cable, value in vswr.items():
+        wire = cable.upper().replace("RG", "RG-")
+        rows[cable] = _create(client, "coax", {"coaxArticle": article, "coaxWire": wire})
+        _differs(sessions, rows[cable], **{"КСВ": value})
+    return rows
+
+
+def _norm(sessions, article):
+    """КСВ as the ETK build and the ОТК norm take it."""
+    from app.modules.references.coax_vswr import connector_cells
+    from app.workflows.techcard_build import load_coax_refs
+    return connector_cells(load_coax_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))[0], article)[1]
+
+
+@pytest.mark.parametrize("way", ["api", "excel"])
+def test_a_corrected_vswr_is_the_norm_though_other_rows_are_blank_or_say_another_value(references_api, way):  # noqa: F811
+    """Review r5: RG-213 and RG-8 ≤1,32, another cable blank; RG-8 archived, RG-213 loaded ≤1,25 — the norm is 1,25."""
+    client = references_api
+    sessions = _sessions(client)
+    rows = _article(client, sessions, "ARC-VSWR-1", rg213="≤1,32", rg8="≤1,32", rg58="", rg174="≤1,32")
+    assert _archive(client, rows["rg8"]).status_code == 200
+
+    def load(**values):
+        if way == "excel":
+            return _excel(sessions, "coax", {rows[cable]["id"]: {"КСВ": value} for cable, value in values.items()}).archived_rows
+        return import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [
+            ImportRowIn(fields={"coaxArticle": "ARC-VSWR-1", "coaxWire": rows[cable]["fields"]["coaxWire"], "КСВ": value})
+            for cable, value in values.items()], ACTOR, NOW, dry_run=False, limiter=None).archived_rows
+
+    assert load(rg213="≤1,25") == []
+    assert _norm(sessions, "ARC-VSWR-1") == 1.32  # an active row (RG-174) still says it
+    [named] = load(rg174="≤1,28")  # the last active row that said ≤1,32: the archived one says what the active ones do
+    assert named == "ARC-VSWR-1 · RG-8"
+    assert _norm(sessions, "ARC-VSWR-1") == 1.28
+    assert _stored(sessions, rows["rg58"]["id"]).fields["КСВ"] == ""  # a load still writes no other active row
+
+
+@pytest.mark.parametrize("way", ["форма", "склад", "api", "excel"])
+def test_a_new_row_of_the_article_reaches_the_archived_one(stock_refs, way):  # noqa: F811
+    client, lot, _record, sessions = stock_refs
+    rows = _article(client, sessions, "ARC-VSWR-2", rg8="≤1,32", rg58="")
+    assert _archive(client, rows["rg8"]).status_code == 200
+    fields = {"coaxArticle": "ARC-VSWR-2", "coaxWire": "RG-213", "КСВ": "≤1,25"}
+    if way == "форма":
+        _create(client, "coax", fields)
+    elif way == "склад":
+        from app.modules.references.application import LinkStockCommand, link_stock_article
+        from app.modules.references.domain import StockArticle, TechOperationTab
+        link_stock_article(LinkStockCommand(
+            article=StockArticle(lot_id=lot.id, warehouse=lot.warehouse, grn=lot.grn, package=lot.package, article=lot.article, name=lot.name),
+            actor=ACTOR, now=NOW, tab=TechOperationTab.COAX, fields=fields),
+            SqlAlchemyReferencesUnitOfWork(sessions))
+    elif way == "api":
+        report = import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields=fields)], ACTOR, NOW, dry_run=False)
+        assert len(report.created) == len(report.archived_rows) == 1
+    else:
+        from app.modules.references.roundtrip import export_file, import_file
+        from tests.references.test_roundtrip import _edited
+        factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+        _differs(sessions, rows["rg58"], **{"Артикул": "ARC-VSWR-2", "Провод": "RG-58"})  # the columns of the sheet
+        given = {"Артикул": "ARC-VSWR-2", "Провод": "RG-213", "КСВ": "≤1,25"}
+        report = import_file("coax", factory, _edited(export_file("coax", factory, {}, NOW).content, lambda data: data.append(
+            [given.get(title, "") for title in data[0]])), ACTOR, NOW, dry_run=False)
+        assert len(report.created) == len(report.archived_rows) == 1, report
+    assert _norm(sessions, "ARC-VSWR-2") == 1.25
+
+
+def test_the_die_of_one_cable_never_reaches_the_archived_row_of_another(references_api):  # noqa: F811
+    from app.workflows.techcard_build import enrich_coax_hex, load_coax_refs
+    client = references_api
+    sessions = _sessions(client)
+    hexagon = "HEX обжима, мм"
+    one, two, shelved = (_create(client, "coax", {"coaxArticle": "ARC-HEX-1", "coaxWire": wire}) for wire in ("RG-58", "RG-223", "RG-174"))
+    for row in (one, two, shelved):
+        _differs(sessions, row, **{hexagon: "" if row is shelved else "5,3"})
+    assert _archive(client, shelved).status_code == 200
+
+    report = import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"coaxArticle": "ARC-HEX-1", "coaxWire": wire, hexagon: "5,41"}) for wire in ("RG-58", "RG-223")],
+        ACTOR, NOW, dry_run=False)  # the active rows agree
+    assert len(report.updated) == 2 and report.archived_rows == []
+
+    card = {"mode": "coax", "coax": {"cableArt": "RG-174", "sideA": {"article": "ARC-HEX-1", "wire": "RG-174"}}}
+    rows = load_coax_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))[0]
+    assert "crimpHex" not in enrich_coax_hex(card, rows)["coax"]["sideA"]
+    plan = client.get(f"{URL}/{shelved['id']}/return-plan").json()["brought"]
+    assert not [cell for cell in plan if cell["field"].casefold().startswith("hex")]
+    assert _archive(client, shelved, "нужна", back=True).status_code == 200
+    assert _stored(sessions, shelved["id"]).fields[hexagon] == ""
+    # the cell edited in the form still writes the article's rows, as on main
+    assert client.patch(f"{URL}/{one['id']}", json={"edits": [{"field": hexagon, "old": "5,41", "value": "5,4"}]}).status_code == 200
+    assert _stored(sessions, two["id"]).fields[hexagon] == "5,4"
+
+
+def test_the_cells_of_an_archived_colour_do_not_become_the_marks_structure(references_api):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    from app.modules.references.cable_structure import TEMP_MAX_FIELD, TEMP_MIN_FIELD
+    low, high = TEMP_MIN_FIELD, TEMP_MAX_FIELD
+    red, blue = (_create(client, "prov", {"Марка": "ПВАМ 8,88", "Цвет": colour}) for colour in ("красный", "синий"))
+    saved = client.put(f"/api/references/cables/{red['id']}/hookup", json={
+        "series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "", "temp_min_c": "-60",
+        "temp_max_c": "200", "old": None})
+    assert saved.status_code == 200, saved.text
+    _differs(sessions, blue, **{high: "105"})
+    assert _archive(client, blue).status_code == 200
+    now = _stored(sessions, red["id"]).fields[low]
+    assert client.patch(f"{URL}/{red['id']}", json={"edits": [{"field": low, "old": now, "value": "-50"}]}).status_code == 200
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [wire] = uow.cable_structure.hookups()
+    assert (wire.temp_min_c, wire.temp_max_c) == (-50, 200)
+    assert _stored(sessions, blue["id"]).fields[low] == "-50"
+
+
+def test_the_load_report_names_the_archived_rows_and_leaves_out_an_undone_one(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references import importers
+    from app.modules.references.domain import ReferenceValidationError
+    client = references_api
+    sessions = _sessions(client)
+    _create(client, "prov", {"Марка": "ПВАМ 6,61", "Цвет": "красный", "Масса, г/м": "1"})
+    blue = _create(client, "prov", {"Марка": "ПВАМ 6,61", "Цвет": "синий", "Масса, г/м": "1"})
+    send = lambda value: client.post("/api/references/import/prov?dry_run=false", json={"rows": [  # noqa: E731
+        {"fields": {"Марка": "ПВАМ 6,61", "Цвет": "красный", "Масса, г/м": value}}]}).json()
+    assert "archived_rows" not in send("2")  # nothing archived: the answer is as it was
+    assert _archive(client, blue).status_code == 200
+    assert send("3")["archived_rows"] == ["ПВАМ 6,61 · синий"]
+    [*_, event] = _events(sessions, importers.IMPORT_EVENT)
+    assert event.details["archived_rows"] == ["ПВАМ 6,61 · синий"]
+    original = importers._same_wire_mark
+
+    def failing(*args):
+        original(*args)
+        raise ReferenceValidationError("проверка после записи")
+    monkeypatch.setattr(importers, "_same_wire_mark", failing)
+    undone = send("4")
+    assert undone["refused"] and "archived_rows" not in undone
 
 
 def test_a_load_without_an_archived_row_writes_only_the_rows_it_names(references_api, monkeypatch):  # noqa: F811
@@ -424,7 +583,7 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     assert _stored(sessions, str(shelved.id)).fields.get("terStep", "") == ""
 
 
-@pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка"])
+@pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])
 def test_a_row_deleted_while_its_writer_waited_is_never_written_back(references_api, monkeypatch, writer):  # noqa: F811
     """A mirror reload deletes the row while the writer waits for its registry row (`hold`): 409, the row stays deleted."""
     from app.modules.references.application import GONE_REASON
@@ -459,6 +618,8 @@ def test_a_row_deleted_while_its_writer_waited_is_never_written_back(references_
     answer = {
         "правка": lambda: client.patch(f"{URL}/{record_id}", json={"edits": [{"field": "terSeries", "old": "XH", "value": "PH"}]}),
         "архив": lambda: client.post(f"{URL}/{record_id}/archive", json={"reason": "дубль"}),
+        "перенос": lambda: client.put(f"{URL}/{record_id}/tab", json={"tab": "lug"}),
+        "привязка склада": lambda: _run_link(sessions, record_id),
         "строение": lambda: client.put(f"/api/references/cables/{record_id}/hookup", json={
             "series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "", "temp_min_c": "",
             "temp_max_c": "", "old": None}),

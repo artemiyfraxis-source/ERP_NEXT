@@ -93,7 +93,7 @@ function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue 
   const gets = plural(n, ["получит", "получат", "получат"]);
   const when = reissue.auto ? "автоматически" : "при обновлении ЭТК вручную (автоматическое обновление выключено)";
   const what = back ? `${gets} новую редакцию по возвращаемой записи ${name} ${when}`
-    : !reissue.twin ? `${gets} новую редакцию ${when} — действующей записи ${name} не останется, ЭТК возьмут данные архивной`
+    : !reissue.twin ? `${gets} новую редакцию ${when} — действующей записи ${name} не останется, ЭТК возьмут данные всех архивных записей`
     : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin} и ${gets} новую редакцию ${when}`;
   const checked = countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"]);
   return <div className="ra-usage" role="status">

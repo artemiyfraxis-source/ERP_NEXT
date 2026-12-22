@@ -30,6 +30,7 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import create_schema
 from app.workflows.reference_usage import record_usage
+from tests.references.test_etk_pass_refdata_1222 import n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
 
 NOW = datetime(2026, 12, 22, 10, 0)
 ADVISORY_HELD = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
@@ -461,10 +462,13 @@ def _behind(sessions, first, second):
     reached, release = threading.Event(), threading.Event()
     one, two = [], []
     ahead = _run(lambda: first(_Paused(sessions, reached, release)), one)
-    assert reached.wait(20)
+    assert reached.wait(20), one
     behind = _run(second, two)
     behind.join(1.5)
-    assert behind.is_alive()  # it waits for the rows the first one holds
+    if not behind.is_alive():  # it should wait for what the first one holds
+        release.set()
+        ahead.join(20)
+        pytest.fail(f"did not wait: {two}")
     release.set()
     ahead.join(20)
     behind.join(20)
@@ -669,6 +673,143 @@ def test_the_import_routes_answer_409_while_the_rows_are_held(sessions, route, m
     assert _named(sessions, "ROUTE-1")[0].fields["terSeries"] == "Micro-Fit"
     assert send().status_code == 200
     assert _named(sessions, "ROUTE-1")[0].fields["terSeries"] == "XH"
+
+
+# --- review r5 of #1558: keys a load adds, a new КОАКС row, a production script that locks whole tables ---
+
+def test_two_loads_of_one_new_key_give_one_row(sessions):
+    from app.modules.references.importers import APPEARED_REASON
+    report = _behind(sessions, lambda uow: _ter_load(sessions, {"terArticle": "NEW-2"}, {"terArticle": "NEW-1"}, uow=uow),
+                     lambda: _ter_load(sessions, {"terArticle": "NEW-1", "terSeries": "XH"}, {"terArticle": "NEW-2"}, {"terArticle": "NEW-3"}))
+    assert not isinstance(report, Exception), report
+    assert report.created == ["NEW-3"]
+    assert {item.key: item.reason for item in report.refused} == {"NEW-1": APPEARED_REASON, "NEW-2": APPEARED_REASON}
+    assert [len(_named(sessions, f"NEW-{number}")) for number in (1, 2, 3)] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("load_first", [True, False])
+def test_a_load_and_a_new_record_of_one_key_give_one_row(sessions, load_first):
+    from app.modules.references.domain import ReferenceValidationError
+    from app.modules.references.importers import APPEARED_REASON
+    def create(uow=None):
+        return create_record(CreateRecordCommand(tab=TechOperationTab.TERMINAL, fields={"terArticle": "NEW-9", "terSeries": "XH"}, actor=ACTOR, now=NOW),
+                             uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    if load_first:
+        result = _behind(sessions, lambda uow: _ter_load(sessions, {"terArticle": "NEW-9"}, uow=uow), create)
+        assert isinstance(result, ReferenceValidationError) and "уже есть в базе" in str(result)
+    else:
+        result = _behind(sessions, create, lambda: _ter_load(sessions, {"terArticle": "NEW-9"}))
+        assert [item.reason for item in result.refused] == [APPEARED_REASON]
+    assert len(_named(sessions, "NEW-9")) == 1
+
+
+def test_a_new_connector_row_waits_for_the_article_and_reaches_its_archived_row(sessions):
+    depth = "Заглубление контакта, мм"
+    one, shelved = _connectors(sessions, "FORM-1", 2)
+    set_record_archived(RecordArchiveCommand(record_id=shelved.id, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+                        SqlAlchemyReferencesUnitOfWork(sessions))
+    created = _behind(
+        sessions, lambda uow: _edit(sessions, one.id, depth, "0,5", "0,7", uow),
+        lambda: create_record(CreateRecordCommand(tab=TechOperationTab.COAX, actor=ACTOR, now=NOW, fields={
+            "coaxArticle": "FORM-1", "coaxWire": "RG-99", "Частота до, ГГц": "6"}), SqlAlchemyReferencesUnitOfWork(sessions)))
+    assert not isinstance(created, Exception), created
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        fields = uow.tech_operations.get(shelved.id).fields
+    assert fields[depth] == "0,7"  # the edit's; the new row says nothing of it
+
+
+def _reload(uow):
+    with uow:
+        uow.tech_operations.replace((), schema_version=14, source_updated_at=None, imported_at=NOW, preserve_erp_edits=True)
+        uow.commit()
+    return "reloaded"
+
+
+NEW_LUG = "НШВИ 0.34-8"  # the group «N1» adds it
+OLD_LUG = "РПИ-М 2.5 (4.8)"  # and writes its cells
+
+
+def _lug(sessions):
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return next(row for row in uow.tech_operations.list(tab=TechOperationTab.LUG, query="", limit=1000)
+                    if row.fields["terArticle"] == OLD_LUG)
+
+
+def _others(sessions):
+    """What a person or a job does to the same rows while the script runs."""
+    fresh = lambda uow: uow or SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+    lug = _lug(sessions)
+    return {
+        "правка": lambda uow=None: _edit(sessions, lug.id, "terMaxCurrent", lug.fields.get("terMaxCurrent", ""), "9", fresh(uow)),
+        "архив": lambda uow=None: set_record_archived(RecordArchiveCommand(
+            record_id=lug.id, reason="дубль", actor=ACTOR, now=NOW, archive=True), fresh(uow)),
+        "новая запись": lambda uow=None: create_record(CreateRecordCommand(
+            tab=TechOperationTab.LUG, fields={"terArticle": NEW_LUG, "Тип разъема": "Обжимная клемма"}, actor=ACTOR, now=NOW), fresh(uow)),
+        "загрузка": lambda uow=None: _lug_load(sessions, uow),
+        "зеркало": lambda uow=None: _reload(fresh(uow)),
+    }
+
+
+def _lug_load(sessions, uow=None):
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+    return import_rows("lug", uow or SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"terArticle": NEW_LUG, "terMaxCurrent": "9"}), ImportRowIn(fields={"terArticle": OLD_LUG, "terMaxCurrent": "9"})],
+        ACTOR, NOW, dry_run=False, limiter=None)
+
+
+OTHERS = ["правка", "архив", "новая запись", "загрузка", "зеркало"]
+
+
+def _no_lock_error(result):
+    from sqlalchemy.exc import DBAPIError
+    assert not isinstance(result, DBAPIError), result
+
+
+@pytest.mark.parametrize("other", OTHERS)
+def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monkeypatch, capsys, other):  # noqa: F811
+    """`docs/data/«БД — проход ЭТК 22.12 запись в прод.py»` (#1593): ACCESS EXCLUSIVE on the tables, then `import_rows` /
+    `edit_record`, which take the registry rows and the identities. Whoever comes meanwhile waits holding neither."""
+    import threading
+    locked, go = threading.Event(), threading.Event()
+    real = script.apply_plan
+
+    def paused(*args, **kwargs):  # the tables are locked, nothing is written yet
+        locked.set()
+        assert go.wait(20)
+        return real(*args, **kwargs)
+    run = _others(postgres.sessions)[other]
+    monkeypatch.setattr(script, "apply_plan", paused)
+    wrote, done = [], []
+    writer = _run(lambda: postgres.write("N1"), wrote)
+    assert locked.wait(20)
+    behind = _run(run, done)
+    assert waits_for_lock(postgres)
+    go.set()
+    writer.join(40)
+    behind.join(40)
+    assert not isinstance(wrote[0], Exception) and wrote[0][0] == 0, (wrote, capsys.readouterr().out)
+    _no_lock_error(done[0])
+    assert postgres.rows()[("lug", NEW_LUG)]["terStrip"] == "10"
+
+
+@pytest.mark.parametrize("other", OTHERS)
+def test_the_same_script_that_comes_second_waits_and_meets_no_cycle(postgres, n1, capsys, other):  # noqa: F811
+    run = _others(postgres.sessions)[other]
+    import threading
+    reached, release = threading.Event(), threading.Event()
+    done, wrote = [], []
+    ahead = _run(lambda: run(_Paused(postgres.sessions, reached, release)), done)
+    assert reached.wait(20)
+    writer = _run(lambda: postgres.write("N1"), wrote)
+    assert waits_for_lock(postgres)
+    release.set()
+    ahead.join(40)
+    writer.join(40)
+    assert not isinstance(done[0], Exception), done[0]
+    out = capsys.readouterr().out
+    assert "справочник сейчас правят" not in out  # neither a deadlock nor a timeout
+    assert (wrote[0][0] == 0) == (other in ("правка", "зеркало")), (wrote, out)  # the others changed what the group expects
 
 
 def _attempt(run):

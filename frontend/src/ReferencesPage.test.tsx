@@ -841,7 +841,7 @@ it("«В архив…» of the last active record of a key says the ETK go to a
   fireEvent.click(await screen.findByText("T-DS1070-SC600"));
   fireEvent.click(await screen.findByRole("button", { name: "В архив…" }));
   const confirm = screen.getByRole("dialog", { name: /^В архив: / });
-  expect(await within(confirm).findByText("1 выданная ЭТК получит новую редакцию автоматически — действующей записи T-DS1070-SC600 не останется, ЭТК возьмут данные архивной: 614К.1 КБ1."))
+  expect(await within(confirm).findByText("1 выданная ЭТК получит новую редакцию автоматически — действующей записи T-DS1070-SC600 не останется, ЭТК возьмут данные всех архивных записей: 614К.1 КБ1."))
     .toBeInTheDocument();
   expect(within(confirm).getByText(/ЭТК других контактов, где усилие отрыва взято как самое частое/)).toBeInTheDocument();
   expect(within(confirm).queryByText(/находят её как раньше/)).toBeNull();

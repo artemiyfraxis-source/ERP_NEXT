@@ -29,7 +29,7 @@ from .cable_structure import (
 from .search_text import search_rows, search_words
 from .domain import (
     EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
-    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, family_root,
+    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, family_root, tab_family,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
@@ -750,17 +750,28 @@ _TAB_VALUES = frozenset(tab.value for tab in TechOperationTab)
 class SqlAlchemyTechOperationRepository:
     def __init__(self, session: Session): self.session = session
 
+    def _open_tables(self, tabs) -> None:
+        """The tables the command is about to read, opened (ACCESS SHARE — what the read itself takes) before it takes a
+        registry row or an identity lock. A production script locks whole base tables and then writes through the same
+        commands: a writer that held a row or an identity while it waited for such a table would be waited for in turn."""
+        names = sorted({(MATERIAL_ROWS.get(tab.value) or _registry_owner(tab.value)).__tablename__ for tab in tabs})
+        self.session.execute(text(f"LOCK TABLE {', '.join(names)} IN ACCESS SHARE MODE"))
+
     def lock_identity(self, scope: str, key: str) -> None:
+        self.lock_identities(scope, [key])
+
+    def lock_identities(self, scope: str, keys) -> None:
         """A transaction-scoped lock on one record identity (REFA-01: a double «Сохранить запись»): PostgreSQL — an
         advisory lock held until commit / rollback; SQLite (tests, preview) has one writer at a time — nothing to take.
-        Any other database fails loudly rather than write without it."""
+        Any other database fails loudly rather than write without it. Several keys — in the order given, one statement."""
         dialect = self.session.get_bind().dialect.name
         if dialect == "sqlite":
             return
         if dialect != "postgresql":
             raise RuntimeError(f"Блокировка записи справочника не умеет работать с базой {dialect}")
-        self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
-                             {"key": lock_key("references-identity", f"{scope}:{key}")})
+        self._open_tables(tab_family(TechOperationTab(scope)))
+        self.session.execute(text("SELECT pg_advisory_xact_lock(key) FROM unnest(CAST(:keys AS bigint[])) AS key"),
+                             {"keys": [lock_key("references-identity", f"{scope}:{key}") for key in keys]})
 
     @staticmethod
     def _domain(row) -> TechOperationRecord:
@@ -849,7 +860,7 @@ class SqlAlchemyTechOperationRepository:
         if not ids or not self.locks:
             return
         self.session.flush()
-        self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
+        self.wait_briefly()
         self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
                              .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)).all()
         # What this session read of the records before the lock may be older than what the last holder committed: the next
@@ -859,6 +870,10 @@ class SqlAlchemyTechOperationRepository:
                 loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
                 if loaded is not None:
                     self.session.expire(loaded)
+
+    def wait_briefly(self) -> None:
+        """Every later lock of this transaction is waited for at most `LOCK_WAIT`, then «запись занята»."""
+        self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
 
     def tabs_of(self, record_ids) -> dict:
         """Record id → its base, one query (the registry); ids outside the registry are left out."""
@@ -1052,6 +1067,7 @@ class SqlAlchemyTechOperationRepository:
                         and not (record.tab in EQUIPMENT_TABS and equipment_tab(record.fields) == TechOperationTab.MEASURING))
         keep_tabs = (*keep_tabs, TechOperationTab.MEASURING)
         if self.session.get_bind().dialect.name == "postgresql":
+            self._open_tables([tab for tab in TechOperationTab if tab not in EQUIPMENT_TABS])
             # the registry rows first, in id order — the order every writer of a record takes (`hold`, then its table row):
             # a reload that deletes rows never waits on a writer that waits on it
             self.session.execute(select(ReferenceRecordRow.id).order_by(ReferenceRecordRow.id).with_for_update())

@@ -251,3 +251,7 @@ def test_a_terminal_that_states_a_pull_force_says_the_calculated_forces_of_other
     add("PULL-1")
     add("PULL-2")
     assert (ask(stated), ask(silent), ask(alone)) == (True, False, False)  # alone: archived or not, it stays read
+    # the last active one states nothing, the archived one of its key does: with it both are read again
+    silent_twin = add("PULL-4")
+    _set(base, add("PULL-4", terPullForceMin="20 AWG: 63,7"), True)
+    assert ask(silent_twin) is True
