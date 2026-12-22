@@ -1,0 +1,187 @@
+"""Two writers on one bench session after a failed command (22.12.2026): the operator's clicks, two browser tabs and the
+agent's own answer meet on the same step. One of them wins, the other is told that the session has changed — never two
+commands for the instrument, never a stop and a repeat together.
+
+On a SQLite file in the ordinary run; with `ERP_TEST_POSTGRES_URL` on PostgreSQL 16, whose row lock production relies on
+(`VnaSessionRepository.lock` — a conditional UPDATE that waits for the other transaction and then finds the row changed)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+import os
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+import app.main  # noqa: F401 — every table the foreign keys point to
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production import vna_bench as bench
+from app.modules.production import vna_failures as failures
+from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.vna_session_infrastructure import (
+    VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
+)
+from app.modules.production.vna_sessions import SessionConflict
+from app.shared.persistence import Base
+
+NOW = datetime(2026, 12, 22, 10, 18, tzinfo=UTC)
+TIMED_OUT = "ВАЦ: The operation has timed out."
+
+
+def _closure(*tables):
+    seen, stack = {}, list(tables)
+    while stack:
+        current = stack.pop()
+        if current.name not in seen:
+            seen[current.name] = current
+            stack.extend(key.column.table for key in current.foreign_keys)
+    return list(seen.values())
+
+
+TABLES = _closure(VnaSessionRow.__table__, VnaCommandRow.__table__, VnaArtifactRow.__table__)
+
+
+@pytest.fixture
+def sessions(tmp_path):
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'bench.db').as_posix()}", poolclass=NullPool,
+                               connect_args={"timeout": 15})
+        Base.metadata.create_all(engine, tables=TABLES)
+        yield sessionmaker(engine, expire_on_commit=False)
+        engine.dispose()
+        return
+    url = make_url(raw)
+    if url.drivername not in {"postgresql", "postgresql+psycopg"} or url.host not in {"localhost", "127.0.0.1", "::1"} \
+            or url.database != "erp_stock_test" or url.query:
+        pytest.fail("Bench session tests require PostgreSQL on loopback, database erp_stock_test, no URL options")
+    url = url.set(drivername="postgresql+psycopg")
+    schema = f"erp_vna_{uuid4().hex}"
+    options = {"connect_timeout": 5, "hostaddr": "::1" if url.host == "::1" else "127.0.0.1",
+               "options": "-cstatement_timeout=15000 -clock_timeout=10000 -cidle_in_transaction_session_timeout=30000"}
+    admin = create_engine(url, poolclass=NullPool, connect_args=options)
+    engine = create_engine(url, poolclass=NullPool, isolation_level="READ COMMITTED",
+                           connect_args={**options, "options": options["options"] + f" -csearch_path={schema}"})
+    created = False
+    try:
+        with admin.begin() as connection:
+            connection.execute(CreateSchema(schema))
+        created = True
+        Base.metadata.create_all(engine, tables=TABLES)
+        yield sessionmaker(engine, expire_on_commit=False)
+    finally:
+        engine.dispose()
+        if created:
+            with admin.begin() as connection:
+                connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+def bench_session(sessions, *, answered: bool):
+    """A bench session on the reading of the device: its command failed (the operator decides) or is still with the agent."""
+    user, vna, row_id, command_id = uuid4(), uuid4(), uuid4(), uuid4()
+    with sessions.begin() as session:
+        session.add(IdentityUserRow(id=user, login="otk", email="otk@example.test", name="Контролёр", department="ОТК",
+                                    role="staff", site="ЦАР", active=True))
+        session.add(ProductionInstrumentRow(
+            id=vna, version=1, inventory_number="СИ.002", name="ВАЦ", instrument_type="ВАЦ", kind="Принадлежность",
+            category="ВО", status="Действует", serial_number="99000001"))
+        session.flush()
+        step = bench.step("device_status", item=dict(kind="view"))
+        session.add(VnaSessionRow(id=row_id, state="recovery_required" if answered else bench.executing_state("device_status"),
+                                  version=5, step=1, operator_id=user, machine_id="pc-1", instrument_id=vna,
+                                  instrument_serial="99000001", purpose="bench", snapshot={}, steps=[step, step],
+                                  error=TIMED_OUT if answered else "", created_at=NOW, updated_at=NOW))
+        session.flush()
+        session.add(VnaCommandRow(id=command_id, session_id=row_id, expected_version=4 if answered else 5, expected_step=1,
+                                  op="device_status", args={}, status="failed" if answered else "claimed", created_at=NOW,
+                                  claimed_at=NOW, result={"error": TIMED_OUT} if answered else {}))
+    return row_id, command_id
+
+
+def meet(sessions, row_id, *writers):
+    """Every writer reads the session, waits for the others, then writes in its own transaction."""
+    start = Barrier(len(writers))
+
+    def write(action):
+        with sessions() as session:
+            repository = VnaSessionRepository(session)
+            row = repository.get(row_id)
+            start.wait(10)
+            try:
+                action(repository, row)
+                session.commit()
+                return "done"
+            except SessionConflict:
+                session.rollback()
+                return "changed"
+    with ThreadPoolExecutor(len(writers)) as pool:
+        return [answer.result(30) for answer in [pool.submit(write, action) for action in writers]]
+
+
+def go_on(repository, row):
+    """Any other action of the operator (`vna_bench_api._act`): the failed step is left behind, the next one starts."""
+    repository.lock(row)
+    repository.leave(row, NOW, own_version=False)
+    repository.append(row, [bench.step("device_status", item=dict(kind="instrument"))], NOW)
+
+
+def only_leave(repository, row):
+    """An action that finds nothing to do on the instrument (the screen is there already) still leaves the step behind."""
+    repository.lock(row)
+    repository.leave(row, NOW, own_version=False)
+
+
+def act(name):
+    return lambda repository, row: repository.act(row, name, 5, 1, NOW)
+
+
+PAIRS = {"go on / repeat": (go_on, act("retry")), "go on / stop": (go_on, act("abort")), "go on twice": (go_on, go_on),
+         "leave / repeat": (only_leave, act("retry")), "leave twice": (only_leave, only_leave),
+         "repeat twice": (act("retry"), act("retry")), "repeat / stop": (act("retry"), act("abort"))}
+
+
+@pytest.mark.parametrize("first, second", PAIRS.values(), ids=PAIRS)
+def test_two_clicks_on_a_failed_step_have_one_winner(sessions, first, second):
+    row_id, _ = bench_session(sessions, answered=True)
+    assert sorted(meet(sessions, row_id, first, second)) == ["changed", "done"]
+    with sessions() as session:
+        row = VnaSessionRepository(session).get(row_id)
+        active = list(session.scalars(select(VnaCommandRow.op).where(VnaCommandRow.status.in_(("pending", "claimed")))))
+        left = [step for step in row.steps if step.get("left")]
+        assert len(active) == (row.state not in ("ready", "recovery_required"))
+        assert (row.state == "aborting") == (active == ["abort"])
+        assert len(left) <= 1 and all(step["left"] == failures.UNSENT for step in left)
+
+
+def test_an_unsent_receipt_and_a_stop_have_one_winner(sessions):
+    """The agent says «not sent» — the server sends the command again — while the operator stops the session."""
+    row_id, command_id = bench_session(sessions, answered=False)
+    receipt = lambda repository, row: repository.complete(row, command_id, 5, 1, None, TIMED_OUT, NOW, advance=False)  # noqa: E731
+    assert sorted(meet(sessions, row_id, receipt, act("abort"))) == ["changed", "done"]
+    with sessions() as session:
+        row = VnaSessionRepository(session).get(row_id)
+        active = list(session.scalars(select(VnaCommandRow.op).where(VnaCommandRow.status.in_(("pending", "claimed")))))
+        assert active == (["abort"] if row.state == "aborting" else ["device_status"])
+
+
+def test_the_same_receipt_twice_sends_the_command_again_once(sessions):
+    """The agent repeats a receipt whose acknowledgement was lost: the second copy changes nothing."""
+    row_id, command_id = bench_session(sessions, answered=False)
+    receipt = lambda repository, row: repository.complete(row, command_id, 5, 1, None, TIMED_OUT, NOW, advance=False)  # noqa: E731
+    answers = meet(sessions, row_id, receipt, receipt)
+    assert "done" in answers
+    with sessions() as session:
+        rows = list(session.scalars(select(VnaCommandRow).order_by(VnaCommandRow.expected_version)))
+        assert [(row.op, row.status) for row in rows] == [("device_status", "failed"), ("device_status", "pending")]
+        # One more copy later — after the new command exists — is still only an acknowledgement.
+        repository = VnaSessionRepository(session)
+        assert repository.complete(repository.get(row_id), command_id, 5, 1, None, TIMED_OUT, NOW, advance=False) is None
+        assert len(list(session.scalars(select(VnaCommandRow)))) == 2

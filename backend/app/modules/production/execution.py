@@ -1069,6 +1069,12 @@ def return_box(command: ReturnBoxCommand, uow: ExecutionUnitOfWork) -> Productio
         box = _box(command, uow)
         if uow.qc.by_box(box.id) is not None:
             raise ProductionValidationError("Коробка уже принята ОТК — вернуть её нельзя")
+        # Коробка R «Сдать после доработки» брака коробки (`qc_pieces`): сдач у неё нет — «Исправить» её не исправит,
+        # она застряла бы «Возвращена»; ошибочную сдачу отменяет «Отменить сдачу после доработки».
+        from .qc_pieces import journal_box_refusal
+
+        if refusal := journal_box_refusal(uow, box):
+            raise ProductionValidationError(refusal)
         updated = box.return_to_operator(command.reason)
         uow.boxes.save(updated)
         _audit(box.id, "production.box_returned", command.actor, command.now, {

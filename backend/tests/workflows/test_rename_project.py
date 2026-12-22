@@ -29,7 +29,7 @@ from app.modules.techcards.project_cards import ProjectTechcard, TechcardRevisio
 from app.modules.techcards.td_issues import TdIssue, parse_input
 from app.shared.persistence import Base
 from app.workflows import rename_project as cli
-from app.workflows.project_kitset import delete_kitset
+from app.workflows.project_kitset import KitsetHeld, delete_kitset
 from tests.techcards.test_project_cards import _document
 from tests.workflows.test_project_tails import ACTOR, NOW, OPERATOR, _handed, _kit, _request, _task, erp  # noqa: F401
 
@@ -137,16 +137,17 @@ def _rows(engine, name):
         return [dict(row) for row in connection.execute(select(Base.metadata.tables[name])).mappings()]
 
 
-def test_delete_issued_card_with_td_issue_and_revision(db):
+def test_a_project_with_an_issued_card_keeps_its_td_issue_and_revision(db):
+    """A script is refused like the screen: the issued ETK, its revision and its ТД issue are kept with the project."""
     state, engine = db
-    card, issue = _store_card(state)
-    assert len(_rows(engine, "td_issues")) == 1
-    result = delete_kitset(OLD, ACTOR, NOW, state.techcards_uow_factory, None, None)
-    assert result["cards"] == {"cards": 1, "revisions": 1, "td_issues": 1}
+    _seed(state)
+    before = _snapshot(engine)
+    with pytest.raises(KitsetHeld, match=r"У проекта 228К\.20 есть выданные ЭТК: 1 \(КБ1\)"):
+        delete_kitset(OLD, ACTOR, NOW, state.techcards_uow_factory, state.production_uow_factory,
+                      state.shipping_uow_factory, state.fulfillment_uow_factory, state.uow_factory, state.procurement_uow_factory)
+    assert _snapshot(engine) == before
     for name in ("techcard_kitsets", "techcard_projects", "techcard_revisions", "td_issues"):
-        assert _rows(engine, name) == []
-    with engine.connect() as connection:
-        assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+        assert len(_rows(engine, name)) == 1, name
 
 
 def test_rename_moves_aggregates_and_keeps_sibling_and_history(db):

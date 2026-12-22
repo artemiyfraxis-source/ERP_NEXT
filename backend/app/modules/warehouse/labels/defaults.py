@@ -215,6 +215,10 @@ def default_template(kind: str, label_format: str, code_type: str, category: str
     """The built-in template of a kind × format for the settings' type of code (qr | code128 | both). 58 × 30 with the
     QR alone is the 04.12.2026 stamp design (a customer's lot, CSM, names its owner and order); bars do not fit it, so
     a 58 × 30 with Code128 keeps the layout before it."""
+    if kind.startswith("instrument_"):
+        # The VNA, the АКМ, a kit's case and lid: one built-in design each, in the form's own size.
+        from .instrument_kinds import form_template
+        return form_template(kind)
     width, height = FORMATS[label_format]
     if kind == "instrument":
         return LabelTemplate.model_validate({"elements": _instrument(width, height)})

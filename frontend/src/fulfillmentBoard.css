@@ -303,6 +303,10 @@
 /* Закреплённые ячейки шапки — над прокрученными заголовками КБ (у тех z-index 2 из общего правила шапки). */
 .kit-table .table-wrap .kit-grid thead th.chk, .kit-table .table-wrap .kit-grid thead th.kit-place, .kit-table .table-wrap .kit-grid thead th.kit-name,
 .kit-table .table-wrap .kit-grid thead th.kit-take, .kit-table .table-wrap .kit-grid thead th.kit-act { z-index: 3; }
+/* Открытое меню «⋯»: его ячейка — над закреплёнными ячейками всех строк, шапкой (3) и строкой «Взять отмеченные» (2),
+   а список вынесен из рамки прокрутки (место ставит ActCell). */
+.kit-grid td.kit-act[data-menu-open] { z-index: 4; }
+.kit-grid .board-menu-list { position: fixed; top: 0; right: auto; left: 0; box-sizing: border-box; max-height: calc(100vh - 16px); overflow-y: auto; }
 .kit-grid .chk { left: 0; width: var(--kit-chk); min-width: var(--kit-chk); max-width: var(--kit-chk); }
 .kit-grid .kit-place { left: var(--kit-chk); width: var(--kit-place); min-width: var(--kit-place); max-width: var(--kit-place); overflow: hidden; text-overflow: ellipsis; }
 .kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 260px; box-shadow: 1px 0 0 var(--border); }

@@ -45,6 +45,7 @@ from app.modules.production.plan import (
     summarize_journal,
     summarize_kit_marks,
 )
+from app.modules.production.qc_pieces import BoxJournal
 from app.modules.production.traceability import BoxStatus
 from app.modules.shipping.domain import AcceptanceAct, FinishedGood, PackPermission, whole_order_accepted
 from app.modules.shipping.infrastructure import PackPermissionRow, SqlAlchemyPackPermissionRepository, SqlAlchemyFinishedGoodsRepository
@@ -162,6 +163,8 @@ class IntakeFacts:
     kit_requests: tuple[KitRequestFact, ...] = ()
     boxes: tuple[BoxFact, ...] = ()
     inspected: Collection[UUID] = frozenset()
+    # Брак коробки ОТК (`qc_pieces.BoxJournal`): коробки R / C и должное по браку — для штук лестницы.
+    box_journal: BoxJournal = BoxJournal()
     worked: Collection[UUID] = frozenset()
     pack_permissions: Mapping[tuple[str, str], PackPermission] = field(default_factory=dict)
     # id строки ГП → штук, принятых излишком (`finished_goods_stock_lots`, origin 'surplus').
@@ -207,6 +210,7 @@ def intake_rows(facts: IntakeFacts) -> list[IntakeRow]:
     stage_facts, marks = kit_stage_facts(
         cards=facts.cards, tasks=facts.tasks, fulfillment=facts.kit_requests, goods=facts.goods,
         marks=summarize_kit_marks(events), boxes=facts.boxes, inspected=facts.inspected, worked=facts.worked,
+        box_journal=facts.box_journal,
         runs=issued_runs(facts.cards, facts.kitsets),
     )
     kitsets = {normalize_project_number(kitset.project): kitset for kitset in facts.kitsets}
@@ -394,6 +398,7 @@ def read_intake(uow) -> IntakeFacts:
         kit_requests=tuple(uow.kit_requests()),
         boxes=tuple(uow.boxes(task_ids)),
         inspected=frozenset(uow.qc.inspected_box_ids()),
+        box_journal=uow.qc.box_journal(),
         worked=frozenset(uow.production.worked(task_ids)),
         pack_permissions=uow.pack_permissions(),
         surplus=uow.goods.surplus_totals([good.id for good in goods]),

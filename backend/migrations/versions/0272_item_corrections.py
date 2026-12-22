@@ -25,7 +25,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0272_item_corrections"
-down_revision = "0268_request_checks"
+down_revision = "0269_qc_rejected_pieces"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
