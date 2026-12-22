@@ -31,7 +31,7 @@ function serve() {
     if (path.startsWith("/api/references/import/ter/file/fields")) return json({ fields: ["terStep", "Шаг разьема"], titles: {}, label: "Терминалы", rows: 2 });
     if (path === "/api/references/import/ter/file/export") return json({ file_name: "Терминалы — для правки 14.10.2026.xlsx", content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", content_base64: btoa("PK"), rows: 2 });
     if (path === "/api/references/import/ter/file?dry_run=1") return json(REPORT);
-    if (path === "/api/references/import/ter/file?dry_run=0") return json({ ...REPORT, dry_run: false, applied: true });
+    if (path === "/api/references/import/ter/file?dry_run=0") return json({ ...REPORT, dry_run: false, applied: true, archived_rows: ["S-111F · RG-8"] });
     throw new Error(`Unexpected request: ${method} ${path}`);
   });
   return calls;
@@ -92,6 +92,7 @@ it("previews the file in a window, then applies it on «Применить»", a
   expect(within(dialog).getByText(/удалить запись файлом нельзя/)).toBeInTheDocument();
   expect(within(dialog).getByText(/Колонки не узнаны и не загружаются: Цена/)).toBeInTheDocument();
   expect(within(dialog).getByText("изменены после скачивания", { exact: false })).toBeInTheDocument();
+  expect(within(dialog).queryByText(/записи в архиве/)).toBeNull();  // the preview named none (an old server never does)
   const upload = calls.find((call) => call.path.endsWith("dry_run=1"));
   expect(upload?.body).toEqual({ file_name: "Терминалы.xlsx", content_base64: btoa("PK") });
   expect(applied).not.toHaveBeenCalled();
@@ -103,6 +104,7 @@ it("previews the file in a window, then applies it on «Применить»", a
   fireEvent.click(within(dialog).getByRole("button", { name: "Применить: 1 изменение, 1 новая" }));
 
   await within(dialog).findByText(/Записано: изменено 1 запись, добавлено 1/);
+  expect(within(dialog).getByText("Обновлены и записи в архиве: S-111F · RG-8")).toBeInTheDocument();
   expect(calls.some((call) => call.path.endsWith("dry_run=0"))).toBe(true);
   expect(applied).toHaveBeenCalledTimes(1);
   expect(within(dialog).queryByRole("button", { name: /Применить/ })).toBeNull();

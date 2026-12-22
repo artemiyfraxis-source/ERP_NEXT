@@ -4,6 +4,7 @@ import base64
 import hashlib
 from pathlib import Path
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -46,6 +47,7 @@ URL = "/api/production/vna-bench"
 SERIAL, ACM_SERIAL = "26030095", "26140008"
 OPS = ["device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"]
 TEMPS = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
+OVER_A_SCREEN = "ВАЦ: ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA"
 KIT = [dict(label="OPEN-F", type="OPEN"), dict(label="SHORT-F", type="SHORT"), dict(label="LOAD-F", type="LOAD"),
        dict(label="MA6666A", type="THRU")]
 
@@ -107,6 +109,8 @@ class Agent:
         self.s2vna_skew = 0.0
         self.downloads = []
         self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
+        self.screen_on = None     # the ERP screen on S2VNA; None — the profile's own four traces
+        self.applied = None       # owner.json of the agent: the last screen it put on in this session
 
     def sweep(self, profile):
         if self.corrupt:
@@ -132,9 +136,14 @@ class Agent:
         if op in self.errors:
             return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                         expected_step=command["expected_step"], error=self.errors[op])
+        if refusal := self.screen_refusal(op, args):
+            return dict(session_id=command["session_id"], expected_version=command["expected_version"],
+                        expected_step=command["expected_step"], error=refusal)
         if op == "prepare":
+            self.applied = None
             result.update(ready=True, backup_id=str(uuid4()), state_saved=True, kit_assignments_saved=True)
         elif op == "apply_profile":
+            self.screen_on = None
             result.update(profile=args["profile"])
         elif op == "begin_calibration":
             result.update(kit_fingerprint=args["kit_fingerprint"], definition_hash="a" * 64)
@@ -154,6 +163,7 @@ class Agent:
                           correction={t: "OFF" if t in self.lost_correction else "COR" for t in ("S11", "S21", "S12", "S22")},
                           screen_hash=None)
         elif op == "apply_screen":
+            self.screen_on = self.applied = args["screen_hash"]
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
             if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
                 result.update(deembed_hash=args["deembed"]["hash"])
@@ -183,6 +193,18 @@ class Agent:
             result.update(restored=True)
         return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                     expected_step=command["expected_step"], result=result)
+
+    def screen_refusal(self, op, args) -> str:
+        """What agent.ps1 refuses about the screen: a calibration begins on the profile's own traces and limit lines only
+        (Assert-S2Profile; СИ.002, 17.12.2026 15:43), a sweep and a memory — on the very screen they name
+        (Assert-S2BenchReady), a release names the last screen put on in this session."""
+        if op == "begin_calibration" and self.screen_on:
+            return OVER_A_SCREEN
+        if op in ("capture", "store_memory") and args["screen_hash"] != self.screen_on:
+            return "ВАЦ: экран S2VNA изменён после настройки из ERP; повторите настройку экрана из ERP"
+        if op == "release" and args["screen_hash"] not in (None, self.applied):
+            return "ВАЦ: экран ERP с этим отпечатком не применялся в этой сессии"
+        return ""
 
     def network(self, command, sha256):
         response = TestClient(app).get(f"/api/stock/vna/sessions/{command['session_id']}/deembed/{sha256}",
@@ -336,10 +358,41 @@ def start_old_flex(env):
 REMEASURE = "момент затяжки не соответствует"
 
 
+def second_cable(env, male):
+    """The free end of the cable of port 2, before the calibration: a side with matings keeps its connector."""
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        cable = registry.get(env["ids"]["cable2"])
+        registry.save(env["ids"]["cable2"], replace(cable, interfaces=(cable.interfaces[0], port(male=male))))
+        session.commit()
+
+
+def straight(env):
+    """The default СИ is вилка – розетка: to sit between the port cables without an adapter, the cable of port 2 must end
+    in a вилка (22.12.2026: a side that does not mate its port is refused). `env` gives both cables a розетка, as the chain
+    and own-assembly tests need them."""
+    second_cable(env, True)
+
+
+@pytest.fixture(autouse=True)
+def straight_bench(request):
+    """Most tests of this file measure that СИ directly on the cables; the own assemblies ask for the two sockets back. A
+    module that imports `env` keeps them."""
+    if "env" in request.fixturenames:
+        straight(request.getfixturevalue("env"))
+
+
 def measure(env, view, target=None, expect=200, reason=REMEASURE):
     target = target or dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target, "reason": reason},
                 expect)
+
+
+def retry(env, view, expect=200, **more):
+    """«Повторить» as the screen presses it: with the object it has chosen — by default the very one the failure names."""
+    failure = view["session"]["failure"] or {}
+    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id")}
+    return post(env, session_path(view, "/retry"), {"version": view["session"]["version"], **chosen, **more}, expect)
 
 
 def matings(env, instrument_id):
@@ -1218,7 +1271,7 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
 
 def test_abort_returns_the_device_and_frees_the_lease(env):
     view = calibrate(env)
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     assert state(env)["session"] is None
     with env["sessions"]() as session:
@@ -1239,7 +1292,7 @@ def test_state_poll_turns_a_lost_claimed_command_into_recovery(env):
     view, command = _claimed_and_lost(env)
     after = state(env)
     assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
-    assert "Ответ ВАЦ потерян" in after["session"]["error"]
+    assert "ВАЦ не ответил вовремя" in after["session"]["error"] and after["session"]["can_retry"] is True
     with env["sessions"]() as session:
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
 
@@ -1256,7 +1309,7 @@ def test_a_lost_command_of_a_session_that_moved_on_still_ends_in_recovery(env):
     assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
     with env["sessions"]() as session:
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
-    post(env, session_path(after, "/abort"), {"version": after["session"]["version"]})   # the way out is open
+    post(env, session_path(after, "/abort"), {"version": after["session"]["version"], "drop_calibration": True})   # the way out is open
 
 
 def test_state_poll_survives_a_busy_lock_during_expiry(env, monkeypatch):
@@ -1300,7 +1353,7 @@ def test_a_failing_restore_is_closed_without_restoring_by_an_admin(env):
     view = _stuck(env, calibrate(env))
     assert view["session"]["can_release_unrestored"] is True
     env["stub"].errors["restore"] = "ВАЦ: проверка чтением не совпала: восстановленное состояние и назначения набора"
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and "проверка чтением" in view["session"]["error"]
@@ -1346,8 +1399,8 @@ def test_an_admin_recovers_someone_elses_stuck_session_once(env):
     view = _stuck(env, calibrate(env), operator_id=uuid4())
     assert view["session"]["owned"] is False and view["session"]["can_recover"] is True
     version = view["session"]["version"]
-    post(env, session_path(view, "/abort"), {"version": version})
-    refused = post(env, session_path(view, "/abort"), {"version": version}, expect=409)
+    post(env, session_path(view, "/abort"), {"version": version, "drop_calibration": True})
+    refused = post(env, session_path(view, "/abort"), {"version": version, "drop_calibration": True}, expect=409)
     assert refused["detail"]["code"] == "stale"
     assert _events(env, "production.vna_bench_session_stopped_by_admin") == 1
     env["stub"].drive()
@@ -1367,7 +1420,7 @@ def _vna_gone(env, *, minutes=11, version="2.15.0"):
 def _stopped(env):
     """A calibrated session stopped by «Прервать»: `aborting`, its abort queued and never taken."""
     view = calibrate(env)
-    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     assert view["session"]["state"] == "aborting" and view["session"]["command"]["state"] == "queued"
     return view
 
@@ -1510,7 +1563,7 @@ def test_restored_locally_checks_the_session_serial_and_is_idempotent(env):
     view = calibrate(env)
     session_id = view["session"]["id"]
     assert _restored_locally(env, session_id).status_code == 409   # an open session was never closed without its VNA
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     _vna_gone(env)
     _close_without_vna(env, state(env))
     assert _restored_locally(env, session_id, serial="other").status_code == 409
@@ -1600,10 +1653,10 @@ def test_a_lost_device_answer_is_recovered_from_the_card(env):
     assert view["session"]["state"] == "recovery_required" and view["session"]["command"] is None
     # Any other action — and a new session — names the way out instead of a generic «занят».
     refused = post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]}, expect=409)
-    assert refused["detail"]["code"] == "recovery_required" and "Восстановить" in refused["detail"]["message"]
+    assert refused["detail"]["code"] == "recovery_required" and "«Прервать сеанс" in refused["detail"]["message"]
     refused = post(env, "/sessions", expect=409)
     assert refused["detail"]["code"] == "recovery_required"
-    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
     assert state(env)["session"] is None
     assert post(env, "/sessions")["session"]["status"] == "open"
@@ -1819,6 +1872,7 @@ def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = dut_vswr
@@ -1875,6 +1929,7 @@ def test_a_legacy_adhoc_border_is_re_measured_decided_and_gets_a_passport(env, m
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1929,6 +1984,7 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1959,6 +2015,7 @@ def _no_norm_measured(env, monkeypatch):
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = 1.6
@@ -2018,6 +2075,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
         session.flush()
         RfRepository(session).save(adapter, RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35"))
         session.commit()
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     refused = post(env, session_path(view, "/plan"), {"target": target})

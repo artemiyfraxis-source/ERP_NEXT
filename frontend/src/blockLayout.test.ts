@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAP_FLOOR, CAP_READABLE, CELL_PAD, captionFloors, chunksOf, headWidth, levelWidths, longestTexts, naturalWidths, typicalTexts, type Measure } from "./blockLayout";
+import { CAP_FLOOR, CAP_READABLE, CELL_PAD, captionFloors, chunksOf, growCaps, headWidth, levelWidths, longestTexts, naturalWidths, typicalTexts, type Measure } from "./blockLayout";
 
 /* «База данных» blocks (26.10.2026): widths from the data, one line per row, the widest texts give way first. */
 
@@ -106,5 +106,38 @@ describe("the slack of a list that fits (RD8: «таблица на всю ши�
     const plain = levelWidths(natural, new Set(), [{ keys: ["a", "b"], taken: 0 }], 900);
     const filled = levelWidths(natural, new Set(), [{ keys: ["a", "b"], taken: 0 }], 900, new Map(), new Map([["a", 800], ["b", 800]]));
     expect([...filled.widths]).toEqual([...plain.widths]);
+  });
+});
+
+describe("the cap of a grow column", () => {
+  it("longest text plus a margin while the table has room to spare", () => {
+    expect(growCaps(900, 2500, [{ key: "name", natural: 409.2 }])).toEqual({ name: 434 });
+    expect(growCaps(900, 2500, [{ key: "name", natural: 410 }, { key: "note", natural: 90 }])).toEqual({ name: 434, note: 114 });
+  });
+
+  it("no cap when the capped table would not fit: the column takes what is left, as before", () => {
+    expect(growCaps(1700, 1056, [{ key: "name", natural: 1200 }])).toBeNull();
+    expect(growCaps(1034, 1056, [{ key: "name", natural: 400 }])).toBeNull(); // the margin does not fit
+    expect(growCaps(1032, 1056, [{ key: "name", natural: 400 }])).toEqual({ name: 424 });
+  });
+
+  it("a window as wide as its table stands still: a capped table that fills its box exactly keeps its caps", () => {
+    const columns = [{ key: "name", natural: 97 }];
+    const uncapped = 1197 - 97 + 264; // the column at its 240 px minimum: the window was that wide
+    const caps = growCaps(1197, uncapped, columns)!;
+    const narrowed = Math.round(1197 - 97 + caps.name);
+    expect(growCaps(1197, narrowed, columns)).toEqual(caps);
+    expect(growCaps(1197.6, narrowed, columns)).not.toBeNull(); // rounding
+    // a text longer than the minimum: the window holds the text without the margin — no caps, and it stays so
+    expect(growCaps(1500, 1500, [{ key: "name", natural: 400 }])).toBeNull();
+  });
+
+  it("a dragged column keeps exactly the user's width", () => {
+    expect(growCaps(900, 2500, [{ key: "name", natural: 324, dragged: true }])).toEqual({ name: 324 });
+  });
+
+  it("nothing to measure — no cap", () => {
+    expect(growCaps(0, 0, [{ key: "name", natural: 0 }])).toBeNull();
+    expect(growCaps(900, 2500, [])).toBeNull();
   });
 });

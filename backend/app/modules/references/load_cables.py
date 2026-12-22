@@ -204,6 +204,7 @@ def hookup_summary(report: ImportReport, mode: str) -> str:
         *block("   созданы:", report.created),
         *block("   обновлены:", (f"{item['key']}: " + "; ".join(f"{name} «{old}» → «{new}»" for name, (old, new) in item["changes"].items())
                                  for item in report.updated)),
+        *block("   вместе с ними обновлены записи в архиве:", report.archived_rows),
         *block("   отклонены:", (f"{item['key']}: {item['reason']}" for item in report.refused)),
         "3. Монтажные не из базы монтажных: не считается — загрузка класс строк не меняет" if report.fill_empty else
         f"3. Монтажные не из базы монтажных (марка без серии базы — без структуры): {len(report.moved_out_of_montage)}",

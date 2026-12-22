@@ -5,7 +5,7 @@ import { VnaTargetList } from "./VnaTargetList";
 import { CablePicker, ConnectorPicker, connectorNote } from "./VnaPickers";
 import { otkTarget } from "./VnaWizard";
 import { benchTargetKey } from "./vnaBenchWorkflow";
-import { latestVerdict } from "./vswrLegacyBorder";
+import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* «Что меряем» — строка-конфигуратор над схемой стенда (владелец 02.12.2026, как «Что режем» у ОБ.019): вкладки
@@ -27,7 +27,7 @@ export const bandText = (low: number | null | undefined, high: number | null | u
 const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
 // Последняя запись изделия — те же слова, что на плитках и пульте (`vswrLegacyBorder`): старый «на границе» по состоянию серии.
-const serialState = (serial: VswrSerialRow) => serial.latest
+const serialState = (serial: VswrSerialRow) => serial.vswr_gap ? serial.vswr_gap : serial.latest
   ? `${latestVerdict(serial.latest).word.toLowerCase()}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
   : "ждёт замера";
 
@@ -140,7 +140,7 @@ function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther
   }, [target.task_id, refresh]);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!overview) return <p className="empty" role="status">Загрузка профиля КБ…</p>;
-  const measured = overview.serials.filter((serial) => serial.latest).length;
+  const measured = overview.serials.filter(countedMeasure).length;
   const source = overview.etk?.item_index ? `по ЭТК ${overview.etk.item_index}${overview.etk.revision != null
     ? `, ред. ${overview.etk.revision}` : ""}` : "по ЭТК задания";
   // Одна строка (VNA-T1b): профиль с нормой и одним источником, изделие, счётчик и «Другое КБ».

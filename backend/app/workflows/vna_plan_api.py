@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.mating_infrastructure import MatingRepository
+from app.modules.production.matings import resource_problem, resource_refusal
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_sessions import FILE_POINTS_MAX
@@ -17,7 +19,8 @@ from app.modules.production.adapter_band import file_corrects
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.instrument_norms import vna_model
 from app.modules.production.vna_bench import VNA_MODEL
-from app.modules.production.vna_planner import RfAsset, band_judgement, plan_connections, rf_data_unconfirmed
+from app.modules.production.vna_planner import (RfAsset, _find_port_adapters, band_judgement, plan_connections,
+                                                rf_data_unconfirmed)
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
 from app.modules.references.coax_vswr import cable_card, components_of, customer_of, parse_number, table_covers
@@ -95,6 +98,31 @@ def _calibration_kit_ids(chains) -> list[UUID]:
     return list(dict.fromkeys(UUID(entry["kit_id"]) for entry in entries if entry.get("kit_id")))
 
 
+def _two_port(chains: dict) -> bool:
+    return chains.get("status") != "blocked" and chains.get("mode") == "two_port"
+
+
+def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, str],
+                          without: frozenset[int] = frozenset()) -> dict:
+    """The connections of a КБ without the adapters over their mating resource (`worn` — {card: «ресурс исчерпан: 500
+    из 500»}, owner: never a stand link): to the planner they are not available, so it takes another. When no two-port
+    chain is left without them, `resource_refusal` names the very ones the plan would have taken — the bench measures a
+    КБ by two ports only and refuses with these words; a one-port plan of the ОТК session says them as a warning."""
+    chains = plan_connections(instrument, dut, [replace(a, available=False) if a.id in worn else a for a in assets],
+                              band_ghz, band_rule=True, without=without)
+    if not worn or _two_port(chains):
+        return chains
+    whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True, without=without)
+    named = {str(a.id): f"{a.number or a.label}: {worn[a.id]}" for a in assets if a.id in worn}
+    steps = [step for connection in whole["measurement_connections"] for step in connection["steps"]]
+    refusal = resource_refusal("; ".join(dict.fromkeys(
+        named[step["instrument_id"]] for step in steps if step["instrument_id"] in named)))
+    if not refusal or not _two_port(whole):
+        return chains
+    key = "problems" if chains["status"] == "blocked" else "warnings"
+    return {**chains, key: [refusal, *chains[key]], "resource_refusal": refusal}
+
+
 STAND_LOSS_UNDEFINED = "Норма затухания на 18 ГГц не определена — перевыпустите ЭТК изделия"
 
 
@@ -111,12 +139,20 @@ def stand_loss_defined(norm, top_mhz: float) -> bool:
 
 
 @router.get("/vna-plan")
-def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
-             _principal: Annotated[Principal, Depends(production_overview_principal)],
-             now: Annotated[datetime, Depends(moscow_now)],
-             factory: Annotated[Callable, Depends(production_uow_factory)],
-             techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
-             refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
+def vna_plan_view(task_id: UUID, operation_id: UUID, instrument_id: UUID,
+                  principal: Annotated[Principal, Depends(production_overview_principal)],
+                  now: Annotated[datetime, Depends(moscow_now)],
+                  factory: Annotated[Callable, Depends(production_uow_factory)],
+                  techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
+                  refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
+    return vna_plan(task_id, operation_id, instrument_id, principal, now, factory, techcards_factory, refs_factory)
+
+
+def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal: Principal | None, now: datetime,
+             factory: Callable, techcards_factory: Callable | None, refs_factory: Callable | None,
+             without: frozenset[int] = frozenset()) -> dict:
+    """The plan of a КБ. `without` — the configuration of the bench session that asks: the ports it was opened without a
+    permanent adapter on (`plan_connections`); the ОТК session and the page of the plan have no such choice."""
     with factory() as uow:
         task = uow.production.get(task_id)
         if task is None:
@@ -177,11 +213,22 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
         selected = registry[instrument_id]
         model = vna_model(f"{selected.name} {selected.doc_designation or ''}") or VNA_MODEL
         today = as_utc(now).astimezone(MOSCOW).date()
+        # The mating resource is asked of the stand adapters only: the permanent port adapters, as the planner picks them,
+        # sit inside the calibration (coordinator 22.12.2026: no stop by their resource until the owner decides). A plan
+        # the planner refuses for those adapters keeps its own reason.
+        permanent, unfit = _find_port_adapters(instrument, assets, band_ghz, without)
+        inside = {a.id for a in permanent or () if a is not None}
+        asked = [] if unfit else [key for key, one in details.items()
+                                  if one.role == "adapter" and key in registry and key not in inside]
         with factory() as uow:
             problems_of = {key: problem for key, (file_id, _) in characterizations.items()
                            if registry[key].quantity == 1 and not rf_data_unconfirmed(details[key])
+                           # A КБ session sweeps to the very top of its band; one of the instrument grid is judged by the
+                           # bench on its own points (`_judge_adapter`).
                            and (problem := adapter_file_problem(uow, registry[key], details[key], file_id, today,
-                                                                high * 1e6, model))}
+                                                                high * 1e6, model, (high * 1e6,)))}
+            usage = MatingRepository(uow.session).usage(asked, registry, details)
+        worn = {key: text for key, (used, limit) in usage.items() if (text := resource_problem(used, limit))}
         # The file corrects the adapter over the band as the bench resamples it (its first point held down to 1 МГц).
         covered = {key for key, (_, (start, stop)) in characterizations.items() if key not in problems_of
                    and file_corrects((start * 1e9, stop * 1e9), (low * 1e6, high * 1e6), registry[key].quantity)}
@@ -194,7 +241,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
                           if a.id in covered and not rf_data_unconfirmed(a.rf) else None,
                           gamma_basis=_gamma_basis(a, whole, band_ghz) if rf_data_unconfirmed(a.rf) else "")
                   for a in assets]
-        chains = plan_connections(instrument, dut, assets, (low / 1000, high / 1000), band_rule=True)
+        chains = _plan_within_resource(instrument, dut, assets, band_ghz, worn, without)
     else:
         chains = dict(status="blocked", problems=problems or ["Не задана полоса нормы"], method=None,
                       calibration_connections=[], measurement_connections=[], calibration_plane=[], automatic_acceptance=False)

@@ -13,7 +13,7 @@ from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, token
 from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import CLAIM, HEARTBEAT, NAME, S2_INSTRUMENT, capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, post,  # noqa: F401
-                                                session_path, start_old_flex, state)
+                                                session_path, start_old_flex, state, straight)
 
 URL = "/api/production/vna-bench/screens"
 
@@ -140,6 +140,7 @@ def _adapter(env):
 
 
 def test_bench_draws_the_stored_screen_and_shows_a_saved_one_without_a_sweep(env):
+    straight(env)
     adapter = _adapter(env)
     traces = [dict(t) for t in adapter["traces"]]
     traces[1]["scale"] = {"pdiv": 0.02, "rlev": 0.0, "rpos": 10}
@@ -185,6 +186,7 @@ def test_bench_draws_the_stored_screen_and_shows_a_saved_one_without_a_sweep(env
 
 
 def test_a_repeat_connection_sweeps_on_the_view_and_a_check_restores_its_own_screen(env):
+    straight(env)
     view = calibrate(env)
     env["stub"].dut_vswr = 1.065
     measure(env, view)

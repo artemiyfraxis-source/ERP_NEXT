@@ -525,7 +525,7 @@ def test_escalation_and_coverable_rules_on_plain_values():
 
     def measured(serial, attempt, outcome, minutes, verdict=None):
         return SimpleNamespace(serial_id=serial.id, attempt=attempt, outcome=outcome, verdict=verdict or outcome,
-                               measured_at=NOW + timedelta(minutes=minutes))
+                               measured_at=NOW + timedelta(minutes=minutes), box_rejects=0)
 
     fail, good = VswrVerdict.FAIL, VswrVerdict.PASS
     # FAIL → PASS без решения ОТК между ними — перекрыт; FAIL, затем «На доработку», затем PASS — сплошной контроль.

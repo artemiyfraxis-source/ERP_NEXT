@@ -7,6 +7,7 @@ import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
 import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, isoOf, loadDays } from "./PeopleLoad";
 import { periodWords } from "./PlanLoadSheet";
 import { windowText } from "./productionGraph";
+import { LoadFailure } from "./PlanLoadStates";
 
 /* «Загрузка станков» (владелец, 17.10: «в планировании надо учитывать загрузку станка»): станок × день, процент
    занятости всех его единиц из БД.ОБ. Занятость — операции ЭТК со станком в «Оборудовании» у запланированных долей
@@ -90,6 +91,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
   const to = days[days.length - 1];
   const [data, setData] = useState<MachineLoad | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState<{ site: string; machine: string; day: string } | null>(null);
   const today = isoOf(new Date());
 
@@ -100,7 +102,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
       .then((result) => { if (live) setData(result); })
       .catch((reason) => { if (live) { setData(null); setError(failureText(reason, "Загрузка станков не получена")); } });
     return () => { live = false; };
-  }, [from, to, refreshKey]);
+  }, [from, to, refreshKey, attempt]);
 
   const period = `${formatDayMonth(from)}–${formatDayMonth(to)}`;
   const current = data && data.date_from === from && data.date_to === to ? data : null;
@@ -123,7 +125,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
         <button className="secondary small" onClick={() => onWeekChange(week + 1)}>неделя →</button>
       </div>}
     </div>}
-    {error ? <div className="error-banner" role="alert">{error}</div>
+    {error ? <LoadFailure text={error} onRetry={() => setAttempt((count) => count + 1)} />
       : !current ? <div className="empty">Загрузка…</div>
       : <>
         {!rows.length && <div className="empty">За {period} станки не заняты.</div>}

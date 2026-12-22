@@ -132,6 +132,8 @@ export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrume
 export interface VnaBenchPlanTrace { label: string; scale: string }
 
 export interface VnaBenchPlan {
+  /** Какими переходами (и их файлами) план поправит развёртку: одна строка, экран её только сравнивает и возвращает. */
+  chain_token?: string | null;
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
   band_mhz: [number, number];
@@ -350,6 +352,12 @@ export interface VnaBenchSession {
   vna_wait?: string | null;
   /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
   can_retry?: boolean;
+  /** Неудачная команда, на которой стоит сеанс (22.12.2026): что случилось и что сделать словами оператора; `detail` — исходный
+   *  текст агента; `go_on` — любое другое действие оставит шаг позади (не при открытии и закрытии сеанса). null — команда не
+   *  падала; поля нет — старый сервер: он не знает и `drop_calibration`. */
+  failure?: VnaBenchFailureView | null;
+  /** ВАЦ не принял экран изделия — замер снят на простом экране. */
+  screen_note?: string | null;
   error?: string | null;
   started_at: string;
   operator: string | null;
@@ -421,6 +429,16 @@ export interface KitView {
   can_activate: boolean;
   activation: KitActivation | null;
 }
+/** Неудачная команда. Потерянное названо, чтобы «Повторить» не сняло одно под именем другого (22.12.2026): `name` — слова для
+ *  кнопки, `target` / `capture` / `check_id` — оно же в том виде, в каком его выбирает экран; `through` — его переходы словами,
+ *  `chain_token` — они же, как у плана. `name: null` — у шага нет объекта (калибровка, вид); полей нет вовсе — старый ответ. */
+export interface VnaBenchFailureView {
+  text: string; detail: string | null; go_on?: boolean;
+  name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
+  capture?: KitCaptureInput | null; check_id?: string | null;
+}
+export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
+
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
 
 /** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
@@ -696,9 +714,12 @@ export const vnaBenchApi = {
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
   /** Прервать текущую команду и вернуть прибор оператору. */
-  abort: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, { version }),
+  /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
+  abort: (sessionId: string, version: number, dropCalibration = false) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, dropCalibration ? { version, drop_calibration: true } : { version }),
   /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
-  retry: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version }),
+  /** `said` — что выбрано на экране: сервер повторит шаг, только если это и есть потерянное (22.12.2026). */
+  retry: (sessionId: string, version: number, said: VnaRetrySaid = {}) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version, ...said }),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
@@ -756,7 +777,7 @@ const REFUSALS: Record<string, string> = {
   agent_capability_missing: "Агент не подтвердил метод калибровки — проверьте подключение АКМ и настройки управления ВАЦ.",
   agent_old: "Агент на ПК ОТК старый и не умеет рабочее место ВАЦ — он обновится сам в течение 5 минут.",
   device_busy: "ВАЦ занят другой командой — дождитесь её окончания или нажмите «Прервать» в строке «Выполняется».",
-  recovery_required: "Ответ ВАЦ потерян — нажмите «Восстановить» над вкладками: прибор остановится и вернёт настройки оператора.",
+  recovery_required: "ВАЦ не выполнил шаг — нажмите «Повторить» в полосе сверху; если её нет — «Прервать сеанс и вернуть прибор в состояние до сеанса».",
   serial_changed: "Заводской номер ВАЦ не совпал с его карточкой в реестре — подключён другой прибор. Замеры запрещены.",
   not_ready: "S2VNA не в состоянии «Готов» — дождитесь прогрева (не меньше 40 минут).",
   screen_changed: "Экран S2VNA изменили вручную — замер остановлен. S2VNA только для просмотра; экран ERP вернётся при следующем замере.",
