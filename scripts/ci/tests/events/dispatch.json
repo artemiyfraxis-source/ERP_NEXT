@@ -1,0 +1,9 @@
+{
+  "ref": "refs/heads/lane-1",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "inputs": {
+    "runner": "erp-ci"
+  }
+}
