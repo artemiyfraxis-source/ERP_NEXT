@@ -1109,7 +1109,8 @@ it("the server's refusal about the open side takes the state line; «Измер�
   render(<VnaBench canEdit />);
   await findObject("СИ.035");
   await lamp("Нужна пара");
-  expect(screen.getAllByText(said)).toHaveLength(1);
+  expect(document.querySelector(".vb-read")).toHaveTextContent(said);
+  expect(document.querySelector(".mate-text")).toHaveTextContent(`Парный переход — выберите${said}`);
   expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Выбрать парный переход" })).toBeEnabled();
 });

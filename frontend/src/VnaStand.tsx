@@ -252,7 +252,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         <div key="mw" className={`c mate-word${pair.fault ? " bad" : ""}`} style={at("mate", 9)} title={pair.fault || undefined}>{pair.fault ? "не годится" : "в паре"}</div>]
         : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
           <div key="mw" className="mate-text" style={at("mate", 3, 7)} title={pair.text || undefined}><b>{pair.gap ? "Парный переход — выберите" : "Парный переход — если мерить в паре"}</b>
-            <span>{pair.choices.length ? `подойдут ${pair.choices.slice(0, 3).map((entry) => entry.number).join(", ")}${pair.choices.length > 3 ? ` и ещё ${pair.choices.length - 3}` : ""}` : "в реестре подходящего нет"}</span></div>])}
+            <span>{pair.refused ? pair.refused : pair.choices.length ? `подойдут ${pair.choices.slice(0, 3).map((entry) => entry.number).join(", ")}${pair.choices.length > 3 ? ` и ещё ${pair.choices.length - 3}` : ""}` : "в реестре подходящего нет"}</span></div>])}
       {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);

@@ -198,6 +198,8 @@ export interface StandPair {
   gap: boolean;
   /** Что сказать: отказ сервера, пока его нет — своими словами; "" — пара собрана или не нужна. */
   text: string;
+  /** Отказ сервера о неподключённой стороне — его же словами на месте пары; "" — сервер не отказал. */
+  refused: string;
   /** Пара не годится — слова сервера. */
   fault: string;
 }
@@ -272,7 +274,7 @@ function pairOf(input: StandInput, ports: readonly StandPort[], rows: Record<1 |
   const gap = !chosen && !fits(drawnOf(side)) && !fits(rows[side].filter((row) => row.index === null));
   const code = plan.refusal?.code, said = plan.refusal ? refusalText(plan.refusal) : "";
   const other = face ? `${series} ${face.male ? "розетка" : "вилка"}` : `разъём ${series}`;
-  return { series, side, face, choices, gap, fault: chosen && code === "pair_invalid" ? said : "",
+  return { series, side, face, choices, gap, refused: gap && code === "no_adapter" ? said : "", fault: chosen && code === "pair_invalid" ? said : "",
     partner: chosen && { ...chosen, faces: parseFaces(chosen.text) },
     text: !gap ? "" : code === "no_adapter" ? said : `${face ? `Сторона ${at + 1} у ${target.number} — ${series} ${face.male ? "вилка" : "розетка"}` : `У ${target.number} один конец — ${series}`}, к порту ${face ? "она" : "он"} не подключится. Мерить нужно в паре с переходом, у которого ${other} и SMA.${choices.length ? "" : " В реестре такого перехода нет."}` };
 }
