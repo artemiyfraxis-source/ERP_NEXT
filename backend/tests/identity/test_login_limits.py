@@ -27,6 +27,7 @@ from app.modules.identity.domain import IdentityUser, hash_password, hash_pin
 from app.modules.identity.infrastructure import (
     IdentityLoginThrottleRow,
     IdentitySessionRow,
+    SqlAlchemyIdentityRepository,
     SqlAlchemyIdentityUnitOfWork,
     provision_user,
     seed_level_matrix,
@@ -519,6 +520,17 @@ def test_a_right_pin_among_attempts_sent_at_once_does_not_pass_the_limit(shop, m
         login_with_pin(str(PETROV), PINS[PETROV], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
     with shop.sessions() as session:
         assert session.scalar(select(func.count()).select_from(IdentitySessionRow)) == 0
+
+
+def test_an_attempt_whose_turn_did_not_come_is_asked_to_repeat_and_is_not_counted(shop, monkeypatch):
+    def busy(_repository, _keys) -> None:
+        raise login_limits.SignInBusy("Сейчас слишком много попыток входа. Повторите через несколько секунд.")
+
+    monkeypatch.setattr(SqlAlchemyIdentityRepository, "lock_throttle_keys", busy)
+    for answer in (shop.pin(shop.browser(), PETROV), shop.password(shop.browser(), "petrov", "wrong-password")):
+        assert answer.status_code == 503 and answer.headers["Retry-After"] == "3"
+        assert answer.json()["detail"] == "Сейчас слишком много попыток входа. Повторите через несколько секунд."
+    assert shop.rows() == {}
 
 
 @pytest.mark.parametrize("change", ["pin", "level", "off"])
