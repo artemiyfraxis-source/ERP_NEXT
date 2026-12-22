@@ -1,89 +1,113 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  formatServerClock, formatServerDateTime, formatServerMoment, localInputMoment, nextLocalWorkingDay, parseServerTime, serverDay, toLocalInput,
-  toServerWall, viewerDay,
+  SHOP_ZONE, addDays, applyShopClock, daysBetween, formatServerClock, formatServerDateTime, formatServerMoment, localInputMoment,
+  mondayOf, nextLocalWorkingDay, parseServerTime, resetShopClock, serverDay, shopMidnight, shopMinutes, shopNow, shopToday,
+  shopWallMoment, syncShopClock, toLocalInput, toServerWall, viewerDay, weekdayOf, zoneOffsetMs, zonedMoment,
 } from "./serverTime";
+
+/* Часы цеха — Берлин (владелец 22.12.2026). Тесты гоняются в поясе процесса Berlin, UTC и America/New_York
+   (ERP_TEST_TZ): ни одно ожидание здесь не зависит от пояса браузера. */
 
 const at = (value: string) => parseServerTime(value)?.getTime();
 
+afterEach(() => { resetShopClock(); vi.useRealTimers(); });
+
 describe("parseServerTime", () => {
   const moment = Date.parse("2026-12-08T09:00:00Z");
-  it("наивная строка — московское время", () => {
-    expect(at("2026-12-08T12:00:00")).toBe(moment);
-    expect(at("2026-12-08 12:00:00")).toBe(moment);
-    expect(at("2026-12-08T12:00")).toBe(moment);
+  it("наивная строка — время цеха (Берлин зимой, +01:00)", () => {
+    expect(at("2026-12-08T10:00:00")).toBe(moment);
+    expect(at("2026-12-08 10:00:00")).toBe(moment);
+    expect(at("2026-12-08T10:00")).toBe(moment);
+  });
+  it("наивная строка летом — +02:00", () => {
+    expect(at("2026-07-08T11:00:00")).toBe(Date.parse("2026-07-08T09:00:00Z"));
   });
   it("микросекунды Python", () => {
-    expect(at("2026-12-08T12:00:00.123456")).toBe(moment + 123);
-    expect(at("2026-12-08 12:00:00.5")).toBe(moment + 500);
+    expect(at("2026-12-08T10:00:00.123456")).toBe(moment + 123);
+    expect(at("2026-12-08 10:00:00.5")).toBe(moment + 500);
     expect(at("2026-12-08T09:00:00.123456Z")).toBe(moment + 123);
   });
   it("Z и смещение — как есть, пробел вместо T тоже", () => {
     expect(at("2026-12-08T09:00:00Z")).toBe(moment);
-    expect(at("2026-12-08T12:00:00+03:00")).toBe(moment);
-    expect(at("2026-12-08 12:00:00+03:00")).toBe(moment);
     expect(at("2026-12-08T10:00:00+01:00")).toBe(moment);
+    expect(at("2026-12-08 10:00:00+01:00")).toBe(moment);
     expect(at("2026-12-08T10:00:00+0100")).toBe(moment);
+    expect(at("2026-12-08T04:00:00-05:00")).toBe(moment);
   });
   it("смещение без минут", () => {
-    expect(at("2026-12-08T12:00:00+03")).toBe(moment);
+    expect(at("2026-12-08T10:00:00+01")).toBe(moment);
     expect(at("2026-12-08 04:00:00-05")).toBe(moment);
   });
-  it("только дата — календарный день по местным часам", () => {
-    const date = parseServerTime("2026-12-08")!;
-    expect([date.getFullYear(), date.getMonth(), date.getDate()]).toEqual([2026, 11, 8]);
+  it("только дата — начало дня цеха; показ — тот же календарный день", () => {
+    expect(at("2026-12-08")).toBe(Date.parse("2026-12-07T23:00:00Z"));
+    expect(at("2026-07-08")).toBe(Date.parse("2026-07-07T22:00:00Z"));
     expect(parseServerTime("2026-02-30")).toBeNull();
   });
   it("мусор — null", () => {
-    for (const bad of ["", "   ", "вчера", "2026-13-01T10:00:00", "2026-12-08T25:00:00", "12:00", null, undefined]) {
+    for (const bad of ["", "   ", "вчера", "2026-13-01T10:00:00", "2026-12-08T25:00:00", "2026-02-30T10:00:00", "12:00", null, undefined]) {
       expect(parseServerTime(bad)).toBeNull();
     }
   });
 });
 
-describe("machine card and setup times (09.12.2026: one clock on one screen)", () => {
-  it("formats a naive server time and an aware one alike, by the viewer's clock", () => {
-    expect(formatServerMoment("2026-12-09T15:05:00")).toBe("09.12 15:05");
-    expect(formatServerMoment("2026-12-09T12:05:00Z")).toBe("09.12 15:05");
-    expect(formatServerClock("2026-12-09T15:05:00+03:00")).toBe("15:05");
-    expect(formatServerClock("вчера")).toBe("");
+describe("день перевода часов: строка без пояса читается по правилам Берлина", () => {
+  // 2027: 28.03 02:00 → 03:00 (сутки 23 ч), 31.10 03:00 → 02:00 (сутки 25 ч).
+  it("весна: до перевода +01:00, после +02:00; часа 02:xx нет — 02:30 читается как 03:30 летнего", () => {
+    expect(at("2027-03-28T01:30:00")).toBe(Date.parse("2027-03-28T00:30:00Z"));
+    expect(at("2027-03-28T03:30:00")).toBe(Date.parse("2027-03-28T01:30:00Z"));
+    expect(at("2027-03-28T02:30:00")).toBe(Date.parse("2027-03-28T01:30:00Z"));
+    expect(formatServerClock("2027-03-28T02:30:00")).toBe("03:30");
+    expect(at("2027-03-28T12:00:00")).toBe(Date.parse("2027-03-28T10:00:00Z"));
   });
-
-  it("sends a typed datetime-local with the viewer's zone and skips weekends for the default day", () => {
-    expect(localInputMoment("2026-12-10T08:00")).toBe("2026-12-10T08:00:00+03:00");
-    expect(localInputMoment("2026-12-10")).toBe("");
-    expect(nextLocalWorkingDay(new Date(2026, 11, 11, 23, 30))).toBe("2026-12-14");
+  it("осень: повторяющийся час 02:30 — первый (летний), после перевода — +01:00", () => {
+    expect(at("2027-10-31T02:30:00")).toBe(Date.parse("2027-10-31T00:30:00Z"));
+    expect(at("2027-10-31T03:30:00")).toBe(Date.parse("2027-10-31T02:30:00Z"));
+    expect(at("2027-10-31T12:00:00")).toBe(Date.parse("2027-10-31T11:00:00Z"));
+    expect(formatServerMoment("2027-10-31T01:30:00Z")).toBe("31.10 02:30");
+  });
+  it("сутки 28.03.2027 — 23 часа, 31.10.2027 — 25 часов", () => {
+    expect((shopMidnight("2027-03-29") - shopMidnight("2027-03-28")) / 3_600_000).toBe(23);
+    expect((shopMidnight("2027-11-01") - shopMidnight("2027-10-31")) / 3_600_000).toBe(25);
+    expect((shopMidnight("2027-03-30") - shopMidnight("2027-03-29")) / 3_600_000).toBe(24);
+  });
+  it("09:00 цеха в день перевода — 09:00 на экране, минуты от полуночи — 540", () => {
+    for (const day of ["2027-03-28", "2027-10-31"]) {
+      const nine = shopWallMoment(day, 540);
+      expect(formatServerClock(nine)).toBe("09:00");
+      expect(shopMinutes(nine)).toBe(540);
+      expect(serverDay(nine)).toBe(day);
+    }
+  });
+  it("смещение пояса цеха", () => {
+    expect(zoneOffsetMs(Date.parse("2027-01-10T12:00:00Z"))).toBe(3_600_000);
+    expect(zoneOffsetMs(Date.parse("2027-07-10T12:00:00Z"))).toBe(7_200_000);
+    expect(zonedMoment(2027, 1, 10, 13)).toBe(Date.parse("2027-01-10T12:00:00Z"));
   });
 });
 
-/* Один момент — одни часы на всех экранах (10.12.2026, «Время на всех экранах»): считаем от верного момента,
-   поясом смотрящего. Пояс тестов закреплён за Москвой (vite.config), поэтому смотрящего подставляем аргументом. */
-const BERLIN = "Europe/Berlin", YEKATERINBURG = "Asia/Yekaterinburg";
-
-describe("один момент по часам смотрящего", () => {
-  const NAIVE = "2026-12-10T16:32:00"; // наивная строка сервера — Москва, UTC+3: 13:32 UTC
-  it("Берлин (UTC+1) и Екатеринбург (UTC+5) видят свои часы того же момента", () => {
-    expect(formatServerMoment(NAIVE, BERLIN)).toBe("10.12 14:32");
-    expect(formatServerMoment(NAIVE, YEKATERINBURG)).toBe("10.12 18:32");
-    expect(formatServerClock(NAIVE, BERLIN)).toBe("14:32");
-    expect(formatServerDateTime(NAIVE, YEKATERINBURG)).toBe("10.12.2026 18:32");
-    expect(formatServerDateTime(NAIVE, "Europe/Moscow")).toBe("10.12.2026 16:32");
-  });
-  it("строка с поясом, Z и число — тот же момент, что наивная московская", () => {
-    for (const same of ["2026-12-10T13:32:00Z", "2026-12-10T16:32:00+03:00", "2026-12-10T14:32:00+01:00", "2026-12-10 13:32:00.123456+00:00"]) {
-      expect(formatServerMoment(same, BERLIN)).toBe("10.12 14:32");
+describe("показ — по часам цеха на любом ПК", () => {
+  const NAIVE = "2026-12-10T16:32:00"; // время цеха: 15:32 UTC
+  it("наивная строка показывается как есть, момент с поясом — в часах цеха", () => {
+    expect(formatServerMoment(NAIVE)).toBe("10.12 16:32");
+    expect(formatServerClock(NAIVE)).toBe("16:32");
+    expect(formatServerDateTime(NAIVE)).toBe("10.12.2026 16:32");
+    for (const same of ["2026-12-10T15:32:00Z", "2026-12-10T18:32:00+03:00", "2026-12-10T16:32:00+01:00", "2026-12-10 15:32:00.123456+00:00"]) {
+      expect(formatServerMoment(same)).toBe("10.12 16:32");
     }
-    expect(formatServerMoment(Date.parse("2026-12-10T13:32:00Z"), BERLIN)).toBe("10.12 14:32");
-    expect(formatServerMoment(new Date("2026-12-10T13:32:00Z"), YEKATERINBURG)).toBe("10.12 18:32");
+    expect(formatServerMoment(Date.parse("2026-12-10T15:32:00Z"))).toBe("10.12 16:32");
+    expect(formatServerMoment(new Date("2026-12-10T15:32:00Z"))).toBe("10.12 16:32");
   });
-  it("момент около полуночи меняет и день: 23:30 Берлина — уже 01:30 Москвы", () => {
-    expect(formatServerMoment("2026-12-10T22:30:00Z", BERLIN)).toBe("10.12 23:30");
-    expect(formatServerMoment("2026-12-10T22:30:00Z", "Europe/Moscow")).toBe("11.12 01:30");
-    expect(viewerDay("2026-12-10T22:30:00Z", BERLIN)).toBe("2026-12-10");
-    expect(serverDay("2026-12-10T22:30:00Z")).toBe("2026-12-11");
+  it("другой пояс — только явным аргументом", () => {
+    expect(formatServerMoment(NAIVE, "Asia/Yekaterinburg")).toBe("10.12 20:32");
+    expect(formatServerMoment(NAIVE, "America/New_York")).toBe("10.12 10:32");
+  });
+  it("около полуночи меняется и день: 23:30 UTC — уже 00:30 цеха", () => {
+    expect(formatServerMoment("2026-12-10T23:30:00Z")).toBe("11.12 00:30");
+    expect(viewerDay("2026-12-10T23:30:00Z")).toBe("2026-12-11");
+    expect(serverDay("2026-12-10T22:30:00Z")).toBe("2026-12-10");
   });
   it("календарная дата не сдвигается ни в каком поясе", () => {
-    for (const zone of [BERLIN, YEKATERINBURG, "America/Los_Angeles", "Pacific/Kiritimati"]) {
+    for (const zone of [undefined, "Asia/Yekaterinburg", "America/Los_Angeles", "Pacific/Kiritimati"]) {
       expect(viewerDay("2026-12-11", zone)).toBe("2026-12-11");
       expect(formatServerMoment("2026-12-11", zone)).toBe("11.12");
       expect(formatServerDateTime("2026-12-11", zone)).toBe("11.12.2026");
@@ -92,55 +116,81 @@ describe("один момент по часам смотрящего", () => {
     expect(serverDay("2026-12-11")).toBe("2026-12-11");
   });
   it("нераспознанное — как есть или пусто, никогда Invalid Date", () => {
-    expect(formatServerMoment("вчера", BERLIN)).toBe("вчера");
+    expect(formatServerMoment("вчера")).toBe("вчера");
     expect(formatServerMoment(null)).toBe("");
-    expect(formatServerClock("вчера", BERLIN)).toBe("");
+    expect(formatServerClock("вчера")).toBe("");
     expect(viewerDay("вчера")).toBe("");
     expect(toLocalInput("вчера")).toBe("");
   });
-  it("поле datetime-local: показ и отправка обратны друг другу (08:00 → момент → 08:00)", () => {
-    for (const typed of ["2026-12-10T08:00", "2026-12-10T23:45", "2026-07-01T00:15"]) {
+});
+
+describe("поле datetime-local — время цеха", () => {
+  it("ввод уходит с поясом цеха и показывается обратно тем же", () => {
+    expect(localInputMoment("2026-12-10T08:00")).toBe("2026-12-10T08:00:00+01:00");
+    expect(localInputMoment("2026-07-10T08:00")).toBe("2026-07-10T08:00:00+02:00");
+    expect(localInputMoment("2026-12-10")).toBe("");
+    for (const typed of ["2026-12-10T08:00", "2026-12-10T23:45", "2026-07-01T00:15", "2027-03-28T08:00", "2027-10-31T15:45"]) {
       expect(toLocalInput(localInputMoment(typed))).toBe(typed);
     }
-    // Московское время сервера в поле Берлина: 08:00 МСК — 06:00 у смотрящего.
-    expect(toLocalInput("2026-12-10T08:00:00", BERLIN)).toBe("2026-12-10T06:00");
-    expect(toLocalInput("2026-12-10T08:00:00", YEKATERINBURG)).toBe("2026-12-10T10:00");
   });
-  it("«Плановый старт»: Берлин печатает 08:00 — серверу уходит наивное 10:00 цеха, а не «+01:00»", () => {
-    // Часы смотрящего в тесте — Москва, поэтому ввод Берлина задан моментом: 08:00+01:00 = 07:00Z.
-    expect(toServerWall(new Date(Date.parse("2026-12-10T08:00:00+01:00")))).toBe("2026-12-10T10:00");
-    expect(toServerWall(new Date(Date.parse("2026-12-10T08:00:00+05:00")))).toBe("2026-12-10T06:00");
+  it("наивное время для сервера — стенное время цеха от момента", () => {
+    expect(toServerWall(Date.parse("2026-12-10T07:00:00Z"))).toBe("2026-12-10T08:00");
+    expect(toServerWall("2026-12-10T08:00:00+03:00")).toBe("2026-12-10T06:00");
+    expect(toServerWall(Date.parse("2027-03-28T09:00:00Z"))).toBe("2027-03-28T11:00");
+    expect(toServerWall(Date.parse("2027-10-31T09:00:00Z"))).toBe("2027-10-31T10:00");
   });
-  it("наивное время для сервера считается от момента, а не от часов смотрящего", () => {
-    expect(toServerWall(Date.parse("2026-12-10T05:00:00Z"))).toBe("2026-12-10T08:00");
-    expect(toServerWall("2026-12-10T08:00:00+01:00")).toBe("2026-12-10T10:00");
+  it("ближайший рабочий день — после «сегодня» цеха, выходные пропускаются", () => {
+    // Пятница 11.12 23:30 цеха (22:30 UTC) — следующий рабочий понедельник 14.12.
+    expect(nextLocalWorkingDay(Date.parse("2026-12-11T22:30:00Z"))).toBe("2026-12-14");
+    // Пятница 23:30 UTC — уже суббота 00:30 цеха: тоже понедельник.
+    expect(nextLocalWorkingDay(Date.parse("2026-12-11T23:30:00Z"))).toBe("2026-12-14");
+    // Четверг 23:30 UTC — уже пятница цеха: понедельник, а не пятница.
+    expect(nextLocalWorkingDay(Date.parse("2026-12-10T23:30:00Z"))).toBe("2026-12-14");
   });
 });
 
-describe("переход Берлина на летнее и зимнее время", () => {
-  // Берлин: последнее воскресенье марта (29.03.2026, 02:00 → 03:00) и октября (25.10.2026, 03:00 → 02:00). Москва — всегда +3.
-  it("один и тот же московский час — на 2 часа раньше летом и на 1 час раньше зимой", () => {
-    expect(formatServerMoment("2026-03-28T12:00:00", BERLIN)).toBe("28.03 10:00");
-    expect(formatServerMoment("2026-03-29T12:00:00", BERLIN)).toBe("29.03 11:00");
-    expect(formatServerMoment("2026-10-24T12:00:00", BERLIN)).toBe("24.10 11:00");
-    expect(formatServerMoment("2026-10-25T12:00:00", BERLIN)).toBe("25.10 10:00");
+describe("календарные дни строкой", () => {
+  it("сдвиг, день недели, понедельник, разница — через переводы часов и годы", () => {
+    expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+    expect(addDays("2027-03-27", 1)).toBe("2027-03-28");
+    expect(addDays("2027-03-28", 1)).toBe("2027-03-29");
+    expect(addDays("2027-10-31", -1)).toBe("2027-10-30");
+    expect(weekdayOf("2026-12-22")).toBe(2);
+    expect(mondayOf("2026-12-27")).toBe("2026-12-21");
+    expect(daysBetween("2027-03-27", "2027-04-01")).toBe(5);
+    expect(daysBetween("2027-11-02", "2027-10-30")).toBe(-3);
   });
-  it("ночь перехода: 03:30 МСК 29.03 — это 01:30 Берлина, 04:30 МСК — уже 03:30 (часа 02:xx нет)", () => {
-    expect(formatServerClock("2026-03-29T03:30:00", BERLIN)).toBe("01:30");
-    expect(formatServerClock("2026-03-29T04:30:00", BERLIN)).toBe("03:30");
-    expect(formatServerClock("2026-10-25T04:30:00", BERLIN)).toBe("02:30");
-    expect(formatServerClock("2026-10-25T05:30:00", BERLIN)).toBe("03:30");
+});
+
+describe("часы сервера: /api/clock", () => {
+  it("«сегодня» и «сейчас» цеха — по часам сервера, а не ПК", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T22:30:00Z")); // ПК: 23:30 Берлина 22.12
+    expect(shopToday()).toBe("2026-12-22");
+    applyShopClock({ zone: "Europe/Berlin", now: "2026-12-23T00:10:00+01:00", today: "2026-12-23" });
+    expect(shopToday()).toBe("2026-12-23");
+    expect(shopNow().toISOString()).toBe("2026-12-22T23:10:00.000Z");
   });
-  it("поле datetime-local: показ, момент и наивное московское время согласованы в дни перехода", () => {
-    expect(toLocalInput("2026-03-29T12:00:00", BERLIN)).toBe("2026-03-29T11:00");
-    expect(toLocalInput("2026-10-25T12:00:00", BERLIN)).toBe("2026-10-25T10:00");
-    expect(toServerWall(Date.parse("2026-03-29T09:00:00Z"))).toBe("2026-03-29T12:00");
-    expect(toServerWall(Date.parse("2026-10-25T09:00:00Z"))).toBe("2026-10-25T12:00");
+  it("пояс — тот, что назвал сервер; неизвестный браузеру — остаётся прежний", () => {
+    applyShopClock({ zone: "Europe/Vienna" });
+    expect(SHOP_ZONE).toBe("Europe/Vienna");
+    applyShopClock({ zone: "Mars/Olympus" });
+    expect(SHOP_ZONE).toBe("Europe/Vienna");
   });
-  it("кругом: введённое смотрящим → наивное московское → показ смотрящему даёт то же самое", () => {
-    for (const typed of ["2026-03-28T23:30", "2026-03-29T08:00", "2026-03-29T15:45", "2026-10-24T23:30", "2026-10-25T08:00", "2026-10-25T15:45"]) {
-      expect(toLocalInput(localInputMoment(typed))).toBe(typed);
-      expect(toLocalInput(toServerWall(new Date(typed)))).not.toBe("");
-    }
+  it("сервер без /api/clock (404) или без связи — Берлин и часы браузера", async () => {
+    const missing = vi.fn(async () => new Response("{}", { status: 404 }));
+    expect(await syncShopClock(missing as unknown as typeof fetch)).toBe(false);
+    const offline = vi.fn(async () => { throw new TypeError("Failed to fetch"); });
+    expect(await syncShopClock(offline as unknown as typeof fetch)).toBe(false);
+    expect(SHOP_ZONE).toBe("Europe/Berlin");
+    const before = Date.now();
+    expect(Math.abs(shopNow().getTime() - before)).toBeLessThan(1000);
+  });
+  it("ответ сервера принимается: пояс и поправка часов", async () => {
+    const server = Date.now() + 5 * 60_000;
+    const load = vi.fn(async () => new Response(JSON.stringify({ zone: "Europe/Berlin", now: new Date(server).toISOString(), today: "x" })));
+    expect(await syncShopClock(load as unknown as typeof fetch)).toBe(true);
+    expect(load).toHaveBeenCalledWith("/api/clock", expect.objectContaining({ credentials: "include" }));
+    expect(Math.abs(shopNow().getTime() - Date.now() - 5 * 60_000)).toBeLessThan(2000);
   });
 });
