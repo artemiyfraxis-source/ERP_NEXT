@@ -1,6 +1,6 @@
 ---
 name: erp-machine-hmi
-description: Rules for ERP_NEXT machine cards and control screens used at the machine (ОБ.019, ОБ.099, Godex marking, VNA bench): status, commands, setpoints vs live values. Use with erp-screens («карточка станка», «управление станком», «наладка», «маркировка на проводе», «не юзер френдли»).
+description: Rules for ERP_NEXT machine cards and control screens (ОБ.019, ОБ.099, Godex, VNA bench). Use with erp-screens on «карточка станка», «управление станком», «наладка», «маркировка на проводе», «не юзер френдли».
 argument-hint: "[build|review] <machine card>"
 ---
 
