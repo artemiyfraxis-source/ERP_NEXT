@@ -113,9 +113,9 @@ def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, st
         return chains
     whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True)
     named = {str(a.id): f"{a.number or a.label}: {worn[a.id]}" for a in assets if a.id in worn}
-    refusals = list(dict.fromkeys(named[step["instrument_id"]] for connection in whole["measurement_connections"]
-                                  for step in connection["steps"] if step["instrument_id"] in named)) if _two_port(whole) else []
-    if not refusals:
+    steps = [step for connection in whole["measurement_connections"] for step in connection["steps"]]
+    refusals = list(dict.fromkeys(named[step["instrument_id"]] for step in steps if step["instrument_id"] in named))
+    if not refusals or not _two_port(whole):
         return chains
     key = "problems" if chains["status"] == "blocked" else "warnings"
     return {**chains, key: [*refusals, *chains[key]], "resource_refusals": refusals}

@@ -455,7 +455,8 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
             lines[port] = None
             continue
         if unconfirmed(links):
-            lines[port] = NOT_USED_LINE.format("переходы из прошлого раза не подтверждены")
+            lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
+                "переходы из прошлого раза не подтверждены"))
             continue
         if kind is None and by_kb[port - 1][0] != by_end[port - 1][0]:
             # No item chosen and the КБ and СИ / своя сборка planes differ: nothing an engine could contradict.
@@ -463,7 +464,8 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
             lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
             continue
         if plane is None:
-            lines[port] = NOT_USED_LINE.format("у порта не описан разъём плоскости калибровки в реестре СИ")
+            lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
+                "у порта не описан разъём плоскости калибровки в реестре СИ"))
             continue
         other = {one.instrument_id: 3 - port for one in stored[3 - port]}
         side = PortSide(port=port, plane=plane, item=NOWHERE, declared=links, plane_name=name)
@@ -496,33 +498,41 @@ def _assembly_line(uow, row, assembly: dict, links, adapters: dict[str, Adapter]
     uncorrected). The very links of the plan are connected as they are: the next sweep is refused by them (the mating
     resource, a contribution nothing bounds), goes without their correction, or corrects them. Other links are used when
     `assembly_wanted` puts one in place of the plan's; otherwise the plan keeps its own — said so only while they work."""
-    side = "left" if port == 1 else "right"
-    planned = [a["instrument_id"] for a in sorted((a for a in assembly.get("adapters") or () if a["side"] == side),
-                                                  key=lambda a: a["order"])]
-    if [one.instrument_id for one in links] == planned:
-        refused, uncorrected = _plan_verdict(uow, row, assembly, side, now)
+    planned = _planned(assembly, port)
+    if [one.instrument_id for one in links] == [a["instrument_id"] for a in planned]:
+        refused, uncorrected = _plan_verdict(uow, row, assembly, port, now)
         if refused:
             return SWEEP_REFUSED.format(refused) + (ANOTHER_OF_THE_KIND if len(planned) == 1 else ANOTHER_SESSION)
         return UNCORRECTED.format("; ".join(uncorrected)) if uncorrected else None
-    why = "" if reasons else _assembly_outcome(assembly, links, adapters, port)
-    if not reasons and not why:
-        return None
-    refused, _ = _plan_verdict(uow, row, assembly, side, now)
-    line = NOT_USED_LINE.format(reasons) if reasons else NOT_USED_FOR_ITEM.format(why)
+    if reasons:
+        return _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(reasons))
+    why = _assembly_outcome(assembly, links, adapters, port)
+    return _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_FOR_ITEM.format(why)) if why else None
+
+
+def _unless_plan_stops(uow, row, assembly: dict | None, port: int, now: datetime, line: str) -> str:
+    """`line` says the measurement goes on without the declared links («…, программа подберёт сама»). In a КБ session that
+    holds only while the plan's own links of the port work; when the next sweep is refused by them, the line ends with
+    that instead."""
+    refused = _plan_verdict(uow, row, assembly, port, now)[0] if assembly else ""
     return PLAN_STOPS.format(line.rsplit(", ", 1)[0], refused) if refused else line
 
 
-def _plan_verdict(uow, row, assembly: dict, side: str, now: datetime) -> tuple[str, list[str]]:
+def _planned(assembly: dict, port: int) -> list[dict]:
+    side = "left" if port == 1 else "right"
+    return sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+
+
+def _plan_verdict(uow, row, assembly: dict, port: int, now: datetime) -> tuple[str, list[str]]:
     """The КБ engine itself (`vna_bench_api._revalidate_adapters`, run before every sweep) on the plan's own links of one
-    side: (its refusal or '', the links it leaves uncorrected — «СИ.020: <причина>»)."""
+    port: (its refusal or '', the links it leaves uncorrected — «СИ.020: <причина>»)."""
     from .vna_bench_api import Refusal, _revalidate_adapters   # the engine imports this module
 
-    own = [a for a in assembly.get("adapters") or () if a["side"] == side]
     try:
-        judged = _revalidate_adapters(uow, row, {**assembly, "adapters": own}, now)["adapters"]
+        judged = _revalidate_adapters(uow, row, {**assembly, "adapters": _planned(assembly, port)}, now)
     except Refusal as refusal:
         return refusal.message, []
-    return "", [f"{a['inventory_number']}: {a['reason']}" for a in judged if not a["correction"]]
+    return "", [f"{a['inventory_number']}: {a['reason']}" for a in judged["adapters"] if not a["correction"]]
 
 
 def _kind(adapter: Adapter | None):
@@ -533,8 +543,7 @@ def _kind(adapter: Adapter | None):
 def _assembly_outcome(assembly: dict, links, adapters: dict[str, Adapter], port: int) -> str:
     """Review #1548 r4: the КБ plan takes a declared chain only as `assembly_wanted` does — the very planned chain, or
     ONE link of the same kind in place of the plan's one adapter. Otherwise why not, in words ('' — it is taken)."""
-    side, letter = ("left", "А") if port == 1 else ("right", "Б")
-    planned = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+    letter, planned = "А" if port == 1 else "Б", _planned(assembly, port)
     declared = [one.instrument_id for one in links]
     if declared == [a["instrument_id"] for a in planned]:
         return ""

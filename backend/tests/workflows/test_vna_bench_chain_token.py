@@ -88,7 +88,7 @@ def refused(env, before, answer):  # noqa: F811
     return answer["detail"]["message"]
 
 
-# ---- own assembly: the automatic chain ---------------------------------------------------------------------------------
+# ---- own assembly: the automatic chain -------------------------------------------------------------------------------
 
 def test_the_shown_chain_is_measured_and_the_token_stays_out_of_the_run(bench):  # noqa: F811
     plan = shown(bench, TARGET)
@@ -155,7 +155,7 @@ def test_a_token_that_is_not_one_and_a_token_of_another_plane_are_refused(bench)
     post(bench, session_path(view, "/items"), body, expect=422)   # an empty string is not «no token»
 
 
-# ---- СИ: the chain is the operator's, its files are the server's -----------------------------------------------------------
+# ---- СИ: the chain is the operator's, its files are the server's -----------------------------------------------------
 
 def test_a_si_fixture_with_a_new_file_refuses_the_start_and_the_repeat(env):  # noqa: F811
     calibrate(env)
@@ -216,7 +216,7 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
     assert matings(env, fixture) == 2 * 2   # the lost sweep and its repeat
 
 
-# ---- КБ: judged again before every sweep ----------------------------------------------------------------------------------
+# ---- КБ: judged again before every sweep -----------------------------------------------------------------------------
 
 def test_a_kb_adapter_that_loses_its_correction_refuses_the_start_and_the_new_plan_says_so(env, monkeypatch):  # noqa: F811
     task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
@@ -248,7 +248,7 @@ def test_a_kb_adapter_that_loses_its_correction_refuses_the_start_and_the_new_pl
     post(env, path, {"version": view["session"]["version"], "chain_token": again["chain_token"]})
 
 
-# ---- the token itself ----------------------------------------------------------------------------------------------------
+# ---- the token itself ------------------------------------------------------------------------------------------------
 
 A, B, C = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222",
            "33333333-3333-4333-8333-333333333333")
@@ -269,9 +269,14 @@ def _token(*links, row=None):
     return api._chain_token(row or _row(), dict(kind="adhoc", adhoc=dict(adapters=list(links))))
 
 
+def _decides(*links, row=None):
+    """The part the start is refused by (`_refuse_changed_chain`); the short links behind it only name what was shown."""
+    return _token(*links, row=row).split(".")[0]
+
+
 def test_the_token_is_stable_and_moves_with_everything_the_correction_uses():
     chain = [_link(A), _link(B, order=1), _link(C, side="right")]
-    token = _token(*chain)
+    token, decides = _token(*chain), _decides(*chain)
     assert _token(*copy.deepcopy(chain)) == token
     assert _token(*reversed(chain)) == token   # the order is the chain's own, not the list's
     assert _token(*(dict(reversed(list(one.items()))) for one in chain)) == token   # nor the keys'
@@ -286,9 +291,12 @@ def test_the_token_is_stable_and_moves_with_everything_the_correction_uses():
         "another content of the file": [dict(chain[0], sha256="f" * 64), *chain[1:]],
         "no correction": [dict(chain[0], correction=False), *chain[1:]],
         "one link less": chain[:2]}
-    tokens = {name: _token(*links) for name, links in changed.items()}
-    assert len({token, *tokens.values()}) == len(tokens) + 1, tokens
-    assert _token(*chain, row=_row(end="A")) != token and _token(*chain, row=_row(plane=C)) != token
+    found = {name: _decides(*links) for name, links in changed.items()}
+    assert len({decides, *found.values()}) == len(found) + 1, found
+    assert _decides(*chain, row=_row(end="A")) != decides and _decides(*chain, row=_row(plane=C)) != decides
+    # A run stored before the chains had an order and a correction mark reads as one corrected link per port.
+    old = [{k: v for k, v in one.items() if k not in ("order", "correction")} for one in (chain[0], chain[2])]
+    assert _token(*old) == _token(chain[0], chain[2])
     # An uncorrected link is marked as such: which file does not correct it is not the correction's business.
     loose = [dict(chain[0], correction=False), *chain[1:]]
     assert _token(dict(loose[0], file_id="файл 2", sha256="f" * 64), *loose[1:]) == _token(*loose)
@@ -298,7 +306,7 @@ def test_a_permanent_port_adapter_is_the_plane_and_the_token_fits_the_request():
     bare = _row()
     held = copy.deepcopy(bare)
     held.snapshot["cables"][0]["port_adapter"] = dict(instrument_id=B, inventory_number="СИ.006", end="B")
-    assert _token(_link(A), row=held) != _token(_link(A), row=bare)
+    assert _decides(_link(A), row=held) != _decides(_link(A), row=bare)
     longest = _token(*(_link(A, side=side, order=k) for side in ("left", "right") for k in range(4)))
     assert len(longest) <= api.ChainInput.model_fields["chain_token"].metadata[1].max_length
     assert api._shown_links(longest) and len(api._shown_links(longest)[0]) == 4
