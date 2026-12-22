@@ -200,7 +200,7 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     }}>
     <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={size ?? sizeOfWidth(width)}>
       <EnclosingWindow.Provider value={stack}>{children}
-        {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel">
+        {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">
           <h2>Закрыть без сохранения?</h2>
           <p>Введённое пропадёт.</p>
           <div className="form-actions">

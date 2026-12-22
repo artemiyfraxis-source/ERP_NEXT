@@ -31,9 +31,9 @@ export function useConfirm(): [confirm: (question: ConfirmQuestion) => Promise<b
     setQuestion(next);
   }), []);
   useEffect(() => () => { answer.current?.(false); answer.current = null; }, []);
-  return [confirm, question && <PageWindow label={question.title} size="confirm" close={() => settle(false)} initialFocus="[data-cancel]"><div className="panel">
+  return [confirm, question && <PageWindow label={question.title} size="confirm" close={() => settle(false)} initialFocus="[data-cancel]"><div className="panel confirm-panel">
     <h2>{question.title}</h2>
-    {question.text !== undefined && <div className="confirm-text">{question.text}</div>}
+    {question.text !== undefined && <div>{question.text}</div>}
     <div className="form-actions">
       <button type="button" className="secondary" data-cancel="" onClick={() => settle(false)}>Отмена</button>
       <button type="button" className={question.danger ? "primary danger" : "primary"} onClick={() => settle(true)}>{question.action}</button>

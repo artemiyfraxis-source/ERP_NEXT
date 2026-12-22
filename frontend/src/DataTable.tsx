@@ -1124,7 +1124,8 @@ export function DataTable<T>({
   const measureCaps = useRef(() => {});
   measureCaps.current = () => {
     const next = growing && !cards && tableRef.current ? measureGrow(tableRef.current, widths) : null;
-    if (next !== undefined) setCaps((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+    // (nothing changed — no update at all: a table with no spare width renders exactly as often as before)
+    if (next !== undefined && JSON.stringify(next) !== JSON.stringify(caps)) setCaps(next);
   };
   // Before the browser paints: the rows, the columns and what is open decide the longest text…
   useLayoutEffect(() => { measureCaps.current(); },

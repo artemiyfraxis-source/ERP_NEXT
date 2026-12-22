@@ -628,6 +628,10 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 @media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
 @media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
 .page-window > .panel { margin: 0; padding: 18px; }
+/* Вопрос (`useConfirm`, «Закрыть без сохранения?»): заголовок и текст — по одному левому краю. */
+.page-window > .confirm-panel { font-size: 14px; }
+.page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }
+.page-window > .confirm-panel > :is(p, div:not(.form-actions)) { margin: 0; line-height: 1.45; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
 .page-window .manual-stock-head:first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 18px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
 .move-dialog { display: grid; gap: 12px; width: min(640px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
