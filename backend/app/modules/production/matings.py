@@ -14,6 +14,36 @@ def status_for(total: int, resource: int | None) -> str:
     return "warning" if total * 5 >= resource * 4 else "ok"
 
 
+def resource_problem(used: int | None, resource: int | None) -> str:
+    """«ресурс исчерпан: 500 из 500» — why an adapter may not take one more connection on the VNA bench (owner): the
+    busier side has reached the resource BEFORE it, so the 500th mating is allowed and the 501st is not. '' — it may, or
+    no resource is stated. The one rule of the bench engines and of the stand view. `used` counts from the first mating of
+    the piece, not from its last control: the resource is the maker's mechanical life (СТО 13.1.2); the 100 matings since
+    a control are another rule (15.3, `adapter_file_problem`)."""
+    return f"ресурс исчерпан: {used or 0} из {resource}" if status_for(used or 0, resource) == "exhausted" else ""
+
+
+# СТО ФРАК-002 10.6.2: «При исчерпании установленного ресурса сочленений переходов проводится их внеочередной контроль
+# технических характеристик (пункт 15.3)». It does not say that the control restarts the count, nor for how many matings
+# more — so nothing is reset here: the technical department sets the new figure on the card, and the card's figure wins.
+RESOURCE_WAY = "нужен внеочередной контроль (СТО 15.3) и новый ресурс в карточке"
+
+
+def resource_refusal(exhausted: str, why: str = "") -> str:
+    """The whole refusal of the adapters `exhausted` names («ВО.050: ресурс исчерпан: 500 из 500; ВО.055: …»; '' stays
+    ''): `why` nothing else fits, and what brings them back."""
+    return f"{exhausted} — {why + '; ' if why else ''}{RESOURCE_WAY}" if exhausted else ""
+
+
+def resource_text(used: int | None, resource: int | None) -> str:
+    """The resource of a stand link in words, whatever its state: «ресурс: осталось 60 из 500». No limit, neither on the card
+    nor in a norm — the link is not judged by its resource: a mark for the technical department to fill the card, never a
+    refusal (coordinator 22.12.2026)."""
+    if resource is None:
+        return "ресурс: предел не задан"
+    return resource_problem(used, resource) or f"ресурс: осталось {resource - (used or 0)} из {resource}"
+
+
 def end_names(rf) -> tuple[str, ...]:
     """A load or a one-port item has a single side; any other item with two RF interfaces has A and B."""
     return ("A", "B") if len(rf.interfaces) == 2 and rf.role != "load" else ("A",)

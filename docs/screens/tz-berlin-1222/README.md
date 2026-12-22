@@ -24,4 +24,3 @@
 |---|---|---|
 | Доска, календарь ни разу не загружен: только просмотр, свободные часы не пишутся | ![](calendar-missing-board-2560.png) | ![](calendar-missing-board-1366.png) |
 | Доска, календарь не обновился: смена и назначения прежние | ![](calendar-kept-board-2560.png) | ![](calendar-kept-board-1366.png) |
-| Производственный план без календаря: сетки говорят об этом | ![](calendar-missing-plan-2560.png) | ![](calendar-missing-plan-1366.png) |

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { EMPTY, formatDay, formatMoment, formatNumber } from "./format";
+import { LoadFailure } from "./PlanLoadStates";
 import {
   machineSpeedApi, type MachineRef, type MachineRun, type MachineSpeedReport as Report, type MachineSpeedRow,
   type MachineSpeedScope, type MachineStop,
@@ -168,7 +169,7 @@ export function MachineSpeedReport() {
       <span className="nf-muted">Скорость по истории работы станка против циклограммы БД.ОП · {label}</span>
     </div>
     {notice && <div className="success-banner" role="status">{notice}</div>}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <LoadFailure text={error} onRetry={() => setReload((value) => value + 1)} />}
     {!report && !error && <div className="empty">Загрузка…</div>}
     {report && !report.rows.length && <div className="empty">Нет истории станков за период — она пишется, когда ОБ.019 на связи.</div>}
     {report && report.rows.length > 0 && <DataTable rows={report.rows} columns={columns} label="Станки: скорость" hideSearch phoneCards={false}

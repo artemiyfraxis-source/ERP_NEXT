@@ -82,7 +82,8 @@ it("names the sheet's projects without hours and counts the ETK projects outside
   }));
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
-  expect(screen.getByText(/Без выданной ЭТК — часов нет/)).toHaveTextContent("621К.2");
+  fireEvent.click(screen.getByRole("button", { name: "Без ЭТК: 1 проект → показать" }));
+  expect(screen.getByRole("list", { name: "Проекты без выданной ЭТК" })).toHaveTextContent("621К.2");
   expect(screen.getByText(/Нет в реестре «Проекты»/)).toHaveTextContent("часы по выданной ЭТК в расчёте: 716К.1 (12,5 ч), 717К.1 (норма не задана)");
   // Строка проекта вне реестра — в таблице и в сводке, с пометкой.
   const stray = screen.getAllByRole("row").find((row) => row.textContent?.includes("716К.1"))!;
@@ -181,4 +182,47 @@ it("shows an incomplete workload as a lower bound and keeps unknown-only KBs vis
   expect(screen.getByText("713К.4")).toBeInTheDocument();
   fireEvent.click(screen.getByText("713К.4"));
   expect(screen.getByRole("table", { name: "КБ проекта 713К.4" })).toHaveTextContent("≥ 0");
+});
+
+it("folds the projects without ETK into one chip; each number opens its project (critique P10)", async () => {
+  const numbers = Array.from({ length: 49 }, (_, index) => `${600 + index}К.1`);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, no_etk: numbers }));
+  const openProject = vi.fn();
+  render(<ShopWorkloadView openProject={openProject} />);
+  const chip = await screen.findByRole("button", { name: "Без ЭТК: 49 проектов → показать" });
+  expect(screen.queryByText("600К.1")).toBeNull();
+  expect(chip).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(chip);
+  expect(screen.getByRole("button", { name: "Без ЭТК: 49 проектов → скрыть" })).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(screen.getByRole("button", { name: "648К.1" }));
+  expect(openProject).toHaveBeenCalledWith("648К.1");
+});
+
+it("without access to «Проекты» the numbers stay text; no `no_etk` in the answer — no chip (critique P10)", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, no_etk: ["621К.2"] }));
+  const first = render(<ShopWorkloadView />);
+  fireEvent.click(await screen.findByRole("button", { name: /Без ЭТК/ }));
+  expect(screen.getByText("621К.2")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "621К.2" })).toBeNull();
+  first.unmount();
+
+  fetch.mockImplementation(async () => json(DATA));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  expect(screen.queryByRole("button", { name: /Без ЭТК/ })).toBeNull();
+});
+
+it("a failed count shows the error with «Повторить», not an empty shop (critique P2)", async () => {
+  let down = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    if (down) throw new TypeError("Failed to fetch");
+    return json(DATA);
+  });
+  render(<ShopWorkloadView />);
+  expect(screen.getByRole("status", { name: "Загрузка…" })).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Нет связи с ERP");
+  expect(screen.queryByText(/Работы по выданным ЭТК не осталось/)).toBeNull();
+  down = false;
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText("713К.4")).toBeInTheDocument();
 });

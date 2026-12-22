@@ -9,6 +9,7 @@ from uuid import uuid4
 from app.main import app
 from app.modules.shipping.application import RegisterGoodCommand, register_good
 from app.modules.shipping.domain import MoveContext
+from app.modules.techcards.project_cards import ProjectTechcard
 from tests.factories import Actor
 from tests.techcards.test_kitset_api import _load, kitset_api  # noqa: F401 — фикстура
 
@@ -96,6 +97,34 @@ def test_sync_keeps_a_shipped_project_that_already_moved_in_erp(kitset_api):  # 
     assert client.get("/api/techcards/kitsets/714К.1").status_code == 200
     assert not [line for line in done if "714К.1" in line]
     assert any("714К.1" in line and "не удаляю" in line for line in skipped)
+
+
+def test_sync_keeps_a_shipped_project_with_an_issued_etk_whole_and_goes_on(kitset_api):  # noqa: F811
+    """Выданные ЭТК хранят: проект назван среди непереписанных с причиной, его реестр и готовая продукция на месте, а
+    следующий отгруженный проект уходит как раньше."""
+    client, _lot = kitset_api
+    sheet = _grid(("ОТГРУЗКА", "ОТГРУЖЕН", "714К.1"), ("ОТГРУЗКА", "ОТГРУЖЕН", "715К.1"))
+    actor = Actor(id=uuid4(), name="перенос", department="")
+    now = datetime(2026, 9, 30, 9, 0)
+    for number in ("714К.1", "715К.1"):
+        assert _load(client, number=number).status_code == 200
+    with app.state.techcards_uow_factory() as uow:
+        card = ProjectTechcard.create(project="714К.1", item_index="КБ1", product_name="Жгут", source_calculation="",
+                                      deadline=None, now=now)
+        uow.techcards.save(card.rebuild({"schema_version": 1, "operations": [{"code": "10", "name": "Резка"}]}, now).issue(now))
+        uow.commit()
+
+    done, skipped = projects_import.sync_shipped(sheet, app.state, actor, now)
+
+    assert client.get("/api/techcards/kitsets/714К.1").status_code == 200
+    assert client.get("/api/techcards/kitsets/715К.1").status_code == 404
+    [line] = skipped
+    assert line.startswith("714К.1: отгружен по листу цеха — не удаляю. У проекта 714К.1 есть выданные ЭТК: 1 (КБ1)")
+    assert [item for item in done if "714К.1" in item] == [] and any("715К.1" in item for item in done)
+    with app.state.production_uow_factory() as uow:
+        assert [item.project for item in uow.plan_projects.list()] == ["714К.1"]
+    with app.state.shipping_uow_factory() as uow:
+        assert {good.project for good in uow.goods.list()} == {"714К.1"}
 
 
 def test_sync_limited_to_the_loaded_projects_leaves_the_rest_alone(kitset_api):  # noqa: F811

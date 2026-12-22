@@ -129,7 +129,7 @@ it("writes the sheet header in full words (no abbreviations) and keeps the meani
   expect(row.querySelector(".zg-col-comment")?.getAttribute("title")).toBe("ждём разъёмы");
   expect(row.querySelector(".zg-link")?.getAttribute("title")).toBe("Заказчик — журнал проекта");
   expect(row.querySelector(".zg-col-status")?.getAttribute("title")).toBe("СТОП, В работе — СТОП: Ждём разъёмы");
-  expect(row.querySelector(".zg-col-kit_checked")?.getAttribute("title")).toBe("Комплект проверен");
+  expect(row.querySelector(".zg-col-kit_checked")?.getAttribute("title")).toBe("Комплект проверен — только ручная отметка, ERP это не считает");
   // Сегодня подсвечено и в шапке, и в строках.
   const today = document.querySelector(".zg-table thead th.zg-today");
   expect(today?.getAttribute("title")).toBe("вт 22.09.2026 · сегодня");
@@ -158,11 +158,12 @@ it("draws yes/no columns as narrow ✓ / — toggles with the full sheet name in
   const row = sheetRow("708К.4");
 
   const flags = Array.from(row.querySelectorAll<HTMLButtonElement>("button.zg-flag"));
-  expect(flags.map((flag) => [flag.getAttribute("aria-label")?.split(" · ")[0], flag.textContent, flag.getAttribute("aria-checked")])).toEqual([
-    ["В плане", "✓", "true"], ["Закуплено", "✓", "true"], ["Комплект на складе", "—", "false"], ["Комплект проверен", "—", "false"],
-    ["Техкарта выдана", "✓", "true"], ["Комплект набран", "—", "false"], ["Тестовая сборка", "✓", "true"],
+  expect(flags.map((flag) => [flag.getAttribute("aria-label")?.split(" · ")[0], flag.textContent, flag.getAttribute("aria-label")?.split(": ")[1]])).toEqual([
+    ["В плане", "✓", "да"], ["Закуплено", "✓", "да"], ["Комплект на складе", "—", "нет"], ["Комплект проверен", "—", "нет"],
+    ["Техкарта выдана", "✓", "да"], ["Комплект набран", "—", "нет"], ["Тестовая сборка", "✓", "да"],
   ]);
-  expect(flags.every((flag) => flag.getAttribute("role") === "checkbox")).toBe(true);
+  // Отметка не переключается щелчком: щелчок открывает выбор (критика 22.12, P1).
+  expect(flags.every((flag) => flag.getAttribute("aria-haspopup") === "dialog")).toBe(true);
   // Короткая подпись в шапке, полное название и смысл — в подсказке.
   const head = (label: string) => Array.from(document.querySelectorAll(".zg-col-head")).find((item) => item.textContent === label)!;
   expect(head("Тестовая сборка").getAttribute("title")).toBe("Тестовая сборка");
@@ -291,7 +292,7 @@ it("groupSheetRows: a blocked project stays in its stage; an unknown stage goes 
   expect(names(groups)).toEqual([["Новый", ["X"]], ["ОТК", ["H"]], ["Неизвестный", ["W"]]]);
 });
 
-it("edits sheet cells inline: a checkbox, back to the ERP value, a day note and the deadline", async () => {
+it("edits sheet cells inline: a mark, back to the ERP value, a day note and the deadline", async () => {
   const payloads: Record<string, unknown>[] = [];
   mockFetch(async (input, init) => {
     if (String(input) === "/api/production/plan/events") {
@@ -303,22 +304,24 @@ it("edits sheet cells inline: a checkbox, back to the ERP value, a day note and 
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
 
-  fireEvent.click(screen.getByLabelText("Комплект проверен · 708К.4"));
+  fireEvent.click(screen.getByLabelText("Комплект проверен · 708К.4: нет"));
+  expect(payloads).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Да" }));
   await waitFor(() => expect(payloads[0]).toMatchObject({ project: "708К.4", kind: "mark", field: "kit_checked", value: "да" }));
-  // Тест С/Б marked by hand «да» over «нет»: unticking returns the ERP value.
-  await waitFor(() => expect(screen.getByLabelText("Тестовая сборка · 708К.4")).not.toBeDisabled());
-  fireEvent.click(screen.getByLabelText("Тестовая сборка · 708К.4"));
+  // Тест С/Б marked by hand «да» over «нет»: «Убрать отметку» returns the ERP value.
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(screen.getByLabelText("Тестовая сборка · 708К.4: да"));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать отметку" }));
   await waitFor(() => expect(payloads[1]).toMatchObject({ field: "test_sb", value: "авто" }));
 
-  await waitFor(() => expect(screen.getByLabelText("Тестовая сборка · 708К.4")).not.toBeDisabled());
-  await waitFor(() => expect(screen.getByLabelText("Тестовая сборка · 708К.4")).not.toBeDisabled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const day = Array.from(sheetRow("708К.4").querySelectorAll(".zg-day"))[10];
   expect(day.textContent).toBe("П");
   fireEvent.click(day);
   fireEvent.click(await screen.findByRole("button", { name: "Убрать отметку" }));
   await waitFor(() => expect(payloads[2]).toMatchObject({ field: "day:2026-09-25", value: "" }));
 
-  await waitFor(() => expect(screen.getByLabelText("Тестовая сборка · 708К.4")).not.toBeDisabled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   fireEvent.click(sheetRow("708К.4").querySelector(".zg-col-deadline")!);
   fireEvent.change(await screen.findByLabelText("Дата дедлайна"), { target: { value: "2026-10-03" } });
   fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 03.10.2026" }));
@@ -338,7 +341,7 @@ it("draws the calendar: work days in the project colour, quantity on the first d
   expect(days[13].className).toContain("zg-arrival");
   expect(days[15].className).toContain("zg-deadline");
   // Read-only viewer: no inline editing.
-  expect(screen.getByLabelText("В плане · 708К.4")).toBeDisabled();
+  expect(screen.getByLabelText("В плане · 708К.4: да")).toBeDisabled();
   fireEvent.click(days[10]);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
@@ -398,62 +401,29 @@ function mockLoad(tasks: unknown[], operators: unknown[], absences: unknown[] = 
   });
 }
 
-describe("«Календарь цеха» не пришёл", () => {
-  // Смена после перевода календаря: полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
-  const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
-  const answers = (calendar: () => Response | Promise<Response>) => mockFetch(async (input, init) => {
-    const path = String(input);
-    if (path === "/api/production/calendar") return calendar();
-    if (path === "/api/production/tasks") return json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
-    if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
-    if (path === "/api/production/plan/events" && init?.method === "POST") return json({ event: plan.rows[0].events[0] }, 201);
-    return json(plan);
-  });
-  const good = () => json({ holidays: [], absences: [], shift });
-  const people = () => screen.findByRole("region", { name: "Загрузка по людям" });
-  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00")); });
-  afterEach(() => vi.useRealTimers());
-
-  it("ни разу: сетки говорят об этом, а не рисуют смену по умолчанию; «Повторить» считает по смене цеха", async () => {
-    let ok = false;
-    answers(() => ok ? good() : json({ detail: "сбой" }, 500));
+it("смена календаря — шкала людей, а повторный отказ оставляет прежний календарь и говорит об этом", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
+  try {
+    // Полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
+    const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+    let reads = 0, people = 0;
+    mockFetch(async (input) => {
+      const path = String(input);
+      if (path === "/api/production/calendar") return ++reads === 1 ? json({ holidays: [], absences: [], shift }) : json({ detail: "сбой" }, 500);
+      if (path === "/api/production/tasks") return ++people === 1 ? json({ detail: "сбой" }, 500)
+        : json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
+      if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
+      return json(plan);
+    });
     render(<ProductionPlanPage principal={principal} />);
-    const banner = (await screen.findByText(/Календарь цеха не загружен — загрузку/)).closest("[role=alert]") as HTMLElement;
-    const load = await people(), machines = screen.getByRole("region", { name: "Загрузка станков" });
-    expect(within(load).getByText("Календарь цеха не загружен")).toBeInTheDocument();
-    expect(within(machines).getByText("Календарь цеха не загружен")).toBeInTheDocument();
-    expect(load.querySelector(".pl-table")).toBeNull();
-    ok = true;
-    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
-    await waitFor(() => expect(load.querySelector(".pl-table")).not.toBeNull());
-    expect(load.textContent).toContain("7/7");
-    expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
-  });
-
-  it("пока календарь в пути, сетка ждёт, а не считает по смене по умолчанию", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    answers(async () => { await gate; return good(); });
-    render(<ProductionPlanPage principal={principal} />);
-    await screen.findByText("708К.4");
-    const load = await people();
-    expect(load.querySelector(".pl-table")).toBeNull();
-    expect(within(load).getByText("Загрузка…")).toBeInTheDocument();
-    release();
+    const load = await screen.findByRole("region", { name: "Загрузка по людям" });
+    // «Повторить» в блоке людей перечитывает и календарь: в этот раз он не отвечает.
+    fireEvent.click(await within(load).findByRole("button", { name: "Повторить" }));
+    expect(await within(load).findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
     await waitFor(() => expect(load.textContent).toContain("7/7"));
-  });
-
-  it("обрыв при перечитывании: остаётся прежний календарь, и об этом сказано", async () => {
-    let reads = 0;
-    answers(() => ++reads === 1 ? good() : json({ detail: "сбой" }, 500));
-    render(<ProductionPlanPage principal={principal} />);
-    const load = await people();
-    await waitFor(() => expect(load.textContent).toContain("7/7"));
-    fireEvent.click(await screen.findByLabelText("Комплект проверен · 708К.4"));  // запись перечитывает лист и календарь
-    expect(await screen.findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
     expect(reads).toBe(2);
-    expect(load.textContent).toContain("7/7");
-  });
+  } finally { vi.useRealTimers(); }
 });
 
 it("shows people load as hours per shift: tone by load, late marker, absence, free people compact, unassigned", async () => {
@@ -643,6 +613,7 @@ it("hides the comment column first and shows a comment as a mark at the project 
   const number = await screen.findByText("708К.4");
   expect(number.querySelector(".zg-note-mark")).not.toBeNull();
   expect(number.getAttribute("title")).toContain("Комментарий: ждём разъёмы");
+  fireEvent.click(screen.getByRole("button", { name: "Обозначения" }));
   expect(screen.getByText("комментарий", { selector: ".zg-legend span" })).toBeInTheDocument();
 });
 
@@ -663,6 +634,7 @@ it("switches the calendar to weeks: one column a week, bar, launch and deadline 
   expect(weeks[1].textContent).toBe("10");
   expect(weeks[2].querySelector(".zg-week-deadline")).not.toBeNull();
   expect(window.localStorage.getItem("erp-zg-scale")).toBe(JSON.stringify("week"));
+  fireEvent.click(screen.getByRole("button", { name: "Обозначения" }));
   expect(screen.getByText("эта неделя")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Дни" }));
   expect(document.querySelectorAll(".zg-table thead th.zg-week-head")).toHaveLength(0);
@@ -771,7 +743,7 @@ it("a foreman keeps the sheet but cannot close a project, and a refused deadline
   expect(document.querySelectorAll(".page-head ~ .error-banner")).toHaveLength(0);
 });
 
-it("two clicks in the same tick on a sheet flag send one request, not two (PP-01)", async () => {
+it("two clicks in the same tick on a mark choice send one request, not two (PP-01)", async () => {
   const payloads: Record<string, unknown>[] = [];
   mockFetch(async (input, init) => {
     const url = String(input);
@@ -780,10 +752,155 @@ it("two clicks in the same tick on a sheet flag send one request, not two (PP-01
   });
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
-  const flag = sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-in_plan .zg-flag")!;
-  fireEvent.click(flag);
-  fireEvent.click(flag);
+  fireEvent.click(sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-in_plan .zg-flag")!);
+  const no = screen.getByRole("button", { name: "Нет" });
+  fireEvent.click(no);
+  fireEvent.click(no);
   await waitFor(() => expect(payloads.length).toBe(1));
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(payloads.length).toBe(1);
+});
+
+const offline = async () => { throw new TypeError("Failed to fetch"); };
+
+it("shows a skeleton while loading, never the empty words (critique P2)", async () => {
+  mockFetch(() => new Promise<Response>(() => {}));
+  render(<ProductionPlanPage principal={principal} />);
+  expect(screen.getAllByRole("status", { name: "Загрузка…" }).length).toBeGreaterThanOrEqual(3);
+  expect(screen.queryByText(/Проектов в плане нет/)).toBeNull();
+  expect(screen.queryByText(/Базовый план не зафиксирован/)).toBeNull();
+  expect(screen.queryByText("Сотрудников цеха пока нет.")).toBeNull();
+  expect(screen.queryByRole("table", { name: "Загрузка цеха по проектам" })).toBeNull();
+});
+
+it("a failed load shows only the error and «Повторить», and the retry brings the plan (critique P2)", async () => {
+  let down = true;
+  mockFetch(async (input) => {
+    if (down) return offline();
+    const url = String(input);
+    return url === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: {} })
+      : url === "/api/production/plan/baseline" ? json({ tolerance_minutes: 60, baseline: null, rows: [] }) : json({ ...plan, rows: [] });
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  const sheetBlock = screen.getByRole("region", { name: "Загрузка цеха" });
+  expect(await within(sheetBlock).findByRole("alert")).toHaveTextContent("Нет связи с ERP");
+  const baseline = screen.getByRole("region", { name: "План и факт" });
+  expect(await within(baseline).findByRole("alert")).toHaveTextContent("Нет связи с ERP");
+  expect(within(baseline).queryByRole("button", { name: "Зафиксировать план" })).toBeNull();
+  expect(screen.queryByText(/Проектов в плане нет/)).toBeNull();
+  expect(screen.queryByText(/Базовый план не зафиксирован/)).toBeNull();
+  expect(screen.queryByText("Сотрудников цеха пока нет.")).toBeNull();
+
+  down = false;
+  fireEvent.click(within(sheetBlock).getByRole("button", { name: "Повторить" }));
+  // Пустой план — только теперь, после успешного ответа.
+  expect(await screen.findByText("Проектов в плане нет — заведите проект в «Проектах».")).toBeInTheDocument();
+  expect(within(sheetBlock).queryByRole("alert")).toBeNull();
+  fireEvent.click(within(baseline).getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText(/Базовый план не зафиксирован/)).toBeInTheDocument();
+});
+
+const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+02:00", who: "Мастер",
+  kind: "Отметка плана", blocker: "", text: "", deadline: null, item_index: "", field, value });
+
+it("a write followed by a failed re-read shows the written value, marked «не перечитано», and says so (critique P2)", async () => {
+  let posted = false;
+  let down = true;
+  mockFetch(async (input) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events") { posted = true; return json({ event: written("kit_checked", "да") }, 201); }
+    if (url === "/api/production/plan" && posted) {
+      if (down) return offline();
+      return json({ ...plan, rows: [{ ...plan.rows[0], sheet: { ...sheet, kit_checked: cell("да", true, "нет") } }] });
+    }
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(screen.getByLabelText("Комплект проверен · 708К.4: нет"));
+  fireEvent.click(screen.getByRole("button", { name: "Да" }));
+
+  const block = screen.getByRole("region", { name: "Загрузка цеха" });
+  expect(await within(block).findByRole("alert")).toHaveTextContent("Отметка записана, но план не перечитан");
+  // Окно закрылось, а записанное видно в ячейке — второй раз «Да» не нажмут.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const flag = screen.getByLabelText("Комплект проверен · 708К.4: да, не перечитано");
+  expect(flag).toHaveTextContent("✓");
+  expect(flag.closest("td")).toHaveClass("zg-unread", "zg-manual");
+  expect(flag.closest("td")!.title).toBe("Отмечено вручную — Мастер, 22.09 10:15. ERP это не считает · не перечитано");
+  fireEvent.click(flag);
+  expect(screen.getByRole("dialog", { name: "Правка: 708К.4" })).toHaveTextContent("Сейчас да — отмечено вручную");
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Да" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
+  down = false;
+  fireEvent.click(within(block).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(within(block).queryByRole("alert")).toBeNull());
+  expect(screen.getByLabelText("Комплект проверен · 708К.4: да").closest("td")).not.toHaveClass("zg-unread");
+});
+
+it("a deadline written but not re-read shows the new date and names it (critique P2)", async () => {
+  let posted = false;
+  mockFetch(async (input) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events") { posted = true; return json({ event: plan.rows[0].events[0] }, 201); }
+    if (url === "/api/production/plan" && posted) return offline();
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".zg-col-deadline")!);
+  fireEvent.change(await screen.findByLabelText("Дата дедлайна"), { target: { value: "2026-10-03" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 03.10.2026" }));
+  expect(await within(screen.getByRole("region", { name: "Загрузка цеха" })).findByRole("alert")).toHaveTextContent("Дедлайн записан, но план не перечитан");
+  expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveTextContent("03.10");
+  expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveClass("zg-unread");
+});
+
+// Отпуск с сегодняшнего дня на месяц: сетка людей обязана его показать, как только календарь пришёл.
+const onLeave = () => {
+  const day = (shift: number) => new Date(Date.now() + shift * 864e5).toISOString().slice(0, 10);
+  return { holidays: [], shift: {}, absences: [{ operator_id: "u7", from_date: day(-7), to_date: day(30), kind: "отпуск" }] };
+};
+const shopAnswer = (url: string) => url === "/api/production/calendar" ? json(onLeave())
+  : url === "/api/production/tasks" ? json({ tasks: [] })
+    : url === "/api/production/operators" ? json({ operators: [{ id: "u7", name: "Отпускник", site: "ЦАР" }] }) : null;
+const CALENDAR_WARNING = "Календарь не загружен — отсутствия и праздники не показаны";
+
+it.each(["Загрузка по людям", "Загрузка станков"])("«Повторить» in «%s» after a total failure brings back the calendar too (critique P2)", async (name) => {
+  let down = true;
+  mockFetch(async (input) => down ? offline() : shopAnswer(String(input)) ?? json(plan));
+  render(<ProductionPlanPage principal={principal} />);
+  const retried = screen.getByRole("region", { name });
+  const retry = await within(retried).findByRole("button", { name: "Повторить" });
+  down = false;
+  fireEvent.click(retry);
+  const people = screen.getByRole("region", { name: "Загрузка по людям" });
+  expect((await within(people).findAllByText("отпуск")).length).toBeGreaterThan(0);
+  expect(within(people).queryByText(CALENDAR_WARNING)).toBeNull();
+});
+
+it("a calendar that failed alone is named where absences and holidays are drawn, with «Повторить» (critique P2)", async () => {
+  let down = true;
+  mockFetch(async (input) => {
+    const url = String(input);
+    if (url === "/api/production/calendar" && down) return offline();
+    return shopAnswer(url) ?? json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  const blocks = ["Загрузка цеха", "Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
+  for (const block of blocks) expect(await within(block).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  down = false;
+  fireEvent.click(within(blocks[1]).getByRole("button", { name: "Повторить" }));
+  expect((await within(blocks[1]).findAllByText("отпуск")).length).toBeGreaterThan(0);
+  for (const block of blocks) expect(within(block).queryByText(CALENDAR_WARNING)).toBeNull();
+});
+
+it("does not draw the people grid before the calendar answers: nobody on leave looks free (critique P2)", async () => {
+  mockFetch(async (input) => String(input) === "/api/production/calendar" ? new Promise<Response>(() => {}) : shopAnswer(String(input)) ?? json(plan));
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  const people = screen.getByRole("region", { name: "Загрузка по людям" });
+  expect(within(people).getByRole("status", { name: "Загрузка…" })).toBeInTheDocument();
+  expect(within(people).queryByText("Отпускник")).toBeNull();
 });
