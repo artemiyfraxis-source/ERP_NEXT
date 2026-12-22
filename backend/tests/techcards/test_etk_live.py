@@ -183,9 +183,9 @@ def _read(client, card: dict[str, Any]) -> dict[str, Any]:
     return client.get(f"/api/techcards/projects/{card['id']}").json()
 
 
-def _edit(client, card: dict[str, Any], text: str, **extra) -> Any:
+def _edit(client, card: dict[str, Any], text: str, *, step: int = 0, **extra) -> Any:
     operation = deepcopy(card["document"]["operations"][0])
-    operation["card"]["steps"][0]["text"] = text
+    operation["card"]["steps"][step]["text"] = text
     key = f"{operation['code']}::{operation['connector']}::{operation['side']}"
     return client.put(f"/api/techcards/projects/{card['id']}/operations/{key}",
                       json={"version": card["version"], "operation": operation, **extra})
@@ -264,20 +264,26 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     _seed(client, [_cut_template()])
     card = _issued(client)
     other = _issued(client, "P-401")
+    # Step 1 shows this product's wire and length in place of {{WIRE_NAME}} and {{LENGTH}}: it is no template's edit
+    # («identical or refuse», coordinator 23.12.2026) — nothing is saved.
+    refused = _edit(client, card, "Отрезать провод ПВ3 черный ножом", to_template=True)
+    assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
+    assert _read(client, card)["revision"] == card["revision"]
 
-    saved = _edit(client, card, "Отрезать провод ПВ3 черный ножом", to_template=True)
+    saved = _edit(client, card, "Проверить длину рулеткой", step=1, to_template=True)
 
     assert saved.status_code == 200, saved.text
     body = saved.json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    assert [step["text"] for step in template["steps"]][1] == "Проверить длину"
+    assert [step["text"] for step in template["steps"]] == [
+        "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм", "Проверить длину рулеткой"]
     assert body["manual_operation_keys"] == [] and body["revision"] == card["revision"] + 1
     op = body["document"]["operations"][0]
     assert op["card_source"] == TEMPLATE and "edited" not in op
-    assert op["card"]["steps"][0]["text"] == "Отрезать провод ПВ3 черный ножом"
+    assert op["card"]["steps"][1]["text"] == "Проверить длину рулеткой"
     # another issued ETK keeps what it was issued with: the template reaches it as a revision, not silently
     shown = _read(client, other)
-    assert shown["document"]["operations"][0]["card"]["steps"][0]["text"].endswith("длиной 100 мм")
+    assert shown["document"]["operations"][0]["card"]["steps"][1]["text"] == "Проверить длину"
     assert shown["revision"] == other["revision"]
     revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
     assert revisions[-1]["reason"].endswith("— и в шаблон")
@@ -290,14 +296,15 @@ def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(op
     client = operation_library_api
     _seed(client, [_cut_template()])
     card = _issued(client)
-    first = _edit(client, card, "Отрезать по месту").json()
+    first = _edit(client, card, "Проверить длину рулеткой", step=1).json()
 
-    saved = _edit(client, first, "Отрезать по месту", to_template=True).json()
+    saved = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True).json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
     revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
-    again = _edit(client, first, "Отрезать по месту", to_template=True)
+    again = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True)
 
-    assert [step["text"] for step in template["steps"]] == ["Отрезать по месту", "Проверить длину"]
+    assert [step["text"] for step in template["steps"]] == [
+        "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм", "Проверить длину рулеткой"]
     assert (saved["version"], saved["revision"]) == (first["version"], first["revision"])
     assert [item["revision"] for item in revisions] == [1, 2]
     assert saved["manual_operation_keys"] == first["manual_operation_keys"] != []

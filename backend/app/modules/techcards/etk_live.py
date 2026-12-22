@@ -26,7 +26,7 @@ from typing import Any
 from .etk_builder import (
     COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors,
 )
-from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases, tool_text
+from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
 
@@ -210,24 +210,23 @@ def live_document(
                 refill[index] = template
         result.append(view)
     if refill:
-        rebuilt = _rebuilt_cards(document, templates, refill, result)
+        rebuilt = _rebuilt(document, templates, refill, result)
         for index in refill:
-            card = rebuilt.get(index)
-            if card is None:
+            if index not in rebuilt:
                 result[index].update(card_source=SNAPSHOT, card_changed_at="")
             else:
-                result[index]["card"] = card
+                result[index]["card"] = rebuilt[index]["card"]
     if isinstance(config, Mapping):
         result = [with_coax_connectors(op, config) if isinstance(op, Mapping) else op for op in result]
     return {**document, "operations": result}
 
 
-def _rebuilt_cards(
+def _rebuilt(
     document: Mapping[str, Any], templates: Sequence[OperationCardTemplate],
     refill: Mapping[int, OperationCardTemplate], operations: Sequence[Mapping[str, Any]],
 ) -> dict[int, dict[str, Any]]:
-    """The cards of the `refill` operations filled by the builder from the document's build config and the current
-    templates; an operation the build no longer gives the same way (key, template) — none."""
+    """The `refill` operations built anew from the document's build config and the current templates; an operation the
+    build no longer gives the same way (key, template) or gives without a card — none."""
     cards = list(templates)
     known = {card.source_id for card in cards}
     for index, template in refill.items():
@@ -248,30 +247,36 @@ def _rebuilt_cards(
         twin = by_key.get(resolved_operation_key(key, built)) if key is not None else None
         if (twin is not None and isinstance(twin.get("card"), Mapping)
                 and str(twin.get("template_id") or "") == str(op.get("template_id") or "")):
-            found[index] = deepcopy(dict(twin["card"]))
+            found[index] = deepcopy(dict(twin))
     return found
+
+
+def fresh_operation(
+    document: Mapping[str, Any] | None, key: str, templates: Sequence[OperationCardTemplate],
+) -> dict[str, Any] | None:
+    """One operation as the builder gives it now, its card filled from the current template — a hand edit of it set aside.
+    None when the builder cannot fill it (no template, no build config). The card's steps and tooling lines name the
+    template's they were filled from (`etk_builder.TEMPLATE_LINE`) — what `template_record` writes back by."""
+    operations = _operations(document)
+    index = next((index for index, op in enumerate(operations) if isinstance(op, Mapping) and _key(op) == key), None)
+    if index is None or not isinstance(document.get("build_config"), Mapping):
+        return None
+    template = template_for(operations[index], {card.source_id: card for card in templates}, templates)
+    if template is None:
+        return None
+    with traced_lines():
+        operation = _rebuilt(document, templates, {index: template}, operations).get(index)
+    if operation is None:
+        return None
+    return {**operation, "card": {**operation["card"], TEMPLATE_LINE: True}}
 
 
 def fresh_card(
     document: Mapping[str, Any] | None, key: str, templates: Sequence[OperationCardTemplate],
 ) -> Mapping[str, Any] | None:
-    """The card of one operation filled from its current template now — a hand edit of the operation set aside. None
-    when the builder cannot fill it (no template, no build config). Its steps and tooling lines name the template's line
-    they were filled from (`etk_builder.TEMPLATE_LINE`) — what `template_record` writes back by."""
-    operations = [
-        {name: value for name, value in op.items() if name != "edited"} if isinstance(op, Mapping) and _key(op) == key
-        else op for op in _operations(document)
-    ]
-    if not operations:
-        return None
-    with traced_lines():
-        live = live_document({**document, "operations": operations}, manual_keys=(), templates=templates, built_at=None,
-                             refill_all=True)
-    for op in _operations(live):
-        if isinstance(op, Mapping) and _key(op) == key and op.get("card_source") == TEMPLATE:
-            card = op.get("card")
-            return {**card, TEMPLATE_LINE: True} if isinstance(card, Mapping) else None
-    return None
+    """The card of `fresh_operation`."""
+    operation = fresh_operation(document, key, templates)
+    return operation["card"] if operation is not None else None
 
 
 # ── «Сохранить также в шаблон»: the edited ETK card back into its template ──
@@ -294,13 +299,15 @@ def _template_texts(template: OperationCardTemplate) -> list[str]:
 
 def _paired(edited: Sequence[tuple[str, str, tuple[str, ...]]], shown: Sequence[tuple[str, str, tuple[str, ...]]]) -> dict[int, int]:
     """{edited line: the line the card showed}, one to one, inside one section — each line as (section, text, all of it):
-    the untouched lines first, then an equal text, then the most alike one, then, in a section with as many lines as it
-    had, the line at the same place (a text rewritten whole). A line without one is new."""
+    the untouched lines first, then an equal text, then an untouched line moved from another section, then the most alike
+    one, then, in a section with as many lines as it had, the line at the same place (a text rewritten whole). A line
+    without one is new."""
     pairs: dict[int, int] = {}
     free = dict(enumerate(shown))
-    for part in (slice(0, 3), slice(0, 2)):
+    for part in (slice(0, 3), slice(0, 2), slice(1, 3)):
         for index, line in enumerate(edited):
-            same = next((number for number, other in free.items() if other[part] == line[part]), None) if index not in pairs else None
+            same = next((number for number, other in free.items() if other[part] == line[part] and (part.start == 0 or line[1])),
+                        None) if index not in pairs else None
             if same is not None:
                 pairs[index] = same
                 del free[same]
@@ -329,8 +336,13 @@ def _plain(value: object) -> str:
 
 _STEP_FIELDS = ("text", "tolerance")
 _COLUMN_WORDS = {"name": "название", "inventory_number": "инвентарный номер", "program": "программа", "parameters": "параметры",
-                 "norm": "норма", "unit": "единица"}
-_ONLY_THE_CARD = " Сохраните правку только в карту, без «Сохранить также в шаблон», или верните как было."
+                 "norm": "норма", "unit": "единица", "section": "раздел"}
+
+
+def _refusal(element: str, feminine: bool) -> ValueError:
+    """The one answer to an edit of what the builder writes for this product."""
+    return ValueError(f"{element} заполняется значениями этого изделия — в шаблон {'её' if feminine else 'его'} можно править только "
+                      "в справочнике операций; в карте изменение сохранится без галочки «Сохранить также в шаблон»")
 
 
 def _as_steps(steps: Iterable[Mapping[str, Any]]) -> list[tuple[str, str, tuple[str, ...]]]:
@@ -368,126 +380,136 @@ def _with_left_out(lines: list[tuple[int | None, Any]], places: Iterable[int], l
     return [line for _, line in lines]
 
 
+def _as_texts(lines: Iterable[Mapping[str, Any]]) -> list[tuple[str, str, tuple[str, ...]]]:
+    return [("", _plain(line.get("text")), ()) for line in lines]
+
+
+def _text_lines(value: object) -> list[dict[str, Any]]:
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    return [{"text": line} for line in text.split("\n")] if text else []
+
+
+def _lines_of(card: Mapping[str, Any] | None, key: str) -> list[Mapping[str, Any]]:
+    value = (card or {}).get(key)
+    return _text_lines(value) if key in ("safety", "defects") else [line for line in value or [] if isinstance(line, Mapping)]
+
+
+# What a card is made of and what of it is compared: {part: (its fields, how its lines are told apart)}.
+_PARTS: dict[str, tuple[tuple[str, ...], Callable[[Iterable[Mapping[str, Any]]], list[tuple[str, str, tuple[str, ...]]]]]] = {
+    "safety": (("text",), _as_texts), "defects": (("text",), _as_texts),
+    "steps": (("kind", *_STEP_FIELDS), _as_steps), "tooling": (("section", *_TOOL_COLUMNS), _as_tools),
+}
+
+
+def edited_now(edited: Mapping[str, Any], seen: Mapping[str, Any] | None, filled: Mapping[str, Any]) -> dict[str, Any]:
+    """The technologist's edit as an edit of the card as it is filled NOW. `seen` — the stored card he opened, when it is
+    filled otherwise than now (a rule or a reference changed since): what he left alone in it is not an edit. None — a
+    card of today, or a hand-edited one: whatever differs from what the builder shows now is his."""
+    result = dict(edited)
+    for part, (fields, as_lines) in _PARTS.items() if seen is not None else ():
+        lines = _rebased(_lines_of(edited, part), _lines_of(seen, part), _lines_of(filled, part), fields, as_lines)
+        result[part] = "\n".join(str(line.get("text") or "") for line in lines) if part in ("safety", "defects") else [
+            {key: value for key, value in line.items() if key != TEMPLATE_LINE} for line in lines]
+    return result
+
+
 def template_record(
     template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "",
-    seen: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The template record to save from the card edited in an ETK. What the technologist left as it was shown goes
-    back as the template has it (with its placeholders «{{…}}», no crimp height or applicator of this product);
-    what he changed is written as he typed it. The template's name stays. Every field is compared on its own: a step, its
-    tolerance, the safety text, the defects, each column of a tooling line.
+    """The template record to save from the card edited in an ETK — «identical or refuse» (coordinator, 23.12.2026). For every
+    element — a line of the safety text and of the defects, a step, its tolerance, each column of a tooling line — what the
+    builder SHOWS for this card is compared with the template's OWN text:
+    - shown word for word — an edit of it goes into the template;
+    - filled or reworded by the builder, or a line of its own — left alone, the template keeps its text (and what this card
+      never showed stays in it); edited, removed or moved — ValueError, nothing is saved.
+    So no value of one product reaches the cards of the others. The template's name stays.
 
-    `filled` — the card as the builder fills it now (`fresh_card`): its steps and tooling lines name the template's they came
-    from. What the builder put there for this product — a step or a line of its own, the applicator, the HEX — is never
-    written into the template; what the template has and this card never showed stays in it. An edit the template cannot
-    hold is refused (ValueError) and nothing is saved: the card follows its template again after this save, so an edit left
-    out in silence would be lost from the card too. `seen` — the stored card the technologist opened, when it is filled
-    otherwise than now (a rule or a reference changed since): what he left alone in it is not an edit.
-
-    `letters` — the card's `endLetters`. A card with the letters А/Б shows the second end «Б»; a text it changed is stored
-    by `etk_wording.stored_end_phrases`: an end phrase keeps the letter the template has for it. This is the only path from a
-    built card into a template; the template screen, the sheets and «Новая операция» write the template's own texts."""
+    `filled` — the card as the builder fills it now (`fresh_card`): its lines name the template's they came from. `edited` — the
+    edit of that card (`edited_now`). `letters` — the card's `endLetters`: word for word but for «Б» of an end phrase; an
+    edited text keeps the template's letters (`etk_wording.stored_end_phrases`). This is the only path from a built card
+    into a template; the template screen, the sheets and «Новая операция» write the template's own texts."""
     if not filled:
-        raise ValueError("Сборщик не заполняет карту этой операции по шаблону (нет данных сборки или операция в них другая) — "
-                         "отличить правку от данных изделия нельзя." + _ONLY_THE_CARD)
+        raise ValueError("Сборщик не заполняет карту этой операции по шаблону (нет данных сборки или операция в них другая) — в шаблон "
+                         "её можно править только в справочнике операций; в карте изменение сохранится без галочки «Сохранить также в шаблон»")
     if TEMPLATE_LINE not in filled:
         raise TypeError("template_record: the filled card must come from fresh_card — its lines name the template's")
-    keyed = letters == END_LETTERS_AB
-    texts = _template_texts(template) if keyed else []
+    texts = _template_texts(template) if letters == END_LETTERS_AB else []
     native_b = any(NATIVE_B.search(text) for text in texts)
 
-    def typed(text: object, original: object) -> object:
-        return stored_end_phrases(text, original, native_b=native_b, elsewhere=texts) if keyed else text
+    def stored(text: object, original: object) -> object:
+        return stored_end_phrases(text, original, native_b=native_b, elsewhere=texts) if texts else text
 
-    def lines_of(card: Mapping[str, Any] | None, key: str) -> list[Mapping[str, Any]]:
-        return [line for line in (card or {}).get(key) or [] if isinstance(line, Mapping)]
+    def verbatim(own: object, shown: object) -> bool:
+        return _shown_as(own, letters) == _plain(shown)
 
-    filled_steps, filled_tooling = lines_of(filled, "steps"), lines_of(filled, "tooling")
-    edited_steps, edited_tooling = lines_of(edited, "steps"), lines_of(edited, "tooling")
-    if seen is not None:
-        edited = {**edited, **{key: filled.get(key) for key in ("safety", "defects") if _same(edited.get(key), seen.get(key))}}
-        edited_steps = _rebased(edited_steps, lines_of(seen, "steps"), filled_steps, ("kind", *_STEP_FIELDS), _as_steps)
-        edited_tooling = _rebased(edited_tooling, lines_of(seen, "tooling"), filled_tooling, ("section", *_TOOL_COLUMNS), _as_tools)
-
-    safety = template.safety if _same(edited.get("safety"), filled.get("safety")) else typed(edited.get("safety"), template.safety)
-    defects = str(edited.get("defects") or "")
-    filled_defects = str(filled.get("defects") or "")
-    own = template.defects.rstrip()
-    if _same(defects, filled_defects):
-        defects = template.defects
-    else:
-        if filled_defects.startswith(own) and len(filled_defects) > len(own):
-            # The defects other cards add to a combined one are added again on every build — not stored in the template.
-            added = filled_defects[len(own):]
-            if defects.endswith(added):
-                defects = defects[: len(defects) - len(added)]
-        defects = typed(defects, template.defects)
-
-    def origins(ours: list[Mapping[str, Any]], shown: list[Mapping[str, Any]], pairs: Mapping[int, int], what: Callable[[Mapping[str, Any]], str],
-                fields: Sequence[str]) -> list[tuple[int | None, Mapping[str, Any] | None, Mapping[str, Any]]]:
-        """(place in the template, the line shown, the line sent) of every line that may go into the template: the builder's
-        own lines are left out, and an edit or a removal of one is refused."""
-        found = []
-        for index, line in enumerate(ours):
-            before = shown[pairs[index]] if index in pairs else None
+    def merged(part: str, own: list[dict[str, Any]], element: Callable[[int, Mapping[str, Any], str], tuple[str, bool]],
+               texts_of: Sequence[str]) -> list[dict[str, Any]]:
+        """The lines of one part of the template after the edit. `element` — how a field of a shown line is called to the
+        technologist; `texts_of` — the fields that are texts (they carry end letters)."""
+        fields, as_lines = _PARTS[part]
+        shown, sent = _lines_of(filled, part), _lines_of(edited, part)
+        if part in ("safety", "defects"):
+            blocks = SequenceMatcher(None, [_shown_as(line["text"], letters) for line in own], [_plain(line["text"]) for line in shown],
+                                     autojunk=False).get_matching_blocks()
+            shown = [{**line, **next(({TEMPLATE_LINE: block.a + number - block.b} for block in blocks
+                                      if block.b <= number < block.b + block.size), {})} for number, line in enumerate(shown)]
+        pairs = _paired(as_lines(sent), as_lines(shown))
+        lines: list[tuple[int | None, dict[str, Any]]] = []
+        for index, line in enumerate(sent):
+            number = pairs.get(index)
+            before = shown[number] if number is not None else None
             place = before.get(TEMPLATE_LINE) if before is not None else None
+            changed = [key for key in fields if before is not None and _plain(line.get(key)) != _plain(before.get(key))]
             if before is not None and place in (None, PICKED_LINE):
-                if any(_plain(line.get(key)) != _plain(before.get(key)) for key in fields):
-                    raise ValueError(f"{what(before)} сборщик подставил этой карте по её данным, в шаблоне операции этого нет — "
-                                     "правку в шаблон записать нельзя." + _ONLY_THE_CARD)
+                if changed:
+                    raise _refusal(*element(number, before, changed[0]))
+                continue  # the builder's own line: every card gets it anew
+            if before is None:
+                lines.append((None, {**line, **{key: stored(line.get(key), None) for key in texts_of}}))
                 continue
-            found.append((place, before, line))
+            source = own[place]
+            filled_here = [key for key in fields if not verbatim(source[key], before.get(key))]
+            for key in changed:
+                if key in filled_here or (key == "section" and filled_here):
+                    raise _refusal(*element(number, before, key))
+            lines.append((place, {**source, **{key: stored(line.get(key), source[key]) if key in texts_of else line.get(key) for key in changed}}))
         for number, before in enumerate(shown):
-            if number not in pairs.values() and before.get(TEMPLATE_LINE) in (None, PICKED_LINE):
-                raise ValueError(f"{what(before)} сборщик подставил этой карте по её данным, в шаблоне операции этого нет — "
-                                 "удалить из шаблона нечего, при пересборке карты это вернётся." + _ONLY_THE_CARD)
-        return found
-
-    def left_out(shown: list[Mapping[str, Any]], count: int) -> list[int]:
+            if number not in pairs.values() and before.get(TEMPLATE_LINE) in (None, PICKED_LINE) and any(_plain(before.get(key)) for key in fields):
+                raise _refusal(*element(number, before, fields[-1] if part == "tooling" else "text"))
         places = {line.get(TEMPLATE_LINE) for line in shown}
-        return [place for place in range(count) if place not in places]
+        return _with_left_out(lines, [place for place in range(len(own)) if place not in places], lambda place: dict(own[place]))
 
-    step_lines: list[tuple[int | None, dict[str, Any]]] = []
-    for place, shown, step in origins(edited_steps, filled_steps, _paired(_as_steps(edited_steps), _as_steps(filled_steps)),
-                                      lambda step: f"Шаг «{_short(step.get('text'))}»", ("kind", *_STEP_FIELDS)):
-        source = template.steps[place] if place is not None else None
-        step_lines.append((place, {"kind": step.get("kind"), **{
-            key: getattr(source, key) if source is not None and _plain(step.get(key)) == _plain(shown.get(key))
-            else typed(step.get(key), getattr(source, key) if source is not None else None) for key in _STEP_FIELDS}}))
-    steps = _with_left_out(step_lines, left_out(filled_steps, len(template.steps)), lambda place: {
-        "kind": template.steps[place].kind, "text": template.steps[place].text, "tolerance": template.steps[place].tolerance})
+    def text_of(part: str, word: str) -> str:
+        own = str(getattr(template, part) or "")
+        if _same(edited.get(part), filled.get(part)):
+            return own
+        return "\n".join(str(line["text"]) for line in merged(part, _text_lines(own), lambda number, line, key: (
+            f"Строка «{_short(line['text'])}» ({word})", True), ("text",)))
 
-    tool_lines: list[tuple[int | None, dict[str, Any]]] = []
-    for place, shown, tool in origins(edited_tooling, filled_tooling, _paired(_as_tools(edited_tooling), _as_tools(filled_tooling)),
-                                      lambda tool: f"{'Станок' if tool.get('section') == 'Оборудование' else 'Строку оснастки'} "
-                                                   f"«{_short(tool.get('name'))}»", ("section", *_TOOL_COLUMNS)):
-        if place is None:
-            tool_lines.append((None, {**tool, **{key: typed(tool.get(key), None) for key in _TOOL_TEXTS}}))
-            continue
-        source = template.tooling[place]
-        line = {"section": tool.get("section"), "number": source.number}
-        for key in _TOOL_COLUMNS:
-            line[key] = getattr(source, key)
-            if _plain(tool.get(key)) == _plain(shown.get(key)):
-                continue
-            # A column the builder filled for this product (the applicator, the HEX, the machine's number) is not the
-            # template's to change; what it appended to the template's own words is cut off the edited ones.
-            with end_letters(letters):
-                shows = _plain(end_phrases(tool_text(str(line[key] or ""))) if key in _TOOL_TEXTS else line[key])
-            now, text = _plain(shown.get(key)), _plain(tool.get(key))
-            added = now[len(shows):] if shows and now.startswith(shows) else ""
-            if now != shows and not (added and text.endswith(added)):
-                raise ValueError(f"«{_short(now)}» ({_COLUMN_WORDS[key]}, строка «{_short(shown.get('name'))}») сборщик подставил этой карте "
-                                 "по её данным — в шаблоне операции это значение менять нельзя, он общий для всех изделий." + _ONLY_THE_CARD)
-            text = text[: len(text) - len(added)].rstrip() if added else tool.get(key)
-            line[key] = typed(text, line[key]) if key in _TOOL_TEXTS else text
-        tool_lines.append((place, line))
-    # The template's lines this card never showed (the machine not chosen) are not the technologist's to remove.
-    tooling = _with_left_out(tool_lines, left_out(filled_tooling, len(template.tooling)), lambda place: dict(template.tooling[place].__dict__))
     return {
-        "name": template.name, "safety": safety, "defects": defects, "revision": template.revision,
-        "steps": steps, "tooling": tooling,
+        "name": template.name, "revision": template.revision,
+        "safety": text_of("safety", "требование безопасности"), "defects": text_of("defects", "дефекты"),
+        "steps": merged("steps", [{"kind": step.kind, "text": step.text, "tolerance": step.tolerance} for step in template.steps],
+                        lambda number, step, key: (f"Допуск шага {number + 1}" if key == "tolerance" else f"Шаг {number + 1}", False), _STEP_FIELDS),
+        "tooling": merged("tooling", [dict(tool.__dict__) for tool in template.tooling], lambda number, tool, key: (
+            f"Строка оснастки «{_short(tool.get('name'))}» ({_COLUMN_WORDS[key]})", True), _TOOL_TEXTS),
     }
+
+
+def _shown_as(text: object, letters: str) -> str:
+    with end_letters(letters):
+        return _plain(end_phrases(str(text or "")))
+
+
+def first_difference(edited: Mapping[str, Any], filled: Mapping[str, Any] | None) -> str:
+    """Where the card filled from the saved template would not read as the technologist left it, "" — nowhere."""
+    words = {"safety": "Строка {} требования безопасности", "defects": "Строка {} дефектов", "steps": "Шаг {}", "tooling": "Строка {} оснастки"}
+    for part, (_, as_lines) in _PARTS.items():
+        left, right = as_lines(_lines_of(edited, part)), as_lines(_lines_of(filled, part))
+        if left != right:
+            place = next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+            return words[part].format(place + 1)
+    return ""
 
 
 def _short(value: object, limit: int = 80) -> str:
@@ -497,8 +519,4 @@ def _short(value: object, limit: int = 80) -> str:
 
 def filled_alike(stored: Mapping[str, Any] | None, filled: Mapping[str, Any] | None) -> bool:
     """The stored card reads as the builder fills it now — the technologist has seen what the template says today."""
-    if not isinstance(stored, Mapping) or not isinstance(filled, Mapping):
-        return False
-    return all(_same(stored.get(key), filled.get(key)) for key in ("safety", "defects")) and _as_steps(
-        stored.get("steps") or []) == _as_steps(filled.get("steps") or []) and _as_tools(
-        stored.get("tooling") or []) == _as_tools(filled.get("tooling") or [])
+    return isinstance(stored, Mapping) and isinstance(filled, Mapping) and not first_difference(stored, filled)

@@ -14,7 +14,7 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
-from .etk_wording import card_end_phrases, end_letters, end_letters_of
+from .etk_wording import as_built, card_end_phrases, card_texts, end_letters, end_letters_of, left_end_letter
 
 
 class TechcardValidationError(ValueError):
@@ -313,8 +313,9 @@ EDITABLE_STRIP = ("lenA", "lenB")
 def with_hand_edit(edited: Mapping[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
     """The hand-edited operation kept over the newly built one (`base`). In a card with the end letters А/Б (the built
     operation carries `endLetters`) only what a hand edit may change is laid over it — the card's texts, their end phrases
-    naming the second end «Б», the strip sizes, the edit mark — so a hand edit made before the card was moved to the new
-    letters never keeps an operation in the old ones. Any other card keeps the edited operation as it is, as before."""
+    naming the second end «Б» and the lines the builder writes with the letter alone taken from the new build, the strip
+    sizes, the edit mark — so a hand edit made before the card was moved to the new letters never keeps an operation in the
+    old ones. Any other card keeps the edited operation as it is, as before."""
     letters = end_letters_of(base)
     if not letters:
         return with_operation_identity(edited, base)
@@ -322,14 +323,22 @@ def with_hand_edit(edited: Mapping[str, Any], base: Mapping[str, Any]) -> dict[s
     card = edited.get("card")
     if isinstance(card, Mapping):
         with end_letters(letters):
-            result["card"] = card_end_phrases({**(result["card"] if isinstance(result.get("card"), Mapping) else {"name": card.get("name")}),
-                                               **{name: deepcopy(card[name]) for name in EDITABLE_CARD if name in card}})
+            built = result["card"] if isinstance(result.get("card"), Mapping) else {"name": card.get("name")}
+            result["card"] = as_built(card_end_phrases({**built, **{name: deepcopy(card[name]) for name in EDITABLE_CARD if name in card}}), built)
     strip = (edited.get("fields") or {}).get("strip") if isinstance(edited.get("fields"), Mapping) else None
     if isinstance(strip, Mapping) and isinstance((result.get("fields") or {}).get("strip"), dict):
         result["fields"]["strip"].update({name: strip[name] for name in EDITABLE_STRIP if name in strip})
     if "edited" in edited:
         result["edited"] = deepcopy(edited["edited"])
     return result
+
+
+def hand_edit_letter_warnings(operations: Sequence[Mapping[str, Any]], kept: Sequence[int]) -> list[str]:
+    """What a kept hand edit of a card with the letters А/Б may still call «В» in the technologist's own words: said, never
+    guessed. `kept` — the places of the hand-edited operations."""
+    return [f"Операция {operations[index].get('position') or index + 1} ({operations[index].get('code') or 'без кода'}): в тексте ручной "
+            "правки осталась буква конца «В»" for index in kept if end_letters_of(operations[index])
+            and any(left_end_letter(text) for text in card_texts(operations[index].get("card")))]
 
 
 def with_override_fingerprints(overrides: Mapping[str, Any] | None,
@@ -616,6 +625,10 @@ class ProjectTechcard:
                 if operation_key(item) in manual_keys else item
                 for item in rebuilt["operations"]
             ]
+            left = hand_edit_letter_warnings(rebuilt["operations"], [
+                index for index, item in enumerate(rebuilt["operations"]) if operation_key(item) in manual_keys])
+            if left:
+                rebuilt["warnings"] = [*(rebuilt.get("warnings") or []), *left]
         revision = self.revision + 1 if self.status is TechcardStatus.ISSUED else self.revision
         return replace(
             self, document=rebuilt, revision=revision, manual_operation_keys=manual_keys,

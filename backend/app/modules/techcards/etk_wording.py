@@ -239,6 +239,23 @@ def _each_text(card: dict[str, Any], convert: Callable[[str], str]) -> dict[str,
     return card
 
 
+# A second end named by the letter alone («50 (А) / 80 (В) Н», «А 5 мм, В 7 мм», «В1») — read only beside the same line of a new
+# build, never in a text on its own.
+_BARE_SECOND_END = re.compile(r"(?<![\w.-])[ВБ](?=\d*(?![\w.-]))")
+
+
+def as_built(card: dict[str, Any], built: Mapping[str, Any]) -> dict[str, Any]:
+    """The texts of a hand-edited card in the words of the newly built one: a line (of a step, a tolerance, the safety text,
+    the defects, a tooling line) that differs from a built line only by the letter of the second end takes the built line."""
+    def alike(line: str) -> str:
+        return _BARE_SECOND_END.sub("Б", line).strip()
+    lines = {alike(line): line for text in card_texts(built) for line in text.split("\n") if _BARE_SECOND_END.search(line)}
+
+    def convert(text: str) -> str:
+        return "\n".join(lines.get(alike(line), line) if _BARE_SECOND_END.search(line) else line for line in text.split("\n"))
+    return _each_text(card, convert)
+
+
 def card_end_phrases(card: dict[str, Any] | None) -> dict[str, Any] | None:
     """`end_phrases` over every operator text of the card, in place (nothing while the letters are the old ones)."""
     if not isinstance(card, dict) or end_b() == LEGACY_B:
@@ -744,10 +761,5 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
         if isinstance(tool, dict):
             for key in ("name", "parameters", "norm"):
                 if isinstance(tool.get(key), str):
-                    tool[key] = tool_text(tool[key])
+                    tool[key] = kd_plain(maker_docs(tool[key]))
     return card_end_phrases(card)
-
-
-def tool_text(text: str) -> str:
-    """A text of a tooling line in the sheet's words."""
-    return kd_plain(maker_docs(text))

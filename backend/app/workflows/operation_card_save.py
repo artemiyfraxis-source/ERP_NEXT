@@ -94,7 +94,10 @@ def save_operation_card(command: SaveOperationCard, uow: NewOperationUnitOfWork)
             if edits:
                 _edit_in(row.id, tuple(edits.values()), command.now, uow)
                 written.append(row.id)
-        uow.operation_cards.edit(current.code, edit, changed_at=command.now, changed_by=command.actor.name)
+        if not uow.operation_cards.edit(current.code, edit, changed_at=command.now, changed_by=command.actor.name, over=current):
+            raise OperationCardChanged(  # another save came first
+                f"Карточку операции {current.code} изменили после того, как вы открыли правку. Ваша правка не "
+                "записана и осталась в форме: скопируйте нужное, нажмите «Отмена» и откройте карточку заново.")
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=LIBRARY_AGGREGATE, event_type="techcards.operation_record_edited",
             actor=command.actor, occurred_at=command.now,

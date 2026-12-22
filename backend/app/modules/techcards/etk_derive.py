@@ -38,7 +38,8 @@ from .etk_live import VIEW_KEYS, stamp_templates
 from .etk_wording import end_letters_of
 from .operation_cards import OperationCardTemplate
 from .project_cards import (
-    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_hand_edit, migrated_overrides,
+    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_hand_edit, hand_edit_letter_warnings,
+    migrated_overrides,
 )
 
 NO_INPUTS = "no_inputs"
@@ -175,6 +176,7 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
     operations = list(document["operations"])
     index_by_key = {_key(op): index for index, op in enumerate(operations)}
     versions = (document.get("source") or {}).get("templates") or {}
+    kept: list[int] = []
     for key, edit in edits.items():
         edited = edit.get("operation") if isinstance(edit, Mapping) else None
         index = index_by_key.get(resolved_operation_key(key, document))
@@ -196,12 +198,14 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
             conflicts.append(_conflict(
                 TEMPLATE_CHANGED, "шаблон операции изменился после правки технолога — правка оставлена как была", key))
         operations[index] = with_hand_edit({name: value for name, value in edited.items() if name not in VIEW_KEYS}, base)
+        kept.append(index)
         previous = (edited.get("fields") or {}).get("shrinkRequirements") if isinstance(edited.get("fields"), Mapping) else None
         if previous and isinstance(operations[index].get("fields"), dict):
             operations[index]["fields"]["shrinkRequirements"] = deepcopy(previous)  # what the edited steps were written with
         if etk_heat_shrink.refresh_override(operations[index], base):
             conflicts.append(_conflict(THERMAL_OVERRIDE, etk_heat_shrink.THERMAL_REVIEW, key))
-    return {**document, "operations": operations}
+    left = hand_edit_letter_warnings(operations, sorted(kept))
+    return {**document, "operations": operations, **({"warnings": [*(document.get("warnings") or []), *left]} if left else {})}
 
 
 def _apply_route(document: dict[str, Any], stored: object, conflicts: list[dict[str, str]]) -> dict[str, Any]:
