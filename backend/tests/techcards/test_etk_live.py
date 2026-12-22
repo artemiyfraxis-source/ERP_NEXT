@@ -270,6 +270,17 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
     assert _read(client, card)["revision"] == card["revision"]
 
+    # The same step rewritten whole beside a new one (review round 7): not recognised, it would go as «removed + new» — the
+    # placeholders lost, this product's wire in every card.
+    operation = deepcopy(card["document"]["operations"][0])
+    operation["card"]["steps"][0]["text"] = "Резать ПВ3 100 мм"
+    operation["card"]["steps"].append({"number": "3", "kind": "Операция", "text": "Снять заусенцы", "tolerance": ""})
+    key = f"{operation['code']}::{operation['connector']}::{operation['side']}"
+    refused = client.put(f"/api/techcards/projects/{card['id']}/operations/{key}",
+                         json={"version": card["version"], "operation": operation, "to_template": True})
+    assert refused.status_code == 422 and "Шаг 1 заполняется значениями этого изделия" in refused.text
+    assert client.get("/api/techcards/templates/cut-wire").json()["document"]["steps"][0]["text"] == "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм"
+
     saved = _edit(client, card, "Проверить длину рулеткой", step=1, to_template=True)
 
     assert saved.status_code == 200, saved.text
@@ -309,7 +320,10 @@ def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(op
     assert [item["revision"] for item in revisions] == [1, 2]
     assert saved["manual_operation_keys"] == first["manual_operation_keys"] != []
     assert saved["document"]["operations"][0]["card_source"] == EDITED
-    assert again.status_code == 200 and again.json()["version"] == first["version"]
+    # Now the card reads as the template: a second save with the tick has nothing to keep apart — the operation follows it.
+    assert again.status_code == 200 and again.json()["revision"] == first["revision"] + 1
+    assert again.json()["manual_operation_keys"] == [] and again.json()["document"]["operations"][0]["card_source"] == TEMPLATE
+    assert client.get("/api/techcards/templates/cut-wire").json()["document"] == template
 
 
 def test_a_template_gone_from_the_library_leaves_the_copy(operation_library_api):

@@ -14,7 +14,7 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
-from .etk_wording import as_built, card_end_phrases, card_texts, end_letters, end_letters_of, left_end_letter
+from .etk_wording import as_built, bare_ends, card_end_phrases, card_texts, end_letters, end_letters_of, left_end_letter
 
 
 class TechcardValidationError(ValueError):
@@ -335,10 +335,12 @@ def with_hand_edit(edited: Mapping[str, Any], base: Mapping[str, Any]) -> dict[s
 
 def hand_edit_letter_warnings(operations: Sequence[Mapping[str, Any]], kept: Sequence[int]) -> list[str]:
     """What a kept hand edit of a card with the letters А/Б may still call «В» in the technologist's own words: said, never
-    guessed. `kept` — the places of the hand-edited operations."""
+    guessed: an end named in words, and a line with both ends by the letter alone — one the builder wrote and the technologist
+    changed a number in is no longer recognised as its own (`etk_wording.as_built`). `kept` — the places of the hand-edited
+    operations."""
     return [f"Операция {operations[index].get('position') or index + 1} ({operations[index].get('code') or 'без кода'}): в тексте ручной "
             "правки осталась буква конца «В»" for index in kept if end_letters_of(operations[index])
-            and any(left_end_letter(text) for text in card_texts(operations[index].get("card")))]
+            and any(left_end_letter(text) or bare_ends(text) for text in card_texts(operations[index].get("card")))]
 
 
 def with_override_fingerprints(overrides: Mapping[str, Any] | None,

@@ -93,6 +93,15 @@ _LEFT_END = re.compile(r"(?<![\w-])(?:(?:[Кк]он[её]?ц|[Сс]торон|[�
                        r"(?![\w-])|\(А\)[^()]{0,80}\(В\)")
 
 
+# «А 2,5 мм, В 6 мм», «50 (А) / 80 (В) Н» — the two ends by the letter alone; a digit before the letter makes it a unit («5 А, 12 В»).
+_BARE_A, _BARE_B = (re.compile(rf"(?<![\w.-])(?<!\d\s){letter}(?=\d*(?![\w.-]))") for letter in "АВ")
+
+
+def bare_ends(text: str) -> bool:
+    """True — a line of `text` names both ends by the letter alone, the second one «В»."""
+    return any(_BARE_A.search(line) and _BARE_B.search(line) for line in str(text or "").split("\n"))
+
+
 def end_phrases(text: str) -> str:
     """`text` with the end phrases of the closed list naming the second end «Б» (only while the letters are А/Б)."""
     if not text or end_b() == LEGACY_B or "В" not in text:

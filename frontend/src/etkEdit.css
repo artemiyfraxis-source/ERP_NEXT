@@ -25,6 +25,12 @@
 .tc-ask p { margin: 0 0 16px; color: var(--muted-foreground); }
 .tc-ask-foot { display: flex; justify-content: flex-end; gap: 10px; }
 .tc-ask-foot .tc-ask-drop { margin-right: auto; }
+/* «Вернуть операцию к шаблону?»: список того, что пропадёт, прокручивается сам, вопрос и кнопки на месте. */
+.etk-return .etk-changes { max-height: 50vh; overflow: auto; margin: 0 0 16px; }
+.etk-return .error-banner { margin: 0 0 16px; }
+.etk-return .tc-ask-foot { flex-wrap: wrap; }
+/* На месте «Сохранить также в шаблон», когда сервер правку в шаблон не примет: почему и что делать. */
+.tc-no-template { max-width: 110ch; padding-left: 10px; border-left: 3px solid var(--tone-warn); font-size: 12.5px; line-height: 1.4; }
 
 /* Отказ сервера о шаге — под этим шагом, во всю ширину строки. */
 .tc-step .tc-field-error { grid-column: 3 / -1; color: var(--tone-danger); font-size: 12.5px; }

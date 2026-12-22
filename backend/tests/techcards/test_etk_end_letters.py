@@ -1339,10 +1339,25 @@ def test_no_edit_of_any_card_writes_anything_else_into_its_template():
                         kept["filled"] += 1
                         with pytest.raises(ValueError, match="заполняется значениями этого изделия"):
                             stored(typed)
+                # Removed, or rewritten so that nothing says it is this line, a new one beside it: a line all of which the card
+                # shows word for word may go; one with anything of this product — refused (round 7).
+                rewritten = deepcopy(shown)
+                blank = {name: "" for name in line if name not in ("kind", "section", TEMPLATE_LINE)}
+                rewritten[part][index:index + 1] = [{**line, **blank, name: word} for name, word in (
+                    ("text" if part == "steps" else "name", "Ъ"), ("text" if part == "steps" else "name", "Щ"))]
+                names = ("kind", "text", "tolerance") if part == "steps" else ("section", *_COLUMNS)
+                if any(_as_shown(own[part][place][name], letters) != _as_shown(line.get(name), "") for name in names):
+                    kept["filled lines"] += 1
+                    for card in (removed, rewritten):
+                        with pytest.raises(ValueError, match="заполняется значениями этого изделия"):
+                            stored(card)
+                    continue
+                kept["own lines"] += 1
                 assert stored(removed)[part] == [item for number, item in enumerate(own[part]) if number != place], (template.code, part, index)
-                other = "tooling" if part == "steps" else "steps"
-                assert stored(removed)[other] == own[other], (template.code, part, index)
+                assert {name: value for name, value in stored(rewritten).items() if name in own and name != part} == {
+                    name: value for name, value in own.items() if name != part}, (template.code, part, index)
     assert count > 1000 and kept["filled"] > 100 and kept["word for word"] > 5000, kept
+    assert kept["filled lines"] > 100 and kept["own lines"] > 500, kept
     assert {"INS_TUT", "INS_MARK_HARNESS", "CUT_COAX+2strip", "CTRL_VSWR_coax", "PRINT_MARK_LABEL", "INS_LACE"} <= seen["steps"]
     assert {"INS_LACE", "INS_MARK_HARNESS"} <= seen["tooling"]
 
@@ -1364,7 +1379,7 @@ def test_put_on_marks_never_replaces_the_steps_of_the_tube_template(letters):
     assert record["steps"] == _own_steps(template) and record["safety"] == "Очки надеть."
     edited = deepcopy(shown)
     edited["steps"][0]["text"] += " Сверить дважды."
-    with pytest.raises(ValueError, match="^Шаг 1 заполняется значениями этого изделия — в шаблон его можно править только в справочнике операций; в карте"):
+    with pytest.raises(ValueError, match="^Шаг 1 заполняется значениями этого изделия — в шаблоне его можно править только в разделе «База данных → Операции»; в карте"):
         template_record(template, filled, edited, letters=letters)
 
 
@@ -1395,7 +1410,7 @@ def test_a_value_the_builder_put_into_a_template_line_cannot_be_changed_there(le
     if column == "program":
         template, filled, edited = _crimp_cut(letters)
         _line(edited, "BZW-2.0")["program"] = value
-        said = "Строка оснастки «BZW-2.0.*» .программа. заполняется значениями этого изделия — в шаблон её можно править только в справочнике"
+        said = "Строка оснастки «BZW-2.0.*» .программа. заполняется значениями этого изделия — в шаблоне её можно править только в разделе «База данных → Операции»"
     else:
         op = {"type": "coaxShield", "opKey": "coaxShield", "units": 2,
               "templateId": next(card for card in CARDS if card.code == "PRS_SLEEVE_coax").source_id}
@@ -1632,7 +1647,7 @@ def test_a_step_filled_for_this_product_takes_no_template_edit(letters):
 
     def add(place: int) -> Any:
         return lambda op: op["card"]["steps"][place].update(text=op["card"]["steps"][place]["text"] + " Не растягивать.")
-    _refused(card, CARDS, "INS_TUT", add(0), "^Шаг 1 заполняется значениями этого изделия — в шаблон его можно править только в справочнике")
+    _refused(card, CARDS, "INS_TUT", add(0), "^Шаг 1 заполняется значениями этого изделия — в шаблоне его можно править только в разделе «База данных → Операции»")
     plain = next(place for place, step in enumerate(shown) if _shown(template.steps[place].text) == step["text"] and place)
     edit = _tick(card, CARDS, "INS_TUT", add(plain))
     assert [step.text for step in edit.steps] == [
@@ -1730,16 +1745,24 @@ def test_a_line_moved_to_another_section_carries_nothing_of_this_product():
         ("Оснастка" if tool.name.startswith("Рулетка") else tool.section, tool.name, tool.program) for tool in template.tooling)
 
 
+def _with_hand_edit(code: str, text: str) -> tuple[Any, dict[str, Any]]:
+    """An issued card whose operation `code` got the line `text` in its safety text; its override is the caller's."""
+    plain = _saved_card(CONFIG, CARDS)
+    operation = next(op for op in plain.document["operations"] if op["code"] == code)
+    operation["card"]["safety"] += f"\n{text}"
+    operation["edited"] = {"at": "20.12.2026 10:00", "by": "Технолог"}
+    return plain, operation
+
+
 def test_an_edit_over_an_unknown_template_is_refused():
     """A hand edit from before `card_template_version` was kept: `base_template_version` may name a newer template than the
     edit was made over, so it does not count."""
-    plain = _saved_card(CONFIG, CARDS)
-    operation = next(op for op in plain.document["operations"] if op["code"] == "HEAT_TTK_short")
+    plain, operation = _with_hand_edit("HEAT_TTK_short", "Очки надеть.")
     key, now = operation_key(operation), plain.document["source"]["templates"][operation["template_id"]]
     change = lambda op: op["card"]["steps"][2].update(tolerance="±1 мм")  # noqa: E731
     for known in ({}, {"base_template_version": now}, {"base_template_version": now, "card_template_version": ""}):
         card = replace(plain, manual_operation_keys=(key,), overrides={"operations": {key: {"operation": operation, **known}}})
-        _refused(card, CARDS, "HEAT_TTK_short", change, "^Неизвестно, по какому шаблону операции HEAT_TTK_short .*справочнике операций")
+        _refused(card, CARDS, "HEAT_TTK_short", change, "^Неизвестно, по какому шаблону операции HEAT_TTK_short .*«База данных → Операции».*«Вернуть операцию к шаблону»")
     card = replace(plain, manual_operation_keys=(key,), overrides={"operations": {key: {"operation": operation, "card_template_version": now}}})
     assert _tick(card, CARDS, "HEAT_TTK_short", change).steps[2].tolerance == "±1 мм"
 
@@ -1843,3 +1866,190 @@ def test_the_tick_probe_counts_and_writes_nothing(letters_api, sessions):
         "выданных карт": 3, "карт с ручными правками": 2, "операций с ручной правкой": 2, "из них без версии шаблона": 1,
         "галочка: отказ сейчас": 1, "галочка: отказ по правилу": 0, "  сейчас · версия шаблона неизвестна": 1}
     assert len(lines) == 2 and _template_steps(letters_api) == before
+
+
+# ── Round 7: a filled line without a pair, the way back to the template, the reason in place of the tick ──
+
+def test_a_filled_tooling_line_moved_and_edited_is_refused():
+    """«BZW-2.0» carries this product's applicator: moved to another section and its norm edited it is recognised by nothing —
+    as «removed + new» the template would lose its own line and take «A19»."""
+    config = deepcopy(CONFIG)
+    config["ops"][0]["terminalNorm"] = {"applicator": "A19"}
+    card = _saved_card(config, CARDS)
+
+    def change(op: dict[str, Any]) -> None:
+        line = next(tool for tool in op["card"]["tooling"] if tool["name"].startswith("BZW-2.0"))
+        line.update(section="Оснастка", norm="2")
+    _refused(card, CARDS, "CUT_WIRE+1crimp", change, "^Строка оснастки «BZW-2.0.*» .программа. заполняется")
+    _refused(card, CARDS, "CUT_WIRE+1crimp", lambda op: op["card"]["tooling"].remove(
+        next(tool for tool in op["card"]["tooling"] if tool["name"].startswith("BZW-2.0"))), "^Строка оснастки «BZW-2.0")
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_line_that_is_gone_from_the_card_of_today_takes_no_edit(beside):
+    """The stored card has a line the builder writes no more. Edited — or rewritten whole beside a new one — it has no place in
+    the template of today: as a new line it would carry this product's words. Left alone or removed, it is just gone."""
+    template, filled, shown = _crimp_cut("")
+    old = {"number": "9", "kind": "Операция", "text": "Проверить провод ПВ-3 чёрный 300 мм по КД 614К.1", "tolerance": ""}
+    seen = deepcopy(shown)
+    seen["steps"].append(deepcopy(old))
+    own = _own_steps(template)
+    for edited in (deepcopy(seen), deepcopy(shown)):
+        assert template_record(template, filled, edited_now(edited, seen, filled))["steps"] == own
+    edited = deepcopy(seen)
+    if beside:
+        edited["steps"][-1:] = [{**old, "text": "ПВ-3 300"}, {**old, "text": "Ъ"}]
+    else:
+        edited["steps"][-1]["text"] += ", дважды"
+    with pytest.raises(ValueError, match="^Строки «Проверить провод ПВ-3 чёрный 300 мм по КД 614К.1» в карте.* уже нет"):
+        edited_now(edited, seen, filled)
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("Зачистить: А 2,5 мм, В 6 мм", True), ("усилие 50 (А) / 80 (В) Н", True), ("Зачистить: А 2,5 мм, Б 6 мм", False),
+    ("ток 5 А, напряжение 12 В", False), ("В начале смены проверить", False), ("Маркировка А\nВ начале смены", False)])
+def test_both_ends_by_the_letter_alone_are_said(line, said):
+    from app.modules.techcards.project_cards import hand_edit_letter_warnings
+    operation = {"code": "X", "position": "2", END_LETTERS_KEY: END_LETTERS_AB, "card": {"steps": [{"text": line, "tolerance": ""}]}}
+    assert bool(hand_edit_letter_warnings([operation], [0])) is said
+    assert hand_edit_letter_warnings([{**operation, END_LETTERS_KEY: ""}], [0]) == []
+
+
+def test_a_builders_line_with_a_number_changed_by_hand_is_said():
+    """«А 2,5 мм, В 5 мм» → «… В 6 мм»: no longer a line of the build, so nothing renames it — the warning names the operation."""
+    old = build_etk(deepcopy(CONFIG), CARDS)
+    operation = deepcopy(next(op for op in old["operations"] if op.get("opKey") == "cutWire"))
+    line = next(step for step in operation["card"]["steps"] if "А 2,5 мм, В 5 мм" in step["text"])
+    line["text"] = line["text"].replace("В 5 мм", "В 6 мм")
+    key = operation_key(operation)
+    document, _ = derive({**deepcopy(CONFIG), **AB}, {"operations": {key: {"operation": operation}}}, lambda value: value, CARDS, previous_document=old)
+    kept = next(op for op in document["operations"] if op.get("opKey") == "cutWire")
+    assert any("В 6 мм" in step["text"] for step in kept["card"]["steps"])
+    assert [text for text in document["warnings"] if text.endswith("(CUT_WIRE+1crimp): в тексте ручной правки осталась буква конца «В»")]
+
+
+def _key_of(card: dict[str, Any]) -> str:
+    operation = card["document"]["operations"][0]
+    return f"{operation['code']}::{operation['connector']}::{operation['side']}"
+
+
+def _return(client: Any, card: dict[str, Any], *, version: int | None = None) -> Any:
+    return client.post(f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}", json={"version": version or card["version"]})
+
+
+def _stored(sessions: Any, card: dict[str, Any]) -> Any:
+    from uuid import UUID
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        return uow.techcards.get(UUID(card["id"]))
+
+
+def test_a_locked_hand_edit_says_so_and_goes_back_to_its_template(letters_api, sessions):
+    """Another card changed the template after this hand edit: the served card names the reason (no tick is offered), the
+    preview names the text that goes, «Вернуть операцию к шаблону» drops the private copy — a revision with the lost text —
+    and the operation follows its template again, the tick included."""
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    first, second = _issued(letters_api, "P-401"), _issued(letters_api, "P-402")
+    key = _key_of(second)
+    assert "template_refusals" not in second
+    kept = _try_steps(letters_api, second, "Зачистить конец В по месту").json()
+    assert "template_refusals" not in kept  # over the template of today: the tick is open
+    assert _try_steps(letters_api, first, "Зачистить конец В, новый шаблон", to_template=True).status_code == 200
+    read = letters_api.get(f"/api/techcards/projects/{second['id']}").json()
+    assert list(read["template_refusals"]) == [key]
+    said = read["template_refusals"][key]
+    assert said.startswith("Шаблон операции CUT_WIRE изменили") and "«База данных → Операции»" in said and "«Вернуть операцию к шаблону»" in said
+    refused = _try_steps(letters_api, read, "Зачистить конец В по месту, ещё", to_template=True)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith(said[:-1] + "; в карте")  # what the screen shows is what the server answers
+
+    preview = letters_api.get(f"/api/techcards/projects/{second['id']}/template-return/{key}")
+    assert preview.status_code == 200, preview.text
+    changes = preview.json()["changes"]
+    assert [(item["field"], item["old"], item["new"]) for item in changes] == [
+        ("Шаг 1", "Зачистить конец В по месту", "Зачистить конец В, новый шаблон")]
+    assert letters_api.get(f"/api/techcards/projects/{second['id']}").json() == read  # the preview wrote nothing
+
+    assert _return(letters_api, read, version=read["version"] - 1).status_code == 422
+    back = _return(letters_api, read)
+    assert back.status_code == 200, back.text
+    body = back.json()
+    operation = body["document"]["operations"][0]
+    assert operation["card"]["steps"][0]["text"] == "Зачистить конец В, новый шаблон" and "edited" not in operation
+    assert (body["revision"], body["manual_operation_keys"], operation["card_source"]) == (read["revision"] + 1, [], "template")
+    assert "template_refusals" not in body
+    stored = _stored(sessions, second)
+    assert not (stored.overrides or {}).get("operations") and "template_line" not in str(stored.document)
+    revision = letters_api.get(f"/api/techcards/projects/{second['id']}/revisions").json()["items"][-1]
+    assert revision["reason"].startswith("Возвращена к шаблону: операция ") and revision["diff"]["changes"] == changes
+    assert _template_steps(letters_api)[0] == "Зачистить конец В, новый шаблон"
+    assert _return(letters_api, body).status_code == 422  # nothing is left to return
+    assert _try_steps(letters_api, body, "Зачистить конец В, дальше", to_template=True).status_code == 200
+
+
+def test_the_operation_returned_is_the_one_a_build_gives(letters_api, sessions):
+    """A returned operation is what the card would have without the hand edit: the strip correction goes too, and is named."""
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    config = _cut_config("P-401")
+    config["ops"][0].update(type="cutWireStrip", strip={"a": True, "lenA": "5", "b": True, "lenB": "7"})
+    card = _issued(letters_api, "P-401", ops=config["ops"])
+    before = _stored(sessions, card).document["operations"][0]
+    fixed = letters_api.patch(f"/api/techcards/projects/{card['id']}/operations/{_key_of(card)}/sizes",
+                              json={"version": card["version"], "strip_back_mm": "8"})
+    assert fixed.status_code == 200, fixed.text
+    assert "Длина зачистки конца В (8) исправлена в этой карте" in fixed.json()["template_refusals"][_key_of(card)]
+    changes = letters_api.get(f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}").json()["changes"]
+    assert [(item["field"], item["old"], item["new"]) for item in changes] == [("Зачистка конца (сторона В), мм", "8", "7")]
+    assert _return(letters_api, fixed.json()).status_code == 200
+    assert _stored(sessions, card).document["operations"][0] == before
+
+
+def test_a_hand_edit_that_reads_as_the_template_now_goes_back_by_the_tick(letters_api, sessions):
+    """The template came to say what this card was edited to: the version is current whatever the edit was made over, and a save
+    with the tick returns the operation to the template."""
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    first, second = _issued(letters_api, "P-401"), _issued(letters_api, "P-402")
+    kept = _try_steps(letters_api, second, "Зачистить конец В, как решили").json()
+    assert _try_steps(letters_api, first, "Зачистить конец В, как решили", to_template=True).status_code == 200
+    read = letters_api.get(f"/api/techcards/projects/{second['id']}").json()
+    assert "template_refusals" not in read and read["manual_operation_keys"] == kept["manual_operation_keys"] != []
+    before = letters_api.get("/api/techcards/templates/cut-wire").json()
+    back = _try_steps(letters_api, read, "Зачистить конец В, как решили", to_template=True)
+    assert back.status_code == 200, back.text
+    assert (back.json()["revision"], back.json()["manual_operation_keys"]) == (read["revision"] + 1, [])
+    assert not (_stored(sessions, second).overrides or {}).get("operations")
+    assert letters_api.get("/api/techcards/templates/cut-wire").json() == before  # the template holds it already
+
+
+def test_the_way_back_needs_an_issued_hand_edited_operation(letters_api, monkeypatch):
+    from app.modules.techcards import application
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    card = _issued(letters_api, "P-401")
+    url = f"/api/techcards/projects/{card['id']}/template-return/"
+    for answer in (letters_api.get(url + _key_of(card)), _return(letters_api, card)):
+        assert answer.status_code == 422 and "вручную не правили" in answer.text
+    assert letters_api.get(url + "NO::1::").status_code == 422
+    # The builder cannot fill it (the template is gone): the hand edit stays, the refusal says why.
+    kept = _try_steps(letters_api, card, "Зачистить конец В по месту").json()
+    monkeypatch.setattr(application, "load_templates", lambda *args: [])
+    refused = _return(letters_api, kept)
+    assert refused.status_code == 422 and "вернуть её к шаблону нельзя" in refused.text
+    assert letters_api.get(f"/api/techcards/projects/{card['id']}").json()["revision"] == kept["revision"]
+
+
+@pytest.mark.parametrize("hand", [False, True])
+def test_the_lost_race_says_what_to_do_with_this_card(letters_api, monkeypatch, hand):
+    from app.modules.techcards.infrastructure import SqlAlchemyOperationCardRepository
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    card = _issued(letters_api, "P-401")
+    if hand:
+        card = _try_steps(letters_api, card, "Зачистить конец В по месту").json()
+    monkeypatch.setattr(SqlAlchemyOperationCardRepository, "edit", lambda self, *args, **kwargs: 0)
+    refused = _try_steps(letters_api, card, "Зачистить конец В, ещё", to_template=True)
+    assert refused.status_code == 422 and "Шаблон операции CUT_WIRE изменили после того" in refused.text
+    assert ("«Вернуть операцию к шаблону»" in refused.text) is hand and ("Откройте операцию заново" in refused.text) is not hand
+    assert letters_api.get(f"/api/techcards/projects/{card['id']}").json()["revision"] == card["revision"]

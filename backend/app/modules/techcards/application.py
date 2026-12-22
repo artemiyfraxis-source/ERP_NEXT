@@ -35,15 +35,15 @@ from .etk_derive import (
     open_warnings, with_accepted,
 )
 from .etk_live import (
-    VIEW_KEYS, edited_now, filled_alike, first_difference, fresh_card, fresh_operation, load_templates, seen_versions,
-    stamp_templates, template_for, template_record, template_version,
+    OPERATIONS_SCREEN, VIEW_KEYS, WITHOUT_TICK, edited_now, filled_alike, first_difference, fresh_card, fresh_operation,
+    load_templates, seen_versions, stamp_templates, template_for, template_record, template_version,
 )
 from .domain.route import RouteError, parse_route, route_json, route_totals
 from .domain.pf_split import validate_coax_finishing
 from .project_cards import (
     EDITABLE_CARD, EDITABLE_STRIP,
     json_copy, operation_key, operation_aliases, resolved_operation_key, stale_manual_content,
-    with_operation_fingerprints, with_review_messages,
+    with_operation_fingerprints, with_operation_identity, with_review_messages,
 )
 from .scheme_corrections import EVENT as SCHEME_CORRECTED, scheme_correction
 from .template_sheets import TemplateDraftConflict, make_template_id
@@ -973,14 +973,15 @@ def _hand_override(current: ProjectTechcard, key: str) -> Mapping[str, Any] | No
 def _card_from(current: ProjectTechcard, stored: Mapping[str, Any], templates: Sequence[OperationCardTemplate],
                template: OperationCardTemplate, filled: Callable[[], Mapping[str, Any] | None]) -> str:
     """The version of the template the stored card of an operation was filled from (`etk_live.template_version`), "" — not
-    known. A hand-edited one — what its edit was made over (`card_template_version`, kept since 22.12.2026). Another — the
-    document's stamp; it goes stale (a save into the template keeps it, so does an automatic refresh that changes nothing), so
+    known. A hand-edited one — what its edit was made over (`card_template_version`, kept since 22.12.2026), or the template
+    as it is now when the card reads as that fills it: nothing newer can be overwritten. Another — the document's stamp; it goes stale (a save into the template keeps it, so does an automatic refresh that changes nothing), so
     a card a refresh would not revise — it reads as the template fills it now, or differs in what never makes a revision —
     is a card of the template as it is now."""
     now = template_version(template)
     key = operation_key(dict(stored))
     if _hand_edited(current, key):
-        return str((_hand_override(current, key) or {}).get("card_template_version") or "")
+        version = str((_hand_override(current, key) or {}).get("card_template_version") or "")
+        return now if version != now and filled_alike(stored.get("card"), filled()) else version
     version = seen_versions(current.document, templates, current.updated_at).get(str(stored.get("template_id") or "").strip()) or ""
     if version == now:
         return now
@@ -998,17 +999,19 @@ def _operation_template(current: ProjectTechcard, stored: Mapping[str, Any],
     return templates, template_for(stored, {item.source_id: item for item in templates}, templates)
 
 
-_ONLY_TEMPLATES = "в карте изменение сохранится без галочки «Сохранить также в шаблон»"
+# The two ways out for a hand edit whose template went on without it.
+_HAND_WAYS = (f"Измените операцию в разделе {OPERATIONS_SCREEN} или верните её к шаблону кнопкой «Вернуть операцию к шаблону» на "
+              "листе операции (ручная правка этой карты пропадёт)")
 
 
 def _template_changed(template: OperationCardTemplate, *, hand: bool = False) -> TechcardValidationError:
     who = f", {template.changed_by}" if template.changed_by else ""
     when = f" ({template.changed_at:%d.%m.%Y %H:%M}{who})" if template.changed_at else ""
-    what_next = ("Карту операции правили вручную по прежнему шаблону — внесите правку в справочнике операций" if hand
-                 else "Откройте операцию заново после обновления карты")
+    filled = "по прежнему тексту заполнили и правили эту карту" if hand else "по нему заполнили эту карту"
+    what_next = _HAND_WAYS if hand else "Откройте операцию заново после обновления карты"
     return TechcardValidationError(
-        f"Шаблон операции {template.code} изменили{when} после того, как по нему заполнили эту карту. Правка в шаблон не "
-        f"записана: она затёрла бы новый текст. {what_next}; {_ONLY_TEMPLATES}")
+        f"Шаблон операции {template.code} изменили{when} после того, как {filled}. Правка в шаблон не "
+        f"пойдёт: она затёрла бы новый текст. {what_next}; {WITHOUT_TICK}")
 
 
 def _strip_corrected(operation: Mapping[str, Any], built: Mapping[str, Any]) -> str:
@@ -1021,6 +1024,55 @@ def _strip_corrected(operation: Mapping[str, Any], built: Mapping[str, Any]) -> 
             end = "А" if side == "A" else "Б" if letters else "В"
             return f"Длина зачистки конца {end} ({now or 'не задана'}) исправлена в этой карте, по сборке — {own or 'не задана'}"
     return ""
+
+
+def _refused_before_edit(current: ProjectTechcard, operation: Mapping[str, Any], stored: Mapping[str, Any],
+                         templates: Sequence[OperationCardTemplate], template: OperationCardTemplate,
+                         built: Mapping[str, Any] | None) -> TechcardValidationError | None:
+    """Why «Сохранить также в шаблон» is refused whatever the technologist types into the card, None — it depends on that."""
+    if built is None:
+        return None
+    hand = _hand_edited(current, operation_key(dict(operation)))
+    version = _card_from(current, stored, templates, template, lambda: built["card"])
+    if not version:
+        return TechcardValidationError(f"Неизвестно, по какому шаблону операции {template.code} заполнена эта карта. " + (
+            f"Её правили вручную раньше, чем это стали запоминать. {_HAND_WAYS}" if hand
+            else "Откройте операцию заново после обновления карты") + f"; {WITHOUT_TICK}")
+    if version != template_version(template):
+        return _template_changed(template, hand=hand)
+    if strip := _strip_corrected(operation, built):
+        return TechcardValidationError(f"{strip}: после записи в шаблон карта заполнится заново, и исправление пропадёт. Верните "
+                                       f"длину как по сборке; {WITHOUT_TICK}")
+    return None
+
+
+def template_refusals(current: ProjectTechcard, uow: UnitOfWork) -> dict[str, str]:
+    """{operation key: why «Сохранить также в шаблон» would be refused before anything is typed} — of the hand-edited
+    operations of an issued card: the screen shows the reason in place of the tick. An operation that follows its template
+    is not asked about (it reads as the template but for the hours before a refresh; the save itself still answers)."""
+    if current.status is not TechcardStatus.ISSUED or not isinstance(current.document, Mapping):
+        return {}
+    keys = [key for item in current.document.get("operations") or [] if isinstance(item, Mapping) and isinstance(item.get("card"), Mapping)
+            and (key := _key_or_empty(item)) and _hand_edited(current, key)]
+    if not keys:
+        return {}
+    templates = load_templates(uow.operation_cards, [current.document])
+    by_id = {item.source_id: item for item in templates}
+    found = {}
+    for key in keys:
+        stored = next(item for item in current.document["operations"] if _same_key(item, key))
+        template = template_for(stored, by_id, templates)
+        if template is not None and (refused := _refused_before_edit(
+                current, stored, stored, templates, template, fresh_operation(current.document, key, templates))):
+            found[key] = str(refused).removesuffix(f"; {WITHOUT_TICK}") + "."  # there is no tick beside it to take off
+    return found
+
+
+def _key_or_empty(operation: Mapping[str, Any]) -> str:
+    try:
+        return operation_key(dict(operation))
+    except TechcardValidationError:
+        return ""
 
 
 def operation_template_edit(
@@ -1040,22 +1092,12 @@ def operation_template_edit(
     built = fresh_operation(document, key, templates)
     filled = built["card"] if built is not None else None
     hand = _hand_edited(current, key)
-    if built is not None:
-        version = _card_from(current, stored, templates, template, lambda: filled)
-        if not version:
-            raise TechcardValidationError(
-                f"Неизвестно, по какому шаблону операции {template.code} заполнена эта карта. " + (
-                    "Её правили вручную раньше, чем это стали запоминать, — внесите правку в справочнике операций" if hand
-                    else "Откройте операцию заново после обновления карты") + f"; {_ONLY_TEMPLATES}")
-        if version != template_version(template):
-            raise _template_changed(template, hand=hand)
-        if strip := _strip_corrected(operation, built):
-            raise TechcardValidationError(f"{strip}: после записи в шаблон карта заполнится заново, и исправление пропадёт. Верните "
-                                          f"длину как по сборке или сохраните правку только в карту — {_ONLY_TEMPLATES}")
+    if refused := _refused_before_edit(current, operation, stored, templates, template, built):
+        raise refused
     letters = end_letters_of(document.get("build_config"))
     seen = None if hand or filled is None or filled_alike(stored.get("card"), filled) else stored.get("card")
-    edited = edited_now(operation["card"], seen, filled or {})
     try:
+        edited = edited_now(operation["card"], seen, filled or {})
         edit = normalize_record_edit(template_record(template, filled, edited, letters=letters))
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
@@ -1064,7 +1106,7 @@ def operation_template_edit(
     if place := first_difference(edited, refilled):
         raise TechcardValidationError(
             f"{place}: карта, заполненная по такому шаблону, читалась бы не так, как вы её оставили, — правка пропала бы при "
-            f"обновлении карты. Измените операцию в справочнике операций; {_ONLY_TEMPLATES}")
+            f"обновлении карты. Измените операцию в разделе {OPERATIONS_SCREEN}; {WITHOUT_TICK}")
     return template, edit
 
 
@@ -1083,7 +1125,8 @@ def _card_to_template(
     if (edit.safety, edit.defects, tuple(edit.steps), tuple(edit.tooling)) != (
             template.safety, template.defects, tuple(template.steps), tuple(template.tooling)):
         if not uow.operation_cards.edit(template.code, edit, changed_at=command.now, changed_by=command.actor.name, over=template):
-            raise _template_changed(replace(template, changed_at=None))  # another save came first
+            # Another save came first: what this card was filled from is no longer the template.
+            raise _template_changed(replace(template, changed_at=None), hand=_hand_edited(current, command.operation_key))
         saved = template.with_edit(edit, changed_at=command.now, changed_by=command.actor.name)
         uow.audit.add(AuditEvent(
             id=uuid4(),
@@ -1198,7 +1241,8 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
     version: the screen says «Изменений нет»). Only the editable parts of the sent operation are applied to the stored
     one (`applied_edit`). «Сохранить также в шаблон» with nothing changed in the operation updates only the template
     (its own journal); the operation stays where it was (a hand edit stays one: its mark lives in the revisioned
-    document). A retry of a save already stored (lost answer) returns that revision."""
+    document) — unless the card already read as the template fills it: then there is nothing to keep apart, and the operation
+    goes back to its template. A retry of a save already stored (lost answer) returns that revision."""
     with uow:
         current = uow.techcards.get(command.card_id)
         if current is None:
@@ -1225,7 +1269,11 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             if command.to_template and _hand_edited(current, command.operation_key):
                 # The hand edit as it is goes into the template; the ETK itself does not change — no revision, the same
                 # version (the screen reads it so). The kept edit is one of the template as saved now.
+                templates, template = _operation_template(current, stored, uow)
+                alike = template is not None and filled_alike(operation["card"], fresh_card(current.document, command.operation_key, templates))
                 _, version = _card_to_template(current, command, operation, uow)
+                if alike:
+                    return _returned_to_template(current, stored, templates, command, uow)
                 if override := _hand_override(current, command.operation_key):
                     uow.techcards.save(_with_operation_override(current, command.operation_key, {
                         **override, "base_template_version": version, "card_template_version": version}))
@@ -1262,6 +1310,84 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             uow.outbox.add(command.notice)
         uow.commit()
         return updated
+
+
+@dataclass(frozen=True)
+class ReturnOperationToTemplateCommand(ChangeProjectTechcardCommand):
+    operation_key: str
+
+
+def _as_template_fills(current: ProjectTechcard, stored: Mapping[str, Any],
+                       templates: Sequence[OperationCardTemplate]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(the hand-edited operation as the builder gives it now, what that changes in this ETK — the texts and sizes of the hand
+    edit that go, and what else the operation missed meanwhile). The number, the ends and the key stay."""
+    key = operation_key(dict(stored))
+    if not _hand_edited(current, key):
+        raise TechcardValidationError("Операцию в этой ЭТК вручную не правили — она уже идёт по шаблону. Обновите страницу")
+    fresh = fresh_operation(current.document, key, templates, traced=False)
+    if fresh is None:
+        raise TechcardValidationError("Сборщик не заполняет карту этой операции по шаблону (нет шаблона, нет данных сборки или операция в них "
+                                      "другая) — вернуть её к шаблону нельзя. Пересоберите ЭТК в генераторе")
+    fresh = with_operation_identity(fresh, stored)
+    changes = operation_changes(stored, fresh)
+    # What the hand edit did not touch but kept from an older build: compared with the edit's own parts set equal.
+    kept = {**stored, "card": fresh["card"]}
+    if isinstance((stored.get("fields") or {}).get("strip"), Mapping) and isinstance((fresh.get("fields") or {}).get("strip"), Mapping):
+        kept["fields"] = {**stored["fields"], "strip": fresh["fields"]["strip"]}
+    changes += [{**item, "label": operation_label(fresh)} for item in document_diff({"operations": [kept]}, {"operations": [fresh]})]
+    return fresh, changes
+
+
+def _hand_operation(card_id: UUID, key: str, uow: UnitOfWork) -> tuple[ProjectTechcard, dict[str, Any]]:
+    current = uow.techcards.get(card_id)
+    if current is None:
+        raise KeyError(f"Project techcard not found: {card_id}")
+    stored = _stored_op(current, key) if current.status is TechcardStatus.ISSUED else None
+    if stored is None:
+        raise TechcardValidationError("Операция ЭТК не найдена" if current.status is TechcardStatus.ISSUED
+                                      else "Электронной ТК нет — правка операции возможна после выдачи ЭТК")
+    return current, stored
+
+
+def operation_return_preview(card_id: UUID, key: str, uow: UnitOfWork) -> list[dict[str, Any]]:
+    """What «Вернуть операцию к шаблону» would change ([{operation_key, label, field, old, new}]) — the confirmation names
+    the text that goes. Reads only."""
+    with uow:
+        current, stored = _hand_operation(card_id, key, uow)
+        return _as_template_fills(current, stored, _operation_template(current, stored, uow)[0])[1]
+
+
+def _returned_to_template(current: ProjectTechcard, stored: Mapping[str, Any], templates: Sequence[OperationCardTemplate],
+                          command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """The hand edit of one operation dropped — a new revision whose `diff` keeps the text that went."""
+    fresh, changes = _as_template_fills(current, stored, templates)
+    key = operation_key(dict(stored))
+    updated = _with_operation_override(current.edit_operation(key, fresh, command.now, live=True), key, None)
+    document = current.document or {}
+    source = document.get("source") if isinstance(document.get("source"), dict) else {}
+    updated = replace(updated, document={**(updated.document or {}), "source": {
+        **source, "templates": seen_versions(document, templates, current.updated_at)}})
+    updated = _with_size_check(uow, current.document, updated)
+    label = operation_label(fresh)
+    uow.techcards.save(updated)
+    _record_revision(uow, updated, _revision(updated, f"Возвращена к шаблону: {label[0].lower()}{label[1:]}", command.actor, command.now,
+                                             changes=changes))
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=updated.id, event_type="techcards.operation_returned", actor=command.actor, occurred_at=command.now,
+        details={"operation_key": key, "revision": updated.revision},
+    ))
+    uow.commit()
+    return updated
+
+
+def return_operation_to_template(command: ReturnOperationToTemplateCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """«Вернуть операцию к шаблону»: the private copy of a hand-edited operation goes, the operation is filled from its
+    template and follows it again. The way out for an edit the template can no longer take (review #1568 round 7)."""
+    with uow:
+        current, stored = _hand_operation(command.card_id, command.operation_key, uow)
+        if current.version != command.expected_version:
+            raise TechcardValidationError(_changed_meanwhile(current, _last_revision(uow, current)))
+        return _returned_to_template(current, stored, _operation_template(current, stored, uow)[0], command, uow)
 
 
 def _route_lines(document: Mapping[str, Any] | None) -> list[str]:
