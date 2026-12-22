@@ -136,6 +136,7 @@ fi
 # The first layout (before the root-owned tree) lived in the home and in the host-wide /tmp: drop it once every
 # runner runs on the new one.
 if [ "$restart" = 1 ] && [ "$busy" = 0 ] && [ -z "${ERP_CI_ONLY:-}" ]; then
+  chmod -R u+w "$HOME/ci" 2>/dev/null || true   # the first layout's tool cache was made read-only
   rm -rf "$HOME/ci" "/tmp/erp-ci-$(id -un)" "$HOME/.config/user-tmpfiles.d/erp-ci.conf"
 fi
 log "done"
