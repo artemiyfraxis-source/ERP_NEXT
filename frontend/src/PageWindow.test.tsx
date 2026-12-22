@@ -310,13 +310,15 @@ describe("PageWindow: ловушка Tab — лениво и по всем ви�
   });
 });
 
-/** Код и Enter с этими паузами между клавишами, мс; `false` — действие Enter по умолчанию (нажать кнопку) отменено. */
-function scan(target: () => Element, code: string, gap: number, enterAfter = gap) {
+/** Код и его конец (`tail`, обычно Enter) с этими паузами между клавишами, мс; `false` — действие конца по умолчанию (нажать
+ *  кнопку, уйти на следующую) отменено. */
+function scan(target: () => Element, code: string, gap: number, enterAfter = gap, tail = ["Enter"]) {
   let now = 1_000_000;
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   for (const key of code) { now += gap; fireEvent.keyDown(target(), { key }); }
   now += enterAfter;
-  const free = fireEvent.keyDown(target(), { key: "Enter" });
+  let free = false;
+  for (const key of tail) { free = fireEvent.keyDown(target(), { key }) || free; now += gap; }
   clock.mockRestore();
   return free;
 }
@@ -348,6 +350,49 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
     expect(fireEvent.keyDown(cancel(), { key: "Enter" })).toBe(true);  // и сразу после непринятого скана
     fireEvent.keyDown(cancel(), { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["Tab", ["Tab"]], ["пробел", [" "]], ["Tab и Enter", ["Tab", "Enter"]], ["пробел и Enter", [" ", "Enter"]], ["Enter дважды", ["Enter", "Enter"]]])("конец скана — %s: отклонён так же, со словами; после него клавиши снова человека", (_name, tail) => {
+    render(question(vi.fn()));
+    const cancel = button("Отмена");
+    expect(scan(cancel, "PPM.26.000009", 8, 8, tail)).toBe(false);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REFUSED]);
+    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+  });
+
+  it.each([["Enter"], [" "], ["Tab"]])("случайная буква и «%s» в ту же секунду: отклонено один раз и со словами, второе нажатие отвечает", (key) => {
+    render(question(vi.fn()));
+    const cancel = button("Отмена");
+    expect(scan(cancel, "а", 300, 300, [key])).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
+    expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+  });
+
+  it("скан не попадает в поле под вопросом, а его Enter — к слушателям страницы; палитра над вопросом печатает", () => {
+    const page = vi.fn((event: KeyboardEvent) => event.key);
+    window.addEventListener("keydown", page); document.addEventListener("keydown", page, true);
+    render(<><input aria-label="Поле страницы" /><div className="palette" role="dialog" aria-label="Поиск"><input aria-label="Поиск по ERP" /></div>{question(vi.fn())}</>);
+    const under = () => screen.getByLabelText("Поле страницы");
+    expect(fireEvent.keyDown(under(), { key: "P" })).toBe(false);  // буква в поле не печатается
+    expect(scan(under, "PPM.26.000009", 8)).toBe(false);
+    expect(scan(button("Отмена"), "PPM.26.000009", 8, 8, ["Tab", "Enter"])).toBe(false);
+    expect(page.mock.results.map((result) => result.value)).not.toContain("Enter");
+    expect(page.mock.results.map((result) => result.value)).not.toContain("Tab");
+    expect(scan(() => screen.getByLabelText("Поиск по ERP"), "провод", 80)).toBe(true);
+    window.removeEventListener("keydown", page); document.removeEventListener("keydown", page, true);
+  });
+
+  it("вопрос закрыт — его слушатель снят: скан снова идёт странице", () => {
+    const added = vi.spyOn(window, "addEventListener"); const removed = vi.spyOn(window, "removeEventListener");
+    const keys = (calls: unknown[][]) => calls.filter(([type]) => type === "keydown").map(([, listener]) => listener);
+    const view = render(<><input aria-label="Поле страницы" />{question(vi.fn())}</>);
+    const under = () => screen.getByLabelText("Поле страницы");
+    expect(scan(under, "PPM.26.000009", 8)).toBe(false);
+    view.rerender(<><input aria-label="Поле страницы" /></>);
+    expect(scan(under, "PPM.26.000009", 8)).toBe(true);
+    expect(keys(added.mock.calls)).toHaveLength(1);
+    expect(keys(removed.mock.calls)).toEqual(keys(added.mock.calls));
+    added.mockRestore(); removed.mockRestore();
   });
 
   it("поле внутри вопроса печатает, обычное окно сканы не трогает, вопрос под другим окном — тоже", () => {

@@ -82,30 +82,43 @@ const WINDOW_CLOSE = ".td-x, [data-window-close]";
  *  радиосканера отстаёт, поэтому с запасом: принять скан за ответ — потерять коробку или подтвердить удаление, принять за
  *  скан случайную букву и Enter — нажать Enter ещё раз. */
 const SCAN_PAUSE_MS = 1000;
+/** Конец одного скана бывает из двух клавиш (Tab и Enter, пробел и Enter): вторая в пределах этой паузы (мс) — ещё он же. */
+const SCAN_TAIL_MS = 100;
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
 
+/** Клавиша в слое НАД вопросом — палитре Ctrl+K (в дереве она раньше окна, на экране выше) или всплывашке, открытой позже:
+ *  там печатают и отвечают сами. Поле ПОД вопросом сюда не попадает. */
+function inLayerOver(target: Element, overlay: HTMLElement): boolean {
+  if (target.closest(".palette")) return true;
+  const layer = target.closest(FOREIGN_LAYER);
+  return Boolean(layer && (overlay.contains(layer) || overlay.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING));
+}
+
 /** Скан, пока открыт вопрос: сканер печатает код и Enter, а Enter нажимал кнопку в фокусе — «Отмена», «Остаться» или само
- *  действие, и коробка пропадала молча. Набранное подряд и Enter (Tab) следом — скан: кнопку не нажимает, вопрос стоит.
- *  Возвращает, был ли такой скан. Enter, пробел и Esc сами по себе работают как всегда; поле внутри вопроса (причина,
- *  количество) печатает как всегда. Слушает только верхнее окно: сканы окна под вопросом сюда не относятся. */
+ *  действие, и коробка пропадала молча. Набранное подряд и следом Enter, Tab или пробел — скан: кнопку не нажимает, страницы
+ *  под вопросом не достигает, вопрос стоит. Возвращает, был ли такой скан. Enter, пробел, Tab и Esc сами по себе работают
+ *  как всегда; поле внутри вопроса (причина, количество) печатает как всегда, поле под вопросом скан не получает. Слушает
+ *  только верхнее окно: сканы окна поверх вопроса сюда не относятся. */
 function useScanGuard(active: boolean, overlay: { current: HTMLElement | null }): boolean {
   const [refused, setRefused] = useState(false);
   useEffect(() => {
     if (!active) return;
-    let typed = 0; let last = 0;
+    let typed = 0; let last = 0; let refusedAt = 0;
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || topmostOverlay() !== overlay.current) return;
-      if (event.target instanceof Element && event.target.closest(EDITABLE)) { typed = 0; return; }
+      const own = overlay.current;
+      if (!own || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || topmostOverlay() !== own) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && (own.contains(target) && target.closest(EDITABLE) || inLayerOver(target, own))) { typed = 0; return; }
       const now = Date.now();
       if (now - last > SCAN_PAUSE_MS) typed = 0;
-      if (event.key.length === 1) {
-        if (event.key === " " && !typed) return;  // пробел на кнопке — нажатие человека
+      if (event.key === "Enter" || event.key === "Tab" || event.key === " ") {
+        if (!typed && now - refusedAt > SCAN_TAIL_MS) return;  // без набора перед ней — нажатие человека
+        typed = 0; refusedAt = now;
+        event.preventDefault(); event.stopImmediatePropagation();
+        setRefused(true);
+      } else if (event.key.length === 1) {
         typed += 1; last = now;
         event.preventDefault();
-      } else if ((event.key === "Enter" || event.key === "Tab") && typed) {
-        typed = 0;
-        event.preventDefault(); event.stopPropagation();
-        setRefused(true);
       }
     };
     window.addEventListener("keydown", onKey, true);  // раньше ловушки Tab окон (они на document)

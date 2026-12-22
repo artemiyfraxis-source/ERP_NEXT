@@ -89,6 +89,8 @@ it("вопрос после закрытия экрана — сразу false, 
 
 it("скан, пока открыт вопрос, — не ответ: ни «Отмена», ни действие; человек отвечает Enter и Esc как всегда", async () => {
   const answered = vi.fn();
+  let now = 1_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   render(<Screen answered={answered} />);
   open();
   for (const name of ["Отмена", "Отгрузить 30 шт"]) {
@@ -99,7 +101,9 @@ it("скан, пока открыт вопрос, — не ответ: ни «О
   }
   expect(answered).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog", { name: "Отгрузить 614К.1?" })).toHaveTextContent("Скан не принят — ответьте на вопрос и отсканируйте ещё раз.");
+  now += 300;  // человек
   expect(fireEvent.keyDown(screen.getByRole("button", { name: "Отгрузить 30 шт" }), { key: "Enter" })).toBe(true);
+  clock.mockRestore();
   await act(async () => { fireEvent.keyDown(document.activeElement!, { key: "Escape" }); });
   expect(answered.mock.calls).toEqual([[false]]);
 });
