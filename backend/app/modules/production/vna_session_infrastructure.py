@@ -71,10 +71,11 @@ ITEM_CHECKS = {
                                  "(kind NOT IN ('instrument','control_standard','kit_standards') AND instrument_id IS NULL)",
     "ck_vna_bench_items_assembly": "(kind = 'assembly' AND task_id IS NOT NULL AND product_position >= 1) OR "
                                    "(kind <> 'assembly' AND task_id IS NULL AND product_position IS NULL)",
-    "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
+    "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc','control_standard')",
     # Сборка из базы (0223): что мерили — разъёмы, кабель, длина, норма и полоса — есть ровно у этого вида.
     "ck_vna_bench_items_adhoc": "(kind = 'adhoc') = (adhoc IS NOT NULL)",
-    "ck_vna_bench_items_recorded_file": "recorded_file_id IS NULL OR kind = 'instrument'",
+    # 0270: the control adapter too — its reference curve takes three connections and becomes a file of its card.
+    "ck_vna_bench_items_recorded_file": "recorded_file_id IS NULL OR kind IN ('instrument','control_standard')",
     "ck_vna_bench_items_vswr": "vswr_measurement_id IS NULL OR kind = 'assembly'",
     "ck_vna_bench_items_recorded": "(recorded_at IS NULL) = (recorded_file_id IS NULL AND vswr_measurement_id IS NULL)",
 }

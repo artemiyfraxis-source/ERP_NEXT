@@ -3,13 +3,18 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, String, Text, Uuid, func, select
+from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, String, Text,
+                        Uuid, func, select)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
+from .domain import ProductionValidationError
 from .vna_checks import due_items, KIND_LABELS
+from .vna_control_infrastructure import CURVES
+from .vna_control_standard import kit_check_problem
 
-# Frozen in migrations 0195_vna_check_journal and 0221_vna_calibration_only_check; change only through a new one.
+# Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
+# through a new one.
 VNA_CHECKS = {
     "ck_vna_check_kind": "kind IN ('session','flex','control_standard','kit_standards')",
     "ck_vna_check_source": "length(trim(source)) > 0",
@@ -40,9 +45,13 @@ VNA_CHECKS = {
                             "passed = (CASE WHEN vswr_dev <= vswr_limit AND s21_dev_db <= s21_limit_db THEN TRUE ELSE FALSE END))",
     "ck_vna_check_kit": "kind <> 'kit_standards' OR (standard_inventory IS NOT NULL AND kit_ratio IS NOT NULL AND "
                         "passed = (CASE WHEN kit_ratio <= 1 THEN TRUE ELSE FALSE END))",
+    # 0270: weekly ⇔ the curve it was compared with. NOT VALID in PostgreSQL: older weekly rows stay without one.
+    "ck_vna_check_reference": "(kind = 'control_standard') = (reference_id IS NOT NULL)",
 }
 VALUE_FIELDS = ("confidence_passed", "confidence_tx_dev_db", "confidence_rx_dev_db", "load_p1_vswr", "load_p2_vswr",
-                "standard_inventory", "reference", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db", "kit_ratio")
+                "standard_inventory", "reference", "reference_id", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db",
+                "kit_ratio")
+NO_REFERENCE = "Еженедельная проверка не записана: у этого ВАЦ нет контрольного перехода с эталонной кривой"
 
 
 class VnaCheckRow(Base):
@@ -50,6 +59,11 @@ class VnaCheckRow(Base):
     __table_args__ = (
         *(CheckConstraint(sql, name=name) for name, sql in VNA_CHECKS.items()),
         Index("ix_vna_check_instrument_kind", "instrument_id", "kind", "performed_at"),
+        # The target of a reference curve's composite keys (0270): this VNA's own check, of its kind, passed.
+        Index("uq_vna_check_owner", "instrument_id", "id", "kind", "passed", unique=True),
+        # The curve is this VNA's own. `use_alter`: a curve points back at the journal (its kit check and calibration).
+        ForeignKeyConstraint(["reference_id", "instrument_id"], [f"{CURVES}.id", f"{CURVES}.vna_id"], ondelete="RESTRICT",
+                             name="fk_vna_check_reference", use_alter=True),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     instrument_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_instruments.id", ondelete="RESTRICT"), nullable=False)
@@ -79,6 +93,7 @@ class VnaCheckRow(Base):
     s21_limit_db: Mapped[float | None] = mapped_column(Float, nullable=True)
     kit_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
     note: Mapped[str] = mapped_column(Text, nullable=False)
+    reference_id: Mapped[UUID | None] = mapped_column(Uuid)
 
 
 def record_result(row: VnaCheckRow) -> dict:
@@ -106,6 +121,9 @@ class VnaCheckRepository:
         return row.profile if row is not None and row.kind == "session" and row.passed else ""
 
     def add(self, row: VnaCheckRow) -> VnaCheckRow:
+        # `ck_vna_check_reference` says the same; said here first, the bench shows the person the reason.
+        if row.kind == "control_standard" and row.reference_id is None:
+            raise ProductionValidationError(NO_REFERENCE)
         self.session.add(row)
         self.session.flush()
         return row
@@ -125,6 +143,15 @@ class VnaCheckRepository:
                 row.instrument_id == instrument_id, row.kind == kind, row.passed.is_(True)))
             latest[kind] = (last.performed_at, bool(last.passed), last_pass)
         return due_items(latest, now)
+
+    def reference_basis(self, instrument_id: UUID, now: datetime) -> tuple[VnaCheckRow | None, str]:
+        """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does)."""
+        row = VnaCheckRow
+        kit = self.session.scalar(select(row).where(row.instrument_id == instrument_id, row.kind == "kit_standards")
+                                  .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1))
+        weekly_failed_at = self.session.scalar(select(func.max(row.performed_at)).where(
+            row.instrument_id == instrument_id, row.kind == "control_standard", row.passed.is_(False)))
+        return kit, kit_check_problem((kit.performed_at, kit.passed) if kit else None, weekly_failed_at, now)
 
     def journal(self, instrument_id: UUID, limit: int = 200) -> list[dict]:
         row = VnaCheckRow

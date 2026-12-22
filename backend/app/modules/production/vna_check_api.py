@@ -1,4 +1,7 @@
-"""«Журнал проверок ВАЦ»: records from the VNA program (idempotent per source) and the card's journal with due dates."""
+"""«Журнал проверок ВАЦ»: records from the VNA program (idempotent per source) and the card's journal with due dates.
+
+The weekly and the monthly check decide whether this VNA may measure at all, so only the bench writes them, from the
+sweeps it judged itself (`workflows/vna_bench_api._journal`)."""
 
 from datetime import datetime, timedelta
 import hashlib
@@ -20,7 +23,7 @@ from .domain import ProductionValidationError
 from .infrastructure import ProductionInstrumentRow
 from .rf_infrastructure import RfRepository
 from .vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow, record_result
-from .vna_checks import expected_verdict
+from .vna_checks import PERIODIC, expected_verdict
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
@@ -29,6 +32,7 @@ Viewer = Annotated[Principal, Depends(production_overview_principal)]
 Now = Annotated[datetime, Depends(moscow_now)]
 REPLAY_MISMATCH = "Эта проверка уже записана с другими результатами"
 CONFLICT = "Журнал проверок ВАЦ изменён другим пользователем — повторите отправку"
+ONLY_BENCH = "Еженедельную и ежемесячную проверки записывает только рабочее место ВАЦ в ERP — выполните проверку на нём"
 Dev = Annotated[float, Field(ge=0, le=1000, allow_inf_nan=False)]
 Vswr = Annotated[float, Field(ge=1, le=1000, allow_inf_nan=False)]
 Limit = Annotated[float, Field(gt=0, le=1000, allow_inf_nan=False)]
@@ -125,6 +129,8 @@ def post_vna_check(payload: VnaCheckPayload, principal: Editor, factory: Factory
                 if previous.payload_hash != fingerprint:
                     raise HTTPException(422, REPLAY_MISMATCH)
                 return {"replayed": True, "record": record_result(previous)}
+            if values["kind"] in PERIODIC:
+                raise HTTPException(422, ONLY_BENCH)
             instrument_id = _vna_by_serial(uow, values["vna_serial"])
             row = repository.add(VnaCheckRow(
                 id=uuid4(), instrument_id=instrument_id, kind=values["kind"], passed=values["passed"],
@@ -132,7 +138,8 @@ def post_vna_check(payload: VnaCheckPayload, principal: Editor, factory: Factory
                 operator=values["operator"].strip(), actor=principal.actor.name, calibration_id=values["calibration_id"].strip(),
                 acm_serial=values["acm_serial"].strip(), profile=values["profile"].strip(),
                 vna_temperature_c=values["vna_temperature_c"], acm_temperature_c=values["acm_temperature_c"],
-                **{name: values[name] for name in VALUE_FIELDS if name != "reference"}, reference=values["reference"].strip(),
+                **{name: values[name] for name in VALUE_FIELDS if name not in ("reference", "reference_id")},
+                reference=values["reference"].strip(),
                 note=values["note"].strip()))
             uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=instrument_id, event_type="production.vna_check_recorded",
                                      actor=principal.actor, occurred_at=now,
