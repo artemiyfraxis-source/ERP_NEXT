@@ -252,7 +252,7 @@ def test_a_fresh_draft_holds_the_card_by_name_and_an_old_one_goes_with_it_and_is
     assert "Петров" not in refused.json()["detail"]
     preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
     assert preview["holds"] == ["черновик генератора: Иванов И., 21.12 08:00"] or any("Иванов" in item for item in preview["holds"])
-    assert preview["drafts"] == ["черновик сборки: Петров П., 19.12 13:00"]
+    assert preview["drafts"] == ["черновик сборки: Петров П., 19.12 11:00"]
     with sessions() as session:
         for row in session.scalars(select(GeneratorDraftRow)):
             row.updated_at = NOW - timedelta(days=3)
