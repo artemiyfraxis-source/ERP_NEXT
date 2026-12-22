@@ -1,45 +1,49 @@
 # Fraxis ERP Next — working rules
 
-The shop's production ERP, on its own server since 05.10.2026. Modular monolith: FastAPI + SQLAlchemy/Alembic
-backend, React/TypeScript (Vite) frontend, PostgreSQL in production, SQLite for tests and preview.
+The shop's production ERP: FastAPI + SQLAlchemy/Alembic, React/TypeScript (Vite), PostgreSQL in production, SQLite in
+tests and preview.
 
 ## Where things are
-- Module ownership: `module-map.json`. Design: `ARCHITECTURE.md` is the index; read only
-  `docs/architecture/<your module>.md` (commands, env vars: `<module>-notes.md`, `docs/development.md`).
-  Out of scope: the legacy Projects registry and «Расчёт и КП» (another programmer).
-- Project memory: `.claude/knowledge/memory/` (in git; `MEMORY.md` is the index — read only the relevant note; save
-  only what the repo doesn't say). `autoMemoryDirectory` in the gitignored `.claude/settings.local.json` points there.
-- SUPPLYMAP is legacy (owner 05.10.2026): never consult `../SUPPLYMAP` or brief anyone to; the ERP's code, data and
-  the owner's words decide. Demo/test reference data: `backend/data/reference-mirror/`. `SOURCE.json` files are frozen
-  provenance: no pins, no `sync:*`.
-- Cloud sessions: `.claude/knowledge/memory/cloud-threads-setup.md`.
+- `module-map.json`; `ARCHITECTURE.md` (index) → read only `docs/architecture/<your module>.md` and its `-notes.md`;
+  commands and env vars: `docs/development.md`. Out of scope: the legacy Projects registry and «Расчёт и КП».
+- Memory: `.claude/knowledge/memory/` (index `MEMORY.md`; open only the relevant note; save only what the repo, a skill
+  or an agent card doesn't say).
+- SUPPLYMAP is legacy: never read `../SUPPLYMAP` or brief anyone to; the ERP's code, data and the owner's words
+  decide. `SOURCE.json` files are frozen provenance: no
+  pins, no `sync:*`. Demo data: `backend/data/reference-mirror/`.
 
-## One coordinator (owner 08.12.2026)
-Coordinator: skill `erp-coordinator` (it alone merges, releases, assigns Alembic numbers); SessionStart prints its
-name. Announce rule: global CLAUDE.md. Workers: `erp-worker` agents, each in its own worktree from a verified base.
+## Sessions (owner 08.12.2026)
+- One coordinator (skill `erp-coordinator`, named by the SessionStart line) dispatches `erp-worker` agents, reviews,
+  merges, releases and assigns Alembic numbers; the owner's status questions and decisions go to it. It re-invokes its
+  skill after every compaction.
+- Any other session SendMessages it «<session>: <task>; <files>» at start, before the first edit at the latest; stops
+  at «PR ready» and messages it. Not in `ListAgents` → keep to your task, tell the owner once that your PR waits.
+  No coordinator line → stop at «PR ready» and tell the owner; merge or release only if the user's task says so.
 
 ## How to work — decide yourself, don't ask
-- Plan first (agent `erp-planner`, or plan mode) for a new module, a status machine, money/stock quantities, or a
-  change across 3+ files. Small fixes: act directly. One coherent slice per PR.
-- Think hard on domain invariants, migrations and anything that moves stock or money; go quick on wiring, copy and
-  tests that mirror existing ones.
-- Screens (`frontend/src/*.tsx`, `styles.css`, or an owner screenshot with a UI complaint): load `erp-screens` first.
-- Gate: CI `check` on the exact PR head SHA, every job SUCCESS — skipped is not green (drafts skip CI). Locally: affected tests (commands: `erp-worker`
-  card); full `npm run check` only to reproduce a CI failure, one at a time. Instruction-only changes: skill/schema/
-  link checks plus review.
-- Release authority remains the user's task scope, not a grant from a skill.
+- Plan first (`erp-planner` or plan mode) for a new module, a status machine, money/stock quantities, or 3+ files.
+  Small fixes: act directly. One coherent slice per PR.
+- Think hard on domain invariants, migrations, stock and money; go quick on wiring, copy and tests.
+- Screens (`frontend/src/*.tsx`, `styles.css`, a UI-complaint screenshot): load `erp-screens` first.
+- Gate: CI `check` on the exact PR head SHA, every job SUCCESS (skipped is not green; drafts skip CI). Locally only
+  affected tests (`pytest -n 4`); full `npm run check` locally only to reproduce a CI failure, one at a time (owner
+  sessions: this replaces RULES.md «Locally first: `npm run check`»).
+  Instruction-only changes: skill/schema/link checks plus review.
+- Release authority is the user's task scope, not a grant from a skill.
 
-## Two developers — owner + Витя (05.10.2026)
+## Two developers — owner + Витя
 @.claude/team/RULES.md
 
-That file is the only shared contract; the rest of this file is the owner's way of working and doesn't bind Витя.
-Owner sessions keep Витя's `vitya/*` branches and `.claude/team/vitya/` out of orchestration and cleanups.
+The only shared contract; this file binds owner sessions only. Keep `vitya/*` and `.claude/team/vitya/` out of
+orchestration and cleanups.
 
 ## Hard don'ts
-- No GAS tooling here (no clasp, no `deploy.ps1`). Never write to the live warehouse (SUPPLYMAP Склад: ЦАР / ЖУК /
-  СПИСАНИЕ); importers that touch live Google data are dry-run first.
-- Never edit an Alembic migration already on `main` — add a new one after the head (`guard-migrations.mjs` enforces).
-- `guard-danger.mjs` (PreToolUse, Bash|PowerShell) holds in bypass mode and never asks in owner sessions (owner
-  08.12.2026): denies making the repo public, force-push to `main`, `import_stock` without `--dry-run` and `alembic
-  downgrade` outside an `erp-reh*` rehearsal; force-push to other branches, `reset --hard`, `clean -f`, `checkout -- .`
-  run — so check for unpushed work before them.
+- No GAS tooling (clasp, `deploy.ps1`). Importers touching live Google data: `--dry-run` first; never write the
+  SUPPLYMAP warehouse (ЦАР / ЖУК / СПИСАНИЕ).
+- Never edit an Alembic migration on `main` — add a new one (`guard-migrations.mjs` denies the edit).
+- `guard-danger.mjs` holds in bypass mode and never asks in owner sessions. Denies: force-push to `main`,
+  `import_stock` without `--dry-run`, `alembic downgrade` outside an `erp-reh*` rehearsal; for other git identities
+  also direct push to `main`, `push.ps1`, server ssh, and merge / server update by an unknown one. Runs unasked:
+  force-push elsewhere, `reset --hard`, `clean -f`, `checkout -- .` — check for unpushed work first.
+- Owner sessions too: `main` changes only through a merged PR (RULES.md); the hook only does not block a plain push
+  for the owner.

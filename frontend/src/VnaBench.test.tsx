@@ -75,7 +75,6 @@ const instrument = (id: string, number: string, files: string[]): ProductionInst
 
 /** Шаг 3: «СИ / переходник из реестра» — список СИ появляется только за этим выбором. */
 async function chooseSi() {
-  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "СИ (переход)" }));
 }
 
@@ -182,7 +181,6 @@ it("opens the existing connection plan when an instrument is picked from the reg
   expect(await screen.findByText(plan.connection_hint!)).toBeInTheDocument();
   expect(resolve).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "СИ для замера" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByRole("region", { name: "СИ для замера" })).toBeInTheDocument();
   fireEvent.click(await screen.findByText("СИ.035"));
@@ -208,7 +206,6 @@ it("refreshes the measured instrument date after an accepted measurement and ret
   fireEvent.click(screen.getByText("СИ.035"));
   fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
   await screen.findByText("ГОДЕН");
-  fireEvent.click(screen.getByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByText("23.11.2026")).toBeInTheDocument();
   expect(screen.queryByText("не мерили")).not.toBeInTheDocument();
@@ -381,7 +378,7 @@ it("opens a session on the adapter grid: one calibration step, then «Что м�
   fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
   fireEvent.click(screen.getByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(run).toHaveBeenCalledWith("s1", 3, "calibration"));
-  expect(await screen.findByRole("region", { name: "Объект замера" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Что меряем" })).toBeInTheDocument();
   expect(screen.queryByText(/Нагрузка|не проверен/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /нагрузк|доверительный тест/i })).not.toBeInTheDocument();
 });
@@ -434,8 +431,11 @@ it("finds an adapter, shows its plan card with the fixture chain and the suggest
   expect(screen.getByText("1 кГц")).toBeInTheDocument();
   expect(screen.getByText("0 дБм")).toBeInTheDocument();
   expect(screen.getByText("КСВН S11 (1…1,1) · Передача (S21), дБ (−0,5…0 дБ)")).toBeInTheDocument();
-  // Норма — одна строка под объектом, не повтор в карточке плана.
-  expect(document.querySelector(".vna-object-chosen p")).toHaveTextContent("норма КСВН ≤ 1,06, 10–18 000 МГц, U 0,012 (ADP1A, изготовитель)");
+  // Норма — одна строка в «Что меряем» с одним источником, не повтор в карточке плана (VNA-T1b: без U в верхней строке).
+  const what = screen.getByRole("region", { name: "Что меряем" });
+  expect(what).toHaveTextContent("КСВН ≤ 1,06 · 10 МГц–18 ГГц");
+  expect(within(what).getByText("норма: ADP1A, изготовитель")).toBeInTheDocument();
+  expect(what).not.toHaveTextContent("U 0,012");
   expect(screen.getByText(/Цепочка «напрямую»/)).toBeInTheDocument();
   expect(screen.getByText("по серии и норме: до 18 ГГц")).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Замер" })).toBeInTheDocument();
@@ -575,7 +575,7 @@ it("shows an adapter above the norm but within norm + U as Годен after one 
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · погрешность 0,012");
   expect(screen.queryByRole("table", { name: "Подключения" })).not.toBeInTheDocument();   // one connection decides
   expect(screen.queryByText(/на границе/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/в пределах нормы/)).not.toBeInTheDocument();
@@ -599,7 +599,7 @@ it("asks a legacy adapter series on the border (before 04.12.2026) for connectio
   render(<VnaBench canEdit />);
   // Незаконченная старая серия СИ: следующее подключение — «НУЖЕН НОВЫЙ ЗАМЕР» (`vswrLegacyBorder`), не «НА ГРАНИЦЕ».
   expect(await screen.findByText("НУЖЕН НОВЫЙ ЗАМЕР")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · погрешность 0,012");
   expect(screen.getByText("Подключение 2 из 3 — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: /норма не более 1,06/ })).toBeInTheDocument();
   expect(screen.getByText("Норма + U 0,012")).toBeInTheDocument();
@@ -647,11 +647,16 @@ it("shows a final adapter verdict recorded and its label printed by itself; a re
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   expect(screen.getByText("✓ Записано: карточка СИ.035, 19.11 15:10")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("Принтер склада не на связи — этикетка не напечатана");
-  fireEvent.click(screen.getByRole("button", { name: "Повторить печать" }));
+  // Одно действие на карточке — в красной строке; рядом с «Записано» его копии нет (владелец 22.12.2026).
+  const again = within(screen.getByRole("alert")).getByRole("button", { name: "Напечатать этикетку" });
+  expect(again).toHaveClass("secondary");   // главная на карточке одна — «Следующее СИ — сканируйте»
+  expect(screen.queryByRole("button", { name: /^Печать этикет|Напечатать ещё раз/ })).not.toBeInTheDocument();
+  fireEvent.click(again);
   await waitFor(() => expect(reprint).toHaveBeenCalledWith("s1", "i1", 3));
   expect(await screen.findByText("✓ Записано: карточка СИ.035, 19.11 15:10 · этикетка напечатана")).toBeInTheDocument();
   expect(screen.queryByText(/этикетка не напечатана/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toHaveClass("secondary");
+  expect(screen.queryByRole("button", { name: "Напечатать этикетку" })).not.toBeInTheDocument();
   expect(record).not.toHaveBeenCalled();
   expect(print).not.toHaveBeenCalled();
 });
@@ -1186,6 +1191,53 @@ it("shows one verdict line per half, the muted estimate line and the server's re
   await waitFor(() => expect(print.mock.calls.map((call) => call[0])).toEqual(["si-050", "si-051"]));
 });
 
+it("shows a label waiting for the printer without a red banner and keeps the button", async () => {
+  const text = "Этикетка в очереди — напечатается, когда принтер выйдет на связь";
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035",
+    label_status: "waiting", label_message: text })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Печать этикетки" })).toHaveClass("secondary");
+});
+
+it.each([
+  ["failed", "Этикетка не напечатана: Нет бумаги", true],
+  ["record_failed", "Замер не записан в карточку: файл не прочитан", false],
+] as const)("shows the %s label state: the reason, and the print only for a recorded measurement", async (label_status, label_message, recorded) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
+    recorded_at: recorded ? "2026-12-22T10:09:00+03:00" : null, recorded_to: recorded ? "карточка СИ.035" : null,
+    label_instrument_id: recorded ? "si-035" : null, label_status, label_message })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  const banner = (await screen.findByText(label_message)).closest('[role="alert"]') as HTMLElement;
+  expect(within(banner).queryAllByRole("button").map((button) => button.textContent)).toEqual(recorded ? ["Напечатать этикетку"] : []);
+  expect(screen.queryByRole("button", { name: /^Печать этикет|Напечатать ещё раз/ })).not.toBeInTheDocument();
+});
+
+it("puts the action into the banner when a print without the session's label state failed", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  const print = vi.spyOn(productionApi, "printInstrumentLabel").mockRejectedValueOnce(new Error("Принтер склада не на связи"))
+    .mockResolvedValue(undefined as never);
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Печать этикетки" }));
+  const banner = await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Печать этикетки" })).not.toBeInTheDocument();
+  fireEvent.click(within(banner).getByRole("button", { name: "Напечатать этикетку" }));
+  expect(await screen.findByText("Этикетка отправлена на принтер.")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toBeInTheDocument();
+  expect(print).toHaveBeenCalledTimes(2);
+});
+
 it("shows the server text of pair_invalid and pair_split refusals", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
     target: { ...si035, pair_with: "si-051" }, refusal: { code: "pair_split", message: "Пару нельзя разделить: фаза неоднозначна" } })] }) }));
@@ -1202,7 +1254,7 @@ it("renders an unpaired run unchanged", async () => {
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,08 на 3 100 МГц · норма ≤ 1,15 · U 0,02");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,08 на 3 100 МГц · норма ≤ 1,15 · погрешность 0,02");
   expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
 });
 

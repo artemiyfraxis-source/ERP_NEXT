@@ -852,18 +852,28 @@ def requests_calc_reader(state: Any) -> CalcSpreadsheetReader:
     return reader_from_env()
 
 
+def request_is_live(request: Request) -> bool:
+    """A withdrawn request («Отменено») orders nothing: it is history, not a purchase."""
+    return request.status is not RequestStatus.CANCELLED
+
+
 def project_request_count(project: str, requests: Iterable[Request]) -> int:
-    """Requests already filed for the project — by project reference, purpose or `project.NNN` designation."""
+    """Live requests already filed for the project — by project reference, purpose or `project.NNN` designation."""
     canon = normalize_project_number(project)
-    count = 0
-    for request in requests:
-        targets = (
-            normalize_project_number(request.project_reference) if request.project_reference else "",
-            project_from_purpose(request.purpose),
-            project_from_purpose(request.designation),
-        )
-        count += canon in targets
-    return count
+    return sum(request_is_live(request) and request_matches_project(canon, request) for request in requests)
+
+
+def _calc_creation_key(project: str, requests: Iterable[Request]) -> str:
+    """One calc batch per project: a double click files it once. A withdrawn batch keeps its key taken and would be
+    handed back as if just created, so the next one gets a key that names what was withdrawn."""
+    key = f"kitset-requests:{normalize_project_number(project)}"
+    withdrawn = sorted(
+        str(request.id) for request in requests
+        if not request_is_live(request) and request.creation_key.partition("#")[0] == key
+    )
+    if not withdrawn:
+        return key
+    return f"{key}#{hashlib.sha256(' '.join(withdrawn).encode()).hexdigest()[:32]}"
 
 
 def create_kitset_requests(
@@ -871,10 +881,11 @@ def create_kitset_requests(
     requests_uow: Callable[[], RequestsUnitOfWork],
     reader: Callable[[], CalcSpreadsheetReader],
 ) -> KitsetRequestsResult:
-    """A project that already has requests gets none: re-creating it never doubles the purchase. Rows without a
+    """A project that already has live requests gets none: re-creating it never doubles the purchase. Rows without a
     readable quantity are left for the manual form and named in the result."""
     with requests_uow() as uow:
-        existing = project_request_count(command.project, uow.requests.recent(10_000))
+        filed = uow.requests.for_project(command.project)
+    existing = project_request_count(command.project, filed)
     if existing:
         return KitsetRequestsResult(existing=existing)
     extract = extract_from_calc(command.url, reader())
@@ -908,7 +919,7 @@ def create_kitset_requests(
         procurement_deadline=command.procurement_deadline, items=tuple(items),
     ))
     created = create_requests(CreateRequestsCommand(
-        creation_key=f"kitset-requests:{normalize_project_number(command.project)}",
+        creation_key=_calc_creation_key(command.project, filed),
         drafts=tuple(drafts), actor=command.actor, now=command.now,
         designation_base=command.project.strip(), source="import", to_procurement=True,
         composition=composition, composition_source_rows=tuple(source_rows),
@@ -2297,7 +2308,8 @@ def _journal_label(event: PlanEvent) -> str:
 
 
 def request_matches_project(canon: str, request: Request) -> bool:
-    """Заявка проекта — по № проекта, по цели или по обозначению «проект.NNN», как `project_request_count`."""
+    """Заявка проекта — по № проекта, по цели или по обозначению «проект.NNN».
+    Отозванные — тоже: история проекта и чистка хвостов берут все."""
     return canon in (
         normalize_project_number(request.project_reference) if request.project_reference else "",
         project_from_purpose(request.purpose),

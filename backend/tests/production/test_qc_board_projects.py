@@ -435,7 +435,8 @@ def file_api(tmp_path, monkeypatch):
     monkeypatch.setattr(test_api, "create_engine", lambda *_args, **_kwargs: create_engine(url))
     generator = test_api.production_api.__wrapped__()
     yield next(generator)
-    # Дойти до уборки за `yield`: `close()` её пропускает, и фабрики этого теста доставались чужим тестам того же процесса.
+    # `close()` would only raise GeneratorExit at the yield and skip `production_api`'s teardown (it left three
+    # dependency overrides on the app for the next test on the worker); run the teardown to its end instead.
     next(generator, None)
 
 

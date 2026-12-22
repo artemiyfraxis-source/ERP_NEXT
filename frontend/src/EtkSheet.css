@@ -79,3 +79,15 @@
 .page-window .etk-sheet-shell > .etk-part > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .page-window .etk-sheet-shell > :not(.etk-part):not([role="tabpanel"]) { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .page-window .etk-toc { max-height: calc(var(--pw-max-h) - 240px); }
+
+/* Непринятые предупреждения «У станка» без права правки (ETK-MACHINE): одна строка-чип, список — по щелчку. */
+.etk-open-chip { justify-self: start; max-width: 100%; border-radius: 10px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; }
+.etk-open-chip > summary { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer; font-weight: 600; list-style: none; }
+.etk-open-chip > summary::-webkit-details-marker { display: none; }
+.etk-open-chip > summary::after { content: "▸"; font-weight: 400; }
+.etk-open-chip[open] > summary::after { content: "▾"; }
+.etk-open-chip > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.etk-open-chip > ul { margin: 0; padding: 0 14px 10px 30px; font-size: 12.5px; }
+@media (pointer: coarse) { .etk-open-chip > summary { min-height: 40px; } }
+.etk-sheet-footer-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.etk-sheet-footer-left:empty { display: none; }
