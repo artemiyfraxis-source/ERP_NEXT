@@ -223,8 +223,10 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
         with factory() as uow:
             problems_of = {key: problem for key, (file_id, _) in characterizations.items()
                            if registry[key].quantity == 1 and not rf_data_unconfirmed(details[key])
+                           # A КБ session sweeps to the very top of its band; one of the instrument grid is judged by the
+                           # bench on its own points (`_judge_adapter`).
                            and (problem := adapter_file_problem(uow, registry[key], details[key], file_id, today,
-                                                                high * 1e6, model))}
+                                                                high * 1e6, model, (high * 1e6,)))}
             usage = MatingRepository(uow.session).usage(asked, registry, details)
         worn = {key: text for key, (used, limit) in usage.items() if (text := resource_problem(used, limit))}
         # The file corrects the adapter over the band as the bench resamples it (its first point held down to 1 МГц).

@@ -44,6 +44,7 @@ from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
 from app.modules.production.vna_port_adapters import port_planes
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.production.vna_sessions import Profile
 from app.shared.clock import MOSCOW, as_utc
 
 from .vna_stand import (MAX_LINKS, SOURCES, Adapter, Face, Link, LinkResult, PortResult, PortSide, combine_port,
@@ -261,10 +262,17 @@ def _f_max_ghz(rf: RfDetails) -> float | None:
     return min(caps) if caps else None
 
 
+def session_points(snapshot: dict) -> tuple[float, ...]:
+    """The frequencies a session sweeps; () — a snapshot without a profile."""
+    profile = (snapshot or {}).get("profile")
+    return bench.session_grid(Profile.model_validate(profile)) if profile else ()
+
+
 def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz: float | None = None,
-            model: str = "", files: bool = True) -> dict[str, Adapter]:
+            model: str = "", files: bool = True, points=()) -> dict[str, Adapter]:
     """`vna_stand.Adapter` per card id: faces, status, frequency limit (the lowest interface f_max and the series cap)
-    and, with `files`, the characterization file and why it does not hold (`adapter_file_problem`), the periodic
+    and, with `files`, the characterization file and why it does not hold (`adapter_file_problem` on the session's
+    `points`, as its engines ask it), the periodic
     control by the file's day and matings (`ControlDue`) and the mating resource. An id without a card is absent.
     An empty quantity counts as in stock (review #1548): only an explicit 0 or «Не используется» refuses."""
     keys = list(dict.fromkeys(str(i) for i in ids))
@@ -290,7 +298,7 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
             file_id = latest.get(key)
             if file_id is not None:
                 values.update(has_file=True, file_problem=adapter_file_problem(uow, card, rf, file_id, today, top_hz,
-                                                                               model or bench.VNA_MODEL))
+                                                                               model or bench.VNA_MODEL, points))
                 measured = characterization(uow.instrument_files.get(card.id, file_id))
                 if measured is not None:
                     due = control_due(measured.measured_on, matings.matings_since(card.id, measured.measured_on), today)
@@ -391,7 +399,7 @@ def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float
         return {}, {}
     ids = [one.instrument_id for links in declared.values() for one in links]
     adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
-                       model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
+                       model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL, points=session_points(row.snapshot))
     out = {}
     for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id), start=1):
         item = items[port - 1] if len(items) >= port else None
@@ -728,7 +736,8 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
     problem = None
     planned = [a["instrument_id"] for a in ((row.snapshot or {}).get("assembly") or {}).get("adapters") or ()]
     try:
-        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model)
+        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model,
+                           points=session_points(row.snapshot) if ids and top else ())
         adapters = {**records(uow, [i for i in planned if i not in adapters], permanent=permanent_ids(row.snapshot),
                               files=False), **adapters}
         lines = (port_lines(uow, row, adapters, today=today, top_hz=top, now=now) if stand["stored"]

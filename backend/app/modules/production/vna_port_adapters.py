@@ -35,22 +35,31 @@ def port_adapter_sides(rf: RfDetails) -> tuple[int, int] | None:
     return (female[0], male[0]) if len(male) == 1 and len(female) == 1 else None
 
 
-def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]],
-                         without: Collection[int] = ()) -> tuple[list, str | None]:
+def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]], without: Collection[int] = (),
+                         idle: Iterable[tuple[object, str, RfDetails]] = ()) -> tuple[list, str | None]:
     """Keys of the permanent adapters of ports 1 and 2 among the children of one VNA, plus a problem text.
 
     `children` are (key, inventory number, rf) of the VNA's usable child cards. Port 1 gets the lower inventory
     number (as for the cables) by `port_order`: numeric part, then prefix. No candidates -> ([], None): the old
     behaviour (cable end is the plane) applies. Exactly one candidate cannot serve two ports -> a problem.
     `without` — the ports (1, 2) the operator opened the session without an adapter on: None stands there. The adapter of
-    the other port stays the one it always is, and a single candidate is enough for it."""
+    the other port stays the one it always is: a single candidate is enough for it, but never the card of the port that
+    goes without. Whose card it is, the ones out of use tell (`idle`, as `children`): they keep their places
+    (`port_adapter_places`), and a port whose own card is broken works without only -> a problem."""
+    children, idle = list(children), list(idle)
     found = sorted(((number, str(key), key) for key, number, rf in children if port_adapter_sides(rf)),
                    key=lambda entry: (port_order(entry[0]), entry[1]))
     if not found:
         return [], None
     if len(found) == 1 and not without:
         return [], (f"У ВАЦ найден один постоянный переход порта ({found[0][0]}); нужны два — по одному на порт")
-    return [None if port in without else entry[2] for port, entry in zip((1, 2), (found[0], found[:2][-1]))], None
+    chosen = [None if port in without else entry[2] for port, entry in zip((1, 2), (found[0], found[:2][-1]))]
+    places = port_adapter_places([*((*one, True) for one in children), *((*one, False) for one in idle)])
+    for port, (key, own) in enumerate(zip(chosen, places), start=1):
+        if key is not None and key != own:
+            number = next(number for one, number, _ in idle if one == own)
+            return [], f"{number} отмечен «Не используется» — откройте сеанс без перехода на порту {port}"
+    return chosen, None
 
 
 def port_adapter_places(children: Iterable[tuple[object, str, RfDetails, bool]]) -> list:

@@ -500,6 +500,21 @@ def test_a_one_port_plan_left_by_an_exhausted_adapter_warns_and_the_bench_refuse
     assert foreign["status"] == "blocked" and "resource_refusal" not in foreign
 
 
+def test_a_port_without_is_refused_by_what_its_own_chain_needs():
+    """SMA вилка on both sides, every F–F and simple SMA adapter used up. On the permanent adapters the chain is both of them;
+    on the cables of a session opened without — the F–F alone, and the taken-off card is not blamed though it is used up."""
+    simple = sma_mf("СИ.054", norm_id="escc-3402-003-sma")
+    vna, items = band_items(simple)
+    ff, six = (next(a for a in items if a.label.startswith(label)) for label in ("СИ.008", "СИ.006"))
+    spent = {a.id: "ресурс исчерпан: 500 из 500" for a in (ff, simple, six)}
+    dut = (plan_port("SMA", True),) * 2
+    said = lambda without: vna_plan_api._plan_within_resource(  # noqa: E731
+        vna, dut, list(items), (0.001, 6), spent, without)["resource_refusal"]
+    assert said(frozenset({1, 2})) == whole("СИ.008/009: ресурс исчерпан: 500 из 500")
+    del spent[six.id]   # in its place it is never asked (`vna_plan`), and the planner needs it there
+    assert said(frozenset()) == whole("СИ.008/009: ресурс исчерпан: 500 из 500; СИ.054: ресурс исчерпан: 500 из 500")
+
+
 def test_an_open_kb_session_refuses_its_exhausted_adapter_until_another_is_put_on(env, monkeypatch):  # noqa: F811
     task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
     other = _second_adapter(env, content, file_name)

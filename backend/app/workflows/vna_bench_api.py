@@ -789,22 +789,23 @@ def _opened_without(snapshot: dict) -> frozenset[int]:
 
 def _find_port_adapters(uow, vna_id, cable_ids, without=()) -> tuple[list[dict | None], list[dict | None]]:
     """(the permanent adapters of ports 1 and 2 — 3,5 мм M–F child cards of the VNA or of a port cable, None on a port
-    without one; the `port_adapter_off` of each port the operator chose to work `without`, None on the others)."""
+    without one; the `port_adapter_off` of each port the operator chose to work `without`, None on the others): the card
+    that belongs to the port (`port_adapter_places`, as `/state` names it), unless it stands on the other one."""
     rf = RfRepository(uow.session)
     rows = uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.parent_id.in_([vna_id, *cable_ids])).order_by(ProductionInstrumentRow.inventory_number))
-    children = [(r, r.inventory_number, rf.get(r.id)) for r in rows
-                if r.id not in cable_ids and str(getattr(r.status, "value", r.status)) != "Не используется" and (r.quantity or 0) >= 1]
-    chosen, problem = select_port_adapters(children, without)
+    known = [(r, r.inventory_number, rf.get(r.id)) for r in rows if r.id not in cable_ids]
+    chosen, problem = select_port_adapters([one for one in known if _active_adapter(one[0])], without,
+                                           [one for one in known if not _active_adapter(one[0])])
     if problem:
         raise Refusal("station_setup", problem)
-    if not chosen:   # no such card at all: the plane is the cable end anyway, there is nothing to take off
+    if not chosen:   # no such card in use: the plane is the cable end anyway, there is nothing to take off
         return [None, None], [None, None]
-    usual = select_port_adapters(children)[0] or [None, None]
+    places = [None if r in chosen else r for r in port_adapter_places([(*one, _active_adapter(one[0])) for one in known])]
     return ([r and dict(instrument_id=str(r.id), inventory_number=r.inventory_number,
                         end="A" if port_adapter_sides(rf.get(r.id))[1] == 0 else "B") for r in chosen],
             [dict(instrument_id=str(r.id) if r else None, inventory_number=r.inventory_number if r else None)
-             if port in without else None for port, r in enumerate(usual, start=1)])
+             if port in without else None for port, r in enumerate(places, start=1)])
 
 
 def _port_adapter_mismatch(snapshot: dict, connections) -> str | None:
@@ -930,9 +931,9 @@ def _side_chain(target: Target, side: str) -> list[Fixture]:
 
 
 
-def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
-    """СТО ред. 3 п. 12.5.2 — `adapter_file_problem`, shared with the КБ plan. '' — the file holds."""
-    return adapter_file_problem(uow, card, rf, file.id, today, top_hz, model)
+def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str, points) -> str:
+    """СТО ред. 3 п. 12.5.2 — `adapter_file_problem`, shared with the КБ plan; `points` — the session's. '' — it holds."""
+    return adapter_file_problem(uow, card, rf, file.id, today, top_hz, model, points)
 
 
 # ---- the mating resource of a stand link (owner; 22.12.2026) --------------------------------------------------------------
@@ -990,6 +991,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
     permanent_ids = _snapshot_permanent(row.snapshot)
     cards = {card.id: card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
+    points = stand_api.session_points(row.snapshot)
     chain = []
     far = {}   # the face of a candidate that looks away from the plane, by instrument id
     skipped: list = []   # the fitting cards of the last stage left out as «Не используется» / quantity 0 (T4b)
@@ -1023,7 +1025,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                 file = _latest_file(uow, instrument_id)
                 problem = ("" if file is None or today is None
                            else _adapter_file_problem(uow, card, details[instrument_id], file, today, top_hz,
-                                                      row.snapshot.get("vna_model") or bench.VNA_MODEL))
+                                                      row.snapshot.get("vna_model") or bench.VNA_MODEL, points))
                 if files is not None and today is not None:
                     files[str(instrument_id)] = (file, problem)
             else:
@@ -1206,12 +1208,14 @@ def _offered(card) -> bool:
     return str(getattr(status, "value", status)) != "Не используется" and (quantity is None or quantity >= 1)
 
 
-def _not_offered_why(card) -> str:
-    """Why `_offered` leaves the card out; '' — it does not."""
+def _not_offered_why(card, whole: bool = False) -> str:
+    """Why `_offered` leaves the card out, after its number in a sentence; `whole` — the sentence itself. '' — it does not."""
     if _offered(card):
         return ""
     status = getattr(card, "status", None)
-    return "отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется" else "его количество 0"
+    if str(getattr(status, "value", status)) == "Не используется":
+        return f"{card.inventory_number} отмечен «Не используется»" if whole else "отмечен «Не используется»"
+    return f"У {card.inventory_number} количество 0" if whole else "его количество 0"
 
 
 def _not_offered_text(cards, port: int | None = None) -> str:
@@ -1244,13 +1248,13 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
     model = row.snapshot.get("vna_model") or bench.VNA_MODEL
     cards = {str(card.id): card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
-    files = files if files is not None else {}
+    files, points = files if files is not None else {}, stand_api.session_points(row.snapshot)
 
     def file_of(instrument_id: str):
         if instrument_id not in files:
             card = cards.get(instrument_id)
             file = _latest_file(uow, UUID(instrument_id)) if card else None
-            problem = (_adapter_file_problem(uow, card, details[UUID(instrument_id)], file, today, top_hz, model)
+            problem = (_adapter_file_problem(uow, card, details[UUID(instrument_id)], file, today, top_hz, model, points)
                        if file is not None else "")
             files[instrument_id] = (file, problem)
         return files[instrument_id]
@@ -1411,7 +1415,8 @@ def _recheck_adapters(uow, row, desc: dict, now) -> None:
         if file is None or str(file.id) != adapter["file_id"]:
             raise Refusal("adapter_uncharacterized", f"Файл перехода {card.inventory_number} сменился — начните замер "
                                                      "сборки заново")
-        problem = _adapter_file_problem(uow, card, rf, file, today, desc["band_mhz"][1] * 1e6, model)
+        problem = _adapter_file_problem(uow, card, rf, file, today, desc["band_mhz"][1] * 1e6, model,
+                                        stand_api.session_points(row.snapshot))
         if problem:
             raise Refusal("adapter_uncharacterized", f"Сначала померьте переход {card.inventory_number} заново: {problem}")
 
@@ -2452,6 +2457,8 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                 raise Refusal("station_setup", "Укажите кабели портов 1 и 2: в карточке ВАЦ должно быть ровно два "
                                                "тестовых кабеля (порт 1 — меньший инвентарный номер)")
             acm_id, cable_ids = acms[0].id, [c.id for c in cables]
+            if payload.without_port_adapter:   # said before a КБ is planned for a setup that cannot be
+                _find_port_adapters(uow, vna_id, cable_ids, payload.without_port_adapter)
             task = uow.production.get(payload.assembly.task_id) if payload.assembly else None
             operation_id = None
             if payload.assembly:
@@ -2688,7 +2695,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         adapter["reason"] = f"ближе к порту стоит {blocked}, поправка на который не внесена"
     elif file is None:
         adapter["reason"] = "нет файла .s2p «Замер ВАЦ …» в карточке (СТО п. 12.5.2)"
-    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model):
+    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model, grid):
         adapter["reason"] = file_problem = problem
     else:
         try:
@@ -3341,7 +3348,8 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
                                            "— замер с ней не выполняют (СТО п. 12.2.2)")
             _check_grid(read_touchstone(file.content, file.file_name), profile, top,
                         f"Оснастка {fixture_card.inventory_number}")
-            if problem := _adapter_file_problem(uow, fixture_card, fixture_rf, file, today, top, model):
+            if problem := _adapter_file_problem(uow, fixture_card, fixture_rf, file, today, top, model,
+                                                bench.session_grid(profile)):
                 return ("adapter_uncharacterized",
                         f"Сначала померьте переход {fixture_card.inventory_number} заново: {problem}")
             fixtures.append(dict(side=side, order=order, instrument_id=str(fixture.instrument_id),
@@ -4128,7 +4136,7 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
                     answer["adapter_note"] = "; ".join(filter(None, (note, answer.get("adapter_note"))))
             if unknown := [one["reason"] for one in (answer.get("stand") or {}).get("ports") or ()
                            if one["fits"] is None and one["reason"]]:
-                answer["adapter_note"] = "; ".join(filter(None, (answer.get("adapter_note"), *unknown)))
+                answer["adapter_note"] = "; ".join(filter(None, (answer.get("adapter_note"), *dict.fromkeys(unknown))))
             if partners := answer.get("pair_choices"):   # the partner's card on the stand reads as a stand link's (#1578)
                 lines = stand_api.card_lines(uow, [one["instrument_id"] for one in partners])
                 answer["pair_choices"] = [{**one, **lines[one["instrument_id"]]} for one in partners]
@@ -4189,6 +4197,7 @@ def _closing_adapters(uow, row, details: dict, taken: set[str]) -> Callable[[str
 
 
 CONNECTOR_UNKNOWN = "{}: тип разъёма не указан — проверьте сами, что он стыкуется"
+ONE_CONNECTOR = "У карточки {} указан один разъём из двух — проверьте сами, что изделие стыкуется"
 
 
 def _plug_of(face) -> str:
@@ -4246,9 +4255,11 @@ def _item_ports(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | No
                     on_port=on_port, fits=_mates(meets, face) if meets and face else None, reason="", adapters=[])
         out.append(view)
         if view["fits"] is None:
-            if len(item_rf.interfaces) != 1:   # a load has one connector and nothing to state for the other side
+            if len(item_rf.interfaces) != 1:
                 view["reason"] = CONNECTOR_UNKNOWN.format(
                     what if face is None else f"На порту {port}" + (f" ({on_port})" if on_port else ""))
+            elif item_rf.role != "load":   # a load has one connector and nothing to state for the other side
+                view["reason"] = ONE_CONNECTOR.format(item.inventory_number)
             continue
         if view["fits"]:
             continue
@@ -4395,8 +4406,7 @@ def _port_adapter_card(instrument_id, view: dict | None) -> dict:
 def _port_adapter_option(card_, view: dict | None) -> dict:
     """`stand.ports[i].port_adapter` before a session: the permanent adapter that belongs to the port (`port_adapter_places`)
     and whether a session may be opened with it and without it (`POST /sessions` `without_port_adapter`)."""
-    idle = "" if card_ is None else _not_offered_why(card_)
-    why = NO_PORT_ADAPTER if card_ is None else f"{card_.inventory_number} {idle}" if idle else ""
+    why = NO_PORT_ADAPTER if card_ is None else _not_offered_why(card_, whole=True)
     return {**_port_adapter_card(card_ and card_.id, view),
             "with": dict(ok=not why, reason=why), "without": dict(ok=True, reason=""), "now": None}
 

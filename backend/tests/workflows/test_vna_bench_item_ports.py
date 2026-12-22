@@ -18,11 +18,14 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.instrument_characterization import STEP_TOLERANCE_GHZ
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails
+from app.modules.production.vna_bench import adapter_profile, session_grid
+from app.workflows import vna_bench_api as bench_api
 from app.workflows.vna_stand import mating_key, series_text
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
-from tests.workflows.test_vna_bench_api import calibrate, env, gamma, port, state, straight, touchstone  # noqa: F401
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, env, gamma, port,  # noqa: F401
+                                                post, state, straight, touchstone)
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _stand_card
 from tests.workflows.test_vna_bench_chain_token import press, shown, stored, worn_to
 from tests.workflows.test_vna_bench_stand import declare
@@ -308,6 +311,18 @@ def test_a_connector_nobody_stated_is_warned_of_and_never_refused(env, missing):
     assert "adapter_note" not in state(env)["session"]["items"][-1]["plan"]
 
 
+@pytest.mark.parametrize("role", ["adapter", "unknown", "load"])
+def test_a_card_with_one_connector_is_warned_of_once_and_a_load_never(env, role):  # noqa: F811
+    """Review of #1598: one connector of two was neither checked nor said. A load has one by nature."""
+    item = _stand_card(env, "ВО.090", "Изделие", RfDetails((port(),), role, False, ""))
+    calibrate(env)
+    found = shown(env, dict(kind="instrument", instrument_id=str(item)))
+    text = "" if role == "load" else "У карточки ВО.090 указан один разъём из двух — проверьте сами, что изделие стыкуется"
+    assert found["refusal"] is None and found["stand"]["can_build"] is None
+    assert [p["reason"] for p in found["stand"]["ports"]] == [text, text]
+    assert (found.get("adapter_note") or "") == text
+
+
 def test_sma_35_and_292_are_one_mating_family_and_no_other_series_is():
     assert {mating_key(s) for s in ("SMA", "3.5mm", "3,5 мм", "2.92mm", "2,92 мм")} == {"SMA"}
     others = ("N", "TNC", "BNC", "RP-SMA", "F", "тип III")
@@ -333,12 +348,47 @@ def test_the_file_of_the_shop_grid_serves_an_item_up_to_the_limit_of_the_series(
             card = uow.instruments.get(UUID(stand.closing[0]))
             (_, file_id), = RfRepository(uow.session).latest_characterization_file_ids([card.id])
             return adapter_file_problem(uow, card, RfRepository(uow.session).get(card.id), file_id, env["clock"].now.date(),
-                                        top_ghz * 1e9, "S50180")
+                                        top_ghz * 1e9, "S50180", profile_points(env))
     assert problem(points[-1] / 1e9 + STEP_TOLERANCE_GHZ - 1e-6) == ""
     beyond = points[-1] / 1e9 + STEP_TOLERANCE_GHZ + 1e-6
     said = lambda ghz: f"{ghz:.2f}".rstrip("0").rstrip(".").replace(".", ",")  # noqa: E731
     assert problem(beyond) == (f"переход ВО.041 пригоден до {said(last)} ГГц, а полоса изделия — до {said(beyond)} ГГц "
                                "(СТО 12.5.3)")
+
+
+FINER = 8.964   # МГц: 2009 points, with one at 3,9988 and at 10,9994 ГГц — above the last point of a file of the shop's grid
+
+
+@pytest.mark.parametrize("step, last", [(None, 3.9968), (FINER, 3.9988)])
+def test_a_finer_session_keeps_the_old_answer_for_a_file_that_ends_short_of_it(env, monkeypatch, step, last):  # noqa: F811
+    """Review of #1598. An own assembly with BNC on both ends goes to 4 ГГц, the files of its adapters end at 3,9968. On the
+    shop's grid every point has its data: corrected. A finer grid asks for a point the file lacks: the program's own chain is
+    refused, one set by hand is measured without the correction after a confirmation — as before the tolerance."""
+    rows = tuple({**one, "Тип/Серия": "BNC-female", "Частота до, ГГц": "4"} for one in ADHOC_ROWS)
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    post(env, "/sessions", {"step_mhz": step} if step else {})
+    env["stub"].drive()
+    calibrate_from_waiting(env, state(env))
+    assert round([f for f in profile_points(env) if f <= 4e9][-1] / 1e9, 4) == last
+    shop = [f for f in session_grid(adapter_profile()) if f <= 4e9]
+    ids = [adapter(env, number, (port("SMA"), port("BNC")), NORMS["BNC"][0]) for number in ("ВО.071", "ВО.072")]
+    for key, number in zip(ids, ("ВО.071", "ВО.072")):
+        file_of(env, UUID(key), number, points=shop)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    own, by_hand = shown(env, target), shown(env, {**target, "chain1": [ids[0]], "chain2": [ids[1]]})
+    assert by_hand["refusal"] is None and by_hand["band_mhz"][1] == 4000
+    short = ("переход {} пригоден до 3,9968 ГГц, а полоса изделия — до 4 ГГц (СТО 12.5.3)").format
+    if step is None:
+        assert own["refusal"] is None and by_hand["chain"]["warnings"] == []
+        assert [a["characterized"] for a in by_hand["adapters"]] == [True, True]
+    else:
+        assert own["refusal"]["code"] == "adapter_uncharacterized" and short("ВО.071") in own["refusal"]["message"]
+        assert by_hand["chain"]["warnings"] == [f"Поправка на {number} не учтена: {short(number)}; его отражение войдёт в "
+                                                "результат" for number in ("ВО.071", "ВО.072")]
+        assert press(env, {**target, "chain1": [ids[0]], "chain2": [ids[1]]}, expect=409)["detail"]["code"] == "chain_confirm"
+        press(env, {**target, "chain1": [ids[0]], "chain2": [ids[1]], "chain_confirmed": True})
+        env["stub"].drive()
+        assert state(env)["session"]["items"][-1]["verdict"]
 
 
 def test_a_real_shortfall_is_refused_as_before(env):  # noqa: F811

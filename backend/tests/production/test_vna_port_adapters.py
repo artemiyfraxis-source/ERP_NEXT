@@ -70,6 +70,23 @@ def test_a_port_may_be_left_without_its_adapter_and_the_other_keeps_its_own():
     assert select_port_adapters([], {1}) == ([], None)   # nothing to take off
 
 
+def test_the_card_of_one_port_never_moves_to_the_port_of_a_broken_one():
+    """Review of #1598: СИ.006 (port 1) out of use, a client asks for port 2 without — СИ.007 of port 2 stood on port 1."""
+    mf = adapter(iface("3.5mm", True), iface("3.5mm", False))
+    six, seven, third = (("a", "СИ.006", mf), ("b", "СИ.007", mf), ("c", "СИ.015", mf))
+    broken = "{} отмечен «Не используется» — откройте сеанс без перехода на порту {}".format
+    assert select_port_adapters([seven], {2}, [six]) == ([], broken("СИ.006", 1))
+    assert select_port_adapters([six], {1}, [seven]) == ([], broken("СИ.007", 2))
+    assert select_port_adapters([seven], {1}, [six]) == ([None, "b"], None)
+    assert select_port_adapters([six], {2}, [seven]) == (["a", None], None)
+    assert select_port_adapters([seven], {1, 2}, [six]) == ([None, None], None)
+    assert "нужны два" in select_port_adapters([seven], (), [six])[1]   # nothing chosen: the words of before
+    # A third card replaced both, or two are in use: they are the pair of the ports, whoever was there before.
+    assert select_port_adapters([third], {2}, [six, seven]) == (["c", None], None)
+    assert [select_port_adapters([seven, third], without, [six]) for without in ((), {1}, {2})] == [
+        (["b", "c"], None), ([None, "c"], None), (["b", None], None)]
+
+
 @pytest.mark.parametrize("cards, places", [
     ([], [None, None]),
     ([("СИ.007", True), ("СИ.006", True)], ["СИ.006", "СИ.007"]),

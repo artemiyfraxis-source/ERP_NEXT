@@ -5,16 +5,18 @@ was taken off is an ordinary stand link. Nothing chosen: everything is as it was
 
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 
+from app.main import app
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
-from app.workflows import vna_bench_api as bench_api
+from app.workflows import vna_bench_api as bench_api, vna_plan_api
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
@@ -24,7 +26,7 @@ from tests.workflows.test_kit_characterization_bench import env as kit_env  # no
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, URL, assert_calibrated, env, env as bench_env, port,  # noqa: F401
                                                 post, session_path, state)
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _real_plan_setup, _stand_card, _thru_file
-from tests.workflows.test_vna_bench_chain_token import press, shown
+from tests.workflows.test_vna_bench_chain_token import press, shown, worn_to
 from tests.workflows.test_vna_bench_plane import cables_of, snapshot
 from tests.workflows.test_vna_bench_stand import _sma_mm, declare
 from tests.workflows.test_vna_fixture_chain import mating_totals
@@ -126,6 +128,35 @@ def test_the_adapter_is_read_like_a_stand_link_even_where_it_is_not_drawn(env): 
     view = calibrated(env, (1,))
     assert read(view) == [six, seven] and [len(p["permanent"]) for p in view["stand"]["ports"]] == [0, 1]
     assert [p["port_adapter"]["instrument_id"] for p in view["stand"]["ports"]] == [str(one), str(two)]
+
+
+@pytest.mark.parametrize("broken, own", [(1, 2), (2, 1)])
+def test_a_port_with_a_broken_adapter_opens_only_without_it(env, monkeypatch, broken, own):  # noqa: F811
+    """`/state` closes «with» on that port; a client that asks for it all the same (a stale window) must not get the card of
+    the other port there — its plane, hash and matings. The КБ of such a request is refused in the same words."""
+    task_id, *_ = _real_plan_setup(env, monkeypatch, [])
+    numbers = {1: "СИ.006", 2: "СИ.007"}
+    ids = cards(env, *numbers.values())
+    idle(env, ids[numbers[broken]])
+    text = f"{numbers[broken]} отмечен «Не используется» — откройте сеанс без перехода на порту {broken}"
+    for body in ({}, {"assembly": {"task_id": str(task_id)}}):
+        answer = post(env, "/sessions", {"without_port_adapter": [own], **body}, 409)
+        assert answer["detail"] == dict(code="station_setup", message=text) and state(env)["session"] is None
+    calibrated(env, (broken,))
+    kept = snapshot(env)["cables"]
+    assert kept[own - 1]["port_adapter"]["instrument_id"] == str(ids[numbers[own]]) == kept[own - 1]["plane"]["instrument_id"]
+    assert kept[broken - 1]["port_adapter_off"] == dict(instrument_id=str(ids[numbers[broken]]), inventory_number=numbers[broken])
+    assert counted(env, 1, (broken,), "B")
+    # The window may not close what is open, but it names both cards in the session as before it.
+    assert [p["port_adapter"]["number"] for p in state(env)["stand"]["ports"]] == ["СИ.006", "СИ.007"]
+
+
+def test_why_a_card_is_closed_is_a_sentence():
+    unused, none = (SimpleNamespace(id="x", inventory_number="СИ.006", status=status, quantity=quantity)
+                    for status, quantity in (("Не используется", 1), ("Действует", 0)))
+    why = lambda card: bench_api._port_adapter_option(card, None)["with"]  # noqa: E731
+    assert why(unused) == dict(ok=False, reason="СИ.006 отмечен «Не используется»")
+    assert why(none) == dict(ok=False, reason="У СИ.006 количество 0")
 
 
 @pytest.mark.parametrize("without", CHOICES)
@@ -299,6 +330,33 @@ def test_the_adapter_taken_off_is_a_stand_link_and_an_item_like_any_other(env): 
     assert turned["refusal"]["code"] == "no_adapter" and "Сторона 1 изделия (3,5 мм вилка)" in turned["refusal"]["message"]
     held = shown(env, dict(kind="instrument", instrument_id=str(two)))["refusal"]
     assert held["message"].startswith("СИ.007 стоит на порту постоянно и входит в калибровку")
+
+
+def test_the_adapter_taken_off_is_asked_for_its_resource_by_every_engine(env, monkeypatch):  # noqa: F811
+    """Inside the calibration nothing is judged by the resource; on a port opened without it the same card is a stand link:
+    the КБ planner does not get it, the lists do not offer it, a chain set by hand is refused by its name."""
+    task_id, operation_id, simple = _real_plan_setup(env, monkeypatch, [("СИ.054", 1)])
+    key = cards(env, "СИ.006")["СИ.006"]
+    worn_to(env, key, 500, resource=500)
+    asked, planned = [], vna_plan_api._plan_within_resource
+    monkeypatch.setattr(vna_plan_api, "_plan_within_resource", lambda *args: asked.append(args[4]) or planned(*args))
+    plan_of = lambda *without: vna_plan_api.vna_plan(task_id, operation_id, UUID(S2_INSTRUMENT), None, env["clock"].now,  # noqa: E731
+                                                     app.state.production_uow_factory, None, None, *without)["chains"]
+    plan_of(), plan_of(frozenset({2})), plan_of(frozenset({1}))
+    assert asked == [{}, {}, {key: "ресурс исчерпан: 500 из 500"}]   # off port 1 only: then it is an ordinary adapter
+    _thru_file(env, key, "СИ.006", 10e6, env["clock"].now)
+    rows = tuple({**one, "Тип/Серия": "SMA-female"} for one in ADHOC_ROWS)
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    calibrated(env, (1,))
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    found = shown(env, {**target, "chain1": [], "chain_confirmed": True})
+    offered = found["chain"]["ports"][0]["add_options"]
+    assert "СИ.006" not in [one["number"] for one in offered]
+    by_hand = shown(env, {**target, "chain1": [str(key)], "chain2": []})["refusal"]
+    assert by_hand["code"] == "adapter_uncharacterized" and by_hand["message"].startswith(
+        "СИ.006: ресурс исчерпан: 500 из 500 — поставьте другой переход того же вида"), by_hand
+    status = declare(env, 1, [key])["stand"]["links"][0]["links"][0]["status"]
+    assert status["resource_left"] == 0 and "ресурс исчерпан: 500 из 500" in status["resource_text"]
 
 
 # ---- the measures of a kit --------------------------------------------------------------------------------------------------
