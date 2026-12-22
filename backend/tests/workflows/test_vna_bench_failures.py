@@ -662,7 +662,8 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
-    assert state(env)["session"]["checks"][0]["status"] == "passed"
+    # Repeated, swept and judged. The journal takes the row once C4 names its reference curve (0270): then «passed» again.
+    assert state(env)["session"]["checks"][0]["status"] == "refused"
 
 
 def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
