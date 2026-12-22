@@ -553,18 +553,34 @@ function withSerialTemplate_(D: GenData, S: GenState): GenState {
 
 /** Метки по КД хранят «Что маркируем» словами («Разъём В1 (XHP-2)»): у разъёма без обозначения это имя конца — оно идёт за
  *  правилами карты («Разъём Б1» по правилам 7, прежние — «В1»), и карта, переведённая на новые правила, не печатает «В1»
- *  рядом с «Б1». Надпись самой метки (`text`) — то, что печатают на трубке, — не трогается. */
+ *  рядом с «Б1». Надпись метки (`text`, печатается на трубке) идёт следом, только если это то же имя конца, что подставила
+ *  «По разъёмам»; любая другая надпись не трогается. Имя, которое носит разъём по чертежу (обозначение «Б1» / «В1» у любого
+ *  конца), — не запасное: такая метка указывает на него и не переименовывается; занято новое имя — метка остаётся с прежним
+ *  (её разъём находит markEp_). */
 export function withEndNames_(S: GenState, ab = endLettersAB_(S)): GenState {
   if (!S.markRows?.length) return S;
-  const renames = S.endpoints.filter((e) => e.side === "B").flatMap((e, i) => ((e.label || "").trim() ? [] : [[`${ab ? "В" : "Б"}${i + 1}`, `${ab ? "Б" : "В"}${i + 1}`]]));
+  const real = new Set(S.endpoints.map((e) => (e.label || "").trim()).filter(Boolean));
+  const renames = S.endpoints.filter((e) => e.side === "B").flatMap((e, i) => ((e.label || "").trim() ? [] : [[`${ab ? "В" : "Б"}${i + 1}`, `${ab ? "Б" : "В"}${i + 1}`]]))
+    .filter(([from, to]) => !real.has(from) && !real.has(to));
   let changed = false;
   const markRows = S.markRows.map((row) => {
     const hit = renames.find(([from]) => markTargetIs(row.target || "", from));
     if (!hit) return row;
     changed = true;
-    return { ...row, target: row.target.replace(` ${hit[0]}`, ` ${hit[1]}`) };
+    return { ...row, target: row.target.replace(` ${hit[0]}`, ` ${hit[1]}`), text: row.text.trim() === hit[0] ? hit[1] : row.text };
   });
   return changed ? { ...S, markRows } : S;
+}
+
+/** «По разъёмам» второй раз: строка разъёма без обозначения, у которого метка с именем конца уже есть («В1» или «Б1» — карта
+ *  могла сменить правила, а надпись остаться), не дописывается — иначе на разъём напечатают две трубки. */
+export function newMarkRows_(current: MarkRow[], rows: MarkRow[], connectors: Array<{ key: string; name: string }>): MarkRow[] {
+  return rows.filter((row) => {
+    // Только разъём без обозначения: его имя — ключ «В1» или «Б1» из него.
+    const end = connectors.find((c) => [c.key, endNameOf_(c.key, true)].includes(c.name) && markTargetIs(row.target, c.name));
+    const names = end ? [end.key, endNameOf_(end.key, true)] : [];
+    return !names.includes(row.text.trim()) || !current.some((have) => have.target.trim() === row.target.trim() && names.includes(have.text.trim()));
+  });
 }
 
 /** Имена полей припусков коаксиала (`name` в форме): поле находится по ним, подпись «Запас В/Б» меняется с правилами карты. */
@@ -1584,7 +1600,9 @@ export const isReferenceMark = (D: GenData, name: unknown): boolean => {
 /** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): только для окна перевода (rulesDiff_), чтобы отделить смену
  *  букв от остальных отличий. */
 export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } = {}) {
-  S = withEndNames_(withSerialTemplate_(D, S), !opts.oldLetters && endLettersAB_(S));
+  S = withSerialTemplate_(D, S);
+  // Только карты с буквами «А/Б»: у прежних правил «Что маркируем» — как набрано, байт в байт.
+  if (endLettersAB_(S)) S = withEndNames_(S, !opts.oldLetters);
   const marks = S.compMarks || {};
   const taken = (c: Comp) => (c.art ? marks[compMarkKey(c.art)] : undefined);
   if (Object.keys(marks).length && D.components?.some(taken)) D = { ...D, components: D.components.map((c) => (taken(c) ? { ...c, name: taken(c)! } : c)) };
@@ -4762,10 +4780,14 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     return (S.markRows || []).filter((row) => markRowActive(row) && markIsTp80e(row.material) && !(kdMarkDia_(row.target) > 0))
       .map((row) => `Ø под меткой «${row.text.trim() || row.target.trim()}» неизвестен — взята трубка Ø ${mmRu(big)}`);
   }
+  /** Разъём метки: по обозначению или имени конца, иначе по ключу разъёма без обозначения (withEndNames_ оставляет «В1», когда
+   *  «Б1» — обозначение другого разъёма; по прежним правилам имя и ключ — одно и то же). */
+  const markEp_ = (target: string): Endpoint | null => S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endName_(ep)))
+    || S.endpoints.find((ep) => !(ep.label || "").trim() && markTargetIs(target, endKey_(ep))) || null;
   /** Разъём (или наконечник с обозначением) метки по «Что маркируем»: «Разъём X1 (DB-9F)». */
   function kdMarkEp_(target: string): Endpoint | null {
     if (!target || target === WHOLE_HARNESS) return null;
-    return S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endName_(ep))) || null;
+    return markEp_(target);
   }
   /** Ø трубки TP80E под метку по КД (KD_MARK_TUBE_SIZES_MM по Ø под меткой). */
   const kdMarkTubeMm_ = (row: MarkRow): number => kdMarkTubeMm(kdMarkDia_(row.target));
@@ -5368,8 +5390,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     // ── Маркировка-трубки: к разъёму по «Что маркируем» («Разъём 5 (SMR-02V-B)») ──
     const markTubes = S.mark ? markTubeSplit(S.markRows || [], comps(), { tubeMm: kdMarkTubeMm_, tubeName: kdMarkTubeName_ }).tubes : [];
     const epOfTarget = (raw: string) => {
-      const target = raw.trim();
-      return S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endName_(ep))) || null;
+      return markEp_(raw.trim());
     };
     /** Перечень меток в названии операции: до правил 5 — все по одной в кавычках; с ними — «N шт: X7, X1…X8, …» (список в 79 меток
      *  не лезет в заголовок, полный перечень — таблица меток операции). */
@@ -6730,6 +6751,12 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const same = labelled.filter((row) => row.what === LABEL_ROW);
     const letterRows: RulesChange[] = lettersBefore === lettersAfter ? [] : [{ what: "Буквы концов провода в подписях",
       before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters", paths: ["endLetters", ...letterPaths] }];
+    // Надпись метки — то, что напечатают на трубке: своей строкой, а не внутри «букв концов» (`path` пустой — место в них уже названо).
+    if (letterRows.length && S.mark) {
+      const renamedMarks = withEndNames_({ ...S, genRules: GEN_RULES_ }).markRows.flatMap((row, i) => (row.text !== S.markRows[i].text ? [[S.markRows[i].text.trim(), row.text]] : []));
+      const n = renamedMarks.length, list = (at: 0 | 1) => [...new Set(renamedMarks.map((pair) => pair[at]))].join(", ");
+      if (n) letterRows.push({ what: `Надпись на метке — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на трубке)`, before: list(0), after: list(1), path: "" });
+    }
     const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
       ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
         path: same[0].path, paths: same.map((row) => row.path) }] : [])];
@@ -6827,7 +6854,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
       // Имя для людей (метка печатается в ЭТК: «Разъём Б1»); поиск конца по метке понимает и ключ, и имя (kdMarkEp_).
-      return { name: (e.label || "").trim() || endName_(e), art: conn ? conn.art || conn.name || "" : "" };
+      return { key: endKey_(e), name: (e.label || "").trim() || endName_(e), art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,
     wireQtyFromTerms_: (wires: Comp[]) => {
       // Кабель в оболочке (жил больше одной по наименованию или по записи БД.ПРОВ): терминалы — по жилам, не по кабелям.

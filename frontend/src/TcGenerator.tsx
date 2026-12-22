@@ -56,6 +56,7 @@ import {
   endLetterRu_,
   endLettersAB_,
   withEndNames_,
+  newMarkRows_,
   switchGenTab,
   withCoaxVswrFromConfig,
   coaxVswrControl_,
@@ -474,6 +475,16 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // ключи «А1/В1» остаются sideRu_.
   const lettersAB = endLettersAB_(S);
   const endRu = (side: string) => endLetterRu_(side, lettersAB);
+  /** Операция с прежними буквами концов в названии — для отпечатка введённого времени: перевод карты на правила 7 меняет в
+   *  названии только букву («В1» → «Б1»), работа та же, время остаётся. Сборка с прежними буквами — только когда она нужна. */
+  const sameLetters = useMemo(() => {
+    let labels: Map<string, string> | null = null;
+    return (spec: OpSpec): OpSpec => {
+      if (!lettersAB) return spec;
+      labels ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op.label]));
+      return { ...spec, label: labels.get(spec.opKey) ?? spec.label };
+    };
+  }, [D, S, lettersAB]);
   // Схема и таблица распиновки берут букву отсюда; функция та же, пока правила карты те же (строки таблицы — memo).
   const pinEndLetter = useMemo(() => (side: Side) => endLetterRu_(side, lettersAB), [lettersAB]);
   // Карта по прежним правилам: предложение перевода — только когда перевод что-то меняет (ревью 1495: версия 2 без разницы — без окна).
@@ -887,7 +898,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const name = spec?.label || opLabels.current[key] || "операция";
       if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); continue; }
       if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); continue; }
-      const print = opFingerprint(spec, S.endpoints);
+      const print = opFingerprint(sameLetters(spec), S.endpoints);
       // Время из прежнего снимка без отпечатка: состав тот же — получает отпечаток молча; иначе остаётся с пометкой в строке операции.
       if (own.fp === undefined) { if (timesTrusted.current) stamp[key] = print; }
       else if (own.fp !== print) { dropped.push(key); notes.push(`«${name}»: изменились разъём, терминал или число — время взято из БД.ОП, введённое снято`); }
@@ -1014,9 +1025,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const [markDrawing, setMarkDrawing] = useState<{ busy: boolean; note: string }>({ busy: false, note: "" });
   const kitMarkArt = () => { const first = gen.markComps_()[0]; return (first && (first.art || first.name)) || MARK_KIND_DEFAULT; };
   const marksByConnectors = () => {
-    const rows = markRowsByConnectors(gen.markConnectors_(), kitMarkArt(), gen.markComps_(), D.markMats || []);
+    const connectors = gen.markConnectors_();
+    const rows = markRowsByConnectors(connectors, kitMarkArt(), gen.markComps_(), D.markMats || []);
     setMarkDrawing({ busy: false, note: rows.length ? "" : `В форме нет разъёмов — выберите разъёмы сторон А и ${endRu("B")}.` });
-    if (rows.length) update((current) => ({ ...current, markRows: mergeMarkRows(current.markRows, rows) }));
+    if (rows.length) update((current) => ({ ...current, markRows: mergeMarkRows(current.markRows, newMarkRows_(current.markRows, rows, connectors)) }));
   };
   async function marksFromDrawing() {
     setMarkDrawing({ busy: true, note: "" });
@@ -1660,10 +1672,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const row = gen.opRow(spec);
     const code = cards.byId.get(row.templateId)?.code || "";
     const groups = reworkTab ? cards.groups.map(([label, items]): [string, CardOption[]] => [label, items.filter((item) => reworkTemplateFits(spec.type, item.code))]).filter(([, items]) => items.length) : cards.groups;
-    const setTime = (key: "tPrep" | "tOp" | "tMachine", value: string) => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...row.times, [key]: value, fp: opFingerprint(spec, current.endpoints) } as StampedTimes } }));
+    const setTime = (key: "tPrep" | "tOp" | "tMachine", value: string) => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...row.times, [key]: value, fp: opFingerprint(sameLetters(spec), current.endpoints) } as StampedTimes } }));
     const own = S.times[spec.opKey] as StampedTimes | undefined;
     const unverified = !!own && own.fp === undefined && own.tmpl === row.templateId;
-    const confirmTime = () => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...current.times[spec.opKey], fp: opFingerprint(spec, current.endpoints) } as StampedTimes } }));
+    const confirmTime = () => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...current.times[spec.opKey], fp: opFingerprint(sameLetters(spec), current.endpoints) } as StampedTimes } }));
     return <div className={row.templateId ? "op-row" : "op-row is-off"} key={spec.opKey}>
       <span className="op-num">{number}</span>
       <div className="op-name"><span className="op-title">{spec.label}</span>{code && <small className="op-code">{code}</small>}</div>

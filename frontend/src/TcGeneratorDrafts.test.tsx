@@ -95,7 +95,9 @@ it("«Поправить вручную» opens the typical assembly in the manu
   expect(await screen.findByText("Ручная сборка", { selector: "[role=tab][aria-selected=true]" }, { timeout: 10000 })).toBeInTheDocument();
   // На сервер ушла текущая типовая сборка; русские названия операций — как их назвал генератор.
   const request = calls.find((call) => call.path === "/api/techcards/assembly/from-generator")!;
-  const sent = request.body!.config as { ops: Array<{ type: string; label?: string }> };
+  const sent = request.body!.config as { endLetters?: string; ops: Array<{ type: string; label?: string; endLetters?: string }> };
+  // Правила 7: буквы концов — у сборки и у каждой операции («Ручная сборка» пишет по ним «сторона Б»).
+  expect([sent.endLetters, ...sent.ops.map((op) => op.endLetters)]).toEqual(["АБ", "АБ", "АБ", "АБ"]);
   expect(sent.ops.map((op) => [op.type, op.label])).toEqual([["cutWire", "Резка — МГТФ 0,12"], ["prsTerm", "Опрессовка терминалов А1"], ["prsTerm", "Опрессовка терминалов Б1"]]);
 
   // Собранная сборка открывается схемой, без панели блока; нажатый блок её открывает.

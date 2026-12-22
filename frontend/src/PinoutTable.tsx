@@ -206,7 +206,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
     </div>
     <div className="pt-scroll">
       <table className="pt-table">
-        <thead><tr><th scope="col" className="pt-num">№</th><th scope="col">Провод</th><th scope="col" className="pt-len">Длина, мм</th><th scope="col">Конец А</th><th scope="col">Конец В</th></tr></thead>
+        <thead><tr><th scope="col" className="pt-num">№</th><th scope="col">Провод</th><th scope="col" className="pt-len">Длина, мм</th><th scope="col">Конец А</th><th scope="col">Конец {sideRu("B")}</th></tr></thead>
         <tbody>
           {rows.map((row) => [
             <PinRowView key={row.key} row={row} sig={JSON.stringify(row)} conns={conns} connsKey={connsKey} occ={occupancy} occKey={occKey} shared={rowShared} spliceKey={spliceKey}
