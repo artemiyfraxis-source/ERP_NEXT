@@ -39,6 +39,8 @@
 .item-fix-record h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; }
 .item-fix-record .board-table tr:last-child td { border-bottom: 0; }
 .item-fix-record .is-undone td { color: var(--muted-foreground); }
+.item-fix-hint { margin: 0; padding: 0 12px 10px; font-size: 13px; }
+.board-table-wrap + .item-fix-hint { padding-top: 8px; border-top: 1px solid var(--border); }
 /* Слова переносятся (общее правило таблиц — `nowrap`), номера КБ и ГРН — нет. */
 .board-table td.item-fix-text { white-space: normal; overflow-wrap: anywhere; }
 /* Действия в строке КБ: одна линия с текстом строки, две ссылки не слипаются. */

@@ -331,7 +331,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const fixed = (message: string) => { setFixing(null); setUndoingId(""); void mutate("item-fix", async () => null, message); };
   const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
   const fixWindows = <>
-    {fixing && <ItemCorrectionWindow {...fixing} close={() => setFixing(null)} onDone={fixed} />}
+    {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
   const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined} />;

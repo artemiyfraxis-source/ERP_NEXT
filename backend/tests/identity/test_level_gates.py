@@ -26,7 +26,7 @@ from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
 from app.workflows import project_drawings_print
-from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api, otk_passport_print
+from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, goods_item_correction_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api, otk_passport_print
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -35,6 +35,8 @@ DEPENDENCIES = {
     "shipping_editor": shipping_api.shipping_editor_principal,
     # Added after the transfer: historical corrections are admin tools, never section-matrix rights.
     "shipping_history": shipping_api.shipping_history_principal,
+    # «Исправить позицию» (0272): как исправление истории закрытой отправки — только полный доступ.
+    "shipping_item_correction": goods_item_correction_api.correction_principal,
     "staffdir_view": employee_card_api.staffdir_view_principal,
     # «Сканирование документов» (0159, after the transfer): its own section, no role-era gate behind it.
     "scan_edit": scan_jobs_api.scan_edit_principal,
@@ -140,9 +142,8 @@ def _gate_dependencies() -> set:
 def test_shipping_history_gate_is_full_access_only_regardless_of_section_rights(level, service):
     for permissions in _permission_sets():
         principal = replace(_principal(level, permissions), service=service)
-        assert _passes(DEPENDENCIES["shipping_history"], principal) == (
-            level in FULL_ACCESS_LEVELS and not service
-        )
+        for gate in ("shipping_history", "shipping_item_correction"):
+            assert _passes(DEPENDENCIES[gate], principal) == (level in FULL_ACCESS_LEVELS and not service), gate
 
 
 def _walk(dependant):

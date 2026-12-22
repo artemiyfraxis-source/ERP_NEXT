@@ -479,6 +479,59 @@ def test_corrected_there_and_back_every_limit_is_with_its_own_kb(shop, allowed, 
     assert shop.broken() == {}
 
 
+@pytest.mark.parametrize(("allowed", "after_cancel"), [({"КБ7": 60}, {"КБ7": 60}), ({}, {"КБ7": 0})])
+def test_there_and_back_through_a_kb_that_was_never_packed(shop, allowed, after_cancel):
+    """У КБ5 строки лимита ещё нет. 60 КБ7 разрешил человек (или подняла отправка); 58 исправили на КБ5 и обратно, отправку
+    отменили: разрешение человека цело, поднятое отправкой — отдано."""
+    shop.accept(("КБ7", 60))
+    if allowed:
+        shop.allow(allowed)
+    shipment = shop.pack(("КБ7", 60))
+    there = shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    assert shop.limits() == {"КБ7": 2}
+    shop.correct(there.target_grn, "КБ7", 58, key="back", reason="всё-таки КБ7")
+    assert shop.limits() == {"КБ7": 60}
+    shop.cancel(shipment)
+    assert (shop.counters("КБ7"), shop.limits(), shop.broken()) == ((60, 0, 0), after_cancel, {})
+
+
+@pytest.mark.parametrize(("allowed", "after_cancel"), [
+    ({"КБ7": 60}, {"КБ5": 0, "КБ7": 60}), ({"КБ5": 2}, {"КБ5": 2, "КБ7": 0}),
+])
+def test_merged_shipments_between_there_and_back_keep_the_limits(shop, allowed, after_cancel):
+    """Исправили в одной отправке, её объединили с другой, ту — с третьей, и только потом исправили обратно: чьё было
+    поднятое, помнит история объединённых."""
+    shop.register("КБ1", 40)
+    shop.accept(("КБ5", 2), ("КБ7", 60), ("КБ1", 10))
+    shop.allow(allowed)
+    first = shop.pack(("КБ5", 2), ("КБ7", 60))
+    there = shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    second, third = shop.pack(("КБ1", 5)), shop.pack(("КБ1", 5))
+    merged = shop.merge(shop.merge(first, second), third)
+    shop.correct(there.target_grn, "КБ7", 58, key="back", reason="всё-таки КБ7")
+    assert {item: shop.limits()[item] for item in ("КБ5", "КБ7")} == {"КБ5": 2, "КБ7": 60}
+    shop.cancel(merged)
+    assert (shop.limits(), shop.broken()) == ({**after_cancel, "КБ1": 0}, {})
+
+
+def test_from_a_shipment_its_own_pieces_are_offered_first(shop):
+    """Открыли из отправки — предлагаются её штуки, а не склад; просят больше, чем в ней есть, — остальное как обычно."""
+    from app.workflows.goods_item_correction import correct
+
+    shop.accept(("КБ7", 60))
+    shipment = shop.pack(("КБ7", 40))
+    act = shop.acts("КБ7")[0].grn
+
+    def offered(quantity, first):
+        found = correct(replace(shop.command(act, "КБ5", quantity), first=first), shop.sessions, apply=False).allocation
+        return int(found.shelf), [int(share.quantity) for share in found.shipments]
+
+    assert offered(30, None) == (20, [10]) and offered(30, shipment.id) == (0, [30])
+    assert offered(50, shipment.id) == (10, [40]) and offered(30, uuid4()) == (20, [10])
+    place = window(act, shop.sessions).places[0]
+    assert (place.title, int(place.quantity), int(place.of_act)) == ("На складе", 20, 20)
+
+
 def test_part_of_what_came_with_a_correction_goes_on_with_its_pieces(shop):
     """КБ7 → КБ5 → КБ6: дальше уходит часть пришедших штук, и с ней — её часть поднятого отправкой. По одной штуке КБ5 и
     КБ6 разрешил человек — это остаётся."""

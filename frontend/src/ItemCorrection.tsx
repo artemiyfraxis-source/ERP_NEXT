@@ -70,15 +70,11 @@ function lineChanges(result: CorrectionResult, shipmentId: string): string {
   }).join("; ");
 }
 
-/** Что окажется на месте после исправления: в коробе — весь его состав (сервер), на складе и в отправке без раскладки —
- *  сколько останется прежней КБ и сколько придёт верной. */
-function placeAfter(place: CorrectionPlace, amount: number, result: CorrectionResult): string {
-  if (amount <= 0) return "";
-  const box = result.shipments.find((item) => item.id === place.shipment_id)?.boxes.find((item) => item.place === place.place);
-  if (box) return box.after.map((item) => `${item.item_index} — ${formatNumber(item.quantity)}`).join(", ");
-  const left = num(place.quantity) - amount;
-  return [...(left > 0 ? [`${result.source.item_index} — ${formatNumber(left)}`] : []), `${result.target.item_index} — ${formatNumber(amount)}`].join(", ");
-}
+/** Что окажется на месте после исправления — из проверки сервера: он знает и штуки верной КБ, которые там уже лежат. */
+const placeAfter = (place: CorrectionPlace, result: CorrectionResult): string =>
+  (result.places.find((item) => keyOf(item) === keyOf(place))?.after ?? []).map((item) => `${item.item_index} — ${formatNumber(item.quantity)}`).join(", ");
+/** Больше на этом месте не исправить: сколько там штук КБ и сколько из них — этого акта. */
+const mostAt = (place: CorrectionPlace) => Math.min(num(place.quantity), num(place.of_act ?? place.quantity));
 
 /** Где исправить: сервер предлагает места (склад, открытые отправки, уехавшие; короба с последнего), руководитель меняет
  *  число у места. */
@@ -91,7 +87,7 @@ function PlacesTable({ data, result, amounts, errors, busy, edit }: {
     <thead><tr><th>Где</th><th className="num">{from} там, шт</th><th className="num">Исправить, шт</th><th>Станет</th></tr></thead>
     <tbody>{data.places.map((place, index) => {
       const key = keyOf(place); const error = errors[key]; const id = `item-fix-place-${index}`;
-      const after = placeAfter(place, typed(amounts[key]) ?? 0, result);
+      const after = (typed(amounts[key]) ?? 0) > 0 ? placeAfter(place, result) : "";
       const lines = place.shipment_id ? lineChanges(result, place.shipment_id) : "";
       const first = Boolean(place.shipment_id) && place.shipment_id !== data.places[index - 1]?.shipment_id;
       return [
@@ -134,11 +130,13 @@ function ReasonField({ label, placeholder, value, invalid, disabled, error, chan
 export interface FixAct { grn: string; quantity: string; unit: string; item: string }
 
 /** Окно исправления: что исправляют (если актов несколько), верная КБ, сколько, причина — и всё, что изменится. */
-export function ItemCorrectionWindow({ title, acts, close, onDone }: {
+export function ItemCorrectionWindow({ title, acts, shipmentId, close, onDone }: {
   /** «PL900К.2-1» или «900К.2 КБ7» — откуда открыли. */
   title: string;
   /** Из «⋯» отправки — акты всех её строк, из строки — только её. */
   acts: FixAct[];
+  /** Открыли из этой отправки: подставляются и предлагаются её штуки акта, а не весь акт со складом. */
+  shipmentId?: string;
   close: () => void;
   /** Исправление записано: окно закрывает и список обновляет тот, кто открыл. */
   onDone: (message: string) => void;
@@ -184,12 +182,13 @@ export function ItemCorrectionWindow({ title, acts, close, onDone }: {
     itemCorrectionApi.window(grn).then((next) => {
       if (!live) return;
       setData(next);
-      setQuantity((current) => current || comma(next.act.available ?? next.act.quantity));
+      const here = shipmentId ? num(acts.find((act) => act.grn === grn)?.quantity) : Infinity;
+      setQuantity((current) => current || comma(Math.min(num(next.act.available ?? next.act.quantity), here)));
       // Верную КБ выбирают явно, даже единственную: команда двигает остатки.
       setTo((current) => next.targets.some((good) => good.good_id === current) ? current : "");
     }, (failure) => { if (live) setError(failureText(failure, "Не удалось загрузить акт приёмки")); });
     return () => { live = false; };
-  }, [grn, round]);
+  }, [grn, round]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const from = data?.source.item_index ?? "";
   const measure = data?.source.unit || (acts.find((act) => act.grn === grn) ?? acts[0])?.unit || "шт";
@@ -201,13 +200,13 @@ export function ItemCorrectionWindow({ title, acts, close, onDone }: {
   const errors: Record<string, string> = {};
   if (places) for (const place of data?.places ?? []) {
     const text = places[keyOf(place)];
-    const checked = text?.trim() ? checkQuantity(text, { unit: measure, max: num(place.quantity), allowZero: true }) : null;
+    const checked = text?.trim() ? checkQuantity(text, { unit: measure, max: mostAt(place), allowZero: true }) : null;
     if (checked && isQuantityError(checked)) errors[keyOf(place)] = checked.error;
   }
   const body = !data || data.blocked || !to || isQuantityError(amount) || Object.keys(errors).length > 0 ? "" : JSON.stringify({
     grn, to_good_id: to, quantity: amount.text,
     ...(places ? { places: data.places.filter((place) => (typed(places[keyOf(place)]) ?? 0) > 0)
-      .map((place) => ({ shipment_id: place.shipment_id, place: place.place, quantity: String(typed(places[keyOf(place)])) })) } : {}),
+      .map((place) => ({ shipment_id: place.shipment_id, place: place.place, quantity: String(typed(places[keyOf(place)])) })) } : shipmentId ? { shipment_id: shipmentId } : {}),
   });
 
   useEffect(() => {
@@ -238,7 +237,9 @@ export function ItemCorrectionWindow({ title, acts, close, onDone }: {
   async function submit() {
     if (!ready || !seen || !target || sending.current) return;
     if (!reason.trim()) { setAskReason(true); reasonInput.current?.focus(); return; }
-    const request = { ...JSON.parse(body), places: seen.result.places, reason: reason.trim() };
+    // «Станет» и отправка, из которой открыли, — только для проверки: записываются сами места.
+    const { shipment_id: _opened, ...chosen } = JSON.parse(body);
+    const request = { ...chosen, places: seen.result.places.map(({ shipment_id, place, quantity: at }) => ({ shipment_id, place, quantity: at })), reason: reason.trim() };
     const text = JSON.stringify(request);
     if (sent.current.text !== text) sent.current = { text, key: crypto.randomUUID() };
     sending.current = true;
@@ -381,17 +382,19 @@ export function UndoCorrectionWindow({ note, close, onDone, onStale }: {
 }
 
 /** «Исправления позиций» отправки или остатка: кто, когда, что на что, почему — и отмена. Нет исправлений — ничего. */
-export function ItemCorrections({ notes, grn = (value) => value, onUndo }: {
+export function ItemCorrections({ notes, grn = (value) => value, onUndo, hint }: {
   notes: ItemCorrectionNote[] | undefined;
+  /** Как исправить там, где кнопки нет: блок показывается и без исправлений. */
+  hint?: string;
   /** Как показать ГРН: у кого есть печать — ссылкой на этикетку. */
   grn?: (value: string) => ReactNode;
   onUndo?: (note: ItemCorrectionNote) => void;
 }) {
-  if (!notes?.length) return null;
-  const rows = [...notes].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  if (!notes?.length && !hint) return null;
+  const rows = [...(notes ?? [])].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const last = Boolean(onUndo) || rows.some((note) => note.undone_at);
   return <section className="item-fix-record" aria-label="Исправления позиций"><h3>Исправления позиций</h3>
-    <div className="board-table-wrap"><table className="board-table">
+    {rows.length > 0 && <div className="board-table-wrap"><table className="board-table">
       <thead><tr><th>Исправлено</th><th className="num">Кол-во</th><th>Новый ГРН</th><th>Был ГРН</th><th>Причина</th><th>Когда</th><th>Кто</th>{last && <th aria-label="Отмена" />}</tr></thead>
       <tbody>{rows.map((note) => <tr key={note.id} className={note.undone_at ? "is-undone" : undefined}>
         <td className="bt-kb">{note.from} → {note.to}</td>
@@ -405,7 +408,8 @@ export function ItemCorrections({ notes, grn = (value) => value, onUndo }: {
           ? <td className="item-fix-text" data-label="Отмена">отменено {formatMoment(note.undone_at)}, {note.undone_by}: {note.undo_reason}</td>
           : <td className="bt-act">{onUndo && <button type="button" className="link-button" aria-label={`Отменить исправление ${note.from} → ${note.to}, ${note.to_grn}`} onClick={() => onUndo(note)}>Отменить…</button>}</td>)}
       </tr>)}</tbody>
-    </table></div>
+    </table></div>}
+    {hint && <p className="muted item-fix-hint">{hint}</p>}
   </section>;
 }
 

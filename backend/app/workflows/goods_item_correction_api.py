@@ -55,6 +55,8 @@ class PreviewPayload(BaseModel):
     quantity: Quantity
     # Не присланы — предложит сервер (короба с последнего к первому); присланные должны дать ровно `quantity`.
     places: list[PlacePayload] | None = Field(default=None, max_length=200)
+    # Окно открыто из этой отправки: предлагаются сначала её штуки.
+    shipment_id: UUID | None = None
 
 
 class CorrectPayload(PreviewPayload):
@@ -155,6 +157,22 @@ def _shipment_change(change: Change, items: tuple[str, ...]) -> dict:
     }
 
 
+def _content_after(result: CorrectionResult, share: Share) -> list[dict]:
+    """Что окажется на этом месте после команды: в коробе — весь его состав, на складе и в отправке без раскладки — обе КБ,
+    со штуками других актов."""
+    pair = (result.source.after, result.target.after)
+    if share.shipment_id is None:
+        content = [(good.item_index, good.remaining) for good in pair]
+    else:
+        after = next((change.after for change in result.shipments if change.after.id == share.shipment_id), None)
+        if after is None:  # повтор записанного: отправки в нём не перечитываются
+            return []
+        box = next((box for box in after.boxes if box.place == share.place), None)
+        content = [(item.item_index, item.quantity) for item in box.items] if box is not None else [
+            (good.item_index, sum((line.picked for line in after.lines if line.finished_good_id == good.id), Decimal(0))) for good in pair]
+    return [{"item_index": item, "quantity": _number(quantity)} for item, quantity in content if quantity > 0]
+
+
 def _result(result: CorrectionResult) -> dict:
     items = (result.source.before.item_index, result.target.before.item_index)
     return {
@@ -166,7 +184,7 @@ def _result(result: CorrectionResult) -> dict:
         # Номер нового ГРН выдаётся при записи: у проверки он пуст — транзакция откачена, номер мог бы уйти другому акту.
         "target_act": {"grn": result.target_grn if result.applied or result.undo else None, "quantity": _number(result.quantity)},
         "places": [{"shipment_id": str(share.shipment_id) if share.shipment_id else None, "place": share.place,
-                    "quantity": _number(share.quantity)} for share in result.allocation.shares()],
+                    "quantity": _number(share.quantity), "after": _content_after(result, share)} for share in result.allocation.shares()],
         "on_stock": _number(result.allocation.shelf),
         "shipments": [_shipment_change(change, items) for change in result.shipments],
         "limits": [{"item_index": item.item_index, "before": _number(item.before), "after": _number(item.after)}
@@ -178,7 +196,7 @@ def _result(result: CorrectionResult) -> dict:
 def _command(payload: PreviewPayload, principal: Principal, now: datetime, *, reason: str, key: str = "", token: str = "") -> CorrectCommand:
     return CorrectCommand(
         grn=payload.grn, to_good_id=payload.to_good_id, quantity=payload.quantity, reason=reason, actor=principal.actor, now=now,
-        idempotency_key=key, token=token, places=None if payload.places is None else tuple(
+        idempotency_key=key, token=token, first=payload.shipment_id, places=None if payload.places is None else tuple(
             Share(item.quantity, item.shipment_id, item.place) for item in payload.places))
 
 

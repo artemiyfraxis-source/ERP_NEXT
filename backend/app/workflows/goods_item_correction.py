@@ -132,6 +132,8 @@ class CorrectCommand:
     idempotency_key: str = ""
     places: tuple[Share, ...] | None = None
     token: str = ""
+    # Открыли из этой отправки: места предлагаются сначала в ней (названные `places` это не меняет).
+    first: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -211,6 +213,7 @@ def fingerprint(command: CorrectCommand) -> str:
         "reason": _reason(command.reason), "actor": str(command.actor.id),
         "places": None if command.places is None else sorted(
             [str(share.shipment_id or ""), share.place or 0, plain(share.quantity)] for share in command.places if share.quantity),
+        **({"first": str(command.first)} if command.first and command.places is None else {}),
     }
     return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -471,7 +474,7 @@ def _correct(session: Session, command: CorrectCommand, operation_id: UUID, appl
     if bound:
         raise CorrectionRefused(bound)
     allocation = allocate(item_index=source.item_index, unit=source.unit, shelf=before.shelf, held=before.held,
-                          quantity=quantity, chosen=command.places)
+                          quantity=quantity, chosen=command.places, first=command.first)
     shipments = {holding.shipment.id: holding.shipment for holding in before.held}
     for share in allocation.shipments:
         check_shipment(shipments[share.shipment_id], source, target)
@@ -630,33 +633,37 @@ def _limit_event(uow: _UnitOfWork, project_key: str, item_index: str, before: De
 def _raised(
     uow: _UnitOfWork, project_key: str, source: FinishedGood, target: FinishedGood, grn: str, allocation: Allocation,
     limits: dict[UUID, PackPermission | None],
-) -> dict[UUID, list[list[str]]]:
-    """Насколько каждая отправка подняла лимиты упаковки — переходит вместе со штуками [[проект, КБ, ± штук]]: иначе
-    отмена этой отправки отдала бы чужое (`shipping.application._return_raised`). Разрешение, которое на эти штуки дал
-    человек, отправка не поднимала — после её отмены оно остаётся у верной КБ. У прежней КБ лимита не было — верной его
-    подняло само исправление под эту отправку, и отмена отправки его отдаёт.
+) -> dict[UUID, dict]:
+    """Насколько каждая отправка подняла лимиты упаковки — переходит вместе со штуками: `pack_raised` [[проект, КБ, ± штук]]
+    — на лимиты обеих КБ (иначе отмена этой отправки отдала бы чужое, `shipping.application._return_raised`), `raised_with` —
+    сколько поднятого ушло со штуками, есть ли у верной КБ строка лимита или нет. Разрешение, которое на эти штуки дал
+    человек, отправка не поднимала — после её отмены оно остаётся у верной КБ. У прежней КБ лимита не было и штуки её
+    собственные — верной лимит подняло само исправление под эту отправку, и отмена отправки его отдаёт.
 
     Поднятое считается по акту `grn`: штуки, пришедшие исправлением, уносят дальше ровно то, с чем пришли, а поднятое под
     собственные штуки КБ остаётся у неё — исправили туда и обратно, и лимиты снова у тех, чьи были."""
     found = {}
     for share in allocation.shipments:
-        came_with = uow.corrections.raised_with_acts(share.shipment_id, project_key, source.item_index)
-        raised = came_with[grn] if grn in came_with else sum((
+        with_acts = uow.corrections.raised_with_acts(share.shipment_id, project_key, source.item_index)
+        own = grn not in with_acts
+        raised = written = sum((
             Decimal(amount) for project, item, amount in uow.shipments.pack_raises(share.shipment_id)
-            if project == project_key and item == source.item_index), ZERO) - sum(came_with.values(), ZERO)
+            if project == project_key and item == source.item_index), ZERO) - sum((part for _, part in with_acts.values()), ZERO)
+        if not own:
+            raised, written = with_acts[grn]
         given = min(share.quantity, max(raised, ZERO))
-        came = given if limits[source.id] is not None else share.quantity
-        found[share.shipment_id] = [
-            *([[project_key, source.item_index, plain(-given)]] if given > 0 else []),
-            *([[project_key, target.item_index, plain(came)]] if came > 0 and limits[target.id] is not None else []),
-        ]
+        came = share.quantity if own and limits[source.id] is None else given
+        taken = min(given, max(written, ZERO))
+        entries = [*([[project_key, source.item_index, plain(-taken)]] if taken > 0 else []),
+                   *([[project_key, target.item_index, plain(came)]] if came > 0 and limits[target.id] is not None else [])]
+        found[share.shipment_id] = {**({"pack_raised": entries} if entries else {}), **({"raised_with": plain(came)} if came > 0 else {})}
     return found
 
 
 def _write_events(
     uow: _UnitOfWork, operation_id: UUID, actor: Actor, now: datetime, reason: str, source: FinishedGood,
     target: FinishedGood, from_grn: str, to_grn: str, allocation: Allocation, changes: Sequence[Change],
-    raised: dict[UUID, list[list[str]]], *, undo: bool,
+    raised: dict[UUID, dict], *, undo: bool,
 ) -> tuple[str, ...]:
     """Событие исправления (или его отмены) целиком и по событию в журнал каждой отправки: КБ, штуки, причина, короба,
     строка, которая ушла, и поднятые отправкой лимиты (`_raised`)."""
@@ -675,7 +682,6 @@ def _write_events(
         }))
     written = [UNDO_EVENT if undo else EVENT]
     for change, share in zip(changes, allocation.shipments):
-        pack_raised = raised.get(change.before.id) or []
         lines_before = {line.id: line for line in change.before.lines}
         gone = [line.item_index for line_id, line in lines_before.items() if line_id not in {item.id for item in change.after.lines}]
         event_type = SHIPMENT_CORRECTION_UNDONE if undo else SHIPMENT_CORRECTED
@@ -685,7 +691,7 @@ def _write_events(
                 **common, "quantity": plain(share.quantity), "status": change.after.status.value,
                 "boxes": [[place, plain(amount)] for place, amount in share.boxes],
                 "lines_before": _line_facts(change.before, source, target), "lines_after": _line_facts(change.after, source, target),
-                **({"removed_line": gone} if gone else {}), **({"pack_raised": pack_raised} if pack_raised else {}),
+                **({"removed_line": gone} if gone else {}), **raised.get(change.before.id, {}),
             }))
         written.append(event_type)
     return tuple(written)
@@ -849,9 +855,13 @@ def _undo(session: Session, command: UndoCommand, apply: bool) -> CorrectionResu
     row.version = row.version + 1
     session.flush()
     # Поднятое отправкой возвращается ровно тем, чем перешло: из события исправления.
-    raised = {shipment_id: [[project, item, plain(-Decimal(amount))] for project, item, amount in (
-        uow.shipments.event_details(uuid5(row.id, f"apply:{shipment_id}")) or {}).get("pack_raised") or []]
-        for shipment_id in shipment_ids}
+    raised = {}
+    for shipment_id in shipment_ids:
+        applied = uow.shipments.event_details(uuid5(row.id, f"apply:{shipment_id}")) or {}
+        raised[shipment_id] = {
+            **({"pack_raised": [[project, item, plain(-Decimal(amount))] for project, item, amount in applied["pack_raised"]]}
+               if applied.get("pack_raised") else {}),
+            **({"raised_with": plain(-Decimal(applied["raised_with"]))} if applied.get("raised_with") else {})}
     events = _write_events(uow, row.id, command.actor, command.now, reason, source, target, old_act.grn, new_act.grn,
                            allocation, changes, raised, undo=True)
     warnings, left = _undo_warnings(session, source, source_after, target, target_after, allocation, changes, command.now)
@@ -1015,7 +1025,8 @@ def window(grn: str, sessions: Callable[[], Session]) -> CorrectionWindow:
         blocked = blocked or bound_reason(session, uow, source, act, most or min(act.net, Decimal(1)))
         if not blocked and act.net <= 0:
             blocked = f"По акту {act.grn} штук не осталось: он уже откачен или исправлен целиком"
-        places = [ActPlace("На складе", found.shelf)] if found.shelf > 0 else []
+        # Как у короба: сколько там штук КБ всего и сколько из них — этого акта.
+        places = [ActPlace("На складе", source.remaining, of_act=found.shelf)] if found.shelf > 0 else []
         for holding in found.held:
             shipment = holding.shipment
             boxes = [(box.place, sum((item.quantity for item in box.items if item.item_index == source.item_index), ZERO))

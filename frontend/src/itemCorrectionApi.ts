@@ -26,7 +26,10 @@ export interface CorrectionWindowData {
 }
 
 export interface PlaceShare { shipment_id: string | null; place: number | null; quantity: string }
-export interface CorrectionRequest { grn: string; to_good_id: string; quantity: string; places?: PlaceShare[] }
+/** Место проверки: `after` — что там окажется, со штуками, которые уже лежат. */
+export type PlannedPlace = PlaceShare & { after?: BoxContent };
+/** `shipment_id` — отправка, из которой открыли окно: без `places` сервер предлагает сначала её штуки. */
+export interface CorrectionRequest { grn: string; to_good_id: string; quantity: string; places?: PlaceShare[]; shipment_id?: string }
 
 type Counters = { accepted: string; packed: string; sent: string };
 export type GoodChange = Pick<CorrectionGood, "good_id" | "project" | "item_index" | "name" | "unit" | "ordered"> & { before: Counters; after: Counters };
@@ -45,7 +48,7 @@ export interface CorrectionResult {
   source_act: { grn: string; before: string; after: string };
   /** Номер нового ГРН выдаётся при записи: у проверки он `null`. */
   target_act: { grn: string | null; quantity: string };
-  places: PlaceShare[]; on_stock: string; shipments: ShipmentChange[];
+  places: PlannedPlace[]; on_stock: string; shipments: ShipmentChange[];
   limits: { item_index: string; before: string; after: string }[]; warnings: string[];
   /** Расхождения учёта, которые были и до команды: она их не создала и не исправила. */
   standing: string[];

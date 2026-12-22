@@ -18,9 +18,9 @@ from app.db_integrity import take_snapshot
 from app.modules.production.domain import ProductionOperation, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.application import (
-    LayOutCommand, PackPermissionChange, ProjectShipCommand, ProjectShipLine, SetPackPermissionsCommand,
+    LayOutCommand, MergeShipmentsCommand, PackPermissionChange, ProjectShipCommand, ProjectShipLine, SetPackPermissionsCommand,
     SetProjectAddresseeCommand, ShipmentCommand, UpdateDocumentsCommand, cancel_shipment, lay_out_shipment, mark_shipped,
-    set_pack_permissions, set_project_addressee, ship_project, update_documents,
+    merge_shipments,    set_pack_permissions, set_project_addressee, ship_project, update_documents,
 )
 from app.modules.shipping.domain import AcceptanceAct, FinishedGood, Shipment, UpdType
 from app.modules.shipping.infrastructure import (
@@ -129,6 +129,13 @@ class Shop:
     def cancel(self, shipment: Shipment) -> None:
         current = self.shipment(shipment.id)
         cancel_shipment(ShipmentCommand(current.id, current.version, STOREKEEPER, self.tick()), self.factory())
+
+    def merge(self, shipment: Shipment, into: Shipment) -> Shipment:
+        """«Объединить с PL…»: `shipment` целиком переходит в `into`."""
+        source, target = self.shipment(shipment.id), self.shipment(into.id)
+        return merge_shipments(MergeShipmentsCommand(
+            shipment_id=source.id, expected_version=source.version, actor=STOREKEEPER, now=self.tick(), into_id=target.id,
+            into_version=target.version), self.factory())
 
     # ── Задания цеха ──
     def production(self) -> SqlAlchemyProductionUnitOfWork:

@@ -27,7 +27,8 @@ function result(quantity: string, places: Share[], over: Record<string, unknown>
   return {
     id: null, version: 1, applied: false, undo: false, replayed: false, undone: false, token: `token-${quantity}-${places.map((item) => `${item.place}=${item.quantity}`).join(",")}`,
     project: "900К.2", quantity, unit: "шт", reason: "проверка", source: change(KB7, "60", left), target: change(KB5, "2", came),
-    source_act: { grn: ACT, before: "58", after: String(58 - Number(quantity)) }, target_act: { grn: null, quantity }, places, on_stock: "0",
+    source_act: { grn: ACT, before: "58", after: String(58 - Number(quantity)) }, target_act: { grn: null, quantity }, on_stock: "0",
+    places: places.map((item) => ({ ...item, after: [{ item_index: "КБ9", quantity: "5" }, { item_index: "КБ5", quantity: item.quantity }] })),
     shipments: [{ id: SHIP, title: "PL900К.2-1", status: "Закрыта", places: 16,
       lines: [{ item_index: "КБ7", before: { requested: "60", picked: "60", grns: [ACT] }, after: { requested: left, picked: left, grns: [] } },
         { item_index: "КБ5", before: { requested: "2", picked: "2", grns: [] }, after: { requested: came, picked: came, grns: [NEW] } }],
@@ -77,9 +78,9 @@ const go = () => screen.getByRole<HTMLButtonElement>("button", { name: /^Исп�
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
 const fixAct = (grn: string, quantity: string, item = "КБ7") => ({ grn, quantity, unit: "шт", item });
-function open(acts = [fixAct(ACT, "58")]) {
+function open(acts = [fixAct(ACT, "58")], shipmentId?: string) {
   const close = vi.fn(), onDone = vi.fn();
-  render(<ItemCorrectionWindow title="900К.2 КБ7" acts={acts} close={close} onDone={onDone} />);
+  render(<ItemCorrectionWindow title="900К.2 КБ7" acts={acts} shipmentId={shipmentId} close={close} onDone={onDone} />);
   return { close, onDone };
 }
 async function ready() {
@@ -206,6 +207,34 @@ it("число у короба правит руководитель: сколь
   type(amount(), "58");
   await waitFor(() => expect(previews().at(-1)?.body).toEqual({ grn: ACT, to_good_id: KB5.good_id, quantity: "58" }));
   await waitFor(() => expect(box(8)).toHaveValue("14"));
+});
+
+it("«Станет» — слова сервера: со штуками верной КБ, которые там уже лежат; больше, чем там штук этого акта, не набрать", async () => {
+  const shelf = { shipment_id: null, place: null }, bare = { shipment_id: SHIP, place: null };
+  window_ = () => json(seen({ places: [{ ...shelf, title: "На складе", status: "", quantity: "20", of_act: "10" }, { ...bare, title: "PL900К.2-1", status: "Собрана", quantity: "60", of_act: "58" }] }));
+  preview = (body) => json(result(body.quantity, [{ ...bare, quantity: "58" }], { places: [{ ...bare, quantity: "58", after: [{ item_index: "КБ7", quantity: "2" }, { item_index: "КБ5", quantity: "60" }] }] }));
+  await ready();
+  const cell = (name: RegExp) => cells(screen.getByRole("textbox", { name }).closest("tr")!);
+  expect(cell(/без раскладки/)).toEqual(["Без раскладки по коробам", "60", "", "КБ7 — 2, КБ5 — 60"]);
+  expect(cell(/на складе/)).toEqual(["На складе", "20", "", "без изменений"]);
+  type(screen.getByRole("textbox", { name: /на складе/ }), "11");
+  expect(await screen.findByText("больше допустимого: не более 10")).toBeInTheDocument();
+});
+
+it("открыли из отправки: подставлены её штуки акта, а не весь акт со складом, и предлагаются сначала они", async () => {
+  window_ = () => json(seen({ act: { grn: ACT, quantity: "60", available: "60", received_at: "2026-12-15", actor: "Кладовщик", location: "" } }));
+  const { onDone } = open([fixAct(ACT, "40")], SHIP);
+  type(await kb(), KB5.good_id);
+  await waitFor(() => expect(go()).toBeEnabled());
+  expect(amount()).toHaveValue("40");
+  expect(previews()[0].body).toEqual({ grn: ACT, to_good_id: KB5.good_id, quantity: "40", shipment_id: SHIP });
+  type(reason(), "не та КБ");
+  fireEvent.click(go());
+  await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+  expect(writes()[0].body).not.toHaveProperty("shipment_id");
+  expect(writes()[0].body?.places).toEqual(PROPOSED);
+  type(amount(), "60");  // весь акт — можно, если набрать самому
+  expect(screen.queryByText(/больше допустимого/)).toBeNull();
 });
 
 it("неверное число — ошибка под своим полем, без запроса; прежний ответ сервера погашен и записать нельзя", async () => {
@@ -377,6 +406,9 @@ it("«Исправления позиций»: новые сверху, част
   rerender(<ItemCorrections notes={[note()]} />);
   expect(screen.queryByRole("button")).toBeNull();  // без права — только запись
   for (const empty of [undefined, []]) { rerender(<ItemCorrections notes={empty} />); expect(container).toBeEmptyDOMElement(); }
+  rerender(<ItemCorrections notes={undefined} hint="исправляют на сервере" />);  // кнопки нет — говорим, как исправить
+  expect(screen.getByRole("region", { name: "Исправления позиций" })).toHaveTextContent("исправляют на сервере");
+  expect(screen.queryByRole("table")).toBeNull();
 });
 
 it("одно исправление стоит у двух актов — в карточке остатка показано раз", () => {

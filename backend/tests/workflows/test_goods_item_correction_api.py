@@ -58,10 +58,15 @@ def _body(client, case, quantity="58", **values) -> dict:
     return {"grn": case.wrong, "to_good_id": _good_id(client, "КБ5"), "quantity": quantity, **values}
 
 
+def _sent(places: list[dict]) -> list[dict]:
+    """Места проверки в том виде, в каком их шлёт окно: без «станет»."""
+    return [{key: place[key] for key in ("shipment_id", "place", "quantity")} for place in places]
+
+
 def _apply(client, case, key="k1", **values):
     preview = client.post(f"{URL}/preview", json=_body(client, case, **values)).json()
     return client.post(URL, headers={"Idempotency-Key": key}, json={
-        **_body(client, case, **values), "reason": REASON, "token": preview["token"], "places": preview["places"]})
+        **_body(client, case, **values), "reason": REASON, "token": preview["token"], "places": _sent(preview["places"])})
 
 
 def _shipment(client, case) -> dict:
@@ -121,7 +126,7 @@ def test_window_preview_and_write_of_the_case(shown):
     assert done.status_code == 200, done.text
     assert (done.json()["applied"], done.json()["replayed"], done.json()["target_act"]["quantity"]) == (True, False, "58")
     again = client.post(URL, headers={"Idempotency-Key": "k1"}, json={
-        **_body(client, case), "reason": REASON, "token": preview["token"], "places": preview["places"]})
+        **_body(client, case), "reason": REASON, "token": preview["token"], "places": _sent(preview["places"])})
     assert again.status_code == 200 and again.json()["replayed"] is True and again.json()["id"] == done.json()["id"]
     assert case.shop.counters("КБ5") == (60, 60, 60)
 
@@ -187,7 +192,10 @@ def test_the_intake_shows_a_correction_on_the_shelf_at_both_receipts(shown):
     body = {"grn": act, "to_good_id": _good_id(client, "КБ2"), "quantity": "4"}
     preview = client.post(f"{URL}/preview", json=body).json()
     done = client.post(URL, headers={"Idempotency-Key": "k"}, json={
-        **body, "reason": "на полке другая", "token": preview["token"], "places": preview["places"]}).json()
+        **body, "reason": "на полке другая", "token": preview["token"], "places": _sent(preview["places"])}).json()
+    # «Станет» на складе — со штуками, которые там уже лежали: у КБ1 из 10 осталось 6, у КБ2 своих на складе не было.
+    assert preview["places"] == [{"shipment_id": None, "place": None, "quantity": "4", "after": [
+        {"item_index": "КБ1", "quantity": "6"}, {"item_index": "КБ2", "quantity": "4"}]}]
     assert (preview["on_stock"], preview["shipments"]) == ("4", [])
 
     def notes() -> dict[str, tuple[str, list]]:
@@ -202,6 +210,22 @@ def test_the_intake_shows_a_correction_on_the_shelf_at_both_receipts(shown):
     assert client.post(f"{URL}/{done['id']}/undo", json={"version": 1, "reason": "та и была"}).status_code == 200
     after = notes()
     assert after[act] == ("10", [("КБ1", "КБ2", "4", False)]) and done["target_act"]["grn"] not in after
+
+
+def test_what_a_place_will_hold_comes_from_the_server_with_the_pieces_already_there(shown):
+    """Отправка без раскладки и склад: «станет» — вместе со штуками верной КБ, которые там уже лежат. `shipment_id` — откуда
+    открыли окно: предлагаются её штуки."""
+    client, case = shown
+    shop = case.shop
+    shop.register("КБ21", 40), shop.register("КБ22", 40)
+    shop.accept(("КБ21", 30), ("КБ22", 5))
+    shipment = shop.pack(("КБ21", 20), ("КБ22", 2))
+    body = {"grn": shop.acts("КБ21")[0].grn, "to_good_id": _good_id(client, "КБ22"), "quantity": "15"}
+    usual = client.post(f"{URL}/preview", json=body).json()["places"]
+    assert [(place["shipment_id"] is None, place["quantity"], [(item["item_index"], item["quantity"]) for item in place["after"]]) for place in usual] == [
+        (True, "10", [("КБ22", "13")]), (False, "5", [("КБ21", "15"), ("КБ22", "7")])]
+    [own] = client.post(f"{URL}/preview", json={**body, "shipment_id": str(shipment.id)}).json()["places"]
+    assert (own["shipment_id"], own["quantity"], [item["quantity"] for item in own["after"]]) == (str(shipment.id), "15", ["5", "17"])
 
 
 def test_a_command_response_without_corrections_does_not_carry_an_empty_list(shown):

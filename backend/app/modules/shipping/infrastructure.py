@@ -1328,19 +1328,35 @@ class SqlAlchemyItemCorrectionRepository:
         row.version = row.version + 1
         self.session.flush()
 
-    def raised_with_acts(self, shipment_id: UUID, project_key: str, item_index: str) -> dict[str, Decimal]:
-        """ГРН акта, который эта КБ получила исправлением, → сколько из поднятого отправкой лимита пришло со штуками этого
-        акта и ещё осталось при них (ушло дальше исправлением — вычтено). Из событий исправлений в этой отправке."""
+    def _with_merged(self, shipment_id: UUID) -> list[UUID]:
+        """Отправка и все, что с ней объединили (и с ними — раньше): события исправлений остались у тех отправок."""
+        found = [shipment_id]
+        for current in found:  # список растёт, пока находятся объединённые
+            for details in self.session.scalars(select(AuditEventRow.details).where(
+                    AuditEventRow.aggregate_id == current, AuditEventRow.event_type == "shipping.merged_in")):
+                merged = UUID(details["from_id"]) if isinstance(details, dict) and details.get("from_id") else None
+                if merged is not None and merged not in found:
+                    found.append(merged)
+        return found
+
+    def raised_with_acts(self, shipment_id: UUID, project_key: str, item_index: str) -> dict[str, tuple[Decimal, Decimal]]:
+        """ГРН акта, который эта КБ получила исправлением, → (сколько поднятого отправкой пришло со штуками этого акта и ещё
+        при них; сколько из этого записано на лимит самой КБ). У КБ без строки лимита второе — ноль, но штуки помнят, с чем
+        пришли (`raised_with`). Из событий исправлений этой отправки и объединённых с ней."""
         events = [details for details in self.session.scalars(select(AuditEventRow.details).where(
-            AuditEventRow.aggregate_id == shipment_id,
+            AuditEventRow.aggregate_id.in_(self._with_merged(shipment_id)),
             AuditEventRow.event_type.in_((SHIPMENT_CORRECTED, SHIPMENT_CORRECTION_UNDONE)),
         )) if isinstance(details, dict)]
-        found = {details["to_grn"]: Decimal("0") for details in events if details.get("to") == item_index}
+        found = {details["to_grn"]: (Decimal("0"), Decimal("0")) for details in events if details.get("to") == item_index}
         for details in events:
-            grn = details.get("to_grn") if details.get("to") == item_index else details.get("from_grn")
-            if grn in found and item_index in (details.get("to"), details.get("from")):
-                found[grn] += sum((Decimal(amount) for project, item, amount in details.get("pack_raised") or []
-                                   if project == project_key and item == item_index), Decimal("0"))
+            arrived = details.get("to") == item_index
+            grn = details.get("to_grn") if arrived else details.get("from_grn")
+            if grn not in found or (not arrived and details.get("from") != item_index):
+                continue
+            moved = Decimal(details.get("raised_with") or 0)
+            written = sum((Decimal(amount) for project, item, amount in details.get("pack_raised") or []
+                           if project == project_key and item == item_index), Decimal("0"))
+            found[grn] = (found[grn][0] + (moved if arrived else -moved), found[grn][1] + written)
         return found
 
     def lock_shipments(self, shipment_ids) -> None:

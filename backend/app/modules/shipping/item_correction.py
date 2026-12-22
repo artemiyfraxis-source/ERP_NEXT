@@ -194,9 +194,10 @@ def _whole_cents(title: str, quantity: Decimal) -> None:
 
 def allocate(
     *, item_index: str, unit: str, shelf: Decimal, held: Sequence[Holding], quantity: Decimal,
-    chosen: Sequence[Share] | None = None,
+    chosen: Sequence[Share] | None = None, first: UUID | None = None,
 ) -> Allocation:
-    """Какие штуки акта исправляются: названные человеком (`chosen`) или по умолчанию.
+    """Какие штуки акта исправляются: названные человеком (`chosen`) или по умолчанию. `first` — отправка, из которой
+    открыли исправление: сначала её штуки, остальное — как обычно.
 
     По умолчанию: количество совпало с одним местом целиком (склад или одна отправка) — оно и есть; иначе сначала то, что
     на складе, затем неотгруженные отправки, затем отгруженные (новые первыми). `shelf` — штук акта на складе, не
@@ -208,6 +209,14 @@ def allocate(
         raise CorrectionRefused(
             f"{item_index}: по складу и отправкам найдено {plain(located)} {unit} этого акта, а исправить просят "
             f"{plain(quantity)} — остальные ушли без ссылки на акт")
+    here = next((holding for holding in held if holding.shipment.id == first), None)
+    if here is not None:
+        part = min(quantity, here.quantity)
+        mine = ShipmentShare(here.shipment.id, part, here.gone, _boxed(here, item_index, part, unit))
+        if part == quantity:
+            return Allocation(ZERO, (mine,))
+        rest = allocate(item_index=item_index, unit=unit, shelf=shelf, held=[item for item in held if item is not here], quantity=quantity - part)
+        return Allocation(rest.shelf, (mine, *rest.shipments))
     exact = [holding for holding in held if holding.quantity == quantity]
     if shelf == quantity:
         return Allocation(shelf)
