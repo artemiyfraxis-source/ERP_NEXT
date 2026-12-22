@@ -184,15 +184,17 @@ export function useScanAgent(start: (agentId?: string, targetScanner?: string) =
 const subscribeDevice = (listener: () => void) => { deviceListeners.add(listener); return () => { deviceListeners.delete(listener); }; };
 const deviceSnapshot = () => deviceState;
 
-/** «ПК · сканер» этой учётки и «Сменить сканер»: рядом с кнопками «Сканировать». Без права «Сканирование документов»
- *  не рисуется. */
-export function ScanDeviceLine() {
+/** Сканер этой учётки и список ПК на связи — одно состояние для строки `ScanDeviceLine` и кнопок экрана рядом с ней.
+ *  `available` — сколько сканеров можно выбрать сейчас; null — список ещё не пришёл или недоступен. `checking` — выбор
+ *  учётки и список ещё едут: «не выбран» говорить рано. */
+export function useScanDevice(enabled = true) {
   const canScan = useCanScan();
   const { device: chosen, epoch: session } = useSyncExternalStore(subscribeDevice, deviceSnapshot, deviceSnapshot);
   const [agents, setAgents] = useState<ScanAgentInfo[] | null>(null);
   const [offline, setOffline] = useState<OfflineScanner[]>([]);
   const [picking, setPicking] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [settled, setSettled] = useState(false);
   const request = useRef(0);
 
   async function refresh() {
@@ -207,11 +209,23 @@ export function ScanDeviceLine() {
   }
 
   useEffect(() => {
-    if (!canScan || deviceUser === null) return;
-    void loadScanDevice();
+    if (!enabled || !canScan || deviceUser === null) return;
+    void loadScanDevice().finally(() => setSettled(true));
     void refresh();
     return () => { request.current++; };
-  }, [canScan, session, chosen?.agent_id, chosen?.scanner_id]);
+  }, [enabled, canScan, session, chosen?.agent_id, chosen?.scanner_id]);
+
+  const available = agents && agents.filter((item) => !unavailable(item)).reduce((sum, item) => sum + item.scanners.length, 0);
+  return { canScan, chosen, session, agents, offline, loading, checking: !settled || (loading && !agents), available, picking, setPicking,
+    openPicker: () => { setPicking(session); void refresh(); } };
+}
+export type ScanDeviceState = ReturnType<typeof useScanDevice>;
+
+/** «ПК · сканер» этой учётки и «Сменить сканер»: рядом с кнопками «Сканировать». Без права «Сканирование документов»
+ *  не рисуется. `state` — состояние экрана (`useScanDevice`), когда от выбора зависят и его кнопки. */
+export function ScanDeviceLine({ state }: { state?: ScanDeviceState } = {}) {
+  const own = useScanDevice(!state);
+  const { canScan, chosen, session, agents, offline, loading, picking, setPicking, openPicker } = state ?? own;
 
   if (!canScan) return null;
   const { agent, scanner, missing } = resolveScanDevice(chosen, agents);
@@ -223,7 +237,7 @@ export function ScanDeviceLine() {
   return (
     <div className="scan-device" data-testid="scan-device">
       <span aria-live="polite">Сканер: <b>{text}</b></span>
-      <button type="button" className="link-button" disabled={deviceUser === null} onClick={() => { setPicking(session); void refresh(); }}>Сменить сканер</button>
+      <button type="button" className="link-button" disabled={deviceUser === null} onClick={openPicker}>Сменить сканер</button>
       {warning ? <span className="warning-inline">{warning}</span> : null}
       {picking === session ? <ScanDevicePicker agents={agents} loading={loading} chosen={chosen} message={offlineMessage(chosen, agents, offline)} close={() => setPicking(null)}
         pick={(next) => { setScanDevice(next, session); setPicking(null); }} /> : null}

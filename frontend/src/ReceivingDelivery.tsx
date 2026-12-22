@@ -12,7 +12,7 @@ import { StatusChip } from "./StatusChip";
 import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
-import { ScanDeviceLine } from "./ScanAgent";
+import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanScan } from "./rights";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
@@ -583,9 +583,21 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   }
 
   const canScan = useCanScan();
+  const device = useScanDevice();
   const scan = useUpdScan(receivingApi.updScan, (answer, pages) => void propose(answer, pages, false));
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const busy = scan.scanning || matching;
+  // Сканер не выбран — «Сканировать» отключена и говорит почему, а главная кнопка ведёт к тому, что можно сделать сейчас.
+  const noScanner = !canScan || device.chosen ? ""
+    : device.checking ? "Проверяем сканеры…"
+    : device.available === null ? "Сканировать нельзя: список сканеров недоступен — проверьте связь с ERP"
+    : device.available > 0 ? "Сканировать нельзя: сканер не выбран"
+    : "Сканировать нельзя: сканеров в сети нет";
+  const canChoose = Boolean(noScanner) && !device.checking && (device.available ?? 0) > 0;
+  const fileFirst = !canScan || (Boolean(noScanner) && !device.checking && !canChoose);
+  const scanKey = canScan && <button type="button" className={noScanner && !device.checking ? "secondary" : "primary"} disabled={busy || Boolean(noScanner)}
+    aria-describedby={noScanner ? "rcv-no-scanner" : undefined} onClick={() => void scan.fromScanner(scan.pages.length === 0)}>{scan.pages.length > 0 ? "+ Страница" : "Сканировать"}</button>;
+  const fileKey = <button type="button" className={fileFirst ? "primary" : "secondary"} disabled={busy} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>;
 
   return (
     <PageWindow label="Принять по УПД" size="table" dirty={Boolean(delivery) && dirty} close={() => { if (!busy || accepted.current) onClose(); }}>
@@ -601,15 +613,15 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
       ) : (
         <section className="panel rcv-win">
           <ReceivingFrame title="Принять по УПД" sub={group && `${group.supplier} · ${group.warehouse}`} close={() => { if (!busy) onClose(); }} error={error} foot={<>
-            <p className="rcv-foot-note" />
+            <p className="rcv-foot-note" id="rcv-no-scanner" role="status">{noScanner}
+              {canScan && !device.chosen && !device.checking && device.available === 0 && <> · <button type="button" className="link-button" disabled={busy} onClick={() => void scan.fromScanner(true)}>Как подключить сканер</button></>}
+            </p>
             <button type="button" className="secondary" disabled={scan.scanning} onClick={onClose}>Отмена</button>
-            <button type="button" className={canScan ? "secondary" : "primary"} disabled={busy} onClick={() => fileInput.current?.click()}>{scan.scanning && !scan.status ? "Разбираем УПД…" : "Файл…"}</button>
-            {canScan && (scan.pages.length > 0
-              ? <button type="button" className="primary" disabled={busy} onClick={() => void scan.fromScanner()}>+ Страница</button>
-              : <button type="button" className="primary" disabled={busy} onClick={() => void scan.fromScanner(true)}>Сканировать</button>)}
+            {noScanner && !device.checking ? <>{scanKey}{fileKey}</> : <>{fileKey}{scanKey}</>}
+            {canChoose && <button type="button" className="primary" disabled={busy} onClick={device.openPicker}>Выбрать сканер…</button>}
           </>}>
             <p className="page-sub">Отсканируйте УПД или выберите файл (PDF, фото, ЭДО XML/ZIP) — поставка из листа ожидания откроется сама.</p>
-            <ScanDeviceLine />
+            <ScanDeviceLine state={device} />
             <input ref={fileInput} type="file" hidden multiple aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
               onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) void scan.fromFiles(files); }} />
             {(scan.statusText || matching) && <p className={`wr-scan-status${scan.error ? " error" : ""}`} role="status">

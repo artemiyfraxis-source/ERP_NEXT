@@ -558,6 +558,7 @@ button.danger { border: 1px solid color-mix(in srgb, var(--tone-danger) 40%, var
 button.danger:hover:not(:disabled) { border-color: var(--tone-danger); background: var(--danger-soft); }
 button.primary.danger { border-color: var(--tone-danger); color: var(--primary-foreground); background: var(--tone-danger); }
 button.primary.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--tone-danger) 86%, #000); }
+button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control-h); min-height: var(--control-h); padding: 0 6px; border: 1px solid transparent; border-radius: var(--control-radius); color: var(--muted-foreground); background: transparent; font-size: 16px; line-height: 1; }
 .icon-button:hover:not(:disabled) { color: var(--foreground); background: var(--accent); }
 .compact { width: auto; padding: 5px 16px; }
