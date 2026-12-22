@@ -965,6 +965,83 @@ def test_a_structure_saved_while_the_file_waited_is_not_overwritten(sessions):
         assert uow.cable_structure.hookups()[0].conductor_material == "медь"
 
 
+# --- after #1558: a preview, «+ Столбец», the wires' file ---
+
+def test_a_preview_of_a_file_never_stands_in_the_way_of_a_real_load(sessions, monkeypatch):
+    """The preview goes [B, A] row by row; it is rolled back, so the load of [A, B] neither waits for it nor fails."""
+    import threading
+    from app.modules.references import roundtrip
+    create_record(CreateRecordCommand(tab=TechOperationTab.TERMINAL, fields={ARTICLE: "X-1", SERIES: "XH"}, actor=ACTOR, now=NOW),
+                  SqlAlchemyReferencesUnitOfWork(sessions))
+    content = _file(sessions, "ter", _added({ARTICLE: "KEY-B", SERIES: "XH"}, {ARTICLE: "KEY-A", SERIES: "XH"}))
+    reached, release, begun = threading.Event(), threading.Event(), []
+    original = roundtrip._savepoint
+
+    def between_rows(uow):
+        begun.append(uow)
+        if len(begun) == 2:
+            reached.set()
+            assert release.wait(30)
+        return original(uow)
+    monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
+    seen = []
+    preview = _run(lambda: roundtrip.import_file("ter", lambda: SqlAlchemyReferencesUnitOfWork(sessions), content, ACTOR, NOW, dry_run=True), seen)
+    assert reached.wait(20), seen
+    try:
+        report = _attempt(lambda: _ter_load(sessions, {"terArticle": "KEY-A"}, {"terArticle": "KEY-B"}))
+    finally:
+        release.set()
+    preview.join(20)
+    assert not isinstance(report, Exception), report
+    assert report.created == ["KEY-A", "KEY-B"]
+    assert not isinstance(seen[0], Exception) and not seen[0].applied, seen
+
+
+@pytest.mark.parametrize("column_first", [True, False])
+def test_a_new_column_and_a_move_of_a_cable_wait_for_each_other_in_one_order(sessions, column_first):
+    from app.modules.references.application import ColumnCommand, MoveRecordCommand, add_column, move_record
+    from app.modules.references.application import custom_columns
+    record = create_record(CreateRecordCommand(tab=TechOperationTab.CAB_MULTI, fields={"Марка": "КГ 3х1,5"}, actor=ACTOR, now=NOW),
+                           SqlAlchemyReferencesUnitOfWork(sessions))
+    create_record(CreateRecordCommand(tab=TechOperationTab.CAB_MULTI, fields={"Марка": "КГ 5х1,5"}, actor=ACTOR, now=NOW),
+                  SqlAlchemyReferencesUnitOfWork(sessions))
+    column = lambda uow=None: add_column(ColumnCommand(  # noqa: E731
+        tab=TechOperationTab.CAB_MULTI, name="Барабан", actor=ACTOR, now=NOW), uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    move = lambda uow=None: move_record(MoveRecordCommand(record.id, TechOperationTab.CAB_LAN, ACTOR, NOW),  # noqa: E731
+                                        uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    result = _behind(sessions, column, move) if column_first else _behind(sessions, move, column)
+    assert not isinstance(result, Exception), result
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert "Барабан" in custom_columns(TechOperationTab.CAB_MULTI, uow)
+        assert any(entry.kind == ReferenceKind.CABLE_KIND for entry in uow.references.list())
+        assert uow.tech_operations.get(record.id).tab == TechOperationTab.CAB_LAN
+        [other] = uow.tech_operations.list(tab=TechOperationTab.CAB_MULTI, query="", limit=10)
+        assert "Барабан" in other.fields
+
+
+@pytest.mark.parametrize("file_first", [True, False])
+def test_the_wires_file_and_a_new_colour_give_one_row(sessions, file_first):
+    from copy import deepcopy
+    from app.modules.references.domain import ReferenceValidationError
+    from app.modules.references.importers import import_hookups
+    payload = deepcopy(WIRES_FILE)
+    payload["series"][0]["colors"] = {"value": ["белый", "синий"], "source": "т"}
+    create = lambda colour, uow=None: create_record(CreateRecordCommand(  # noqa: E731
+        tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={"Марка": "МГТФ 0,5", "Цвет": colour, "Сечение, мм2": "0,5"}),
+        uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    create("белый")
+    load = lambda uow=None: import_hookups(uow or SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)  # noqa: E731
+    if file_first:
+        result = _behind(sessions, load, lambda: create("синий"))
+        assert isinstance(result, ReferenceValidationError) and "уже есть" in str(result)
+    else:
+        result = _behind(sessions, lambda uow: create("синий", uow), load)
+        assert not isinstance(result, Exception), result
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        colours = [row.fields["Цвет"] for row in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100)]
+    assert sorted(colours) == ["белый", "синий"]
+
+
 def _attempt(run):
     try:
         return run()
