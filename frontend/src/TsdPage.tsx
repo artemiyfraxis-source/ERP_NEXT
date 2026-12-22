@@ -467,8 +467,8 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
   }, []);
 
   useEffect(() => {
-    if (person) window.setTimeout(() => pinField.current?.focus(), 0);
-  }, [person]);
+    if (person && !byPassword) window.setTimeout(() => pinField.current?.focus(), 0);
+  }, [person, byPassword]);
 
   const words = query.toLocaleLowerCase("ru").split(/\s+/).filter(Boolean);
   const matches = (staff ?? []).filter((item) => {
@@ -501,7 +501,7 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
     }
   }
 
-  if (byPassword) return <LoginPage onLogin={onLogin} />;
+  if (byPassword) return <LoginPage onLogin={onLogin} onPin={() => setByPassword(false)} />;
   return <main className="tsd-gate">
     <form className="tsd-gate-card" onSubmit={(event) => void submit(event)}>
       <h1>{title}</h1>
@@ -543,7 +543,7 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
         <button type="submit" className="tsd-btn tsd-go" disabled={busy || pin.length < 6}>{busy ? "Проверяю…" : "Войти"}</button>
       </>}
       {error && <div className="tsd-error" role="alert">{error}</div>}
-      <button type="button" className="tsd-help-link" onClick={() => setByPassword(true)}>Войти по логину и паролю</button>
+      <button type="button" className="tsd-help-link" onClick={() => { setError(""); setByPassword(true); }}>Войти по логину и паролю</button>
     </form>
   </main>;
 }

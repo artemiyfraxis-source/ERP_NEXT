@@ -13,3 +13,16 @@
   .staff-lock-short { display: inline; }
   .staff-page .data-table .grid th, .staff-page .data-table .grid td { padding-left: 10px; padding-right: 10px; }
 }
+/* Планшет: длинные ФИО, должность, отдел и доступ — в две строки (строки там и так высотой под палец), чтобы «Вход» и «⋯»
+   помещались. */
+@media (min-width: 721px) and (max-width: 1100px) {
+  .staff-page .data-table .grid th, .staff-page .data-table .grid td { padding-left: 8px; padding-right: 8px; }
+  .staff-page .data-table .grid td.text > .cell-wrap { max-width: 130px; }
+  .staff-page .data-table .grid td.key > .cell-wrap { max-width: 150px; }
+  .staff-page .data-table .grid td.key strong { white-space: normal; }
+}
+/* Если строка всё же шире экрана, «⋯» прижата к правому краю, как ФИО — к левому. */
+@media (min-width: 721px) {
+  .staff-page .data-table .grid td[data-label=""], .staff-page .data-table .grid th[data-col="actions"] { position: sticky; right: 0; }
+  .staff-page .data-table .grid td[data-label=""] { background: var(--card); }
+}

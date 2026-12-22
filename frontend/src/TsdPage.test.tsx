@@ -216,6 +216,7 @@ it("where the server has no ТСД entry the ТСД address keeps the ordinary s
   render(<TsdEntry onLogin={() => undefined} />);
   expect(await screen.findByRole("heading", { name: "Вход в систему" })).toBeInTheDocument();
   expect(screen.getByLabelText("Логин")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Войти по PIN" })).toBeNull(); // there is no such form here
 });
 
 it("on the ТСД: the employee is found by surname, signs in by PIN and is remembered on the device", async () => {
@@ -274,6 +275,13 @@ it("the PIN screen says administrators sign in by login and password and leads t
   expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
   expect(login).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Войти по логину и паролю" }));
+  // And back: the same employee, the PIN to type anew, the old refusal gone.
+  fireEvent.click(screen.getByRole("button", { name: "Войти по PIN" }));
+  expect(screen.getByText("Петров Иван")).toBeInTheDocument();
+  expect(screen.getByLabelText("PIN")).toHaveValue("");
+  await waitFor(() => expect(screen.getByLabelText("PIN")).toHaveFocus());
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Войти по логину и паролю" }));
   fireEvent.change(screen.getByLabelText("Логин"), { target: { value: "admin" } });
   fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "secret-password" } });
   fireEvent.click(screen.getByRole("button", { name: "Войти" }));
@@ -297,6 +305,9 @@ it("an ended session on the ТСД offers the login and password too: an adminis
   fireEvent.click(screen.getByRole("button", { name: "Войти по логину и паролю" }));
   expect(screen.getByLabelText("Логин")).toBeInTheDocument();
   expect(screen.getByLabelText("Пароль")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Войти по PIN" }));
+  expect(await screen.findByRole("button", { name: "Сидоров Пётр" })).toBeInTheDocument();
+  expect(screen.getByText("Сессия истекла — войдите снова")).toBeInTheDocument();
 });
 
 it("the ТСД address of the whole app: PIN sign-in, then the ТСД screen", async () => {

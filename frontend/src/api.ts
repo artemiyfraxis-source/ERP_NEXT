@@ -3737,10 +3737,11 @@ export interface Employee extends PersonnelFields {
   /** «Разрешительный ПИН»: задан ли и когда; задаёт сам сотрудник, администратор только сбрасывает. */
   approval_pin_set?: boolean;
   approval_pin_set_at?: string | null;
-  /** Вход закрыт после неверных попыток — до этого момента (ISO, UTC); null — не заблокирован. */
+  /** Вход закрыт после неверных попыток — до этого момента (ISO, UTC); null — открыт. */
   login_locked_until?: string | null;
-  /** Что именно закрыто («PIN», «пароль», …) и до какого момента; `new_devices` — только там, где ещё никто не входил. */
-  login_locks?: Array<{ what: string; until: string; new_devices: boolean }>;
+  /** Что именно закрыто («PIN», «пароль», …) и до какого момента. `sign_in` false — вход открыт, закрыт повторный ввод
+   *  секрета вошедшим (подпись, разрешение); `new_devices` — только там, где ещё никто не входил. */
+  login_locks?: Array<{ what: string; until: string; sign_in?: boolean; new_devices: boolean }>;
 }
 
 /** Уровень доступа; `full` — суперадминистратор и администратор: всегда полный доступ, матрица их не меняет. */

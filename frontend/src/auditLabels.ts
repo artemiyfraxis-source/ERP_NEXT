@@ -617,6 +617,7 @@ const DETAIL_LABELS: Record<string, string> = {
   after_shipping_point: "адрес отгрузки стало", before_terms: "условия было", after_terms: "условия стало",
   before_upd_type: "тип УПД было", after_upd_type: "тип УПД стало", schema: "схема", total: "всего",
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
+  limited_by: "что закрыто",
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
@@ -629,7 +630,15 @@ function secretWord(key: string, value: unknown): string {
   return /(^|_)pin(_|$)/.test(key) ? "задан" : "изменён";
 }
 /* Значения «способа» и пароля словами экрана. */
-const WORDS: Record<string, string> = { pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен" };
+const WORDS: Record<string, string> = {
+  pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен",
+  signature: "подпись", approval_pin_set: "смена разрешительного ПИН", noupd: "разрешение отгрузить без УПД",
+};
+/* «Что закрыто» после неверных попыток. Учётная запись — это вход, если вводили PIN или пароль для входа; иначе
+   подтверждение: подпись, свой пароль, разрешение. */
+const LIMITED_WORDS: Record<string, string> = { login: "вход сотрудника", client: "адрес", guarded: "адрес (усиленный режим)" };
+const limitedWord = (value: string, method: unknown) =>
+  value === "login" && typeof method === "string" && !["", "pin", "password"].includes(method) ? "подтверждение сотрудника" : LIMITED_WORDS[value];
 const MODE_WORDS: Record<string, string> = { "": "закрыт", none: "закрыт", view: "просмотр", edit: "полный" };
 /* Исключения доступа сотрудника: пусто = «как у уровня», «none» = закрыт (access.py: пустая запись — нет исключения). */
 const PERSON_MODE_WORDS: Record<string, string> = { ...MODE_WORDS, "": "как у уровня" };
@@ -820,7 +829,9 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   const keyed = entries.filter(([key]) => UUID.test(key)).length;
   // Квитанция повтора (есть отпечаток): её `key` — ключ повтора, как `replay_key` (старые «Готово» очереди резки).
   const replay = "fingerprint" in details;
-  const labelOf = (key: string) => key === "name" && eventType.startsWith("identity.user_") ? "ФИО" : DETAIL_LABELS[key];
+  const labelOf = (key: string) => key === "name" && eventType.startsWith("identity.user_") ? "ФИО"
+    // У записей ОТК `attempt` — номер проверки изделия, подряд идут только попытки входа.
+    : key === "attempt" && eventType.startsWith("identity.") ? "попытка подряд" : DETAIL_LABELS[key];
   const rest: string[] = [];
   const parts: string[] = [];
   for (const [key, value] of entries) {
@@ -832,6 +843,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
       : key === "topic" && typeof value === "string" ? auditEventName(value)
       : SECRET_KEY.test(key) ? secretWord(key, value)
       : key === "method" && typeof value === "string" ? WORDS[value] ?? shown(value)
+      : key === "limited_by" && typeof value === "string" ? limitedWord(value, details.method) ?? shown(value)
       : shown(value);
     if (!text) continue;
     if (label !== undefined) parts.push(`${label}: ${text}`);

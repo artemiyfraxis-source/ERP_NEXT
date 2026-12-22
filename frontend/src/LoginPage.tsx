@@ -7,7 +7,7 @@ import { identityApi, type Principal } from "./api";
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : "Не удалось войти");
 
-export function LoginPage({ onLogin }: { onLogin: (principal: Principal) => void }) {
+export function LoginPage({ onLogin, onPin }: { onLogin: (principal: Principal) => void; /** На ТСД: назад ко входу по PIN. */ onPin?: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -18,6 +18,7 @@ export function LoginPage({ onLogin }: { onLogin: (principal: Principal) => void
         <h1>Вход в систему</h1>
         <p className="sub">Управление производством Fraxis</p>
         <PasswordForm busy={busy} setBusy={setBusy} error={error} setError={setError} onLogin={onLogin} />
+        {onPin && <button type="button" className="tsd-help-link" onClick={onPin}>Войти по PIN</button>}
       </div>
     </main>
   );
