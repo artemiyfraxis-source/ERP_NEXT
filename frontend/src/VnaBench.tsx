@@ -976,11 +976,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
     const request = ++planRequest.current;
     setPlan(null); setError("");
+    const paired = next.kind === "instrument" && Boolean(next.pair_with);
+    if (paired) setSuggested(null);   // подбор до выбора пары к ней не относится
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
       if (request !== planRequest.current) return;
       const suggestion = result.fixture_suggestion;
-      if (next.kind === "instrument" && suggestion) {
+      if (next.kind === "instrument" && suggestion && !paired) {
         setSuggested((current) => ({ instrumentId: next.instrument_id, choices: suggestion.choices,
           ids: current?.instrumentId === next.instrument_id ? current.ids : new Set() }));
         // Оператор цепочку не выбирал (поля нет вовсе) и замера этого СИ в сеансе нет: план сам подставляет переходы
@@ -1476,11 +1478,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null });
   const pair = kitMode ? null : standChain.pair, pairWanted = Boolean(pair?.gap);
   // Стороне СИ не хватает перехода: клавиша ведёт прямо к выбору на этот порт.
-  const portWanted = !kitMode && standChain.views && plan?.refusal?.code === "no_adapter" ? standChain.wanted.find((port) => standChain.views![port - 1].links.length < 3) ?? null : null;
+  const portWanted = !kitMode && standChain.views && (plan?.refusal?.code === "no_adapter" || pair?.open) ? standChain.wanted.find((port) => standChain.views![port - 1].links.length < 3) ?? null : null;
   const todo = kitMode || pairWanted ? null : standTodo(standChain);
   const block = kitMode ? null : standChain.block;
   const standStatus: StandStatus = kitMode ? { tone: "neutral", text: "Набор мер", detail: action.reason || undefined }
-    : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo, pair });
+    : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo, pair, adapters: adapterChoice });
   // Причина недоступной клавиши, если её не сказало состояние.
   const buttonReason = !canEdit || !actionReason || calibrationAction && !cleaned && !blockedStart && !busy || actionReason === standStatus.detail || standStatus.tone === "danger" || block || (!target && action.kind === "measure") ? "" : actionReason;
   const standLocked = !session ? "" : inProgress || running ? "Идёт замер"
@@ -1538,6 +1540,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (resultUp && item) return <>{outcome(item)}{calibrationAction && calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}{tail}</>;
     if (running) return <><p className="vb-big">{standTitle.split(" · ")[0]}</p>{detail}{session?.command && <p className="cap">{session.command.label}{session.command.state === "queued" ? ", ждёт агента" : ""}{since ? `, с ${since}` : ""}</p>}</>;
     if (calibrating && session?.command) return <CalibrationProgress since={session.command.since} />;
+    if (!session && adapterChoice?.problem) return <>{detail}{tail}</>;   // сначала выбор порта: шаги начнутся после него
     if (!session) return <>{detail}{tail}<VnaSteps at={0} items={[target ? target.kind === "assembly" ? "Открыть сеанс на полосе ЭТК этого КБ" : "Открыть сеанс" : "Открыть сеанс: ВАЦ закрепится за вами", "Подключить АКМ к обоим портам и откалибровать", target ? "Измерить" : "Отсканировать изделие"]} /></>;
     if (calibrationAction) return <>{calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}<p className="vb-hint">{calibrationSteps()}</p>
       {gridText && <p className="cap">Сетка {gridText}</p>}<p className={freshReadings && state.device.acm ? "cap" : "vb-hint tone-warn"}>{!freshReadings ? "АКМ: нет свежих данных" : state.device.acm ? "АКМ на связи" : "Подключите АКМ по USB"}</p>{detail}{tail}</>;
@@ -1547,7 +1550,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!target) return <>{detail ?? <p className="vb-hint">Отсканируйте изделие или СИ либо выберите его под схемой.</p>}{tail}</>;
     if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">{pair?.partner ? `Свинтите ${standChain.item?.number} и ${pair.partner.number} по ${pair.series}. ` : ""}Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && !pair?.partner && <p className="cap">{plan.connection_hint}</p>}
       {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}</p>}{tail}</>;
-    return <>{detail}{canEdit && block?.faults?.length ? <p className="vb-hint">Замените {block.faults.map((fault) => fault.number).join(" и ")} на схеме.</p> : null}{tail}</>;
+    return <>{detail}{pair?.other && <p className="vb-hint">{pair.other}.</p>}{canEdit && block?.faults?.length ? <p className="vb-hint">Замените {block.faults.map((fault) => fault.number).join(" и ")} на схеме.</p> : null}{tail}</>;
   }
   const doing = todo?.kind === "confirm" ? "Подтвердить стенд" : todo?.ports.every((one) => !one.put.length) ? "Подтвердить снятие" : todo?.ports.some((one) => one.remove.length) ? "Подтвердить замену" : "Подтвердить установку";
   const keys = running || measuringOther ? abort && <button type="button" className="secondary vna-big wide" disabled={abortBusy} onClick={abort}>Прервать</button>

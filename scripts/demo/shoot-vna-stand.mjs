@@ -44,8 +44,13 @@ const overdue = link(mf1, { set_at: at("14:26"), resource_used: 112, control_due
 const worn = link(mf2, { set_at: at("14:26"), resource_used: 500, control_due: "2027-03-03" }, { resource_left: 0, resource_text: "ресурс исчерпан: 500 из 500" });
 const stand = (one = [], two = [], unused = [null, null]) => ({ source: "session", ports: [1, 2].map((port) => ({ port, cables: [cables[port - 1]], permanent: [fixed[port - 1]] })), mode: "two_port", version: 5, stored: true,
   carried_over: false, carried_from: null, problem: null, links: [{ port: 1, links: one, unused: unused[0] }, { port: 2, links: two, unused: unused[1] }] });
-const offer = (ports, now = null, no2 = null) => ports.map((one) => ({ ...one, port_adapter: { instrument_id: fixed[one.port - 1].number, number: fixed[one.port - 1].number, with: { ok: !(no2 && one.port === 2), reason: one.port === 2 ? no2 : null }, without: { ok: true, reason: null }, now } }));
-const skeleton = { source: "card", ports: offer(stand().ports) };
+/** `port_adapter` порта, как его присылает сервер: `why` — почему с переходом нельзя; `now` — с чем открыт сеанс. */
+const offer = (ports, now = null, why = [null, null], own = fixed) => ports.map((one, index) => ({ ...one, port_adapter: { instrument_id: own[index].number, number: own[index].number,
+  with: { ok: !now && !why[index], reason: now ? "сеанс уже открыт так" : why[index] ?? "" }, without: { ok: !now, reason: now ? "сеанс уже открыт так" : "" }, now } }));
+const skeleton = { source: "card", ports: offer(stand().ports), port_adapter_problem: null };
+/** В работе один переход: сервер ни на одном порту его не рисует и говорит, почему сеанс так не откроется. */
+const lonely = (why, own) => ({ source: "card", ports: offer(stand().ports.map((one) => ({ ...one, permanent: [] })), null, why, own),
+  port_adapter_problem: "У ВАЦ найден один постоянный переход порта (ВО.912); нужны два — по одному на порт" });
 
 /** КСВН сборки — сложение отражений двух разъёмов через 0,3 м кабеля (та же модель, что в макете). */
 const assembly = (top, peak, width, drift) => { const points = [];
@@ -98,11 +103,26 @@ const refusedSide = (reason, adapters) => ({ ...pairPlan, norm_vswr: 1.15, trace
 const pairSaid = "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.915, 3,5 мм розетка) — подходит переход SMA вилка – TNC розетка (ВО.972, ВО.973), но файла замера у него нет: измерьте изделие в паре с ним";
 const sideSaid = "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.915, 3,5 мм розетка) — поставьте переход SMA вилка – TNC розетка (ВО.973)";
 const unknown = [1, 2].map((port) => `Сторона ${port} изделия: тип разъёма не указан — проверьте сами, что он стыкуется`);
+// случай владельца 22.12.2026: порт 2 без перехода (вилка), пара «SMA вилка – TNC розетка» на него не встаёт
+const partners = [{ ...mate("ВО.975"), article: "TNC-SMA-FF", text: "SMA розетка – TNC розетка" }, mate("ВО.974")].map((one, index) => ({ ...one, f_max_ghz: 11, resource_used: [12, 64][index], resource_limit: 500, control_due: "2027-06-11" }));
+const facts = { ...pairPlan, pair_choices: partners };
+const aloneSaid = "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.913, 3,5 мм вилка) — подходит переход SMA розетка – TNC розетка (ВО.975), но файла замера у него нет: измерьте изделие в паре с ним";
+const plugSaid = "ВО.974 (SMA вилка) не стыкуется с портом 2 (ВО.913, 3,5 мм вилка) — поставьте переход 3,5 мм розетка – 3,5 мм розетка (ВО.915) или возьмите в пару переход SMA розетка – TNC розетка (ВО.975)";
+const no = (message, port2) => ({ ...facts, traces: [], refusal: { code: "no_adapter", message, problems: [{ instrument_id: null, port: 2, code: "no_adapter", text: message }] },
+  stand: { can_build: false, reason: message, ports: [side(1, "SMA вилка", "ВО.914", "3,5 мм розетка", true), port2] } });
+const ownerPlans = (target) => !target?.pair_with ? no(aloneSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, aloneSaid, [{ ...partners[0], reversed: true, measured: false }]))
+  : target.right?.length || target.pair_with === "ВО.975" ? { ...facts, stand: { can_build: true, reason: "", ports: [side(1, "SMA вилка", "ВО.914", "3,5 мм розетка", true), side(2, "SMA вилка", "ВО.915", "3,5 мм розетка", true)] } }
+    : no(plugSaid, side(2, "SMA вилка", "ВО.913", "3,5 мм вилка", false, plugSaid, [{ ...choice(ff2), reversed: false, measured: true }]));
+const ownerBench = { state: { session: session(), stand: stand([good[0]]) }, scan: tnc, plan: ownerPlans, after: { session: session({ version: 6 }), stand: stand([good[0]], [link(ff2, { set_at: at("14:38"), resource_used: 41 })]) } };
 const FACES = { "si-tnc": [["SMA", "вилка"], ["TNC", "вилка"]], "si-935": [["3,5 мм", "вилка"], ["3,5 мм", "вилка"]] };
 const scenes = {
   "pair-none": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan },
   pair: { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
   "pair-facts": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, pair_choices: pairPlan.pair_choices.map((one) => ({ ...one, f_max_ghz: 11, resource_used: 64, resource_limit: 500, control_due: "2027-06-11" })) }, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
+  "pair-plug": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974"] },
+  "pair-plug-choice": { ...ownerBench, steps: ["Выбрать парный переход"] },
+  "pair-plug-list": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974", ".vb-keys button.primary"] },
+  "pair-plug-built": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974", ".vb-keys button.primary", "Поставить ВО.915"] },
   "pair-refusal": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(pairSaid, [closing("ВО.972", false), closing("ВО.973", false)]) },
   "side-adapter": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(sideSaid, [closing("ВО.973", true), closing("ВО.972", false)]) },
   "side-window": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(sideSaid, [closing("ВО.973", true), closing("ВО.972", false)]), click: ".vb-keys button.primary" },
@@ -117,7 +137,10 @@ const scenes = {
   unfit: { state: { session: withEarlier(), stand: stand([overdue], [worn], ["стенд не используется для замера: ВО.941: контроль просрочен с 02.12.2026, программа подберёт сама", "стенд не используется для замера: ВО.957: ресурс исчерпан: 500 из 500, программа подберёт сама"]) },
     scan: kb, plan: usual },
   nosession: { state: { session: null, calibration: noCalibration, stand: skeleton, due } },
-  choice: { state: { session: null, calibration: noCalibration, due, stand: { ...skeleton, ports: offer(stand().ports, null, "ВО.913 не используется") } }, click: '.choice[data-port="1"] button:last-child' },
+  choice: { state: { session: null, calibration: noCalibration, due, stand: skeleton }, click: '.choice[data-port="1"] button:last-child' },
+  "choice-single": { state: { session: null, calibration: noCalibration, due, stand: lonely([null, null], [fixed[0], fixed[0]]) } },
+  "choice-single-one": { state: { session: null, calibration: noCalibration, due, stand: lonely([null, null], [fixed[0], fixed[0]]) }, click: '.choice[data-port="1"] button:last-child' },
+  "choice-idle": { state: { session: null, calibration: noCalibration, due, stand: lonely([null, "ВО.913 отмечен «Не используется»"]) } },
   bare: { state: { session: withEarlier({ cables: [{ port: 1, cable: cables[0], adapter: null }, { port: 2, cable: cables[1], adapter: fixed[1] }] }), stand: stand([link(mf1)], [good[1]]) }, scan: kb, plan: plan([planned("A", mf1), planned("B", ff2)]) },
   uncal: { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand([link(ff1, { source: "carried-over", confirmed: false, carried_over: true, set_at: at("09:00", "2026-12-20") })]), ports: offer(stand().ports, "with") } } },
   confirm: { state: { session: session(), stand: stand([link(ff1, { source: "carried-over", confirmed: false, carried_over: true, set_at: at("09:00", "2026-12-20") })], [], ["стенд не используется для замера: переходы из прошлого раза не подтверждены, программа подберёт сама", null]) } },
@@ -164,16 +187,17 @@ for (const [width, height] of sizes) {
   if (!login.ok()) throw new Error(`login ${login.status()}`);
   for (const name of names) {
     const scene = scenes[name];
-    const page = await context.newPage();
+    const page = await context.newPage(); let stood = false;
     await page.clock.setFixedTime(new Date("2026-12-22T14:40:00+01:00"));
     await page.route("**/api/production/vna-bench/**", (route) => {
       const { pathname } = new URL(route.request().url());
-      const full = { device, calibration, due: [], restore_fence: null, stand: stand(), ...scene.state };
+      const full = { device, calibration, due: [], restore_fence: null, stand: stand(), ...scene.state, ...(stood ? scene.after : {}) };
       if (pathname.endsWith("/items") && scene.capture) return json(route, { detail: scene.capture }, 409);
       if (pathname.endsWith("/queue")) return json(route, queue);
       if (pathname.endsWith("/history")) return json(route, history);
       if (pathname.endsWith("/resolve")) return json(route, { candidates: scene.scan ? [scene.scan] : [] });
-      if (pathname.endsWith("/plan")) return json(route, scene.plan ?? usual);
+      if (pathname.endsWith("/plan")) return json(route, typeof scene.plan === "function" ? scene.plan(route.request().postDataJSON().target) : scene.plan ?? usual);
+      if (scene.after && pathname.endsWith("/stand")) { stood = true; return json(route, { ...full, ...scene.after }); }
       if (pathname.endsWith("/state") || route.request().method() === "POST") return json(route, full);
       return json(route, { targets: [], screens: [["assembly", "ОТК — кабельная сборка"], ["adapter", "ОТК — переход"], ["one_port", "Один порт"], ["engineer", "Инженер"]].map(([purpose, name]) => ({ id: purpose, name, purpose, active: true, is_default: true, version: 1 })) });
     });
@@ -190,6 +214,7 @@ for (const [width, height] of sizes) {
       await page.getByLabel("Скан этикетки или номер").press("Enter");
       await page.waitForTimeout(700);
     }
+    for (const step of scene.steps ?? []) { await (step.startsWith(".") ? page.locator(step) : page.getByRole("button", { name: step, exact: true })).first().click(); await page.waitForTimeout(400); }
     if (scene.click) { await page.locator(scene.click).click(); await page.waitForTimeout(300); }
     if (scene.then) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.getByRole("button", { name: scene.then, exact: true }).click(); await page.waitForTimeout(500); }
     else if (scene.press) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.waitForTimeout(500); }
@@ -200,12 +225,13 @@ for (const [width, height] of sizes) {
       const key = document.querySelector(".vb-keys button")?.getBoundingClientRect(), chart = document.querySelector(".vb-plot")?.getBoundingClientRect(), stand = document.querySelector(".vb-stand");
       const small = [...document.querySelectorAll(".vb-stand *")].filter((node) => node.childNodes.length && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim()) && parseFloat(getComputedStyle(node).fontSize) < 13).length;
       const low = [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.offsetHeight && node.offsetHeight < 44).length;
-      return { sideways: Math.max(bench.scrollWidth - bench.clientWidth, scroll.scrollWidth - scroll.clientWidth), junk: (bench.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length, small, low, fold: scheme.dataset.fold,
+      const list = document.querySelector(".vb-list");
+      return { list: list ? list.scrollWidth - list.clientWidth : 0, tight: [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent), sideways: Math.max(bench.scrollWidth - bench.clientWidth, scroll.scrollWidth - scroll.clientWidth), junk: (bench.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length, small, low, fold: scheme.dataset.fold,
         cut: [...document.querySelectorAll(".vb-scheme .c")].filter((cell) => cell.scrollWidth > cell.clientWidth + 1).map((cell) => cell.textContent), stand: Math.round(stand.getBoundingClientRect().height), chart: chart ? Math.round(chart.height) : 0,
         chartSeen: !chart || chart.bottom <= innerHeight, keySeen: !key || key.bottom <= innerHeight, main: document.querySelectorAll(".vb-keys button.primary").length };
     });
     console.log(name, width, JSON.stringify(seen));
-    if (seen.junk || seen.small || seen.low || seen.main > 1 || (width > 1180 && (seen.sideways > 1 || !seen.keySeen || !seen.chartSeen))) { bad += 1; console.log("  ^ check"); }
+    if (seen.junk || seen.small || seen.low || seen.main > 1 || (width > 1180 && (seen.sideways > 1 || seen.list > 1 || seen.tight.length || !seen.keySeen || !seen.chartSeen))) { bad += 1; console.log("  ^ check"); }
     await page.close();
   }
   await context.close();

@@ -47,6 +47,8 @@ describe("columns", () => {
     expect([schemeColumns(laptop, 13, 1, 1).fold, schemeColumns(laptop, 13, 2, 2).fold, schemeColumns(laptop, 13, 3, 3).fold]).toEqual([0, 1, 2]);
     expect(schemeColumns(wide, 16, 2, 2, 39).fold).toBe(0);
     expect(schemeColumns(0, 13, 3, 3).fold).toBe(0);   // not laid out yet
+    // пара на ноутбуке: обе клавиши «+ На порт N» целиком — уступает кабель внутри калибровки
+    expect([schemeColumns(laptop, 13, 1, 1, 22, true).fold, schemeColumns(laptop, 13, 1, 1, 22, true).item]).toEqual([1, 188]);
   });
 });
 

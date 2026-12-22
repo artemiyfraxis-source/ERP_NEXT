@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
+  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, portChoice, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
-import { ITEM_STAND } from "./vnaItemStand.fixture";
+import { ITEM_STAND, OWNER_PAIR, PORT_CHOICE } from "./vnaItemStand.fixture";
 import type { BenchAction } from "./vnaBenchWorkflow";
 import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget, VnaStandLink } from "./vnaBenchApi";
 
@@ -340,5 +340,81 @@ describe("the server says how a СИ meets its ports (`plan.stand`)", () => {
     expect(chain.warnings).toEqual(plan.stand.ports.map((one) => one.reason));
     expect([chain.pair, chain.wanted]).toEqual([null, []]);
     expect(lampFor(target, plan).text).toBe("Готов к замеру");
+  });
+});
+
+describe("the owner's pair of 22.12.2026: the partner's SMA вилка against the вилка of port 2", () => {
+  const { alone, plug, built, socket, links, ports } = OWNER_PAIR;
+  const chainFor = (one: { target: unknown; plan: unknown }, standing: unknown = links.before, plan: unknown = one.plan, bench: unknown = ports) => {
+    const session = sessionOf(), at = stateOf({ session, stand: { source: "session", ports: bench, links: standing, stored: true } as never });
+    return { at, chain: buildStandChain({ state: at, session, target: { number: "ВО.311", name: "Переход", serial_number: null, ...(one.target as object) } as unknown as VnaBenchTarget, itemTitle: "x", plan: plan as VnaBenchPlan,
+      fixtures: null, suggested: { ids: new Set(), choices: { left: [], right: [{ instrument_id: plug.target.pair_with, number: "ВО.055", name: "n", text: "SMA вилка – TNC розетка", reversed: true, measured: false }, { instrument_id: "other", number: "ВО.077", name: "n", text: "SMA розетка – TNC розетка", reversed: true, measured: true }] } } }) }; };
+  const lampOf = ({ at, chain }: ReturnType<typeof chainFor>, plan: unknown) => deriveStandStatus({ state: at, session: at.session!, target: { kind: "instrument" } as VnaBenchTarget, plan: plan as VnaBenchPlan, item: null,
+    action: { kind: "measure", label: "Измерить", reason: "" } as BenchAction, running: false, block: chain.block, todo: standTodo(chain), pair: chain.pair } as StatusInput);
+
+  it("before the choice the partners that reach the port at once come first", () => {
+    expect(chainFor(alone).chain.pair!.choices.map((one) => [one.number, one.direct])).toEqual([["ВО.042", true], ["ВО.055", false]]);
+  });
+  it("вилка to вилка is never «Готов к замеру»: the partner is there, its end does not mate, both ways out are named", () => {
+    const got = chainFor(plug);
+    expect(got.chain.pair).toMatchObject({ gap: false, partner: { number: "ВО.055" }, open: plug.plan.stand.ports[1].reason, other: "" });   // the refusal itself names ВО.042
+    expect(plug.plan.refusal!.message).toContain("или возьмите в пару переход SMA розетка – TNC розетка (ВО.042)");
+    const older = { ...plug.plan, refusal: { ...plug.plan.refusal, message: "ВО.055 (SMA вилка) не стыкуется с портом 2" } };
+    expect(chainFor(plug, links.before, older).chain.pair!.other).toBe("Или выберите пару с SMA розеткой: ВО.042");
+    expect(got.chain.wanted).toEqual([2]);
+    expect(lampOf(got, plug.plan)).toEqual({ tone: "warn", text: "Нет перехода", detail: plug.plan.refusal!.message });
+  });
+  it("port 2 is offered only what closes that gap; no partner of the pair is ever a port adapter", () => {
+    const { chain } = chainFor(plug);
+    expect(chain.candidates(2, 0)?.map((one) => [one.number, one.text, one.note])).toEqual([["ВО.009", "3,5 мм розетка – 3,5 мм розетка", "снят — поправка учтётся"]]);
+    expect(chain.candidates(1, 1)).toBeNull();   // side 1 fits: nothing to advise, a number still works
+    const loose = { ...plug.plan, stand: { ...plug.plan.stand, ports: plug.plan.stand.ports.map((one) => ({ ...one, adapters: [] })) } };
+    expect(chainFor(plug, links.before, loose).chain.candidates(2, 0)).toBeNull();   // what was suggested before the pair is not shown
+  });
+  it("the adapter is on port 2: ready, through it", () => {
+    const got = chainFor(built, links.after);
+    expect(got.chain.pair).toMatchObject({ open: "", other: "", partner: { number: "ВО.055" } });
+    expect(got.chain.drawn[2].map((one) => one.number)).toEqual(["ВО.009"]);
+    expect(lampOf(got, built.plan).text).toBe("Готов к замеру");
+  });
+  it("a partner with an SMA розетка needs nothing on port 2", () => {
+    const got = chainFor(socket);
+    expect([got.chain.pair!.open, got.chain.wanted]).toEqual(["", []]);
+    expect(lampOf(got, socket.plan).text).toBe("Готов к замеру");
+  });
+  it("a server without `stand` and without the refusal: the window sees вилка to вилка itself", () => {
+    const silent = { ...plug.plan, stand: undefined, refusal: null }, got = chainFor(plug, links.before, silent, ports.map((one) => ({ ...one, cables: one.cables.map((cable) => ({ ...cable, text: "SMA вилка – N вилка" })) })));
+    expect(got.chain.pair!.open).toBe("ВО.055 (SMA вилка) не стыкуется с портом 2 (3,5 мм вилка): на порт 2 нужен переход между ними");
+    expect(lampOf(got, silent).text).toBe("Нет перехода");
+  });
+});
+
+describe("the adapter of each port before a session: on the cable or taken off (the engine's own answers)", () => {
+  const choose = (stand: unknown, wanted: (1 | 2)[] = [], session: VnaBenchSession | null = null) => { const at = stateOf({ session, stand: stand as never }); return portChoice(at, session, wanted, standPorts(at, session).ports); };
+  const lampOf = (stand: unknown, wanted: (1 | 2)[] = []) => deriveStandStatus({ state: stateOf({ session: null, stand: stand as never }), session: null, target: null, plan: null, item: null,
+    action: { kind: "measure", label: "Открыть сеанс", reason: "" } as BenchAction, running: false, adapters: choose(stand, wanted) } as StatusInput);
+  it("both ports have an adapter: both on, nothing is sent; one taken off is sent alone", () => {
+    expect(choose(PORT_CHOICE.both)).toMatchObject({ off: { 1: false, 2: false }, problem: "", note: "", locked: false });
+    expect(withoutAdapter(choose(PORT_CHOICE.both))).toEqual({});
+    expect(withoutAdapter(choose(PORT_CHOICE.both, [2]))).toEqual({ without_port_adapter: [2] });
+    expect(lampOf(PORT_CHOICE.both).text).toBe("Сеанс не открыт");
+  });
+  it("one adapter for two ports: the server's problem until one port goes without", () => {
+    expect(choose(PORT_CHOICE.single)).toMatchObject({ problem: PORT_CHOICE.single.port_adapter_problem, note: "" });
+    expect(lampOf(PORT_CHOICE.single)).toEqual({ tone: "warn", text: "Не хватает перехода", detail: `${PORT_CHOICE.single.port_adapter_problem}. Снимите переход на одном из портов: сеанс откроется.` });
+    expect(choose(PORT_CHOICE.single, [1])).toMatchObject({ problem: "", note: "", off: { 1: true, 2: false } });
+    expect(lampOf(PORT_CHOICE.single, [1]).text).toBe("Сеанс не открыт");
+  });
+  it("an adapter out of use: its port works without, the reason is there, the problem is gone", () => {
+    expect(choose(PORT_CHOICE.idle)).toMatchObject({ off: { 1: false, 2: true }, problem: "", note: "Порт 2: СИ.007 отмечен «Не используется»" });
+    expect(withoutAdapter(choose(PORT_CHOICE.idle))).toEqual({ without_port_adapter: [2] });
+  });
+  it("no such cards or an old server: no choice at all, the request is as before", () => {
+    expect([choose(PORT_CHOICE.none), choose({ ...PORT_CHOICE.both, ports: PORT_CHOICE.both.ports.map((one) => ({ ...one, port_adapter: undefined })) })]).toEqual([null, null]);
+    expect(withoutAdapter(null)).toEqual({});
+  });
+  it("an open session shows how it works and changes nothing", () => {
+    const session = { ...sessionOf(), cables: PORT_CHOICE.open.cables } as unknown as VnaBenchSession;
+    expect(choose(PORT_CHOICE.open.stand, [], session)).toMatchObject({ off: { 1: true, 2: false }, locked: true, problem: "" });
   });
 });

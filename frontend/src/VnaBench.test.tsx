@@ -14,7 +14,7 @@ import {
   type VnaBenchStep,
   type VnaBenchTarget,
 } from "./vnaBenchApi";
-import { ITEM_STAND } from "./vnaItemStand.fixture";
+import { ITEM_STAND, OWNER_PAIR } from "./vnaItemStand.fixture";
 
 /* Формы — как отвечает сервер `backend/app/workflows/vna_bench_api.py` (PR #973): `_state`, `_plan`, `resolve`. */
 
@@ -1133,6 +1133,44 @@ it("a measured adapter closes the side: the key of the console opens the list of
   expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^ВО\.042.*снят — поправка учтётся/), expect.stringMatching(/^ВО\.041.*нужен замер/)]);
   fireEvent.click(within(rows[0]).getByRole("button", { name: "Поставить ВО.042" }));
   await waitFor(() => expect(declared).toHaveBeenCalledWith("s1", expect.any(Number), 2, [{ instrument_id: refused.stand.ports[1].adapters[0].instrument_id, reversed: true, source: "picked" }]));
+});
+
+it("the owner's pair, press by press: вилка to вилка → the adapter goes on port 2 → «Готов к замеру» with the table of both ports", async () => {
+  const { alone, plug, built, links, ports } = OWNER_PAIR;
+  const own = { ...si035, instrument_id: alone.target.instrument_id, number: "ВО.311" } as VnaBenchTarget;
+  const at = (standing: unknown, version = 1) => state({ session: session({ steps: allPassed, items: [], version }), stand: { source: "session", ports, stored: true, links: standing } as never });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(at(links.before));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [own] });
+  // Production of 22.12: the plan read before the pair suggested the TNC partners as adapters of port 2.
+  const before = { ...alone.plan, fixture_suggestion: { left: [], right: [], choices: { left: [], right: [...alone.plan.pair_choices, { ...alone.plan.pair_choices[0], instrument_id: "other", number: "ВО.077" }] } } };
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_id, target) => (target.kind !== "instrument" || !target.pair_with ? before : (target.right as unknown[] | null | undefined)?.length ? built.plan : plug.plan) as unknown as VnaBenchPlan);
+  const declared = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async () => { read.mockResolvedValue(at(links.after, 2)); return at(links.after, 2); });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  vi.spyOn(rfInterfacesApi, "get").mockResolvedValue({ rf: { interfaces: [{ series: "SMA", body: "вилка" }, { series: "TNC", body: "вилка" }] } } as never);
+  render(<VnaBench canEdit />);
+  await findObject("ВО.311");
+  await lamp("Нужна пара");
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать парный переход" }));
+  const choice = await screen.findByRole("table", { name: "Подходят в пару" });
+  expect(within(choice).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([expect.stringMatching(/^ВО\.042.*встаёт сразу/), expect.stringMatching(/^ВО\.055.*нужен ещё переход/)]);
+  fireEvent.click(within(choice).getByRole("button", { name: "Взять в пару ВО.055" }));
+  await lamp("Нет перехода");
+  const scheme = screen.getByRole("group", { name: "Цепочка подключения" });
+  expect(scheme.querySelector(".drawing")).toHaveTextContent("ВО.055");   // the partner is on the scheme
+  expect(scheme.querySelectorAll(".clash")).toHaveLength(1);
+  expect(scheme).toHaveTextContent("не стыкуется");
+  expect(document.querySelector(".vb-read")).toHaveTextContent(plug.plan.refusal!.message);   // both ways out, in the server's words
+  expect(document.querySelector(".vb-read")).not.toHaveTextContent("Или выберите пару");   // and only once
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  fireEvent.click(screen.getAllByRole("button", { name: "Поставить переход на порт 2" }).find((button) => button.classList.contains("primary"))!);
+  const rows = within(await screen.findByRole("dialog", { name: "Переход на порт 2" })).getAllByRole("row").slice(1);
+  expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^ВО\.009.*3,5 мм розетка – 3,5 мм розетка/)]);
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "Поставить ВО.009" }));
+  await waitFor(() => expect(declared).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(planned.mock.calls.at(-1)?.[1]).toMatchObject({ pair_with: plug.target.pair_with, left: [expect.anything()], right: [expect.anything()] }));
+  await lamp("Готов к замеру");
+  expect(document.querySelector(".vb-read table")).toHaveTextContent("порт 1ВО.311ВО.008порт 2ВО.055ВО.009");
+  expect(screen.getByRole("group", { name: "Цепочка подключения" }).querySelector(".clash")).toBeNull();
 });
 
 it("«тип разъёма не указан» is an amber line under the scheme, said once; the measurement stays open", async () => {

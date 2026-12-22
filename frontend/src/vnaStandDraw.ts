@@ -60,18 +60,19 @@ export function placeFixed(cable: [Face, Face] | null, adapter: [Face, Face] | n
 /** Ширины колонок схемы, px. `fold`: 0 — всё полностью; 1 — кабель свёрнут до номера; 2 — кабель и постоянный переход — одни номера.
  *  Место для второго и третьего перехода берётся сначала у того, что внутри калибровки: его оператор не трогает. */
 export interface SchemeColumns { fold: 0 | 1 | 2; label: number; cable: number; adapter: number; plane: number; link: number; item: number; end: number; needs: number }
-export function schemeColumns(width: number, row: number, one: number, two: number, nut = 22): SchemeColumns {
+export function schemeColumns(width: number, row: number, one: number, two: number, nut = 22, named = false): SchemeColumns {
   const links = one + two, unit = row / 13;   // текст мерится кеглем строки, рисунок — размером гайки
   const base = { label: Math.max(58 * unit, nut * 2.65), plane: nut * 0.62, end: nut * 2.1 };
   const own = 102 * unit ** 1.5, room = Math.max(148 * unit, nut * 5.9);   // «ADP1A-35M-35F» целиком; обе стороны изделия рядом
+  const keys = named ? 188 * unit : 0;   // под изделием рядом «+ На порт 1» и «+ На порт 2» целиком
   interface Step { fold: 0 | 1 | 2; cable: number; adapter: number; least: number; item: number }
   const steps: Step[] = [
     { fold: 0, cable: nut * 5.5, adapter: Math.max(own, nut * 4.3), least: nut * 6.2, item: room },
     { fold: 0, cable: nut * 4.6, adapter: Math.max(own, nut * 3.7), least: links > 2 ? nut * 4.6 : nut * 6.2, item: room },
     { fold: 1, cable: nut * 2.35, adapter: Math.max(own, nut * 3.6), least: 98 * unit, item: Math.max(144 * unit, nut * 5.6) },
     { fold: 2, cable: 0, adapter: nut * 2.8, least: 98 * unit, item: nut * 5 }];
-  const needs = (step: Step) => base.label + base.end + 2 * (step.cable + step.adapter + base.plane) + links * step.least + step.item;
+  const needs = (step: Step) => base.label + base.end + 2 * (step.cable + step.adapter + base.plane) + links * step.least + Math.max(step.item, keys);
   const step = width > 0 ? steps.find((one) => needs(one) <= width) ?? steps[3] : steps[0];
   const link = links ? Math.min(links > 2 ? Math.max(104 * unit, nut * 4.8) : Math.max(137 * unit, nut * 6.26), step.least + Math.max(0, width - needs(step)) / links) : 0;
-  return { ...base, fold: step.fold, cable: step.cable, adapter: step.adapter, link, item: step.item, needs: needs(step) };
+  return { ...base, fold: step.fold, cable: step.cable, adapter: step.adapter, link, item: Math.max(step.item, keys), needs: needs(step) };
 }

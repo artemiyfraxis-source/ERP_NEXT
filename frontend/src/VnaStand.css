@@ -192,6 +192,7 @@
 .vb .drawing .part[data-state="empty"], .vb .drawing .part[data-state="empty"] g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .part[data-state="empty"] > text { fill: var(--muted-foreground); }
 .vb .drawing .part[data-state="proposed"] > .body { stroke: var(--tone-warn); stroke-dasharray: 5 4; }
 .vb .drawing .item { stroke: var(--fg-teal-2); } .vb .drawing .item text { fill: var(--fg-teal-2); } .vb .drawing .item .lead { fill: none; stroke-width: calc(var(--nut) * .13); }
+.vb .drawing .clash { fill: var(--card); stroke: var(--tone-danger); stroke-width: calc(var(--nut) * .08); stroke-linecap: round; }
 .vb .drawing .ghost, .vb .drawing .ghost g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .ghost text { fill: var(--muted-foreground); }
 
 .vb-scheme[data-one] :is(.inside, .drawing g)[data-port="2"] { opacity: .35; }
@@ -246,7 +247,7 @@
 .vb-window-acts, .vb-window-find { display: flex; flex-wrap: wrap; gap: 10px; }
 .vb-window :is(.vb-window-acts, .vb-window-find, .vb-list) button { min-height: 44px; }
 .vb-window-find input { width: 280px; height: 44px; }
-.vb-list { overflow-x: auto; }
+.vb-list { overflow-x: auto; } .vb-list td:nth-child(2) { white-space: normal; }
 .vb-list table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .vb-list th { padding: 4px 8px; font-size: 13px; font-weight: 500; text-align: left; color: var(--muted-foreground); background: none; }
 .vb-list td { height: 46px; padding: 1px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; }

@@ -396,11 +396,14 @@ export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[];
   /** Калибровать с постоянным переходом на кабеле или без него; старый сервер ключа не присылает. */
   port_adapter?: VnaPortAdapterChoice | null }
 export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
-/** Выбор по порту до открытия сеанса; `reason` — почему вариант недоступен. `now` — с чем открыт сеанс, без сеанса null. */
-export interface VnaPortAdapterChoice { instrument_id: string | null; number: string | null; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: unknown }
+/** Выбор по порту до открытия сеанса; `reason` — почему вариант недоступен. `now` — с чем открыт сеанс, без сеанса null.
+ *  `number` null — у порта нет своей карточки перехода, выбирать нечего. */
+export interface VnaPortAdapterChoice { instrument_id: string | null; number: string | null; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
   /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
   links?: VnaStandPortLinks[];
+  /** Почему сеанс не откроется, если ни на одном порту переход не снять (один переход на два порта); только до сеанса. */
+  port_adapter_problem?: string | null;
   /** Состояние стенда не читается или файлы снятия не прочитаны — причина словами сервера. */
   problem?: string | null;
   mode?: "two_port" | "one_port"; version?: number | null; carried_over?: boolean; stored?: boolean }

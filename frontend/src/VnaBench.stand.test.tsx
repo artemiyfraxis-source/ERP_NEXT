@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskOverview } from "./api";
 import { VnaBench } from "./VnaBench";
+import { PORT_CHOICE } from "./vnaItemStand.fixture";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* VNA-T1: окно открывается как стенд. Данные выдуманные: номера, зав. №, ГРН — не настоящие. */
@@ -338,4 +339,18 @@ it("a viewer sees the faulty link but no advice to replace it", async () => {
   await waitFor(() => expect(document.querySelector("[data-fault]")).not.toBeNull());
   expect(screen.queryByText(/Замените/)).not.toBeInTheDocument();
   await lamp("Только просмотр");
+});
+
+it("one adapter for two ports: the lamp says so, it is drawn on both; taken off one port, the session opens with that port", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, calibration: { valid: false } as never, stand: PORT_CHOICE.single as never }));
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state());
+  render(<VnaBench canEdit />);
+  await lamp("Не хватает перехода");
+  expect(document.querySelector(".vb-read")).toHaveTextContent("нужны два — по одному на порт. Снимите переход на одном из портов: сеанс откроется.");
+  expect(document.querySelectorAll(".drawing .taken-off")).toHaveLength(0);
+  fireEvent.click(within(screen.getByRole("group", { name: "Калибровка порта 1: переход СИ.006" })).getByRole("button", { name: "снят" }));
+  await lamp("Сеанс не открыт");
+  expect(document.querySelectorAll(".drawing .taken-off")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс" }));
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ without_port_adapter: [1] }));
 });
