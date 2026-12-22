@@ -171,7 +171,7 @@ export const crimpSource = (t: ConnectorTerminal) => ({
 });
 
 export function terminalRows(terminals: ConnectorTerminal[]): TerminalRow[] {
-  return terminals.flatMap((t) => {
+  return terminals.flatMap((t): TerminalRow[] => {
     const source = crimpSource(t);
     const maps = [strictSections(source.conductor), strictSections(source.insulation), strictSections(source.pull)];
     if (maps.some((map) => map === null)) return [{ t, awg: "", first: true, key: `${t.article}|`, plain: true }];
