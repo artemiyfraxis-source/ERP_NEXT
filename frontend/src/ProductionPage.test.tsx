@@ -1203,9 +1203,59 @@ function fitterFetch(mine: ProductionTask, extra: (path: string, init?: RequestI
     if (path === "/api/production/my") return json({ tasks: [mine] });
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [] });
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
+    if (path === "/api/production/qc/rework") return json({ items: [], box_rework: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 }
+
+// «На доработке» вверху «Моих заданий» (22.12): раньше строка пряталась в окне ЭТК выполненной операции и только у заданий по ПФ.
+const reworkOwed = { items: [{ serial_id: "s1", short: ".КБ1.3", number: "FRX.591К.3.КБ1.3", reason: "Скол изолятора", attempt: 1, project: "591К.3", item_index: "КБ1" }], box_rework: [] };
+it.each([["обычное задание", undefined], ["задание по ПФ", [{ position: 1, code: "OP-01" }]]])("shows owed rework above «Сейчас» by one read, the counter unchanged: %s", async (_kind, etk_ops) => {
+  const final = { ...task.operations[0], final: true, etk_ops } as ProductionOperation;
+  const done = { ...task, id: "70000000-0000-0000-0000-000000000009", operations: [{ ...final, id: "71000000-0000-0000-0000-000000000009", state: "выполнена" }] };
+  const spy = fitterFetch(task, (path) => {
+    if (path === "/api/production/my") return json({ tasks: [{ ...task, operations: [final] }, done] });
+    return path === "/api/production/qc/rework" ? json(reworkOwed) : null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  const block = await screen.findByRole("region", { name: "Доработка от ОТК" });
+  expect(within(block).getByRole("heading", { name: "На доработке · 1 шт" })).toBeInTheDocument();
+  expect(within(block).getByRole("button", { name: "Сдать после доработки FRX.591К.3.КБ1.3" })).toBeInTheDocument();
+  const now = screen.getByRole("region", { name: "Сейчас" });
+  expect(block.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText("к выполнению: 1")).toBeInTheDocument();
+  const reads = () => spy.mock.calls.map(([input]) => String(input)).filter((path) => path.includes("rework"));
+  expect(reads()).toEqual(["/api/production/qc/rework"]);
+  // Окно ЭТК открыто — второй раз доработка не показана и не спрошена.
+  fireEvent.click(within(now).getByRole("button", { name: /^(ЭТК|Инструкция)$/ }));
+  await screen.findByRole("dialog");
+  expect(screen.getAllByRole("button", { name: /Сдать после доработки/, hidden: true })).toHaveLength(1);
+  expect(reads()).toHaveLength(1);
+});
+
+it("shows no rework block when nothing is owed, and none in another employee's queue", async () => {
+  const spy = fitterFetch(task);
+  const { unmount } = render(<ProductionPage principal={fitter} mine />);
+  await screen.findByRole("region", { name: "Сейчас" });
+  await waitFor(() => expect(spy.mock.calls.some(([input]) => String(input) === "/api/production/qc/rework")).toBe(true));
+  expect(screen.queryByRole("region", { name: "Доработка от ОТК" })).toBeNull();
+  unmount();
+  vi.restoreAllMocks();
+  const asked: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/operators") return json({ operators: [{ id: "employee", name: "Петров", site: "ЦАР" }] });
+    if (path.includes("/my/execution")) return json({ session: null, boxes: [] });
+    if (path.startsWith("/api/production/my")) return json({ tasks: path.includes("operator_id") ? [task] : [], can_act: true });
+    if (path === "/api/production/qc/rework") { asked.push(path); return json(reworkOwed); }
+    return json({ items: [], units: [] });
+  });
+  render(<ProductionPage principal={{ ...fitter, permissions: { myops: "edit", production: "edit" } }} mine />);
+  fireEvent.change(await screen.findByRole("combobox", { name: "Сотрудник" }), { target: { value: "employee" } });
+  await screen.findByRole("region", { name: "Сейчас" });
+  expect(screen.queryByRole("region", { name: "Доработка от ОТК" })).toBeNull();
+  expect(asked).toEqual([]);
+});
 
 const readyBoxes = [
   { id: "74000000-0000-0000-0000-000000000011", number: "000011-1", quantity: "6", operation_position: 1, stage: "Разделка" },

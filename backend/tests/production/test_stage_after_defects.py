@@ -17,6 +17,7 @@ from app.modules.production.domain import (
 )
 from app.modules.production.execution import operation_quantity
 from app.modules.production.launchable import kit_stage_key, launched_quantity
+from app.modules.production.qc_pieces import BoxJournal
 from app.workflows.finished_goods import read_delivered
 from app.workflows.production_plan import _made_runs
 from tests.factories import Actor
@@ -98,7 +99,7 @@ def test_stage_after_a_defect_stage_finishes_on_what_it_can_get_and_the_task_clo
         kb = next(iter(read_delivered(uow, [stored]).values()))
     # «Из производства» / план: сдано 97 из 100, КБ не «Готово».
     assert (kb.delivered, kb.tasks[0].short) == (Decimal(97), 3)
-    assert _made_runs((stored,), (), frozenset(), {}) == set()
+    assert _made_runs((stored,), (), frozenset(), {}, BoxJournal()) == set()
 
     reopened = client.post(f"/api/production/tasks/{task['id']}/status",
                            json={"version": closed.json()["task"]["version"], "done": False})

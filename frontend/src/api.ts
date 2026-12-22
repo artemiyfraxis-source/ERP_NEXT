@@ -1754,7 +1754,11 @@ export interface QcPlan {
     mode: VswrControl["mode"]; every: number | null; total: number; measured: number; failed: number;
     max_vswr: number | null; norm_vswr_max: number | null; band_mhz: [number | null, number | null] | null;
     norm_status: "ok" | "undefined"; norm_reason: string;
-    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
+    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string;
+      /** «нужен новый замер после доработки»: замер изделия не в счёт, паспорта по нему нет; нет ключа — в счёт. */
+      vswr_gap?: string;
+      /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+      passport_available?: boolean }>;
   } | null;
   defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
@@ -1770,6 +1774,10 @@ export interface VswrSerialRow {
   /** Изделие входит в требуемые замеры (выборка 1 из N — первое и каждое N-е). */
   in_sample: boolean;
   latest: VswrMeasurement | null;
+  /** «нужен новый замер после доработки»: замер был до доработки — не в счёт; "" или нет ключа — в счёт. */
+  vswr_gap?: string;
+  /** Выдаст ли сервер паспорт изделия сейчас; нет ключа — паспорт не предлагаем. */
+  passport_available?: boolean;
 }
 export interface VswrTaskOverview {
   task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string; version?: number; status?: string };
@@ -1842,6 +1850,13 @@ export interface CableAssemblyPassport {
   inspected_at: string | null;
   /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
   certificate?: PassportCertificate | null;
+  /** Выдаётся ли паспорт (сервер: принято ОТК, действующий годный замер); false или нет ключа — лист не печатается. */
+  passport_available?: boolean;
+  /** Почему не выдаётся: ЭТК не прочитана, нет годного замера; `archived.reason` — у изделия с выданным раньше паспортом. */
+  etk_unread?: string;
+  withheld?: string | unknown[] | null;
+  refused?: unknown;
+  archived?: { reason?: string } | null;
   /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
   public_url?: string;
   /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
