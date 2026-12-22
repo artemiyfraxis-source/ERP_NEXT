@@ -557,6 +557,30 @@ def test_a_kit_sweep_the_judge_refused_was_a_connection(env, refusal):
     assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == once
 
 
+@pytest.mark.parametrize("refused", ["another piece", "the same piece", "a calibration"])
+def test_a_refused_capture_of_another_piece_takes_the_fixture_off_its_cable(env, refused):
+    """The fixture stays on the cable between two pieces — unless a piece without it was screwed on in between: refused, its «Снять»
+    left no trace, and the fixture passed for mounted (review of #1623). A refusal about the same piece changes nothing."""
+    view, networks = open_kit_session(env), fixture_networks()
+    fa = str(env["ids"]["fa"])
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    male = {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]}
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    start = ends(env)
+    body = {"another piece": {"standard_id": env["pieces"][("OPEN", "female")]}, "the same piece": male, "a calibration": {}}[refused]
+    path = "/steps/calibration" if refused == "a calibration" else "/characterization/captures"
+    post(env, session_path(view, path), {"version": 1, **body}, 409)   # from an old page
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]), male)
+    assert not view["session"]["error"], view["session"]["error"]
+    delta = {key: value - start[key] for key, value in ends(env).items() if value != start[key]}
+    if refused == "the same piece":
+        assert delta == {(fa, "B"): 1}
+    else:
+        cable1 = next(key for key in delta if key[0] != fa)
+        assert delta == {cable1: 1, (fa, "A"): 1, (fa, "B"): 1}
+
+
 @pytest.mark.parametrize("other", ["turned", "the other fixture"])
 def test_the_same_piece_through_another_fixture_is_another_connection(env, other):
     """Never sent; the operator turns the fixture, or takes the other one, and presses «Снять» on the same piece again."""

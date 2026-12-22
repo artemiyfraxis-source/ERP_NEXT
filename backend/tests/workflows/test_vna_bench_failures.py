@@ -971,6 +971,33 @@ def test_another_object_on_the_screen_takes_the_first_one_off_the_cables(env, fi
     assert api.PENDING_CONNECTION not in _untouched(env)[3]
 
 
+@pytest.mark.parametrize("refused", ["a check", "ports", "calibration"])
+@pytest.mark.parametrize("first", ["not read", "sweep hung", "sweep unsent"])
+def test_what_would_take_the_item_off_does_so_even_refused(env, first, refused):  # noqa: F811
+    """The control standard is on the cables, the check is refused (it has no reference curve); so are the adapter that is not in the
+    register and a calibration from an old page. The item after it is another connection."""
+    calibrate(env)
+    if first == "not read":
+        env["stub"].corrupt = 1
+    else:
+        fail(env, "capture", *((NOT_SENT, 3) if first == "sweep unsent" else (HUNG, 1)))
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    version = {"version": view["session"]["version"]}
+    if refused == "a check":
+        post(env, session_path(view, "/checks"), {**version, "kind": "weekly"}, 409)
+    elif refused == "ports":
+        post(env, session_path(view, "/ports"), {**version, "port1": str(uuid4())}, 404)
+    else:
+        post(env, session_path(view, "/steps/calibration"), {"version": 1}, 409)
+    assert state(env)["session"]["state"] == view["session"]["state"]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+
+
 @pytest.mark.parametrize("number", [None, "FRX.M.1"])
 def test_an_own_assembly_without_a_number_is_another_one_at_every_press(env, monkeypatch, number):  # noqa: F811
     """A batch of like assemblies: the sweep of the first is lost, the second is screwed on. Only «Повторить» or a number says it is the

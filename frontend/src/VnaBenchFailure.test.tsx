@@ -175,6 +175,37 @@ it("adapters put on before the loss are forgotten: the sweep went through those 
   expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
 });
 
+/* Проверка #1623: сервер узнаёт, что на кабелях теперь другое, из экрана выбранного (`/preview`), — потерянное после этого считается
+   снятым. Прибор был занят или план отказан — запрос всё равно уходит, когда прибор освободится. */
+it("another object chosen while the sweep is running: once it is lost, the server learns what is on the cables", async () => {
+  planned();
+  const command = { label: "развёртка", state: "running" as const, since: FROM };
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
+    expect(preview).not.toHaveBeenCalled();   // прибор занят
+    now = lost(si("СИ.035"), "СИ.035");
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+    await vi.advanceTimersByTimeAsync(3000);
+  } finally { vi.useRealTimers(); }
+  expect(preview).toHaveBeenCalledTimes(1);   // по разу на прочитанный план
+});
+
+it("another object whose plan is refused is on the cables all the same", async () => {
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...PLAN, refusal: { code: "no_norm", message: "Нормы КСВН нет" } });
+  const failed = lost(si("СИ.035"), "СИ.035");
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => failed);
+  show(failed);
+  await choose(si("СИ.009"));
+  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+});
+
 it("the page opened while the sweep was running: once it is lost, the item stands with the adapters of the step", async () => {
   planned();
   const item: VnaBenchSession["items"][number] = { id: "r1", version: 1, target: bare, plan: PLAN, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,

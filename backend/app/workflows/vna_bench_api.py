@@ -2199,8 +2199,8 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
         with factory() as uow:
             _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
         _expire(factory, now, session_id=session_id)
-        if again is not None:
-            _another_on_the_cables(factory, session_id, again)
+        if again is not None or disconnects:
+            _another_on_the_cables(factory, session_id, again or _never)
         try:
             with factory() as uow:
                 row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
@@ -2236,10 +2236,16 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                 state = _state(uow, principal, now, row=row)
                 uow.commit()
                 return state
-        except Refusal as refusal:
-            if leaving and refusal.code == "chain_changed":
+        except Exception as refusal:   # refused, whatever it was: nothing has been queued
+            if leaving and getattr(refusal, "code", "") == "chain_changed":
                 _leave_the_old_chain(factory, session_id, now)
+            if again is not None or disconnects:
+                _nothing_is_mounted(factory, session_id, again or _never)
             raise
+
+
+def _never(_row, _item) -> bool:
+    return False   # an ACM, the measure of a check, another adapter: not the object that was on the cables
 
 
 def _leave_the_old_chain(factory, session_id, now) -> None:
@@ -3138,6 +3144,22 @@ def _another_on_the_cables(factory, session_id, again) -> None:
         if (kept or lost) is None or again(row, (kept or lost).item) or lost is not None and _is_over(row, lost):
             return
         row.snapshot = _with_pending(row.snapshot, lost and lost._replace(item=None))
+        uow.commit()
+
+
+def _nothing_is_mounted(factory, session_id, again) -> None:
+    """«Характеристика мер»: a refused «Снять» for another subject (a refused calibration too) — what the last one had left on the
+    cables is not known to be there any more, and nothing says what is. The next connection counts every joint of its own; a write
+    of its own, the refusal has taken back the rest."""
+    with factory() as uow:
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        characterization = row.snapshot.get("characterization") or {}
+        last = next((item for s in reversed(row.steps) if (item := s.get("item") or {}).get("kind") == "kit_characterization"), None)
+        if not characterization.get("mounted") or last is not None and again(row, last):
+            return
+        repository.lock(row)
+        row.snapshot = {**row.snapshot, "characterization": {**row.snapshot["characterization"], "mounted": None}}
         uow.commit()
 
 
