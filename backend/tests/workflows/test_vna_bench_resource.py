@@ -399,7 +399,7 @@ def test_a_si_fixture_is_judged_again_before_a_repeat_connection(env):  # noqa: 
     before, version = stored(env), state(env)["session"]["version"]
     refused = post(env, path, {"version": version}, 409)["detail"]
     assert refused == worn_out("СИ.061: ресурс исчерпан: 5 из 5")
-    assert only_worn(env, before)
+    assert only_worn(env, before, ends=1)
 
 
 def test_an_exhausted_adapter_stays_measurable_as_the_item_and_as_the_partner_of_a_pair(env):  # noqa: F811
@@ -568,7 +568,7 @@ def test_an_uncorrected_kb_adapter_is_judged_too_and_a_repeat_judges_again(env, 
     item, before = view["session"]["items"][0], stored(env)
     refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
     assert refused["detail"] == worn_out("СИ.020: ресурс исчерпан: 3000 из 3000")
-    assert only_worn(env, before)
+    assert only_worn(env, before, ends=1)
 
 
 # ---- «Характеристика мер» --------------------------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 //     («…::op:insTermA1::A») — концы связей несут его строкой «А1» / «В12» (кириллица; латиница читается так же);
 //  3. только артикул колодки и сторона (старые документы) — однозначно, лишь когда в связях с этим артикулом один разъём;
 //     несколько — «не определён», и экран показывает концы каждого разъёма со своим именем, а не слитый список.
+import { etkConnectorShown, etkEndKeyName, etkEndLetter } from "./etkEndLetter";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -19,10 +20,10 @@ const SERVICE = /всего концов|провод\s+\d+,\s*жила\s+\d+/i;
 const HASH_TAIL = /\s*·\s*№\s*[0-9a-f]{8,}\s*$/i;
 
 /** Поле `connector` операции, когда это имя разъёма или места («X1», «разделка»): хвост «· № 5ca1…», перечень концов сборщика и
- *  голый номер — не имя (пусто). */
+ *  голый номер — не имя (пусто). Буква конца — документа операции (etkConnectorShown); ключ операции строят из самого поля. */
 export function etkConnectorText(operation: Row): string {
   const text = str(operation.connector).trim().replace(HASH_TAIL, "").trim();
-  return !text || /^\d+$/.test(text) || SERVICE.test(text) ? "" : text;
+  return !text || /^\d+$/.test(text) || SERVICE.test(text) ? "" : etkConnectorShown(operation, text);
 }
 
 /** Ключ конца генератора «А1» / «В12» из строки «А1», «A1», «b3»; не ключ (сторона «A», пусто, объект) — "". */
@@ -53,7 +54,7 @@ export type EtkTwins = ReadonlyMap<string, ReadonlyMap<string, string>>;
  *  на нескольких разъёмах документа) ещё и место («SHR-04 (сторона В):1», при двух на одной стороне — «(В2)»): одинаковые
  *  колодки не читаются одной. Корпус, свободный конец — словом; сросток — его именем строкой (у физической схемы `end` —
  *  объект, тогда обозначение сростка). */
-export function etkEndName(end: Row, twins: EtkTwins = new Map()): string {
+export function etkEndName(end: Row, twins: EtkTwins = new Map(), source?: unknown): string {
   if (end.case === true) return "корпус";
   const kind = str(end.kind);
   if (kind === "free") return "свободный конец";
@@ -63,7 +64,8 @@ export function etkEndName(end: Row, twins: EtkTwins = new Map()): string {
   const key = etkEndKey(end.end);
   const conn = str(end.conn).trim();
   const where = twins.get(conn)?.get(endIdentity(end)) ?? "";
-  const name = label || (conn ? `${conn}${where ? ` (${where})` : ""}` : key || (typeof end.end === "string" ? end.end.trim() : ""));
+  // Ключ генератора без обозначения — имя буквой документа (`source`, etkEndKeyName); сам ключ не меняется.
+  const name = label || (conn ? `${conn}${where ? ` (${where})` : ""}` : etkEndKeyName(source, key) || (typeof end.end === "string" ? end.end.trim() : ""));
   return `${name}${pin ? `:${pin}` : ""}`;
 }
 
@@ -92,7 +94,8 @@ export function etkTwinArticles(document: Row | null | undefined): Map<string, M
     ids.forEach((key, id) => {
       if (!key) return;
       const sameSide = [...ids.values()].filter((other) => other && other[0] === key[0]).length;
-      names.set(id, sameSide === 1 ? `сторона ${key[0]}` : /\d/.test(key) ? key : "");
+      // Ключ «А1/В1» — идентификатор генератора, не подпись: буква стороны — `etkEndLetter` документа.
+      names.set(id, sameSide === 1 ? `сторона ${etkEndLetter(document, key[0] === "В" ? "B" : "A")}` : /\d/.test(key) ? etkEndKeyName(document, key) : "");
     });
     out.set(conn, names);
   });
@@ -119,7 +122,7 @@ export function etkOperationEndpoint(document: Row | null | undefined, operation
   const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
   const ends = list(obj(document).connections).flatMap((item) => [obj(item.from), obj(item.to)]);
   const ofArticle = (end: Row) => Boolean(article) && str(end.conn).trim() === article;
-  const nameOf = (end: Row) => str(end.label).trim() || etkEndKey(end.end) || str(end.conn).trim();
+  const nameOf = (end: Row) => str(end.label).trim() || etkEndKeyName(document, etkEndKey(end.end)) || str(end.conn).trim();
   const labelOf = (mine: Row[]) => {
     const labels = new Set(mine.map((end) => str(end.label).trim()));
     return labels.size === 1 ? [...labels][0] : "";

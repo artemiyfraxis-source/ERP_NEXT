@@ -25,7 +25,8 @@ export const TUT_LONG_CODE_ = "INS_TUT_long";
 export const lengthUsable_ = (len: string) => /^\d+(?:[.,]\d+)?$/.test(len.trim()) && parseFloat(len.trim().replace(",", ".")) > 0;
 /** Длинная карта без пригодной длины — время «не задано» (считать не от чего), не плоские 25 с. */
 export const longNoNorm_ = (card: string, len: string): { noNorm?: true } => (card === TUT_LONG_CODE_ && !lengthUsable_(len) ? { noNorm: true } : {});
-export const LACE_ENDS_: Array<[LaceEnd, string]> = [["both", "Оба конца трубки ствола"], ["one", "Один конец трубки ствола"], ["sideA", "Конец трубки со стороны А"], ["sideB", "Конец трубки со стороны В"], ["kd", "По чертежу"]];
+/** Выбор «Где бандаж» на форме; `endB` — буква стороны В по правилам карты («Б» — правила 7). */
+export const laceEnds_ = (endB = "В"): Array<[LaceEnd, string]> => [["both", "Оба конца трубки ствола"], ["one", "Один конец трубки ствола"], ["sideA", "Конец трубки со стороны А"], ["sideB", `Конец трубки со стороны ${endB}`], ["kd", "По чертежу"]];
 /** Бандаж по умолчанию (владелец/заказчик не указал места): оба конца трубки ствола, без ТУТ поверх. */
 export const laceDefault_ = (): LaceState => ({ on: true, places: "", end: "both", dist: "", thread: "", tut: "", tutLen: "" });
 
@@ -84,12 +85,12 @@ export type SleeveWords = { on: (kind: SleeveKind, art: string) => string; art: 
 
 const mm_ = (len: string) => (len ? `${len.replace(".", ",")} мм` : "? мм");
 
-/** Где бандаж — словами листа ЭТК (`end` операции lace). */
-export function laceEndText_(lace: LaceState, trunks: TrunkSleeve[], words: SleeveWords, sides?: { A: string; B: string }): string {
+/** Где бандаж — словами листа ЭТК (`end` операции lace); `endB` — буква стороны В («Б» — правила 7). */
+export function laceEndText_(lace: LaceState, trunks: TrunkSleeve[], words: SleeveWords, sides?: { A: string; B: string }, endB = "В"): string {
   if (lace.end === "kd" || !trunks.length) return "по чертежу";
   const tube = trunks.map((t) => words.art(t.kind, artOf_(t.comp))).join(", ");
   if (lace.end === "sideA" || lace.end === "sideB") {
-    const side = lace.end === "sideA" ? "А" : "В", list = sides?.[lace.end === "sideA" ? "A" : "B"] || "";
+    const side = lace.end === "sideA" ? "А" : endB, list = sides?.[lace.end === "sideA" ? "A" : "B"] || "";
     return `конец трубки ${tube} на стволе со стороны ${side}${list ? ` (${list})` : ""}`;
   }
   return `${lace.end === "both" ? "оба конца" : "один конец"} трубки ${tube} на стволе`;
@@ -100,7 +101,7 @@ export type TrunkSheet = { sides: { A: string; B: string } };
 
 /** Операции изделия: надеть рукава ствола → бандаж (с ТУТ поверх и её усадкой, если задана). Ставятся после трубок изделия,
  *  до монтажа разъёмов стороны В (ветви стороны А уже собраны в свои ПФ со своими трубками). */
-export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], words: SleeveWords, coverUsedMm = 0, sheet: TrunkSheet | null = null): OpSpec[] {
+export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], words: SleeveWords, coverUsedMm = 0, sheet: TrunkSheet | null = null, endB = "В"): OpSpec[] {
   const out: OpSpec[] = trunks.map((t, i) => ({
     // Норма INS_TUT — на короткий отрезок на проводе, не на трубку по всему стволу: время не берётся, его ставит технолог.
     // INS_TUT_long (правила 4) считает время от длины трубки сама.
@@ -113,7 +114,7 @@ export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: 
   const places = lacePlaces_(lace);
   const thread = laceThread_(comps, lace).comp;
   const tut = laceTut_(comps, lace).comp;
-  const end = laceEndText_(lace, trunks, words, sheet?.sides);
+  const end = laceEndText_(lace, trunks, words, sheet?.sides, endB);
   const dist = parseDecimal_(lace.dist) > 0 ? String(parseDecimal_(lace.dist)) : "";
   out.push({
     type: "lace", opKey: "lace", tmplHint: LACE_CODE_, cat: "Монтаж", places: Math.max(1, places), laceEnd: end,

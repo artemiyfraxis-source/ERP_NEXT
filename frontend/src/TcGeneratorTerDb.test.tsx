@@ -69,7 +69,7 @@ const norms = (end: string) => within(screen.getByLabelText(`Нормы терм
 it("«Записать в БД» пишет L− в БД.ТЕР, оставляет его в поле и вычитает с обоих концов из 350 от краёв разъёмов", async () => {
   const { patches } = mockApi(true);
   await openOuter350();
-  expect(screen.getByText(/Нет L− в БД\.ТЕР: А1 \(500798000\), В1 \(500798000\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Нет L− в БД\.ТЕР: А1 \(500798000\), Б1 \(500798000\)/)).toBeInTheDocument();
 
   fireEvent.change(norms("А1").getByLabelText("L−"), { target: { value: "3" } });
   fireEvent.click(norms("А1").getByRole("button", { name: "Записать в БД" }));
@@ -84,7 +84,7 @@ it("«Записать в БД» пишет L− в БД.ТЕР, оставля�
   expect(screen.getByRole("radio", { name: /От краёв разъёмов/ })).toHaveAttribute("aria-checked", "true");
   // 350 от края до края − L− 3 у А − L− 3 у В.
   expect(screen.getByText("344 мм")).toBeInTheDocument();
-  expect(screen.getByText(/350 − 6 мм \[L− ст\.А: 3, L− ст\.В: 3\]/)).toBeInTheDocument();
+  expect(screen.getByText(/350 − 6 мм \[L− ст\.А: 3, L− ст\.Б: 3\]/)).toBeInTheDocument();
   expect(screen.queryByText(/Нет L− в БД\.ТЕР/)).toBeNull();
 });
 

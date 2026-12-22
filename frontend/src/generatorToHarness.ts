@@ -19,7 +19,7 @@
 import { wireColorKnown, type ConnectorHousing } from "./connectorArt";
 import { hasTopView } from "./connectorTopView";
 import { housingFace } from "./harness/editor/housing-face";
-import { endJoined, JACKET_STRIP_MM_, makeGen, parseDecimal_, sideRu_, spliceStripMm, tailStripMm, type GenData, type GenState, type Side } from "./tcGenLogic";
+import { endJoined, JACKET_STRIP_MM_, makeGen, parseDecimal_, spliceStripMm, tailStripMm, type GenData, type GenState, type Side } from "./tcGenLogic";
 import { spliceLabel, spliceOf } from "./tcGenSplices";
 import { markSpecs } from "./tcGenMarks";
 import { coreColor, SHIELD_COLOR, wireSectionOf } from "./pinoutCheck";
@@ -205,7 +205,7 @@ export function planFromGenerator(D: GenData, S: GenState): GeneratorDrawingPlan
     const label = gen.isComplex_() ? (ep.label || "").trim() : "";
     const term = ep.method === "crimp" && ep.termId ? gen.getCompById(ep.termId) : null;
     const record = term ? gen.findTerRecord_(term.art || term.name) : null;
-    if (term && !record) warnings.push(`${sideRu_(ep.side)}${gen.endpointOrdinal_(ep)}: терминала «${term.art || term.name}» нет в БД.ТЕР — в таблице контактов он не указан.`);
+    if (term && !record) warnings.push(`${gen.endName_(ep)}: терминала «${term.art || term.name}» нет в БД.ТЕР — в таблице контактов он не указан.`);
     const tut = ep.method === "solder" && !ep.tutOff ? { tutLengthMm: positive(ep.tutLen) } : {};
     const designation = label || `XS${index + 1}`;
     const sh = ep.side === "A" ? gen.shrinkOf_(ep) : null;

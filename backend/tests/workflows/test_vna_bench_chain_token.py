@@ -91,21 +91,21 @@ def stored(env):  # noqa: F811
                   for table in (InstrumentMatingRow, VnaBenchItemRow, AuditEventRow)))
 
 
-def only_worn(env, before) -> bool:  # noqa: F811
-    """A refused press has left nothing but the wear of the two cable ends: the object was on them and comes off (`_book_refused`) —
-    once for the same object."""
+def only_worn(env, before, ends=2) -> bool:  # noqa: F811
+    """A refused press has left nothing but the wear of the cable ends: the object was on them and comes off (`_book_refused`) — once
+    for the same object. `ends` is 1 for a repeated connection through an adapter: the adapter stays on its cable, as in an accepted one."""
     now, note = stored(env), api.REFUSED_BOOKED
     bare = lambda snapshot: {k: v for k, v in snapshot.items() if k != note}  # noqa: E731
     assert now[:3] == before[:3] and now[5] == before[5] and bare(now[3]) == bare(before[3])
-    assert now[4] - before[4] == (0 if now[3][note] == before[3].get(note) else 2)
+    assert now[4] - before[4] == (0 if now[3][note] == before[3].get(note) else ends)
     return True
 
 
-def refused(env, before, answer):  # noqa: F811
+def refused(env, before, answer, ends=2):  # noqa: F811
     """The refusal in the envelope of every bench refusal; nothing for the agent."""
     assert set(answer) == {"detail"} and set(answer["detail"]) == {"code", "message"}
     assert answer["detail"]["code"] == "chain_changed"
-    assert only_worn(env, before) and env["stub"].poll() is None
+    assert only_worn(env, before, ends) and env["stub"].poll() is None
     return answer["detail"]["message"]
 
 
@@ -210,7 +210,7 @@ def test_a_si_fixture_with_a_new_file_refuses_the_start_and_the_repeat(env):  # 
     item = view["session"]["items"][0]
     path = session_path(view, f"/items/{item['id']}/connections")
     message = refused(env, stored(env), post(env, path, {"version": view["session"]["version"],
-                                                         "chain_token": plan["chain_token"]}, 409))
+                                                         "chain_token": plan["chain_token"]}, 409), ends=1)
     assert message == CHANGED.format("порт 2: СИ.061 → СИ.061 с другим файлом замера")
     post(env, path, {"version": view["session"]["version"], "chain_token": fresh})
     env["stub"].drive()
@@ -519,6 +519,24 @@ def test_an_assembly_refused_for_its_adapter_was_connected_through_it(bench):  #
     assert matings(bench, cable) == start + 2
 
 
+@pytest.mark.parametrize("number", ["FRX.M.1", None])
+def test_a_lost_sweep_that_used_the_adapter_up_is_one_joint_for_the_refused_press(bench, number):  # noqa: F811
+    """The sweep hangs on the last mating of the adapter; pressed again with the old plan — «замените переход». The lost connection is
+    counted for good, and the refused press was about the very same one; an assembly without a number may be the next of the batch."""
+    y, target, ends = UUID(bench["adapters"]["Y"]), {**TARGET, "factory_number": number}, [bench["ids"][k] for k in ("cable1", "cable2")]
+    _sma_mm(bench, "ВО.055")   # the plan takes it instead
+    worn_to(bench, y, 499)
+    token = shown(bench, target)["chain_token"]
+    start = [matings(bench, cable) for cable in ends]
+    press(bench, target, token)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    assert press(bench, target, token, expect=409)["detail"]["code"] == "chain_changed"
+    assert [matings(bench, cable) - count for cable, count in zip(ends, start)] == ([1, 1] if number else [2, 2])
+    assert matings(bench, y) == 499 + 2   # both its ends, for the lost connection
+
+
 def test_a_session_where_nothing_was_used_up_keeps_its_steps_as_they_were(bench):  # noqa: F811
     """The mark is written only when a used-up adapter was replaced: any other preview stores what it stored."""
     look(bench, TARGET)
@@ -562,7 +580,7 @@ def test_a_kb_adapter_that_loses_its_correction_refuses_the_start_and_the_new_pl
     view = state(env)
     path = session_path(view, f"/items/{item['id']}/connections")
     message = refused(env, stored(env), post(env, path, {"version": view["session"]["version"],
-                                                         "chain_token": plan["chain_token"]}, 409))
+                                                         "chain_token": plan["chain_token"]}, 409), ends=1)
     assert message == CHANGED.format("порт 1: СИ.020 → СИ.020 без поправки")
     post(env, path, {"version": view["session"]["version"], "chain_token": again["chain_token"]})
 

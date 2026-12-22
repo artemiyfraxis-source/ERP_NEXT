@@ -251,7 +251,7 @@ def test_a_wrong_adapter_on_the_side_keeps_its_own_refusal_and_the_stand_says_wh
     stand = owners_bench(env, measured=(True, False))
     straight_ = adapter(env, "ВО.048", (port("SMA"), port("SMA", male=False)), "mil-55339-55", measured=True)
     found = shown(env, {**stand.target, "right": [dict(instrument_id=straight_)]})
-    assert refusal(found) == ("invalid", "ВО.048 не стыкуется с ВО.311 — проверьте порядок или «сторона 2 к ВАЦ»")
+    assert refusal(found) == ("not_mating", "ВО.048 не стыкуется с ВО.311 — проверьте порядок или «сторона 2 к ВАЦ»")
     assert found["stand"]["can_build"] is False and found["stand"]["reason"] == (
         "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.048, SMA вилка) — поставьте переход SMA розетка – TNC "
         "розетка (ВО.041)")

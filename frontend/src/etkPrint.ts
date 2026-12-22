@@ -219,7 +219,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
   const linkSvg = linkScheme ? etkLinkSchemeMarkup(linkScheme) : "";
   const physical = etkPhysicalConfig(document);
   // Схема связей перечисляет каждый провод в таблицах разъёмов — прежние схема жгута и таблица соединений её не повторяют.
-  const harness = linkSvg || physical ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, harnessPinsOf(operations));
+  const harness = linkSvg || physical ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, harnessPinsOf(operations), document);
   const connections = linkSvg && !physical ? [] : etkDocumentConnectionRows(document);
   const tubes = etkTubePlacementRows(document);
   // Дата текущей ревизии (как на экране): из журнала, нет записи — обновление карты выданной ЭТК.
@@ -272,7 +272,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     const components = numbered(rows(operation.components), (item) => [
       text(item.art) + (item.kd ? ` (по КД: ${text(item.kd)}, аналог)` : ""),
       // Обжимаемый контакт: под наименованием — спецификация обжима своего конца (как на экране).
-      [text(item.name), ...etkContactSpecs(object(operation.fields), item.art)].filter(Boolean).join("\n"), text(item.grn),
+      [text(item.name), ...etkContactSpecs(object(operation.fields), item.art, operation)].filter(Boolean).join("\n"), text(item.grn),
       text(item.norm), "", unitLabel(text(item.unit)), etkPartSource(item),
     ]);
     // «Что взять»: полуфабрикат — то же название, что в «Результате» прошлой операции, и откуда его брать.
