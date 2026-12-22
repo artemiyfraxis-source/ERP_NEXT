@@ -126,6 +126,7 @@ def count_pieces(pieces: Iterable[RejectedPiece]) -> dict[UUID, BoxRejectCounts]
 
 class PieceRepository(Protocol):
     def rejected_pieces(self, task_ids: Sequence[UUID]) -> list[RejectedPiece]: ...
+    def owed_task_ids(self) -> set[UUID]: ...
 
 
 def box_reject_counts(uow, task_ids: Sequence[UUID]) -> dict[UUID, BoxRejectCounts]:
@@ -133,6 +134,23 @@ def box_reject_counts(uow, task_ids: Sequence[UUID]) -> dict[UUID, BoxRejectCoun
     коробок строки нет."""
     ids = list(dict.fromkeys(task_ids))
     return count_pieces(uow.qc.rejected_pieces(ids)) if ids else {}
+
+
+BOX_REJECT_REFUSALS = {
+    "pending": "Брак записан приёмкой коробки ОТК и ждёт решения — решение принимается по коробке, а не по изделию",
+    "rework": "Изделие на доработке по браку коробки — решение принимается по коробке",
+    "rechecking": "Изделие сдано после доработки по браку коробки — решение принимается по коробке",
+    "use_as_is": "По браку коробки решено «Использовать как есть» — решение принимается по коробке",
+}
+SCRAPPED_BY_BOX = ("Брак записан приёмкой коробки ОТК: решения ОТК по изделию нет, решать по нему нечего — "
+                   "изделие уже списано коробкой")
+
+
+def box_reject_refusal(uow, serial) -> str:
+    """Отказ решать по изделию, забракованному коробкой, — словами его состояния в журнале брака (одним запросом)."""
+    pieces = [piece for piece in uow.qc.rejected_pieces([serial.task_id]) if piece.serial_id == serial.id]
+    state = next((piece_state(piece) for piece in pieces if piece.open), None)
+    return BOX_REJECT_REFUSALS.get(state or "", SCRAPPED_BY_BOX)
 
 
 # --- «Списать остаток доработки» -------------------------------------------------------------------------------------
@@ -189,7 +207,8 @@ def scrap_box_rework_rest(command: ScrapBoxReworkRestCommand, uow) -> int:
             occurred_at=command.now, details={
                 "defect_number": inspection.defect_number, "box": box.code or box.number, "scrapped": len(rest),
                 "serial_ids": [str(value) for value in serial_ids], "reason": reason,
-                "before": {"disposition": decision.disposition.value, "act_reference": decision.act_reference},
+                # Плоско, не объектом: журнал действий показывает ключи с подписью (`auditLabels.ts`).
+                "before_disposition": decision.disposition.value, "before_act_reference": decision.act_reference,
             }))
         uow.commit()
         return len(rest)

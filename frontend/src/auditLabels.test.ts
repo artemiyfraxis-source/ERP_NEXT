@@ -208,3 +208,14 @@ it("reads the reference value correction from a maintenance script", () => {
   expect(auditDetails({ record_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", tab: "ter", article: "0436450200", field: "terMaxWire", old: "0.5", new: "0.35", reason: "Каталог Molex, стр. 12" }, "references.tech_record_value_corrected"))
     .toBe("артикул: 0436450200 · поле: terMaxWire · было: 0,5 → стало: 0,35 · источник: Каталог Molex, стр. 12");
 });
+
+it("reads «Списать остаток доработки» of a box reject with every detail labelled", () => {
+  expect(auditEventName("production.qc_rework_rest_scrapped")).toBe("Остаток доработки брака коробки ОТК списан");
+  expect(auditDetails({
+    defect_number: "Б-000012-3", box: "712К.2·КБ1·221226·07·3", scrapped: 2,
+    serial_ids: ["15e010b2-8450-4147-adc7-afc26e99b98b"], reason: "Оплавлен диэлектрик",
+    before_disposition: "Доработка", before_act_reference: "Акт 21.12-1",
+  }, "production.qc_rework_rest_scrapped")).toBe(
+    "брак №: Б-000012-3 · коробка: 712К.2·КБ1·221226·07·3 · списано, шт: 2 · причина: Оплавлен диэлектрик · "
+    + "решение было: Доработка · акт был: Акт 21.12-1");
+});

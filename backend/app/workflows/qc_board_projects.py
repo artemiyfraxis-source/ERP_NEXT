@@ -243,15 +243,19 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     """`projects`, `today`, `batch_history` доски. `tasks`/`per_task`/`shipped` — уже прочитанное доской (без повторных
     запросов); недостающее дочитывается одним проходом: приёмки коробок (2 запроса), остальные задания проектов
     (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос),
-    брак коробок поштучно (`qc_pieces.box_reject_counts`, 1 запрос на 500 заданий).
-    Проекты отбираются до свёртки: в доске остаются проекты, где есть задание доски или приёмка коробки за окно `since`;
+    брак коробок поштучно (`qc_pieces.box_reject_counts`, 1 запрос на 500 заданий) и задания с должным по нему (1 запрос).
+    Проекты отбираются до свёртки: в доске остаются проекты, где есть задание доски, приёмка коробки за окно `since` или
+    брак коробки, ждущий решения или на доработке;
     сестёр читаем только им (`keep_project` потом убирает из них те, где ОТК нечего делать)."""
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
     with factory() as uow:
         loaded.recent = uow.qc.box_inspections(since=since)
         # Брак цеха, ждущий решения: проект остаётся на доске, пока решения нет (Q11).
         loaded.shop = dict(uow.defects.pending_by_task())
-        missing = ({item.task_id for item in loaded.recent} | set(loaded.shop)) - set(loaded.tasks)
+        # Брак коробки, по которому ОТК ещё должен (ждёт решения или на доработке, 0269): проект на доске, пока штуки
+        # не вернулись и не списаны, — и после окна `since` (одним запросом).
+        owed = uow.qc.owed_task_ids()
+        missing = ({item.task_id for item in loaded.recent} | set(loaded.shop) | owed) - set(loaded.tasks)
         loaded.tasks.update(uow.production.get_many(list(missing)))
         seed = set(loaded.tasks)
         wanted = {normalize_project_number(task.project) for task in loaded.tasks.values()}

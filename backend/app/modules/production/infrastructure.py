@@ -3312,6 +3312,19 @@ class SqlAlchemyQcRepository:
             found += self._pieces(ProductionBoxRow.task_id.in_(ids[start:start + 500]))
         return found
 
+    def owed_task_ids(self) -> set[UUID]:
+        """Задания, которым ОТК ещё должен по браку коробки: открытая строка журнала без решения или с «Доработкой»
+        (одним запросом). «Как есть» до шага T2 считается выбывшим — его здесь нет."""
+        return set(self.session.scalars(
+            select(ProductionBoxRow.task_id).distinct()
+            .join(ProductionQcInspectionRow, ProductionQcInspectionRow.box_id == ProductionBoxRow.id)
+            .join(ProductionQcRejectedPieceRow,
+                  ProductionQcRejectedPieceRow.inspection_id == ProductionQcInspectionRow.id)
+            .outerjoin(ProductionQcDecisionRow, ProductionQcDecisionRow.inspection_id == ProductionQcInspectionRow.id)
+            .where(ProductionQcRejectedPieceRow.outcome.is_(None),
+                   or_(ProductionQcDecisionRow.id.is_(None),
+                       ProductionQcDecisionRow.disposition == DefectDisposition.REWORK.value))))
+
     def rejected_pieces_of(self, inspection_id: UUID) -> list[RejectedPiece]:
         return self._pieces(ProductionQcRejectedPieceRow.inspection_id == inspection_id)
 

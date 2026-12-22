@@ -2,6 +2,7 @@
 приёмкой коробки, «Списание» их закрывает, «Доработка» — нет (КБ не готов), «Списать остаток доработки» закрывает
 остаток; доска, карточка проекта и правила базы держат одно и то же."""
 
+import re
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -17,6 +18,8 @@ from app.modules.production.infrastructure import (
     ProductionSerialRow,
 )
 from app.modules.production.qc_pieces import (
+    BOX_REJECT_REFUSALS,
+    SCRAPPED_BY_BOX,
     BoxRejectCounts,
     PieceOutcome,
     RejectedPiece,
@@ -37,8 +40,17 @@ from tests.production.test_qc_board_projects import (  # noqa: F401
     _task,
     file_api,
 )
-from tests.production.test_qc_items import QUALITY, _board, _hand
-from tests.workflows.test_coax_vswr_api import NOW, _as
+from tests.production.test_qc_items import (
+    QUALITY,
+    _board,
+    _caliper,
+    _coax_task,
+    _decide,
+    _hand,
+    _items,
+    _pass_manual_checks,
+)
+from tests.workflows.test_coax_vswr_api import BAD, NOW, _as, _body, _instrument
 
 MASTER = {"production": "edit"}
 
@@ -154,7 +166,9 @@ def test_rework_is_not_a_write_off_until_the_rest_is_scrapped(production_api):  
         (event,) = uow.session.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == "production.qc_rework_rest_scrapped"))
         assert event.aggregate_id == UUID(inspection) and event.details["scrapped"] == 2
-        assert event.details["before"] == {"disposition": "Доработка", "act_reference": "Акт 21.12-1"}
+        assert (event.details["before_disposition"], event.details["before_act_reference"]) == ("Доработка",
+                                                                                                 "Акт 21.12-1")
+        assert event.details["box"] and "before" not in event.details
     kb = _kb(_project(_board(client), "720К.3"), "КБ1")
     assert (kb["counts"]["rework"], kb["counts"]["scrapped"], kb["done"]) == (0, 2, True)
     assert _card_defects(task) == 2
@@ -218,10 +232,144 @@ def test_an_items_mode_kb_counts_its_box_rejects_from_the_journal(production_api
     kb = _kb(_project(_board(client), "720К.7"), "КБ1")
     assert kb["batch"] is False
     assert (kb["counts"]["rejected"], kb["counts"]["idle"]) == (2, 1)
-    _as(MASTER, name="Мастер")
+    serial = sorted(_defect_serials(task), key=str)[0]
+
+    def refusal() -> str:
+        _as(MASTER, name="Мастер")
+        response = client.post(f"/api/production/qc/items/{serial}/disposition",
+                               json={"version": 1, "disposition": "Списание", "act_reference": "Акт 1"})
+        assert response.status_code == 422, response.text
+        return response.json()["detail"]
+
+    # Решение по изделию, забракованному коробкой, — по коробке; отказ называет состояние изделия (ревью #1564).
+    assert refusal() == BOX_REJECT_REFUSALS["pending"]
     _decide_box(client, inspection, "Доработка")
     kb = _kb(_project(_board(client), "720К.7"), "КБ1")
     assert (kb["counts"]["rework"], kb["counts"]["rejected"], kb["counts"]["scrapped"]) == (2, 0, 0)
+    assert refusal() == "Изделие на доработке по браку коробки — решение принимается по коробке"
+    assert _scrap_rest(client, inspection, 2).status_code == 200
+    assert refusal() == SCRAPPED_BY_BOX and "уже списано коробкой" in SCRAPPED_BY_BOX
+
+
+def test_a_kb_owed_by_a_box_reject_stays_on_the_board_after_the_recent_window(file_api):  # noqa: F811
+    """Ревью #1564 п. 1: приёмка старше ACCEPTED_DAYS, «Доработка» (и брак без решения) — проект всё ещё в «Проектах в
+    ОТК» со штуками; списан остаток — проект уходит, как любой закрытый."""
+    from app.shared.clock import moscow_now
+    from app.workflows.qc_items_api import ACCEPTED_DAYS
+
+    client, _ = file_api
+    rework = _task(client, "723К.1", "КБ1", quantity=4, vswr="none")
+    inspection = _reject_box(client, rework, 3, 1)
+    _as(MASTER, name="Мастер")
+    _decide_box(client, inspection, "Доработка")
+    undecided = _task(client, "723К.2", "КБ1", quantity=2, vswr="none")
+    box = _hand(undecided, 2, minutes=3)
+    _as(QUALITY)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 1, "rejected": 1, "defect_character": "4.1.1 Длина провода",
+        "defect_description": "короче", "instrument_ids": []}).status_code == 200
+    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(days=ACCEPTED_DAYS + 1)
+    _as(QUALITY)
+    board = _board(client)
+    assert board["batch_history"] == []   # приёмки вне окна
+    project = _project(board, "723К.1")
+    kb = _kb(project, "КБ1")
+    assert (project["active"], kb["counts"]["rework"], kb["counts"]["accepted"], kb["done"]) == (True, 1, 3, False)
+    assert _kb(_project(board, "723К.2"), "КБ1")["counts"]["rejected"] == 1
+    _as(MASTER, name="Мастер")
+    assert _scrap_rest(client, inspection, 1).status_code == 200
+    _as(QUALITY)
+    assert "723К.1" not in {item["project"] for item in _board(client)["projects"]}
+
+
+@pytest.mark.parametrize("race", ["row closed", "act amended"])
+def test_scrapping_the_rest_refuses_what_changed_after_it_was_read(production_api, monkeypatch, race):  # noqa: F811
+    """Ревью #1564: обе проверки «Списать остаток» на запись — строка закрыта или акт дописан другим после чтения
+    (на PostgreSQL READ COMMITTED UPDATE видит чужой коммит). Здесь «другой» пишет в той же транзакции сразу после
+    чтения: отказ 409, откат — ни строк, ни акта не тронуто."""
+    from app.modules.production.infrastructure import SqlAlchemyQcRepository
+
+    client, _ = production_api
+    task = _task(client, "724К.1", "КБ1", quantity=3, vswr="none")
+    inspection = _reject_box(client, task, 1, 2)
+    _as(MASTER, name="Мастер")
+    _decide_box(client, inspection, "Доработка")
+    if race == "row closed":
+        original = SqlAlchemyQcRepository.rejected_pieces_of
+
+        def read_then_other_closes(self, inspection_id):
+            found = original(self, inspection_id)
+            self.session.execute(update(ProductionQcRejectedPieceRow).where(
+                ProductionQcRejectedPieceRow.inspection_id == inspection_id,
+                ProductionQcRejectedPieceRow.serial_id == found[0].serial_id,
+            ).values(outcome="scrapped", closed_at=NOW, closed_by="Другой"))
+            return found
+
+        monkeypatch.setattr(SqlAlchemyQcRepository, "rejected_pieces_of", read_then_other_closes)
+        detail = "Остаток доработки изменился — обновите страницу"
+    else:
+        original = SqlAlchemyQcRepository.decision_for
+
+        def read_then_other_amends(self, inspection_id):
+            found = original(self, inspection_id)
+            self.session.execute(update(ProductionQcDecisionRow).where(
+                ProductionQcDecisionRow.inspection_id == inspection_id).values(act_reference="Акт 21.12-1; правка"))
+            return found
+
+        monkeypatch.setattr(SqlAlchemyQcRepository, "decision_for", read_then_other_amends)
+        detail = "Решение по браку изменилось — обновите страницу"
+    refused = _scrap_rest(client, inspection, 2)
+    assert (refused.status_code, refused.json()["detail"]) == (409, detail)
+    monkeypatch.undo()
+    assert all(row.outcome is None for row in _pieces(inspection))
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.scalar(select(ProductionQcDecisionRow.act_reference).where(
+            ProductionQcDecisionRow.inspection_id == UUID(inspection))) == "Акт 21.12-1"
+
+
+def test_project_card_counts_an_item_reject_once_and_not_on_rework_or_as_is(production_api):  # noqa: F811
+    """Ревью #1564: правила `rejected_by_task` (КБ по изделиям): брак без решения — брак; «Доработка» и «как есть» —
+    нет; «Списание» — брак, а после приёмки коробки по изделиям его считает журнал — один раз, не два."""
+    from app.modules.production.infrastructure import ProductionQcReviewRow
+
+    client, _ = production_api
+    task = _coax_task(client, "qc-pieces-card", quantity=1)
+    _hand(task, 1)
+    caliper, analyser = _caliper(client), _instrument(client)
+    (serial_id,) = (item["serial_id"] for item in _items(_board(client), "waiting"))
+    version = _pass_manual_checks(client, serial_id, caliper)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
+    assert _decide(client, serial_id, version, "reject", defect_character="5.8.1 КСВН вне нормы",
+                   defect_description="КСВН 1,42 > 1,35").status_code == 200
+    task_id = UUID(task["id"])
+
+    def by_task():
+        with app.state.production_uow_factory() as uow:
+            return uow.qc_reviews.rejected_by_task([task_id])
+
+    def decided(disposition):
+        with app.state.production_uow_factory() as uow:
+            uow.session.execute(update(ProductionQcReviewRow).where(
+                ProductionQcReviewRow.serial_id == UUID(serial_id)).values(
+                    disposition=disposition, disposed_at=NOW if disposition else None,
+                    disposed_by="Мастер" if disposition else "", act_reference="Акт 1" if disposition else ""))
+            uow.commit()
+
+    assert by_task() == {task_id: 1} and _card_defects(task) == 1
+    for disposition, expected in (("Доработка", {}), ("Использовать как есть", {}), ("Списание", {task_id: 1})):
+        decided(disposition)
+        assert by_task() == expected, disposition
+    decided(None)
+
+    _as(MASTER, name="Мастер")
+    review_version = _items(_board(client), "rejected")[0]["review_version"]
+    disposed = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
+        "version": review_version, "disposition": "Списание", "act_reference": "Акт 22.12-01"})
+    assert disposed.status_code == 200, disposed.text
+    with app.state.production_uow_factory() as uow:
+        rows = uow.session.execute(select(ProductionQcRejectedPieceRow.serial_id, ProductionQcRejectedPieceRow.outcome)).all()
+    assert rows == [(UUID(serial_id), "scrapped")]   # коробка принята по изделиям — изделие в журнале
+    assert by_task() == {} and _card_defects(task) == 1
 
 
 def test_the_board_with_box_rejects_reads_them_in_a_bounded_number_of_statements(file_api):  # noqa: F811
@@ -262,8 +410,9 @@ def _one_open_row(client):
 
 @pytest.mark.parametrize(("values", "check"), [
     ({"outcome": "lost", "closed_at": NOW, "closed_by": "М"}, "ck_production_qc_rejected_piece_outcome"),
-    ({"outcome": "scrapped"}, "ck_production_qc_rejected_piece_closed"),
-    ({"closed_at": NOW, "closed_by": "М"}, "ck_production_qc_rejected_piece_closed"),
+    # `closed` alone: each row satisfies `closed_by` (closed with an author / open without one).
+    ({"outcome": "scrapped", "closed_by": "М"}, "ck_production_qc_rejected_piece_closed"),
+    ({"closed_at": NOW}, "ck_production_qc_rejected_piece_closed"),
     ({"outcome": "scrapped", "closed_at": NOW, "closed_by": "  "}, "ck_production_qc_rejected_piece_closed_by"),
     ({"outcome": "scrapped", "closed_at": NOW}, "ck_production_qc_rejected_piece_closed_by"),
     ({"outcome": "accepted", "closed_at": NOW, "closed_by": "М"}, "ck_production_qc_rejected_piece_rework_box"),
@@ -273,7 +422,8 @@ def test_the_database_refuses_an_impossible_row(production_api, values, check): 
     client, _ = production_api
     _task_, inspection, serial = _one_open_row(client)
     with app.state.production_uow_factory() as uow:
-        with pytest.raises(IntegrityError, match=check):
+        # The exact name: `…_closed` is a prefix of `…_closed_by`.
+        with pytest.raises(IntegrityError, match=re.escape(check) + r"(?!\w)"):
             uow.session.execute(update(ProductionQcRejectedPieceRow).where(
                 ProductionQcRejectedPieceRow.inspection_id == inspection).values(**values))
             uow.session.flush()

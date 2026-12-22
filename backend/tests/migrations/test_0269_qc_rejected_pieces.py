@@ -51,6 +51,8 @@ class Scenario:
             assert len(inspections) >= 4 and len(serials) >= 6, (len(inspections), len(serials))
             connection.execute(text("UPDATE production_serials SET status = 'В работе', current_box_id = NULL"))
             connection.execute(text("UPDATE production_qc_inspections SET rejected = 0"))
+            # Inspected boxes are confirmed (the seeder writes a placeholder word the app's readers can't map).
+            connection.execute(text("UPDATE production_boxes SET status = 'Подтверждена'"))
             (self.i1, b1), (self.i2, b2), (self.i3, b3), (_i4, b4) = inspections[:4]
             self.s = serials[:6]
             for serial, box, status in ((0, b1, "Брак"), (1, b1, "Брак"), (2, b2, "Брак"), (3, b3, "Брак"),
@@ -174,6 +176,41 @@ def _run(url: str, engine, capfd) -> None:
         connection.execute(text("DELETE FROM production_qc_decisions WHERE inspection_id = :id"), {"id": scenario.i1})
     command.upgrade(_config(url), AFTER)
     assert scenario.journal() == scenario.expected()
+    _runtime_reads(engine, scenario)
+
+
+def _runtime_reads(engine, scenario: Scenario) -> None:
+    """The application's new SQL over the migrated rows (the same statements on both engines): the journal reader, the
+    board's «owed» seed and undecided rejects, the conditional close, the project card's item rejects."""
+    from sqlalchemy.orm import Session
+
+    from app.modules.production.infrastructure import SqlAlchemyQcRepository, SqlAlchemyQcReviewRepository
+    from app.modules.production.qc_pieces import PieceOutcome, box_reject_counts
+
+    with engine.connect() as connection:
+        boxes = {str(_id(engine, inspection)): UUID(str(_id(engine, task)).replace("-", "")) for inspection, task in
+                 connection.execute(text("SELECT i.id, b.task_id FROM production_qc_inspections i "
+                                         "JOIN production_boxes b ON b.id = i.box_id")).all()}
+
+    def task(inspection):
+        return boxes[str(_id(engine, inspection))]
+
+    with Session(engine) as session:
+        qc = SqlAlchemyQcRepository(session)
+        pieces = qc.rejected_pieces(sorted(set(boxes.values()), key=str))
+        assert sorted((piece.disposition.value if piece.disposition else "", piece.open) for piece in pieces) == \
+            sorted([("", True), ("", True), ("Списание", False), ("Доработка", True)])
+        assert qc.owed_task_ids() == {task(scenario.i1), task(scenario.i3)}
+        assert [inspection.id for inspection, _box in qc.undecided_rejections()] == [UUID(str(_id(engine, scenario.i1))
+                                                                                         .replace("-", ""))]
+        uow = type("Uow", (), {"qc": qc})()
+        counts = box_reject_counts(uow, [task(scenario.i1), task(scenario.i3)])
+        assert (counts[task(scenario.i1)].pending, counts[task(scenario.i3)].rework) == (2, 1)
+        rework = next(piece for piece in pieces if piece.open and piece.disposition is not None)
+        assert qc.close_pieces(rework.inspection_id, [rework.serial_id], PieceOutcome.SCRAPPED, DECIDED, "Мастер") == 1
+        assert qc.close_pieces(rework.inspection_id, [rework.serial_id], PieceOutcome.SCRAPPED, DECIDED, "Мастер") == 0
+        SqlAlchemyQcReviewRepository(session).rejected_by_task(sorted(set(boxes.values()), key=str))
+        session.rollback()
 
 
 def test_sqlite_backfill_refusals_rules_and_downgrade(tmp_path, monkeypatch, capfd):
@@ -207,6 +244,24 @@ def test_the_seeder_at_0268_leaves_nothing_for_the_backfill_to_refuse(tmp_path, 
         seed(engine)
         command.upgrade(_config(url), AFTER)
         assert _version(engine) == AFTER
+    finally:
+        engine.dispose()
+
+
+def test_the_seeder_fills_the_journal_at_0269_for_the_next_migration(tmp_path, monkeypatch):
+    """Once 0269 is head-1, CI seeds it generically («last migration over rows seeded at head-1», `test_db_integrity`):
+    a seeded journal row must pass every CHECK and the partial UNIQUE (an open row per item)."""
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    url = f"sqlite+pysqlite:///{(tmp_path / 'head.db').as_posix()}"
+    command.upgrade(_config(url), AFTER)
+    engine = create_engine(url)
+    try:
+        inserted = seed(engine)
+        assert inserted.get("production_qc_rejected_pieces", 0) > 0
+        with engine.connect() as connection:
+            assert connection.execute(text(
+                "SELECT count(*) FROM production_qc_rejected_pieces WHERE outcome IS NOT NULL OR closed_at IS NOT NULL "
+                "OR closed_by IS NOT NULL OR rework_box_id IS NOT NULL")).scalar() == 0
     finally:
         engine.dispose()
 
