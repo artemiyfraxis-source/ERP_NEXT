@@ -31,12 +31,12 @@ describe("усадка: трубка и температура в «Числах
     const operation = shrink([{ material: { article: "", name: "" }, status: "missing", temperature: null }]);
     expect(shown(operation).map((row) => row[3])).toEqual(["gap", "gap"]);
     expect(etkHeadChips(operation)[0].chips.map((chip) => [chip.label, chip.value, chip.gap])).toEqual([
-      ["трубка", ETK_GAP, true], ["усадка", ETK_GAP, true]]);
+      ["трубка", ETK_GAP, true], ["температура усадки", ETK_GAP, true]]);
   });
 
   it("трубка и температура — в чипах шапки", () => {
     expect(etkHeadChips(shrink([requirement("ТУТ 4/2")]))[0].chips.map((chip) => `${chip.label} ${chip.value}`))
-      .toEqual(["трубка ТУТ 4/2", "усадка 90…120 °C"]);
+      .toEqual(["трубка ТУТ 4/2", "температура усадки 90…120 °C"]);
   });
 
   it("варианты справочника расходятся или режим надо сверить — значение с «проверить»", () => {
