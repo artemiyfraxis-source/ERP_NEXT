@@ -16,7 +16,7 @@ from app.modules.production.vna_session_infrastructure import VnaCommandRow, Vna
 from app.shared.persistence import AuditEventRow
 from tests.workflows.test_vna_bench_api import (_events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
                                                 control_heartbeat, env, matings, measure, post, production_api, session_path,
-                                                state, tokens_api)
+                                                state, straight_bench, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -588,7 +588,7 @@ def test_the_same_item_through_another_fixture_is_another_connection(env):  # no
     """Never sent, then measured again with a fixture put on the port: the first connection was real all the same."""
     from tests.workflows.test_vna_fixture_chain import card, network, port, profile_points
     view = calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     fail(env, "capture", NOT_SENT, times=3)
     measure(env, view)
     env["stub"].drive()
