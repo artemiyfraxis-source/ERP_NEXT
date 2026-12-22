@@ -12,6 +12,8 @@ const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не
   detail: "The operation has timed out.", go_on: true };
 const FROM = "2026-12-22T11:33:30+03:00", TILL = "2026-12-22T15:33:30+03:00";
 
+// The queue under the stand has its own tests; without a server its banner has an alert and a «Повторить» of its own.
+vi.mock("./vnaQueueApi", async (original) => ({ ...await original<typeof import("./vnaQueueApi")>(), loadVnaQueue: () => new Promise(() => {}) }));
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
 

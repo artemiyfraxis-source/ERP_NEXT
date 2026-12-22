@@ -11,6 +11,8 @@ vi.mock("./vnaQueueApi", () => ({ loadVnaQueue: async () => ({ generated_at: "",
 const lamp = (text: string) => waitFor(() => expect(document.querySelector(".vb-lamp")).toHaveTextContent(text));
 const console_ = () => document.querySelector(".vb-read") as HTMLElement;
 
+// The queue under the stand has its own tests; without a server its banner has an alert and a «Повторить» of its own.
+vi.mock("./vnaQueueApi", async (original) => ({ ...await original<typeof import("./vnaQueueApi")>(), loadVnaQueue: () => new Promise(() => {}) }));
 afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
   vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
