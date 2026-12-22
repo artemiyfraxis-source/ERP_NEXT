@@ -36,15 +36,9 @@ _RESTART = re.compile(r"могла продолжиться", re.IGNORECASE)
 _UNKNOWN = re.compile(r"неизвест|исполнитель остановлен|ответ ВАЦ потерян", re.IGNORECASE)
 
 
-def raw_web_error(error: str | None) -> bool:
-    """The answer of an agent before 2.16.0 whose only request to ERP got no answer — it does not try again by itself."""
-    text = error or ""
-    return UNSENT_MARK not in text and _WEB_ERROR.search(text) is not None
-
-
 def outcome(error: str | None) -> str:
     text = error or ""
-    if UNSENT_MARK in text or raw_web_error(text):
+    if UNSENT_MARK in text or _WEB_ERROR.search(text):
         return UNSENT
     if _RESTART.search(text):
         return RESTART
@@ -53,7 +47,9 @@ def outcome(error: str | None) -> str:
 
 # ---- what the server does ------------------------------------------------------------------------------------------------
 
-REISSUES = 2   # an old agent's unsent command goes out again this many times in a row; then the operator decides
+# An unsent command goes out again this many times in a row, then the operator decides. Its answer has just arrived, so the
+# agent and ERP are talking again: an agent before 2.16.0 asked only once, a newer one may have sat out a restart of ERP.
+REISSUES = 2
 
 SCREEN = "apply_screen"
 # Neither the calibration nor the channel settings change on these (owner 01.12.2026): a lost answer is asked again.
@@ -77,7 +73,7 @@ def follow_up(op: str, error: str | None, *, reissued: int = 0, calibration: boo
     `calibration` — the step belongs to an ACM calibration; `sweeps` — an item or a check is measured on this screen."""
     result = outcome(error)
     if result == UNSENT:
-        if raw_web_error(error) and reissued < REISSUES:
+        if reissued < REISSUES:
             return REISSUE
         return STOP if op in STOPPING else RETRY
     if result == RESTART or op in STOPPING:
@@ -124,6 +120,11 @@ def _sentence(error: str | None) -> str:
     return text if re.search(r"[А-Яа-яЁё]", text) and not _ENGLISH.search(text) else ""
 
 
+def reason(error: str | None) -> str:
+    """Why S2VNA or the agent refused, for a line that already says what was not done; what to press is the button's word."""
+    return re.sub(r"\s*(?:и|,)?\s*нажмите «[^»]+»$", "", _sentence(error)).rstrip(" ,;—") or "прибор вернул ошибку"
+
+
 def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = False, retry: bool = False) -> str:
     """What happened and what to do, in the operator's words. `step` — the step's name on the screen; `calibrated` — the
     session holds a valid calibration; `retry` — «Повторить» is offered. Never the raw text (`operator_detail`)."""
@@ -131,14 +132,14 @@ def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = F
     press = " Нажмите «Повторить»." if retry else ""
     if result == UNSENT:
         untouched = "Прибор не тронут, калибровка действует." if calibrated else "Прибор не тронут."
-        return f"Команда не дошла до ВАЦ: ПК не получил ответ ERP. {untouched}{press}"
+        return f"Команда не дошла до ВАЦ — ПК не получил ответ ERP. {untouched}{press}"
     if result == RESTART:
         return f"S2VNA не закончила прежнюю операцию. Перезапустите S2VNA, затем нажмите {STOP_BUTTON}."
     if result == UNKNOWN:
         hold = " Калибровка сохранится, если она цела на приборе." if calibrated and retry else ""
-        # In words why no sweep starts: the simulator holds the adapters' correction, over an unknown one it could be wrong.
-        lost = (" Неизвестно, какой экран стоит на приборе и включена ли поправка на переходы, — замер на нём не начинается."
-                if op == SCREEN else "")
+        # In words why no sweep started: the simulator holds the adapters' correction, over an unknown one it could be wrong.
+        lost = (" Неизвестно, какой экран на приборе и включена ли поправка на переходы, поэтому замер не начат — ERP сначала "
+                "выставит их заново." if op == SCREEN else "")
         return f"ВАЦ не ответил вовремя на шаг «{step}».{lost} Проверьте окна S2VNA на экране прибора.{press}{hold}"
     said = _sentence(error)
     if said and not said[:2].isupper():

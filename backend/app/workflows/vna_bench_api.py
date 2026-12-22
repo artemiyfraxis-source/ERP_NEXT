@@ -650,7 +650,8 @@ def _calibration_step(uow, row, commands, calibration, indexes) -> dict:
     elif last is None:
         status = "pending"
     elif last.status != "done":
-        status = _status(last)
+        # The instrument refused a step of it and the session went on (`_after_failure`): why, beside the button.
+        status = "refused" if any(s.get("left") for _, s in _run_steps(row, calibration["run_id"])) else _status(last)
     elif final is None or last.expected_step != final:
         # The judgement cut the calibration short (e.g. a grid the ACM cannot cover), or the ACM is still to connect.
         status = "failed" if final is None else "pending"
@@ -668,17 +669,18 @@ def _step_view(row, key, status, text, command) -> dict:
         refusal = dict(code=bench.refusal_code(row.error), message=row.error)
     if command is not None and command.status == "failed":
         error = command.result.get("error", "")
-        refusal = dict(code=bench.refusal_code(error), message=failures.operator_text(
-            command.op, error, OP_LABELS.get(command.op, command.op)))
+        refusal = dict(code=bench.refusal_code(error), message=failures.reason(error))
     return dict(key=key, status=status, result_text=text, refusal=refusal,
                 finished_at=command.finished_at if command else None)
 
 
 def _failure(row, commands, now, can_retry: bool) -> dict | None:
-    """The failed command the session stands on, or has just left behind: what happened and what to do in the operator's
-    words, the raw text of the agent apart (`detail`, for «Подробности»). None — the last command did not fail."""
+    """The failed command the session stands on: what happened and what to do in the operator's words, the raw text of the
+    agent apart (`detail`, for «Подробности»). Also a recalibration refused before it began — the calibration before it goes
+    on, so no step of the screen would say why. None — the last command did not fail, or its own step shows the reason."""
     last = commands[-1] if commands else None
-    if last is None or last.status not in ("failed", "uncertain") or row.state not in ("recovery_required", "ready") or not row.error:
+    if last is None or last.status not in ("failed", "uncertain") or not row.error or not (
+            row.state == "recovery_required" or (row.state == "ready" and last.op in failures.CALIBRATING and row.calibration_check_id)):
         return None
     error = (last.result or {}).get("error")
     return dict(text=failures.operator_text(last.op, error, OP_LABELS.get(last.op, last.op), retry=can_retry,
@@ -5268,7 +5270,7 @@ def _after_failure(repository, row, now) -> None:
     what = failures.follow_up(failed.op, error, reissued=failures.REISSUES, calibration=item.get("kind") == "calibration",
                               sweeps=item.get("kind") in SWEPT_ON_SCREEN and not item.get("plain_screen"))
     if what == failures.LEAVE:
-        repository.leave(row, now, error=error)
+        repository.leave(row, now, error=failures.reason(error))
     elif what == failures.PLAIN_SCREEN:
         repository.leave(row, now, instead=bench.on_plain_screen(_profile(row), step, tail))
 

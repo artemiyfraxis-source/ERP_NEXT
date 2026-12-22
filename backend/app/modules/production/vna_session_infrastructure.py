@@ -729,7 +729,10 @@ class VnaSessionRepository:
                     instrument_serial=row.instrument_serial,
                     op=ARINST_WIRE_OPS.get(command.op, command.op) if protocol(row) == 3 else command.op,
                     args=command.args, **({"source": "arinst"} if protocol(row) == 3 else {}),
-                    **({"limit_s": limit} if (limit := agent_limit_s(row)) else {}))
+                    **({"limit_s": limit} if (limit := agent_limit_s(row)) else {}),
+                    # Agent ≥ 2.16.0: say what the instrument holds after a stop. Asked for, because the updater never
+                    # downgrades an agent: a server rolled back to before accepts nothing but the old constant.
+                    **({"read_back": True} if command.op in failures.STOPPING and protocol(row) != 3 else {}))
 
     def view(self, row):
         commands = list(self.session.scalars(select(VnaCommandRow).where(

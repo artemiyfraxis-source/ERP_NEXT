@@ -17,7 +17,7 @@ from tests.workflows.test_vna_bench_api import (_events, calibrate, capture, con
                                                 post, production_api, session_path, state, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
-NOT_SENT = ("ВАЦ: ERP не ответил агенту (3 попытки по 8 с) — команда на прибор не отправлялась\n"
+NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
             "The operation has timed out.")         # agent 2.16.0 after its own attempts
 HUNG = ("ВАЦ не ответил за 120 с на «apply_screen» (последний вызов COM: set DISPlay.WINDow(1).SPLit); результат неизвестен — "
         "нажмите «Повторить»: ERP перечитает прибор и, если калибровка цела, повторит шаг. Проверьте S2VNA")
@@ -136,22 +136,77 @@ def test_every_unsent_command_is_issued_again(env, op):  # noqa: F811
     assert [status for _, status in commands(env, op)][:3] == ["failed", "failed", "done"]
 
 
-def test_the_new_agents_final_answer_is_not_issued_again(env):  # noqa: F811
-    """Agent 2.16.0 has made its attempts itself: its answer goes straight to «Повторить»."""
+def test_a_manual_repeat_of_an_unsent_command_runs_the_very_same_step(env):  # noqa: F811
+    """Three answers «not sent» in a row: the operator decides. Nothing happened on the instrument, so nothing is read again,
+    and his «Повторить» has its own two silent repeats."""
     view = calibrate(env)
     fail(env, "apply_screen", NOT_SENT)
     preview(env, view)
     env["stub"].drive()
     view = state(env)
-    assert commands(env, "apply_screen") == [("apply_screen", "failed")] and view["session"]["can_retry"]
+    assert commands(env, "apply_screen") == [("apply_screen", "failed")] * 3 and view["session"]["can_retry"]
     assert view["session"]["failure"]["detail"] == "The operation has timed out."
     heal(env)
+    fail(env, "apply_screen", NOT_SENT, times=2)
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
-    # Nothing happened on the instrument, so nothing is read again: the very same step, once more.
-    assert commands(env, "device_status", "apply_screen")[-2:] == [("apply_screen", "failed"), ("apply_screen", "done")]
+    assert commands(env, "device_status", "apply_screen")[-4:] == [("apply_screen", "failed")] * 3 + [("apply_screen", "done")]
+
+
+def test_erp_restarts_in_the_middle_of_a_calibrated_session(env):  # noqa: F811
+    """A release restarts the API while the bench measures: an answer to the claim, a lease check (502) and an answer of the
+    instrument are lost. The agent keeps polling; the session, its calibration and the one sweep survive, nothing is counted
+    twice and nobody is asked anything."""
+    from sqlalchemy.orm import sessionmaker
+
+    from app.main import app
+    from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
+    from app.workflows import vna_bench_api
+
+    def restart(minutes=0):
+        """New processes over the same database: nothing of the old ones is left in memory."""
+        with env["sessions"]() as session:
+            engine = session.get_bind()
+        fresh = sessionmaker(bind=engine, expire_on_commit=False)
+        app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(fresh)
+        app.state.production_read_uow_factory = lambda: SqlAlchemyProductionReadUnitOfWork(fresh)
+        vna_bench_api._expiry_warned.clear()
+        env["clock"].now += timedelta(minutes=minutes)
+
+    stub = env["stub"]
+    view = calibrate(env)
+    kept, valid_until = calibration_id(env), view["calibration"]["valid_until"]
+    measure(env, view)
+    # The claim was made, its answer lost with the old process: the next poll hands the same command out.
+    first = stub.poll()
+    restart()
+    again = stub.poll()
+    assert (first["op"], first["id"]) == ("device_status", again["id"])
+    assert stub.send(again).status_code == 200
+    # The command came through, but the lease check right after it met the restart.
+    screen = stub.poll()
+    restart()
+    unsent = dict(session_id=screen["session_id"], expected_version=screen["expected_version"], expected_step=screen["expected_step"],
+                  error="ВАЦ: Удаленный сервер возвратил ошибку: (502) Недопустимый шлюз.")
+    assert stub.send(screen, unsent).status_code == 200
+    screen = stub.poll()
+    assert screen["op"] == "apply_screen" and stub.send(screen).status_code == 200
+    # The sweep is done while ERP is down for two minutes; its answer waits on the PC, and the confirmation is lost once more.
+    sweep = stub.poll()
+    answer = stub.answer(sweep)
+    restart(minutes=2)
+    assert state(env)["session"]["command"]["state"] == "running"
+    assert stub.send(sweep, answer).status_code == 200
+    restart()
+    assert stub.send(sweep, answer).status_code == 200
+    stub.drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["session"]["items"][0]["verdict"]["code"] == "pass", view["session"]
+    assert view["calibration"]["valid"] and view["calibration"]["valid_until"] == valid_until and calibration_id(env) == kept
+    assert commands(env)[-4:] == [("device_status", "done"), ("apply_screen", "failed"), ("apply_screen", "done"), ("capture", "done")]
+    assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the calibration and one sweep
 
 
 # ---- the ways a failure used to cost the calibration ---------------------------------------------------------------------
@@ -183,11 +238,11 @@ def test_a_failed_screen_blocks_nothing(env, error, action):  # noqa: F811
     recalibrates or closes the session — without a stop that erases the calibration."""
     view = calibrate(env)
     kept = calibration_id(env)
-    fail(env, "apply_screen", error, times=1)
+    fail(env, "apply_screen", error, times=3 if error == NOT_SENT else 1)
     preview(env, view)
     env["stub"].drive()
     view = state(env)
-    assert view["calibration"]["valid"]
+    assert view["calibration"]["valid"] and view["session"]["state"] == "recovery_required"
     if action == "measure":
         measure(env, view)
         env["stub"].drive()
@@ -262,8 +317,10 @@ def test_a_refused_calibration_leaves_the_session_open(env, op):  # noqa: F811
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and not view["calibration"]["valid"]
-    text = view["session"]["failure"]["text"]
-    assert "АКМ не подключён к USB" in text and "Восстановить" not in text
+    # The reason stands beside the calibration button, once; no button of the past in it.
+    step = view["session"]["steps"][0]
+    assert (step["status"], step["refusal"]["message"]) == ("refused", "АКМ не подключён к USB ПК ВАЦ — подключите АКМ")
+    assert view["session"]["failure"] is None
     post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
     env["stub"].drive()
     assert state(env)["calibration"]["valid"] and state(env)["session"]["failure"] is None
@@ -278,6 +335,8 @@ def test_a_recalibration_that_never_began_keeps_the_valid_calibration(env):  # n
     view = state(env)
     assert view["calibration"]["valid"] and calibration_id(env) == kept
     assert [(s["key"], s["status"]) for s in view["session"]["steps"]] == [("calibration", "passed")]
+    assert "АКМ не подключён к USB" in view["session"]["failure"]["text"]
+    assert "Прежняя калибровка действует" in view["session"]["failure"]["text"] and view["session"]["can_retry"] is False
     measure(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
@@ -304,7 +363,7 @@ def test_after_a_stop_the_old_step_is_never_repeated(env):  # noqa: F811
 def test_an_unsent_sweep_counts_no_mating(env):  # noqa: F811
     """10.7: a lost sweep mated its connectors; one that never reached the instrument is the same connection still."""
     view = calibrate(env)
-    fail(env, "capture", NOT_SENT, times=1)
+    fail(env, "capture", NOT_SENT, times=3)
     measure(env, view)
     env["stub"].drive()
     view = state(env)
@@ -362,3 +421,32 @@ def test_the_stop_by_an_admin_is_still_journaled_once(env):  # noqa: F811
     view = calibrate(env)
     post(env, session_path(view, "/abort"), {"version": view["session"]["version"]}, expect=409)
     assert _events(env, "production.vna_bench_session_stopped_by_admin") == 0
+
+
+# ---- what the instrument holds after a stop --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("cleared", [True, False, None])
+def test_the_stop_says_what_became_of_the_instruments_calibration(env, cleared):  # noqa: F811
+    """`abort` never clears the active calibration and `restore` brings back the one of before the session: agent 2.16.0 reads
+    it back when asked; an agent before that answers its constant, and both receipts are kept as they came."""
+    view = calibrate(env)
+    plain, asked = type(env["stub"]).answer, {}
+
+    def answer(command):
+        payload = plain(env["stub"], command)
+        if command["op"] in ("abort", "restore"):
+            asked[command["op"]] = command.get("read_back")
+            if cleared is not True:
+                payload["result"].update({"calibration_cleared": cleared} if command["op"] == "abort" else {"correction_active": True})
+        else:
+            assert "read_back" not in command
+        return payload
+    env["stub"].answer = answer
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    env["stub"].drive()
+    assert state(env)["session"] is None and asked == {"abort": True, "restore": True}
+    with env["sessions"]() as session:
+        kept = {c.op: c.result for c in session.scalars(select(VnaCommandRow).where(VnaCommandRow.op.in_(("abort", "restore"))))}
+    assert kept["abort"]["calibration_cleared"] is cleared
+    assert kept["restore"] == ({"serial": kept["abort"]["serial"], "restored": True} if cleared is True
+                               else {"serial": kept["abort"]["serial"], "restored": True, "correction_active": True})
