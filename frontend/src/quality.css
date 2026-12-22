@@ -178,7 +178,7 @@
 .qcr-scan input { flex: 1; max-width: 420px; height: 32px; }
 .qcr-note { margin: 0; font-size: 13px; }
 .qcr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
-.qcr-foot .left { margin-right: auto; font-size: 13px; }
+.qcr-foot .left { flex: 1 1 200px; min-width: 0; font-size: 13px; }   /* длинный итог переносится сам, кнопки остаются вместе справа */
 .qcr-what { margin: 0; font-size: 14px; }
 .qcr-what-sub, .qcr-fact { margin: 0; font-size: 13px; }
 .qcr-fact { color: var(--muted-foreground); }
@@ -191,6 +191,7 @@
 /* Телефон: в шапке окна название и «×» в первой строке, проект и коробка — под ними; строка коробки — карточка, её кнопка во всю ширину. */
 @media (max-width: 640px) {
   .qcr-scan input { max-width: none; }
+  .qcr-foot .left { flex-basis: 100%; }
   .qcr-window > .manual-stock-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
   .qcr-window > .manual-stock-head .qc-window-head { grid-row: 2; grid-column: 1 / -1; margin: 0; text-align: left; font-size: 14px; }
   .qcr-boxes thead { display: none; }
@@ -520,7 +521,8 @@
 .qcwp-table { flex: 1; min-height: 0; overflow: auto; border: 0; border-radius: 0; }
 .qcwp-table table { width: 100%; }
 /* Коробки после доработки у КБ по изделиям — над таблицей изделий, той же таблицей коробок. */
-.qcwp-after { flex: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.qcwp-after { flex: none; max-height: 40%; overflow: auto; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.qcwp-after table.qcp-boxes { width: 520px; min-width: 0; max-width: 100%; }   /* число — рядом со своей коробкой и на 27" */
 .qcwp-after h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; background: var(--warn-soft); }
 .qcwp-after tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
 .qcwp-table tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
@@ -583,6 +585,12 @@
   .qcwp .c-opt { display: none; }
   /* Скан уже — «Загрузить замеры…» и «Принять партию · N шт» помещаются в одну строку на 1024. */
   .qcwp-scan input { width: 120px; }
+}
+/* Телефон: таблица КБ и выбранное — друг под другом (рядом правая часть 420 px не оставляла таблице места). */
+@media (max-width: 760px) {
+  .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; overflow: auto; }
+  .qcwp-list { max-height: 45dvh; }
+  .qcwp-pane { overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (pointer: coarse) {
   .qcwp-kb, .qcwp-scan input, .qci-pane-foot button, .qcwp-bar button { min-height: 44px; }

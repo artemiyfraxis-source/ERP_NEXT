@@ -228,6 +228,7 @@ it("corrects the decision with the act and the version, the refused direction di
   fireEvent.click(screen.getByRole("button", { name: "Исправить…" }));
   const dialog = await screen.findByRole("dialog", { name: "Исправить решение Б-0047" });
   expect(within(dialog).getByText(/Сейчас:/)).toHaveTextContent("Сейчас: Доработка · акт ОТК-15/12 · Петров И.");
+  expect(within(dialog).getByText(/^Забраковано/)).toHaveTextContent("Забраковано 2 шт: на доработке 1 · сдано после доработки — ждёт ОТК 1");
   expect(within(dialog).queryByRole("radio", { name: "Доработка" })).toBeNull();
   expect(within(dialog).getByRole("radio", { name: "Использовать как есть" })).toBeDisabled();
   fireEvent.click(within(dialog).getByRole("radio", { name: "Списание" }));

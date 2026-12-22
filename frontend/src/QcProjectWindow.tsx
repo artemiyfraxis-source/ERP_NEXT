@@ -105,14 +105,16 @@ function SerialTable({ kb, card, picked, onPick, focusKey = 0 }: { kb: QcProject
   </table>;
 }
 
-/** Коробки КБ партией: ждущие приёмки (с доски) и принятые (`batch_history`). */
-function BatchTable({ kb, waiting, history, picked, onPick }: {
+/** Коробки КБ партией: ждущие приёмки (с доски) и принятые (`batch_history`). `waitingOnly` — только ждущие (коробки после
+ *  доработки у КБ по изделиям): колонок приёмки нет, они были бы пустыми. */
+function BatchTable({ kb, waiting, history, picked, onPick, waitingOnly = false }: {
+  waitingOnly?: boolean;
   kb: QcProjectKb; waiting: QcBoardGroup[]; history: QcBatchInspection[]; picked: Picked | null; onPick: (pick: Picked) => void;
 }) {
   return <table className="qcp-boxes" aria-label={`Коробки ${kb.kb}`}>
-    <colgroup><col className="c-serial" /><col className="c-qty" /><col className="c-state" /><col className="c-time" /><col className="c-time c-opt" /><col className="c-who c-opt" /><col className="c-opt" /></colgroup>
+    <colgroup><col className="c-serial" /><col className="c-qty" /><col className="c-state" /><col className="c-time" />{!waitingOnly && <><col className="c-time c-opt" /><col className="c-who c-opt" /><col className="c-opt" /></>}</colgroup>
     <thead><tr><th scope="col">Коробка</th><th scope="col" className="num">Шт</th><th scope="col">Состояние</th><th scope="col">Сдано</th>
-      <th scope="col" className="c-opt">Принято</th><th scope="col" className="c-opt">Проверил</th><th scope="col" className="c-opt">Замечание</th></tr></thead>
+      {!waitingOnly && <><th scope="col" className="c-opt">Принято</th><th scope="col" className="c-opt">Проверил</th><th scope="col" className="c-opt">Замечание</th></>}</tr></thead>
     <tbody>
       {waiting.map((group) => {
         const isPicked = picked?.kind === "box" && picked.key === group.key;
@@ -120,7 +122,7 @@ function BatchTable({ kb, waiting, history, picked, onPick }: {
           <td className="serial">{group.box?.code ?? group.box?.number}</td>
           <td className="num tabular">{group.box?.available}</td>
           <td><span className="qcb-tag wait">ждёт ОТК</span></td>
-          <td className="tabular">{formatMoment(group.handed_at)}</td><td className="c-opt" /><td className="c-opt" /><td className="note c-opt" />
+          <td className="tabular">{formatMoment(group.handed_at)}</td>{!waitingOnly && <><td className="c-opt" /><td className="c-opt" /><td className="note c-opt" /></>}
         </tr>;
       })}
       {history.map((entry) => {
@@ -363,7 +365,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           {kb && !kb.batch && waitingBoxes.length > 0 && <div className="qcwp-after qcp-table">
             <h3>Сдано после доработки — ждёт ОТК</h3>
-            <BatchTable kb={kb} waiting={waitingBoxes} history={[]} picked={picked} onPick={userPick} />
+            <BatchTable kb={kb} waiting={waitingBoxes} history={[]} picked={picked} onPick={userPick} waitingOnly />
           </div>}
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>

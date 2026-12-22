@@ -402,6 +402,7 @@ it("shows the rework box of a КБ accepted by items and leaves its pieces out o
   const boxes = await screen.findByRole("table", { name: "Коробки КБ4" });
   expect(within(boxes).getAllByRole("row")).toHaveLength(2);   // только коробка после доработки, не обычная
   expect(within(boxes).getByRole("row", { name: /831К·КБ4·R/ })).toHaveTextContent("ждёт ОТК");
+  expect(within(boxes).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано"]);
   expect(await table()).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Принять партию · 3 шт" })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3"));

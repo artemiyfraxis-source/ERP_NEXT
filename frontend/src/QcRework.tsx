@@ -443,7 +443,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   const [act, setAct] = useState("");
   const decision = entry.row.decision;
   const counts = entry.counts;
-  const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state].toLocaleLowerCase("ru")} ${counts[state]}`);
+  const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state][0].toLocaleLowerCase("ru")}${PIECE_WORDS[state].slice(1)} ${counts[state]}`);
   const ready = Boolean(choice && act.trim() && !options.find((option) => option.disposition === choice)?.refusal);
   const title = "Исправить решение";
   return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close} replace>
