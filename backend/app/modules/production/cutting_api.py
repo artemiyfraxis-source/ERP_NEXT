@@ -13,6 +13,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.shared.clock import shop_now
 from app.shared.http_auth import (Principal, production_edit_principal, production_overview_principal,
                                   production_view_principal, production_view_work_principal, section_allowed)
+from app.shared.zoned_moment import ZonedMoment
 from .api import (MachineBindingPayload, production_read_uow_factory, production_uow_factory, techcards_uow_factory,
                   cutting_current_cards,
                   cutting_refresh_cards, mark_stale_etk, _performer, _replay_key, MaterialInputPayload,
@@ -104,7 +105,7 @@ class VersionPayload(BaseModel):
 
 class GroupAssignPayload(VersionPayload):
     operator_ids: list[UUID] = Field(min_length=1, max_length=100)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     machine_bindings: dict[UUID, list[MachineBindingPayload]] = Field(default_factory=dict, max_length=100)
     machine_id: UUID | None = None  # one physical unit for every row (combined group): bindings per КБ from its ETK
 

@@ -25,7 +25,7 @@ from app.modules.production.traceability import WorkSession
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from app.shared.persistence import AuditEventRow
 
 from tests.production.test_api import issue_card, production_api  # noqa: F401  (fixture)
@@ -108,7 +108,7 @@ def _assign(client, task, position, operator_id, start=NOW):
     operation = task["operations"][position - 1]
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(operator_id)], "requested_start": start.isoformat()},
+        json={"version": task["version"], "operator_ids": [str(operator_id)], "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()["task"]

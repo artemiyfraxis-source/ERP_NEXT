@@ -17,7 +17,7 @@ from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.production.launchable import launch_operations, launch_route
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.http_auth import Principal, authenticated_principal
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from tests.production.test_api import production_api, MASTER_ID  # noqa: F401
 from tests.production.test_launch_race import race, interleave  # noqa: F401
 
@@ -522,7 +522,7 @@ def test_group_uses_issued_project_spelling_without_changing_recipe_identity(pro
     assert detail.status_code == 200, detail.text
     assert detail.json()["group"]["project"] == "708К."
     assigned = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
-        "version": group["version"], "operator_ids": [str(operator)], "requested_start": NOW.isoformat()})
+        "version": group["version"], "operator_ids": [str(operator)], "requested_start": browser_moment(NOW)})
     assert assigned.status_code == 200, assigned.text
     mine = client.get("/api/production/my", params={"operator_id": str(operator)})
     assert mine.status_code == 200, mine.text

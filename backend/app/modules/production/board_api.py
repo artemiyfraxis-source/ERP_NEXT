@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 from app.shared.project_number import normalize_project_number
+from app.shared.zoned_moment import ZonedMoment
 
 from .api import (MachineBindingPayload, _box_result, _number, _result, closed_kbs, factory_number_warnings,
                   production_read_uow_factory, production_uow_factory, techcards_uow_factory)
@@ -93,7 +94,7 @@ class BoardOutputPayload(BaseModel):
 
 class AssignPayload(BaseModel):
     operator_id: UUID
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     items: list[BoardItemPayload] = Field(min_length=1, max_length=500)
 
 
@@ -330,7 +331,7 @@ class MovePayload(BaseModel):
     task_version: int = Field(ge=1)
     from_operator_id: UUID
     to_operator_id: UUID
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
 
 

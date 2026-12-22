@@ -13,12 +13,13 @@ from pydantic import BaseModel, Field
 
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_overview_principal
+from app.shared.zoned_moment import ZonedMoment
 
 from .api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from .application import UnitOfWork, _shift
 from .autoplan_api import _techcards, _units, references_uow_factory
 from .autoplan_application import card_key
-from .dispatch import local, localize
+from .dispatch import local, localize, shop_time
 from .domain import ProductionStatus, ProductionTask, WorkShift
 from .launchable import unknown_time_warning
 from .equipment_catalog import EquipmentCatalog, load_catalog
@@ -162,8 +163,8 @@ class CheckPayload(BaseModel):
     operator_id: UUID | None = None
     # Штук изделий доли; None — всё задание.
     quantity: int | None = Field(default=None, gt=0)
-    start: datetime
-    finish: datetime
+    start: ZonedMoment
+    finish: ZonedMoment
 
 
 @router.post("/check")
@@ -176,7 +177,7 @@ def check(
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
     """Предупреждение для ручной постановки: станки операции в окне уже заняты всеми единицами. Ничего не запрещает."""
-    start, finish = local(payload.start, now), local(payload.finish, now)
+    start, finish = local(shop_time(payload.start), now), local(shop_time(payload.finish), now)
     if finish <= start:
         raise HTTPException(status_code=422, detail="Конец окна раньше начала")
     snapshot = _snapshot(now, uow_factory, techcards_factory, references_factory)

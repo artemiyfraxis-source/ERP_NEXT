@@ -19,7 +19,7 @@ from app.modules.production.domain import (
 )
 from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
 SECOND = UUID("10000000-0000-0000-0000-000000000003")
@@ -33,7 +33,7 @@ def share(client, task, position, operator_id, start, quantity=None):
     operation = next(item for item in task["operations"] if item["position"] == position)
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation['id']}/share",
-        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": start},
+        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()

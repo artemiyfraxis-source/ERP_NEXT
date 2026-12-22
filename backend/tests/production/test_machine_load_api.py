@@ -25,7 +25,7 @@ from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 
 MASTER = UUID("31000000-0000-0000-0000-000000000001")
 ANNA = UUID("31000000-0000-0000-0000-000000000002")
@@ -99,7 +99,7 @@ def launch(http: TestClient, index: str) -> dict:
 def put(http: TestClient, task: dict, person: UUID, start: str) -> dict:
     operation = next(item for item in task["operations"] if item["code"] == "PRS")
     response = http.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/share", json={
-        "version": task["version"], "operator_id": str(person), "quantity": 50, "requested_start": start,
+        "version": task["version"], "operator_id": str(person), "quantity": 50, "requested_start": browser_moment(start),
     })
     assert response.status_code == 200, response.text
     return response.json()["task"]
@@ -109,7 +109,7 @@ def check(http: TestClient, task: dict, person: UUID, start: str, finish: str) -
     operation = next(item for item in task["operations"] if item["code"] == "PRS")
     response = http.post("/api/production/machine-load/check", json={
         "task_id": task["id"], "operation_id": operation["id"], "operator_id": str(person), "quantity": 50,
-        "start": start, "finish": finish,
+        "start": browser_moment(start), "finish": browser_moment(finish),
     })
     assert response.status_code == 200, response.text
     return response.json()["conflicts"]

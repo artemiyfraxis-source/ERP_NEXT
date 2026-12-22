@@ -21,6 +21,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.identity import Actor
 from app.shared.stored_files import decode_upload, file_response
+from app.shared.zoned_moment import ZonedMoment
 from app.shared.http_auth import Principal, authenticated_principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
 
 from .application import (
@@ -189,7 +190,7 @@ class MachineBindingPayload(BaseModel):
 class AssignPayload(BaseModel):
     version: int = Field(ge=1)
     operator_ids: list[UUID] = Field(max_length=100)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     dry: bool = False
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
     # None — старый клиент (сохраняется как раньше); False — при предупреждениях о старте не писать, а вернуть их;
@@ -202,7 +203,7 @@ class SharePayload(BaseModel):
     version: int = Field(ge=1)
     operator_id: UUID
     quantity: int | None = Field(default=None, ge=1, le=1_000_000)
-    requested_start: datetime | None = None
+    requested_start: ZonedMoment | None = None
     remove: bool = False
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
 

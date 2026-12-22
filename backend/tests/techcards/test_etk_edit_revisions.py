@@ -457,3 +457,18 @@ def test_a_new_edit_stamps_an_aware_moment_and_an_old_text_stamp_survives_a_no_o
     assert same.status_code == 200 and same.json()["version"] == old["version"]
     with app.state.techcards_uow_factory() as uow:
         assert json.dumps(uow.session.get(ProjectTechcardRow, UUID(card["id"])).document, sort_keys=True) == before
+
+
+@pytest.mark.parametrize("now", [
+    NOW, datetime(2026, 12, 22, 13, 25, 59, 123456), datetime(2026, 12, 22, 12, 25, tzinfo=UTC),
+    datetime(2027, 3, 28, 1, 30, tzinfo=UTC), datetime(2027, 10, 31, 0, 30, tzinfo=UTC), datetime(2027, 10, 31, 1, 30, tzinfo=UTC)])
+def test_the_edit_stamp_never_looks_like_the_old_text_stamp(now):
+    """Экран вычитает из «дд.мм.гггг чч:мм» прежнее смещение — новый штамп такого вида не бывает и несёт тот же момент."""
+    import re
+
+    from app.shared.clock import as_utc, shop_moment
+
+    stamp = _edited_operation(_operation(), ACTOR, now)["edited"]["at"]
+    assert not re.fullmatch(r"\s*\d{1,2}\.\d{1,2}\.\d{4}\s+\d{1,2}:\d{2}(:\d{2})?\s*", stamp)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d", stamp), stamp
+    assert as_utc(datetime.fromisoformat(stamp)) == as_utc(shop_moment(now)).replace(second=0, microsecond=0)

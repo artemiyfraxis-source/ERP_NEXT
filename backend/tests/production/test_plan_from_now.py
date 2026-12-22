@@ -25,6 +25,7 @@ from app.modules.production.domain import DEFAULT_SHIFT, OperationShare, Product
 from app.modules.production.execution import ManualOutputCommand, record_manual_output
 from app.modules.production.scheduling import schedule_task
 from app.shared.clock import SHOP_TZ, shop_now
+from tests.factories import browser_moment
 from tests.factories import Actor
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
@@ -68,7 +69,7 @@ def operation(task: dict, position: int) -> dict:
 def assign(client, task: dict, position: int, operator_ids, start: str | None) -> dict:
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation(task, position)['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(value) for value in operator_ids], "requested_start": start},
+        json={"version": task["version"], "operator_ids": [str(value) for value in operator_ids], "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -77,7 +78,7 @@ def assign(client, task: dict, position: int, operator_ids, start: str | None) -
 def share(client, task: dict, position: int, operator_id: UUID, start: str | None, quantity: int) -> dict:
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation(task, position)['id']}/share",
-        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": start},
+        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()

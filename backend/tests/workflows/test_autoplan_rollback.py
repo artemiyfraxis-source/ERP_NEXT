@@ -26,7 +26,7 @@ from app.shared.clock import SHOP_TZ, shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.autoplan_rollback import EVENT_TYPE, run
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 
 MASTER = UUID("31000000-0000-0000-0000-000000000001")
 ANNA = UUID("31000000-0000-0000-0000-000000000002")
@@ -266,7 +266,7 @@ def test_existing_task_planned_before_the_window_loses_only_the_autoplan_assignm
     operation = task["operations"][0]
     response = shop.http.post(
         f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(BORIS)], "requested_start": "2026-09-23T09:00:00"},
+        json={"version": task["version"], "operator_ids": [str(BORIS)], "requested_start": browser_moment("2026-09-23T09:00:00")},
     )
     assert response.status_code == 200, response.text
     shop.clock(at(9))
