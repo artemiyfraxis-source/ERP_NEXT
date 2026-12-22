@@ -11,7 +11,7 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.mating_infrastructure import MatingRepository
-from app.modules.production.matings import resource_problem
+from app.modules.production.matings import resource_problem, resource_refusal
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_sessions import FILE_POINTS_MAX
@@ -105,7 +105,7 @@ def _two_port(chains: dict) -> bool:
 def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, str]) -> dict:
     """The connections of a КБ without the adapters over their mating resource (`worn` — {card: «ресурс исчерпан: 500
     из 500»}, owner: never a stand link): to the planner they are not available, so it takes another. When no two-port
-    chain is left without them, `resource_refusals` names the very ones the plan would have taken — the bench measures a
+    chain is left without them, `resource_refusal` names the very ones the plan would have taken — the bench measures a
     КБ by two ports only and refuses with these words; a one-port plan of the ОТК session says them as a warning."""
     chains = plan_connections(instrument, dut, [replace(a, available=False) if a.id in worn else a for a in assets],
                               band_ghz, band_rule=True)
@@ -114,11 +114,12 @@ def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, st
     whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True)
     named = {str(a.id): f"{a.number or a.label}: {worn[a.id]}" for a in assets if a.id in worn}
     steps = [step for connection in whole["measurement_connections"] for step in connection["steps"]]
-    refusals = list(dict.fromkeys(named[step["instrument_id"]] for step in steps if step["instrument_id"] in named))
-    if not refusals or not _two_port(whole):
+    refusal = resource_refusal("; ".join(dict.fromkeys(
+        named[step["instrument_id"]] for step in steps if step["instrument_id"] in named)))
+    if not refusal or not _two_port(whole):
         return chains
     key = "problems" if chains["status"] == "blocked" else "warnings"
-    return {**chains, key: [*refusals, *chains[key]], "resource_refusals": refusals}
+    return {**chains, key: [refusal, *chains[key]], "resource_refusal": refusal}
 
 
 STAND_LOSS_UNDEFINED = "Норма затухания на 18 ГГц не определена — перевыпустите ЭТК изделия"

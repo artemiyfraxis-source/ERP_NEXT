@@ -56,7 +56,7 @@ from app.modules.production.instrument_characterization import _date as _measure
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import MatingRepository
-from app.modules.production.matings import end_names, resource_problem, resource_text, status_for
+from app.modules.production.matings import end_names, resource_problem, resource_refusal, resource_text, status_for
 from app.modules.production.kit_characterization_data import CharacterizationCurve
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow, RfRepository
 from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION, REQUIRED_PIECES
@@ -920,23 +920,25 @@ def _worn(uow, ids=None) -> dict[str, str]:
     return {str(i): text for i, (used, limit) in usage.items() if (text := resource_problem(used, limit))}
 
 
-def _worn_text(links, worn: dict[str, str]) -> str:
-    """«ВО.056: ресурс исчерпан: 500 из 500; ВО.057: …» — every exhausted one among the links by its number; '' — none."""
-    return "; ".join(dict.fromkeys(f"{a.get('number') or a['inventory_number']}: {worn[str(a['instrument_id'])]}"
-                                   for a in links if str(a["instrument_id"]) in worn))
+def _worn_refusal(links, worn: dict[str, str], why: str = "") -> str:
+    """«ВО.056: ресурс исчерпан: 500 из 500; ВО.057: … — нужен внеочередной контроль …» — every exhausted one among the
+    links by its number and what brings it back (`matings.resource_refusal`); '' — none is."""
+    return resource_refusal("; ".join(dict.fromkeys(
+        f"{a.get('number') or a['inventory_number']}: {worn[str(a['instrument_id'])]}"
+        for a in links if str(a["instrument_id"]) in worn)), why)
 
 
 def _refuse_worn(uow, links) -> None:
     """Before a connection through links chosen earlier (a КБ sweep, a repeat): none is over its mating resource now."""
-    if text := _worn_text(links, _worn(uow, [a["instrument_id"] for a in links])):
-        raise Refusal("adapter_uncharacterized", text)
+    if refusal := _worn_refusal(links, _worn(uow, [a["instrument_id"] for a in links])):
+        raise Refusal("adapter_uncharacterized", refusal)
 
 
 def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
                    top_hz: float | None = None, chosen: dict | None = None,
                    choices: dict | None = None, mounted: dict | None = None,
-                   files: dict | None = None, declared: dict | None = None,
-                   worn: list[dict] | None = None) -> tuple[list[dict], str | None, dict | None]:
+                   files: dict | None = None, declared: dict | None = None, worn: dict[str, str] | None = None,
+                   hand: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
     """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
     item connector, with its characterization file — the operator's (`chosen` by side) when given, else the first with
     a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers; `mounted` — the
@@ -945,10 +947,11 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
     it directly: a 3.5 mm F–F stand adapter comes first, then — when the item connector still does not mate — a simple
     SMA adapter (`order` 0, 1). SMA female–female adapters, the permanent adapters and «Не используется» cards are never
     candidates. `declared` (T4b) — {side: ids} the stand's mounted links that still fit (`vna_stand_api.kept_ids`), taken
-    per stage after the operator's choice and before the session's single `mounted` one. `worn` — per port the adapters
-    over their mating resource (`_worn`; None — not asked): never picked (`choose`).
+    per stage after the operator's choice and before the session's single `mounted` one. `worn` — the adapters over their
+    mating resource (`_worn`; None — not asked): never picked (`choose`). `hand` — {side: ids} the ports whose chain the
+    person sets himself: nobody uses what is picked for them here, so it is not judged; what he listed stands there.
     → (chain, refusal text, the adapter the refusal is about: to measure first, or — in `worn` — over its resource)."""
-    chosen, mounted = chosen or {}, mounted or {}
+    chosen, mounted, hand = chosen or {}, mounted or {}, hand or {}
     rf = RfRepository(uow.session)
     details = rf.list()
     permanent_ids = _snapshot_permanent(row.snapshot)
@@ -1004,10 +1007,10 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             far[str(instrument_id)] = away if not reversed_ else toward
         return found
 
-    def used(port_side):
-        """One adapter cannot sit on both ports: what the chain has, and (T4b) what the stand has on the other port."""
-        return {c["instrument_id"] for c in chain} | {
-            i for side, ids in (declared or {}).items() if side != port_side for i in ids}
+    def best(free):
+        """The first with a valid file, else with any file, else the first."""
+        return (next((c for c in free if c["file_id"] and not c["problem"]), None)
+                or next((c for c in free if c["file_id"]), free[0]))
 
     def pick(candidates, port_side, staged=False):
         """staged: a port with two adapters (3,5 F–F, then SMA) — the operator's one choice per port applies to the
@@ -1027,28 +1030,30 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             wanted = mounted.get(port_side)
         if wanted is not None:
             return next((c for c in candidates if c["instrument_id"] == str(wanted)), None), True
-        # One adapter cannot sit on both ports: port 2 picks among the others first (as `_fixture_suggestion`).
-        busy = used(port_side)
-        free = [c for c in candidates if c["instrument_id"] not in busy] or candidates
-        return (next((c for c in free if c["file_id"] and not c["problem"]), None)
-                or next((c for c in free if c["file_id"]), free[0])), False
+        # One adapter cannot sit on both ports: port 2 picks among the others first.
+        used = {c["instrument_id"] for c in chain}
+        # T4b: a link the stand has on the other port is not taken here either (as `_fixture_suggestion`).
+        used |= {i for side, ids in (declared or {}).items() if side != port_side for i in ids}
+        return best([c for c in candidates if c["instrument_id"] not in used] or candidates), False
 
     def choose(candidates, index, staged=False):
         """`pick`, asked for its mating resource: the operator's own choice (for this item or, by `/ports`, for the session)
         over it is refused by name; the program's own pick gives way to another adapter — with none left the exhausted
         ones are named. → (the pick, the refusal or '')."""
         port_side = "left" if index == 0 else "right"
-        over = worn[index] if worn else {}
+        over = worn if worn and port_side not in hand else {}
         picked, own = pick(candidates, port_side, staged)
         if picked is None or picked["instrument_id"] not in over:
             return picked, ""
         if own:
-            return picked, _worn_text([picked], over)
-        busy = used(port_side)
-        free = [c for c in candidates if c["instrument_id"] not in busy]
+            return picked, _worn_refusal([picked], over)
+        # What is really taken: a port set by hand holds what the person listed, not the pick nobody uses (review #1580).
+        used = {c["instrument_id"] for c in chain if c["side"] not in hand}
+        used |= {i for side, ids in {**(declared or {}), **hand}.items() if side != port_side for i in ids}
+        free = [c for c in candidates if c["instrument_id"] not in used]
         if rest := [c for c in free if c["instrument_id"] not in over]:
-            return pick(rest, port_side, staged)[0], ""
-        return picked, f"{_worn_text([picked, *free], over)} — другого перехода для порта {index + 1} в реестре нет"
+            return best(rest), ""
+        return picked, _worn_refusal([picked, *free], over, f"другого перехода для порта {index + 1} в реестре нет")
 
     for index, (side, article) in enumerate(ends[:2]):
         cable = row.snapshot["cables"][index]
@@ -1193,12 +1198,15 @@ def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
 
 def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_hz: float,
                   lists: list[list[str]], manual: list[bool], files: dict | None = None,
-                  auto_refused: bool = False, worn: dict[str, str] | None = None) -> dict:
+                  auto_refused: bool = False, worn: dict[str, str] | None = None,
+                  stuck: tuple[int, str] | None = None) -> dict:
     """Walk each port: the plane (the permanent adapter's outer end or the cable end) → the listed adapters in order →
     the item end. → {chain (entries like `_adapter_chain`, with `correction`), problem (hard refusal) or None, warnings
     (to confirm), ports (the view for the editor: plane, adapters with «Сменить…» options, add options)}. `worn` — the
     adapters over their mating resource (`_worn`): never offered, and a listed one is refused by name when nothing else
-    already refuses the chain (`worn` in the answer: the refusal is this one)."""
+    already refuses the chain (`worn` in the answer: the refusal is this one). `stuck` — (port index, refusal) of a port
+    left to the program whose pick stopped at an exhausted adapter: its chain is unfinished, so the reason is that one and
+    not «не стыкуется» of the half that was picked."""
     worn = worn or {}
     rf_repo = RfRepository(uow.session)
     details = rf_repo.list()
@@ -1355,13 +1363,15 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
                 one for k, one in enumerate(lists[index]) if k != at_index]
         # Автоподбор остановился: порт без переходов не «напрямую», а «не подобрано» (ревью #1480).
         view["unresolved"] = auto_refused and not manual[index] and not lists[index]
-        if not _mates(face, item):
+        if stuck is not None and stuck[0] == index:
+            pass   # the pick stopped half way: what the port would end with is not known
+        elif not _mates(face, item):
             problem = problem or (f"Сторона {'А' if side == 'A' else 'Б'} ({article}, {item[1]}) не стыкуется с "
                                   f"{last_name} ({_face_text(face)}) — смените или добавьте переход")
         elif item[0] == "SMA" and last_precise:
             warnings.append(f"Обычный SMA на прецизионный {last_name}: износ перехода")
         ports.append(view)
-    over = "" if problem else _worn_text(chain, worn)
+    over = "" if problem else stuck[1] if stuck is not None else _worn_refusal(chain, worn)
     return dict(chain=chain, problem=problem or over or None, warnings=warnings, ports=ports, worn=bool(over))
 
 
@@ -2516,8 +2526,9 @@ def _refuse_plan_adapters(chains: dict) -> None:
     """The КБ plan found no two-port chain because of its stand adapters: they are over their mating resource
     (`vna_plan_api._plan_within_resource`; the bench has no one-port method, so a one-port plan is refused by them too),
     or — the plan judged them by the bench's own rule (`adapter_band`) — nothing bounds their contribution."""
-    refusals = [*(chains.get("resource_refusals") or ()),
-                *((chains.get("band_refusals") or ()) if chains.get("status") == "blocked" else ())]
+    refusals = [chains["resource_refusal"]] if chains.get("resource_refusal") else []
+    if chains.get("status") == "blocked":
+        refusals += chains.get("band_refusals") or ()
     if refusals:
         raise Refusal("adapter_uncharacterized", "; ".join(refusals))
 
@@ -2943,7 +2954,7 @@ def retry(session_id: UUID, payload: ChainInput, principal: Person, now: Now, fa
             raise Refusal("stale", "Повторить нельзя: потерян ответ шага калибровки или настройки — нажмите «Восстановить»")
         lost = row.steps[row.step].get("item") or {}
         if lost.get("kind") in ITEMS:   # the step runs again with its own chain: the operator must be looking at that one
-            _refuse_changed_chain(uow, row, lost, payload.chain_token)
+            _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
         _lost_capture_matings(uow, row, now)
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
@@ -3254,8 +3265,8 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
         number, face = (ends or {}).get(side) or (item.inventory_number, _end_face(item_rf, "A" if side == "left" else "B"))
         if previous[1] and face and not _mates(previous[1], face):
             raise ValueError(mismatch.format(previous[0], number))
-    if refusal := _worn_text([dict(instrument_id=key, number=one.inventory_number) for key, (one, _) in cards.items()],
-                             _worn(uow, list(cards))):
+    if refusal := _worn_refusal([dict(instrument_id=key, number=one.inventory_number) for key, (one, _) in cards.items()],
+                                _worn(uow, list(cards))):
         return "adapter_uncharacterized", refusal
     profile, fixtures = _profile(row), []
     for side in ("left", "right"):
@@ -3480,23 +3491,30 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             manual = [target.chain1 is not None, target.chain2 is not None]
             worn = _worn(uow)
             # A port whose chain the person sets himself is judged below, by its own list — not by the automatic pick.
+            hand = {side: [str(i) for i in listed] for side, listed in (("left", target.chain1), ("right", target.chain2))
+                    if listed is not None}
             chain, problem, first = _adapter_chain(uow, row, ends, refs()[0], today, top,
                                                    chosen={"left": target.port1, "right": target.port2}, choices=choices,
                                                    mounted=_mounted(row), files=files, declared=declared,
-                                                   worn=[{} if own else worn for own in manual])
+                                                   worn=worn, hand=hand)
             # Ручная цепочка (17.12.2026): порт без своего списка берёт то, что подобрал автоподбор; редактор видит обе.
-            lists = [[str(i) for i in target.chain1] if manual[0] else [c["instrument_id"] for c in chain if c["side"] == "left"],
-                     [str(i) for i in target.chain2] if manual[1] else [c["instrument_id"] for c in chain if c["side"] == "right"]]
+            lists = [hand[side] if side in hand else [c["instrument_id"] for c in chain if c["side"] == side]
+                     for side in ("left", "right")]
+            # Refused by the resource: there is nothing to measure first.
+            over = first is not None and first["side"] not in hand and first["instrument_id"] in worn
             walked = _manual_chain(uow, row, ends, refs()[0], today, top, lists, manual, files,
-                                   auto_refused=bool(problem) and not any(manual), worn=worn)
-            over = first is not None and first["instrument_id"] in worn   # refused by the resource: nothing to measure first
+                                   auto_refused=bool(problem) and not any(manual), worn=worn,
+                                   stuck=(0 if first["side"] == "left" else 1, problem) if over else None)
             if any(manual):
                 chain, problem, first, over = walked["chain"], walked["problem"], None, walked.get("worn", False)
                 desc["chain_warnings"] = walked["warnings"]
             port_choices = _port_choices_view(choices, worn, chain)
             if problem:
                 card_, _ = refused("adapter_uncharacterized" if first or over else "no_adapter", problem)
-                return {**card_, "adapters": _chain_view(chain), "adapter_choices": port_choices,
+                # An exhausted one corrects nothing: not «Поправка … учтена» beside its own refusal (review #1580).
+                standing = [{**one, "characterized": one["characterized"] and one["instrument_id"] not in worn}
+                            for one in _chain_view(chain)]
+                return {**card_, "adapters": standing, "adapter_choices": port_choices,
                         "adapter_to_measure": _chain_view([first])[0] if first and not over else None,
                         "chain": dict(ports=walked["ports"], manual=any(manual), warnings=walked["warnings"])}, None
             for adapter in chain:
@@ -3633,18 +3651,20 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         if ports:
             assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
 
-        def shown(adapters) -> list[dict]:
-            # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1).
+        def shown(adapters, applied: bool = True) -> list[dict]:
+            # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1). A
+            # refused plan corrects nothing (`applied` False): no «Поправка … учтена» beside the refusal (review #1580).
             return [dict(end="A" if a["side"] == "left" else "B", instrument_id=a["instrument_id"],
                          number=a["inventory_number"], name="",
                          **_ident(uow.session.get(ProductionInstrumentRow, UUID(str(a["instrument_id"])))),
-                         text=a.get("file_name") or "", characterized=bool(a.get("correction", True))) for a in adapters]
+                         text=a.get("file_name") or "", characterized=applied and bool(a.get("correction", True)))
+                    for a in adapters]
         # The chain as it will be connected — the plan's own links and the chosen ones alike — is within its mating
         # resource; a КБ session keeps the plan it opened with, so another adapter is the operator's choice here.
         adapters = assembly.get("adapters") or []
         offered = [choice for side in port_choices.values() for choice in side]
         worn = _worn(uow, [one["instrument_id"] for one in (*adapters, *offered)])
-        problem = _worn_text(adapters, worn)
+        problem = _worn_refusal(adapters, worn)
         if judge_again and not problem:
             try:
                 assembly = _revalidate_adapters(uow, row, assembly, now)
@@ -3652,7 +3672,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 problem = refusal.message
         if problem:
             card_, _ = refused("adapter_uncharacterized", problem)
-            return {**card_, "adapters": shown(adapters),
+            return {**card_, "adapters": shown(adapters, applied=False),
                     "adapter_choices": _port_choices_view(port_choices, worn, adapters)}, None
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
         spec = _screen(uow, "assembly")
@@ -3861,6 +3881,13 @@ def _run_assembly(row, item: dict) -> dict:
 # back is refused (`chain_changed`) before anything is queued when the chain is another one by then.
 
 CHAIN_CHANGED = "Состав переходов изменился после показа плана: {} — обновите план и проверьте, что стоит на портах"
+# «Повторить» runs the lost step with its own stored chain: a plan read again shows today's one, and no plan brings the
+# stored one back — so it says what does work (review #1580).
+RETRY_CHANGED = ("Прерванный замер шёл через другие переходы, чем показывает план: {} — повторить его нельзя: нажмите "
+                 "«Восстановить» и начните замер в новом сеансе")
+# Without a token (`_refuse_worn_replacement`): the plan is read again when the page is, and then shows the new chain.
+WORN_REPLACED = ("Состав переходов изменился после прошлого замера: {} — замените переход на порту и обновите страницу: план "
+                 "покажет новый состав")
 _SHOWN_LINK = re.compile(r"([0-9a-f]{32})([nr])([0-9a-f]{8})?")
 
 
@@ -3902,15 +3929,14 @@ def _shown_links(token: str) -> list[list[tuple[str, bool, str]]] | None:
     return ports if len(ports) == 2 else None
 
 
-def _chain_difference(uow, shown: str, current: str) -> str:
+def _chain_difference(uow, shown: str, current: str, pair: str = "порт {port}: {shown} → {current}") -> str:
     """«порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055» — what the plan showed and what would be used now, by the
-    numbers, for every port that differs; an adapter that dropped out over its mating resource says so."""
+    numbers, for every port that differs (`pair`); an adapter over its mating resource says so."""
     before, after = _shown_links(shown), _shown_links(current)
     asked = {one[0] for ports in (before or (), after) for links in ports for one in links}
     numbers = {str(card.id): card.inventory_number for card in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([UUID(i) for i in asked])))} if asked else {}
-    now_used = {one[0] for links in after for one in links}
-    dropped = _worn(uow, [i for i in asked if i not in now_used])
+    over = _worn(uow, list(asked))
 
     def words(links, earlier=()) -> str:
         """`earlier` — the shown links of the same port: a link that only got another file is told from it."""
@@ -3921,23 +3947,69 @@ def _chain_difference(uow, shown: str, current: str) -> str:
                 text += " без поправки"
             elif any(old[0] == card_id and old[2] and old[2] != mark for old in earlier):
                 text += " с другим файлом замера"
-            named.append(text + (f" ({dropped[card_id]})" if card_id in dropped else ""))
+            named.append(text + (f" ({over[card_id]})" if card_id in over else ""))
         return " + ".join(named) or "напрямую"
     if before is None:
         now = "; ".join(f"порт {k}: {words(links)}" for k, links in enumerate(after, 1))
         return f"показанный состав не прочитан → {now}"
-    return "; ".join(f"порт {k}: {words(was)} → {words(now, was)}" for k, (was, now) in enumerate(zip(before, after), 1)
-                     if was != now) or "другая плоскость калибровки"
+    return "; ".join(pair.format(port=k, shown=words(was), current=words(now, was))
+                     for k, (was, now) in enumerate(zip(before, after), 1) if was != now) or "другая плоскость калибровки"
 
 
-def _refuse_changed_chain(uow, row, meta: dict, token: str | None) -> None:
+def _refuse_changed_chain(uow, row, meta: dict, token: str | None, *, retry: bool = False) -> None:
     """`token` — the `chain_token` of the plan the operator saw; None — the screen sent none, nothing is compared. Called
-    where a sweep is about to be queued, on the very chain it will be corrected by."""
+    where a sweep is about to be queued, on the very chain it will be corrected by (`retry` — the stored one)."""
     if token is None:
         return
     current = _chain_token(row, meta)
-    if token.split(".")[0] != current.split(".")[0]:
-        raise Refusal("chain_changed", CHAIN_CHANGED.format(_chain_difference(uow, token, current)))
+    if token.split(".")[0] == current.split(".")[0]:
+        return
+    if retry:
+        raise Refusal("chain_changed", RETRY_CHANGED.format(
+            _chain_difference(uow, token, current, "порт {port}: {current}, в плане {shown}")))
+    raise Refusal("chain_changed", CHAIN_CHANGED.format(_chain_difference(uow, token, current)))
+
+
+def _worn_replacement(uow, row, target: Target, meta: dict) -> tuple[dict, list[list[str]]] | None:
+    """The last sweep of this very assembly went through an adapter that has used up its mating resource since, and the
+    program's pick took another one instead: (that run, the new chain — the card ids per port). None — it did not, or the
+    operator named the new adapter himself (for the item, by `/ports`, on the stand, by hand). Only the two kinds whose
+    chain is picked anew at every start: an own assembly and a КБ on the instrument grid; the others refuse by name."""
+    if meta["kind"] == "adhoc":
+        same = ("connector_a", "connector_b", "cable", "length_mm")   # the factory number changes without a new plan
+        runs = [run for run in _runs(row) if run["kind"] == "adhoc"
+                and all(run["adhoc"].get(key) == meta["adhoc"][key] for key in same)]
+    elif meta["kind"] == "assembly" and not row.snapshot.get("assembly"):
+        runs = [run for run in _runs(row) if run["kind"] == "assembly" and run.get("task_id") == meta["task_id"]]
+    else:
+        return None
+    if not runs:
+        return None
+    was, now = ([[one["instrument_id"] for one in _chain_links(row, run) if one["port"] == port] for port in (1, 2)]
+                for run in (runs[-1], meta))
+    named = {str(i) for i in (target.port1, target.port2, *_mounted(row).values()) if i is not None} | {
+        one.instrument_id for links in stand_api.selectable_links(row.snapshot).values() for one in links}
+    gone = []
+    for before, after, listed in zip(was, now, (target.chain1, target.chain2)):
+        added = set(after) - set(before)
+        if listed is None and not (added and added <= named):
+            gone += [i for i in before if i not in after]
+    return (runs[-1], now) if _worn(uow, gone) else None
+
+
+def _chain_was_shown(row, run: dict, chain: list[list[str]]) -> bool:
+    """The plan with this chain was on the screen after the run: every screen follows a good plan with `/preview`."""
+    return any((step.get("item") or {}).get("shown_chain") == chain for step in row.steps[run["first_step"]:])
+
+
+def _refuse_worn_replacement(uow, row, target: Target, meta: dict) -> None:
+    """A screen without the token (every one before the stand window) repeats an assembly («Перемерить») without reading
+    its plan again. When its last sweep used up the resource of an adapter, that adapter is still on the port while the
+    pick has taken another one, whose file would correct the new sweep (review #1580). Refused until the new chain has
+    been shown."""
+    if (replaced := _worn_replacement(uow, row, target, meta)) and not _chain_was_shown(row, *replaced):
+        raise Refusal("chain_changed", WORN_REPLACED.format(
+            _chain_difference(uow, _chain_token(row, replaced[0]), _chain_token(row, meta))))
 
 
 def _resource_warnings(uow, links) -> list[dict]:
@@ -4234,12 +4306,16 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         screen = bench.fit_screen(Screen.model_validate(meta["screen"]), _profile(row))
         # The item's adapters come off on S2VNA already while it is being connected (owner 02.12.2026).
         deembed = _deembed_spec(uow, row, meta)
-        if (screen_hash(screen) == bench.last_screen_hash(row.steps)
+        # The operator has just read a plan with another adapter in place of a used-up one: its step says so, and a start
+        # without the token goes on (`_refuse_worn_replacement`). Nothing of it in any other session.
+        replaced = _worn_replacement(uow, row, payload.target, meta)
+        shown = {} if replaced is None or _chain_was_shown(row, *replaced) else {"shown_chain": replaced[1]}
+        if (not shown and screen_hash(screen) == bench.last_screen_hash(row.steps)
                 and (_held_deembed(uow, row) or {}).get("hash") == (deembed["hash"] if deembed["ports"] else None)):
             return
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
-        repository.append(row, [bench.screen_step(screen, dict(kind="view", preview=True,
-                                                               name=f"{plan_card['screen_name']} — {what}"), deembed)], now)
+        view = dict(kind="view", preview=True, name=f"{plan_card['screen_name']} — {what}", **shown)
+        repository.append(row, [bench.screen_step(screen, view, deembed)], now)
     return _act(factory, session_id, principal, now, action)
 
 
@@ -4294,6 +4370,8 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
             # 12.5: the stand adapters are judged again before every КБ sweep, not only at session opening.
             meta["assembly"] = _revalidate_adapters(uow, row, _run_assembly(row, meta), now)
         _refuse_changed_chain(uow, row, meta, payload.chain_token)
+        if payload.chain_token is None:
+            _refuse_worn_replacement(uow, row, payload.target, meta)
         # СТО ФРАК-002 п. 12.4.1 (0258): a target measured before is measured again only with the controller's reason —
         # refused here, before the sweep. A КБ record can still refuse later (a parallel session or an upload measured the
         # item meanwhile): a clean refusal through JUDGE_ERRORS, the sweep is kept. The journal event is written when the
@@ -6273,7 +6351,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
             for fixture in payload.fixtures:
                 card = _fixture_card(uow, fixture.instrument_id)
                 # An F–F over its mating resource holds no piece; captured by itself (`fixture_id`) it is not asked.
-                if refusal := _worn_text([dict(instrument_id=card.id, number=card.inventory_number)], worn):
+                if refusal := _worn_refusal([dict(instrument_id=card.id, number=card.inventory_number)], worn):
                     raise Refusal("adapter_uncharacterized", refusal, 422)
                 found = _latest(characterization["captures"], "instrument_id", str(card.id)).get(band)
                 if found is None or found["calibration_check_id"] != str(row.calibration_check_id):
@@ -6620,15 +6698,17 @@ def _arinst_setup_view(row) -> dict | None:
 
 
 def _fixture_choices(uow) -> list[dict]:
-    """Registered F–F adapters (role «Переход», both connectors розетка): the fixtures for male pieces."""
+    """Registered F–F adapters (role «Переход», both connectors розетка): the fixtures for male pieces. One over its mating
+    resource holds no piece (`characterization_capture`) — its name says so here, before it is connected and swept."""
     both = (select(RfInterfaceRow.instrument_id).group_by(RfInterfaceRow.instrument_id)
             .having(func.count() == 2, func.sum((RfInterfaceRow.body == "розетка").cast(Integer)) == 2))
-    rows = uow.session.execute(select(ProductionInstrumentRow.id, ProductionInstrumentRow.inventory_number,
-                                      ProductionInstrumentRow.name).join(
+    rows = uow.session.scalars(select(ProductionInstrumentRow).join(
         RfDetailsRow, RfDetailsRow.instrument_id == ProductionInstrumentRow.id).where(
         RfDetailsRow.role == "adapter", ProductionInstrumentRow.id.in_(both))
         .order_by(ProductionInstrumentRow.inventory_number))
     details = RfRepository(uow.session).list()
     # SMA female-female adapters are never used (owner, 03.12.2026): only 3.5 mm F–F fixtures.
-    return [dict(instrument_id=str(i), number=number, name=name) for i, number, name in rows
-            if not _is_sma_ff(details.get(i, RfDetails()))]
+    cards = {card.id: card for card in rows if not _is_sma_ff(details.get(card.id, RfDetails()))}
+    usage = MatingRepository(uow.session).usage(list(cards), cards, details)
+    return [dict(instrument_id=str(card.id), number=card.inventory_number,
+                 name=" — ".join(filter(None, (card.name, resource_problem(*usage[card.id]))))) for card in cards.values()]

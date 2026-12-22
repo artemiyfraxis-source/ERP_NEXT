@@ -37,6 +37,7 @@ from app.modules.production.instrument_characterization import characterization,
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow, MatingRepository
+from app.modules.production.matings import RESOURCE_WAY
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
@@ -530,8 +531,8 @@ def _plan_verdict(uow, row, assembly: dict, port: int, now: datetime) -> tuple[s
 
     try:
         judged = _revalidate_adapters(uow, row, {**assembly, "adapters": _planned(assembly, port)}, now)
-    except Refusal as refusal:
-        return refusal.message, []
+    except Refusal as refusal:   # what brings the adapter back is for its card; the line says what to do at the stand
+        return refusal.message.removesuffix(f" — {RESOURCE_WAY}"), []
     return "", [f"{a['inventory_number']}: {a['reason']}" for a in judged["adapters"] if not a["correction"]]
 
 

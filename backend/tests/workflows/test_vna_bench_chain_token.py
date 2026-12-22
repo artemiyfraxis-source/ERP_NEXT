@@ -18,14 +18,17 @@ from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
+from app.workflows import vna_plan_api
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
+from tests.workflows.test_coax_vswr_api import NORM
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
     REMEASURE,
     _legacy_border_assembly,
     _legacy_border_item,
     calibrate,
+    calibrate_from_waiting,
     env,
     matings,
     port,
@@ -33,12 +36,17 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     session_path,
     state,
 )
-from tests.workflows.test_vna_bench_api_more import _adapter_assembly, _kb_session, _second_adapter
+from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _real_plan_setup, _second_adapter,
+                                                     _si_grid_session, _thru_file)
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench  # noqa: F401 — the «своя сборка» stand
-from tests.workflows.test_vna_bench_stand import _sma_mm
+from tests.workflows.test_vna_bench_stand import _sma_mm, declare
 from tests.workflows.test_vna_fixture_chain import card, network, profile_points
 
 CHANGED = "Состав переходов изменился после показа плана: {} — обновите план и проверьте, что стоит на портах"
+RETRY = ("Прерванный замер шёл через другие переходы, чем показывает план: {} — повторить его нельзя: нажмите «Восстановить» "
+         "и начните замер в новом сеансе")
+REPLACED = ("Состав переходов изменился после прошлого замера: {} — замените переход на порту и обновите страницу: план "
+            "покажет новый состав")
 
 
 def worn_to(env, instrument_id, total, resource=None):  # noqa: F811
@@ -209,11 +217,157 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
     view, before = state(env), stored(env)
     answer = post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": other}, 409)
     assert answer["detail"]["code"] == "chain_changed" and stored(env) == before   # the lost sweep is not counted yet
-    assert answer["detail"]["message"] == CHANGED.format("порт 2: напрямую → СИ.061")
+    # No plan brings the stored chain back, so it does not send for a new plan: it names both and says what works.
+    assert answer["detail"]["message"] == RETRY.format("порт 2: СИ.061, в плане напрямую")
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"] is not None
     assert matings(env, fixture) == 2 * 2   # the lost sweep and its repeat
+
+
+def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_in_a_new_session(bench):  # noqa: F811
+    """The advice of that refusal works: «Восстановить», a new session, and the plan's own chain is measured."""
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    press(bench, TARGET, shown(bench, TARGET)["chain_token"])
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    mate_on_the_card(bench, y)
+    plan = shown(bench, TARGET)   # read again while the session waits: the 500th is used up, the plan takes another
+    assert [a["number"] for a in plan["adapters"]] == ["ВО.055"]
+    view, before = state(bench), stored(bench)
+    answer = post(bench, session_path(view, "/retry"), {"version": view["session"]["version"],
+                                                        "chain_token": plan["chain_token"]}, 409)
+    assert answer["detail"] == dict(code="chain_changed", message=RETRY.format(
+        "порт 1: ВО.050 (ресурс исчерпан: 500 из 500), в плане ВО.055")) and stored(bench) == before
+    post(bench, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    bench["stub"].drive()
+    post(bench, "/sessions")
+    bench["stub"].drive()
+    calibrate_from_waiting(bench, state(bench))
+    press(bench, TARGET, shown(bench, TARGET)["chain_token"])
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
+
+
+# ---- a screen that sends no token ------------------------------------------------------------------------------------
+# «Перемерить» of the screen before the stand window posts `/items` with the same target: no new plan, no token. The adapter
+# of the last sweep is still on the port; when that sweep used up its resource, the pick takes another one by itself.
+
+def look(env, target):  # noqa: F811
+    """What that screen does when the page is opened again: the plan, and at once its screen on the instrument."""
+    plan = shown(env, target)
+    view = state(env)
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": target})
+    env["stub"].drive()
+    return [a["number"] for a in plan["adapters"]]
+
+
+def through(env):  # noqa: F811
+    """The adapters the last run of the session is corrected by."""
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        run = api._runs(row)[-1]
+        found = run["adhoc"]["adapters"] if run["kind"] == "adhoc" else run["assembly"]["adapters"]
+        return [a.get("number") or a["inventory_number"] for a in found]
+
+
+def test_a_repeat_without_the_token_never_corrects_by_an_adapter_that_is_not_on_the_port(bench):  # noqa: F811
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    assert look(bench, TARGET) == ["ВО.050"]
+    press(bench, TARGET)   # the 500th mating is allowed
+    bench["stub"].drive()
+    before = stored(bench)
+    for number in (None, "FRX.M.2"):   # the number of the next piece is typed without a new plan either
+        message = refused(bench, before, press(bench, {**TARGET, "factory_number": number}, expect=409))
+        assert message == REPLACED.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
+    # What it says works: the page is opened again, the plan shows the new chain, and that very chain is measured.
+    assert look(bench, TARGET) == ["ВО.055"]
+    press(bench, TARGET)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"] and matings(bench, second) == 2 and matings(bench, y) == 499 + 2
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    press(bench, TARGET)   # its own repeat goes on as before
+    bench["stub"].drive()
+    assert matings(bench, second) == 4
+
+
+@pytest.mark.parametrize("how", ["item", "session", "stand", "hand"])
+def test_an_adapter_the_operator_named_himself_starts_at_once(bench, how):  # noqa: F811
+    """He says what stands on the port now: for this item, by `/ports`, on the stand, or the whole chain by hand."""
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    press(bench, TARGET)
+    bench["stub"].drive()
+    press(bench, TARGET, expect=409)
+    target = TARGET
+    if how == "item":
+        target = {**TARGET, "port1": str(second)}
+    elif how == "session":
+        view = state(bench)
+        post(bench, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(second)})
+    elif how == "stand":
+        declare(bench, 1, [second])
+    else:
+        target = {**TARGET, "chain1": [str(second)], "chain2": [], "chain_confirmed": True}
+    press(bench, target)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"]
+
+
+def test_another_assembly_starts_as_before(bench):  # noqa: F811
+    """The screen reads the plan of every newly picked object; its last sweep says nothing about this one."""
+    worn_to(bench, bench["adapters"]["Y"], 499)
+    _sma_mm(bench, "ВО.055")
+    press(bench, TARGET)
+    bench["stub"].drive()
+    press(bench, {**TARGET, "length_mm": 151})
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"]
+    press(bench, TARGET, expect=409)   # and the first one again: its own last sweep went through ВО.050
+
+
+def test_a_kb_on_the_instrument_grid_is_repeated_through_the_same_adapter_or_not_at_all(env, monkeypatch):  # noqa: F811
+    """The other chain picked anew at every start (`_grid_assembly`). Here a link may stay uncorrected: S2VNA then removes the
+    same adapters before and after, so the new plan is known by its step and not by its de-embedding."""
+    task_id, _operation_id, cards = _real_plan_setup(env, monkeypatch, [(n, 1) for n in ("СИ.054", "СИ.055", "СИ.056")])
+    for module in (vna_plan_api, api):   # from 10 МГц: the file of an adapter past its control still bounds its reflection
+        monkeypatch.setattr(module, "task_norm", lambda *args: {**NORM, "bandMhz": [10, 3000]})
+    for number, card_id in cards.items():
+        _thru_file(env, card_id, number, 10e6, env["clock"].now - timedelta(days=400))
+    _si_grid_session(env)
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    assert look(env, target) == ["СИ.050", "СИ.054", "СИ.051", "СИ.055"]
+    worn_to(env, cards["СИ.054"], 499)
+    press(env, target)
+    env["stub"].drive()
+    before = stored(env)
+    message = refused(env, before, press(env, target, expect=409))
+    assert message == REPLACED.format(
+        "порт 1: СИ.050 + СИ.054 без поправки (ресурс исчерпан: 500 из 500) → СИ.050 + СИ.055 без поправки; "
+        "порт 2: СИ.051 (обратно) + СИ.055 (обратно) без поправки → СИ.051 (обратно) + СИ.056 (обратно) без поправки")
+    assert look(env, target) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
+    press(env, target)
+    env["stub"].drive()
+    assert through(env) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
+
+
+def test_a_session_where_nothing_was_used_up_keeps_its_steps_as_they_were(bench):  # noqa: F811
+    """The mark is written only when a used-up adapter was replaced: any other preview stores what it stored."""
+    look(bench, TARGET)
+    press(bench, TARGET)
+    bench["stub"].drive()
+    look(bench, TARGET)
+    _sma_mm(bench, "ВО.049")   # another adapter sorts first now: main's own switch, not this rule's
+    look(bench, TARGET)
+    press(bench, TARGET)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.049"]
+    with bench["sessions"]() as session:
+        items = [step.get("item") or {} for step in session.scalar(select(VnaSessionRow.steps))]
+    assert any(item.get("preview") for item in items) and not any("shown_chain" in item for item in items)
 
 
 # ---- КБ: judged again before every sweep -----------------------------------------------------------------------------
