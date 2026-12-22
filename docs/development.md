@@ -25,18 +25,39 @@
 `.github/workflows/check.yml` — 17 job'ов (backend ×10, frontend ×3, сборка, `migrations-pg`, `restore-drill`, итоговый
 `check`); имена job'ов читает `scripts/ops/pr-gate.sh`. Где они идут, решает переменная репозитория `CI_RUNNER`:
 
-- не задана (или любое значение, кроме `erp-ci`) — облачные исполнители GitHub, как раньше;
-- `erp-ci` — свои исполнители (метка `erp-ci`).
+- не задана (или любое другое значение) — облачные исполнители GitHub;
+- `erp-ci` — все job'ы на своих исполнителях (метка `erp-ci`);
+- `split` — пополам: на своих backend 3, 4, 7, 8, 9, frontend 1, сборка и `migrations-pg`; на GitHub —
+  остальные шарды, `restore-drill` и `check`. Кто где — записано один раз в строках `runs-on` файла `check.yml`.
 
 ```bash
 gh variable set CI_RUNNER --body erp-ci   # на свои исполнители
+gh variable set CI_RUNNER --body split    # пополам
 gh variable delete CI_RUNNER              # назад на GitHub — сразу, без PR
 ```
 
 `gh variable delete CI_RUNNER` — тот же рубильник, если сервер цеха начал отвечать медленнее под проверками.
 Ручной запуск на выбранных исполнителях: `gh workflow run check.yml --ref <ветка> -f runner=erp-ci` (или
-`-f runner=github`). Если job упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие:
+`-f runner=split`, `-f runner=github`). Если job упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие:
 `gh run rerun <id> --failed`.
+
+Полный прогон своей ветки без перевода PR из черновика (тесты идут не на ноутбуке). Ветка должна быть отправлена на
+GitHub; проверяется её последний коммит, `gh pr ready` не нужен:
+
+```bash
+gh workflow run check.yml --ref <ветка>
+gh run list --workflow check.yml --branch <ветка> --event workflow_dispatch -L 1   # номер прогона
+gh run watch <id> --exit-status                                                    # в фоне
+gh run cancel <id>                                                                 # новый коммит — старый прогон снять
+```
+
+Один прогон на готовую работу, не на каждый коммит: ручные прогоны друг друга не отменяют и занимают общих
+исполнителей. Два ограничения:
+
+- в ветке должен быть `main` не старше PR #1559 (`c73520b21`) — более старая ветка запустит свой прежний `check.yml`
+  на GitHub;
+- ручной прогон проверяет только саму ветку, без слияния с `main`, и проверку PR не заменяет:
+  `scripts/ops/pr-gate.sh` принимает только прогон самого PR (событие `pull_request`) на его текущем коммите.
 
 Чужой код и свои исполнители — что есть на самом деле:
 
@@ -64,7 +85,7 @@ gh variable delete CI_RUNNER              # назад на GitHub — сраз�
 чтение для учётки CI; рабочий и временный каталоги ограниченного размера), затем `scripts/ci/prepare-runner.sh` от
 учётки CI, затем `scripts/ci/fence-check.sh` — проверка ограждения. Порядок и аргументы — в шапках скриптов.
 
-Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
+Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на свободный порт loopback из 20000–29999 (адрес job берёт из
 `job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
 `actions/checkout`; у каждого исполнителя свои временный каталог, пакеты pip и кеши.
 
