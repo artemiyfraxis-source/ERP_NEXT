@@ -25,7 +25,9 @@ export const STAND_TAG: Record<StandRowState, string> = { kept: "стоит", ca
   unused: "в замер не берётся", proposed: "поставьте" };
 
 /** Почему переход не годится: в какой строке его данных это видно (`other` — строки нет) и слова сервера. */
-export interface StandReason { row: "frequency" | "resource" | "control" | "other"; text: string }
+export interface StandReason { row: "frequency" | "resource" | "control" | "other"; text: string;
+  /** Причина — файл снятия: при замере без поправки она не мешает. */
+  file?: boolean }
 
 /** Одно звено порта — всё, что о нём показывает экран, без привязки к раскладке. `index` — место среди объявленных; null — звено ещё только предложено. */
 export interface StandRow extends VnaBenchIdent {
@@ -44,6 +46,8 @@ export interface StandRow extends VnaBenchIdent {
   carried: boolean;
   /** Стоит, а плану выбранного изделия не нужно: до замера снять. */
   extra: boolean;
+  /** Цепочка замера сама говорит: мерить через него без поправки. */
+  bare?: boolean;
   fMax: number | null; used: number | null; limit: number | null; due: string | null;
   /** Ресурс на исходе: предупреждение плана словами сервера без своего номера; "" — нет. */
   warning: string;
@@ -288,7 +292,7 @@ const linkReasons = (link: VnaStandLink): StandReason[] => {
   if (!status.frequency_ok) out.push({ row: "frequency", text: status.frequency_text });
   if (status.resource_left === 0) out.push({ row: "resource", text: status.resource_text.replace(/^ресурс /u, "") });
   if (status.control_overdue) out.push({ row: "control", text: status.control_text.replace(/^контроль /u, "") });
-  if (!status.has_file || status.file_problem) out.push({ row: "other", text: status.file_text });
+  if (!status.has_file || status.file_problem) out.push({ row: "other", text: status.file_text, file: true });
   return out;
 };
 
@@ -358,6 +362,7 @@ export function buildStandChain(input: StandInput): StandChain {
       reversed: walked?.find((entry) => entry.instrument_id === adapter.instrument_id)?.reversed }));
   };
   const planned = { 1: plannedOf(1), 2: plannedOf(2) };
+  const uncorrected = new Set((plan?.adapters ?? []).filter((adapter) => adapter.corrected === false).map((adapter) => adapter.instrument_id));
   // Цепочка замера известна: план есть и либо годится, либо отказ назвал переходы.
   const byPlan = Boolean(target && plan && (!plan.refusal || planned[1].length || planned[2].length));
   // СИ ждёт пару, а цепочки у него ещё нет: про стоящие переходы план ничего не сказал.
@@ -384,7 +389,8 @@ export function buildStandChain(input: StandInput): StandChain {
   const viewOf = (port: 1 | 2): StandPortView => {
     const chain = planned[port];
     const line = standLinks?.find((one) => one.port === port)?.unused ?? "";
-    const rows = raw[port].map((row): StandRow => {
+    const rows = raw[port].map((given): StandRow => {
+      const bare = uncorrected.has(given.id), row = bare ? { ...given, bare, reasons: given.reasons.filter((one) => !one.file) } : given;   // файла нет — так и решили мерить
       const fault = block?.faults?.find((one) => one.key === row.key)?.cause;
       const reasons = fault && !row.reasons.some((one) => fault.includes(one.text)) ? [...row.reasons, { row: "other" as const, text: fault }] : row.reasons;
       if (row.index === null) return { ...row, reasons, state: reasons.length ? "unfit" : "proposed" };
@@ -535,6 +541,8 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (!plan) return { tone: "neutral", text: "Считаю план…" };
   if (reason) return { tone: "warn", text: "Подождите", detail: reason };
   if (input.todo) return { tone: "warn", text: input.todo.kind === "confirm" ? "Проверьте стенд" : input.todo.ports.some((one) => one.remove.length) ? "Стенд не по плану" : "Соберите стенд" };
+  const plain = (plan.adapters ?? []).filter((adapter) => adapter.corrected === false);
+  if (plain.length) return { tone: "warn", text: plain.length === 1 ? `Без поправки на ${plain[0].number}` : "Замер без поправки" };
   return { tone: "neutral", text: "Готов к замеру" };
 }
 

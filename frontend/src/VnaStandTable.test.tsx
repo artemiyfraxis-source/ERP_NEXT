@@ -552,3 +552,33 @@ it("an adapter the plan refuses: the console links to the registry of instrument
   await lamp("Замер невозможен");
   expect(within(console_()).getByRole("link", { name: "реестр СИ" })).toHaveAttribute("href", "?section=references&tab=ob_measuring");
 });
+
+/* Своя сборка с цепочкой от руки: без поправки меряют только через тот переход, который цепочка сама так назвала. */
+const own = { kind: "adhoc", connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-174", length_mm: 1000, name: "Сборка", chain1: ["a1"], chain2: [] } as unknown as VnaBenchTarget;
+const ownPlan = (port1: object[]) => ({ ...plan, adapters: port1.map((one) => ({ ...plan.adapters![0], ...one })),
+  chain: { manual: true, warnings: [], ports: [1, 2].map((port) => ({ port, side: port === 1 ? "left" : "right", end: port === 1 ? "A" : "B", manual: true, plane: "СИ.006", item: "сторона", add_options: [], adapters: [] })) } }) as unknown as VnaBenchPlan;
+const openOwn = async (answer: VnaBenchPlan) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008", { status: { ...good, has_file: false, file_text: "нет файла снятия" } })]));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [own] });
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] } as never);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(answer);
+  render(<VnaBench canEdit />);
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "сборка" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+};
+
+it("a chain that says «без поправки» for the adapter that stands: it is measured, the scheme and the lamp say so", async () => {
+  await openOwn(ownPlan([{ corrected: false }]));
+  await lamp("Без поправки на СИ.008");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  expect(await scheme()).toHaveTextContent("без поправки");
+  expect((await scheme()).querySelectorAll(".bad")).toHaveLength(0);   // no file is the very reason, not a fault
+  expect(console_()).toHaveTextContent("Замер пойдёт без поправки на переход СИ.008: его отражение войдёт в результат.");
+});
+
+it("a chain that does not mention the adapter that stands: it is taken off first, «Измерить» is off", async () => {
+  await openOwn(ownPlan([]));
+  await lamp("Стенд не по плану");
+  expect(screen.getByRole("button", { name: "Подтвердить снятие" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+});

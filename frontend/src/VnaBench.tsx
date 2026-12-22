@@ -1555,9 +1555,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const todo = kitMode || pairWanted ? null : standTodo(standChain);
   const block = kitMode ? null : standChain.block;
   // На столе не то, через что пойдёт замер (снять, поставить, подтвердить, собрать пару): одно нажатие не должно взять поправку другого перехода.
-  // Своя цепочка от руки может нарочно мерить без поправки на переход, который стоит: лишнее на столе её не держит, недостающее — держит.
-  const onPurpose = target?.kind === "adhoc" && Boolean(plan?.chain?.manual) && todo?.kind === "swap" && todo.ports.every((one) => !one.put.length);
-  const standDiffers = Boolean(todo && !onPurpose || pairWanted || pairAgain || portWanted), standWaits = standDiffers || Boolean(plan?.refusal);
+  // Своя цепочка — не исключение: переход, который мерят без поправки, она называет сама («Мерить без поправки на …»), и он в плане.
+  const standDiffers = Boolean(todo || pairWanted || pairAgain || portWanted), standWaits = standDiffers || Boolean(plan?.refusal);
   // «Перемерить», а стенд уже не тот: сначала стенд, итог прошлого замера уступает место.
   const redo = remeasureAsked && standDiffers;
   // Шаг не выполнен: пока его можно оставить позади (`go_on`), стенд меняют как обычно — сервер это принимает.
@@ -1634,7 +1633,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (todo && canEdit) {
       return <><TodoTable todo={todo} />{detail}{tail}</>; }
     if (!target) return <>{detail ?? <p className="vb-hint">Отсканируйте изделие или СИ либо выберите его под схемой.</p>}{tail}</>;
-    if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">{pair?.partner ? `Свинтите ${standChain.item?.number} и ${pair.partner.number} по ${pair.series}. ` : ""}Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && !pair?.partner && <p className="cap">{plan.connection_hint}</p>}
+    if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">{pair?.partner ? `Свинтите ${standChain.item?.number} и ${pair.partner.number} по ${pair.series}. ` : ""}Сверьте схему со столом.</p>{uncorrectedNote(plan) && <p className="vb-hint tone-warn">Замер пойдёт {uncorrectedNote(plan)}: его отражение войдёт в результат.</p>}{plan.connection_hint && target.kind !== "assembly" && !pair?.partner && <p className="cap">{plan.connection_hint}</p>}
       {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}{ownSerial?.vswr_gap && <span className="tone-warn">, {ownSerial.vswr_gap}</span>}</p>}{tail}</>;
     return <>{detail}{pair?.other && <p className="vb-hint">{pair.other}.</p>}{canEdit && block?.faults?.length ? <p className="vb-hint">Замените {block.faults.map((fault) => fault.number).join(" и ")} на схеме. Если нечем, проверьте <a href={REGISTRY_HREF} target="_blank" rel="noreferrer">реестр СИ</a>.</p> : null}{tail}</>;
   }

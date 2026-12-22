@@ -109,7 +109,7 @@ it("names on the link itself why it is unfit: control, resource, frequency, file
   const gone = link("a3", "СИ.043", { problem: "СИ.043: снят с использования", status: null });
   const [one, two] = chainOf(withStand([overdue, link("a4", "СИ.044")], [worn, gone], ["стенд не используется для замера: …", null])).views!;
   expect(one.rows.map((row) => [row.state, row.reasons])).toEqual([["unfit", [{ row: "control", text: "просрочен с 02.12.2026" }]], ["unused", []]]);
-  expect(two.rows.map((row) => row.reasons)).toEqual([[{ row: "resource", text: "исчерпан: 500 из 500" }, { row: "other", text: "файла снятия нет" }], [{ row: "other", text: "снят с использования" }]]);
+  expect(two.rows.map((row) => row.reasons)).toEqual([[{ row: "resource", text: "исчерпан: 500 из 500" }, { row: "other", text: "файла снятия нет", file: true }], [{ row: "other", text: "снят с использования" }]]);
   expect(one.line).toBe("стенд не используется для замера: …");
 });
 

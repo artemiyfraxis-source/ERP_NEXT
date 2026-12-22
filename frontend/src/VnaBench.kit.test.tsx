@@ -236,22 +236,23 @@ it("the calibration of the kit's session: the timer while it runs, the reason wh
   expect(screen.getByRole("group", { name: "Цепочка подключения" })).toBeInTheDocument();
 });
 
-it("a late plan of the item before does not come back over the kit", async () => {
+it("the plan of the item before answers after the kit was chosen from the found ones: the kit stays, nothing is planned again", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }) }));
-  const answers: (() => void)[] = [];
-  vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve({ screen_name: "", band_mhz: [1, 6000], points: 1, ifbw_hz: 1, power_dbm: 0, traces: [], norm_vswr: 1.1, norm_source: "", uncertainty: 0, connection_hint: "", refusal: null,
-    ...(answers.length > 1 ? { fixture_suggestion: { left: [{ instrument_id: "f8", reversed: false }], right: [], choices: { left: [], right: [] } } } : {}) } as never)); }));
+  const other = { kind: "instrument", instrument_id: "a", number: "СИ.050", name: "П", serial_number: null } as VnaBenchTarget;
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [other, KIT] });
+  let answer = () => {};
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((resolve) => { answer = () => resolve({ screen_name: "", band_mhz: [1, 6000], points: 1, ifbw_hz: 1, power_dbm: 0, traces: [], norm_vswr: 1.1, norm_source: "", uncertainty: 0, connection_hint: "", refusal: null,
+    fixture_suggestion: { left: [{ instrument_id: "f8", reversed: false }], right: [], choices: { left: [], right: [] } } } as never); }));
   render(<VnaBench canEdit />);
-  await scan({ kind: "instrument", instrument_id: "a", number: "СИ.050", name: "П", serial_number: null } as VnaBenchTarget);
-  await waitFor(() => expect(answers).toHaveLength(1));
-  answers[0]();
-  const top = await screen.findByLabelText(/^Верхняя частота/);
-  fireEvent.change(top, { target: { value: "5" } }); fireEvent.blur(top);   // a second plan of the same item is on its way
-  await waitFor(() => expect(answers).toHaveLength(2));
-  await scan(KIT);
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "СИ.0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  const found = await screen.findByRole("list", { name: "Найденные объекты" });
+  fireEvent.click(within(found).getByRole("button", { name: /СИ\.050/ }));
+  await waitFor(() => expect(planned).toHaveBeenCalledTimes(1));   // its plan is on the way
+  fireEvent.click(within(found).getByRole("button", { name: /СИ\.004/ }));   // no scan between them
   const key = await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" });
-  answers[1]();
+  answer();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(key).toBeInTheDocument();
-  expect(answers).toHaveLength(2);
+  expect(planned).toHaveBeenCalledTimes(1);
 });

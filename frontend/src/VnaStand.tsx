@@ -78,7 +78,7 @@ const Grn = ({ value }: { value?: string }) => value ? <>{value}</> : <span clas
 const STATE_WORD: Record<StandRow["state"], string> = { kept: "", carried: "с прошлого раза", unfit: "", unused: "не в замере", proposed: "поставить" };
 const has = (row: StandRow, kind: string) => row.reasons.some((one) => one.row === kind);
 /** «Стоит»: с какого времени, или что с переходом не так, если этого не видно в других строках (файл, реестр, отказ плана). */
-const stateWord = (row: StandRow) => has(row, "other") || has(row, "frequency") ? "не годится" : STATE_WORD[row.state] || row.since || "стоит";
+const stateWord = (row: StandRow) => has(row, "other") || has(row, "frequency") ? "не годится" : row.bare && (row.state === "kept" || row.state === "proposed") ? "без поправки" : STATE_WORD[row.state] || row.since || "стоит";
 
 const LABELS = ["Артикул", "Зав. №", "ГРН", "Частота", "Ресурс", "Контроль", "Стоит"];
 
@@ -196,7 +196,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         row.fMax === null ? "" : <span className={has(row, "frequency") ? "bad" : undefined}>до {formatNumber(row.fMax, { digits: 1 })} ГГц</span>,
         <Resource key="r" row={row} wide={wide} />,
         row.due ? has(row, "control") ? <span className="bad">{((text) => columns.link >= 11.8 * size.row ? text : columns.link >= 9.5 * size.row ? text.replace(/\.\d{4}$/u, "") : `до ${formatDay(row.due!)}`)(row.reasons.find((one) => one.row === "control")!.text)}</span> : `до ${formatDay(row.due)}` : has(row, "control") ? <span className="bad">просрочен</span> : "",
-        <span key="s" className={stateWord(row) === "не годится" ? "bad" : row.state === "kept" || row.state === "unfit" ? undefined : "tone-warn"}>{stateWord(row)}</span>],
+        <span key="s" className={stateWord(row) === "не годится" ? "bad" : (row.state === "kept" || row.state === "unfit") && !row.bare ? undefined : "tone-warn"}>{stateWord(row)}</span>],
       [row.article, row.serial_number ?? undefined, row.grn, undefined, row.warning || row.resourceNote || undefined, words || undefined, words || undefined]),
       can && row.index !== null && <div key={`${name}-act`} className="act" style={at(name, last)}><button type="button" disabled={Boolean(locked)} aria-label={`Изменить ${row.number}`}
         onClick={() => setPick({ port: row.port, index: row.index!, row, replacing: false })}>{row.carried ? "Подтвердить" : long || columns.link < 10.5 * size.row ? "Изменить" : row.state === "unfit" ? "Заменить или снять" : "Снять или заменить"}</button></div>,
