@@ -666,6 +666,20 @@ it("marks the reference the server chose by itself and reads the label grid, ver
   expect(within(card()).getByText(/3 подключения одного замера · разброс КСВН 0,004/)).toBeInTheDocument();
 });
 
+it("keeps the reference chosen by hand when a newer good measurement appears, and does not promise to drop it", async () => {
+  const file = (id: string, day: string) => ({ id, kind: "Прочее" as const, file_name: `Замер ВАЦ S50180, АКМ, ${day}.12.2026, СИ.005.s2p`, size: 9,
+    uploaded_at: `2026-12-${day}T10:00:00`, uploaded_by_name: "Васильев А.", deletable: false });
+  await setup([{ ...unverified, files: [file("new", "04"), file("chosen", "01")] }], ({ path }) => path.endsWith("/concession") ? json({ can_grant: false,
+    margin: 0.1, orientation: "", orientation_mark: false, ports: "", active: null, preview: null, unrecorded: null, measured: null,
+    measurements: ["new", "chosen"].map((file_id) => ({ file_id, vna: "СИ.002", verdict: "pass", worst_vswr: 1.1, worst_mhz: 9000 })),
+    reference: { file_id: "chosen", auto: false } }) : null);
+  open(unverified.inventory_number);
+  expect(await within(card()).findByText("эталон выбран вручную")).toBeInTheDocument();
+  const [newer, chosen] = within(within(card()).getByRole("table", { name: "Замеры на ВАЦ" })).getAllByRole("row").slice(1);
+  expect(within(newer).queryByText("эталон")).not.toBeInTheDocument();
+  expect(within(chosen).getByText("эталон")).toBeInTheDocument();
+});
+
 it("offers no delete for VNA journal measurements and the reference curve, only for ordinary files", async () => {
   const file = (id: string, name: string, deletable: boolean, is_reference = false) => ({ id, kind: "Прочее" as const, file_name: name, size: 9, uploaded_at: "2026-11-16", uploaded_by_name: "Иванов", is_reference, deletable });
   await setup([{ ...unverified, files: [file("a", "Замер ВАЦ 16.11.2026, СИ.005.s2p", false, true), file("b", "Замер ВАЦ 18.11.2026, СИ.005.s2p", false), file("c", "паспорт.pdf", true)] }]);

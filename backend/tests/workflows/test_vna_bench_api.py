@@ -49,12 +49,12 @@ SERIAL, ACM_SERIAL = "26030095", "26140008"
 OPS = ["device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"]
 TEMPS = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
 OVER_A_SCREEN = "ВАЦ: ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA"
-# The shop's 6650F27 as S2VNA holds it: seven measures, a socket (-F-) and a plug (-M-) of each kind, and one thru. The numbers
-# are of its passport (раздел 7), the same for both connectors.
+# The 6650F27 that S2VNA 26.2.2 carries built in, in its order: a plug (-M-) and a socket (-F-) of the open and of the short, one
+# description for both loads and one for all the thrus. The numbers are of the passport (раздел 7), the same for both connectors.
 KIT = [dict(type=kind, label=f"{kind} -{letter}-", **model) for kind, model in (
     ("OPEN", dict(delay=29.243e-12, loss=2.2e9, c=(49.433, -310.13, 23.168, -0.15966))),
-    ("SHORT", dict(delay=31.785e-12, loss=2.36e9, l=(2.0765, -108.54, 2.1705, -0.01))), ("LOAD", {})) for letter in "FM"] + [
-        dict(type="THRU", label="THRU")]
+    ("SHORT", dict(delay=31.785e-12, loss=2.36e9, l=(2.0765, -108.54, 2.1705, -0.01)))) for letter in "MF"] + [
+        dict(type="LOAD", label="BROADBAND LOAD"), dict(type="THRU", label="THRU")]
 
 
 def port(series="3.5mm", male=True, maximum=26.5):

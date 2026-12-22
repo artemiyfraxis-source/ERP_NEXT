@@ -9,7 +9,7 @@ checks themselves: a run of the session (`vna_bench_api`), a connection a press,
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 import hashlib
 import re
@@ -40,7 +40,7 @@ from .vna_bench_api import (_act, _add, _card, _check_grid, _command_for, _comma
                             CHECK_NAMES, CHECKS, PREFIX, Refusal, Version)
 from .vna_measurement_api import Factory, Now, Person
 
-router = APIRouter()
+router = APIRouter(tags=["production"])
 
 # Паспорт 6650F27, с. 8, «Комплект поставки»: the maker's designation of each piece. K is the open (ХХ), D the short (КЗ).
 MARKS = {("OPEN", "female"): "6650F27-KF", ("OPEN", "male"): "6650F27-KM",
@@ -166,12 +166,12 @@ class Series:
         return self.rows[-1].result["ratio"] if self.done else None
 
 
-def series_of(kit: Sequence[Measure], rows: Sequence, again: str | None = None) -> list[Series]:
-    """The series of a check in the order they are made. `again` — the key of the piece that is taken once more: its second
-    series stands right after the first."""
+def series_of(kit: Sequence[Measure], rows: Sequence, again: Collection[str] = ()) -> list[Series]:
+    """The series of a check in the order they are made. `again` — the places (`Measure.key`) of the piece that is taken once
+    more: in each its second series stands right after the first."""
     found = []
     for measure in kit:
-        for repeated in (False, True) if measure.key == again else (False,):
+        for repeated in (False, True) if measure.key in again else (False,):
             own = [row for row in rows if (row.target, row.standard) == (measure.target, measure.kind)
                    and bool(row.result.get("again")) == repeated]
             found.append(Series(measure, repeated, tuple(sorted(own, key=lambda row: row.connection_no))))
@@ -184,12 +184,12 @@ def upcoming(series: Sequence[Series]) -> tuple[Series, int] | None:
 
 
 def deciding(series: Sequence[Series]) -> list[Series]:
-    """One series a piece: the repeated one where there is one."""
+    """One series a place: the repeated one where there is one."""
     return list({one.measure.key: one for one in series}.values())
 
 
 def kit_phases(series: Sequence[Series]) -> list[dict]:
-    """The connections as the screen lists them: all 21 from the start, three more for a repeated piece."""
+    """The connections as the screen lists them: all 21 from the start, three more in each place of a repeated piece."""
     return [dict(key=one.measure.key, label=one.measure.label + (" — повтор" if one.again else ""), target=one.measure.target,
                  standard=one.measure.kind, port=one.measure.port, definition=one.measure.definition, connection_no=number,
                  connections_total=bench.REPEATS, piece=one.measure.name, mark=one.measure.mark, torque=one.measure.torque,
@@ -202,31 +202,40 @@ def out_of_tolerance(series: Sequence[Series]) -> list[Series]:
 
 
 def repeat_problem(series: Sequence[Series], key: str) -> str:
-    """Why this piece may not be taken once more now; '' — it may. СТО изм. 3, 14.8.2: one piece, once a check, all three
-    connections, when it went out of tolerance because it was connected wrong."""
+    """Why the piece in this place may not be taken once more now; '' — it may, and wherever it is out. СТО изм. 3, 14.8.2:
+    one piece, once a check, all three connections, when it went out of tolerance because it was connected wrong. The piece
+    is the physical one: between two plugs the same open goes on both ports, and its dirt is seen on both."""
     if any(one.again for one in series):
         return "Повторить можно одну меру и один раз за проверку (СТО 14.8.2) — проведите проверку заново"
     one = next((found for found in series if found.measure.key == key), None)
     if one is None:
         return "Такой меры в проверке нет"
     if one.ratio is None:
-        return f"{one.measure.name}: сначала снимите все три подключения"
+        return f"{one.measure.label}: сначала снимите все три подключения"
     if one.ratio <= 1:
-        return f"{one.measure.name} в допуске — повторять её незачем"
-    out = out_of_tolerance(series)
+        return f"{one.measure.label}: в допуске — повторять незачем"
+    out = {found.measure.mark: found.measure.name if found.measure.port else found.measure.short
+           for found in out_of_tolerance(series)}
     if len(out) > 1:
-        return (f"Вне допуска: {', '.join(found.measure.short for found in out)}. Повторить можно только одну меру (СТО 14.8.2) — "
+        return (f"Вне допуска: {', '.join(out.values())}. Повторить можно только одну меру (СТО 14.8.2) — "
                 "проведите проверку заново")
     return ""
 
 
+def piece_view(places: Sequence[Series]) -> dict:
+    """The piece that is taken once more and where: «СН розетка, 6650F27-LF, порты 1 и 2»."""
+    first = places[0].measure
+    return dict(measure=first.key, places=[one.measure.key for one in places],
+                label=first.label if len(places) == 1 else f"{first.name}, {first.mark}, порты 1 и 2")
+
+
 def journal_note(series: Sequence[Series], reason: str = "") -> str:
-    """The shares of the tolerance for the journal (В.1); of a repeated piece — both series and why it was repeated."""
-    def words(one: Series) -> str:
-        text = f"{one.measure.short} {number_text(one.ratio, 2)}"
-        first = next((other for other in series if other.measure.key == one.measure.key and not other.again), one)
-        return text if first is one else f"{text} (повтор, первая серия {number_text(first.ratio, 2)}: {reason})"
-    return "Доля допуска √(U²+δ²) по мерам: " + "; ".join(words(one) for one in deciding(series))
+    """The shares of the tolerance for the journal (В.1); of a repeated piece — both series of each place and the reason."""
+    first = {one.measure.key: one.ratio for one in series if not one.again}
+    shares = "; ".join(f"{one.measure.short} {number_text(one.ratio, 2)}"
+                       + (f" (повтор, первая серия {number_text(first[one.measure.key], 2)})" if one.again else "")
+                       for one in deciding(series))
+    return f"Доля допуска √(U²+δ²) по мерам: {shares}" + (f". Причина повтора: {reason}" if reason else "")
 
 
 # ---- the checks on the bench: start, the next connection, the verdict ---------------------------------------------------
@@ -247,7 +256,7 @@ class CheckInput(Version):
 
 
 class RepeatInput(Version):
-    measure: str = Field(min_length=1, max_length=16)                # the key of the piece: open_p1 … thru
+    measure: str = Field(min_length=1, max_length=16)                # a place where the piece is out: open_p1 … thru
     reason: str = Field(min_length=1, max_length=CONFIRMATION_REASON_MAX)
 
 
@@ -264,17 +273,20 @@ def _kit_series(uow, row, run, rows, commands) -> list[Series]:
                  for c in [_command_for(commands, i)] if c is not None and c.status == "done"), None)
     if read is not None:
         kit = described(kit, read.result["standards"], run.get("selection") or {})
-    return series_of(kit, rows, _repeat_asked(row, run, rows).get("measure"))
+    return series_of(kit, rows, _repeat_asked(row, run, rows).get("places") or ())
 
 
 def _repeat_asked(row, run, rows) -> dict:
-    """The repeat the operator asked for in this check. It belongs to the calibration of its series: replaced before the three
+    """The repeat the operator asked for in this check. It belongs to the calibration of its series: replaced before all its
     connections are made, it takes the repeat with it."""
-    asked = (row.snapshot.get("kit_repeats") or {}).get(run["run_id"]) or {}
+    asked = (row.snapshot.get("kit_repeats") or {}).get(run["run_id"])
+    if asked is None:
+        return {}
     current = str(row.calibration_check_id)
     under = _calibration_of(rows) if rows else current
     made = sum(bool(it.result.get("again")) for it in rows)
-    return asked if asked.get("check_id") == under and (made == bench.REPEATS or under == current) else {}
+    whole = made == bench.REPEATS * len(asked["places"])
+    return asked if asked["check_id"] == under and (whole or under == current) else {}
 
 
 def _phases(uow, row, run, rows, commands) -> list[dict]:
@@ -346,12 +358,12 @@ def _last_monthly(row) -> str | None:
 
 
 def _repeat_view(row, run, rows, series: list[Series]) -> dict:
-    """14.8.2: the piece that may be taken once more now, and the one that was — by whose word and why."""
-    asked, may = _repeat_asked(row, run, rows), row.state == "ready" and _last_monthly(row) == run["run_id"]
-    can = next((one.measure for one in out_of_tolerance(series)
-                if may and _under_current(row, rows) and not repeat_problem(series, one.measure.key)), None)
-    return dict(can_repeat=dict(measure=can.key, label=can.label) if can else None,
-                repeated={key: asked[key] for key in ("measure", "reason", "by", "at")} if asked else None)
+    """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why."""
+    out, again, asked = out_of_tolerance(series), [one for one in series if one.again], _repeat_asked(row, run, rows)
+    may = (out and row.state == "ready" and _last_monthly(row) == run["run_id"] and _under_current(row, rows)
+           and not repeat_problem(series, out[0].measure.key))
+    return dict(can_repeat=piece_view(out) if may else None,
+                repeated=dict(piece_view(again), **{key: asked[key] for key in ("reason", "by", "at")}) if again else None)
 
 
 def _calibration_of(rows) -> str | None:
@@ -470,9 +482,10 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
 
 @router.post(PREFIX + "/sessions/{session_id}/checks/{check_id}/repeat")
 def repeat_measure(session_id: UUID, check_id: str, payload: RepeatInput, principal: Person, now: Now, factory: Factory):
-    """СТО изм. 3, 14.8.2: a piece went out of tolerance because it was connected wrong — its three connections once more, with
-    the reason. Nothing is swept here: the next «Измерить» is the first of them. A check that is over opens again; its failed
-    row stays in the journal and keeps the measurements stopped until the repeat writes the next one."""
+    """СТО изм. 3, 14.8.2: a piece went out of tolerance because it was connected wrong — its three connections once more in
+    every place it is out, with the reason. Nothing is swept here: the next «Измерить» is the first of them. A check that is
+    over opens again; its failed row stays in the journal and keeps the measurements stopped until the repeat writes the next
+    one."""
     def action(uow, repository, row):
         _version(row, payload.version)
         run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] == "kit_standards"), None)
@@ -488,10 +501,11 @@ def repeat_measure(session_id: UUID, check_id: str, payload: RepeatInput, princi
         rows = _series_rows(row, repository.items(row.id, check_id))
         if rows and not _under_current(row, rows):
             raise Refusal("other_calibration", "Калибровка сменилась после проверки — проведите проверку заново")
-        if problem := repeat_problem(_kit_series(uow, row, run, rows, _commands(uow, row)), payload.measure):
+        series = _kit_series(uow, row, run, rows, _commands(uow, row))
+        if problem := repeat_problem(series, payload.measure):
             raise Refusal("repeat_refused", problem)
-        asked = dict(measure=payload.measure, reason=reason, by=principal.actor.name, at=as_utc(now).isoformat(),
-                     check_id=str(row.calibration_check_id))
+        asked = dict(places=[one.measure.key for one in out_of_tolerance(series)], reason=reason, by=principal.actor.name,
+                     at=as_utc(now).isoformat(), check_id=str(row.calibration_check_id))
         repository.append(row, [], now, snapshot={**row.snapshot, "kit_repeats": {
             **(row.snapshot.get("kit_repeats") or {}), check_id: asked}}, error="")
     return _act(factory, session_id, principal, now, action, disconnects=True)   # what is on the port comes off for the piece
