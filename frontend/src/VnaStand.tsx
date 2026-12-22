@@ -322,6 +322,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
   const notes = Boolean(list?.some((one) => one.note));
   const title = row ? `${row.number} на порту ${port}` : `Переход на порт ${port}`;
   const carried = view.rows.filter((one) => one.carried);
+  // #1624: сервер называет сторону подходящего перехода и тогда, когда выбрал её сам; станет присылать `reversed: null` — `withSide` её опустит, менять здесь нечего.
   const put = (one: StandCandidate) => send(placed(withSide({ instrument_id: one.id, source: "picked" as const }, one.reversed)));
   return <PageWindow label={title} size="l" close={close} initialFocus='input[name="vna-stand-number"]'><div className="panel vna-window vb-window">
     <div className="vna-window-head"><h2>{title}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>

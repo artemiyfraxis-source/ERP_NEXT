@@ -301,6 +301,7 @@ export function followStand(target: VnaBenchTarget, state: VnaBenchState): VnaBe
 const standsSince = (moment: string | null): string => !moment ? ""
   : `с ${viewerDay(moment) === viewerDay(Date.now()) ? formatServerClock(moment) : formatDayMonth(serverDay(moment))}`;
 
+// #1624: сервер хранит не названную сторону как `false`, и мы возвращаем её как есть; станет присылать `reversed: null` — `withSide` её опустит, менять здесь нечего.
 const inputOf = (link: VnaStandLink): VnaStandLinkInput => withSide({ instrument_id: link.instrument_id, source: link.source }, link.reversed);
 
 const linkReasons = (link: VnaStandLink): StandReason[] => {
@@ -420,6 +421,7 @@ export function buildStandChain(input: StandInput): StandChain {
     const missing = rows.some((row) => row.index === null);
     return { port, line, rows, links: declaredOf(port).map(inputOf),
       proposal: ready && missing ? chain.map((one): VnaStandLinkInput => withSide({ instrument_id: one.id, source: "proposed-confirmed" as const },
+        // #1624: сервер хранит не названную сторону как `false`, и мы возвращаем её как есть; станет присылать `reversed: null` — `withSide` её опустит, а сторону плана скажет `plan.adapters[].reversed`.
         one.reversed ?? declaredOf(port).find((link) => link.instrument_id === one.id)?.reversed)) : null };
   };
   const both: [StandPortView, StandPortView] = [viewOf(1), viewOf(2)];

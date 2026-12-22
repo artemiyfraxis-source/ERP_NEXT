@@ -44,9 +44,14 @@ export const sameObject = (one: VnaBenchTarget, other: VnaBenchTarget) => benchT
 /** Переходы названы: у СИ — по сторонам (null — «напрямую»), у своей сборки — цепочкой от руки. Скан и список замеров их не знают. */
 export const linksNamed = (target: VnaBenchTarget) => target.kind === "instrument" ? target.left !== undefined || target.right !== undefined
   : target.kind === "adhoc" && (target.chain1 != null || target.chain2 != null);
+/** Переходы стороны для запроса: пусто — null («напрямую»), не названную сторону не отправляем (сервер ответит `reversed: null`). */
+export const saidLinks = (value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] | null => {
+  const chain = fixtureChain(value).map((one) => withSide({ instrument_id: one.instrument_id }, one.reversed));
+  return chain.length ? chain : null;
+};
 /** То же изделие с переходами `from` — потерянного шага или тех, что человек поставил на схеме. */
 export function withLinks(target: VnaBenchTarget, from: VnaBenchTarget): VnaBenchTarget {
-  if (target.kind === "instrument" && from.kind === "instrument") return { ...target, left: from.left ?? null, right: from.right ?? null };
+  if (target.kind === "instrument" && from.kind === "instrument") return { ...target, left: saidLinks(from.left), right: saidLinks(from.right) };
   if (target.kind !== "adhoc" || from.kind !== "adhoc") return target;
   const next = { ...target, chain1: from.chain1 ?? null, chain2: from.chain2 ?? null };
   delete next.chain_confirmed;   // подтверждали другую цепочку

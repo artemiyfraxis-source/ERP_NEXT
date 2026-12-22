@@ -150,6 +150,6 @@ export function RecentMeasures({ refresh, limit = 16, without }: { refresh: stri
 export function CalibrationFacts({ state }: { state: VnaBenchState }) {
   const { acm, temperatures } = state.device, degrees = (value: number | null | undefined) => value == null ? "—" : `${formatNumber(value, { digits: 1, minDigits: 1 })} °C`;
   return <section className="vb-facts-list" aria-label="Для калибровки"><h3>Для калибровки</h3><dl>
-    <div><dt>АКМ</dt><dd>{acm ? `${acm.model}, на связи` : "не подключён"}</dd></div>
+    <div><dt>АКМ</dt><dd>{acm ? `${acm.model}, был на связи при последнем опросе` : "не опрошен"}</dd></div>
     <div><dt>Температура</dt><dd>{temperatures ? `ВАЦ ${degrees(temperatures.vna_c.find((value) => value != null))}, АКМ ${degrees(temperatures.acm_c)}` : "нет данных"}</dd></div></dl></section>;
 }
