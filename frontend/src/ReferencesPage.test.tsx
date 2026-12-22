@@ -792,6 +792,7 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   const window = screen.getByRole("dialog", { name: /^Вернуть из архива: / });
   expect(within(window).getByText("дубль")).toBeInTheDocument();
   expect(await within(window).findByText("Шаг: 1,5 → 1,7")).toBeInTheDocument();  // shown before the return writes it
+  expect(within(window).getByText("Выданные ЭТК от этого не изменятся.")).toBeInTheDocument();
   fireEvent.change(within(window).getByLabelText("Причина"), { target: { value: "нужна" } });
   fireEvent.click(within(window).getByRole("button", { name: "Вернуть из архива" }));
   await waitFor(() => expect(posted).toEqual([{ reason: "нужна", brought: [{ field: "terStep", old: "1,5", new: "1,7" }] }]));

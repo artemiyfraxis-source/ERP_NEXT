@@ -95,6 +95,7 @@ function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue 
     </>}
     {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {cardNames(cards)}.</p>}
     {review.length > 0 && <p className="oa-summary is-used">Нужна проверка технолога, редакция сама не выйдет: {cardNames(review)}.</p>}
+    {brought.length > 0 && !n && !review.length && !reissue.failed && !reissue.more && <p className="oa-summary">Выданные ЭТК от этого не изменятся.</p>}
     {reissue.failed ? <p className="oa-summary is-used">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>
       : reissue.more > 0 && <p className="oa-summary is-used">Проверено {reissue.checked} из {countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"])}, называющих запись; остальные могут получить новую редакцию.</p>}
   </div>;
