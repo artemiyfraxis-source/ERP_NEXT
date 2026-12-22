@@ -22,6 +22,7 @@ from app.modules.requests.application import (
     withdraw_request,
 )
 from app.modules.requests.domain import RequestDraft, RequestStatus
+from app.modules.requests.infrastructure import SqlAlchemyRequestRepository
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import OutboxMessageRow
 from app.workflows.project_kitset import KitsetRequestsCommand, create_kitset_requests
@@ -46,14 +47,14 @@ class FakeCalc:
         return CalcSpreadsheet(title="708К.4 Расчёт", zpk_grid=ZPK, project_cell="708К.4")
 
 
-def kitset_requests(db):  # noqa: F811
+def kitset_requests(db, reader=FakeCalc):  # noqa: F811
     return create_kitset_requests(
         KitsetRequestsCommand(
             project="708К.4", url="https://docs.google.com/spreadsheets/d/1calc/edit", purpose="Обеспечение производства",
             delivery_point=POINT, procurement_deadline=date(2026, 10, 20), actor=ENGINEER, now=NOW,
         ),
         db.requests,
-        FakeCalc,
+        reader,
     )
 
 
@@ -201,3 +202,33 @@ def test_a_withdrawn_calc_batch_is_filed_anew_not_handed_back(db, names):  # noq
     again = kitset_requests(db)
     assert (again.created, again.existing) == (0, 2)
     assert len(outbox(db.sessions)) == 2
+
+
+def test_a_double_click_after_a_withdrawn_batch_files_one_batch(db):  # noqa: F811
+    """The second click lands while the first still reads the calculation: both count nothing, the key holds them."""
+    withdraw(db, *file_new(db, "kitset-requests:708К.4", "Трубка"))
+    second = []
+
+    class ClickedTwice(FakeCalc):
+        def read_calc(self, spreadsheet_id):
+            if not second:
+                second.append(None)
+                second[0] = kitset_requests(db)
+            return super().read_calc(spreadsheet_id)
+
+    first = kitset_requests(db, ClickedTwice)
+
+    assert (second[0].created, first.created) == (2, 2)
+    assert statuses(db).count("В работе") == 2
+    assert len(outbox(db.sessions)) == 2
+
+
+def test_an_old_withdrawn_batch_is_seen_outside_the_newest_requests(db, monkeypatch):  # noqa: F811
+    """The key comes from the project's own requests: a batch pushed out of the newest-first feed still counts."""
+    withdraw(db, *file_new(db, "kitset-requests:708К.4", "Трубка"))
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlAlchemyRequestRepository, "recent", lambda self, limit, search="": [])
+        result = kitset_requests(db)
+
+    assert (result.created, result.existing) == (2, 0)
+    assert statuses(db) == ["В работе", "В работе", "Отменено"]

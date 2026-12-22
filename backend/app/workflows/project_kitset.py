@@ -883,7 +883,7 @@ def create_kitset_requests(
     """A project that already has live requests gets none: re-creating it never doubles the purchase. Rows without a
     readable quantity are left for the manual form and named in the result."""
     with requests_uow() as uow:
-        filed = uow.requests.recent(10_000)
+        filed = uow.requests.for_project(command.project)
     existing = project_request_count(command.project, filed)
     if existing:
         return KitsetRequestsResult(existing=existing)
