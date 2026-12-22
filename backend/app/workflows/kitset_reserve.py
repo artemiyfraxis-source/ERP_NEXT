@@ -237,10 +237,14 @@ def _tasks(kitset: Kitset, reference_units: Mapping[str, str] | None) -> dict[st
     return {item_index_key(task.index): task for task in issue_tasks(kitset, set(), reference_units=reference_units)}
 
 
+def _items(task: Any) -> tuple:
+    return task.items if task is not None else ()
+
+
 def _waiting_marks(request: Any, task: Any) -> int:
     """Lines of a kit request that still wait for a printed mark the composition no longer sends to the kit: a recount
     drops them, and until then the kit cannot become «Укомплектован»."""
-    listed = {item_line_key(item.article, item.name) for item in (task.items if task is not None else ())}
+    listed = {item_line_key(item.article, item.name) for item in _items(task)}
     return sum(
         line.waiting and item_line_key(line.article, line.name) not in listed and is_printed_mark(line.article, line.name)
         for line in request.lines
@@ -369,7 +373,8 @@ def open_stale_kits(
     now (`_quantities_differ`). The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
     answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
     [{index, no, status}]; a request with waiting printed marks (`_waiting_marks`) is listed too, with `marks` — how
-    many lines — and `old_quantities` — whether other quantities are old as well."""
+    many lines — and `old_quantities` — whether other quantities are old as well; `only_marks` — nothing else is in the
+    request, a recount would empty it and is refused: the person cancels it."""
     live = kit_requests_of(requests, kitset.project)
     live = {kb: request for kb, request in live.items() if request.status in RESIZE_FROM}
     if not live:
@@ -387,6 +392,7 @@ def open_stale_kits(
         stale.append({
             "index": assembly.index, "no": request.number, "status": request.status.value,
             **({"marks": marks, "old_quantities": differ} if marks else {}),
+            **({"only_marks": True} if marks == len(request.lines) and not _items(tasks.get(kb)) else {}),
         })
     return stale
 
