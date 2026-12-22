@@ -66,9 +66,9 @@ def shipped_out(goods: Iterable[FinishedGood]) -> bool:
 
 
 def _shipped_delta(move: GoodMove) -> Decimal:
-    if move.kind is MoveKind.SHIP:
+    if move.to_state is GoodsState.SHIPPED:  # отгрузка или исправление позиции (0272): штуки уехали с этой КБ
         return Decimal(move.quantity)
-    if move.from_state is GoodsState.SHIPPED:  # откат «Отгружено» руководителем
+    if move.from_state is GoodsState.SHIPPED:  # откат «Отгружено» руководителем или исправление на другую КБ
         return -Decimal(move.quantity)
     return ZERO
 

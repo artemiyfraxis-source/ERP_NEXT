@@ -35,6 +35,7 @@ from .application import (
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
+from .item_correction import CorrectionNote
 from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
 from .domain import (
@@ -478,6 +479,17 @@ def _shipment_result(shipment: Shipment) -> dict:
     }
 
 
+def correction_note(note: CorrectionNote) -> dict:
+    """«исправлено: КБ7 → КБ5, 58 шт, причина» (0272): `quantity` — в этой отправке, `total` — по исправлению всего."""
+    return {
+        "id": str(note.id), "version": note.version, "from": note.from_item, "to": note.to_item, "from_grn": note.from_grn,
+        "to_grn": note.to_grn, "quantity": _number(note.quantity), "total": _number(note.total), "unit": note.unit,
+        "reason": note.reason, "actor": note.actor, "created_at": note.created_at.isoformat(),
+        "undone_at": note.undone_at.isoformat() if note.undone_at else None, "undone_by": note.undone_by,
+        "undo_reason": note.undo_reason,
+    }
+
+
 PICKUP_WARNING = "Самовывоз: перевозчик и адрес не сохраняются"
 
 
@@ -840,7 +852,10 @@ def shipments(
         else:
             # Repository applies shipment-day ordering before the bounded journal selection.
             rows = uow.shipments.list(limit)
-    return {"shipments": [_shipment_result(shipment) for shipment in rows]}
+        notes = uow.corrections.notes_of_shipments([item.id for item in rows])
+    # `corrections` — только в списке: ответы команд отправки его не несут, экран оставляет прежнее.
+    return {"shipments": [{**_shipment_result(item), "corrections": [correction_note(note) for note in notes.get(item.id, ())]}
+                          for item in rows]}
 
 
 @router.post("/shipments")

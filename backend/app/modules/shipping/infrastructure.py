@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import (
     JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid,
     and_, delete, func, or_, select, text,
 )
-from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, sessionmaker, validates
 
 from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository,
@@ -26,8 +27,9 @@ from .customers_infrastructure import SqlAlchemyCustomerDirectory
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ADDRESSEE_PLAN_FIELDS, ADDRESSEE_REQUISITE_FIELDS, AcceptanceAct, BoxItem, DeliveryTerms, FinishedGood, GoodMove, GoodsState, MOVE_ROUTES, MoveContext, ItemAddressee,
     LineLot, LotOrigin, LotTransfer, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
-    StockLot, StoredFile, UpdType, acceptance_act, balance_moves, roll_back_acts,
+    StockLot, StoredFile, UpdType, acceptance_act, balance_moves, journal_balance, roll_back_acts,
 )
+from .item_correction import CorrectionNote
 
 
 # Остаток ГП по состояниям (0111): принято ≥ упаковано ≥ отгружено ≥ отгружено до ERP ≥ 0.
@@ -193,6 +195,13 @@ class ShipmentLineRow(Base):
         return value
 
 
+def composition_text(box: ShipmentBox) -> str:
+    """Состав места, как он лежит в `shipment_boxes.composition`."""
+    return json.dumps(
+        [{"item_index": item.item_index, "quantity": format(item.quantity, "f")} for item in box.items], ensure_ascii=False,
+    )
+
+
 def _in(column: str, values) -> str:
     return f"{column} IN ({', '.join(repr(value) for value in values)})"
 
@@ -217,6 +226,7 @@ FINISHED_GOODS_MOVE_CHECKS = {
         _route(kind, pairs) for kind, pairs in MOVE_ROUTES.items()
     ),
     "ck_finished_goods_moves_correction_reason": "kind <> 'correction' OR reason <> ''",
+    "ck_finished_goods_moves_reassign_reason": "kind <> 'reassign' OR reason <> ''",
 }
 
 
@@ -273,6 +283,8 @@ class FinishedGoodsActRow(Base):
                              name="fk_finished_goods_acts_grn_owner", ondelete="RESTRICT"),
         # Цель составного ключа перевода ошибочного прихода (миграция «misreceipt»): штук перевода = штук акта.
         UniqueConstraint("id", "quantity", name="uq_finished_goods_acts_id_quantity"),
+        # Цель составных ключей исправления позиции (0272): акт — именно той КБ, что записана в исправлении.
+        UniqueConstraint("id", "finished_good_id", name="uq_finished_goods_acts_id_good"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -390,6 +402,84 @@ class FinishedGoodsMisreceiptLotRow(Base):
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     writeoff_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     return_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+# Исправление позиции «не то изделие» (0272, workflows/goods_item_correction.py). Литералы — те же, что в миграции.
+ITEM_CORRECTION_CHECKS = {
+    "ck_finished_goods_item_corrections_version": "version >= 1",
+    "ck_finished_goods_item_corrections_quantity": "quantity > 0",
+    "ck_finished_goods_item_corrections_goods": "from_good_id <> to_good_id",
+    "ck_finished_goods_item_corrections_reason": "trim(reason) <> ''",
+    "ck_finished_goods_item_corrections_actor": "trim(actor) <> ''",
+    # Отмена записана целиком (когда, кто, почему) или не записана вовсе.
+    "ck_finished_goods_item_corrections_undo": (
+        "(undone_at IS NULL AND undone_by IS NULL AND undone_by_id IS NULL AND undo_reason IS NULL) OR "
+        "(undone_at IS NOT NULL AND undone_by IS NOT NULL AND trim(undone_by) <> '' AND undone_by_id IS NOT NULL "
+        "AND undo_reason IS NOT NULL AND trim(undo_reason) <> '')"),
+}
+
+
+class FinishedGoodsItemCorrectionRow(Base):
+    """Исправление позиции (0272): `quantity` штук акта `from_act_id` были записаны на `from_good_id`, а это
+    `to_good_id` того же проекта — там они под новым актом `to_act_id` со своим ГРН. Акты и ходы журнала не
+    переписываются; что было и стало в строках отправок, партиях ГРН, коробах и лимитах, лежит в `snapshot` — по нему
+    отмена возвращает прежние строки.
+
+    Составные ключи: оба акта — именно этих КБ, новый акт принял ровно `quantity`. `id` — из ключа повтора."""
+
+    __tablename__ = "finished_goods_item_corrections"
+    __table_args__ = (
+        ForeignKeyConstraint(["from_act_id", "from_good_id"], ["finished_goods_acts.id", "finished_goods_acts.finished_good_id"],
+                             name="fk_finished_goods_item_corrections_from_act", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["to_act_id", "to_good_id"], ["finished_goods_acts.id", "finished_goods_acts.finished_good_id"],
+                             name="fk_finished_goods_item_corrections_to_act", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["to_act_id", "quantity"], ["finished_goods_acts.id", "finished_goods_acts.quantity"],
+                             name="fk_finished_goods_item_corrections_to_quantity", ondelete="RESTRICT"),
+        UniqueConstraint("to_act_id", name="uq_finished_goods_item_corrections_to_act"),
+        *(CheckConstraint(sql, name=name) for name, sql in ITEM_CORRECTION_CHECKS.items()),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_good_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", name="fk_finished_goods_item_corrections_from_good",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    to_good_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", name="fk_finished_goods_item_corrections_to_good",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    from_act_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    to_act_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    undone_by: Mapped[str | None] = mapped_column(String(255))
+    undone_by_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    undo_reason: Mapped[str | None] = mapped_column(Text())
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+
+class FinishedGoodsItemCorrectionShipmentRow(Base):
+    """Отправка, строки и короба которой изменило исправление позиции (0272), и сколько штук в ней: по ней окно отправки
+    показывает «исправлено: КБ7 → КБ5, 58 шт, причина». Остальные штуки исправления лежали на складе."""
+
+    __tablename__ = "finished_goods_item_correction_shipments"
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_finished_goods_item_correction_shipments_quantity"),
+    )
+
+    correction_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods_item_corrections.id",
+                                       name="fk_finished_goods_item_correction_shipments_head", ondelete="RESTRICT"),
+        primary_key=True)
+    shipment_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("shipments.id", name="fk_finished_goods_item_correction_shipments_shipment",
+                                       ondelete="RESTRICT"), primary_key=True, index=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
 
 
 class ShipmentLineLotRow(Base):
@@ -657,6 +747,21 @@ class SqlAlchemyFinishedGoodsRepository:
         moves = balance_moves(before, good, move, normalize_project_number(good.project) or good.project.strip())
         if row is None:
             row = FinishedGoodRow(id=good.id); self.session.add(row)
+        return self._write(row, good, moves)
+    def reassign(self, good: FinishedGood, moves: Sequence[GoodMove]) -> None:
+        """Счётчики КБ после исправления позиции (0272) и ходы, которые его объясняют, — одной записью: Σ ходов этой КБ
+        равна разнице счётчиков, иначе отказ. Как у `add`, остаток без журнала не меняется."""
+        row = self.session.get(FinishedGoodRow, good.id)
+        mine = tuple(item for item in moves if item.finished_good_id == good.id)
+        totals: dict[tuple[str, str], Decimal] = {}
+        for item in mine:
+            key = (item.from_state.value, item.to_state.value)
+            totals[key] = totals.get(key, Decimal("0")) + item.quantity
+        moved = (good.accepted - Decimal(row.accepted), good.shipped - Decimal(row.shipped), good.sent - Decimal(row.sent))
+        if journal_balance(totals) != moved or any(item.kind is not MoveKind.REASSIGN for item in mine):
+            raise ShippingValidationError(f"{good.item_index}: ходы исправления не объясняют изменение остатка")
+        self._write(row, good, mine)
+    def _write(self, row: FinishedGoodRow, good: FinishedGood, moves: tuple[GoodMove, ...]) -> tuple[GoodMove, ...]:
         for key in ("version", "project", "item_index", "customer", "article", "name", "ordered", "unit", "accepted", "shipped", "received_at", "grn", "note", "sent", "before_erp", "location", "transferred", 'grn_id', 'grn_category', 'grn_context', 'grn_contract_version', 'material_owner_id', 'quality_state', 'quality_basis', 'quality_decided_by', 'quality_decided_at', 'quality_version', 'expiry_required'):
             setattr(row, key, getattr(good, key))
         for item in moves:
@@ -716,14 +821,28 @@ class SqlAlchemyFinishedGoodsRepository:
             FinishedGoodMoveRow.finished_good_id, FinishedGoodMoveRow.occurred_at, FinishedGoodMoveRow.quantity,
         ).where(
             FinishedGoodMoveRow.finished_good_id.in_(list(found)),
+            FinishedGoodMoveRow.kind == MoveKind.CORRECTION.value,
             FinishedGoodMoveRow.from_state == GoodsState.ACCEPTED.value,
             FinishedGoodMoveRow.to_state == GoodsState.PRODUCTION.value,
         )):
             rollbacks.setdefault(good_id, []).append((when, Decimal(quantity)))
+        reassigned = self._reassigned({act.id for items in found.values() for act in items})
         return {
-            good_id: roll_back_acts(tuple(items), tuple(rollbacks.get(good_id, ())))
+            good_id: roll_back_acts(tuple(items), tuple(rollbacks.get(good_id, ())), reassigned)
             for good_id, items in found.items()
         }
+    def _reassigned(self, act_ids: set[UUID]) -> tuple[tuple[datetime, UUID, Decimal], ...]:
+        """Исправления позиции (0272), которые взяли штуки из этих актов [(когда, акт, штук)]: из исправленного акта — при
+        исправлении (отмена возвращает), из нового — при отмене. Известно точно, поэтому не по правилу «с самого нового»."""
+        row = FinishedGoodsItemCorrectionRow
+        events: list[tuple[datetime, UUID, Decimal]] = []
+        for from_act, to_act, quantity, created_at, undone_at in self.session.execute(select(
+            row.from_act_id, row.to_act_id, row.quantity, row.created_at, row.undone_at,
+        ).where(or_(row.from_act_id.in_(list(act_ids)), row.to_act_id.in_(list(act_ids))))):
+            events.append((created_at, from_act, Decimal(quantity)))
+            if undone_at is not None:
+                events += [(undone_at, from_act, -Decimal(quantity)), (undone_at, to_act, Decimal(quantity))]
+        return tuple(events)
     def misreceipt_of_act(self, act_id: UUID) -> UUID | None:
         """Неотменённый перевод ошибочного прихода, чей это акт (0259), или None."""
         return self.session.scalar(select(FinishedGoodsMisreceiptRow.id).where(
@@ -875,6 +994,11 @@ class SqlAlchemyFinishedGoodsRepository:
         return totals
 
 
+# События исправления позиции (0272) в журнале самой отправки; событие исправления целиком — в сценарии.
+SHIPMENT_CORRECTED = "shipping.shipment_item_corrected"
+SHIPMENT_CORRECTION_UNDONE = "shipping.shipment_item_correction_undone"
+
+
 class SqlAlchemyShipmentRepository:
     def __init__(self, session: Session): self.session = session
     def _lots(self, line_ids: list[UUID]) -> dict[UUID, tuple[LineLot, ...]]:
@@ -986,10 +1110,12 @@ class SqlAlchemyShipmentRepository:
         return dict(details) if isinstance(details, dict) else None
     def pack_raises(self, shipment_id: UUID) -> list[list[str]]:
         """На сколько отправка подняла лимиты упаковки [[проект, КБ, штук]]: при заведении, упаковкой в неё и пришедшее
-        с объединённой с ней отправкой — отмена отдаёт неиспользованное."""
+        с объединённой с ней отправкой — отмена отдаёт неиспользованное. Исправление позиции (0272) переносит поднятое
+        с одной КБ на другую: у первой — с минусом."""
         rows = self.session.scalars(select(AuditEventRow.details).where(
             AuditEventRow.aggregate_id == shipment_id,
-            AuditEventRow.event_type.in_(("shipping.created", "shipping.pieces_added", "shipping.merged_in")),
+            AuditEventRow.event_type.in_(("shipping.created", "shipping.pieces_added", "shipping.merged_in",
+                                          SHIPMENT_CORRECTED, SHIPMENT_CORRECTION_UNDONE)),
         ).order_by(AuditEventRow.occurred_at, AuditEventRow.id))
         return [list(item) for details in rows if isinstance(details, dict) for item in details.get("pack_raised") or []]
     def packers(self, shipment_id: UUID) -> list[tuple[UUID, str]]:
@@ -1052,9 +1178,7 @@ class SqlAlchemyShipmentRepository:
                 stored_box = ShipmentBoxRow(shipment_id=shipment.id, place=box.place); self.session.add(stored_box)
             stored_box.kind = box.kind; stored_box.dims = box.dims; stored_box.net = box.net
             stored_box.gross = box.gross; stored_box.seal = box.seal
-            stored_box.composition = json.dumps(
-                [{"item_index": item.item_index, "quantity": format(item.quantity, "f")} for item in box.items], ensure_ascii=False,
-            )
+            stored_box.composition = composition_text(box)
         for stale in boxes.values():
             self.session.delete(stale)
     def _write_lots(self, line: ShipmentLine) -> None:
@@ -1070,6 +1194,262 @@ class SqlAlchemyShipmentRepository:
                 id=uuid4(), line_id=line.id, act_id=lot.act_id, position=position, grn=lot.grn, quantity=lot.quantity,
                 transfer_id=lot.transfer_id,
             ))
+
+
+# ── Исправление позиции (0272): строки как лежат в базе ─────────────────────────────────────────────────────────
+
+
+def _stored(value):
+    """Значение колонки для снимка (JSON): число — текстом без хвостовых нулей, дата и время — ISO, id — текстом."""
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f")
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value) if isinstance(value, UUID) else value
+
+
+def _loaded(column, value):
+    """Обратно из снимка — в тип колонки."""
+    if value is None:
+        return None
+    if isinstance(column.type, Numeric):
+        return Decimal(value)
+    if isinstance(column.type, DateTime):
+        return datetime.fromisoformat(value)
+    if isinstance(column.type, Date):
+        return date.fromisoformat(value)
+    return UUID(value) if isinstance(column.type, Uuid) else value
+
+
+def stored_row(row) -> dict:
+    """Строка таблицы целиком, как её хранит снимок исправления."""
+    return {column.name: _stored(getattr(row, column.name)) for column in row.__table__.columns}
+
+
+def restore_row(row, values: dict) -> None:
+    """Вернуть строке значения снимка; одинаковые не трогаются (UPDATE без изменений не пишется)."""
+    for column in row.__table__.columns:
+        if column.name in values and _stored(getattr(row, column.name)) != values[column.name]:
+            setattr(row, column.name, _loaded(column, values[column.name]))
+
+
+class SqlAlchemyItemCorrectionRepository:
+    """Исправления позиции (0272) и строки отправок, которые они меняют. Правила — `item_correction`, команда и сверка —
+    `workflows/goods_item_correction.py`."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self, correction_id: UUID, *, lock: bool = False) -> FinishedGoodsItemCorrectionRow | None:
+        query = select(FinishedGoodsItemCorrectionRow).where(FinishedGoodsItemCorrectionRow.id == correction_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return self.session.scalar(query)
+
+    def shipment_ids(self, correction_id: UUID) -> list[UUID]:
+        row = FinishedGoodsItemCorrectionShipmentRow
+        return list(self.session.scalars(select(row.shipment_id).where(row.correction_id == correction_id)
+                                         .order_by(row.shipment_id)))
+
+    def _notes(self, condition) -> list[tuple[FinishedGoodsItemCorrectionRow, CorrectionNote, UUID | None, Decimal | None]]:
+        head, part = FinishedGoodsItemCorrectionRow, FinishedGoodsItemCorrectionShipmentRow
+        source, target = aliased(FinishedGoodRow), aliased(FinishedGoodRow)
+        old_act, new_act = aliased(FinishedGoodsActRow), aliased(FinishedGoodsActRow)
+        found = []
+        for row, from_item, unit, to_item, from_grn, to_grn, shipment_id, quantity in self.session.execute(select(
+            head, source.item_index, source.unit, target.item_index, old_act.grn, new_act.grn, part.shipment_id, part.quantity,
+        ).join(source, source.id == head.from_good_id).join(target, target.id == head.to_good_id)
+          .join(old_act, old_act.id == head.from_act_id).join(new_act, new_act.id == head.to_act_id)
+          .outerjoin(part, part.correction_id == head.id).where(condition).order_by(head.created_at, head.id)):
+            found.append((row, CorrectionNote(
+                id=row.id, version=row.version, from_item=from_item, to_item=to_item, from_grn=from_grn, to_grn=to_grn,
+                quantity=Decimal(quantity if quantity is not None else row.quantity), total=Decimal(row.quantity), unit=unit,
+                reason=row.reason, actor=row.actor, created_at=row.created_at, undone_at=row.undone_at,
+                undone_by=row.undone_by or "", undo_reason=row.undo_reason or "",
+            ), shipment_id, quantity))
+        return found
+
+    def notes_of_shipments(self, shipment_ids) -> dict[UUID, tuple[CorrectionNote, ...]]:
+        """Исправления каждой отправки, старые первыми, со штуками именно этой отправки — одним запросом на список."""
+        ids = list(shipment_ids)
+        if not ids:
+            return {}
+        found: dict[UUID, list[CorrectionNote]] = {}
+        for _row, note, shipment_id, _quantity in self._notes(FinishedGoodsItemCorrectionShipmentRow.shipment_id.in_(ids)):
+            found.setdefault(shipment_id, []).append(note)
+        return {shipment_id: tuple(notes) for shipment_id, notes in found.items()}
+
+    def notes_of_acts(self, act_ids) -> dict[UUID, tuple[CorrectionNote, ...]]:
+        """Исправления, которые взяли штуки из акта или создали его: у старого акта — куда ушли, у нового — откуда."""
+        ids = set(act_ids)
+        if not ids:
+            return {}
+        head = FinishedGoodsItemCorrectionRow
+        found: dict[UUID, dict[UUID, CorrectionNote]] = {}
+        for row, note, _shipment, _quantity in self._notes(or_(head.from_act_id.in_(list(ids)), head.to_act_id.in_(list(ids)))):
+            for act_id in {row.from_act_id, row.to_act_id} & ids:
+                found.setdefault(act_id, {})[row.id] = replace(note, quantity=note.total)
+        return {act_id: tuple(notes.values()) for act_id, notes in found.items()}
+
+    def add(self, row: FinishedGoodsItemCorrectionRow, shares: Sequence[tuple[UUID, Decimal]]) -> None:
+        self.session.add(row)
+        self.session.flush()  # SQLite проверяет ключ сразу: сначала исправление, потом его отправки
+        for shipment_id, quantity in shares:
+            self.session.add(FinishedGoodsItemCorrectionShipmentRow(
+                correction_id=row.id, shipment_id=shipment_id, quantity=quantity))
+        self.session.flush()
+
+    def good_state(self, good_id: UUID) -> dict:
+        """Строка КБ целиком, как её отдаёт база, — `before` / `after` снимка."""
+        self.session.flush()
+        row = self.session.get(FinishedGoodRow, good_id)
+        self.session.refresh(row)
+        return stored_row(row)
+
+    @staticmethod
+    def good_of(state: dict) -> FinishedGood:
+        """КБ из снимка: поля, которые отмена сверяет с нынешними."""
+        return _good(FinishedGoodRow(**{
+            column.name: _loaded(column, state.get(column.name)) for column in FinishedGoodRow.__table__.columns}))
+
+    def limit_state(self, project_key: str, item_index: str) -> dict | None:
+        """Строка лимита упаковки КБ (0169) как есть; None — её нет."""
+        self.session.flush()
+        row = self.session.get(PackPermissionRow, (project_key, item_index))
+        if row is None:
+            return None
+        self.session.refresh(row)
+        return stored_row(row)
+
+    def restore_limit(self, state: dict) -> None:
+        """Прежний лимит с тем, кто и когда его ставил; версия растёт."""
+        row = self.session.get(PackPermissionRow, (state["project_key"], state["item_index"]))
+        restore_row(row, {key: value for key, value in state.items() if key != "version"})
+        row.version = row.version + 1
+        self.session.flush()
+
+    def lock_shipments(self, shipment_ids) -> None:
+        """Строки отправок под блокировкой записи до конца транзакции (по порядку id), перечитанные из базы."""
+        self.session.scalars(select(ShipmentRow).where(ShipmentRow.id.in_(list(shipment_ids))).order_by(ShipmentRow.id)
+                             .with_for_update().execution_options(populate_existing=True)).all()
+
+    def _lines(self, shipment_id: UUID, good_ids) -> list[ShipmentLineRow]:
+        return list(self.session.scalars(select(ShipmentLineRow).where(
+            ShipmentLineRow.shipment_id == shipment_id, ShipmentLineRow.finished_good_id.in_(list(good_ids)),
+        ).order_by(ShipmentLineRow.id)))
+
+    def _line_lots(self, line_ids) -> list[ShipmentLineLotRow]:
+        return list(self.session.scalars(select(ShipmentLineLotRow).where(
+            ShipmentLineLotRow.line_id.in_(list(line_ids))).order_by(ShipmentLineLotRow.id)))
+
+    def _boxes(self, shipment_id: UUID) -> list[ShipmentBoxRow]:
+        return list(self.session.scalars(select(ShipmentBoxRow).where(
+            ShipmentBoxRow.shipment_id == shipment_id).order_by(ShipmentBoxRow.place)))
+
+    def shipment_state(self, shipment_id: UUID, good_ids) -> dict:
+        """Строки двух КБ отправки, их партии ГРН и состав мест — как лежат в базе: `before` / `after` снимка."""
+        self.session.flush()
+        lines = self._lines(shipment_id, good_ids)
+        return {
+            "lines": [stored_row(line) for line in lines],
+            "lots": [stored_row(lot) for lot in self._line_lots([line.id for line in lines])],
+            "boxes": [[box.place, box.composition] for box in self._boxes(shipment_id)],
+        }
+
+    def write_shipment(self, before: Shipment, after: Shipment, good_ids, lot_seed: UUID) -> None:
+        """Строки двух КБ, их партии и состав коробов из `before` в `after`; остальные строки отправки не трогаются.
+        Прежние партии остаются теми же записями (id), меняется только число; версия отправки — сверка и +1."""
+        row = self.session.get(ShipmentRow, before.id)
+        check_read_version(self.session, row, after.version)
+        if after.version != row.version + 1:
+            raise StockVersionConflict(f"shipments {before.id}: сейчас версия {row.version}, записывается {after.version}")
+        row.version = after.version
+        note_written_version(self.session, row)
+        stored = {line.id: line for line in self._lines(before.id, good_ids)}
+        lots = {line_id: [] for line_id in stored}
+        for lot in self._line_lots(stored):
+            lots[lot.line_id].append(lot)
+        wanted = {line.id: line for line in after.lines if line.finished_good_id in set(good_ids)}
+        gone = [stored[line_id] for line_id in stored if line_id not in wanted]
+        for line in gone:
+            for lot in lots[line.id]:
+                self.session.delete(lot)
+        self.session.flush()
+        for line in gone:
+            self.session.delete(line)
+        self.session.flush()
+        last = self.session.scalar(select(func.max(ShipmentLineRow.position)).where(ShipmentLineRow.shipment_id == before.id))
+        for line in wanted.values():
+            held = stored.get(line.id)
+            if held is None:
+                held = ShipmentLineRow(
+                    id=line.id, shipment_id=before.id, finished_good_id=line.finished_good_id, project=line.project,
+                    item_index=line.item_index, article=line.article, name=line.name, unit=line.unit,
+                    position=gone[0].position if gone else (last if last is not None else -1) + 1,
+                    requested=line.requested, picked=line.picked, grn=line.grn)
+                self.session.add(held)
+                self.session.flush()
+            else:
+                held.requested, held.picked, held.grn = line.requested, line.picked, line.grn
+            self._write_line_lots(line, lots.get(line.id, []), lot_seed)
+        written = {box.place: box for box in self._boxes(before.id)}
+        previous = {box.place: box for box in before.boxes}
+        for box in after.boxes:
+            if box != previous.get(box.place):
+                written[box.place].composition = composition_text(box)
+        self.session.flush()
+
+    def _write_line_lots(self, line: ShipmentLine, stored: list[ShipmentLineLotRow], seed: UUID) -> None:
+        if sum((lot.quantity for lot in line.lots), Decimal("0")) != line.picked:
+            raise ShippingValidationError(f"{line.item_index}: партии ГРН не сходятся с набранным")
+        wanted = {lot.grn: lot for lot in line.lots}
+        for lot in [lot for lot in stored if lot.grn not in wanted]:
+            self.session.delete(lot)
+        self.session.flush()
+        held = {lot.grn: lot for lot in stored if lot.grn in wanted}
+        position = max((lot.position for lot in held.values()), default=-1)
+        for lot in line.lots:
+            row = held.get(lot.grn)
+            if row is not None:
+                row.quantity = lot.quantity
+                continue
+            position += 1
+            self.session.add(ShipmentLineLotRow(
+                id=uuid5(seed, f"lot:{line.id}:{lot.grn}"), line_id=line.id, act_id=lot.act_id, position=position,
+                grn=lot.grn, quantity=lot.quantity, transfer_id=lot.transfer_id))
+        self.session.flush()
+
+    def restore_shipment(self, shipment_id: UUID, good_ids, state: dict) -> None:
+        """Прежние строки, партии и состав коробов из снимка — теми же записями (id); версия отправки растёт на 1."""
+        lines = {str(line.id): line for line in self._lines(shipment_id, good_ids)}
+        lots = {str(lot.id): lot for lot in self._line_lots([line.id for line in lines.values()])}
+        kept_lines = {item["id"] for item in state["lines"]}
+        kept_lots = {item["id"] for item in state["lots"]}
+        for lot_id, lot in lots.items():
+            if lot_id not in kept_lots:
+                self.session.delete(lot)
+        self.session.flush()
+        for line_id, line in lines.items():
+            if line_id not in kept_lines:
+                self.session.delete(line)
+        self.session.flush()
+        for table, current, wanted in ((ShipmentLineRow, lines, state["lines"]), (ShipmentLineLotRow, lots, state["lots"])):
+            for values in wanted:
+                row = current.get(values["id"])
+                if row is None:
+                    row = table(**{column.name: _loaded(column, values[column.name]) for column in table.__table__.columns})
+                    self.session.add(row)
+                else:
+                    restore_row(row, values)
+            self.session.flush()
+        texts = dict((int(place), composition) for place, composition in state["boxes"])
+        for box in self._boxes(shipment_id):
+            if box.place in texts and box.composition != texts[box.place]:
+                box.composition = texts[box.place]
+        row = self.session.get(ShipmentRow, shipment_id)
+        row.version = row.version + 1
+        note_written_version(self.session, row)
+        self.session.flush()
 
 
 class PackPermissionRow(Base):
@@ -1277,6 +1657,7 @@ class SqlAlchemyShippingUnitOfWork:
         self.addressees = SqlAlchemyProjectAddresseeRepository(self.session)
         self.item_addressees = SqlAlchemyItemAddresseeRepository(self.session)
         self.pack_permissions = SqlAlchemyPackPermissionRepository(self.session)
+        self.corrections = SqlAlchemyItemCorrectionRepository(self.session)
         self.files = SqlAlchemyUpdFileRepository(self.session)
         self.customers = SqlAlchemyCustomerDirectory(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
