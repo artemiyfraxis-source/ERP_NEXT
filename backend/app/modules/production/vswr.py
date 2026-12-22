@@ -174,6 +174,10 @@ class VswrMeasurement:
     loss_verdict: LossVerdict = field(default_factory=lambda: LossVerdict.UNDEFINED)
     # Причина повторного измерения (0258, СТО ФРАК-002 п. 12.4.1); None — первая попытка или не измерение.
     remeasure_reason: str | None = None
+    # Сколько раз изделие забраковали коробкой ОТК до этого замера (журнал 0269) и переделывали ли его после замера. В
+    # строке замера этого нет — отметки ставит каждое чтение (`infrastructure.box_marks`).
+    box_rejects: int = field(default=0, compare=False)
+    before_rework: bool = field(default=False, compare=False)
 
     @property
     def outcome(self) -> VswrVerdict:
@@ -207,12 +211,38 @@ def is_incomplete(verdict: str, max_vswr, norm_vswr_max) -> bool:
 @dataclass(frozen=True)
 class VswrOutcome:
     """Замер без трасс и файлов — для правила свидетеля КСВН (`qc_items.witness_of`) по всему заданию одним запросом
-    (`VswrRepository.outcomes`): чей, какая попытка, когда, готовность (`readiness`), неполный ли."""
+    (`VswrRepository.outcomes`): чей, какая попытка, когда, готовность (`readiness`), неполный ли; `box_rejects`,
+    `before_rework` — как у `VswrMeasurement`."""
     serial_id: UUID
     attempt: int
     measured_at: datetime
     outcome: VswrVerdict
     incomplete: bool = False
+    box_rejects: int = 0
+    before_rework: bool = False
+
+
+# Почему изделию нужен свой новый замер: мерили только до доработки (`VswrWitness.gap`, окно КБ, очередь ВАЦ).
+AFTER_REWORK_GAP = "нужен новый замер после доработки"
+
+
+def valid_now(measurement):
+    """Замер, если он стоит за изделием сейчас: после которого изделие переделывали (по браку коробки или по изделию) —
+    нет, нужен новый. Одно правило для приёмки коробки, карточки изделия, окна КБ, паспортов, реестра, стенда и очереди
+    ВАЦ, решений контролёра по замеру."""
+    return None if measurement is None or measurement.before_rework else measurement
+
+
+REWORKED_SINCE = ("Замер {what} сделан до доработки изделия {number}: решать по нему нечего — перемерьте изделие и решите "
+                  "по новому замеру")
+
+
+def _still_standing(latest: "VswrMeasurement", serial, what: str) -> None:
+    """Решение контролёра по замеру («Подтвердить», «Принять» / «Брак» на границе) — новая запись того же замера этой
+    минутой: по замеру до доработки оно сделало бы его действующим."""
+    if valid_now(latest) is None:
+        raise ProductionValidationError(REWORKED_SINCE.format(
+            what=what, number=serial.factory_number or serial.serial_number))
 HELD_NAME = "Ждёт подтверждения контролёра"
 
 
@@ -813,7 +843,8 @@ def _record_attempt(
                 raise ProductionValidationError("Сохранённое измерение этого источника содержит другие данные")
             return existing, True
         late = _measurable(uow, serial, command)
-        if awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
+        # Старая серия «на границе» до доработки решения контролёра не ждёт (его не принять) — новый замер её закрывает.
+        if awaiting_controller(valid_now(uow.vswr.latest_for_serial(serial.id))):
             raise ProductionValidationError(AWAITING_CONTROLLER)
         instrument = uow.instruments.get(command.instrument_id)
         if instrument is None:
@@ -851,7 +882,7 @@ def _record_attempt(
         if complete and not manual and limit is not None:
             verdict, rule_reason, repeat_of, repeat_set = decide_by_rule(
                 max_vswr, max_mhz, limit, allowance,
-                uow.vswr.list_for_serial(serial.id) if command.continue_series else (),
+                [item for item in uow.vswr.list_for_serial(serial.id) if valid_now(item)] if command.continue_series else (),
                 allowance - command.extra_uncertainty if allowance is not None else None)
             reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
         if stand_note and stand_note.lower() not in reason.lower():
@@ -969,6 +1000,7 @@ def border_decision(
     latest = uow.vswr.latest_for_serial(serial.id)
     if latest is None or latest.verdict is not VswrVerdict.BORDER or latest.repeat_of is None:
         raise ProductionValidationError("Решение контролёра — только когда и перемер «на границе»: сначала перемерьте изделие")
+    _still_standing(latest, serial, "«на границе»")
     if expected_id is not None and latest.id != expected_id:
         raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
     if accept and latest.loss_verdict is LossVerdict.FAIL:
@@ -1053,6 +1085,7 @@ def confirm_pass(
     latest = uow.vswr.latest_for_serial(serial.id)
     if latest is None or not awaits_confirmation(latest):
         raise ProductionValidationError("Подтверждать нечего: последний замер изделия не ждёт подтверждения контролёра")
+    _still_standing(latest, serial, "«ждёт подтверждения»")
     if expected_id is not None and latest.id != expected_id:
         raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
     stored = uow.vswr.file(latest.id)

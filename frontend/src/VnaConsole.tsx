@@ -6,7 +6,7 @@ import { formatServerClock } from "./serverTime";
 import { otkTarget } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchDue, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
 import type { StandChain, StandStatus, StandTodo } from "./vnaStandModel";
-import { latestVerdict } from "./vswrLegacyBorder";
+import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 
 /* Левый пульт окна стенда (вариант Б): лампа — отсчёт или что сделать руками — клавиши — ниже партия и прошлые замеры. Всё на
    одних местах в любом состоянии; то, что говорит пульт, больше нигде на экране не повторяется. */
@@ -95,12 +95,13 @@ export function VnaBatch({ overview, error, current, next, locked, onPick }: {
     <h3>Изделия {task.item?.trim() || "КБ"}</h3>
     {otk && otk.mode !== "all" ? <p className="cap">контроль ОТК: {otk.text}</p> : required.total < serials.length && <p className="cap">обязательно {required.total}</p>}
     <ol ref={list}>{serials.map((serial) => {
-      const verdict = serial.latest ? latestVerdict(serial.latest) : null, name = serial.factory_number || `№ ${serial.position}`, here = serial.position === current;
+      const latest = countedMeasure(serial), verdict = latest ? latestVerdict(latest) : null,   // замер до доработки не в счёт
+         name = serial.factory_number || `№ ${serial.position}`, here = serial.position === current;
       return <li key={serial.position} data-now={here || undefined}>
-        <button type="button" className="vb-batch-pick" aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
-          <i data-tone={verdict?.tone} aria-hidden="true" /><span>{name}</span><b>{vswr(serial.latest?.max_vswr)}</b>
-          <span className={verdict?.tone === "danger" ? "tone-danger" : verdict?.tone === "warning" ? "tone-warn" : verdict ? "word ok" : "word"}>{verdict ? verdict.word : here ? "на стенде" : serial.position === next ? "следующее" : "ждёт"}</span></button>
-        <span className="vb-batch-end">{serial.latest && <button type="button" className="link-button" aria-label={`Паспорт ${name}`} onClick={() => void passport(serial.position)}>Паспорт</button>}</span>
+        <button type="button" className="vb-batch-pick" data-gap={serial.vswr_gap ? true : undefined} aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
+          <i data-tone={verdict?.tone} aria-hidden="true" /><span>{name}</span><b>{vswr(latest?.max_vswr)}</b>
+          {serial.vswr_gap ? <span className="gap tone-warn">{serial.vswr_gap}</span> : <span className={verdict?.tone === "danger" ? "tone-danger" : verdict?.tone === "warning" ? "tone-warn" : verdict ? "word ok" : "word"}>{verdict ? verdict.word : here ? "на стенде" : serial.position === next ? "следующее" : "ждёт"}</span>}</button>
+        <span className="vb-batch-end">{latest && serial.passport_available && <button type="button" className="link-button" aria-label={`Паспорт ${name}`} onClick={() => void passport(serial.position)}>Паспорт</button>}</span>
       </li>;
     })}</ol>
     {printError && <div className="error-banner" role="alert">{printError}</div>}

@@ -25,7 +25,7 @@ export const bandText = (low: number | null | undefined, high: number | null | u
 const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
 // Последняя запись изделия — те же слова, что на плитках и пульте (`vswrLegacyBorder`): старый «на границе» по состоянию серии.
-const serialState = (serial: VswrSerialRow) => serial.latest
+const serialState = (serial: VswrSerialRow) => serial.vswr_gap ? serial.vswr_gap : serial.latest
   ? `${latestVerdict(serial.latest).word.toLowerCase()}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
   : "ждёт замера";
 

@@ -68,6 +68,7 @@
 .vb .vb-keys button.vna-big.primary { min-height: var(--key); font-size: var(--fs-key); font-weight: 600; }
 .vb-keys button > span { display: block; font-weight: 400; }
 .vb-keys .vna-outcome-next { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.vb .vb-keys .vna-outcome-next[data-single] button.secondary { grid-column: 1 / -1; }   /* одна в ряду — во всю ширину */
 .vna-outcome-slot { display: contents; }
 .vb-clean { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: var(--fs-body); cursor: pointer; }
 .vb-clean input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--primary); }
@@ -100,11 +101,12 @@
 .vb-batch li { box-sizing: border-box; height: 45px; scroll-snap-align: start; content-visibility: auto; contain-intrinsic-size: auto 45px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--sheet-line); }
 .vb-batch li[data-now] { margin: 0 -6px; padding: 0 6px; background: var(--bg-teal-7); }
 .vb .vb-batch-pick { flex: 1; min-width: 0; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 6em; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: var(--fs-row); font-weight: 400; text-align: left; }
+.vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr); gap: 0 8px; line-height: 1.25; } .vb-batch-pick[data-gap] b { display: none; } .vb .vb-batch-pick[data-gap] .gap { font-weight: 400; } .vb-batch-pick .gap { grid-column: 2; font-size: var(--fs-cap); }
 .vb-batch-pick > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vb-batch-pick i { width: 10px; height: 10px; border: 1.5px solid var(--chip-box); border-radius: 50%; }
 .vb-batch-pick i[data-tone] { border: 0; background: var(--tone-warn); } .vb-batch-pick i[data-tone="success"] { background: var(--tone-ok); } .vb-batch-pick i[data-tone="danger"] { background: var(--tone-danger); }
 .vb-batch li[data-now] .vb-batch-pick span:nth-of-type(1) { font-weight: 600; color: var(--fg-teal-2); }
-.vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
+.vb-batch-pick[data-gap] + .vb-batch-end { display: none; } .vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
 .vb .vb-batch .vb-batch-pick:disabled { opacity: 1; cursor: default; }   /* идёт замер: прошлые итоги читаются как раньше */
 .vb .vb-batch .link-button { color: var(--fg-teal-2); display: inline-flex; align-items: center; min-height: 44px; padding: 0; font-size: var(--fs-cap); }
 .vb table.vb-log { width: 100%; border-collapse: collapse; font-size: var(--fs-row); }

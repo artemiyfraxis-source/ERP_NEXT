@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./api";
 import { qualityApi } from "./qualityApi";
 import { VnaBench } from "./VnaBench";
+import { VnaBatch } from "./VnaConsole";
 import { VerdictBoard, nextSerial } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
@@ -49,7 +50,7 @@ const task: VswrTaskListItem = { id: "t1", number: "ПЗ-0083", name: kb.name, i
   norm: { status: "ok", vswr_max: 1.45, source: "ЭТК" }, control: { mode: "all", every: null }, required: { total: 4, measured: 2 } };
 const serial = (position: number, measured: boolean) => ({
   position, serial_id: `sr${position}`, serial_number: `ПЗ-0083-000${position}`, factory_number: `FRX.831К.КБ1.${position}`,
-  status: "В работе", attempts: measured ? 1 : 0, in_sample: true,
+  status: "В работе", attempts: measured ? 1 : 0, in_sample: true, passport_available: measured,
   latest: measured ? { id: `m${position}`, verdict: "pass", max_vswr: 1.4 } as unknown as VswrTaskOverview["serials"][number]["latest"] : null,
 });
 const overview: VswrTaskOverview = {
@@ -60,6 +61,8 @@ const overview: VswrTaskOverview = {
   control: { mode: "all", every: null }, required: { total: 4, measured: 2 },
   serials: [serial(1, true), serial(2, true), serial(3, false), serial(4, false)],
 };
+/** Изделие № 3 (его и меряет стенд) принято ОТК: сервер выдаёт его паспорт. */
+const issued: VswrTaskOverview = { ...overview, serials: overview.serials.map((row) => row.position === 3 ? { ...row, passport_available: true } : row) };
 const border = (decision: boolean): VnaBenchItem => ({
   id: "i1", version: 7, target: kb, plan, connections_total: 2,
   connections: [{ no: 1, status: "passed", max_vswr: 1.46, max_mhz: 4890, measured_at: null },
@@ -235,7 +238,7 @@ it("measures an own assembly the base has no norm for: the reason stays on the s
 });
 
 it("on «на границе» asks to re-measure first; a second «на границе» is decided; then «Измерить следующее» and «Паспорт»", async () => {
-  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(issued);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [border(false)] }) }));
   const next = vi.spyOn(vnaBenchApi, "nextConnection").mockResolvedValue(state({ session: session({ items: [border(true)] }) }));
@@ -277,7 +280,7 @@ it("on «на границе» asks to re-measure first; a second «на гра�
 });
 
 it("holds a pass through an unconfirmed adapter: «Требует подтверждения контролёра», a reason, then «Годен» and «Паспорт»", async () => {
-  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(issued);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   const why = "замер через переход СИ.054 без подтверждённых данных производителя — план «Требуется согласование метода»";
   const held = { ...passedItem(), verdict: { ...passedItem().verdict!, confirmation_needed: true, confirmation_text: why } };
@@ -305,7 +308,7 @@ it("holds a pass through an unconfirmed adapter: «Требует подтвер
 });
 
 it("sends to the ОТК card when every item of the КБ is measured", async () => {
-  const all: VswrTaskOverview = { ...overview, serials: overview.serials.map((row) => ({ ...row, latest: serial(1, true).latest })) };
+  const all: VswrTaskOverview = { ...overview, serials: issued.serials.map((row) => ({ ...row, latest: serial(1, true).latest })) };
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(all);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
@@ -314,6 +317,23 @@ it("sends to the ОТК card when every item of the КБ is measured", async () 
   expect(await within(result).findByRole("button", { name: "К карточке ОТК" })).toBeInTheDocument();
   expect(within(result).queryByRole("button", { name: /Измерить следующее/ })).not.toBeInTheDocument();
   expect(within(result).getByRole("button", { name: "Открыть паспорт" })).toBeInTheDocument();
+});
+
+// Паспорт решает сервер (`passport_available` своей строки), а не итог замера: годный замер ещё не приёмка ОТК.
+it("offers no passport after a passed measurement while the server does not issue it for this item", async () => {
+  const { passport_available: _omitted, ...old } = serial(3, true);   // старый ответ — без ключа
+  for (const row of [{ ...serial(3, true), passport_available: false }, old]) {
+    vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), serial(2, true), row, serial(4, false)] });
+    vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+    vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
+    const view = render(<VnaBench canEdit />);
+    const result = await screen.findByRole("region", { name: "Замер" });
+    expect(await within(result).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
+    expect(within(result).queryByRole("button", { name: "Открыть паспорт" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Паспорт FRX.831К.КБ1.1" })).toBeInTheDocument();
+    view.unmount();
+  }
 });
 
 it("says why the calibration does not serve the chosen КБ and recalibrates on the finer grid it needs", async () => {
@@ -728,4 +748,41 @@ it("«Измерить» with a manual chain waits for its plan and says «сч�
   expect(screen.getByText("считаю цепочку…")).toBeInTheDocument();
   release(chainPlan(true, ["a04", "a47"], ["Поправка на ВО.047 не учтена"]));
   await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+});
+
+// Замер, сделанный до доработки (`vswr_gap`), — не в «измерено», не «годно» и без паспорта (владелец: нет паспорта без действующего замера).
+const reworked = { ...serial(2, true), status: "На доработке", vswr_gap: "нужен новый замер после доработки" };
+it("does not count or print a measurement made before the rework in the list of the КБ", () => {
+  render(<VnaBatch overview={{ ...overview, serials: [serial(1, true), reworked, serial(3, false)] }} error="" current={1} next={3} locked={false} onPick={vi.fn()} />);
+  expect(screen.getAllByRole("button", { name: /^Паспорт / }).map((node) => node.getAttribute("aria-label"))).toEqual(["Паспорт FRX.831К.КБ1.1"]);
+  const row = screen.getByRole("button", { name: /FRX\.831К\.КБ1\.2/ });
+  expect(row).toHaveTextContent("нужен новый замер после доработки");
+  expect(row).not.toHaveTextContent(/годен|1,40/i);
+});
+
+it("does not send the КБ to ОТК as measured while a piece needs a new measurement after its rework", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), reworked, serial(3, true), serial(4, true)] });
+  render(<VnaBench canEdit />);
+  const result = await screen.findByRole("region", { name: "Замер" });
+  await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("Измерено3 из 4"));
+  expect(screen.getByRole("button", { name: /FRX\.831К\.КБ1\.2/ })).toHaveTextContent("нужен новый замер после доработки");
+  expect(within(result).queryByRole("button", { name: "К карточке ОТК" })).toBeNull();
+});
+
+it("adds the gap to «Прошлый замер» of a piece measured before its rework", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), reworked, serial(3, false)] });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
+  fireEvent.change(await screen.findByLabelText("Проект"), { target: { value: "831К." } });
+  fireEvent.change(screen.getByLabelText("КБ"), { target: { value: "t1" } });
+  await waitFor(() => expect(screen.getByLabelText("Изделие")).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "1" } });
+  expect((await screen.findByText(/Прошлый замер:/)).textContent).not.toContain("нужен новый замер");
+  fireEvent.click(screen.getByRole("button", { name: /^FRX\.831К\.КБ1\.2/ }));
+  await waitFor(() => expect(screen.getByText(/Прошлый замер:/)).toHaveTextContent(/КСВН 1,40.*нужен новый замер после доработки/));
 });

@@ -18,7 +18,7 @@ import { ReplaceMenu, VnaStand } from "./VnaStand";
 import { BenchFailure, STOP_LABEL, StopWindow } from "./VnaBenchFailure";
 import { buildStandChain, calibrationLeft, deriveStandStatus, followStand, portChoice, standPorts, standTodo, withoutAdapter, withoutPorts, type StandPortChoice, type StandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
-import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
+import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
@@ -1286,7 +1286,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const finalShown = Boolean(verdict?.final) && !running && !decisionNeeded && !confirmationNeeded && target !== null && !kitMode
     && (action.kind === "measure" || action.kind === "record");
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
-    && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed
+    && (target.kind === "assembly" ? overview?.task.id === target.task_id && overview.serials.some((serial) => serial.position === target.position && serial.passport_available)
+      : verdict?.code !== "border") && !verdict?.confirmation_needed
     // Своя сборка: паспорт только годной (замер или решение контролёра «годно»), владелец 17.12.2026.
     && (target.kind !== "adhoc" || (verdict?.code === "pass" && !verdict.loss_fail));
   async function decide(decision: "accept" | "reject") {
@@ -1340,7 +1341,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const gridText = profile ? `${bandMhz(profile.start_mhz, profile.stop_mhz)} · ${formatNumber(profile.points)} точек · ${dbm(profile.power_dbm)}` : "";
 
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
+    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest && !serial.vswr_gap);
   function primary(): ReactNode {
     if (!canEdit) return null;   // почему — говорит пульт
     if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
@@ -1419,11 +1420,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         : <button type="button" className={tone} onClick={nextAdhoc}>Следующая сборка — выберите</button>;
     }
     const buttons = failed && !record ? [again, main] : [main, again];
-    return <div className="vna-outcome-next">{buttons.map((node, index) => node ? <span key={index} className="vna-outcome-slot">{node}</span> : null)}
+    return <div className="vna-outcome-next" data-single={buttons.filter(Boolean).length + links.length === 2 || undefined}>{buttons.map((node, index) => node ? <span key={index} className="vna-outcome-slot">{node}</span> : null)}
       {links}</div>;
   }
-  const serialLatest = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    ? overview.serials.find((serial) => serial.position === target.position)?.latest ?? null : null;
+  const ownSerial = overview && target?.kind === "assembly" && overview.task.id === target.task_id
+    ? overview.serials.find((serial) => serial.position === target.position) : undefined;
+  const serialLatest = ownSerial?.latest ?? null;
   const big = verdict?.confirmation_needed ? { word: "Ждёт контролёра", tone: "warn" } : verdict && item ? verdictBig(verdict, item.target.kind === "instrument") : null;
   /** Отсчёт: худший КСВН крупно, частота и погрешность; ниже — что ещё сказать об этом замере. */
   function outcome(item: VnaBenchItem): ReactNode {
@@ -1558,7 +1560,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       return <><TodoTable todo={todo} />{detail}{tail}{todo.kind === "swap" && plannedNumbers.length > 0 && <p className="vb-hint vb-before-keys">{todo.ports.some((one) => one.remove.length) ? `«Измерить» до замены возьмёт поправку ${plannedNumbers.join(" и ")}, а не того, что стоит.` : `«Измерить» уже берёт поправку ${plannedNumbers.join(" и ")}: поставьте до замера.`}</p>}</>; }
     if (!target) return <>{detail ?? <p className="vb-hint">Отсканируйте изделие или СИ либо выберите его под схемой.</p>}{tail}</>;
     if (plan && !plan.refusal && !detail) return <><JoinTable chain={standChain} /><p className="vb-hint">{pair?.partner ? `Свинтите ${standChain.item?.number} и ${pair.partner.number} по ${pair.series}. ` : ""}Сверьте схему со столом.</p>{plan.connection_hint && target.kind !== "assembly" && !pair?.partner && <p className="cap">{plan.connection_hint}</p>}
-      {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}</p>}{tail}</>;
+      {serialLatest && <p className="cap">Прошлый замер: {latestVerdict(serialLatest).word}{serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}{serialLatest.measured_at ? `, ${formatMoment(serialLatest.measured_at)}` : ""}{ownSerial?.vswr_gap && <span className="tone-warn">, {ownSerial.vswr_gap}</span>}</p>}{tail}</>;
     return <>{detail}{pair?.other && <p className="vb-hint">{pair.other}.</p>}{canEdit && block?.faults?.length ? <p className="vb-hint">Замените {block.faults.map((fault) => fault.number).join(" и ")} на схеме.</p> : null}{tail}</>;
   }
   const doing = todo?.kind === "confirm" ? "Подтвердить стенд" : todo?.ports.every((one) => !one.put.length) ? "Подтвердить снятие" : todo?.ports.some((one) => one.remove.length) ? "Подтвердить замену" : "Подтвердить установку";
@@ -1580,7 +1582,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const field = (name: string, value: ReactNode, kind = "") => value ? <div key={name} className={kind || undefined}><dt>{name}</dt><dd>{value}</dd></div> : null;
     const limit = norm ?? batch?.norm.vswr_max ?? null, band = plan && !plan.refusal ? plan.band_mhz : batch?.norm.band_mhz ?? null;
     const common = [field("Норма КСВН", limit !== null ? `≤ ${vswr(limit)}` : plan && !plan.refusal ? "не определена" : "", "limit"), field("Полоса", band && band[0] != null && band[1] != null ? bandMhz(band[0], band[1]) : "")];
-    if (target.kind === "assembly") { const serials = batch?.serials.filter((serial) => serial.in_sample !== false || serial.latest) ?? [], done = serials.filter((serial) => serial.latest).length;
+    if (target.kind === "assembly") { const serials = batch?.serials.filter((serial) => serial.in_sample !== false || serial.latest) ?? [], done = serials.filter(countedMeasure).length;
       return <dl className="vb-item">{field("Изделие", target.serial || `изделие № ${target.position}`, "no")}{field("Наименование", target.name, "name")}{field("Проект", batch?.task.project)}{field("КБ", batch?.task.item?.trim() || target.item)}
         {common}{serials.length > 0 && field("Измерено", <>{done} из {serials.length}{serials.length <= 12 && <span className="vb-count" aria-hidden="true">{serials.map((serial, index) => <i key={serial.position} className={index < done ? "on" : ""} />)}</span>}</>)}</dl>; }
     if (target.kind === "instrument") return <dl className="vb-item">{field("СИ", target.number, "no")}{field("Наименование", target.name, "name")}{field("Пара", pair?.partner?.number)}{field("Зав. №", target.serial_number)}{common}</dl>;

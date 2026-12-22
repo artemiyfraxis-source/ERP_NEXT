@@ -1048,7 +1048,13 @@ def _column_records(command: ColumnCommand, uow: UnitOfWork) -> tuple[TechOperat
     """The base of the command and its records — a column of one base is never a cell of another (owner 28.10.2026)."""
     tab = family_member(command.tab, command.cable_kind, command.ter_kind)
     _check_column_tab(tab)
-    return tab, list(uow.tech_operations.list(tab=tab, query="", limit=100_000))
+    records = list(uow.tech_operations.list(tab=tab, query="", limit=100_000))
+    if records and getattr(uow.tech_operations, "locks", False):
+        # every row of the base is written, then the maps (`references.replace`); a move of a cable writes them the other
+        # way round — both take the registry rows first, and the rows are read as the last holder left them
+        hold_records(uow, [record.id for record in records])
+        records = list(uow.tech_operations.list(tab=tab, query="", limit=100_000))
+    return tab, records
 
 
 def add_column(command: ColumnCommand, uow: UnitOfWork) -> int:
@@ -1877,6 +1883,7 @@ def duplicate_equipment(record_id: UUID, actor: Actor, now: datetime, uow: UnitO
     """«Ещё такой же»: the unit's fields copied, the next instance number («ОБ.070.8» → «ОБ.070.9»), a new row number.
     The source and every other record keep their numbers; the tool code stays with the original."""
     with uow:
+        open_tables(uow)
         source = uow.tech_operations.get(record_id)
         if source is None:
             raise LookupError("Запись справочника не найдена")
