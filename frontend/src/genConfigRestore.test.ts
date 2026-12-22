@@ -314,6 +314,11 @@ describe("other tabs", () => {
     expect(comparableConfig({ ops: [], gen_state: { v: 1 }, kitNotInOperations: ["x"], route: { source: "manual" } })).toEqual({ ops: [] });
     expect(comparableConfig({ route: { source: "generated" } })).toEqual({ route: { source: "generated" } });
   });
+
+  it("ignores the norms the ETK refresh issued from БД.ОП (the form takes them from БД.ОП itself)", () => {
+    const accepted = [{ opKey: "coaxPinA", index: 2, type: "coaxPin", code: "SDR_COAX_pin", field: "tPrep", value: "150" }];
+    expect(comparableConfig({ ops: [], operationNormsAccepted: accepted, operationNormsFromReference: [{ field: "tPrep" }] })).toEqual({ ops: [] });
+  });
 });
 
 /** Общий с бэкендом фикстур (test_generator_release.py): выпущенная КБ6-подобная сборка без снимка и сборка её

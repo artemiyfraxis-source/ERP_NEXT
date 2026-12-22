@@ -23,8 +23,9 @@ const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter(isR
 const text = (value: unknown) => (value == null ? "" : String(value));
 const norm = (value: unknown) => text(value).trim().toLowerCase();
 
-/** Ключи, которых сервер не сравнивает (etk_derive.comparable_document) или которые форма шлёт отдельно от сборки. */
-const SKIP_KEYS = new Set(["gen_state", "kitNotInOperations"]);
+/** Ключи, которых сервер не сравнивает (etk_derive.comparable_document) или которые форма шлёт отдельно от сборки;
+ *  нормы БД.ОП, выпущенные обновлением ЭТК (`operationNormsAccepted`), и его пометка о них — не часть формы. */
+const SKIP_KEYS = new Set(["gen_state", "kitNotInOperations", "operationNormsAccepted", "operationNormsFromReference"]);
 
 /** Сборка, какой её прислал генератор: без того, что сервер дописывает из справочников при каждой сборке (нормы обжима,
  *  оборудование карт операций, времена протяжки, норма КСВН, станок по модели БД.ОБ, Ø проводов по `refOwned`…). Список —
