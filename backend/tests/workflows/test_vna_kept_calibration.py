@@ -13,11 +13,12 @@ from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRow
 from app.workflows import vna_kept_calibration as keep
 from tests.workflows.test_vna_bench_api import (TEMPS, _events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
-                                                control_heartbeat, env, matings, measure, post, production_api, session_path,
-                                                state, tokens_api)
-from tests.workflows.test_vna_bench_failures import HUNG, TIMED_OUT, commands, fail, heal
+                                                control_heartbeat, env, matings, measure, post, production_api, retry,
+                                                session_path, state, straight_bench, tokens_api)
+from tests.workflows.test_vna_bench_failures import HUNG, NOT_SENT, TIMED_OUT, commands, fail, heal
 
 PART = "5" * 64
+OWN = "what the session itself has written"   # `calibrated_part_hash` of #1598, untouched
 
 
 @pytest.fixture()
@@ -28,9 +29,10 @@ def kept(env, monkeypatch):  # noqa: F811
     env["part"], find = PART, keep.find
 
     def found(uow, snapshot, **about):
-        # `calibrated_part_hash` is written at the opening by the stand lane (#1598); the tests say what it is.
-        snapshot.pop(keep.PART, None)
-        if env["part"]:
+        # `calibrated_part_hash` is written at the opening (#1598); most tests say what it is.
+        if env["part"] != OWN:
+            snapshot.pop(keep.PART, None)
+        if env["part"] not in (None, OWN):
             snapshot[keep.PART] = env["part"]
         return find(uow, snapshot, **about)
     monkeypatch.setattr(keep, "find", found)
@@ -333,6 +335,21 @@ def test_a_calibration_that_no_longer_fits_is_not_continued_and_says_why(kept, c
     assert reopen(env)["calibration"]["continued"]["session_id"] == view["session"]["id"]
 
 
+def test_the_part_the_session_itself_writes_decides(kept):
+    """No stand-in: the hash of #1598. The same cables — the calibration goes on; an adapter put on them for good — it does not."""
+    from tests.workflows.test_vna_bench_api_more import _port_adapters
+    env = kept  # noqa: F811
+    env["part"] = OWN
+    calibrate(env)
+    close(env, state(env))
+    view = reopen(env)
+    assert view["calibration"]["valid"] and row_of(env, view).snapshot[keep.KEY]["continued"]
+    close(env, view)
+    _port_adapters(env)
+    view = reopen(env)
+    assert not view["calibration"]["valid"] and "continued" not in (row_of(env, view).snapshot.get(keep.KEY) or {})
+
+
 def test_a_session_that_does_not_know_its_calibrated_part_never_continues(kept):
     """The calibration was kept; the session that opens now has no `calibrated_part_hash` — as with a server before #1598."""
     env = kept  # noqa: F811
@@ -485,6 +502,26 @@ def test_a_calibration_s2vna_has_lost_comes_back_and_the_item_is_measured_at_onc
     assert ops_of(env, view)[-5:] == ["device_status", "apply_profile", "device_status", "apply_screen", "capture"]
     assert view["calibration"]["valid"] and view["session"]["state"] == "ready" and view["session"]["failure"] is None
     assert view["session"]["items"][0]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2
+
+
+def test_the_return_that_never_left_is_repeated_for_its_own_item_only(kept):
+    """«Кор» is lost, the return of the calibration did not reach the VNA: «Повторить» names the item whose sweep is ahead."""
+    env = kept  # noqa: F811
+    view = calibrate(env)
+    env["stub"].lost_correction = ("S11", "S21", "S12", "S22")
+    failing(env, "apply_profile", NOT_SENT, times=3)
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
+    assert view["session"]["failure"]["name"] == "СИ.035" and matings(env, env["ids"]["dut"]) == 0
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    assert retry(env, view, 409, target=other)["detail"]["code"] == "other_target"
+    retry(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["items"][0]["verdict"]["code"] == "pass" and view["calibration"]["valid"]
+    assert matings(env, env["ids"]["dut"]) == 2
 
 
 @pytest.mark.parametrize("then", ["gone", "stop"])

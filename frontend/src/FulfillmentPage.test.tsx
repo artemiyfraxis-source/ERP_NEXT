@@ -752,6 +752,32 @@ it("creates a request from a calculation link: preview by warehouse, picks and �
   } });
 });
 
+it("says under the counts what the calculation request leaves out, and nothing when nothing was left out", async () => {
+  const note = "расходник маркиратора — в заявку не идёт: 2 строки";
+  let marks = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (path === "/api/issues/calc-preview") return json({ project: "591К.3", ...(marks ? { note } : {}), lines: [
+      { name: "DB-9M", qty: "4", unit: "шт", found: false, short: "4", picks: [] },
+    ] });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Заявка по расчёту" }));
+  fireEvent.change(screen.getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/X/edit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подобрать" }));
+  expect(await screen.findByText(note)).toBeInTheDocument();
+
+  marks = false;  // a calculation without marks, or an API that does not send the key yet
+  fireEvent.click(screen.getByRole("button", { name: "Подобрать" }));
+  await waitFor(() => expect(screen.queryByText(note)).not.toBeInTheDocument());
+  expect(screen.getByText("Позиций: 1 · полностью: 0 · с недобором: 0 · нет на складе: 1")).toBeInTheDocument();
+});
+
 it("walks every page of requests, not only the first hundred", async () => {
   const second = { ...request, id: "second-page-id", number: "FRX-ISS-26-0101", purpose: "900К.1 · КБ2" };
   const paths: string[] = [];

@@ -10,13 +10,15 @@
 import { terFromFields, type TerRec } from "./tcGenLogic";
 
 /** Запись наконечника: поля контакта БД.ТЕР и тип («НШВИ», «НКИ», «РПИ-М») — «Product Name» записи. */
-export type LugRec = TerRec & { type: string };
+export type LugRec = TerRec & { type: string;
+  /** Запись в архиве (L15b): находится по артикулу, как раньше, но в выбор для нового не идёт. */
+  archived?: boolean };
 
 /** Вид опрессовки наконечника (владелец 29.10: «отдельную операцию на НКИ, НВИ и т.д. и отдельную на НШВИ»): втулочные
  *  (НШВ, НШВИ) — своя операция, кабельные (кольцевые, вилочные, штыревые, ножевые) — своя, трубчатые (ТМ, ТМЛ, ТА) — своя. */
 export type LugCrimp = "ferrule" | "lug" | "tube";
 
-type LugSource = { id: string; fields?: Record<string, string> | null; ter_kind?: string | null; tab?: string };
+type LugSource = { id: string; fields?: Record<string, string> | null; ter_kind?: string | null; tab?: string; archived?: boolean };
 
 const text = (v: unknown) => String(v ?? "").trim();
 /** Тип наконечника записи: «Product Name» (terComponent), иначе первое слово серии или артикула. */
@@ -32,7 +34,7 @@ export function lugRecordsOf(records: ReadonlyArray<LugSource> | null | undefine
   return (records || []).filter((r) => r.tab === "lug" || r.ter_kind === "lug").map((r) => {
     const f = r.fields || {};
     const rec = terFromFields(r.id, f);
-    return { ...rec, type: lugType(f, rec.article || rec.articleBag || "") };
+    return { ...rec, type: lugType(f, rec.article || rec.articleBag || ""), ...(r.archived ? { archived: true } : {}) };
   }).filter((r) => r.article || r.articleBag);
 }
 

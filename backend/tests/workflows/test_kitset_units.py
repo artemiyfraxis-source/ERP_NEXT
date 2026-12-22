@@ -263,3 +263,144 @@ def test_generator_bom_carries_units_without_api_or_references():
     card = card_with(component("XS-8", "Др", "1.05"), component("ТТК 4/1", "ТТК", "0.06"))
     rows = generator_bom(card, card.assemblies[0], [])["components"]
     assert [(row["unit"], row["qty"]) for row in rows] == [("м", "1.05"), ("м", "0.06")]
+
+
+MARK = "Маркировка 2/1мм"
+
+
+def mark_line(quantity, unit="шт"):
+    return FulfillmentLine.create(article=MARK, name=MARK, unit=unit, requirement=Decimal(quantity))
+
+
+def recount(factory, card, *marks, run="20", lines=None):  # noqa: F811
+    """A kit request made before the rule (it lists `marks`), then the КБ's run changed: → the request after."""
+    from app.workflows.project_kitset import ChangeRunCommand, _resize_kit_request
+
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    (request,) = requests(factory)
+    with factory() as uow:
+        uow.fulfillment.add(replace(request, lines=(*(lines or request.lines), *marks), version=request.version + 1))
+        uow.commit()
+    changed = card.with_run("КБ1", run, who="Т", now=NOW)
+    command = ChangeRunCommand(
+        project=card.project, index="КБ1", run=run, expected_version=card.version, actor=ACTOR, now=NOW, reason="тираж",
+    )
+    result = _resize_kit_request(changed, changed.assembly("КБ1"), card.assembly("КБ1").run, command, factory, None)
+    (after,) = requests(factory)
+    return after, result
+
+
+def test_a_new_kit_has_no_printed_marks_and_is_the_kit_without_them(factory):  # noqa: F811
+    part = component("43025-0400", "Разъём", "2")
+    issue_from_kitset(card_with(part, component(MARK, "ТУТ", "4")), DEADLINE, ACTOR, NOW, factory)
+    (request,) = requests(factory)
+    assert [(line.article, line.requirement, line.unit) for line in request.lines] == [("43025-0400", Decimal("30"), "шт")]
+
+
+def test_a_recount_drops_waiting_marks_and_keeps_the_ones_the_storekeeper_covered(factory):  # noqa: F811
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    after, result = recount(factory, card, mark_line("40").mark_off_book(), mark_line("20"))
+    assert [(line.article, line.requirement, line.off_book) for line in after.lines] == [
+        ("43025-0400", Decimal("40"), False), (MARK, Decimal("40"), True),
+    ]
+    assert result["changed"] and result["items"] == {"43025-0400": "30 → 40", MARK: "60 → 40"}
+
+
+def test_a_recount_is_not_refused_by_covered_marks_in_two_units(factory):  # noqa: F811
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    after, result = recount(
+        factory, card, mark_line("40").mark_off_book(), mark_line("6", "м").mark_off_book(), mark_line("9", "м"), run="5",
+    )
+    assert [(line.article, line.requirement, line.unit) for line in after.lines] == [
+        ("43025-0400", Decimal("10"), "шт"), (MARK, Decimal("40"), "шт"), (MARK, Decimal("6"), "м"),
+    ]
+    assert result["note"] == ""
+
+
+def test_a_recount_still_refuses_to_cut_other_covered_positions(factory):  # noqa: F811
+    from app.modules.fulfillment.domain import FulfillmentValidationError
+
+    card = card_with(component("43025-0400", "Разъём", "2"))
+    part = FulfillmentLine.create(article="43025-0400", name="43025-0400", unit="шт", requirement=Decimal("30"))
+    with pytest.raises(FulfillmentValidationError, match="нужно убрать ещё 20"):
+        recount(factory, card, run="5", lines=(part.mark_off_book(),))
+
+
+def test_the_same_run_drops_waiting_marks_and_the_kit_can_be_completed(factory):  # noqa: F811
+    """«Пересчитать заявку» of the card: an old kit whose only open line is a mark."""
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    part = FulfillmentLine.create(article="43025-0400", name="43025-0400", unit="шт", requirement=Decimal("30"))
+    after, result = recount(factory, card, mark_line("60"), run="15", lines=(part.mark_off_book(),))
+    assert result["changed"] and [line.article for line in after.lines] == ["43025-0400"]
+    assert after.mark_complete().status is FulfillmentStatus.COMPLETE
+
+
+def test_a_mark_is_supplied_only_for_the_kb_where_its_grn_is_bound(factory):  # noqa: F811
+    """One set of КБ for the need, the picked and the ordered: КБ1 holds the ГРН, for КБ2 the mark is a consumable."""
+    from app.workflows.project_kitset import project_supply
+
+    mark = component(MARK, "Др", "4")
+    bound = replace(mark, lot=KitLot(None, "ЦАР", "FRX.26.0000001"))
+    part = component("43025-0400", "Разъём", "2")
+    card = replace(kitset("708К.", 2), assemblies=tuple(
+        KitAssembly(index=index, name="Жгут", run=Decimal("10"), components=(part, row))
+        for index, row in (("КБ1", bound), ("КБ2", mark))
+    ))
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    old = next(request for request in requests(factory) if "КБ2" in request.purpose)
+    with factory() as uow:  # an old kit of КБ2, made before the rule: its marks are covered off the books
+        uow.fulfillment.add(replace(old, version=old.version + 1, lines=(*old.lines, mark_line("40").mark_off_book())))
+        uow.commit()
+
+    lines, _requests = project_supply(card, None, None, factory)
+
+    (line,) = [item for item in lines if item.article == MARK]
+    assert (line.kbs, line.need, line.kitted, line.short) == (("КБ1",), Decimal("40"), Decimal("0"), Decimal("40"))
+    # Without a ГРН anywhere the mark is no position at all, whatever the old kit holds.
+    plain = replace(card, assemblies=tuple(replace(item, components=(part, mark)) for item in card.assemblies))
+    assert [item.article for item in project_supply(plain, None, None, factory)[0]] == ["43025-0400"]
+
+
+def test_a_cover_without_grn_taken_by_another_kbs_kit_does_not_cover_the_mark(factory, monkeypatch):  # noqa: F811
+    """КБ1 (ГРН) needs 40; the 40 procurement found «на складе, без ГРН» went to the old kit of КБ2 — КБ1 is short."""
+    from app.workflows import project_kitset as flow
+
+    mark = component(MARK, "Др", "4")
+    part = component("43025-0400", "Разъём", "2")
+    card = replace(kitset("708К.", 2), assemblies=tuple(
+        KitAssembly(index=index, name="Жгут", run=Decimal("10"), components=(part, row))
+        for index, row in (("КБ1", replace(mark, lot=KitLot(None, "ЦАР", "FRX.26.0000001"))), ("КБ2", mark))
+    ))
+    cover = SupplyStock(MARK, MARK, Decimal("40"), unit="шт")
+    monkeypatch.setattr(flow, "supply_off_book", lambda *_args: [(uuid4(), cover)])
+
+    def supplied():
+        return next(item for item in flow.project_supply(card, None, None, factory)[0] if item.article == MARK)
+
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    assert (supplied().off_book, supplied().short) == (Decimal("40"), Decimal("0"))  # nobody took it yet
+    old = next(request for request in requests(factory) if "КБ2" in request.purpose)
+    with factory() as uow:
+        uow.fulfillment.add(replace(old, version=old.version + 1, lines=(*old.lines, mark_line("40").mark_off_book())))
+        uow.commit()
+    line = supplied()
+    assert (line.need, line.kitted, line.off_book, line.short) == (Decimal("40"), Decimal("0"), Decimal("0"), Decimal("40"))
+
+
+def test_a_bound_mark_without_an_article_does_not_close_the_same_mark_of_another_kb_by_name(factory):  # noqa: F811
+    """«Снабжение» has no position for a row without an article: what КБ1's kit holds of it is not КБ2's."""
+    from app.workflows.project_kitset import project_supply
+
+    lot = KitLot(None, "ЦАР", "FRX.26.0000001")
+    named = KitComponent(article="", type="Др", name=MARK, per_unit=Decimal("4"), lot=lot)
+    card = replace(kitset("708К.", 2), assemblies=(
+        KitAssembly("КБ1", "Жгут", Decimal("10"), (named,)),
+        KitAssembly("КБ2", "Жгут", Decimal("10"), (replace(named, article=MARK, name=MARK),)),
+    ))
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    first = next(request for request in requests(factory) if "КБ1" in request.purpose)
+    with factory() as uow:
+        uow.fulfillment.add(replace(first, version=first.version + 1, lines=(first.lines[0].mark_off_book(),)))
+        uow.commit()
+    (line,) = project_supply(card, None, None, factory)[0]
+    assert (line.kbs, line.need, line.kitted, line.short) == (("КБ2",), Decimal("40"), Decimal("0"), Decimal("40"))

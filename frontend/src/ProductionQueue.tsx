@@ -1,11 +1,11 @@
 import { useNow, clock, workedSeconds } from "./productionTime";
 import { CuttingGroupCard } from "./CuttingGroupCard";
 import { cuttingKindTitle, cuttingLook, cuttingRows, type CuttingGroup, type CuttingKind } from "./cuttingGroups";
-import { Fragment, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
-import { canAct, canSee } from "./navigation";
+import { canAct, canSee, setUrlParam, urlParam } from "./navigation";
 import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
-import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
+import { MyRework, PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useNarrow } from "./EtkSheetShell";
@@ -135,6 +135,17 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
   const keyOf = (task: ProductionTask) => `${task.id}:${task.operations[0]?.id}`;
   const taskByKey = new Map(standalone.map((task) => [keyOf(task), task]));
+  // `&operation=` (кнопка работы на главной): окно этой работы или её группы резки один раз; чужой или неизвестный номер —
+  // очередь как есть (как и группа, что уже стоит в «Сейчас»).
+  const linked = useRef(urlParam("operation"));
+  useEffect(() => {
+    if (!linked.current || !(tasks.length + cuttingGroups.length)) return;
+    const task = tasks.find((item) => item.operations[0]?.id === linked.current);
+    const group = cuttingGroups.find((item) => cuttingRows(item).some((row) => row.operation_id === linked.current));
+    linked.current = "";
+    setUrlParam("operation", null);
+    if (group) { if (nowEntry?.group?.id !== group.id) setGroupOpen(group.id); } else if (task) setEtkOpen(keyOf(task));
+  }, [tasks, cuttingGroups]); // eslint-disable-line react-hooks/exhaustive-deps
   const downtimeOf = (task: ProductionTask) => downtimes?.find((item) => item.task_id === task.id) ?? null;
 
   /** Всё, что нужно строке, полосе и окну одной работы. */
@@ -375,14 +386,14 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         const sum = (field: "good" | "defects") => rows.reduce((total, row) => total + (Number(row[field]) || 0), 0);
         return <tr key={item.key} className="mo-row done" onClick={open}>
           <td className="mo-col-time">—</td>{title}<td className="mo-col-kb">{group.project}</td>
-          <td className="mo-col-qty">{sum("good")}</td><td className="mo-col-qty">{sum("defects") || "—"}</td>
+          <td className="mo-col-qty" data-label="Сдано годных, шт">{sum("good")}</td><td className="mo-col-qty" data-label="Брак, шт">{sum("defects") || "—"}</td>
         </tr>;
       }
       return <tr key={item.key} className={`mo-row${late ? " late" : ""}${done ? " done" : ""}`} onClick={open}>
         <td className="mo-col-time">{clockOf(group.planned_start)}{noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
         {title}
         <td className="mo-col-kb">{group.project}</td>
-        <td className="mo-col-qty">{done ? "—" : left}</td>
+        <td className="mo-col-qty" data-label="Осталось, шт">{done ? "—" : left}</td>
         <td className={`mo-col-state ${state.tone}`}><span className="mo-state-text">{state.text}</span></td>
         <td className="mo-col-act">{startable(item) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => {
           event.stopPropagation();
@@ -399,7 +410,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       // Время — факт «закончил» доли, с датой (обход 17.12, MYOPS-17: показывалось начало плана 08.12 без даты).
       return <tr key={item.key} className="mo-row done" onClick={open}>
         <td className="mo-col-time">{momentOf(job.share?.finished_at ?? lastHandedAt(job.operation))}</td>{title}<td className="mo-col-kb">{taskItemLabel(job.task)}</td>
-        <td className="mo-col-qty">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty">{defect || "—"}</td>
+        <td className="mo-col-qty" data-label="Сдано годных, шт">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty" data-label="Брак, шт">{defect || "—"}</td>
       </tr>;
     }
     const stateText = stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? "";
@@ -407,7 +418,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       <td className="mo-col-time">{clockOf(job.plannedStart)}{job.noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
       {title}
       <td className="mo-col-kb">{taskItemLabel(job.task)}</td>
-      <td className="mo-col-qty">{job.done ? "—" : job.left}</td>
+      <td className="mo-col-qty" data-label="Осталось, шт">{job.done ? "—" : job.left}</td>
       {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). Длинная
           причина — не больше двух строк, целиком — в подсказке и в окне ЭТК (MYOPS-10). */}
       <td className={`mo-col-state ${stopped ? "tone-warn" : session && !job.running && job.state?.tone === "tone-ok" ? "tone-neutral" : job.state?.tone ?? ""}`}>
@@ -443,7 +454,11 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const openGroup = groupOpen ? cuttingGroups.find((group) => group.id === groupOpen) : undefined;
   const nowGroup = nowEntry?.group;
   const finishedCount = finishedEntries.length;
+  // Доработка — вверху и сразу видна: её задание обычно уже в свёрнутом «Выполнено». Сервер отвечает за спросившего, поэтому
+  // в очереди другого сотрудника блока нет (а «Смотреть как сотрудник» спрашивает от его имени). Очередь ещё не пришла
+  // (`tasks` пуст) — не спрашиваем: иначе при открытии экрана чтений было бы два.
   return <div className="my-queue">
+    {tasks.length > 0 && !onBehalfOf && (!readOnly || Boolean(principal.viewing)) && <MyRework refresh={tasks} readOnly={readOnly} />}
     {nowEntry?.task && renderNow(jobOf(nowEntry.task), nowEntry.title)}
     {nowGroup && renderGroup(nowGroup, true)}
     {nextEntries.length > 0 && <section className="mo-next" aria-label="Дальше">
@@ -546,7 +561,7 @@ export function ownHanded(operation: ProductionOperation): number {
 }
 
 /** Название группы резки в строке очереди: вид работы, группа, сколько КБ. */
-function cuttingTitle(group: CuttingGroup): string {
+export function cuttingTitle(group: CuttingGroup): string {
   const rows = cuttingRows(group);
   const look = cuttingLook(group);
   const kind = look === "batch" ? cuttingKindTitle[group.kind ?? "cut"] : look === "mixed" ? "Резка" : cuttingKindTitle[look as CuttingKind];

@@ -628,6 +628,10 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 @media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
 @media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
 .page-window > .panel { margin: 0; padding: 18px; }
+/* Вопрос (`useConfirm`, «Закрыть без сохранения?»): заголовок и текст — по одному левому краю. */
+.page-window > .confirm-panel { font-size: 14px; }
+.page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }
+.page-window > .confirm-panel > :is(p, div:not(.form-actions)) { margin: 0; line-height: 1.45; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
 .page-window .manual-stock-head:first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 18px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
 .move-dialog { display: grid; gap: 12px; width: min(640px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
@@ -1878,6 +1882,19 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table .cell-wrap { min-width: var(--cell-min, 0); max-width: var(--cell-max, var(--dt-wrap-max)); white-space: normal; overflow-wrap: break-word; }
 .data-table table.sized td.text:not(.grow) > .cell-wrap { width: max-content; }
 .data-table table.grid.wide .grow > .cell-wrap { min-width: var(--cell-min, 240px); max-width: none; }
+/* Места больше, чем текста: `grow` стоит на своём самом длинном тексте с запасом (ширину ставит DataTable), остаток — в
+   `dt-fill`. `dt-measure` — на время замера: каждая колонка в одну строку по своему содержимому, без растяжки. */
+.data-table table.grid.wide:is(.dt-capped, .dt-measure) .grow > .cell-wrap { min-width: var(--cell-min, 0); }
+.data-table table.grid.wide.dt-measure { width: max-content !important; min-width: 0 !important; }
+.data-table table.grid.wide.dt-measure > thead > tr > th.grow { width: auto !important; }
+/* (числа окна-таблицы — `width: 1%`: в `max-content` процент раздул бы всю таблицу; ширину, заданную экраном, не трогаем) */
+.data-table table.grid.wide.dt-measure > * > tr > .num { width: 1px; }
+.data-table table.grid.wide.dt-measure > thead > tr > th.fit { width: 1px !important; }
+.data-table table.grid.wide.dt-measure > tbody > tr.group-row:not(.dt-group-cells) { display: none; }
+/* Раскрытая строка не прячется (внутри может быть своя прокрутка), но ширины таблице не добавляет. */
+.data-table table.grid.wide.dt-measure > tbody > tr.detail > td > .detail-body { position: absolute; width: calc(var(--detail-width, 100%) - 24px); }
+/* Ширина, перетянутая человеком, — и у `grow` ровно она. */
+.data-table table.grid.wide td.dt-w.grow > .cell-wrap { min-width: 0; }
 .data-table .table-footer { font-size: 12px; color: var(--muted-foreground); }
 .calendar-chip.active { color: var(--primary-foreground); background: var(--primary); }
 .column-chooser { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; }
@@ -3907,6 +3924,7 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 .zg-pop-cancel { margin-left: auto; }
 /* Записано, но план не перечитан: ячейка показывает записанное в пунктирной рамке. */
 .zg-table td.zg-unread { outline: 2px dashed var(--zg-soon); outline-offset: -3px; }
+.zg-table td.zg-unread:focus-visible { outline: 2px solid var(--primary); }
 .zg-pop-hint { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .zg-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .zg-pop-ask { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }

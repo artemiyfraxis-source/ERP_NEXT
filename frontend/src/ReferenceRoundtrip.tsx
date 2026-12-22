@@ -54,6 +54,8 @@ export interface RoundtripReport {
   not_found: Array<{ row: number; id: string; reason: string }>;
   errors: Array<{ row: number; id: string; title: string; reason: string }>;
   unchanged: number;
+  /** Архивные строки той же марки / артикула, которые получили те же значения (их ещё читают ЭТК). */
+  archived_rows?: string[];
 }
 
 export const roundtripApi = {
@@ -250,6 +252,7 @@ export function RoundtripWindow({ table, fileName, content, close, onApplied }: 
           {report.errors.length > 0 && <span className="chip-item tone-danger"><b className="tnum">{report.errors.length}</b> с ошибкой</span>}
         </div>
         <p className="page-sub">Строки, которых нет в файле, не трогаются — удалить запись файлом нельзя. Строка, изменённая после скачивания, пропускается.</p>
+        {report.archived_rows?.length ? <p className="page-sub">{applied ? "Обновлены" : "Обновятся"} и записи в архиве: {report.archived_rows.join(", ")}</p> : null}
         {report.ignored_columns.length > 0 && <p className="warning-inline">Колонки не узнаны и не загружаются: {report.ignored_columns.join(", ")}</p>}
         <div className="seg-tabs" role="tablist" aria-label="Списки проверки">
           {([["changes", "Изменения", changes.length], ["created", "Новые записи", created.length], ["skipped", "Пропущены", skipped.length]] as Array<[View, string, number]>)

@@ -1,6 +1,7 @@
 """Second half of test_vna_bench_api.py (split for the CI shard balance, 04.12.2026); see that file for context."""
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -37,9 +38,11 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     measure,
     port,
     post,
+    retry,
     session_path,
     start_old_flex,
     state,
+    straight,
     touchstone,
 )
 
@@ -428,6 +431,7 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
 
     task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 20.0   # a short КБ: А.2 allows 20 МГц, the grid steps 9,0 МГц
+    straight(env)
     view = _si_grid_session(env)
     target = dict(kind="assembly", task_id=str(task_id), position=1)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -486,6 +490,7 @@ def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serv
 def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     """Owner 01.12.2026: a lost answer on a harmless step (here the item's screen) does not end the session —
     «Повторить» re-reads the device and, with the calibration intact, runs the step again in the same session."""
+    straight(env)
     view = calibrate(env)
     with env["sessions"]() as session:
         check_id = session.scalar(select(VnaSessionRow.calibration_check_id))
@@ -495,7 +500,7 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
     del env["stub"].errors["apply_screen"]
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and view["calibration"]["valid"], view["session"]
@@ -512,7 +517,7 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     view = state(env)
     del env["stub"].errors["apply_screen"]
     env["stub"].lost_correction = ("S21",)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and not view["calibration"]["valid"]
@@ -528,7 +533,7 @@ def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
-    refused = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]
+    refused = retry(env, view, 409)["detail"]
     assert refused["code"] == "stale" and "«Прервать сеанс" in refused["message"]
 
 
@@ -555,6 +560,7 @@ def test_stand_adapters_are_judged_again_before_every_assembly_sweep(env, monkey
 
 
 def test_a_lost_capture_still_counts_its_matings(env):
+    straight(env)
     view = calibrate(env)
     env["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
     measure(env, view)
@@ -562,7 +568,7 @@ def test_a_lost_capture_still_counts_its_matings(env):
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
     del env["stub"].errors["capture"]
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
     # 10.7, decision of 22.12.2026: the calibration and one connection — «Повторить» sweeps the same one, counted once.
@@ -572,6 +578,7 @@ def test_a_lost_capture_still_counts_its_matings(env):
 def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monkeypatch):
     """Owner 01.12.2026: the item's screen goes onto S2VNA as soon as it is selected — the КБ's norm line and
     1,00…norm + 0,30, then a СИ's adapter screen — screen only, no sweep; nothing when uncalibrated or already shown."""
+    straight(env)
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 20.0
 
@@ -869,9 +876,18 @@ def test_port_adapters_are_kept_in_the_snapshot_and_take_the_matings_instead_of_
     assert [c["port_adapter"] for c in cables] == [
         dict(instrument_id=str(one), inventory_number="СИ.006", end="A"),
         dict(instrument_id=str(two), inventory_number="СИ.007", end="A")]
+    # Other lanes read these two: a reference curve is bound to `plane`, a kept calibration to `calibrated_part_hash`.
+    assert [c["plane"] for c in cables] == [
+        dict(instrument_id=str(one), inventory_number="СИ.006", end="A", series="3.5mm", body="вилка", center="штырь"),
+        dict(instrument_id=str(two), inventory_number="СИ.007", end="A", series="3.5mm", body="вилка", center="штырь")]
+    with env["sessions"]() as session:
+        snapshot = session.scalar(select(VnaSessionRow)).snapshot
+    assert re.fullmatch("[0-9a-f]{64}", snapshot["calibrated_part_hash"])
     ids = env["ids"]
     assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [1, 1, 0, 0]   # the АКМ on the plane
-    measure(env, view)
+    ff = _stand_card(env, "СИ.008", "Переход ADP1A-35F-35F", RfDetails(
+        (port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35"), thru_file=True)
+    measure(env, view, dict(kind="instrument", instrument_id=str(ids["dut"]), left=[dict(instrument_id=str(ff))]))
     env["stub"].drive()
     assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [2, 2, 0, 0]   # the item on the plane
 
@@ -891,11 +907,12 @@ def test_a_single_port_adapter_refuses_the_session_and_no_adapters_keep_the_cabl
 
 
 def test_an_old_snapshot_without_port_adapters_still_counts_the_cable_ends(env):
+    straight(env)
     one, two = _port_adapters(env)
     view = calibrate(env)
     with env["sessions"]() as session:   # a session opened before 03.12.2026 has no `port_adapter` keys
         row = session.scalar(select(VnaSessionRow))
-        row.snapshot = {**row.snapshot, "cables": [{k: v for k, v in c.items() if k != "port_adapter"}
+        row.snapshot = {**row.snapshot, "cables": [{k: v for k, v in c.items() if k not in ("port_adapter", "plane")}
                                                    for c in row.snapshot["cables"]]}
         session.commit()
     measure(env, view)

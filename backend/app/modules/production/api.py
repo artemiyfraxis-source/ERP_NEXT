@@ -441,6 +441,8 @@ class InspectBoxPayload(BoxVersionPayload):
 class DecideQcRejectionPayload(BaseModel):
     disposition: DefectDisposition
     act_reference: str = Field(min_length=1, max_length=2000)
+    # Версия брака из GET /qc/rejections (`qc_pieces.pieces_version`); нет — без сверки (окно решения до шага T2).
+    version: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def production_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
@@ -2229,29 +2231,44 @@ def qc_rejections(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
+    """Браки коробок ОТК. Два запроса на весь список, сколько бы браков ни было: браки с коробкой, заданием и решением;
+    журнал брака коробки (строки и коробки R с флагом «принята ОТК», шаг T2)."""
+    from .qc_pieces import pieces_version, reject_counts, rework_boxes
+
     with uow_factory() as uow:
-        rows = []
-        for inspection in uow.qc.list_rejections():
-            box = uow.boxes.get(inspection.box_id)
-            decision = uow.qc.decision_for(inspection.id)
-            rows.append({
-                "id": str(inspection.id), "box_id": str(inspection.box_id),
-                "box_number": box.number if box else None,
-                "box_code": box.code if box else None,
-                "item": box.item if box else "",
-                "inspected_at": inspection.inspected_at.isoformat(),
-                "rejected": inspection.rejected,
-                "defect_number": inspection.defect_number,
-                "defect_character": inspection.defect_character,
-                "defect_description": inspection.defect_description,
-                "status": "Решение принято" if decision else "Ожидает решения",
-                "decision": ({
-                    "id": str(decision.id), "disposition": decision.disposition.value,
-                    "decided_by": decision.decided_by,
-                    "decided_at": decision.decided_at.isoformat(),
-                    "act_reference": decision.act_reference,
-                } if decision else None),
-            })
+        listed = uow.qc.rejection_list()
+        facts = uow.qc.rejection_facts()
+    rows = []
+    for item in listed:
+        inspection, decision = item["inspection"], item["decision"]
+        pieces, boxes = facts.get(inspection.id) or ([], {})
+        rows.append({
+            "id": str(inspection.id), "box_id": str(inspection.box_id),
+            "box_number": item["box_number"],
+            "box_code": item["box_code"],
+            "item": item["box_item"] or "",
+            "inspected_at": inspection.inspected_at.isoformat(),
+            "rejected": inspection.rejected,
+            "defect_number": inspection.defect_number,
+            "defect_character": inspection.defect_character,
+            "defect_description": inspection.defect_description,
+            "status": "Решение принято" if decision else "Ожидает решения",
+            # Шаг T2: задание, версия брака для команд (та же, что у GET …/pieces) и каждая штука по состоянию
+            # (`qc_pieces.piece_word`, все ключи); коробки R — «Отменить сдачу» можно, пока ОТК её не принял;
+            # `by_items` — этот брак ОТК решил по изделиям: команд брака коробки у строки нет (`qc_pieces.items_refusal`).
+            "task_id": str(item["task_id"]), "project": item["project"],
+            "item_index": str(item["item"] or "").strip().rsplit(".", 1)[-1],
+            "by_items": item["by_items"],
+            "version": pieces_version(decision, pieces),
+            "pieces": reject_counts(pieces),
+            "rework_boxes": rework_boxes(boxes),
+            "decision": ({
+                "id": str(decision.id), "disposition": decision.disposition.value,
+                "decided_by": decision.decided_by,
+                "decided_at": decision.decided_at.isoformat(),
+                "act_reference": decision.act_reference,
+            } if decision else None),
+        })
     return {"rejections": rows}
 
 
@@ -2262,13 +2279,18 @@ def decide_qc_rejection_route(
     principal: Annotated[Principal, Depends(production_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
+    """Решение по браку коробки (`quality.decide_qc_rejection`): «Доработка» выдаёт штуки монтажнику, «Использовать
+    как есть» принимает их новой коробкой C — через проверку класса дефекта и годного замера КСВН (409 с причиной)."""
+    from app.workflows.otk_sample import box_vswr_guard
     from app.workflows.qc_batch_accept import box_use_as_is_refusal
 
     decision = _execution(lambda: decide_qc_rejection(DecideQcRejectionCommand(
         inspection_id=inspection_id, disposition=payload.disposition,
         act_reference=payload.act_reference, actor=principal.actor, now=now,
-        use_as_is_refusal=box_use_as_is_refusal,
+        use_as_is_refusal=box_use_as_is_refusal, accepted_guard=box_vswr_guard(techcards_factory),
+        version=payload.version,
     ), uow_factory()))
     return {
         "decision": {

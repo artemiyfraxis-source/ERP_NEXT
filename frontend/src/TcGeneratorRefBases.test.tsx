@@ -43,13 +43,32 @@ afterEach(() => vi.restoreAllMocks());
 
 it("lugs and a coax cable come from their own bases: contact/lug lookup, free-end lugs and cable kinds as before the split", async () => {
   const refs = await generatorRefs();
-  expect(asked).toContain("/api/references/tech-operations?tab=ter&limit=5000&family=true");
-  expect(asked).toContain("/api/references/tech-operations?tab=prov&limit=5000&family=true");
-  expect(asked).toContain("/api/references/tech-operations?tab=mat&limit=5000&family=true");
+  expect(asked).toContain("/api/references/tech-operations?tab=ter&include_archived=true&limit=5000&family=true");
+  expect(asked).toContain("/api/references/tech-operations?tab=prov&include_archived=true&limit=5000&family=true");
+  expect(asked).toContain("/api/references/tech-operations?tab=mat&include_archived=true&limit=5000&family=true");
   // БД.ТЕР целиком: контакт ищется среди всех строк листа, наконечник — в «Свободных концах».
   expect(refs.terRecords.map((r) => r.article)).toEqual(["DF1B-2428SCFA", "НШВИ 0.25-8"]);
   expect((refs.lugRecords ?? []).map((r) => [r.article, r.type])).toEqual([["НШВИ 0.25-8", "НШВИ"]]);
   // БД.ПРОВ целиком: монтажный провод и коаксиальный кабель из своей базы, вид — из базы строки.
   expect((refs.cableRecords ?? []).map((r) => [r.mark, r.kind, r.screen])).toEqual([["МГТФ 0,12", "wire", ""], ["RG-316", "coax", "оплётка"]]);
   expect(refs.markMats?.map((material) => material.name)).toEqual(expect.arrayContaining(["ТУТ 4/2", "Кембрик ПВХ 4"]));
+});
+
+it("«В архив» (L15b): archived records still resolve, after the active ones, and never come as a choice for something new", async () => {
+  const oldLug = { ...LUG, id: "l0", archived: true, fields: { ...LUG.fields, terArticle: "НШВИ 0.25-8 стар" } };
+  const oldTube = { id: "m0", tab: "mat", archived: true, fields: { Наименование: "ТУТ 6/3 стар", Группа: "ТУТ", "Ед. изм.": "м" } };
+  const bases: Record<string, unknown[]> = { ter: [CONTACT, LUG, oldLug], mat: [SHRINK, oldTube], prov: [HOOKUP], coax: [] };
+  vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.startsWith("/api/references/tech-operations?")) {
+      const params = new URLSearchParams(path.split("?")[1]);
+      const records = (bases[params.get("tab") || ""] ?? []) as Array<{ archived?: boolean }>;
+      return json({ metadata: null, columns: [], records: params.get("include_archived") === "true" ? records : records.filter((r) => !r.archived) });
+    }
+    return json({ metadata: null, columns: [], series: [], items: [], records: [] });
+  });
+  const refs = await generatorRefs(true);
+  expect(refs.terRecords.map((r) => r.article)).toContain("НШВИ 0.25-8 стар"); // resolves what already names it
+  expect((refs.lugRecords ?? []).map((r) => [r.article, Boolean(r.archived)])).toEqual([["НШВИ 0.25-8", false], ["НШВИ 0.25-8 стар", true]]);
+  expect(refs.markMats?.map((m) => [m.name, Boolean(m.archived)])).toEqual([["ТУТ 4/2", false], ["ТУТ 6/3 стар", true]]);
 });

@@ -23,6 +23,7 @@ import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { ArchiveChip, ArchivedRecords, LoadFailed, RecordArchiveWindow, type ArchiveTarget } from "./RecordArchive";
 import { clearedInCopy, groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
@@ -177,6 +178,9 @@ function savedTab(): string {
   try { return window.localStorage.getItem(TAB_STORAGE) ?? ""; } catch { return ""; }
 }
 
+/** Базы, где ошибочная запись уходит «В архив» (L15b): не удаляется, пропадает из списков и выбора; кабели — тоже. */
+const ARCHIVE_TABS = new Set<string>(["ter", "lug", "coax", "mat"]);
+
 export function ReferencesPage(props: { principal: Principal; initialTab?: DbTab }) {
   // One download of each list per visit (api.ts `visitRead`): the tab counts, the tab and the screens inside it share
   // the reads; a write forgets them. A layout effect: it runs before the tabs' own effects ask for their lists.
@@ -247,6 +251,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [notice, setNotice] = useState("");
   const [stockLog, setStockLog] = useState(false);
   // `moveTo` — база строки в окне правки («Перенести в …»: «Терминалы» ↔ «Наконечники»): смена переносит строку.
+  // «В архив» / «Вернуть из архива» (окно), «Архив · N» включён (вместо таблицы — архивные записи), перечитать архив.
+  const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number } | null>(null);
   const matTab = isMaterialTab(tab) ? tab : null;
   const techTab: TechOperationTab | null = matTab ? "mat"
@@ -432,6 +440,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     } catch { /* address is not writable */ }
     setEditing(null);
     setNotice("");
+    setShowArchive(false);
     if (techTab) void loadTech(techTab);
     if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) {
       const peeked = referencesApi.peekCables();
@@ -546,6 +555,22 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const columnButton = principal.permissions.erpref === "edit" && cableKind
     ? <AddColumnButton tab={cableTab(cableKind)} onAdded={(name) => cablesSaved(`Столбец «${name}» добавлен`)} /> : undefined;
   const coaxTab = techTab === "coax";
+  // «Архив · N» (L15b): база с архивом — терминалы, наконечники, разъёмы, расходники и кабели; N — с сервера вместе со списком.
+  const archiveTab: TechOperationTab | null = techTab && ARCHIVE_TABS.has(techTab) ? techTab : cableKind ? cableTab(cableKind) : null;
+  const archivedCount = techTab && ARCHIVE_TABS.has(techTab) ? tech.archived_count ?? 0 : cableKind ? cables?.archived_counts?.[cableKind] ?? 0 : 0;
+  const archiveChip = archiveTab ? <ArchiveChip count={archivedCount} active={showArchive} onToggle={() => setShowArchive(!showArchive)} /> : null;
+
+  /** «В архив» / «Вернуть из архива» сделано: окна закрыты, список, архив и счётчики вкладок — заново. */
+  async function archiveDone(message: string) {
+    setArchiving(null);
+    setEditing(null);
+    setError("");
+    setNotice(message);
+    setArchiveRevision((value) => value + 1);
+    if (techTab) await loadTech(techTab);
+    if (cableKind) await loadCables();
+    loadBases();
+  }
   // The connector's cable Ø (its row in «Коаксиальные кабели») — the connectors' default order is by it.
   const wireDiameter = useMemo(() => {
     const byKey = new Map((cables?.rows ?? []).filter((row) => row.kind === "coax")
@@ -749,6 +774,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       />;
     })()}
 
+    {archiving && <RecordArchiveWindow target={archiving} close={() => setArchiving(null)} onDone={archiveDone} />}
+    {showArchive && archiveTab && <ArchivedRecords tab={archiveTab} label={current?.label ?? "База"} canEdit={canRemove}
+      revision={archiveRevision} onReturn={setArchiving} chips={archiveChip} />}
     {techTab && <>
       {canEdit && editing && !isEquipmentTab(techTab) && (() => {
         // The record as the server has it now (read again after a refusal — the window merges it); a new one — blank.
@@ -774,6 +802,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           pendingLabel={editing.moveTo && editing.moveTo !== techTab ? `Перенести в «${MOVE_LABELS[editing.moveTo] ?? editing.moveTo}»` : undefined}
           onSave={saveRecord}
           onStale={() => loadTech(techTab)}
+          danger={editing.id !== null && canRemove && ARCHIVE_TABS.has(techTab) ? { label: "В архив…", run: () => setArchiving({ id: editing.id!, name: name || "запись" }) } : undefined}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
             values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
           options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? yesNoChoices(values[field] ?? "") : undefined}
@@ -785,7 +814,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
             </details>
           </div> : undefined} />;
       })()}
-      {techFailed?.tab === techKey ? <LoadFailed what={current?.label ?? "базу"} reason={techFailed.reason} retry={() => void loadTech(techTab)} />
+      {showArchive && archiveTab ? null : techFailed?.tab === techKey ? <LoadFailed what={current?.label ?? "базу"} reason={techFailed.reason} retry={() => void loadTech(techTab)} />
         : techReady !== techKey ? <div className="empty" role="status">Загрузка…</div> : isEquipmentTab(techTab) ? <EquipmentCards
         key={techTab}
         tab={techTab}
@@ -822,6 +851,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         onEdited={() => loadTech("coax")}
         primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button> : undefined}
         columnTools={canRemove ? <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
+        chips={archiveChip}
       /> : <div className="eq-split"><div className="eq-list"><DataTable
         key={tab}
         label={current?.label ?? "База"}
@@ -848,6 +878,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         frame
         sortHint={sortHint || undefined}
         primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button> : undefined}
+        chips={archiveChip}
         columnTools={canRemove && OWN_COLUMN_TABS.includes(techTab) ? <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
       /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={(record) => { openTerminal(""); startEdit(record); }} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
@@ -861,7 +892,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       onSaved={cablesSaved}
       onError={(message) => { setNotice(""); setError(message); }}
     />}
-    {cableKind === "wire" && cables !== null && <HookupWireTable
+    {cableKind === "wire" && cables !== null && !showArchive && <HookupWireTable
       data={cables}
       canEdit={principal.permissions.erpref === "edit"}
       onSaved={cablesSaved}
@@ -869,8 +900,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       kindSelect={kindSelect}
       toolbar={columnButton}
       removeColumn={cableRemoval.removeOf}
+      onArchive={canRemove ? setArchiving : undefined}
+      chips={archiveChip}
     />}
-    {cableKind && cableKind !== "wire" && cables !== null && <CableTable
+    {cableKind && cableKind !== "wire" && cables !== null && !showArchive && <CableTable
       kind={cableKind}
       data={cables}
       canEdit={principal.permissions.erpref === "edit"}
@@ -878,6 +911,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       onError={(message) => { setNotice(""); setError(message); }}
       toolbar={columnButton}
       removeColumn={cableRemoval.removeOf}
+      onArchive={canRemove ? setArchiving : undefined}
+      chips={archiveChip}
     />}
     {cableRemoval.dialog}
     </div>
@@ -1008,13 +1043,6 @@ export function repeatedMapKeys(tab: MapTab, rows: ReferencePair[]): Map<number,
 }
 
 /** REF-08: список базы не пришёл — так и сказано, с «Повторить», а не пустая таблица «Записей нет». */
-function LoadFailed({ what, reason, retry }: { what: string; reason: string; retry: () => void }) {
-  return <div className="rf-load-failed" role="alert">
-    <p><strong>Не удалось загрузить «{what}»</strong> — записи не показаны, в базе они целы.{reason ? <span className="muted"> Ответ сервера: {reason}</span> : null}</p>
-    <button type="button" className="secondary small" onClick={retry}>Повторить</button>
-  </div>;
-}
-
 const mostCommon = (values: string[]) => {
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);

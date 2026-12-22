@@ -86,10 +86,21 @@ def production_grn_category(session, project_number):
 def allocate_production_act(session, good, moves):
     """Allocate the own-production hand-in act in the transaction of its stock movement."""
     from app.modules.shipping.domain import acceptance_act, MoveKind
-    from .grn_allocation import GrnCapacityExceeded, GrnConflict, GrnContext, GrnRequest, fingerprint_body, grn_allocator
     move = next((item for item in moves if item.kind is MoveKind.ACCEPT), None)
     if move is None:
         return None
+    act_id, identity = production_act_grn(session, good, move)
+    return replace(acceptance_act(good, (move,), identity.number), grn_id=identity.id,
+        grn_category=identity.category.value, grn_context=identity.context.payload(), grn_contract_version=1,
+        quality_state="RELEASED", quality_basis=f"Приёмка из производства, акт {act_id}",
+        quality_decided_by=move.actor_id, quality_decided_at=move.occurred_at, quality_version=1,
+        expiry_required=False)
+
+
+def production_act_grn(session, good, move):
+    """(id акта, ГРН из реестра) для хода «в принято» этой КБ — приёмки или исправления позиции (0272) — в той же
+    транзакции. Дата приёмки и место в отпечатке — из `good`."""
+    from .grn_allocation import GrnCapacityExceeded, GrnConflict, GrnContext, GrnRequest, fingerprint_body, grn_allocator
     category, purpose = production_grn_category(session, good.project)
     act_id = uuid5(move.id, "acceptance-act")
     from app.shared.project_identity import ProjectIdentityConflict, stable_project_key
@@ -113,11 +124,7 @@ def allocate_production_act(session, good, moves):
         raise ShippingValidationError(str(error)) from error
     if move.actor_id is None:
         raise ShippingValidationError("Для акта приёмки нужен идентификатор ответственного")
-    return replace(acceptance_act(good, (move,), identity.number), grn_id=identity.id,
-        grn_category=identity.category.value, grn_context=identity.context.payload(), grn_contract_version=1,
-        quality_state="RELEASED", quality_basis=f"Приёмка из производства, акт {act_id}",
-        quality_decided_by=move.actor_id, quality_decided_at=move.occurred_at, quality_version=1,
-        expiry_required=False)
+    return act_id, identity
 
 
 # ── One session for the whole command ───────────────────────────────────────────────────────────────────────────

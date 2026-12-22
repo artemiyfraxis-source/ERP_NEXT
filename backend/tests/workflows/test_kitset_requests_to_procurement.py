@@ -116,6 +116,20 @@ def test_calc_printer_tape_is_warning_only_and_mounting_tape_is_ordered(db, monk
     assert [line.calculated_name for line in drain(db.procurement)] == (["Лента монтажная 3M"] if mounting else [])
 
 
+def test_printed_marks_of_the_calc_are_not_bought_and_a_bought_tag_is(db, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(globals(), "ZPK", [
+        ZPK[0], ["1", "ТУТ", "Маркировка 2/1мм", "6928", "", "", "", ""],
+        ["2", "Др", 'Маркировка "CAN2 + Зав.номер" 6/3мм', "12", "", "", "", ""],
+        ["3", "Др", "TMS-SCE-1K-1/4-2.0-4", "10", "", "", "", ""],
+    ])
+
+    result = kitset_requests(db)
+
+    assert result.created == 1
+    assert len(result.skipped) == 2 and all("расходник маркиратора" in text for text in result.skipped)
+    assert [line.calculated_name for line in drain(db.procurement)] == ["TMS-SCE-1K-1/4-2.0-4"]
+
+
 def test_order_missing_lands_unassigned_in_procurement_and_never_twice(kitset_api):  # noqa: F811
     client, _lot = kitset_api
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit", "newrequest": "edit"})

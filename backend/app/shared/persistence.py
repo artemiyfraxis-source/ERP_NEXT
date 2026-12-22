@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid, event, inspect, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -53,6 +54,19 @@ class StockVersionConflict(StaleDataError):
     The compare-and-swap of `add()` lost: nothing of the command may be written, the caller rolls back and the API
     answers 409 (after its single retry). It subclasses StaleDataError only so the existing 409 / retry / outbox
     handlers keep catching it; callers name this type, never the SQLAlchemy one."""
+
+
+RETRY_SQLSTATES = frozenset({"40P01", "40001"})  # deadlock_detected, serialization_failure
+
+
+def lost_race(error: Exception) -> bool:
+    """Of two operations at once the database itself stopped this one: a unique key, a row version, a deadlock or a
+    serialization failure. Its transaction is rolled back, nothing of it was written, and a repeat can succeed."""
+    if isinstance(error, (IntegrityError, StaleDataError)):
+        return True
+    origin = getattr(error, "orig", None)
+    return isinstance(error, DBAPIError) and (
+        getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)) in RETRY_SQLSTATES
 
 
 _READ_VERSIONS = "erp_read_versions"
