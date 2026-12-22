@@ -1,5 +1,5 @@
 import type { TechOperationRecord } from "./api";
-import { parseLengthVal_, sideRu_, terFromFields, type Gen, type GenState, type TerRec } from "./tcGenLogic";
+import { parseLengthVal_, terFromFields, type Gen, type GenState, type TerRec } from "./tcGenLogic";
 
 /* «Записать в БД» карточки разъёма генератора: нормы терминала (L+, L−, шаг, аппликатор) — в его запись БД.ТЕР.
    Владелец 13.10.2026: «после записывания введённое число удаляется» и «в БД нет припусков в минус» — запись проверяется
@@ -86,6 +86,6 @@ export function lMinusMissing(gen: Gen, S: GenState): string[] {
     if (!term) return [];
     const rec = gen.findTerRecord_(term.art);
     if (rec && parseLengthVal_(rec.lMinus) > 0) return [];
-    return [`${sideRu_(ep.side)}${gen.endpointOrdinal_(ep)} (${term.art || term.name})`];
+    return [`${gen.endName_(ep)} (${term.art || term.name})`];
   });
 }

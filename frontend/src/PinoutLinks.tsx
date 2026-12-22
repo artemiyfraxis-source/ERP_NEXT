@@ -51,9 +51,10 @@ const MID_MIN = 120, MID_MAX = 560;
 export type SchemeSide = "A" | "B";
 /** Куда приходит конец провода: контакт разъёма, сросток, хвост или никуда (не задан). */
 export type SchemeAnchor = { kind: "pin"; epId: string; pin: number } | { kind: "splice"; id: string } | { kind: "tail" } | { kind: "open" };
-/** Разъём — таблица схемы: `key` «А1»/«В2», `designation` по чертежу («XS1», «GIMBAL»), `pins` — контактов в корпусе
+/** Разъём — таблица схемы: `key` «А1»/«В2» — идентификатор (`data-end`, `data-a`/`data-b`), `name` — как его показать людям, если
+ *  не самим ключом (ЭТК с буквами «А/Б» — «Б2», etkLinkScheme), `designation` по чертежу («XS1», «GIMBAL»), `pins` — контактов в корпусе
  *  (0 — не известно, строк по занятым), `series` — серия корпуса в подвале, `terminal` — терминал разъёма или «пайка». */
-export type SchemeConnector = { id: string; key: string; side: SchemeSide; conn: string; pins: number; series: string; designation: string; terminal: string };
+export type SchemeConnector = { id: string; key: string; name?: string; side: SchemeSide; conn: string; pins: number; series: string; designation: string; terminal: string };
 /** Провод (жила, экран): контакт на каждом разъёме (`at`) и концы сторон А и В. */
 export type SchemeWire = {
   key: string; num: string; name: string; color: string | null; stripe: string | null;
@@ -103,7 +104,8 @@ export function pinoutScheme(ends: PinoutEnd[], units: PinUnit[], housings: Reco
   }));
   return {
     connectors: ends.map((end) => ({
-      id: end.id, key: end.key, side: end.side, conn: end.conn, pins: housings[end.conn]?.n || pinCountFromArt(end.conn) || 0,
+      // `name` — имя конца для людей («Б1» по правилам 7), когда оно не сам ключ; связи и `data-*` — по `key`.
+      id: end.id, key: end.key, ...(end.name && end.name !== end.key ? { name: end.name } : {}), side: end.side, conn: end.conn, pins: housings[end.conn]?.n || pinCountFromArt(end.conn) || 0,
       series: (housings[end.conn]?.title || "").trim(), designation: info.designations?.[end.id] ?? "", terminal: info.terminals?.[end.id] ?? "",
     })),
     wires: units.map((u) => {
@@ -266,9 +268,13 @@ function ColorChip({ units, x, y }: { units: SchemeWire[]; x: number; y: number 
   </g>;
 }
 
-/** Подпись конца провода: «А1·2», «С1», «хвост», «—» — не задан. */
-function whereOf(M: LinkScheme, w: SchemeWire, side: SchemeSide) {
-  return (side === "A" ? w.a : w.b).map((x) => (x.kind === "pin" ? `${M.connectors.find((e) => e.id === x.epId)?.key ?? ""}·${x.pin}`
+/** Имя разъёма для людей: текст, подсказки, `aria-label`. Всё, по чему ищут и связывают, — `id` и `key`. */
+const shownName = (end: SchemeConnector | undefined) => end?.name ?? end?.key ?? "";
+const keyName = (end: SchemeConnector | undefined) => end?.key ?? "";
+
+/** Подпись конца провода: «А1·2», «С1», «хвост», «—» — не задан. `nameOf` — имя для людей или ключ для `data-a`/`data-b`. */
+function whereOf(M: LinkScheme, w: SchemeWire, side: SchemeSide, nameOf: (end: SchemeConnector | undefined) => string) {
+  return (side === "A" ? w.a : w.b).map((x) => (x.kind === "pin" ? `${nameOf(M.connectors.find((e) => e.id === x.epId))}·${x.pin}`
     : x.kind === "splice" ? M.splices.find((s) => s.id === x.id)?.label ?? "" : x.kind === "tail" ? "хвост" : "—")).join(" + ");
 }
 
@@ -308,7 +314,7 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
       return <g key={b.end.id} className="pin-links-table" data-end={b.end.key}>
         <rect x={b.x} y={b.y} width={TABLE_W} height={b.height} className="pin-links-frame" />
         <rect x={b.x} y={b.y} width={TABLE_W} height={TITLE} className="pin-links-band" />
-        <text x={b.x + 8} y={b.y + 15} className="pin-links-name"><tspan className="pin-links-key">{b.end.key}</tspan>
+        <text x={b.x + 8} y={b.y + 15} className="pin-links-name"><tspan className="pin-links-key">{shownName(b.end)}</tspan>
           {designation ? <tspan dx={8}>{designation}</tspan> : null}</text>
         {cols.map((c) => <text key={c.key} x={b.x + c.x + c.width / 2} y={b.y + TITLE + 13} textAnchor="middle" className="pin-links-colhead"><title>{COL_HINT[c.key]}</title>{c.title}</text>)}
         <line x1={b.x} x2={b.x + TABLE_W} y1={b.y + TITLE + COLS_H} y2={b.y + TITLE + COLS_H} className="pin-links-rule is-strong" />
@@ -357,7 +363,7 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
                 return <g key={c.key} className="pin-links-color">
                   {chip}
                   <rect x={cx} y={y} width={c.width} height={ROW} className="pin-links-color-hit" role="button" tabIndex={0} data-color-opener
-                    aria-label={`Цвет, ${b.end.key} контакт ${pin}: ${core.colorName || "не задан"}. Изменить`}
+                    aria-label={`Цвет, ${shownName(b.end)} контакт ${pin}: ${core.colorName || "не задан"}. Изменить`}
                     onClick={(event) => open(event.currentTarget)}
                     onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(event.currentTarget); } }}>
                     <title>{core.colorName ? `${core.colorName} — изменить цвет жилы` : "выбрать цвет жилы"}</title></rect>
@@ -365,7 +371,7 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
               }
               if (c.key === "num") return <g key={c.key}>
                 <text x={cx + c.width / 2} y={y + 14} textAnchor="middle" className="pin-links-num">{pin}</text>
-                {interact && here.length > 0 && <g className="pin-links-x" data-row-x role="button" aria-label={`Снять провод с контакта ${b.end.key}·${pin}`} onClick={() => interact.onRemove(b.end.id, pin)}>
+                {interact && here.length > 0 && <g className="pin-links-x" data-row-x role="button" aria-label={`Снять провод с контакта ${shownName(b.end)}·${pin}`} onClick={() => interact.onRemove(b.end.id, pin)}>
                   <title>Снять провод с контакта</title>
                   <rect x={cx + 2} y={y + 2} width={c.width - 4} height={ROW - 4} rx={3} />
                   <text x={cx + c.width / 2} y={y + 14} textAnchor="middle">×</text></g>}
@@ -376,7 +382,7 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
                 const id = `${b.end.id}:${pin}`;
                 return <g key={c.key} className="pin-links-net">
                   <rect x={cx} y={y} width={c.width} height={ROW} className="pin-links-net-hit" role="button" tabIndex={0} data-net-cell={id}
-                    aria-label={`Цепь, ${b.end.key} контакт ${pin}: ${value || "не задана"}. Изменить`}
+                    aria-label={`Цепь, ${shownName(b.end)} контакт ${pin}: ${value || "не задана"}. Изменить`}
                     onClick={() => setEditing(id)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setEditing(id); } }} />
                   {editing === id
                     ? <NetEditor x={cx + 1} y={y + 1} width={c.width - 2} wire={target} options={nets}
@@ -399,9 +405,9 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
     {L.lines.map((l, i) => {
       const c = l.w.color ?? NEUTRAL;
       const len = l.w.length ? `${l.w.length} мм` : "";
-      const tip = `${l.w.num} · ${l.w.name || "провод"} · ${whereOf(M, l.w, "A")} → ${whereOf(M, l.w, "B")}${len ? ` · ${len}` : ""}${twisted.has(l.w.key) ? " · свивка" : ""}`;
+      const tip = `${l.w.num} · ${l.w.name || "провод"} · ${whereOf(M, l.w, "A", shownName)} → ${whereOf(M, l.w, "B", shownName)}${len ? ` · ${len}` : ""}${twisted.has(l.w.key) ? " · свивка" : ""}`;
       return <g key={i} className="pin-links-line" data-wire={l.w.num} data-free={l.free ?? undefined} data-twisted={l.twisted || undefined}
-        data-a={whereOf(M, l.w, "A")} data-b={whereOf(M, l.w, "B")}>
+        data-a={whereOf(M, l.w, "A", keyName)} data-b={whereOf(M, l.w, "B", keyName)}>
         <title>{tip}</title>
         {(c === NEUTRAL || !isDark(c) || l.twisted) && <path d={l.d} fill="none" stroke={OUTLINE} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" opacity={0.7} />}
         <path d={l.d} fill="none" stroke={c} strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={l.free === "open" ? "5 4" : undefined} />

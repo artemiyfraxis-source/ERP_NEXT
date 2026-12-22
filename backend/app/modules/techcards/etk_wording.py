@@ -20,12 +20,258 @@ the drawing gives → «по чертежу»; the card's own value where it has
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 import re
 from typing import Any
 
 MAKER_DOCS = "документации изготовителя"
+
+# ── The wire-end letter (owner's plan «буква конца из одного источника», 22.12.2026) ──
+# A card built by generator rules 7 carries `endLetters: "АБ"` in its config (kept in `build_config` and copied into every
+# operation): every text the builder writes names the second end «Б». A config without the key — every card issued before
+# — keeps the old «В» byte for byte (`etk_refresh` re-derives issued cards after each deploy). Only display text follows the
+# letter: `side` «A»/«B», field keys, the ETK operation key (`connector`) and end keys «А1/В1» stay as they are.
+END_LETTERS_KEY = "endLetters"
+END_LETTERS_AB = "АБ"
+LEGACY_B = "В"
+_END_B: ContextVar[str] = ContextVar("etk_end_letter_b", default=LEGACY_B)
+
+
+def end_letters_of(config: Mapping[str, Any] | None) -> str:
+    """«АБ» — the config asks for the letters А/Б; "" — the old letters (no key, or a value the builder does not know)."""
+    value = config.get(END_LETTERS_KEY) if isinstance(config, Mapping) else None
+    return END_LETTERS_AB if value == END_LETTERS_AB else ""
+
+
+@contextmanager
+def end_letters(letters: str) -> Iterator[None]:
+    """The letters of the build in progress: «АБ» — the second end is «Б»; anything else — «В», as before."""
+    token = _END_B.set("Б" if letters == END_LETTERS_AB else LEGACY_B)
+    try:
+        yield
+    finally:
+        _END_B.reset(token)
+
+
+def end_b() -> str:
+    """The letter of the second wire end in the build in progress: «В» (old cards) or «Б» (`endLetters: "АБ"`)."""
+    return _END_B.get()
+
+
+# An END KEY «А1» / «В1» (the generator's key of a connector end: links, pinout, the ETK key) stays an identifier. The NAME
+# of an end in a text for people is its drawing designation when there is one, otherwise the key's fallback name with the
+# card's letter: «Б1» in a card with the letters А/Б (owner via the coordinator, 22.12.2026), «В1» as before otherwise.
+END_KEY = re.compile(r"^([АВ])(\d+)$")
+
+
+def end_name(key: object, label: object = "") -> str:
+    """The name of an end for people: `label` (the drawing designation) when given, else the key with the letter of the
+    build in progress («В1» → «Б1» only while the letters are А/Б). Anything that is not a key shape is returned as is."""
+    designation = str(label or "").strip()
+    if designation:
+        return designation
+    text = str(key or "").strip()
+    match = END_KEY.match(text)
+    if match and match.group(1) == LEGACY_B:
+        return end_b() + match.group(2)
+    return text
+
+
+# Template step texts name the end in the shop's words («конца В», «сторон А и В»). The templates are not edited (an edit
+# reissues every card on them): a card with the letters А/Б gets a CLOSED list of exact phrases replaced, each anchored on
+# its noun, so a cable mark, «12 В», «прил. В» or «В начале» is never touched.
+_END_NOUNS = r"[Кк](?:онец|онца|онцу|онцом|онцы|онцов|онцах)|[Сс](?:торона|тороны|тороне|торону|торон)"
+END_PHRASE = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?В(?![\w-])")
+# «… (В)» closing an operation title — the side mark of a former (A)/(B) pair.
+END_TITLE = re.compile(r" \(В\)$")
+# What may still be an end letter after the replacement — a warning, never a guess: a noun of an end or a connector before
+# a bare «В», «А/В», «А и В», «(А) … (В)».
+_LEFT_END = re.compile(r"(?<![\w-])(?:(?:[Кк]он[её]?ц|[Сс]торон|[Тт]орц|[Тт]орец|[Рр]азъ[её]м)[а-яё]*\s+(?:А\s+и\s+)?В|А\s*/\s*В|А и В)"
+                       r"(?![\w-])|\(А\)[^()]{0,80}\(В\)")
+
+
+# «А 2,5 мм, В 6 мм», «50 (А) / 80 (В) Н» — the two ends by the letter alone; a digit before the letter makes it a unit («5 А, 12 В»).
+_BARE_A, _BARE_B = (re.compile(rf"(?<![\w.-])(?<!\d\s){letter}(?=\d*(?![\w.-]))") for letter in "АВ")
+
+
+def bare_ends(text: str) -> bool:
+    """True — a line of `text` names both ends by the letter alone, the second one «В»."""
+    return any(_BARE_A.search(line) and _BARE_B.search(line) for line in str(text or "").split("\n"))
+
+
+def end_phrases(text: str) -> str:
+    """`text` with the end phrases of the closed list naming the second end «Б» (only while the letters are А/Б)."""
+    if not text or end_b() == LEGACY_B or "В" not in text:
+        return text
+    return END_PHRASE.sub(lambda match: f"{match.group('noun')} {match.group('a') or ''}{end_b()}", text)
+
+
+def end_title(text: str) -> str:
+    """An operation title «… (В)» → «… (Б)» (only while the letters are А/Б)."""
+    if not text or end_b() == LEGACY_B:
+        return text
+    return END_TITLE.sub(f" ({end_b()})", text)
+
+
+def left_end_letter(text: str) -> bool:
+    """True — `text` may still name an end «В» in words the closed list does not cover."""
+    return bool(text) and bool(_LEFT_END.search(text))
+
+
+# What a card with the letters А/Б writes back into a shared template («Сохранить также в шаблон», review #1568 round 3).
+# The templates differ: most name the second end «В», CTRL_VSWR_coax and the bundled CUT_COAX+2strip («для сторон А и Б»)
+# — «Б»; one template may come to say both. A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`)
+# and differs from the template's own text T only where the technologist changed something: a phrase that is still there
+# keeps the letter it has in T, wherever it stands now (`_letters_for`); a phrase T never had is «Б» for a template that
+# names the end «Б» itself (or a field whose T did), else «В».
+END_PHRASE_ANY = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?(?P<letter>[ВБ])(?![\w-])")
+NATIVE_B = re.compile(r"(?<![\w-])(?:" + _END_NOUNS + r") (?:А и )?Б(?![\w-])")
+
+
+def end_phrase_letters(text: object) -> list[str]:
+    """The letters of the closed-list end phrases of `text`, in order («В» / «Б»)."""
+    return [match.group("letter") for match in END_PHRASE_ANY.finditer(text)] if isinstance(text, str) else []
+
+
+_NEIGHBOURS = 60  # characters on either side by which a phrase is told from another of the same words
+_ALIKE = 8  # so many equal characters beside two phrases of different words make them one phrase reworded
+# What bounds a phrase's own surroundings: its clause, its sentence; («0,5 мм» is no border).
+_BORDERS = (re.compile(r"[,.:;!?](?=\s|$)|\n"), re.compile(r"[.;!?](?=\s|$)|\n"))
+_BORDERS_BACK = (re.compile(r"\s[,.:;!?]|\n"), re.compile(r"\s[.;!?]|\n"))  # the text before a phrase is read backwards
+
+
+def _common(left: str, right: str) -> int:
+    return next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+
+
+def _likeness(text: str, new: re.Match[str], shown: str, old: re.Match[str]) -> tuple[int, int, int]:
+    """Equal characters beside the two phrases: inside their clauses, inside their sentences, whatever stands there."""
+    before = (text[max(0, new.start() - _NEIGHBOURS):new.start()][::-1], shown[max(0, old.start() - _NEIGHBOURS):old.start()][::-1])
+    after = (text[new.end():new.end() + _NEIGHBOURS], shown[old.end():old.end() + _NEIGHBOURS])
+    sides = [_common(left.casefold(), right.casefold()) for left, right in (before, after)]
+    found = []
+    for back, forth in zip(_BORDERS_BACK, _BORDERS):
+        left, right = back.search(before[0]), forth.search(after[0])
+        found.append(min(sides[0], left.start() if left else sides[0]) + min(sides[1], right.end() if right else sides[1]))
+    return found[0], found[1], sum(sides)
+
+
+def _letters_for(typed: str, original: str) -> list[str | None]:
+    """For each end phrase of `typed` the letter its own phrase has in `original`, None — a phrase `original` never had.
+    A phrase is recognised by its words and its own clause, then its sentence, then by what stands around that, wherever it
+    has moved to; a phrase reworded together with its neighbours takes what is left, in order."""
+    shown, text = (END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", item) for item in (original, typed))
+    own, found = list(END_PHRASE_ANY.finditer(shown)), list(END_PHRASE_ANY.finditer(text))
+    likeness = []
+    for index, new in enumerate(found):
+        for number, old in enumerate(own):
+            words = new.group(0).casefold() == old.group(0).casefold()
+            clause, sentence, around = _likeness(text, new, shown, old)
+            if words or sentence >= _ALIKE:
+                likeness.append((-(clause + (_ALIKE if words else 0)), -sentence, -around, abs(index - number), index, number))
+    letters, kept = end_phrase_letters(original), {}
+    for *_, index, number in sorted(likeness):
+        if index not in kept and number not in kept.values():
+            kept[index] = number
+    left = [number for number in range(len(own)) if number not in kept.values()]
+    for index in range(len(found)):
+        if index not in kept and left:
+            kept[index] = left.pop(0)
+    return [letters[kept[index]] if index in kept else None for index in range(len(found))]
+
+
+def _letter_elsewhere(text: str, new: re.Match[str], elsewhere: Iterable[str]) -> str | None:
+    """The letter of the same phrase in another text of the template — it was moved here from there; None — not found."""
+    best: tuple[int, str] | None = None
+    for other in elsewhere:
+        for old in END_PHRASE_ANY.finditer(other):
+            if new.group(0)[:-1].casefold() == old.group(0)[:-1].casefold():
+                sentence = _likeness(text, new, other, old)[1]
+                if sentence >= _ALIKE and (best is None or sentence > best[0]):
+                    best = (sentence, old.group("letter"))
+    return best[1] if best else None
+
+
+def stored_end_phrases(typed: object, original: object, *, native_b: bool, elsewhere: Iterable[str] = ()) -> object:
+    """The text to store in a template for `typed` — a text of a keyed card (its end phrases say «Б») that replaces the
+    template's `original` (None — a new field). `native_b` — the template names the second end «Б» in its own texts;
+    `elsewhere` — those texts: a phrase moved here from another of them brings its letter."""
+    if not isinstance(typed, str):
+        return typed
+    found = list(END_PHRASE_ANY.finditer(typed))
+    if not found:
+        return typed
+    own = end_phrase_letters(original)
+    default = "Б" if native_b or "Б" in own else LEGACY_B
+    letters = _letters_for(typed, str(original)) if own else [None] * len(found)
+    texts = list(elsewhere) if None in letters else []
+    parts, last = [], 0
+    for match, letter in zip(found, letters):
+        parts += [typed[last:match.start("letter")], letter or _letter_elsewhere(typed, match, texts) or default]
+        last = match.end("letter")
+    return "".join(parts) + typed[last:]
+
+
+# Every template text that reaches the operator on a card: the steps and their tolerances, the card name, the safety
+# text, the defects and the tooling lines.
+_TOOL_TEXTS = ("name", "parameters", "norm")
+
+
+def card_texts(card: Mapping[str, Any] | None) -> list[str]:
+    """The operator texts of a card (`card_end_phrases` touches exactly these)."""
+    if not isinstance(card, Mapping):
+        return []
+    texts = [str(step.get(key) or "") for step in card.get("steps") or [] if isinstance(step, Mapping)
+             for key in ("text", "tolerance")]
+    texts += [str(card.get(key) or "") for key in ("name", "safety", "defects")]
+    texts += [str(tool.get(key) or "") for tool in card.get("tooling") or [] if isinstance(tool, Mapping) for key in _TOOL_TEXTS]
+    return texts
+
+
+def _each_text(card: dict[str, Any], convert: Callable[[str], str]) -> dict[str, Any]:
+    for step in card.get("steps") or []:
+        if isinstance(step, dict):
+            for key in ("text", "tolerance"):
+                if isinstance(step.get(key), str):
+                    step[key] = convert(step[key])
+    for key in ("name", "safety", "defects"):
+        if isinstance(card.get(key), str):
+            card[key] = convert(card[key])
+    for tool in card.get("tooling") or []:
+        if isinstance(tool, dict):
+            for key in _TOOL_TEXTS:
+                if isinstance(tool.get(key), str):
+                    tool[key] = convert(tool[key])
+    return card
+
+
+# A second end named by the letter alone («50 (А) / 80 (В) Н», «А 5 мм, В 7 мм», «В1») — read only beside the same line of a new
+# build, never in a text on its own.
+_BARE_SECOND_END = re.compile(r"(?<![\w.-])[ВБ](?=\d*(?![\w.-]))")
+
+
+def as_built(card: dict[str, Any], built: Mapping[str, Any]) -> dict[str, Any]:
+    """The texts of a hand-edited card in the words of the newly built one: a line (of a step, a tolerance, the safety text,
+    the defects, a tooling line) that differs from a built line only by the letter of the second end takes the built line."""
+    def alike(line: str) -> str:
+        return _BARE_SECOND_END.sub("Б", line).strip()
+    lines = {alike(line): line for text in card_texts(built) for line in text.split("\n") if _BARE_SECOND_END.search(line)}
+
+    def convert(text: str) -> str:
+        return "\n".join(lines.get(alike(line), line) if _BARE_SECOND_END.search(line) else line for line in text.split("\n"))
+    return _each_text(card, convert)
+
+
+def card_end_phrases(card: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`end_phrases` over every operator text of the card, in place (nothing while the letters are the old ones)."""
+    if not isinstance(card, dict) or end_b() == LEGACY_B:
+        return card
+    return _each_text(card, end_phrases)
+
+
 # «ДИ» as a word: not part of a longer word, a code («ДИ-1») or a number.
 _DI = r"(?<![\w-])ДИ(?![\w-])"
 # What a «по ДИ <чего>» of a machine is: its operating manual, not a datasheet.
@@ -215,14 +461,15 @@ def _cut_and_strip(match: re.Match[str], values: Mapping[str, Any]) -> str:
     head = f"L {cut}" if cut else f"L ({ABSENT})" if _first_gap(values, "cut") else "L"
     text = f"длину отрезка {head}, длину зачистки стороны А{match.group('na') or ''}{_side(values, 'stripA')}"
     if match.group("b"):
-        text += f", стороны В{match.group('nb') or ''}{_side(values, 'stripB')}"
+        text += f", стороны {end_b()}{match.group('nb') or ''}{_side(values, 'stripB')}"
     return text
 
 
 def _strip_for(values: Mapping[str, Any], sides: str) -> str:
-    """«под зачистку стороны А 5 мм, стороны В 7 мм»: what the card says of the strip the machine mode serves."""
-    parts = [f"стороны {label} {_value(values, key)}" for label, key in (("А", "stripA"), ("В", "stripB"))
-             if label in sides and _value(values, key)]
+    """«под зачистку стороны А 5 мм, стороны В 7 мм»: what the card says of the strip the machine mode serves. `sides` —
+    «А», «В» or «АВ» (which ends, not the letters shown: the second end is named by `end_b`)."""
+    parts = [f"стороны {end_b() if label == 'В' else label} {_value(values, key)}"
+             for label, key in (("А", "stripA"), ("В", "stripB")) if label in sides and _value(values, key)]
     return f" под зачистку {', '.join(parts)}" if parts else ""
 
 
@@ -503,7 +750,9 @@ def kd_tolerance(text: str, values: Mapping[str, Any] | None = None) -> str:
 def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
                values: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """The card filled from a template, its words fixed in place (steps, tolerances, defects, safety, tooling).
-    `values` — the operation's data for «по КД» (`kd_text`); the tubes default to what `put_on_context` finds."""
+    `values` — the operation's data for «по КД» (`kd_text`); the tubes default to what `put_on_context` finds. With the
+    letters А/Б (`end_letters`) the end phrases of every operator text — steps, tolerances, name, safety, defects, tooling —
+    name the second end «Б» (`card_end_phrases`)."""
     if not isinstance(card, dict):
         return card
     noun, tubes = put_on_context(op)
@@ -522,4 +771,4 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
             for key in ("name", "parameters", "norm"):
                 if isinstance(tool.get(key), str):
                     tool[key] = kd_plain(maker_docs(tool[key]))
-    return card
+    return card_end_phrases(card)
