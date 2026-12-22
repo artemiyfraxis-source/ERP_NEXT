@@ -58,15 +58,26 @@ def browser_cookie_name(secure: bool) -> str:
     return HOST_BROWSER_COOKIE if secure else BROWSER_COOKIE
 
 
+BY_ADDRESS = "auto"
+
+
+def cookie_setting(value: str) -> bool | str:
+    """ERP_COOKIE_SECURE: `1` — every address of the ERP is https, `0` — cookies go over http too, `auto` — the address
+    decides (`cookie_kinds`)."""
+    value = value.strip().lower()
+    return value if value == BY_ADDRESS else value not in {"0", "false", "no"}
+
+
 def cookie_kinds(request: Request) -> tuple[bool, ...]:
-    """Which cookies this browser may have — `Secure` with the `__Host-` names (True) or plain (False); new ones are
-    given of the first kind. ERP_COOKIE_SECURE asks for the secure kind on every address. Without it (the shop server
-    answers http://<IP> in the shop and an https name outside) the address decides: https — secure; a browser signed in
-    there earlier may still have the plain kind, it serves until that session ends. The scheme is the one the proxy passes
-    on (X-Forwarded-Proto, read by uvicorn): while it passes none, every request reads http and the plain kind stays."""
-    if bool(getattr(request.app.state, "cookie_secure", True)):
-        return (True,)
-    return (True, False) if request.url.scheme == "https" else (False,)
+    """Which cookies are read from this browser, and first the kind it is given: `Secure` with the `__Host-` names (True)
+    or plain (False). `auto` is for a server that answers both http://<IP> in the shop and an https name: https gives the
+    secure kind; a browser that has it already keeps it where the proxy does not pass the scheme on (X-Forwarded-Proto)
+    and the same https name reads as http; one signed in earlier goes on with its plain cookies."""
+    setting = getattr(request.app.state, "cookie_secure", True)
+    if setting != BY_ADDRESS:
+        return (bool(setting),)
+    has_secure = any(name in request.cookies for name in (*cookie_names(True), browser_cookie_name(True)))
+    return (True, False) if has_secure or request.url.scheme == "https" else (False, True)
 
 
 def session_cookies(request: Request) -> tuple[str, str]:

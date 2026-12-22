@@ -49,7 +49,6 @@ from .login_limits import (  # noqa: F401 — the names other modules take from 
     AuthenticationError,
     AuthenticationRateLimited,
     Limit,
-    LoginLocks,
     Throttle,
     hold,
     login_locks,

@@ -23,6 +23,10 @@ class SecurityHeadersMiddleware:
             )
         )
 
+    @staticmethod
+    def https_only(scope: Scope) -> bool:
+        return getattr(getattr(scope.get("app"), "state", None), "cookie_secure", True) is True
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -55,7 +59,10 @@ class SecurityHeadersMiddleware:
                 if (path.startswith("/api") and not own.startswith("private")) or content_type.startswith("text/html") \
                         or path == "/version.json":
                     headers["Cache-Control"] = "no-store"
-                if scope.get("scheme") == "https":
+                # Only where every address is https (ERP_COOKIE_SECURE=1). The shop server also answers http and by a
+                # name whose certificate may run out: pinned for a year, nobody could get in — and the proxy starting to
+                # pass the scheme on must not switch that on by itself.
+                if scope.get("scheme") == "https" and self.https_only(scope):
                     headers["Strict-Transport-Security"] = (
                         "max-age=31536000; includeSubDomains"
                     )

@@ -50,7 +50,7 @@ SMIRNOVA = UUID("60000000-0000-0000-0000-000000000003")
 PINS = {PETROV: "739164", SMIRNOVA: "482057"}
 PASSWORDS = {"boss": "boss-password", "petrov": "petrov-password", "smirnova": "smirnova-password"}
 WRONG_PIN = "105382"
-PROXY = "172.18.0.1"  # what the server sees instead of every visitor of the public address
+PROXY = "172.18.0.1"  # the proxy's own side of the container network: not the address of a client
 
 
 def _user(user_id: UUID, login_name: str, name: str, level: str) -> IdentityUser:
@@ -293,6 +293,16 @@ def test_forty_wrong_pins_a_day_over_everybody_are_told_whatever_the_pace(shop):
     assert alert["title"] == "Много неверных PIN за сутки" and ": 40 —" in alert["body"]
 
 
+def test_wrong_attempts_that_go_on_for_hours_are_told_once_in_six(shop):
+    told = []
+    for _ in range(4):
+        for index in range(login_limits.GLOBAL_ALERT_THRESHOLD + 1):
+            shop.password(shop.browser(), f"nobody{index}", "wrong-password")
+        told.append(len(shop.alerts()))
+        shop.wait(hours=2, minutes=5)
+    assert told == [1, 1, 1, 2]
+
+
 # ── A browser an employee has signed in on ─────────────────────────────────────────────────────────────────────
 
 
@@ -374,11 +384,10 @@ def test_the_browser_keeps_a_random_value_of_which_the_session_holds_only_the_ha
         [row] = session.scalars(select(IdentitySessionRow))
         assert value not in str(row.__dict__) and row.id == application.browser_session_id(value)
     # It opens nothing by itself.
-    stolen = shop.browser()
-    stolen.cookies.set("erp_browser", value)
-    assert stolen.get("/api/auth/me").status_code == 401
-    stolen.cookies.set("erp_session", value)
-    assert stolen.get("/api/auth/me").status_code == 401
+    other = shop.browser()
+    for name in ("erp_browser", "erp_session"):
+        other.cookies.set(name, value)
+        assert other.get("/api/auth/me").status_code == 401
 
 
 def test_an_invented_browser_value_is_a_stranger(shop):
@@ -395,8 +404,8 @@ def test_an_invented_browser_value_is_a_stranger(shop):
 # ── The address: only one client's own ─────────────────────────────────────────────────────────────────────────
 
 
-def test_nobody_closes_the_sign_in_for_everyone_behind_the_shared_address(shop):
-    """Every visitor of the public address reaches the ERP as one address of the container network."""
+def test_mistakes_from_a_shared_address_close_nothing_for_the_others_behind_it(shop):
+    """Behind the proxy many visitors have one address."""
     visitor = shop.browser(PROXY)
     for index in range(CLIENT_FAIL_LIMIT + 10):
         assert shop.password(visitor, f"nobody{index}", "wrong-password").status_code == 401
@@ -526,7 +535,7 @@ def test_a_sign_in_that_overlaps_the_administrators_change_does_not_open(shop, m
 
 
 def test_no_database_connection_is_held_while_the_secret_is_checked(tmp_path, monkeypatch):
-    """The slow check used to run inside the transaction: a crowd at the door took every connection of the process."""
+    """The check is slow on purpose: meanwhile the connection serves others."""
     engine = create_engine(
         f"sqlite+pysqlite:///{(tmp_path / 'one.db').as_posix()}", connect_args={"check_same_thread": False},
         poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.2,

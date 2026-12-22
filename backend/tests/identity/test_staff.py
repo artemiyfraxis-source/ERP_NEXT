@@ -330,7 +330,7 @@ def test_only_a_superadministrator_changes_the_password_or_pin_of_another(staff_
 def test_changing_ones_own_password_on_the_staff_screen_keeps_this_browser_only(staff_api, login):
     _add_admin(staff_api)
     laptop, phone = _client(login, f"{login}-password"), _client(login, f"{login}-password")
-    copied = laptop.cookies.get("erp_session")
+    before = laptop.cookies.get("erp_session")
     own = BOSS_ROW if login == "admin" else {**BOSS_ROW, "name": "Admin2", "department": ""}
     saved = laptop.put(
         f"/api/auth/staff/{ADMIN_ID if login == 'admin' else ADMIN2_ID}", json={**own, "password": "another-password"},
@@ -340,9 +340,9 @@ def test_changing_ones_own_password_on_the_staff_screen_keeps_this_browser_only(
     laptop.headers["X-CSRF-Token"] = laptop.cookies.get("erp_csrf")
     assert laptop.put("/api/auth/ui-settings/stock.grouped", json={"value": {}}).status_code == 200
     assert phone.get("/api/auth/me").status_code == 401
-    thief = TestClient(app)
-    thief.cookies.set("erp_session", copied)
-    assert thief.get("/api/auth/me").status_code == 401
+    old_cookie = TestClient(app)
+    old_cookie.cookies.set("erp_session", before)
+    assert old_cookie.get("/api/auth/me").status_code == 401
     _client(login, "another-password")
 
 

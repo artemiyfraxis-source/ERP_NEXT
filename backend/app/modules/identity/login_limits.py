@@ -12,23 +12,24 @@ the pace held back. A series is remembered longer than its lockout lasts (`Limit
 gives one more attempt and not a new series. The right secret ends the series; so does a new one given by the
 administrator, and «Снять блокировку входа».
 
-At the sign-in an account is counted apart for STRANGERS and for KNOWN BROWSERS — otherwise anybody could keep every
-employee out by typing wrong PINs for them. A browser is known while the session it opened last is remembered: up to 30
-days from that sign-in and 7 days after signing out. It keeps a random value in an HttpOnly cookie; the session row's id
-is the hash of that value (`domain.browser_session_id`). A new password or PIN of that employee, switching the employee
-off — everything that closes their sessions — ends it at once. A known browser is limited just as well, by the table
-above, per browser and account; the browser goes by the employee who signed in there last, so signing in again as
-oneself does not start the count anew.
-A NEW DEVICE while strangers keep an account closed: the other secret has its own counter; anyone's sign-in on the device
+At the sign-in an account is counted apart for NEW BROWSERS and for KNOWN ones: mistakes made elsewhere do not close the
+devices people sign in on. A browser is known while the session it opened last is remembered: up to 30 days from that
+sign-in and 7 days after signing out. It keeps a random value in an HttpOnly cookie; the session row's id is the hash of
+that value (`domain.browser_session_id`). A new password or PIN of that employee, switching the employee off —
+everything that closes their sessions — ends it at once. A known browser is limited just as well, by the table above, per
+browser and account; the browser goes by the employee who signed in there last, so signing in again as oneself does not
+start the count anew.
+A NEW DEVICE while an account is closed for new ones: the other secret has its own counter; anyone's sign-in on the device
 makes it known; an administrator lifts the lock, and the count starts from zero.
 
 AN ADDRESS closes after 30 wrong attempts over any accounts in 10 minutes — if it is one client's address
 (`client_key`). The app reads no header itself: it takes the address uvicorn took from Caddy's X-Forwarded-For. An
-address of a container network or of the server itself is everybody who came through the public address at once: it is
-not counted, or thirty mistakes of one visitor would close the sign-in for all.
+address of a container network or of the server itself stands for everybody behind the proxy at once: it is not one
+client and is not counted.
 
 EVERYBODY TOGETHER closes nothing: at 30 wrong attempts in 10 minutes, and at 40 wrong PINs in a day, the administrators
-are told; in the first case the limit of an address drops to 3 for strangers until the window ends."""
+are told (of the first once in 6 hours, however long it goes on); in the first case the limit of an address drops to 3 for
+new browsers until the window ends."""
 
 from __future__ import annotations
 
@@ -77,6 +78,7 @@ THROTTLE_WINDOW = timedelta(minutes=10)
 CLIENT_FAIL_LIMIT = 30
 GLOBAL_ALERT_THRESHOLD = 30
 GUARDED_CLIENT_FAIL_LIMIT = 3
+TELL_AGAIN = timedelta(hours=6)
 PIN_DAY = timedelta(days=1)
 PIN_DAY_ALERT = 40  # far above a day's typing mistakes of the whole shop
 
@@ -85,6 +87,7 @@ ADDRESS = "client:"
 EVERYBODY = "global:"
 UNKNOWN_LOGIN = "nobody:"
 GLOBAL_KEY = EVERYBODY + "login"
+GLOBAL_TOLD_KEY = EVERYBODY + "told"
 GLOBAL_PIN_DAY_KEY = EVERYBODY + "pin-day"
 # Logins nobody has are counted too, or the answers would tell which ones exist — but not without end: past this many
 # different ones a wrong attempt adds neither a counter nor a journal row, only to the overall count.
@@ -148,7 +151,7 @@ class Throttle:
 @dataclass(frozen=True)
 class Attempt:
     """One try at a secret. `user` None — nobody has this login. `trusted` — someone already signed in, or a known
-    browser: an attack elsewhere does not tighten the limit of its address."""
+    browser: the lowered limit of addresses (`_client_limit`) is not for them."""
 
     limit: Limit
     key: str
@@ -311,7 +314,7 @@ def record_miss(uow: UnitOfWork, attempt: Attempt, now: datetime, *, reason: str
         counters.mark_rate_limit_audited(attempt.key, now)
         if series == LOCKOUT_AT:
             _tell_account_closed(uow, attempt, series, span(until - now), now)
-    if total == GLOBAL_ALERT_THRESHOLD:
+    if total == GLOBAL_ALERT_THRESHOLD and counters.add_failure(GLOBAL_TOLD_KEY, now, TELL_AGAIN) == 1:
         _tell(uow, "Подбор пароля при входе", (
             f"Неверных попыток входа за 10 мин: всего — {total}. Включён усиленный режим: адреса с ошибками входа "
             f"закрываются раньше, остальные входят как обычно. {LOCK_RELEASE_HINT}"
@@ -325,7 +328,7 @@ def record_miss(uow: UnitOfWork, attempt: Attempt, now: datetime, *, reason: str
 
 
 def series_over(uow: UnitOfWork, attempt: Attempt) -> None:
-    """The right secret: the count of this account starts from zero (in this browser, or for strangers)."""
+    """The right secret: the count of this account starts from zero (in this browser, or for new ones)."""
     uow.identity.reset_failures(attempt.key)
 
 

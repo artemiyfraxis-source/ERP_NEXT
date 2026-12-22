@@ -401,7 +401,7 @@ def update_employee(
             access_level=level, **personnel, **_work_flags(current, change, role, site, department),
         )
         _guard_full_level(uow, current, updated, actor, actor_level)
-        # Whoever sets a superadministrator's password signs in as them: it takes the same level, or being that person.
+        # As with the approval PIN (approval_pin.py): theirs, or another superadministrator's to change.
         if new_secret and _level_of(current) in FULL_ACCESS_LEVELS and user_id != actor.id:
             _ensure_superadmin(uow, actor, actor_level, SUPERADMIN_SECRETS_ONLY)
         users = uow.identity.all_users()

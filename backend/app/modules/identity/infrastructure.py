@@ -659,8 +659,8 @@ class SqlAlchemyIdentityRepository:
 
     def lock_throttle_keys(self, keys: tuple[str, ...]) -> None:
         """One transaction at a time per counter, until it ends (SQLite has a single writer anyway). Waits TURN_WAIT at
-        most: a flood of attempts at one account must not hold the database connections of everybody else. The limit
-        covers this wait only — the transaction's own lock_timeout is put back."""
+        most and gives the connection back. The limit covers this wait only — the transaction's own lock_timeout is put
+        back."""
         if self.session.get_bind().dialect.name != "postgresql":
             return
         previous = self.session.scalar(text("SELECT current_setting('lock_timeout')"))

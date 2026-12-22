@@ -138,7 +138,7 @@ def _start_session(request: Request, response: Response, result: LoginResult) ->
 
 
 def _session_cookies(request: Request, response: Response, kept: SessionSecrets) -> None:
-    secure, *earlier = cookie_kinds(request)
+    secure = cookie_kinds(request)[0]
     session_cookie, csrf_cookie = cookie_names(secure)
     # The page reads the CSRF secret to send it back in a header; the other two are not for scripts.
     for name, value, for_scripts in (
@@ -155,9 +155,14 @@ def _session_cookies(request: Request, response: Response, kept: SessionSecrets)
             samesite="strict",
             path="/",
         )
-    for kind in earlier:  # one set of cookies in a browser: a stale pair would answer the next write with a wrong secret
-        for name in (*cookie_names(kind), browser_cookie_name(kind)):
-            response.delete_cookie(name, path="/", secure=kind, samesite="strict")
+    # One set of cookies in a browser: the page would send the CSRF secret of a stale one with every write.
+    _forget_cookies(request, response, (*cookie_names(not secure), browser_cookie_name(not secure)), secure=not secure)
+
+
+def _forget_cookies(request: Request, response: Response, names: tuple[str, ...], *, secure: bool) -> None:
+    for name in names:
+        if name in request.cookies:
+            response.delete_cookie(name, path="/", secure=secure, samesite="strict")
 
 
 @router.post("/login")
@@ -510,9 +515,8 @@ def logout_route(
         viewed=principal.actor if principal.viewer is not None else None,
     )
     # The browser's own cookie stays: this device has been signed in to and is not a stranger to the next one.
-    for secure in cookie_kinds(request):
-        for name in cookie_names(secure):
-            response.delete_cookie(name, path="/", secure=secure, samesite="strict")
+    for secure in (True, False):
+        _forget_cookies(request, response, cookie_names(secure), secure=secure)
 
 
 @router.post("/users/{user_id}/deactivate")

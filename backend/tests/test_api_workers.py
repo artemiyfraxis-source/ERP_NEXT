@@ -13,23 +13,30 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.database import build_engine, pool_options
+from app.modules.identity import application as sign_in
+from app.modules.identity import infrastructure as identity_store
+from app.modules.identity.application import (
+    LOGIN_FAIL_LIMIT, UNKNOWN_CLIENT, AuthenticationError, AuthenticationRateLimited, login, login_with_pin,
+)
+from app.modules.identity.domain import IdentityUser, hash_password, hash_pin
+from app.modules.identity.login_limits import PIN, SignInBusy, hold, sign_in_attempt
 from app.modules.warehouse import scan_recognition
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WarehouseReceiptFileRow
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import DONE, ScanJob, ScanJobRow, stored_result
 from app.shared import device_logs
 from app.shared.advisory_lock import advisory_lock, lock_key
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base, OutboxMessageRow
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
 TABLES = [WarehouseReceiptFileRow.__table__, ScanAgentRow.__table__, ScanJobRow.__table__]  # jobs point at their agent
@@ -150,6 +157,151 @@ def test_a_scan_is_recognised_once_when_the_upload_and_the_poll_land_in_two_proc
         thread.join(10)
     assert len(calls) == 1
     assert json.loads(stored_result(factories[1](), job_id))["note"] == "ответ"
+
+
+# ── The sign-in: attempts at one account take turns (identity/login_limits.py) ─────────────────────────────────
+
+FITTER = UUID("61000000-0000-0000-0000-000000000001")
+FITTER_PIN, WRONG_PIN = "739164", "105382"
+SIGN_IN_TABLES = [
+    row.__table__ for row in (
+        identity_store.IdentityUserRow, identity_store.IdentityCredentialRow, identity_store.IdentityIdentifierRow,
+        identity_store.IdentityLevelAccessRow, identity_store.IdentityUserLevelAccessRow, identity_store.IdentitySessionRow,
+        identity_store.IdentityLoginThrottleRow, AuditEventRow, OutboxMessageRow,
+    )
+]
+
+
+@pytest.fixture
+def doors(two_processes):
+    """The sign-in of two API processes over one database: a unit-of-work factory of each."""
+    first, _ = two_processes
+    Base.metadata.create_all(first, tables=SIGN_IN_TABLES)
+    with sessionmaker(bind=first)() as session:
+        identity_store.provision_user(session, IdentityUser(
+            id=FITTER, login="fitter", email="fitter@example.test", name="Монтажник", department="Цех", role="staff",
+            site=None, active=True, access_level="operator",
+        ), hash_password("fitter-password"), pin_hash=hash_pin(FITTER_PIN))
+        session.commit()
+    return [
+        (lambda sessions=sessionmaker(bind=engine, expire_on_commit=False): identity_store.SqlAlchemyIdentityUnitOfWork(sessions))
+        for engine in two_processes
+    ]
+
+
+def _at_once(count: int, attempt) -> list[type]:
+    """`attempt(index)` from `count` requests let go at one moment; what each was refused with."""
+    start, refused = threading.Barrier(count, timeout=30), [None] * count
+
+    def request(index: int) -> None:
+        start.wait()
+        try:
+            attempt(index)
+        except Exception as error:  # noqa: BLE001 — the test compares them
+            refused[index] = type(error)
+
+    threads = [threading.Thread(target=request, args=(index,)) for index in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    return refused
+
+
+def _postgres_only(two_processes) -> None:
+    if two_processes[0].dialect.name != "postgresql":
+        pytest.skip("SQLite has a single writer: attempts at once are a matter of PostgreSQL")
+
+
+def test_an_account_closed_by_one_process_is_closed_for_the_other(doors):
+    for _ in range(LOGIN_FAIL_LIMIT):
+        with pytest.raises(AuthenticationError, match="Неверный сотрудник или PIN"):
+            login_with_pin(str(FITTER), WRONG_PIN, NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    with pytest.raises(AuthenticationRateLimited):
+        login_with_pin(str(FITTER), FITTER_PIN, NOW, doors[1](), client_key=UNKNOWN_CLIENT)
+    assert login("fitter", "fitter-password", NOW, doors[1](), client_key=UNKNOWN_CLIENT).principal.actor.id == FITTER
+
+
+def test_wrong_pins_sent_at_once_are_counted_one_by_one(two_processes, doors, monkeypatch):
+    _postgres_only(two_processes)
+    real = sign_in.record_miss
+
+    def slowly(*args, **kwargs) -> None:
+        time.sleep(0.05)  # time enough for every other request to see the same count, if they did not take turns
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(sign_in, "record_miss", slowly)
+    refused = _at_once(24, lambda index: login_with_pin(
+        str(FITTER), WRONG_PIN, NOW, doors[index % 2](), client_key=UNKNOWN_CLIENT))
+    assert sorted(kind.__name__ for kind in refused) == (
+        ["AuthenticationError"] * LOGIN_FAIL_LIMIT + ["AuthenticationRateLimited"] * (24 - LOGIN_FAIL_LIMIT)
+    )
+    with sessionmaker(bind=two_processes[0])() as session:
+        counters = {row.key: row.failures for row in session.scalars(select(identity_store.IdentityLoginThrottleRow))}
+        failed = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "identity.login_failed")).all()
+        closed = session.scalar(select(func.count()).where(AuditEventRow.event_type == "identity.login_rate_limited"))
+    assert counters == {"pin:fitter": LOGIN_FAIL_LIMIT, "global:login": LOGIN_FAIL_LIMIT, "global:pin-day": LOGIN_FAIL_LIMIT}
+    assert sorted(event.details["attempt"] for event in failed) == [str(n + 1) for n in range(LOGIN_FAIL_LIMIT)]
+    assert closed == 1
+
+
+def test_first_mistakes_of_different_people_at_once_are_all_counted(two_processes, doors):
+    """The overall counter does not exist yet: every one of them would create it."""
+    _postgres_only(two_processes)
+    refused = _at_once(20, lambda index: login(
+        f"nobody{index}", "wrong-password", NOW, doors[index % 2](), client_key=UNKNOWN_CLIENT))
+    assert refused == [AuthenticationError] * 20
+    with sessionmaker(bind=two_processes[0])() as session:
+        assert session.get(identity_store.IdentityLoginThrottleRow, "global:login").failures == 20
+        assert session.scalar(select(func.count()).where(AuditEventRow.event_type == "identity.login_failed")) == 20
+
+
+def test_an_attempt_does_not_wait_for_its_turn_forever_and_the_rest_of_the_erp_does_not_wait_at_all(
+    two_processes, doors, monkeypatch,
+):
+    _postgres_only(two_processes)
+    monkeypatch.setattr(identity_store, "TURN_WAIT", "300ms")
+    with doors[0]() as stuck:
+        user = stuck.identity.user_by_id(FITTER)
+        hold(stuck, sign_in_attempt(PIN, "", user, None, client_key=UNKNOWN_CLIENT))
+        started = time.monotonic()
+        with pytest.raises(SignInBusy, match="Повторите через несколько секунд"):
+            login_with_pin(str(FITTER), FITTER_PIN, NOW, doors[1](), client_key=UNKNOWN_CLIENT)
+        assert time.monotonic() - started < 5 and two_processes[1].pool.checkedout() == 0
+        assert login("fitter", "fitter-password", NOW, doors[1](), client_key=UNKNOWN_CLIENT)
+        # Only the wait for the turn is bounded: the transaction's own limit is put back for what it does next.
+        assert stuck.session.scalar(text("SELECT current_setting('lock_timeout')")) == "10s"
+    assert login_with_pin(str(FITTER), FITTER_PIN, NOW, doors[1](), client_key=UNKNOWN_CLIENT).principal.actor.id == FITTER
+
+
+def test_a_password_change_waits_for_a_sign_in_being_settled_and_ends_its_session(two_processes, doors, monkeypatch):
+    """The change ends every session of the employee: one being opened with the old password must not slip past it."""
+    _postgres_only(two_processes)
+
+    def change() -> None:
+        with doors[1]() as uow:
+            uow.identity.user_for_update(FITTER)
+            uow.identity.set_password(FITTER, hash_password("another-password"))
+            uow.identity.revoke_user_sessions(FITTER, NOW)
+            uow.commit()
+
+    administrator = threading.Thread(target=change)
+    real = identity_store.SqlAlchemyIdentityRepository.add_session
+
+    def add_session(self, session) -> None:
+        administrator.start()
+        administrator.join(0.5)
+        assert administrator.is_alive()  # it waits for this sign-in
+        real(self, session)
+
+    monkeypatch.setattr(identity_store.SqlAlchemyIdentityRepository, "add_session", add_session)
+    assert login("fitter", "fitter-password", NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    administrator.join(10)
+    with sessionmaker(bind=two_processes[0])() as session:
+        [row] = session.scalars(select(identity_store.IdentitySessionRow))
+        assert row.revoked_at is not None and row.absolute_expires_at == NOW
+
+
 def test_each_api_process_takes_its_pool_size_from_the_environment(monkeypatch):
     monkeypatch.setenv("ERP_DB_POOL_SIZE", "7")
     monkeypatch.setenv("ERP_DB_MAX_OVERFLOW", "3")
