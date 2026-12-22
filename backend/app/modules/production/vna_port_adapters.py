@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from .rf_interfaces import RfDetails, RfInterface
@@ -35,19 +35,37 @@ def port_adapter_sides(rf: RfDetails) -> tuple[int, int] | None:
     return (female[0], male[0]) if len(male) == 1 and len(female) == 1 else None
 
 
-def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]]) -> tuple[list, str | None]:
+def select_port_adapters(children: Iterable[tuple[object, str, RfDetails]],
+                         without: Collection[int] = ()) -> tuple[list, str | None]:
     """Keys of the permanent adapters of ports 1 and 2 among the children of one VNA, plus a problem text.
 
     `children` are (key, inventory number, rf) of the VNA's usable child cards. Port 1 gets the lower inventory
     number (as for the cables) by `port_order`: numeric part, then prefix. No candidates -> ([], None): the old
-    behaviour (cable end is the plane) applies. Exactly one candidate cannot serve two ports -> a problem."""
+    behaviour (cable end is the plane) applies. Exactly one candidate cannot serve two ports -> a problem.
+    `without` — the ports (1, 2) the operator opened the session without an adapter on: None stands there. The adapter of
+    the other port stays the one it always is, and a single candidate is enough for it."""
     found = sorted(((number, str(key), key) for key, number, rf in children if port_adapter_sides(rf)),
                    key=lambda entry: (port_order(entry[0]), entry[1]))
     if not found:
         return [], None
-    if len(found) == 1:
+    if len(found) == 1 and not without:
         return [], (f"У ВАЦ найден один постоянный переход порта ({found[0][0]}); нужны два — по одному на порт")
-    return [found[0][2], found[1][2]], None
+    return [None if port in without else entry[2] for port, entry in zip((1, 2), (found[0], found[:2][-1]))], None
+
+
+def port_adapter_places(children: Iterable[tuple[object, str, RfDetails, bool]]) -> list:
+    """The card that belongs to port 1 and to port 2, for the choice before a session: [key | None, key | None]. `children` —
+    (key, inventory number, rf, in use). Two in use — as `select_port_adapters`. Otherwise a card out of use keeps its
+    place by number (the screen says why that port has none), and a card that is alone stands for either port."""
+    found = sorted(((number, str(key), key, usable) for key, number, rf, usable in children if port_adapter_sides(rf)),
+                   key=lambda entry: (port_order(entry[0]), entry[1]))
+    in_use = [entry[2] for entry in found if entry[3]]
+    first = [entry[2] for entry in found[:2]]
+    if len(in_use) >= 2:
+        return in_use[:2]
+    if len(in_use) == 1 and in_use[0] not in first:
+        first = in_use
+    return first * 2 if len(first) == 1 else first or [None, None]
 
 
 def outer_interface(rf: RfDetails):

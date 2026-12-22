@@ -6,7 +6,8 @@ import pytest
 
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, propose_details
 from app.modules.production.vna_port_adapters import (calibrated_part_hash, free_end, outer_interface, plane_record,
-                                                      port_adapter_sides, port_order, port_planes, select_port_adapters)
+                                                      port_adapter_places, port_adapter_sides, port_order, port_planes,
+                                                      select_port_adapters)
 
 
 def iface(series, male):
@@ -55,6 +56,32 @@ def test_port_order_follows_the_number_not_the_category_prefix():
     assert select_port_adapters([(b, "ВО.010", mf), (a, "СИ.002", mf)]) == ([a, b], None)  # строкой было бы наоборот
     assert select_port_adapters([(b, "ВО.002", mf), (a, "ВО.1", mf)]) == ([a, b], None)
     assert port_order("ИО.005") < port_order("ВО.006") < port_order("ВО.010") < port_order("СИ.010")
+
+
+def test_a_port_may_be_left_without_its_adapter_and_the_other_keeps_its_own():
+    mf = adapter(iface("3.5mm", True), iface("3.5mm", False))
+    pair, one = [("b", "СИ.007", mf), ("a", "СИ.006", mf)], [("a", "СИ.006", mf)]
+    assert [select_port_adapters(pair, without) for without in ((), {1}, {2}, {1, 2})] == [
+        (["a", "b"], None), ([None, "b"], None), (["a", None], None), ([None, None], None)]
+    # One card: refused for two ports in the words of before, enough when the other port goes without.
+    problem = "У ВАЦ найден один постоянный переход порта (СИ.006); нужны два — по одному на порт"
+    assert [select_port_adapters(one, without) for without in ((), {1}, {2}, {1, 2})] == [
+        ([], problem), ([None, "a"], None), (["a", None], None), ([None, None], None)]
+    assert select_port_adapters([], {1}) == ([], None)   # nothing to take off
+
+
+@pytest.mark.parametrize("cards, places", [
+    ([], [None, None]),
+    ([("СИ.007", True), ("СИ.006", True)], ["СИ.006", "СИ.007"]),
+    ([("СИ.006", False), ("СИ.007", True), ("СИ.015", True)], ["СИ.007", "СИ.015"]),   # two in use: as the session takes them
+    ([("СИ.006", False), ("СИ.007", True)], ["СИ.006", "СИ.007"]),   # the broken one keeps its port
+    ([("СИ.006", True), ("СИ.007", False)], ["СИ.006", "СИ.007"]),
+    ([("СИ.006", False), ("СИ.007", False)], ["СИ.006", "СИ.007"]),
+    ([("СИ.006", False), ("СИ.007", False), ("СИ.015", True)], ["СИ.015", "СИ.015"]),   # neither place is known
+    ([("СИ.006", True)], ["СИ.006", "СИ.006"]), ([("СИ.006", False)], ["СИ.006", "СИ.006"])])
+def test_the_card_that_belongs_to_each_port(cards, places):
+    mf, ff = adapter(iface("3.5mm", True), iface("3.5mm", False)), adapter(iface("3.5mm", False), iface("3.5mm", False))
+    assert port_adapter_places([("другой", "СИ.001", ff, True), *((n, n, mf, usable) for n, usable in cards)]) == places
 
 
 # ---- the calibration plane of each port ------------------------------------------------------------------------------

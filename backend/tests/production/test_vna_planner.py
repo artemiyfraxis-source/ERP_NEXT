@@ -535,3 +535,76 @@ def test_a_pooled_card_without_a_file_gets_no_note_about_its_file():
     vna, items = band_items(sma_mf("СИ.061", norm_id="escc-3402-003-sma"))
     result = plan(vna, (port("SMA", True),) * 2, *items, band_rule=True)
     assert result["status"] == "qualified" and not any("не привязан к экземпляру" in w for w in result["warnings"])
+
+
+# ---- a bench session opened without a permanent adapter on a port (22.12.2026) ------------------------------------------
+
+CABLE_END, OUTER_END = "SMA вилка, штырь", "3.5mm вилка, штырь"
+
+
+@pytest.mark.parametrize("without", [(), (1,), (2,), (1, 2)])
+def test_the_plan_takes_the_configuration_of_the_session_port_by_port(without):
+    """SMA розетка on both sides: straight on the cable of a port without, F–F + a simple SMA behind a permanent adapter."""
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA")
+    items = (cable, *permanent, kit, acm, ff35, simple)
+    result = plan(vna, (port("SMA", False),) * 2, *items, without=without)
+    off = [n in without for n in (1, 2)]
+    assert result["calibration_method"] == "АКМ" and result["status"] == ("ready" if all(off) else "qualified")
+    assert tail_labels(result) == [[] if one else ["СИ.008/009", "SMA"] for one in off]
+    assert [p["interface"] for p in result["calibration_plane"]] == [CABLE_END if one else OUTER_END for one in off]
+    assert [p["after_items"] for p in result["calibration_plane"]] == [1, 1]
+    assert [(m["port_adapter"] or {}).get("label") for m in result["measurement_connections"]] == [
+        None if one else label for one, label in zip(off, ("СИ.006", "СИ.007"))]
+    if not without:
+        assert result == plan(vna, (port("SMA", False),) * 2, *items)   # nothing chosen — the plan of before
+
+
+def test_the_plane_of_a_port_without_stays_on_the_cable():
+    """A bench without permanent adapters may be planned with the kit behind an adapter; a session that was calibrated on the
+    cables cannot: whatever the item needs comes after the plane."""
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    dut = (port("SMA", True),) * 2
+    free = plan(vna, dut, cable, kit, acm, ff35)
+    assert free["calibration_method"] == "SOLT 6650F27" and tail_labels(free) == [[], []]
+    held = plan(vna, dut, cable, *permanent, kit, acm, ff35, without=(1, 2))
+    assert held["calibration_method"] == "АКМ" and tail_labels(held) == [["СИ.008/009"]] * 2
+    assert [p["interface"] for p in held["calibration_plane"]] == [CABLE_END] * 2
+    # No path leaves the VNA port past the cable, however short it would be.
+    direct = asset("adapter", port("N", True), port("SMA", False), quantity=2, label="N – SMA")
+    routed = plan(vna, dut, cable, *permanent, kit, acm, ff35, direct, without=(1, 2))
+    assert [[s["label"] for s in m["steps"]] for m in routed["measurement_connections"]] == [["СИ.100/101", "СИ.008/009"]] * 2
+
+
+def test_one_adapter_is_enough_when_the_other_port_goes_without():
+    vna, cable, permanent, kit, acm, _ = port_fixture()
+    dut = (port("3.5mm", False),) * 2
+    single = lambda without: plan(vna, dut, cable, permanent[0], kit, acm, without=without)  # noqa: E731
+    assert "нужны два" in single(())["problems"][0]
+    assert [[(m["port_adapter"] or {}).get("label") for m in single(without)["measurement_connections"]]
+            for without in ((1,), (2,))] == [[None, "СИ.007"], ["СИ.007", None]]
+    # An adapter over the band stops only the port that has it.
+    narrow = replace(permanent[0], rf=replace(permanent[0].rf, interfaces=tuple(
+        replace(p, f_max_ghz=3) for p in permanent[0].rf.interfaces)))
+    pair = lambda without: plan(vna, dut, cable, narrow, permanent[1], kit, acm, without=without)["status"]  # noqa: E731
+    assert (pair(()), pair((1,)), pair((2,))) == ("blocked", "blocked", "ready")   # СИ.007 stands on port 2
+
+
+def test_a_one_port_reversal_starts_from_the_cable_of_a_port_without():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    load = asset("load", port("SMA", True), label="Нагрузка SMA 50 Ом")
+    result = plan(vna, (port("SMA", False),) * 2, replace(cable, quantity=1), *permanent, kit, acm, ff35, load, without=(1,))
+    assert result["mode"] == "one_port_reversal"
+    first = result["orientations"][0]
+    assert first["measurement"]["port_adapter"] is None and first["calibration_plane"]["interface"] == CABLE_END
+
+
+def test_a_port_without_takes_the_cable_its_adapter_was_bound_to():
+    vna, _, _, kit, acm, ff35 = port_fixture()
+    cables = [asset("test_cable", port("N", True), port("SMA", True), label=f"СИ.10{n}", number=f"СИ.10{n}") for n in (0, 1)]
+    permanent = [asset("adapter", port("3.5mm", True), port("3.5mm", False), label=f"СИ.00{n}", parent_id=cable.id,
+                       number=f"СИ.00{n}") for n, cable in zip((6, 7), cables)]
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA")
+    for without in ((1,), (2,), (1, 2)):
+        result = plan(vna, (port("SMA", False),) * 2, *cables, *permanent, kit, acm, ff35, simple, without=without)
+        assert [m["steps"][0]["label"] for m in result["measurement_connections"]] == ["СИ.100", "СИ.101"], without

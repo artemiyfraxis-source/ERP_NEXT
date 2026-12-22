@@ -102,16 +102,17 @@ def _two_port(chains: dict) -> bool:
     return chains.get("status") != "blocked" and chains.get("mode") == "two_port"
 
 
-def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, str]) -> dict:
+def _plan_within_resource(instrument, dut, assets, band_ghz, worn: dict[UUID, str],
+                          without: frozenset[int] = frozenset()) -> dict:
     """The connections of a КБ without the adapters over their mating resource (`worn` — {card: «ресурс исчерпан: 500
     из 500»}, owner: never a stand link): to the planner they are not available, so it takes another. When no two-port
     chain is left without them, `resource_refusal` names the very ones the plan would have taken — the bench measures a
     КБ by two ports only and refuses with these words; a one-port plan of the ОТК session says them as a warning."""
     chains = plan_connections(instrument, dut, [replace(a, available=False) if a.id in worn else a for a in assets],
-                              band_ghz, band_rule=True)
+                              band_ghz, band_rule=True, without=without)
     if not worn or _two_port(chains):
         return chains
-    whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True)
+    whole = plan_connections(instrument, dut, assets, band_ghz, band_rule=True, without=without)
     named = {str(a.id): f"{a.number or a.label}: {worn[a.id]}" for a in assets if a.id in worn}
     steps = [step for connection in whole["measurement_connections"] for step in connection["steps"]]
     refusal = resource_refusal("; ".join(dict.fromkeys(
@@ -138,12 +139,20 @@ def stand_loss_defined(norm, top_mhz: float) -> bool:
 
 
 @router.get("/vna-plan")
-def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
-             _principal: Annotated[Principal, Depends(production_overview_principal)],
-             now: Annotated[datetime, Depends(moscow_now)],
-             factory: Annotated[Callable, Depends(production_uow_factory)],
-             techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
-             refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
+def vna_plan_view(task_id: UUID, operation_id: UUID, instrument_id: UUID,
+                  principal: Annotated[Principal, Depends(production_overview_principal)],
+                  now: Annotated[datetime, Depends(moscow_now)],
+                  factory: Annotated[Callable, Depends(production_uow_factory)],
+                  techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
+                  refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
+    return vna_plan(task_id, operation_id, instrument_id, principal, now, factory, techcards_factory, refs_factory)
+
+
+def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal: Principal | None, now: datetime,
+             factory: Callable, techcards_factory: Callable | None, refs_factory: Callable | None,
+             without: frozenset[int] = frozenset()) -> dict:
+    """The plan of a КБ. `without` — the configuration of the bench session that asks: the ports it was opened without a
+    permanent adapter on (`plan_connections`); the ОТК session and the page of the plan have no such choice."""
     with factory() as uow:
         task = uow.production.get(task_id)
         if task is None:
@@ -207,8 +216,8 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
         # The mating resource is asked of the stand adapters only: the permanent port adapters, as the planner picks them,
         # sit inside the calibration (coordinator 22.12.2026: no stop by their resource until the owner decides). A plan
         # the planner refuses for those adapters keeps its own reason.
-        permanent, unfit = _find_port_adapters(instrument, assets, band_ghz)
-        inside = {a.id for a in permanent or ()}
+        permanent, unfit = _find_port_adapters(instrument, assets, band_ghz, without)
+        inside = {a.id for a in permanent or () if a is not None}
         asked = [] if unfit else [key for key, one in details.items()
                                   if one.role == "adapter" and key in registry and key not in inside]
         with factory() as uow:
@@ -230,7 +239,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
                           if a.id in covered and not rf_data_unconfirmed(a.rf) else None,
                           gamma_basis=_gamma_basis(a, whole, band_ghz) if rf_data_unconfirmed(a.rf) else "")
                   for a in assets]
-        chains = _plan_within_resource(instrument, dut, assets, band_ghz, worn)
+        chains = _plan_within_resource(instrument, dut, assets, band_ghz, worn, without)
     else:
         chains = dict(status="blocked", problems=problems or ["Не задана полоса нормы"], method=None,
                       calibration_connections=[], measurement_connections=[], calibration_plane=[], automatic_acceptance=False)
