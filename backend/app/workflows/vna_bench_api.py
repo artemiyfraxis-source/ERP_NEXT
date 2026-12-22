@@ -310,6 +310,25 @@ class ChainInput(Version):
     chain_token: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
+class KitFixture(StrictModel):
+    instrument_id: UUID
+    reversed: bool = False   # port 1 side: its side 2 faces the cable; port 2 side: its side 1 faces the cable
+
+
+class KitSubject(StrictModel):
+    standard_id: UUID | None = None    # a registered piece of the session's kit …
+    fixture_id: UUID | None = None     # … or an F–F fixture itself, between the two cable ends
+    fixtures: list[KitFixture] = Field(default_factory=list, max_length=2)   # male pieces: port 1 side first
+
+
+class RetryInput(ChainInput):
+    """«Повторить» says what the screen has chosen (22.12.2026): the object of «Измерить», the piece of «Снять» or the check it
+    goes through. The sweep measures whatever is between the cables now — `_refuse_another_object`."""
+    target: Target | None = None
+    capture: KitSubject | None = None
+    check_id: str | None = Field(default=None, max_length=40)
+
+
 class ItemInput(ChainInput):
     target: Target
     # «Измерить заново» (СТО ФРАК-002 п. 12.4.1, 0258): причина контролёра — обязательна, если объект уже измерен.
@@ -690,7 +709,7 @@ def _step_view(row, key, status, text, command) -> dict:
                 finished_at=command.finished_at if command else None)
 
 
-def _failure(row, commands, now, can_retry: bool) -> dict | None:
+def _failure(uow, row, commands, now, can_retry: bool) -> dict | None:
     """The failed command the session stands on: what happened and what to do in the operator's words, the raw text of the
     agent apart (`detail`, for «Подробности»). Also a recalibration refused before it began — the calibration before it goes
     on, so no step of the screen would say why. None — the last command did not fail, or its own step shows the reason."""
@@ -704,7 +723,51 @@ def _failure(row, commands, now, can_retry: bool) -> dict | None:
                 detail=failures.operator_detail(error),
                 # Any other action leaves the step behind (`_act`): not the opening or the closing of the session, and nothing
                 # can be measured before there is a calibration.
-                go_on=can_retry and bench.leavable(row) and not bench.calibration_refusal(row.calibrated_at, now))
+                go_on=can_retry and bench.leavable(row) and not bench.calibration_refusal(row.calibrated_at, now),
+                **_lost_object_view(uow, row))
+
+
+def _lost_object(row) -> dict | None:
+    """What the sweep still ahead of the failed step measures: «Повторить» measures this one, whatever the screen shows. None —
+    a calibration, a view, the opening or the closing of a session: nothing is between the cables for them."""
+    sweep = next((s for s in row.steps[row.step:] if s["op"] == "capture"), None)
+    item = (sweep or {}).get("item") or {}
+    return item if item.get("kind") in (*ITEMS, "kit_characterization", *CHECK_NAMES) else None
+
+
+def _lost_object_view(uow, row) -> dict:
+    """The lost object for the key «Повторить: <name>» and, to compare with what the screen has chosen, in the form the screen
+    sends: `target` (an item's own, for a СИ with its stand links), `capture` («Характеристика мер») or `check_id`."""
+    lost = _lost_object(row) if row.state == "recovery_required" else None
+    kind = lost["kind"] if lost else None
+    target = _target_view(uow, lost) if kind in ITEMS else None
+    if kind == "instrument":
+        links = _chain_links(row, lost)
+        target.update({side: [dict(instrument_id=one["instrument_id"], reversed=one["reversed"]) for one in links if one["port"] == n]
+                       or None for side, n in (("left", 1), ("right", 2))})
+    return dict(name=_object_name(uow, lost) if lost else None, target=target,
+                capture=dict(standard_id=lost.get("standard_id"), fixture_id=lost.get("instrument_id"),
+                             fixtures=[dict(instrument_id=f["instrument_id"], reversed=bool(f["reversed"]))
+                                       for f in lost.get("fixtures") or ()]) if kind == "kit_characterization" else None,
+                check_id=lost["run_id"] if kind in CHECK_NAMES else None)
+
+
+def _object_name(uow, item: dict) -> str:
+    """What the operator has in his hands, in short: the number of a СИ (of both in a pair), the factory number of a КБ."""
+    kind = item["kind"]
+    if kind == "instrument":
+        return " + ".join(filter(None, (item["number"], (item.get("pair") or {}).get("number"))))
+    if kind == "adhoc":
+        return item["adhoc"].get("factory_number") or f"«{item['adhoc']['name']}»"
+    if kind == "assembly":
+        number = _factory_numbers(uow, UUID(item["task_id"])).get(item["product_position"]) if item.get("task_id") else None
+        return number or f"{item.get('task_item') or 'изделие'} № {item['product_position']}"
+    if kind == "kit_characterization":
+        through = ", ".join(f["number"] + (" развёрнута" if f["reversed"] else "") for f in item.get("fixtures") or ())
+        return (item["piece_label"] if item.get("standard_id") else item["number"]) + (f" через {through}" if through else "")
+    if kind == "kit_standards":
+        return f"мера {item.get('standard') or ''} набора {item['number']}" + (f", порт {item['port']}" if item.get("port") else "")
+    return f"контрольная мера {item['number']}"
 
 
 def _screen_note(row) -> str | None:
@@ -1635,6 +1698,22 @@ def _unit_name(target: dict) -> str:
     return str(target.get("serial") or f"изделие № {target.get('position')}")
 
 
+def _target_view(uow, run: dict, rows=()) -> dict:
+    """The object of a run in the form the screen sends back (`Target`)."""
+    if run["kind"] == "instrument":
+        target = dict(kind="instrument", instrument_id=run["instrument_id"], number=run["number"], name=run["name"],
+                      serial_number=run["serial"] or None,
+                      ports=ports_text(rows[-1].result.get("ports") if rows else bench_ports(run)))
+        if pair := run.get("pair"):   # T6: the partner B of a split pair
+            target.update(pair_with=pair["instrument_id"], pair_number=pair["number"])
+        return target
+    if run["kind"] == "adhoc":
+        return _adhoc_target(run["adhoc"], _run_number(run, rows))
+    return dict(kind="assembly", task_id=run["task_id"], task_number=run["task_number"], position=run["product_position"],
+                serial=_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None,
+                name=run.get("task_name", ""), item=run.get("task_item", ""), **(run.get("ports") or {}))
+
+
 def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs, now):
     run_rows = [it for it in items if str(it.run_id) == run["run_id"]]
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
@@ -1643,27 +1722,17 @@ def _item_view(uow, repository, row, run, all_runs, items, commands, label_jobs,
     busy = any(c.status in ("pending", "claimed") for c in commands
                if (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"]
                if c.expected_step < len(row.steps))
-    last = rows[-1] if rows else None
+    last, target = rows[-1] if rows else None, _target_view(uow, run, rows)
     if run["kind"] == "instrument":
-        target = dict(kind="instrument", instrument_id=run["instrument_id"], number=run["number"], name=run["name"],
-                      serial_number=run["serial"] or None,
-                      ports=ports_text(rows[-1].result.get("ports") if rows else bench_ports(run)))
-        if pair := run.get("pair"):   # T6: the partner B of a split pair
-            target.update(pair_with=pair["instrument_id"], pair_number=pair["number"])
         card_ = uow.session.get(ProductionInstrumentRow, UUID(str(run["instrument_id"])))
         target_card = _ident(card_)
         border = bool(rows) and rows[0].verdict == "border"
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
-        target = _adhoc_target(run["adhoc"], _run_number(run, run_rows))
         # Решает один замер (владелец 04.12.2026); старая серия «на границе» — один перемер, дальше решает контролёр.
         total = len(rows) + (1 if rows and rows[-1].verdict == "border" and len(rows) < ADHOC_CONNECTIONS else 0)
         total = max(1, total)
     else:
-        target = dict(kind="assembly", task_id=run["task_id"], task_number=run["task_number"],
-                      position=run["product_position"],
-                      serial=_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None,
-                      name=run.get("task_name", ""), item=run.get("task_item", ""), **(run.get("ports") or {}))
         # Решает один замер (record_vswr); старый замер «на границе» (до 04.12.2026) — перемер, он решает сам.
         total = max(1, len(rows) + (1 if rows and rows[-1].verdict == "border" else 0))
     connections = [dict(no=n, status="failed" if it.verdict == "fail" else "passed",
@@ -1895,7 +1964,7 @@ def _state(uow, principal, now, vna=None, row=None):
             ((it.result or {}).get("label") or {}).get("job_ids") or [])}, now)
         status = "open" if row.state not in TERMINAL else "closed" if row.state == "recorded" else "aborted"
         can_retry = bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal))
-        failure = _failure(row, commands, now, can_retry)
+        failure = _failure(uow, row, commands, now, can_retry)
         session = dict(id=str(row.id), version=row.version, status=status, state=row.state, started_at=row.created_at,
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
@@ -3180,21 +3249,23 @@ def abort(session_id: UUID, payload: StopInput, principal: Person, now: Now, fac
 
 
 @router.post(PREFIX + "/sessions/{session_id}/retry")
-def retry(session_id: UUID, payload: ChainInput, principal: Person, now: Now, factory: Factory):
+def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, factory: Factory):
     """«Повторить» (owner 01.12.2026): the answer of a harmless step (screen, sweep, device reading, memory) was lost —
     re-read the device and, with the calibration intact, run the step again in the same session, keeping the
     calibration. A step that never reached the instrument runs again as it is, whatever it was (22.12.2026). A lost
-    calibration step or settings write leaves only the stop. The opener or an admin."""
+    calibration step or settings write leaves only the stop. Only for the object on the screen. The opener or an admin."""
     def action(uow, repository, row):
         _version(row, payload.version)
         if row.operator_id != principal.actor.id and not _admin(principal):
             raise Refusal("forbidden", "Повторить шаг может оператор сеанса или администратор", 403)
         if not bench.retryable(row):
             raise Refusal("stale", f"Повторить этот шаг нельзя — нажмите {failures.STOP_BUTTON}")
-        # The step runs again with its own chain: the operator must be looking at that one. The reading before a repeated step
-        # (`retry_check`) has none of its own: the steps after it have.
-        lost = next((item for s in row.steps[row.step:] if (item := s.get("item") or {}).get("kind") in ITEMS), None)
+        # The step runs again for its own object and with its own chain: the operator must be looking at these. The reading
+        # before a repeated step (`retry_check`) has none of its own: the steps after it have.
+        lost = _lost_object(row)
         if lost is not None:
+            _refuse_another_object(uow, row, lost, payload)
+        if lost is not None and lost["kind"] in ITEMS:
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
         # The same connection is swept again — ERP cannot see whether it was re-screwed: one key, counted once.
         if (connection := _lost_connection(uow, row)) is not None:
@@ -3203,6 +3274,46 @@ def retry(session_id: UUID, payload: ChainInput, principal: Person, now: Now, fa
             _repeated(uow, row, connection, _next_sweep(row, row.step))
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
+
+
+def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
+    """A sweep measures what is between the cables now, and a step keeps the object it was queued for. Repeated while another one
+    is on the stand, it would record the curve of that one as the lost one's: a verdict and a passport of an item nobody has
+    measured (review, 22.12.2026). So the screen names its object — the pair partner, the fixtures of a piece too — and any
+    other, or none, is refused here, whatever the screen has let the operator press."""
+    name = _object_name(uow, lost)
+    if chosen.target is None and chosen.capture is None and chosen.check_id is None:
+        raise Refusal("page_outdated", f"Обновите страницу (F5): «Повторить» относится к {name}, а эта страница открыта до обновления "
+                                       "ERP и не сообщает, что на ней выбрано")
+    if lost["kind"] in ITEMS:
+        same = chosen.target is not None and _same_target(lost, chosen.target)
+    elif lost["kind"] == "kit_characterization":
+        same = chosen.capture is not None and _same_capture(lost, chosen.capture)
+    else:
+        same = chosen.check_id == lost["run_id"]
+    if not same:
+        raise Refusal("other_target", f"«Повторить» относится к {name}, а на экране выбрано {_chosen_name(uow, row, chosen)} — вернитесь "
+                                      f"к {name} или измерьте выбранное заново")
+
+
+def _chosen_name(uow, row, chosen: RetryInput) -> str:
+    """The object the screen has chosen — in the words of the registry, not of the request."""
+    number = lambda card_id: getattr(uow.instruments.get(card_id), "inventory_number", None) or "СИ не из реестра"  # noqa: E731
+    if (target := chosen.target) is not None:
+        if target.kind == "instrument" and target.instrument_id is not None:
+            return " + ".join(number(one) for one in (target.instrument_id, target.pair_with) if one is not None)
+        if target.kind == "assembly" and target.task_id is not None:
+            task = uow.session.get(ProductionTaskRow, target.task_id)
+            return _object_name(uow, dict(kind="assembly", task_id=str(target.task_id), product_position=target.position,
+                                          task_item=task.item if task else ""))
+        return target.factory_number or f"сборка {target.connector_a} – {target.connector_b}, {target.cable}"
+    if (capture := chosen.capture) is not None and (capture.standard_id or capture.fixture_id):
+        piece = uow.session.get(RfKitStandardRow, capture.standard_id) if capture.standard_id else None
+        return _object_name(uow, dict(
+            kind="kit_characterization", standard_id=capture.standard_id, piece_label=piece.piece_label if piece else "мера не из набора",
+            number=number(capture.fixture_id) if capture.fixture_id else "",
+            fixtures=[dict(number=number(f.instrument_id), reversed=f.reversed) for f in capture.fixtures]))
+    return "другое"
 
 
 @router.post(PREFIX + "/sessions/{session_id}/release-unrestored")
@@ -4650,8 +4761,9 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
 def _same_target(item: dict, target: Target) -> bool:
     if item.get("kind") != target.kind:
         return False
-    if target.kind == "instrument":
-        return item.get("instrument_id") == str(target.instrument_id)
+    if target.kind == "instrument":   # a pair is its two halves in this order: the first one stands on port 1
+        return [item.get("instrument_id"), (item.get("pair") or {}).get("instrument_id")] == [
+            str(target.instrument_id), str(target.pair_with) if target.pair_with else None]
     if target.kind == "assembly":
         return (item.get("task_id"), item.get("product_position")) == (str(target.task_id), target.position)
     described = item.get("adhoc") or {}   # an own assembly is what it is made of and its number, when it has one
@@ -6505,15 +6617,8 @@ class BandInput(Version):
     band: Literal["low", "high"]
 
 
-class KitFixture(StrictModel):
-    instrument_id: UUID
-    reversed: bool = False   # port 1 side: its side 2 faces the cable; port 2 side: its side 1 faces the cable
-
-
-class KitCaptureInput(Version):
-    standard_id: UUID | None = None    # a registered piece of the session's kit …
-    fixture_id: UUID | None = None     # … or an F–F fixture itself, between the two cable ends
-    fixtures: list[KitFixture] = Field(default_factory=list, max_length=2)   # male pieces: port 1 side first
+class KitCaptureInput(KitSubject, Version):
+    pass
 
 
 KIT_ORDER = [("OPEN", "female"), ("SHORT", "female"), ("LOAD", "female"), ("THRU", "female"),
@@ -6680,9 +6785,19 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda item: (
-        item.get("instrument_id") == str(payload.fixture_id) if payload.fixture_id is not None
-        else item.get("standard_id") == str(payload.standard_id)))
+    return _act(factory, session_id, principal, now, action, again=lambda item: _same_capture(item, payload))
+
+
+def _same_capture(item: dict, subject: KitSubject) -> bool:
+    """The very piece through the very fixtures as they stand, or the very fixture between the cables."""
+    if subject.fixture_id is not None:
+        return item.get("standard_id") is None and item.get("instrument_id") == str(subject.fixture_id)
+    return (item.get("standard_id"), _kit_fixtures(item.get("fixtures"))) == (
+        str(subject.standard_id), [(str(f.instrument_id), f.reversed) for f in subject.fixtures])
+
+
+def _kit_fixtures(fixtures) -> list[tuple]:
+    return [(str(f["instrument_id"]), bool(f["reversed"])) for f in fixtures or ()]   # in the order of the ports
 
 
 def _capture_data(repository, capture: dict, band: str, what: str) -> TwoPort:

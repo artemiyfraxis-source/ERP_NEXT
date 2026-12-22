@@ -6,17 +6,22 @@ within 10 s, before any call to the instrument. Two of them were the screen of t
 against the stub agent and hold the rules that came out of it (`production/vna_failures.py`).
 """
 
+from copy import deepcopy
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from app.modules.production.infrastructure import ProductionInstrumentFileRow
+from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
-from tests.workflows.test_vna_bench_api import (_events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
-                                                control_heartbeat, env, matings, measure, post, production_api, session_path,
-                                                state, tokens_api)
+from app.workflows import vna_bench_api as api
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, _events, _legacy_border_item, assembly_session, calibrate,  # noqa: F401
+                                                capture, connect_next,
+                                                control_heartbeat, env, matings, measure, post, production_api, retry,
+                                                session_path, state, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -146,7 +151,7 @@ def test_the_strip_says_to_go_on_only_where_the_server_lets(env):  # noqa: F811
     view = state(env)
     assert view["session"]["can_retry"] is True and view["session"]["failure"]["go_on"] is False
     heal(env)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     fail(env, "release", TIMED_OUT)
     view = state(env)
@@ -182,7 +187,7 @@ def test_a_manual_repeat_of_an_unsent_command_runs_the_very_same_step(env):  # n
     assert view["session"]["failure"]["detail"] == "The operation has timed out."
     heal(env)
     fail(env, "apply_screen", NOT_SENT, times=2)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
@@ -253,12 +258,12 @@ def test_a_retry_whose_own_reading_fails_can_be_retried(env):  # noqa: F811
     env["stub"].drive()
     fail(env, "device_status", NOT_SENT)
     view = state(env)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["can_retry"] is True and view["calibration"]["valid"]
     heal(env)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
@@ -354,7 +359,7 @@ def test_an_unknown_state_of_the_instrument_refuses_the_sweep_in_words(env):  # 
     # The screen measures a refused item anew; without a refusal it would ask for «the next connection».
     assert view["session"]["items"][0]["refusal"] == dict(code="refused", message="Замер не снят: ВАЦ не выполнил шаг")
     assert "Неизвестно" in view["session"]["failure"]["text"] and "поправка на переходы" in view["session"]["failure"]["text"]
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
 
@@ -500,7 +505,7 @@ def test_after_a_stop_the_old_step_is_never_repeated(env):  # noqa: F811
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"] is False
-    assert post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]["code"] == "stale"
+    assert retry(env, view, 409)["detail"]["code"] == "stale"
     assert post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": dut(env)},
                 expect=409)["detail"]["code"] == "recovery_required"
 
@@ -512,7 +517,7 @@ def test_an_unsent_sweep_counts_no_mating(env):  # noqa: F811
     measure(env, view)
     env["stub"].drive()
     view = state(env)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
     assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the calibration and the one real sweep
@@ -551,7 +556,7 @@ def test_a_connection_of_an_item_is_counted_once(env, failure, then):  # noqa: F
     if then == "again":
         measure(env, view)
     elif then == "repeat":
-        post(env, session_path(view, "/retry"), version)
+        retry(env, view)
     elif then == "another item":
         measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
     else:
@@ -564,10 +569,123 @@ def test_a_connection_of_an_item_is_counted_once(env, failure, then):  # noqa: F
     assert matings(env, cable) == 1 + (2 if then == "another item" else 1)
 
 
+def _untouched(env):  # noqa: F811
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        return row.version, row.state, deepcopy(row.steps), deepcopy(row.snapshot), session.scalar(
+            select(func.count()).select_from(InstrumentMatingRow))
+
+
+@pytest.mark.parametrize("failure", [("apply_screen", NOT_SENT, 3), ("capture", NOT_SENT, 3), ("capture", HUNG, 1)],
+                         ids=["screen unsent", "sweep unsent", "sweep hung"])
+def test_the_retry_measures_only_what_the_screen_has_chosen(env, failure):  # noqa: F811
+    """СИ.035 is lost, the operator scans СИ.009, screws it on and presses «Повторить»: the step keeps its object, so the curve
+    of СИ.009 became a measurement of СИ.035 (review of #1587, 22.12.2026). The server decides, not the screen."""
+    calibrate(env)
+    fail(env, *failure)
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view, before = state(env), _untouched(env)
+    failed = view["session"]["failure"]
+    assert (failed["name"], failed["capture"], failed["check_id"]) == ("СИ.035", None, None)
+    # What a screen opened anew shows: the object and how it is connected.
+    assert failed["target"] == {**view["session"]["items"][-1]["target"], "left": None, "right": None}
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    assert retry(env, view, 409, target=other)["detail"] == dict(
+        code="other_target", message="«Повторить» относится к СИ.035, а на экране выбрано СИ.009 — вернитесь к СИ.035 или измерьте "
+                                     "выбранное заново")
+    assert retry(env, view, 409, target=None, check_id=view["session"]["items"][-1]["id"])["detail"]["code"] == "other_target"
+    # A page opened before the update cannot say what it shows: refused in words it prints as they are.
+    old = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, 409)["detail"]
+    assert old["code"] == "page_outdated" and old["message"].startswith("Обновите страницу (F5): «Повторить» относится к СИ.035")
+    assert _untouched(env) == before and env["stub"].poll() is None
+    retry(env, view, target=dut(env))
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["target"]["number"] == "СИ.035"
+
+
+def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch):  # noqa: F811
+    first = assembly_session(env, monkeypatch)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env), first)
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    assert view["session"]["failure"]["name"] == "КБ1 № 1" and view["session"]["failure"]["target"]["position"] == 1
+    assert retry(env, view, 409, target={**first, "position": 2})["detail"]["message"].startswith(
+        "«Повторить» относится к КБ1 № 1, а на экране выбрано КБ1 № 2 — вернитесь к КБ1 № 1")
+    retry(env, view, target=first)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+
+
+def test_a_lost_own_assembly_is_known_by_its_number(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number="FRX.M.1")
+    calibrate(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env), own)
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    assert view["session"]["failure"]["name"] == "FRX.M.1"
+    for changed, name in ((dict(factory_number="FRX.M.2"), "FRX.M.2"), (dict(length_mm=200), "FRX.M.1"),
+                          (dict(factory_number=None), "сборка SMA-C174P – SMA-C316F, RG-316")):
+        assert f"выбрано {name} — " in retry(env, view, 409, target={**own, **changed})["detail"]["message"]
+    retry(env, view, target=own)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+
+
+def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F811
+    calibrate(env)
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        session.add(ProductionInstrumentFileRow(
+            id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
+            content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
+        session.commit()
+    view = state(env)
+    post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
+    env["stub"].drive()
+    view = state(env)
+    check = view["session"]["checks"][0]["id"]
+    fail(env, "capture", HUNG, times=1)
+    post(env, session_path(view, f"/checks/{check}/next"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    failure = view["session"]["failure"]
+    assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера СИ.009", check, None)
+    assert retry(env, view, 409, target=dut(env), check_id=None)["detail"]["code"] == "other_target"
+    retry(env, view)
+    env["stub"].drive()
+    assert state(env)["session"]["checks"][0]["status"] == "passed"
+
+
+def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
+    """Nothing is between the cables for a calibration: «Повторить» of a step that never reached the instrument asks nothing."""
+    fail(env, "begin_calibration", NOT_SENT, times=3)
+    post(env, "/sessions", {})
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    failure = view["session"]["failure"]
+    assert view["session"]["can_retry"] and [failure[key] for key in ("name", "target", "capture", "check_id")] == [None] * 4
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["calibration"]["valid"]
+
+
 def test_an_attempt_after_an_attempt_is_still_one_connection(env):  # noqa: F811
     """Hung, repeated, hung again, pressed again, unsent, repeated, measured: nobody has touched the item."""
     view = calibrate(env)
-    for error, times, then in ((HUNG, 1, "/retry"), (HUNG, 1, "again"), (NOT_SENT, 3, "/retry")):
+    for error, times, then in ((HUNG, 1, "repeat"), (HUNG, 1, "again"), (NOT_SENT, 3, "repeat")):
         if view["session"]["state"] == "ready":
             measure(env, view)
         fail(env, "capture", error, times=times)
@@ -578,7 +696,7 @@ def test_an_attempt_after_an_attempt_is_still_one_connection(env):  # noqa: F811
         if then == "again":
             measure(env, view)
         else:
-            post(env, session_path(view, then), {"version": view["session"]["version"]})
+            retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
     assert matings(env, env["ids"]["dut"]) == 2 and matings(env, env["ids"]["cable1"]) == 1 + 1
