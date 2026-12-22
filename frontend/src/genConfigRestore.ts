@@ -453,8 +453,7 @@ function twinNotes(config: Row, ends: End[], S: GenState): string[] {
 function coreStripOf(op: Row | undefined, side: Side): string {
   if (!op) return "";
   const strip = isRow(op.strip) ? op.strip : {};
-  const size = text(strip[`core${side}`]) || text(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:[-–][\d.,]+)?) мм\)/.exec(text(op.label))?.[1] || "";
-  return size;
+  return text(strip[`core${side}`]) || text(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:[-–][\d.,]+)?) мм\)/.exec(text(op.label))?.[1] || "";
 }
 /** Жилы зачищает операция у разъёма, даже когда их длина не задана («жилы ? мм»): с ОТП этой части в ней нет. */
 const stripsCores = (op: Row | undefined, side: Side): boolean => (isRow(op?.strip) && `core${side}` in op.strip) || /жилы /.test(text(op?.label));
@@ -511,7 +510,8 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
   let next: GenState = { ...S, rotor, wires: S.wires.map((w) => (byCable.has(active.indexOf(w)) ? { ...w, jacket: byCable.get(active.indexOf(w)) } : w)) }, target = config;
   ends.forEach((end) => {
     const { ep, stored: was, at } = end, side = ep.side, key = `${side}${ep.id.slice(1)}`, name = `${endLetterRu_(side, ab)}${ep.id.slice(1)}`, solder = ep.method === "solder";
-    const first = !solder && firstCrimp(side) === ep.id, flag = top[side.toLowerCase()] === true;
+    // Отметка «Без зачистки (ОТП)» записана в сборке у первого разъёма стороны; у остальных (и в сборке без этой записи) её выдаёт резка.
+    const first = !solder && isRow(config.strip) && firstCrimp(side) === ep.id, flag = top[side.toLowerCase()] === true;
     const cable = cablesOf(end), plain = at.filter((pos) => !cable.includes(pos));
     const patch: Partial<Endpoint> = {};
     let core = "";
@@ -546,11 +546,11 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       const atCut = cuts.some(({ op, at: pos }) => op.type === "cutWireCrimp" && at.includes(pos)
         && ((op.side === side && isRow(op.ep) && op.ep.termArt === was.termArt) || (side === "B" && isRow(op.epB) && op.epB.termArt === was.termArt)));
       const pinned = ep.double || !!ep.doublePins?.length || !!ep.fold;
-      // Отметка первого разъёма стороны записана — она же выбирает его разделку из разделок одинаковых проводов.
+      // Она же выбирает разделку первого разъёма из разделок одинаковых проводов.
       const marked = first && !atCut && !pinned ? all.filter((x) => (x !== null) === flag) : [], lens = marked.length ? marked : all, len = lens[0] ?? null;
       if (plain.length && !cable.length) {
-        // «Без зачистки (ОТП)» первого разъёма стороны записано в сборке. До 14.10 резка такой конец не трогала, теперь — зачищает: верны
-        // операции карты. Резки этих проводов в карте нет — судить не по чему, остаётся как записано.
+        // До 14.10 резка отмеченный конец не трогала, теперь — зачищает: верны операции карты. Резки этих проводов в карте нет — судить не по
+        // чему, остаётся как записано.
         // Сложенную жилу без ОТП резка зачищает своей длиной — другая длина и есть след отметки.
         patch.otp = first ? flag && (atCut || len !== null || !cuts.some((c) => plain.includes(c.at))) : !atCut && len !== null && (!pinned || (!!ep.fold && !sameSize(len, FOLD_STRIP_MM_)));
         if (first && flag && !patch.otp) {
@@ -1267,13 +1267,14 @@ function withMaterials(op: Row, mine: Row | undefined, renamed: Map<string, stri
 
 /** «Надеть трубки: маркировка «Х1»; ТТК 6/2 на жгут — 1 шт» сборок до 10.12: теперь метки надевает своя операция, трубки — прежняя. */
 const MARK_PART = /^маркировка «/;
-type MarksApart = { was: Row; marks: Row; rest?: Row };
+type MarksApart = { was: Row; marks: Row; rest?: Row; /** Надписи, которых в новой операции нет: они потеряны, а не переехали. */ gone: string[] };
 function marksApart(was: Row[], now: Map<string, Row>): MarksApart[] {
   const known = new Set(was.map((op) => text(op.opKey))), marks = now.get("onMark");
   if (!marks || known.has("onMark")) return [];
   return was.filter((op) => /^insSleevesB?$/.test(text(op.opKey))).flatMap((op) => {
     const parts = text(op.label).replace(/^[^:]*:\s*/, "").split("; "), rest = parts.filter((part) => !MARK_PART.test(part));
-    return rest.length === parts.length ? [] : [{ was: op, marks, ...(rest.length ? { rest: now.get(text(op.opKey)) || now.get("insSleeves") } : {}) }];
+    const gone = parts.filter((part) => MARK_PART.test(part)).map((part) => part.replace("маркировка ", "")).filter((title) => !text(marks.label).includes(title));
+    return rest.length === parts.length ? [] : [{ was: op, marks, gone, ...(rest.length ? { rest: now.get(text(op.opKey)) || now.get("insSleeves") } : {}) }];
   });
 }
 /** Схема ПФ — её ПФ, стрелки и операции в них, а не номера операций (лишняя сдвигает номера всех следующих) и не порядок строк. */
@@ -1305,7 +1306,7 @@ function lossesOf(built: Row | null, stored: Row): { lines: string[]; renamed: M
       for (const [opKey, op] of left) {
         const split = apart.find((x) => x.was === op), own = right.get(opKey);
         if (split) {
-          out.push(`операция ${name(op)} теперь — ${split.rest ? `${name(split.rest)} и ` : ""}${name(split.marks)}`);
+          out.push(`операция ${name(op)} теперь — ${split.rest ? `${name(split.rest)} и ` : ""}${name(split.marks)}${split.gone.length ? `, без меток ${split.gone.join(", ")}` : ""}`);
           if (own && !split.rest) out.push(`лишняя операция ${name(own)}`);
           continue;
         }

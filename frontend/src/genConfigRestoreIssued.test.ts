@@ -177,9 +177,10 @@ describe("strips", () => {
     const back = open(TWO, old);
     expect(back.lost).toEqual(["конец В1: в карте отмечено «Без зачистки (OTP)», а резка его не зачищает — в форме отметки нет, операции те же"]);
     expect(work(back.again)).toEqual(work(config));
-    // Резка такой конец зачищает — отметка на месте.
+    // Резка такой конец зачищает — отметка на месте, даже если в сборке она не записана.
     const now = issued(TWO, form(TWO, "inter", [{ compId: "red", length: 200 }], [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "plug", termId: "sock", otp: true }]));
     expect(sameCard(TWO, now).S.endpoints[1].otp).toBe(true);
+    expect(open(TWO, without(now, "strip")).S.endpoints.map((ep) => ep.otp)).toEqual([false, true]);
   });
 
   it("free ends of side В stripped by the cut", () => {
@@ -382,6 +383,9 @@ describe("tubes, sleeves, splices, marks", () => {
     expect(lost).toHaveLength(1);
     expect(lost[0]).toMatch(/^операция «Надеть трубки: маркировка «М1».* теперь — «Надеть трубки: ТУТ 3\/1,5мм на жгут — 1 шт» и «Надеть метки — «М1».*»$/);
     expect(op(again, "onMark").tutCount).toBe(10);
+    // Метка, которой в печати карты нет, форма не вернёт — «теперь» её не прячет.
+    const more = { ...old, ops: ops(old).map((item) => (item.opKey === "insSleeves" ? { ...item, label: String(item.label).replace("Надеть трубки: ", "Надеть трубки: маркировка «М11»; ") } : item)) };
+    expect(open(MARKED, more).lost[0]).toMatch(/, без меток «М11»$/);
   });
 
   it("a material that left the kit is named once, next to the operations that went with it", () => {
