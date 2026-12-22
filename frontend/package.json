@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5176",
     "build": "tsc -b && vite build",
-    "test": "vitest run && npm run test:zones",
+    "test": "vitest run",
     "test:zones": "node scripts/test-zones.mjs",
-    "check": "npm run test && npm run build && npm run build:tcgen",
+    "check": "npm run test && npm run test:zones && npm run build && npm run build:tcgen",
     "build:tcgen": "vite build --ssr src/tcGenBatchCli.ts --outDir dist-tools --emptyOutDir"
   },
   "dependencies": {

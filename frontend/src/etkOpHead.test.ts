@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { etkEditedAt, etkOperationTitle } from "./etkOpHead";
-import { formatServerDateTime } from "./serverTime";
 
 it("TC-04 (обход 21.12): «правлена» — the moment by the shop's clock, as the journal shows it", () => {
   // The old server stored the stamp as text in its own wall time (UTC+3): 15:25 there is 13:25 in the shop, as the journal.
@@ -10,7 +9,8 @@ it("TC-04 (обход 21.12): «правлена» — the moment by the shop's 
   // The new server writes an aware ISO moment: the same edit, the same text.
   expect(etkEditedAt("2026-12-21T13:25:00+01:00")).toBe("21.12.2026 13:25");
   expect(etkEditedAt("2026-12-21T12:25:00Z")).toBe("21.12.2026 13:25");
-  expect(etkEditedAt("2026-12-21T15:25")).toBe(formatServerDateTime("2026-12-21T15:25"));
+  expect(etkEditedAt("2026-12-21T15:25")).toBe("21.12.2026 13:25");  // no zone — the old server
+  expect(etkEditedAt("17.12.2026")).toBe("17.12.2026");
   expect(etkEditedAt("")).toBe("");
   expect(etkEditedAt("вчера")).toBe("вчера");
 });

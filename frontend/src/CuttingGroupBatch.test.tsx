@@ -121,7 +121,7 @@ it("assign window sends the operator, the date and machine_id", async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "Назначить на 08.12" }));
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/assign"))).toBe(true));
   const call = fetch.mock.calls.find(([url]) => String(url).endsWith("/assign"))!;
-  expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 5, operator_ids: ["op1"], machine_id: "mach1" });
+  expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 5, operator_ids: ["op1"], machine_id: "mach1", requested_start: "2026-12-08T08:00:00+01:00" });
 });
 
 it("«Вернуть» gives back only what is above the handed-in sets and says why it is gone", async () => {

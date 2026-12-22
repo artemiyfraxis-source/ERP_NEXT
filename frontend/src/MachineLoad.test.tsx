@@ -198,6 +198,13 @@ it("warns that the machine is busy in the chosen window without blocking anythin
   });
 });
 
+it("shows the server's 422 sentence as it is", async () => {
+  serve(() => json({ detail: "Обновите страницу" }, 422));
+  const start = new Date("2026-10-19T09:00:00+02:00").getTime();
+  render(<MachineWarning taskId="t2" operationId="o2" operatorId={null} quantity={null} start={start} finish={start + 3_600_000} />);
+  expect((await screen.findByRole("status")).textContent).toBe("Обновите страницу");
+});
+
 it("stays silent when the machine is free, the window is empty or the check fails", async () => {
   const calls = serve(() => json({ conflicts: [] }));
   const start = new Date("2026-10-19T09:00:00+02:00").getTime();

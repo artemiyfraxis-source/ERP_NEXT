@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { failureText, type ProductionShift } from "./api";
+import { ApiError, failureText, type ProductionShift } from "./api";
 import { formatDayMonth } from "./format";
 import { addDays, parseServerTime, shopMidnight, shopNow, shopToday, shortWeekday, toServerWall } from "./serverTime";
 import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoadDay, type MachineLoadItem, type MachineLoadRow } from "./machineLoadApi";
@@ -197,7 +197,7 @@ function MachineLegend() {
   </div>;
 }
 
-/** Момент в часах цеха «2026-10-17T10:00» — так сервер читает наивное время; из верного момента, а не из часов смотрящего. */
+/** Момент для сервера: часы цеха с поясом цеха «2026-10-17T10:00:00+02:00», какой бы пояс ни стоял на ПК. */
 export const wallTime = (value: number) => toServerWall(value);
 
 /** Предупреждение для ручной постановки: станки операции в этом окне уже заняты всеми единицами. Не запрещает. */
@@ -210,15 +210,23 @@ export function MachineWarning({ taskId, operationId, operatorId, quantity, star
   finish: number | null;
 }) {
   const [conflicts, setConflicts] = useState<MachineConflict[]>([]);
+  const [refusal, setRefusal] = useState("");
   useEffect(() => {
+    setRefusal("");
     if (start == null || finish == null || finish <= start) { setConflicts([]); return; }
     let live = true;
     machineLoadApi.check({ task_id: taskId, operation_id: operationId, operator_id: operatorId, quantity, start: wallTime(start), finish: wallTime(finish) })
       .then((result) => { if (live) setConflicts(Array.isArray(result?.conflicts) ? result.conflicts : []); })
-      // Подсказка, не запрет: не получили ответ — назначение работает как раньше.
-      .catch(() => { if (live) setConflicts([]); });
+      // Подсказка, не запрет: не получили ответ — назначение работает как раньше. Отказ 422 сервер объясняет сам
+      // («Обновите страницу»): его слова — как есть, та же причина остановит и назначение.
+      .catch((reason) => {
+        if (!live) return;
+        setConflicts([]);
+        if (reason instanceof ApiError && reason.status === 422) setRefusal(reason.message);
+      });
     return () => { live = false; };
   }, [taskId, operationId, operatorId, quantity, start, finish]);
+  if (refusal) return <div className="warning-inline machine-warning" role="status">{refusal}</div>;
   if (!conflicts.length) return null;
   return <div className="warning-inline machine-warning" role="status">
     {conflicts.map((item) => <div key={`${item.machine}-${item.start}`}>{item.text}</div>)}

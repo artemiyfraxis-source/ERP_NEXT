@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardTask, ProductionOperation, ProductionOperator, ProductionTask } from "./api";
+import { failureText, type BoardTask, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 
 const hoisted = vi.hoisted(() => ({
@@ -190,6 +190,31 @@ describe("доска «Ресурсное планирование»", () => {
       items: [{ techcard_id: "tc-9", techcard_version: 4, position: 2, run: 5 }],
     });
     expect(await screen.findByText(/Назначено BBB · КБ2 · Обжим → Петров Пётр/)).toBeInTheDocument();
+  });
+
+  it("«Добавить исполнителя по штукам» шлёт старт с поясом цеха — первое свободное время, 10:00 сегодня", async () => {
+    vi.setSystemTime(new Date("2026-12-07T09:50:00+01:00"));  // ближайшие 15 минут — 10:00
+    answers["POST /api/production/tasks/1/operations/o1/share"] = () => json({ task: live, warnings: [], plan: { start: null, finish: null, warnings: [] } });
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /Опрессовка/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить исполнителя по штукам" }));
+    fireEvent.change(screen.getByLabelText("Кто добавляется"), { target: { value: "p2" } });
+    fireEvent.change(screen.getByLabelText("Штук исполнителю"), { target: { value: "4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+    await waitFor(() => expect(posts("/api/production/tasks/1/operations/o1/share")).toHaveLength(1));
+    expect(posts("/api/production/tasks/1/operations/o1/share")[0].body).toMatchObject({
+      version: 3, operator_id: "p2", quantity: 4, requested_start: "2026-12-07T10:00:00+01:00" });
+  });
+
+  it.each([["свободна", ""], ["перечитывает задания", "board-reload"]])("отказ 422 — слова сервера как есть (страница %s)", async (_, busy) => {
+    answers["POST /api/production/board/assign"] = () => json({ detail: "Обновите страницу" }, 422);
+    const shown: string[] = [];
+    // Как ProductionPage.mutate: отказ страница показывает через failureText.
+    mount({ busy, mutate: async (_key, run) => { try { await run(); } catch (reason) { shown.push(failureText(reason, "Операция с заданием не выполнена")); } } });
+    await openFuture();
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
+    if (busy) expect(await screen.findByText("Не назначено: Обновите страницу")).toBeInTheDocument();
+    else await waitFor(() => expect(shown).toEqual(["Обновите страницу"]));
   });
 
   it("ПФ существующего задания назначается по id операции; щелчок по строке при выбранном ПФ делает то же, что бросок", async () => {

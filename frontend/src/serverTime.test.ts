@@ -133,6 +133,15 @@ describe("поле datetime-local — время цеха", () => {
       expect(toLocalInput(localInputMoment(typed))).toBe(typed);
     }
   });
+  it("набранный час перевода: весной 02:30 нет — уходит 03:30 летнего; осенью 02:30 — первый, летний", () => {
+    expect(localInputMoment("2027-03-28T02:30")).toBe("2027-03-28T03:30:00+02:00");
+    expect(localInputMoment("2027-10-31T02:30")).toBe("2027-10-31T02:30:00+02:00");
+    // По сторонам перевода — своё смещение.
+    expect(localInputMoment("2027-03-28T01:59")).toBe("2027-03-28T01:59:00+01:00");
+    expect(localInputMoment("2027-03-28T03:00")).toBe("2027-03-28T03:00:00+02:00");
+    expect(localInputMoment("2027-10-31T01:59")).toBe("2027-10-31T01:59:00+02:00");
+    expect(localInputMoment("2027-10-31T03:00")).toBe("2027-10-31T03:00:00+01:00");
+  });
   it("наивное время для сервера — стенное время цеха от момента", () => {
     expect(toServerWall(Date.parse("2026-12-10T07:00:00Z"))).toBe("2026-12-10T08:00:00+01:00");
     expect(toServerWall("2026-12-10T08:00:00+05:00")).toBe("2026-12-10T04:00:00+01:00");

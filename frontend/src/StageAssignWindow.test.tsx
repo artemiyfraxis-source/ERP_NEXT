@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ProductionOperation, ProductionOperator, ProductionTask } from "./api";
+import { ApiError, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { StageAssignWindow, weekLoadSeconds } from "./StageAssignWindow";
 
 vi.mock("./ProductionMachinePicker", () => ({
@@ -60,6 +60,33 @@ it("shows the week load of each person and the absence", async () => {
   expect(within(rows[0]).getByTitle("Занято на этой неделе")).toHaveTextContent("8,0 ч");
   expect(within(rows[8]).getByTitle("Занято на этой неделе")).toHaveTextContent("отпуск");
   expect(within(rows[1]).getByTitle("Занято на этой неделе")).toHaveTextContent("—");
+});
+
+it("sends the typed start with the shop's offset, in the dry preview and in the real assignment", async () => {
+  assign.mockImplementation(async (_t, _o, _v, _ids, _start, options) => plan({ saved: true, dry: options.dry }));
+  const { close } = open();
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByLabelText("Назначить Иванов Пётр"));
+  fireEvent.change(screen.getByLabelText("Старт этапа 7"), { target: { value: "2026-12-17T10:00" } });
+  await waitFor(() => expect(assign.mock.calls.at(-1)?.[4]).toBe("2026-12-17T10:00:00+01:00"), { timeout: 2000 });
+  expect(assign.mock.calls.at(-1)?.[5]).toMatchObject({ dry: true });
+  fireEvent.click(screen.getByRole("button", { name: "Назначить" }));
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(assign.mock.calls.at(-1)?.[4]).toBe("2026-12-17T10:00:00+01:00");
+  expect(assign.mock.calls.at(-1)?.[5]?.dry).toBeFalsy();
+});
+
+it("shows the server's 422 sentence as it is and hands it to the page on save", async () => {
+  assign.mockRejectedValue(new ApiError("Обновите страницу", 422, "Обновите страницу"));
+  const refused: unknown[] = [];
+  const { close } = open(vi.fn(async (_key: string, run: () => Promise<unknown>) => { try { await run(); } catch (reason) { refused.push(reason); } }));
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByLabelText("Назначить Иванов Пётр"));
+  expect(await screen.findByText("Обновите страницу", {}, { timeout: 2000 })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Назначить" }));
+  await waitFor(() => expect(refused).toHaveLength(1));
+  expect((refused[0] as Error).message).toBe("Обновите страницу");
+  expect(close).not.toHaveBeenCalled();
 });
 
 it("sends the same assignment as before: a dry preview, then the real one with confirm=false", async () => {
