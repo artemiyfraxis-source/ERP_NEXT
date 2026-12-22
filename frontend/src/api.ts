@@ -2612,6 +2612,8 @@ export interface CablesResult {
   /** Столбцы, убранные из списка 25.10.2026: в таблице их нет, карточка строки их показывает и правит. */
   removed_columns_by_kind?: Partial<Record<CableKind, string[]>>;
   counts: Record<CableKind, number>;
+  /** Записи каждого списка в архиве (чип «Архив · N»). */
+  archived_counts?: Record<CableKind, number>;
   rows: CableRow[];
   gauges?: WireGauge[];
   /** «Совместимые разъёмы» of every coax row, each connector once: id → the cells the card shows. */
@@ -2715,7 +2717,8 @@ export interface TechOperationRecord {
   fields: Record<string, string>;
   material_group?: string;
   classification_status?: "classified" | "unknown";
-  /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». */
+  /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». Записи баз (терминалы,
+   *  наконечники, разъёмы, расходники, кабели) — тоже: архивная приходит только с `include_archived`, после действующих. */
   archived?: boolean;
   archive_reason?: string;
   archive_by?: string;
@@ -2766,6 +2769,24 @@ export interface WireDiaResult {
   records: Array<{ id: string; display_text: string; source_sheet: string; fields: Record<string, string> }>;
 }
 
+export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
+export type RecordUsage = { places: string[]; total: number; complete: boolean };
+/** Что «В архив» / «Вернуть из архива» меняет в выданных ЭТК (до действия): какие получат новую редакцию (`cards`), сколько
+ *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`; пусто — запись этого ключа остаётся только в архиве), включено ли автоматическое обновление ЭТК (`auto`). */
+export type RecordReissue = {
+  cards: Array<{ card_id: string; project: string; item: string; product: string }>;
+  /** Не получат редакцию, а встанут на проверку технолога. */
+  review?: Array<{ card_id: string; project: string; item: string; product: string }>;
+  total: number; checked: number; more: number; twin: string; auto: boolean;
+  /** Выданные ЭТК прочитать не удалось. */
+  failed?: boolean;
+  /** false — действие ничего не меняет в том, что читают ЭТК: проверять нечего. */
+  touches: boolean;
+  /** Контакт с усилием отрыва: от него могут зависеть расчётные усилия других контактов (их ЭТК не проверены). */
+  pull?: boolean;
+};
+export type BroughtCell = { field: string; old: string; new: string };
+
 export interface TechOperationResult {
   metadata: null | {
     schema_version: number;
@@ -2776,6 +2797,8 @@ export interface TechOperationResult {
   columns?: string[];
   custom_columns?: string[];
   removed_columns?: string[];
+  /** Сколько записей этой базы в архиве (чип «Архив · N»); у баз без архива — нет. */
+  archived_count?: number;
   records: TechOperationRecord[];
 }
 
@@ -5542,6 +5565,18 @@ export const referencesApi = {
   createRecord: (tab: TechOperationTab, fields: Record<string, string>) =>
     api<TechOperationRecord>("/api/references/tech-operations", { method: "POST", body: JSON.stringify({ tab, fields }) }),
   deleteRecord: (id: string) => api<{ id: string }>(`/api/references/tech-operations/${id}`, { method: "DELETE" }),
+  /** «В архив» / «Вернуть из архива» записи базы; причина обязательна. 409 — состояние уже другое (обновите список). */
+  archiveRecord: (id: string, reason: string) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/archive`, {
+    method: "POST", body: JSON.stringify({ reason }) }),
+  /** `brought` — ячейки, которые окно показало как переписываемые; сервер перепишет только их, иначе 409. */
+  unarchiveRecord: (id: string, reason: string, brought: BroughtCell[]) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
+    method: "POST", body: JSON.stringify({ reason, brought }) }),
+  /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
+  recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
+  /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
+  recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
     api<{ inventory: string; row: string }>(`/api/references/tech-operations/equipment-number?${new URLSearchParams({ type })}`),
   deleteEquipment: (id: string) => api<{ id: string }>(`/api/references/equipment/${id}`, { method: "DELETE" }),
