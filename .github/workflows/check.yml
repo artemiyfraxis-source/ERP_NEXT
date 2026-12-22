@@ -188,7 +188,7 @@ jobs:
       SNAPSHOTS: ${{ github.workspace }}/db-snapshots
     steps:
       - uses: actions/checkout@v4
-      - name: PostgreSQL address (random loopback port)
+      - name: PostgreSQL address (free loopback port)
         run: |
           port=${{ job.services.postgres.ports['5432'] }}
           echo "PG_ROOT=postgresql+psycopg://erp:erp@localhost:$port" >> "$GITHUB_ENV"

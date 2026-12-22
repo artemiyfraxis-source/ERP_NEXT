@@ -1,57 +1,76 @@
-// scripts/ops/pr-gate.sh: only the PR's own (pull_request) run on its current head is the merge gate.
+// scripts/ops/pr-gate.sh: only the PR's own (pull_request) run on its current head is the merge gate, and every job of
+// that run must be SUCCESS.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { selectPrRun } from "../scripts/ops/pr-gate-run.mjs";
+import { retargetedAfter, selectPrRun } from "../scripts/ops/pr-gate-run.mjs";
 
 const SHA = "a".repeat(40);
-const run = (databaseId, event, conclusion, minute, extra = {}) => ({
-  databaseId, event, conclusion, status: conclusion ? "completed" : "in_progress", headSha: SHA, headBranch: "lane",
-  createdAt: `2026-12-22T10:${String(minute).padStart(2, "0")}:00Z`, ...extra,
+const REPO = "example-org/app";
+const PR = { sha: SHA, branch: "lane", repository: REPO };
+const at = (minute) => `2026-12-22T10:${String(minute).padStart(2, "0")}:00Z`;
+const run = (id, event, conclusion, minute, extra = {}) => ({
+  id, event, conclusion, status: conclusion ? "completed" : "in_progress", head_sha: SHA, head_branch: "lane",
+  head_repository: { full_name: REPO }, created_at: at(minute), ...extra,
 });
 const green = run(1, "pull_request", "success", 1);
 const red = run(2, "pull_request", "failure", 2);
 const skipped = run(3, "pull_request", "skipped", 3);
-const running = run(4, "pull_request", "", 4);
+const running = run(4, "pull_request", null, 4);
 const manual = run(5, "workflow_dispatch", "success", 9);
 const pushed = run(6, "push", "success", 10);
 
 test("the newest pull_request run is chosen, never a manual or push run", () => {
-  assert.equal(selectPrRun([manual, green, pushed], SHA, "lane"), green);
-  assert.equal(selectPrRun([green, red, manual], SHA, "lane"), red);
-  assert.equal(selectPrRun([running, green], SHA, "lane"), running);
-  assert.equal(selectPrRun([manual, pushed], SHA, "lane"), null);
-  assert.equal(selectPrRun([], SHA, "lane"), null);
+  assert.equal(selectPrRun([manual, green, pushed], PR), green);
+  assert.equal(selectPrRun([green, red, manual], PR), red);
+  assert.equal(selectPrRun([running, green], PR), running);
+  assert.equal(selectPrRun([manual, pushed], PR), null);
+  assert.equal(selectPrRun([], PR), null);
 });
 
-test("a run of another head or of another PR's branch does not count", () => {
-  assert.equal(selectPrRun([{ ...green, headSha: "b".repeat(40) }], SHA, "lane"), null);
-  assert.equal(selectPrRun([{ ...green, headBranch: "other" }], SHA, "lane"), null);
+test("a run of another head, another branch or another repository does not count", () => {
+  assert.equal(selectPrRun([{ ...green, head_sha: "b".repeat(40) }], PR), null);
+  assert.equal(selectPrRun([{ ...green, head_branch: "other" }], PR), null);
+  assert.equal(selectPrRun([{ ...green, head_repository: { full_name: "stranger/app" } }], PR), null);
+  assert.equal(selectPrRun([{ ...green, head_repository: null }], PR), null);
 });
 
-// The whole script with a stub `gh` (it answers as gh does after --jq). Windows: `bash` may be WSL — CI covers it.
-const gate = (runs, { draft = false } = {}) => {
+test("a run older than the last change of the PR's base is outdated", () => {
+  const change = (minute) => ({ event: "base_ref_changed", created_at: at(minute) });
+  assert.equal(retargetedAfter([change(5)], green), true);
+  assert.equal(retargetedAfter([change(0)], green), false);
+  assert.equal(retargetedAfter([{ event: "labeled", created_at: at(5) }], green), false);
+});
+
+// The whole script with a stub `gh` (it answers as gh does after --jq). On Windows only with Git Bash: a bare `bash` may
+// be WSL there.
+const gitBash = join(process.env.ProgramFiles ?? "", "Git", "bin", "bash.exe");
+const bash = process.platform !== "win32" ? "bash" : existsSync(gitBash) ? gitBash : null;
+const OK = [["success", "backend (1)"], ["success", "check"]];
+const gate = ({ runs = [green], jobs = OK, draft = false, base = "main", events = [], broken = "" }) => {
   const dir = mkdtempSync(join(tmpdir(), "pr-gate-"));
   try {
-    writeFileSync(join(dir, "runs.json"), JSON.stringify(runs));
+    writeFileSync(join(dir, "runs.json"), `${JSON.stringify(runs)}\n`);
+    writeFileSync(join(dir, "events.json"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    writeFileSync(join(dir, "jobs.tsv"), jobs.map((job) => `${job.join("\t")}\n`).join(""));
     writeFileSync(join(dir, "gh"), `#!/usr/bin/env bash
-case "$1 $2" in
-  "pr view") echo "${SHA} ${draft} OPEN lane" ;;
-  "run list") cat "$STUB_DIR/runs.json" ;;
-  "run view") case "$3" in
-    1 | 5 | 6) printf 'success\\tbackend (1)\\nsuccess\\tcheck\\n' ;;
-    2) printf 'failure\\tbackend (1)\\nfailure\\tcheck\\n' ;;
-    3) printf 'skipped\\tbackend\\nskipped\\tcheck\\n' ;;
-    4) printf 'in_progress\\tbackend (1)\\n' ;;
-  esac ;;
+dir=$(cd "$(dirname "$0")" && pwd)
+case "$*" in
+  *"${broken || "nothing breaks"}"*) echo "stub: gh failed" >&2; exit 1 ;;
+  "pr view"*) echo "${SHA} ${draft} OPEN lane ${base}" ;;
+  "repo view"*) echo "${REPO}" ;;
+  "api repos/${REPO}/actions/workflows/check.yml/runs"*) cat "$dir/runs.json" ;;
+  "api --paginate repos/${REPO}/issues/7/events"*) cat "$dir/events.json" ;;
+  "run view"*) cat "$dir/jobs.tsv" ;;
+  *) echo "stub: unexpected gh $*" >&2; exit 1 ;;
 esac
 `);
     chmodSync(join(dir, "gh"), 0o755);
-    const done = spawnSync("bash", [join(import.meta.dirname, "..", "scripts", "ops", "pr-gate.sh"), "7"], {
-      encoding: "utf8", env: { ...process.env, STUB_DIR: dir, PATH: dir + delimiter + process.env.PATH },
+    const done = spawnSync(bash, [join(import.meta.dirname, "..", "scripts", "ops", "pr-gate.sh"), "7"], {
+      encoding: "utf8", env: { ...process.env, PATH: dir + delimiter + process.env.PATH },
     });
     return { code: done.status, out: done.stdout + done.stderr };
   } finally {
@@ -59,19 +78,36 @@ esac
   }
 };
 
-test("pr-gate.sh end to end", { skip: process.platform === "win32" }, () => {
-  const expectations = [
-    ["green own run", [green], {}, 0, /^GATE: PASS — 2 jobs success on a{40}$/m],
-    ["green own run, newer manual run", [green, manual], {}, 0, /^run 1 \(pull_request\)/m],
-    ["red own run, newer green manual run", [red, manual], {}, 1, /^GATE: FAIL — run 2/m],
-    ["skipped own run, newer green manual run", [skipped, manual], {}, 1, /^GATE: FAIL — run 3/m],
-    ["older green, newest own run still going", [green, running], {}, 1, /^GATE: FAIL — run 4: in_progress/m],
-    ["only manual and push runs", [manual, pushed], {}, 1, /^GATE: FAIL — no pull_request run/m],
-    ["draft with its skipped run", [skipped], { draft: true }, 1, /^GATE: FAIL — draft/m],
-  ];
-  for (const [name, runs, options, code, line] of expectations) {
-    const result = gate(runs, options);
-    assert.equal(result.code, code, `${name}: ${result.out}`);
-    assert.match(result.out, line, name);
-  }
-});
+const CASES = [
+  ["green own run", {}, 0, /^GATE: PASS — 2 jobs success on a{40}$/m],
+  ["green own run, newer manual run", { runs: [green, manual] }, 0, /^run 1 \(pull_request\)/m],
+  ["red own run, newer green manual run", { runs: [red, manual], jobs: [["failure", "backend (1)"], ["failure", "check"]] },
+    1, /^GATE: FAIL — run 2: completed, 2 of 2/m],
+  ["skipped own run, newer green manual run", { runs: [skipped, manual], jobs: [["skipped", "backend"], ["skipped", "check"]] },
+    1, /^GATE: FAIL — run 3: completed, 2 of 2/m],
+  ["only manual and push runs", { runs: [manual, pushed] }, 1, /^GATE: FAIL — no pull_request run/m],
+  ["draft with its skipped run", { runs: [skipped], draft: true }, 1, /^GATE: FAIL — draft/m],
+  // Every job counts, not only `check`:
+  ["one skipped job beside a green check", { jobs: [["success", "backend (1)"], ["skipped", "restore-drill"], ["success", "check"]] },
+    1, /^GATE: FAIL — run 1: completed, 1 of 3 jobs not success, aggregate check success: 1$/m],
+  ["all listed jobs green, the run still going", { runs: [green, running] }, 1, /^GATE: FAIL — run 4: in_progress, 0 of 2/m],
+  ["all jobs green, no check job", { jobs: [["success", "backend (1)"], ["success", "backend (2)"]] },
+    1, /^GATE: FAIL — run 1: completed, 0 of 2 jobs not success, aggregate check success: 0$/m],
+  // Stacked PRs:
+  ["the base is not main", { base: "other-lane" }, 1, /^GATE: FAIL — the base is other-lane.*push an updated head after retargeting$/m],
+  ["retargeted to main after the green run", { events: [{ event: "base_ref_changed", created_at: at(5) }] },
+    1, /^GATE: FAIL — run 1 is older.*push an updated head after retargeting$/m],
+  ["retargeted before the green run", { events: [{ event: "base_ref_changed", created_at: at(0) }] }, 0, /^GATE: PASS/m],
+  // The script itself breaks: still one GATE line for the watcher.
+  ["gh pr view fails", { broken: "pr view" }, 1, /^GATE: FAIL — script error$/m],
+  ["gh api fails", { broken: "check.yml/runs" }, 1, /^GATE: FAIL — script error$/m],
+  ["gh run view fails", { broken: "run view" }, 1, /^GATE: FAIL — script error$/m],
+];
+for (const [name, options, code, line] of CASES) {
+  test(`pr-gate.sh: ${name}`, { skip: bash === null }, () => {
+    const result = gate(options);
+    assert.equal(result.code, code, result.out);
+    assert.match(result.out, line);
+    assert.equal(result.out.match(/^GATE: /gm).length, 1, result.out);
+  });
+}
