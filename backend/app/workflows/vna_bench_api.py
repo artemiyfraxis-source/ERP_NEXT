@@ -5070,7 +5070,8 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
     and 1,00…norm + 0,30, a СИ its adapter screen — so while connecting and tightening on the continuous sweep he
     already sees the right lines. apply_screen only, no sweep; the agent holds the sweep for the write and gives the
     operator's trigger back (2.13.6). Nothing is queued when the session is not ready or calibrated, the item is
-    refused by its plan, or that screen is already on S2VNA — the answer is the state as it is."""
+    refused by its plan, or that screen is already on S2VNA — the answer is the state as it is. A page that has missed a
+    turn of an adapter is told so (`_refuse_other_side`)."""
     with _refusals():
         kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
 

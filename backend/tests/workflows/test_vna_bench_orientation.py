@@ -443,12 +443,14 @@ def test_the_second_adapter_of_a_port_mates_the_first_one(env):  # noqa: F811
     """вилка – вилка on the cable, then «вилка – розетка»: it takes the first one by its розетка, side 2; the cable itself would
     take it by side 1."""
     calibrate(env)
-    first, second = (card(env, number, faces) for number, faces in (
+    points = profile_points(env)
+    first, second = (card(env, number, faces, data=lopsided(points)) for number, faces in (
         ("СИ.061", (port(), port())), ("СИ.062", (port(), port(male=False)))))
     item = card(env, "СИ.199", (port(male=False), port()))
-    found = shown(env, dict(kind="instrument", instrument_id=str(item), left=[
+    behind(env, 1, (lopsided(points), False), (lopsided(points), True))
+    found = measured(env, dict(kind="instrument", instrument_id=str(item), left=[
         dict(instrument_id=str(first)), dict(instrument_id=str(second))]))
-    assert found["refusal"] is None and sides(found) == [("СИ.061", False, 1, True), ("СИ.062", True, 2, False)]
+    assert sides(found) == [("СИ.061", False, 1, True), ("СИ.062", True, 2, False)] and off(env) < 1e-3
 
 
 @pytest.mark.parametrize("then", ["retry", "again"])
