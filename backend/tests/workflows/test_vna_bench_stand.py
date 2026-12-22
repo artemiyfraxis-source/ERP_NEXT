@@ -310,7 +310,7 @@ def test_two_mounted_links_per_port_parity_and_a_swap(env, monkeypatch):
     with app.state.production_uow_factory() as uow:
         row = uow.session.scalar(select(VnaSessionRow))
         result, _ = stand_api.combine(uow, row, [Face("SMA", "розетка"), None], today=env["clock"].now.date(),
-                                      top_hz=18e9, kind="adhoc")
+                                      top_hz=18e9)
     # Only the mounted links are judged here (the engine proposes the rest): СИ.051 fits, the stand still asks.
     assert result[1].needs_confirmation and [link.state for link in result[1].links] == ["kept"]
 
@@ -557,9 +557,10 @@ def test_a_permanent_port_adapter_is_refused_and_never_carried_over(env):
     assert carried is None   # it is now a permanent adapter: dropped — and an emptied stand is not carried
 
 
-def test_the_plane_of_a_kb_and_of_a_si_is_the_free_cable_end(env):
+def test_the_plane_of_the_stand_is_the_free_cable_end(env):
     """Parity run 22.12.2026: C50SMNM.2 is listed «SMA вилка – N вилка» and the snapshot keeps the default end «B» (the
-    N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too."""
+    N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too. Since
+    22.12.2026 every engine starts from it."""
     with env["sessions"]() as session:
         registry = RfRepository(session)
         registry.save(env["ids"]["cable1"], replace(registry.get(env["ids"]["cable1"]), interfaces=(port(), port("N"))))
@@ -576,11 +577,9 @@ def test_the_plane_of_a_kb_and_of_a_si_is_the_free_cable_end(env):
     assert plan_["stand"]["ports"][0]["port_face"] == "3,5 мм вилка"
     with app.state.production_uow_factory() as uow:
         row = uow.session.scalar(select(VnaSessionRow))
-        assert row.snapshot["cables"][0]["end"] == "B"
-        # Своя сборка: the snapshot's end, as its engine reads it today.
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "assembly")[0][0] == Face("3.5mm", "вилка", "штырь")
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "adhoc")[0][0] == Face("N", "вилка", "штырь")
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "instrument")[0][0] == Face("3.5mm", "вилка", "штырь")
+        assert row.snapshot["cables"][0]["end"] == "B" and row.snapshot["cables"][0]["plane"]["end"] == "A"
+        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id) == [
+            (Face("3.5mm", "вилка", "штырь"), "СИ.100"), (Face("3.5mm", "розетка", "гнездо"), "СИ.101")]
 
 
 def test_a_refusal_for_another_task_carries_no_norm_of_the_session_kb(env, monkeypatch):
@@ -794,9 +793,9 @@ def test_ports_in_a_session_without_a_stand_is_main_and_creates_no_stand(env, mo
     assert [a["number"] for a in plan(env, target)["adapters"] if a["end"] == "A"] == ["СИ.050", "СИ.041"]
 
 
-def test_planes_that_differ_judge_no_mating_without_an_item(env, monkeypatch):
-    """C50SMNM.2 «SMA вилка – N вилка», end «B»: the КБ plane is 3,5 мм вилка, the СИ / своя сборка plane is N вилка. A
-    link that mates only one of them is not judged on mating while no item is chosen."""
+def test_a_declared_link_is_judged_from_the_free_cable_end_without_an_item(env, monkeypatch):
+    """C50SMNM.2 «SMA вилка – N вилка», end «B»: every engine starts from the free 3,5 мм вилка, so with no item chosen the
+    link that sits only on the N end (it is on the VNA) is already said to be of no use."""
     with env["sessions"]() as session:
         registry = RfRepository(session)
         registry.save(env["ids"]["cable1"], replace(registry.get(env["ids"]["cable1"]), interfaces=(port(), port("N"))))
@@ -807,8 +806,9 @@ def test_planes_that_differ_judge_no_mating_without_an_item(env, monkeypatch):
                        RfDetails((port("N", male=False), port("N")), "adapter", True, "Паспорт"), thru_file=True)
     on_35 = _stand_card(env, "СИ.082", "Переход 3,5 мм розетка – розетка",
                         RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт"), thru_file=True)
-    for adapter in (on_n, on_35):
-        assert unused(declare(env, 1, [adapter]), 1) is None
+    assert unused(declare(env, 1, [on_35]), 1) is None
+    line = unused(declare(env, 1, [on_n]), 1)
+    assert line and "СИ.081" in line and "не стыкуется" in line, line
 
 
 def _two_vilka_item(env):

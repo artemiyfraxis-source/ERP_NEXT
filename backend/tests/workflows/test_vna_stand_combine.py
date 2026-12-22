@@ -120,7 +120,8 @@ def oracle(monkeypatch, pool: list[Adapter], items: list[Face], *, port_adapters
         article, row = _article(face)
         rows.append(row)
         ends.append(("A" if k == 0 else "B", article))
-    chain, refusal, _first = api._adapter_chain(SimpleNamespace(session=session), SimpleNamespace(snapshot=snapshot),
+    chain, refusal, _first = api._adapter_chain(SimpleNamespace(session=session),
+                                                SimpleNamespace(snapshot=snapshot, instrument_id=None),
                                                 ends, rows, today=TODAY, top_hz=TOP)
     back = {str(uuid5(NAMESPACE_URL, a.instrument_id)): a.number for a in pool}
     picked = {1: [], 2: []}

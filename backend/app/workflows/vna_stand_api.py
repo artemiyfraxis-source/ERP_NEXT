@@ -42,7 +42,7 @@ from app.modules.production.matings import RESOURCE_WAY
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
-from app.modules.production.vna_port_adapters import outer_interface
+from app.modules.production.vna_port_adapters import port_planes
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.shared.clock import MOSCOW, as_utc
 
@@ -330,35 +330,16 @@ def card_lines(uow, ids) -> dict[str, dict]:
     return out
 
 
-def plane_for(uow, snapshot: dict, vna_id, kind: str) -> list[tuple[Face | None, str]]:
-    """THE plane of each port (1, 2) for an item of `kind`, as the engine that judges that item reads it (review #1548
-    r3: the stand never disagrees with that engine) — the permanent port adapter's outer end, else a cable end — and its
-    inventory number; (None, …) when the registry does not describe it.
-
-    «assembly» (КБ) and «instrument» (СИ, `vna_bench_api._planes`): the cable end that does NOT mate the VNA port
-    (`vna_id`'s interface of that port); the parity run on a production copy (22.12.2026) confirmed it for the recorded КБ
-    chains: C50SMNM.2 is listed «SMA вилка – N вилка» and `open_session` writes the default end «B», the N end on the VNA.
-    «adhoc» (своя сборка): exactly the snapshot's `end`, what `_adapter_chain` and `_manual_chain` read."""
+def plane_for(uow, snapshot: dict, vna_id) -> list[tuple[Face | None, str]]:
+    """The calibration plane of ports 1 and 2 as the stand sees it — its face and the inventory number of its card; the very
+    plane every engine starts a chain from (`vna_port_adapters.port_planes`), so the stand never disagrees with the engine
+    that judges the item (review #1548 r3). (None, …) when the registry does not describe it."""
     registry = RfRepository(uow.session)
-    vna_ports = registry.get(UUID(str(vna_id))).interfaces if vna_id and kind != "adhoc" else ()
-    out = []
-    for index, cable in enumerate(((snapshot or {}).get("cables") or ())[:2]):
-        adapter = cable.get("port_adapter")
-        if adapter:
-            outer = outer_interface(registry.get(UUID(adapter["instrument_id"])))
-            out.append((face_of(outer) if outer is not None else None, adapter.get("inventory_number") or ""))
-            continue
-        interfaces = registry.get(UUID(cable["instrument_id"])).interfaces
-        position = 0 if cable.get("end") == "A" else 1
-        if len(interfaces) == 2 and len(vna_ports) > index:
-            on_vna = [mates(face_of(vna_ports[index]), face_of(one)) for one in interfaces]
-            if on_vna.count(True) == 1:
-                position = 1 - on_vna.index(True)
-        out.append((face_of(interfaces[position]) if len(interfaces) > position else None,
-                    cable.get("inventory_number") or f"кабель порта {index + 1}"))
-    while len(out) < 2:
-        out.append((None, ""))
-    return out
+    planes = port_planes(((snapshot or {}).get("cables") or ())[:2],
+                         registry.get(UUID(str(vna_id))).interfaces if vna_id else (), lambda key: registry.get(UUID(key)))
+    out = [(face_of(plane.interface) if plane.interface is not None else None, plane.number or f"кабель порта {port}")
+           for port, plane in enumerate(planes, start=1)]
+    return out + [(None, "")] * (2 - len(out))
 
 
 def _context(row, now: datetime | None) -> tuple[date, float, str]:
@@ -400,7 +381,7 @@ def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, toda
     return replace(result, links=links)
 
 
-def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float, kind: str
+def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float
             ) -> tuple[dict[int, PortResult], dict[str, Adapter]]:
     """Per port with SELECTABLE declared links (confirmed — `selectable_links`): `vna_stand.combine_port` from its plane
     to the item face (`items[0]` side А → port 1, `items[1]` side Б → port 2), and the registry records it judged. A port
@@ -412,7 +393,7 @@ def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float, k
     adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
                        model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
     out = {}
-    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id, kind), start=1):
+    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id), start=1):
         item = items[port - 1] if len(items) >= port else None
         if not declared[port] or plane is None or item is None:
             continue
@@ -437,7 +418,7 @@ def kept(result: PortResult | None, adapters: dict[str, Adapter]) -> list[LinkRe
 
 def kept_ids(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[str]]:
     """{"left": ids, "right": ids} — the fitting declared links per side, for `_adapter_chain(declared=…)`."""
-    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz, kind="adhoc")
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
     out = {}
     for port, side in ((1, "left"), (2, "right")):
         if links := kept(results.get(port), adapters):
@@ -449,7 +430,7 @@ def reaching(uow, row, items: list[Face | None], *, today: date, top_hz: float) 
     """СИ (`_fixture_suggestion`): per side the declared links when ALL of them fit (each with a characterization file
     that holds, as the measured fixtures of main) and the last one mates the item face — [{instrument_id, reversed}] as
     a fixture chain; a side whose declared links do not reach the item is absent."""
-    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz, kind="instrument")
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
     declared = selectable_links(row.snapshot)
     out = {}
     for port, side in ((1, "left"), (2, "right")):
@@ -473,17 +454,12 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
     """Per port the plain line for the screen when its declared links will not steer the measurement (review #1548):
     links «из прошлого раза» not confirmed, or a link refused by the registry, the frequency, the resource, the control,
     mating from the plane, or its file. None — the declared links are used (or there are none). In a КБ session the line
-    says what the КБ engine will do (`_assembly_line`).
-    Mating is judged only in a КБ session, from the КБ planner's plane: with no item chosen (an «ОТК — переход» session)
-    the engine that will judge is unknown, so the line names nothing an engine could contradict (review #1548 r3)."""
+    says what the КБ engine will do (`_assembly_line`). With no item chosen the links are judged from the plane alone, the
+    same for every engine."""
     stored = stored_links(row.snapshot)
     lines: dict[int, str | None] = {}
     assembly = (row.snapshot or {}).get("assembly")
-    kind = "assembly" if assembly else None
-    by_kb = plane_for(uow, row.snapshot, row.instrument_id, "assembly")
-    by_end = plane_for(uow, row.snapshot, row.instrument_id, "adhoc")
-    for port in (1, 2):
-        plane, name = by_kb[port - 1]
+    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id), start=1):
         links = stored[port]
         if not links:
             lines[port] = None
@@ -491,11 +467,6 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
         if unconfirmed(links):
             lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
                 "переходы из прошлого раза не подтверждены"))
-            continue
-        if kind is None and by_kb[port - 1][0] != by_end[port - 1][0]:
-            # No item chosen and the КБ and СИ / своя сборка planes differ: nothing an engine could contradict.
-            parts = _reasons_without_fit(row, links, adapters, top_hz, today, port)
-            lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
             continue
         if plane is None:
             lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
@@ -594,33 +565,6 @@ def _assembly_outcome(assembly: dict, links, adapters: dict[str, Adapter], port:
             "из нескольких переходов не заменяются")
 
 
-def _reasons_without_fit(row, links, adapters: dict[str, Adapter], top_hz: float, today: date,
-                         port: int) -> list[str]:
-    """«ОТК — переход» session, no item: per link only what no engine contradicts — the registry, the resource, the
-    control, the file (and the frequency when a top is known); never mating."""
-    stored = stored_links(row.snapshot)
-    sides = [PortSide(port=p, plane=None, item=None, declared=stored[p]) for p in (1, 2)]
-    registry = {}
-    for refusal in validate_declared(sides, list(adapters.values())):
-        if refusal.port == port and refusal.index is not None:
-            registry.setdefault(refusal.index, []).append(refusal.reason)
-    parts = []
-    for index, one in enumerate(links):
-        adapter = adapters.get(one.instrument_id)
-        if adapter is None:
-            parts.append("переход не найден в реестре СИ")
-            continue
-        status = link_status(adapter, top_hz, today)
-        reasons = [r.split(": ", 1)[-1] for r in registry.get(index, [])]
-        reasons += [status.frequency_text] if not status.frequency_ok else []
-        reasons += [status.resource_text] if status.resource_left == 0 else []
-        reasons += [status.control_text] if status.control_overdue else []
-        reasons += [why] if (why := _file_reason(adapter)) else []
-        if reasons:
-            parts.append(f"{adapter.number}: {'; '.join(reasons)}")
-    return parts
-
-
 def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
     """The КБ faces per side, read from its planned chain: the mate of the last planned adapter's outer end, or of the
     plane when the side has none (the КБ plan holds the faces as labels, not the connector articles — spike T4b)."""
@@ -629,7 +573,7 @@ def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
     for port, side in ((1, "left"), (2, "right")):
         chain = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
         if not chain:
-            plane = plane_for(uow, row.snapshot, row.instrument_id, "assembly")[port - 1][0]
+            plane = plane_for(uow, row.snapshot, row.instrument_id)[port - 1][0]
             out.append(mate_of(plane) if plane is not None else None)
             continue
         interfaces = registry.get(UUID(chain[-1]["instrument_id"])).interfaces
@@ -647,7 +591,7 @@ def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
     (nothing changes, and the session's old `/ports` choice does not override the stand). Other sides are absent."""
     today, _, _ = _context(row, now)
     top = float(assembly["band_mhz"][1]) * 1e6
-    results, adapters = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top, kind="assembly")
+    results, adapters = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top)
     declared = selectable_links(row.snapshot)
     out: dict[str, str | None] = {}
     for port, side in ((1, "left"), (2, "right")):

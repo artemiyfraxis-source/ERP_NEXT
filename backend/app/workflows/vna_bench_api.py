@@ -65,8 +65,8 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
-from app.modules.production.vna_port_adapters import (PortPlane, calibrated_part_hash, outer_interface, plane_record,
-                                                      port_adapter_sides, port_planes, select_port_adapters)
+from app.modules.production.vna_port_adapters import (PortPlane, calibrated_part_hash, plane_record, port_adapter_sides,
+                                                      port_planes, select_port_adapters)
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import (InstrumentFile, InstrumentFileKind, bare_number_candidates,
@@ -742,14 +742,16 @@ _COAX_TYPE = re.compile(r"^\s*(.+?)[-\s]+(male|female|plug|jack)\b", re.IGNORECA
 # an old snapshot has no such key and the plane stays at the cable end.
 
 def _plane_end(cable: dict) -> dict:
-    """{instrument_id, end} of the connector the calibration plane sits on: the port adapter's outer end, else the
-    cable's own end (old snapshots, benches without port adapters)."""
-    adapter = cable.get("port_adapter")
-    return dict(instrument_id=(adapter or cable)["instrument_id"], end=(adapter or cable)["end"])
+    """{instrument_id, end} of the connector the calibration plane sits on — whose matings the ledger counts: the session's
+    own `plane` record; a session opened before it (22.12.2026) keeps the end its calibration was booked on: the port
+    adapter's outer one, else the cable's stated one."""
+    plane = cable.get("plane") or cable.get("port_adapter") or cable
+    return dict(instrument_id=plane["instrument_id"], end=plane["end"])
 
 
 def _planes(row, details: dict) -> list[PortPlane]:
-    """The calibration plane of ports 1 and 2 (`vna_port_adapters.port_planes`). `details` — {card id: RF data}."""
+    """The calibration plane of ports 1 and 2 (`vna_port_adapters.port_planes`): what every engine of the bench starts the
+    chain of a port from. `details` — {card id: RF data}."""
     vna = details.get(row.instrument_id)
     return port_planes(row.snapshot.get("cables") or (), vna.interfaces if vna else (), lambda key: details.get(UUID(key)))
 
@@ -1072,24 +1074,17 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             return best(rest), ""
         return picked, _worn_refusal([picked, *free], over, f"свободного перехода для порта {index + 1} в реестре нет")
 
+    planes = _planes(row, details)
     for index, (side, article) in enumerate(ends[:2]):
-        cable = row.snapshot["cables"][index]
-        port_adapter = cable.get("port_adapter")
+        plane, port_adapter = planes[index], row.snapshot["cables"][index].get("port_adapter")
         item = _coax_interface(rows, article)
         port_side = "left" if index == 0 else "right"
-        if port_adapter:
-            outer = outer_interface(details.get(UUID(port_adapter["instrument_id"]), RfDetails()))
-            if outer is None:
-                return chain, (f"У постоянного перехода порта {port_adapter['inventory_number']} не описан внешний "
-                               "разъём 3,5 мм в реестре СИ — заполните его карточку"), None
-            cable_end = _face(outer)
-        else:
-            ports = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
-            position = 0 if cable["end"] == "A" else 1
-            if len(ports) <= position:
-                return chain, (f"У кабеля стенда {cable.get('inventory_number') or ''} не описан ВЧ-разъём конца {cable['end']} "
-                               "в реестре СИ — переход не определить; заполните разъёмы кабеля в его карточке"), None
-            cable_end = _face(ports[position])
+        if plane.interface is None:
+            return chain, (f"У постоянного перехода порта {plane.number} не описан внешний разъём 3,5 мм в реестре СИ — "
+                           "заполните его карточку" if port_adapter else
+                           f"У кабеля стенда {plane.number} не описан ВЧ-разъём конца {plane.end} в реестре СИ — переход не "
+                           "определить; заполните разъёмы кабеля в его карточке"), None
+        cable_end = _face(plane.interface)
         if item is None:
             return chain, (f"У разъёма {article} в БД.КОАКС не читается «Тип/Серия» (серия и пол) — переход не определить; "
                            "исправьте запись разъёма"), None
@@ -1273,25 +1268,16 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
 
     chain, warnings, ports, problem = [], [], [], None
     seen: dict[str, int] = {}
+    planes = _planes(row, details)
     for index, (side, article) in enumerate(ends[:2]):
         port, port_side = index + 1, ("left" if index == 0 else "right")
-        cable = row.snapshot["cables"][index]
-        port_adapter = cable.get("port_adapter")
-        if port_adapter:
-            outer = outer_interface(details.get(UUID(port_adapter["instrument_id"]), RfDetails()))
-            if outer is None:
-                return dict(chain=chain, problem=(f"У постоянного перехода порта {port_adapter['inventory_number']} не описан "
-                                                  "внешний разъём 3,5 мм в реестре СИ — заполните его карточку"),
-                            warnings=warnings, ports=ports)
-            face, precise, plane = _face(outer), outer.series == PRECISION, port_adapter["inventory_number"]
-        else:
-            interfaces = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
-            position = 0 if cable["end"] == "A" else 1
-            if len(interfaces) <= position:
-                return dict(chain=chain, problem=(f"У кабеля стенда {cable.get('inventory_number') or ''} не описан "
-                                                  f"ВЧ-разъём конца {cable['end']} в реестре СИ"), warnings=warnings, ports=ports)
-            face, precise = _face(interfaces[position]), interfaces[position].series == PRECISION
-            plane = cable.get("inventory_number") or f"кабель порта {port}"
+        at = planes[index]
+        if at.interface is None:
+            return dict(chain=chain, problem=(
+                f"У постоянного перехода порта {at.number} не описан внешний разъём 3,5 мм в реестре СИ — заполните его "
+                "карточку" if row.snapshot["cables"][index].get("port_adapter") else
+                f"У кабеля стенда {at.number} не описан ВЧ-разъём конца {at.end} в реестре СИ"), warnings=warnings, ports=ports)
+        face, precise, plane = _face(at.interface), at.interface.series == PRECISION, at.number or f"кабель порта {port}"
         item = _coax_interface(rows, article)
         if item is None:
             return dict(chain=chain, problem=(f"У разъёма {article} в БД.КОАКС не читается «Тип/Серия» (серия и пол) — "
