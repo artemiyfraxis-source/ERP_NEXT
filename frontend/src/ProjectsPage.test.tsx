@@ -724,10 +724,12 @@ describe("ProjectsPage", () => {
       } });
       return base(input, init);
     });
-    render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, newrequest: "edit" as const } }} />);
+    const view = render(<ProjectsPage key="list" principal={editor} />);
     fireEvent.click(await screen.findByRole("button", { name: "Создать проект из расчёта" }));
     fireEvent.change(screen.getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" } });
     fireEvent.click(screen.getByRole("button", { name: "Создать проект" }));
+    expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+    view.rerender(<ProjectsPage key="card" principal={editor} />);  // оболочка монтирует раздел заново при переходе
     expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
     const text = /Проект «708К\.4»: сборок 1, позиций 2, заявок на закупку 5, без количества пропущены: DB-9M, расходник маркиратора не закупаем: Маркировка кабеля/;
     expect(screen.getByText(text)).toBeInTheDocument();

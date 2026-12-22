@@ -21,6 +21,11 @@ import { projectsListApi, type ProjectList } from "./projectsApi";
    номер, заказчик, сборки с тиражом и состав каждой. Список — плотная таблица (UX-проход 09.12.2026, макет manager 01);
    открытая карточка и её вкладка — в адресе (`?section=projects&project=…&tab=…`): F5 и «Назад» браузера ведут туда же. */
 
+/** Итог «Создать проект из расчёта»: что заведено и какие строки не взяты. Вне компонента — оболочка при переходе к
+ *  карточке монтирует раздел заново. */
+interface CreatedSummary { project: string; note: string; bad: boolean }
+let createdSummary: CreatedSummary | null = null;
+
 export function ProjectsPage({ principal }: { principal: Principal }) {
   const canEdit = principal.permissions.projects === "edit";
   const canRequest = principal.permissions.newrequest === "edit";
@@ -31,12 +36,13 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
     window.addEventListener("popstate", listener);
     return () => window.removeEventListener("popstate", listener);
   }, []);
-  // Итог «Создать проект из расчёта» — над открывшейся карточкой: что заведено и какие строки не взяты.
-  const [created, setCreated] = useState<{ project: string; note: string; bad: boolean } | null>(null);
-  useEffect(() => { setCreated((current) => (current && current.project !== place.project ? null : current)); }, [place.project]);
+  const [created, setCreated] = useState(createdSummary);
+  const keepCreated = (next: CreatedSummary | null) => { createdSummary = next; setCreated(next); };
+  // Ушли с карточки — итог больше не нужен.
+  useEffect(() => { if (createdSummary && createdSummary.project !== place.project) { createdSummary = null; setCreated(null); } }, [place.project]);
   if (place.project) return <>
     {created?.project === place.project && <div className={created.bad ? "warning-banner" : "success-banner"} role={created.bad ? "alert" : "status"}>
-      {created.note}{" "}<button type="button" className="secondary small" onClick={() => setCreated(null)}>Скрыть</button>
+      {created.note}{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
     </div>}
     <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />
   </>;
@@ -48,12 +54,12 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
         <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => { setProjectsListTab(key); setPlace(projectsPlace()); }}>{label}</button>)}
     </div>
     {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} />
-      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} created={setCreated} />}
+      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} created={keepCreated} />}
   </>;
 }
 
 function ProjectsHub({ canEdit, canRequest, principal, created }: {
-  canEdit: boolean; canRequest: boolean; principal: Principal; created: (result: { project: string; note: string; bad: boolean }) => void;
+  canEdit: boolean; canRequest: boolean; principal: Principal; created: (result: CreatedSummary) => void;
 }) {
   const [list, setList] = useState<ProjectList | null>(null);
   const [error, setError] = useState("");
