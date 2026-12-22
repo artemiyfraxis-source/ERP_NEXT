@@ -1895,9 +1895,13 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
   const [printError, setPrintError] = useState("");
   const verdict = item.verdict;
 
+  // Этикетка: одна кнопка на карточке — в красной строке, если не напечаталась, иначе рядом с «Записано» (владелец 22.12.2026).
   const labelIds = item.label_instrument_ids?.length ? item.label_instrument_ids : item.label_instrument_id ? [item.label_instrument_id] : [];
   const labelQueued = item.label_status === "queued";
-  const labelFailed = item.label_status === "offline" || item.label_status === "failed";
+  const labelError = printError || (item.label_status === "offline" || item.label_status === "failed"
+    ? item.label_message || "Этикетка не напечатана" : "");
+  const labelButton = (text: string) => <button type="button" className="secondary" disabled={printing || busy}
+    onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : text}</button>;
 
   async function printLabel(ids: string[]) {
     setPrinting(true); setPrinted(""); setPrintError("");
@@ -1937,17 +1941,17 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
       ? <div className="vna-bench-recorded">
         <span className="tone-ok">✓ Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}{
           labelQueued ? ` · ${labelIds.length > 1 ? "этикетки напечатаны" : "этикетка напечатана"}` : ""}</span>
-        {labelIds.length > 0 && <button type="button" className="link-button" disabled={printing || busy}
-          onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : labelFailed ? "Повторить печать"
-            : labelQueued ? "Напечатать ещё раз" : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки"}</button>}
+        {item.label_status === "waiting" && !labelError && item.label_message && <span role="status">{item.label_message}</span>}
+        {labelIds.length > 0 && !labelError && labelButton(labelQueued || printed ? "Напечатать ещё раз"
+          : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки")}
       </div> : item.verdict?.final && item.target.kind === "instrument" && item.label_status !== "record_failed"
         ? <p className="machine-muted">— Ещё не записано в карточку: нажмите «Записать в карточку»</p>
         // Своя сборка не пишется ни в КБ, ни в карточку: её замер — строка журнала замеров ВАЦ (сервер `_adhoc` → журнал сеанса).
         : item.target.kind === "adhoc" && item.verdict?.final ? <p className="machine-muted">✓ Сохранено в журнале замеров ВАЦ{savedAt(item)}</p> : null}
-    {(labelFailed || item.label_status === "record_failed") && item.label_message
-      && <div className="error-banner" role="alert">{item.label_message}</div>}
+    {item.label_status === "record_failed" && item.label_message && <div className="error-banner" role="alert">{item.label_message}</div>}
+    {labelError && <div className="error-banner vna-label-failed" role="alert"><span>{labelError}</span>
+      {labelIds.length > 0 && labelButton(labelIds.length > 1 ? "Напечатать этикетки" : "Напечатать этикетку")}</div>}
     {printed && <div className="success-banner" role="status">{printed}</div>}
-    {printError && <div className="error-banner" role="alert">{printError}</div>}
   </div>;
 }
 

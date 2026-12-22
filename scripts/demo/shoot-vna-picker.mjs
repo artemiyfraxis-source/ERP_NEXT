@@ -22,8 +22,8 @@ mkdirSync(OUT, { recursive: true });
 
 const at = (time) => `2026-12-02T${time}:00+03:00`;
 const device = { pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
-  model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null,
-  acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: at("10:02") };
+  model: "Planar S50180", serial: "11110001", s2vna_ready: true, warmup_min: 95, temperatures: null,
+  acm: { model: "ACM2520", serial: "11110002" }, refusal: null, read_at: at("10:02") };
 const due = [{ kind: "weekly", due_at: at("00:00"), last_at: null, status: "ok" }];
 const state = { device, calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null }, due,
   session: { id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: at("09:50"), operator: "Артемий",
@@ -34,10 +34,10 @@ const plan = { screen_name: "ОТК — кабельная сборка", band_m
 const si = (number, serial, name, interfaces, role, series, last = null) => ({ kind: "instrument", instrument_id: number, number, name,
   serial_number: serial, interfaces_text: interfaces, last_measured_at: last, role, series });
 const targets = [
-  si("СИ.006", "N1C765", "Переход ADP1A 3,5 мм вилка – 3,5 мм розетка", "3.5mm вилка – 3.5mm розетка", "adapter", "3.5mm"),
-  si("СИ.007", "N1C766", "Переход ADP1A 3,5 мм вилка – 3,5 мм розетка", "3.5mm вилка – 3.5mm розетка", "adapter", "3.5mm", at("18:20")),
-  si("СИ.008", "N8B139", "Переход ADP3 3,5 мм розетка – 3,5 мм розетка", "3.5mm розетка – 3.5mm розетка", "adapter", "3.5mm", at("17:56")),
-  si("СИ.009", "N8B140", "Переход ADP3 3,5 мм розетка – 3,5 мм розетка", "3.5mm розетка – 3.5mm розетка", "adapter", "3.5mm", at("18:04")),
+  si("СИ.006", "N0X001", "Переход ADP1A 3,5 мм вилка – 3,5 мм розетка", "3.5mm вилка – 3.5mm розетка", "adapter", "3.5mm"),
+  si("СИ.007", "N0X002", "Переход ADP1A 3,5 мм вилка – 3,5 мм розетка", "3.5mm вилка – 3.5mm розетка", "adapter", "3.5mm", at("18:20")),
+  si("СИ.008", "N0X003", "Переход ADP3 3,5 мм розетка – 3,5 мм розетка", "3.5mm розетка – 3.5mm розетка", "adapter", "3.5mm", at("17:56")),
+  si("СИ.009", "N0X004", "Переход ADP3 3,5 мм розетка – 3,5 мм розетка", "3.5mm розетка – 3.5mm розетка", "adapter", "3.5mm", at("18:04")),
   si("СИ.014", "B-322.1", "Переход BNC розетка – BNC розетка", "BNC розетка – BNC розетка", "adapter", "BNC"),
   si("СИ.015", "B-322.2", "Переход BNC розетка – BNC розетка", "BNC розетка – BNC розетка", "adapter", "BNC"),
   si("СИ.034", "S-322.1", "Переход SMA розетка – SMA розетка", "SMA розетка – SMA розетка", "adapter", "SMA", "2026-12-01T16:06:00+03:00"),
