@@ -976,7 +976,8 @@ def _coax_strip_card(cards: Any, machine: bool = True) -> tuple[Any, dict[str, A
 
 
 def _mixed_cards() -> list[Any]:
-    """CUT_COAX+2strip as production has it: «концов А и В» in one step beside its own «для сторон А и Б»."""
+    """CUT_COAX+2strip with both letters: production's words «концов А и В» beside the bundled text's «для сторон А и Б»
+    (no template mixes them today: production keeps «для сторон А и Б» only in the sheet's raw rows)."""
     return [replace(card, steps=tuple(replace(step, text=step.text + " Проверить ступени концов А и В.") if index == 5 else step
                                       for index, step in enumerate(card.steps))) if card.code == "CUT_COAX+2strip" else card
             for card in CARDS]

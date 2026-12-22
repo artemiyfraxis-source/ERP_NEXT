@@ -125,8 +125,8 @@ def left_end_letter(text: str) -> bool:
 
 
 # What a card with the letters А/Б writes back into a shared template («Сохранить также в шаблон», review #1568 round 3).
-# The templates are mixed on main: most name the second end «В», CTRL_VSWR_coax and the coax strip «для сторон А и Б» —
-# «Б», production's CUT_COAX+2strip both. A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`)
+# The templates differ: most name the second end «В», CTRL_VSWR_coax and the bundled CUT_COAX+2strip («для сторон А и Б»)
+# — «Б»; one template may come to say both. A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`)
 # and differs from the template's own text T only where the technologist changed something: with as many end phrases as T,
 # phrase k takes the letter of phrase k; with one added or removed, a phrase still standing in its unchanged place keeps
 # its letter, and a new one is «Б» for a template that names the end «Б» itself (or a field whose T did), else «В».
