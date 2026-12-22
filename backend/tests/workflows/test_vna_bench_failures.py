@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
+from app.shared.persistence import AuditEventRow
 from tests.workflows.test_vna_bench_api import (_events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
                                                 control_heartbeat, env, matings, measure, post, production_api, session_path,
                                                 state, tokens_api)
@@ -154,6 +155,19 @@ def test_the_strip_says_to_go_on_only_where_the_server_lets(env):  # noqa: F811
     view = state(env)
     assert view["session"]["can_retry"] is True and view["session"]["failure"]["go_on"] is False
     assert measure(env, view, expect=409)["detail"]["code"] == "recovery_required"
+
+
+def test_the_strip_offers_no_measurement_before_there_is_a_calibration(env):  # noqa: F811
+    """A step of the first calibration never sent: it may be left behind, but there is nothing to measure on."""
+    post(env, "/sessions")
+    env["stub"].drive()
+    fail(env, "begin_calibration", TIMED_OUT)
+    view = state(env)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["can_retry"] is True and view["session"]["failure"]["go_on"] is False
+    assert measure(env, view, expect=409)["detail"]["code"] == "calibration_expired"
 
 
 def test_a_manual_repeat_of_an_unsent_command_runs_the_very_same_step(env):  # noqa: F811
@@ -516,6 +530,119 @@ def test_a_connection_left_behind_is_counted_whether_it_was_swept_or_not(env):  
         measure(env, state(env), other)
         env["stub"].drive()
         assert matings(env, env["ids"]["dut"]) == number * 2 and matings(env, env["ids"]["cable1"]) == 1 + 2 * number
+
+
+@pytest.mark.parametrize("then", ["again", "repeat", "stop", "close", "another item"])
+@pytest.mark.parametrize("failure", ["sweep unsent", "sweep hung"])
+def test_a_connection_of_an_item_is_counted_once(env, failure, then):  # noqa: F811
+    """Decision of 22.12.2026: one count per real mating. The strip offers «…или измерить это»: the same item is pressed again
+    without unscrewing it, or the step is repeated — one connection; stopped, closed or left for another item — still one."""
+    view = calibrate(env)
+    fail(env, "capture", *{"sweep unsent": (NOT_SENT, 3), "sweep hung": (HUNG, 1)}[failure])
+    measure(env, view)
+    env["stub"].drive()
+    heal(env)
+    view, item, cable = state(env), env["ids"]["dut"], env["ids"]["cable1"]
+    assert view["session"]["state"] == "recovery_required" and matings(env, item) == 0 and matings(env, cable) == 1   # the ACM
+    version = {"version": view["session"]["version"]}
+    if then == "again":
+        measure(env, view)
+    elif then == "repeat":
+        post(env, session_path(view, "/retry"), version)
+    elif then == "another item":
+        measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+    else:
+        post(env, session_path(view, {"stop": "/abort", "close": "/close"}[then]), {**version, **(
+            {"drop_calibration": True} if then == "stop" else {})})
+    env["stub"].drive()
+    if then in ("again", "repeat"):
+        assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert matings(env, item) == 2   # both its sides, once
+    assert matings(env, cable) == 1 + (2 if then == "another item" else 1)
+
+
+def test_an_attempt_after_an_attempt_is_still_one_connection(env):  # noqa: F811
+    """Hung, repeated, hung again, pressed again, unsent, repeated, measured: nobody has touched the item."""
+    view = calibrate(env)
+    for error, times, then in ((HUNG, 1, "/retry"), (HUNG, 1, "again"), (NOT_SENT, 3, "/retry")):
+        if view["session"]["state"] == "ready":
+            measure(env, view)
+        fail(env, "capture", error, times=times)
+        env["stub"].drive()
+        heal(env)
+        view = state(env)
+        assert view["session"]["state"] == "recovery_required"
+        if then == "again":
+            measure(env, view)
+        else:
+            post(env, session_path(view, then), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert matings(env, env["ids"]["dut"]) == 2 and matings(env, env["ids"]["cable1"]) == 1 + 1
+
+
+def test_the_same_item_through_another_fixture_is_another_connection(env):  # noqa: F811
+    """Never sent, then measured again with a fixture put on the port: the first connection was real all the same."""
+    from tests.workflows.test_vna_fixture_chain import card, network, port, profile_points
+    view = calibrate(env)
+    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fail(env, "capture", NOT_SENT, times=3)
+    measure(env, view)
+    env["stub"].drive()
+    heal(env)
+    measure(env, state(env), {**dut(env), "right": [dict(instrument_id=str(fixture))]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+    assert matings(env, env["ids"]["dut"]) == 2 + 2 and matings(env, fixture) == 2
+
+
+def test_a_sweep_closed_without_restoring_counts_its_connection(env):  # noqa: F811
+    """«Закрыть без восстановления» straight after a hung sweep, without a stop before it."""
+    view = calibrate(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/release-unrestored"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 2
+
+
+def test_a_sweep_stopped_while_it_waits_to_go_out_again_counts_its_connection(env):  # noqa: F811
+    """The agent had taken it and got no answer from ERP; the second copy is queued when «Прервать» is pressed."""
+    view = calibrate(env)
+    measure(env, view)
+    stub = env["stub"]
+    while (command := stub.poll())["op"] != "capture":
+        assert stub.send(command).status_code == 200
+    assert stub.send(command, dict(session_id=command["session_id"], expected_version=command["expected_version"],
+                                   expected_step=command["expected_step"], error=TIMED_OUT)).status_code == 200
+    view = state(env)
+    assert view["session"]["command"]["state"] == "queued" and matings(env, env["ids"]["dut"]) == 0
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    stub.drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 2
+
+
+def test_a_stop_goes_through_when_the_counter_fails_and_the_audit_names_what_to_enter(env, monkeypatch):  # noqa: F811
+    view = calibrate(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, view)
+    env["stub"].drive()
+    heal(env)
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("счётчик сочленений недоступен")
+    monkeypatch.setattr("app.workflows.vna_bench_api.record_batch", broken)
+    view = state(env)
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    env["stub"].drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 0
+    with env["sessions"]() as session:
+        event = session.scalar(select(AuditEventRow).where(AuditEventRow.event_type == "production.vna_bench_matings_not_counted"))
+        assert event.details["session_id"] == view["session"]["id"] and "недоступен" in event.details["error"]
+        assert {(m["instrument_id"], m["end"], m["delta"]) for m in event.details["matings"]} >= {
+            (str(env["ids"]["dut"]), "A", 1), (str(env["ids"]["dut"]), "B", 1)}
 
 
 def test_a_sweep_stopped_by_the_operator_counts_its_connection_once(env):  # noqa: F811

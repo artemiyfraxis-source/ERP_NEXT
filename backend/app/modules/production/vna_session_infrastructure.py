@@ -588,14 +588,6 @@ class VnaSessionRepository:
             count += 1
         return count
 
-    def step_command(self, row) -> VnaCommandRow | None:
-        """The newest command of the very step the session stands on — a stop sent since then is not it."""
-        if row.step >= len(row.steps):
-            return None
-        return self.session.scalar(select(VnaCommandRow).where(
-            VnaCommandRow.session_id == row.id, VnaCommandRow.expected_step == row.step, VnaCommandRow.op == row.steps[row.step]["op"])
-            .order_by(VnaCommandRow.expected_version.desc()).limit(1))
-
     def leave(self, row, now, *, error: str = "", instead: list | None = None, own_version: bool = True):
         """Bench: the failed step is over and stays in the history with its mark (`bench.last_screen_hash`); its unsent rest
         is dropped. The session is ready again — the calibration as it was — or goes on with `instead`.
