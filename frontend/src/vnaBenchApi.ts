@@ -177,6 +177,9 @@ export interface VnaBenchPlan {
   grid_step_mhz?: number | null;
   /** Парный переход: чем можно дополнить выбранный переход (чужая серия стыкуется с его стороной); нет — выбора нет. */
   pair_choices?: VnaPairChoice[] | null;
+  /** СИ: как каждая сторона встаёт на свой порт. Только в ответе «план», в замер не пишется; ключа нет — сервер старый или отказал
+   *  раньше этой проверки. */
+  stand?: VnaItemStand | null;
   /** Серия чужого разъёма пары («BNC») — для строки «меры серии … ещё не закуплены»; без неё — «этой серии». */
   pair_series?: string | null;
   /** СИ без выбранной цепочки (владелец 04.12.2026): подбор переходов по разъёмам — выбор плана по сторонам и что ещё
@@ -192,6 +195,10 @@ export interface VnaBenchFixtureSuggestion {
   choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
 }
 
+/** Сторона СИ (или половины пары) против того, чем кончается порт. `fits`: false — не собрать, `reason` говорит почему и чем закрыть;
+ *  null — у карточки не указан разъём: это предупреждение, а не отказ. `adapters` — что закроет место, снятые первыми. */
+export interface VnaItemPort { port: number; item_face: string | null; port_face: string | null; on_port: string; fits: boolean | null; reason: string; adapters: VnaBenchFixtureChoice[] }
+export interface VnaItemStand { can_build: boolean | null; reason: string; ports: VnaItemPort[] }
 /** Парный переход реестра; частота, ресурс и контроль — как у звена стенда, старый сервер их не присылает. */
 export interface VnaPairChoice extends VnaBenchAdapterChoice { f_max_ghz?: number | null; resource_used?: number | null; resource_limit?: number | null; control_due?: string | null }
 export interface VnaBenchAdapterChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }

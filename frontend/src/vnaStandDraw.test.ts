@@ -49,3 +49,9 @@ describe("columns", () => {
     expect(schemeColumns(0, 13, 3, 3).fold).toBe(0);   // not laid out yet
   });
 });
+
+it("the registry writes «3.5mm», the screen «3,5 мм»; 2,92 мм mates with SMA too", () => {
+  expect(parseFace("3.5mm вилка")).toEqual({ series: "3,5 мм", male: true, angled: false });
+  expect(mates(parseFace("2.92mm розетка"), parseFace("SMA вилка"))).toBe(true);
+  expect(parseFace("RP-SMA вилка")?.series).toBe("RP-SMA");
+});

@@ -169,6 +169,7 @@
 .vb .vb-scheme .act button:hover:not(:disabled) { background: var(--bg-teal-7); }
 .vb-scheme .adds { z-index: 2; align-self: end; display: flex; justify-content: space-between; gap: 4px; padding: 0 calc(var(--gap) * .4) calc(var(--foot) - 2px); }
 .vb .vb-scheme .add { min-height: 44px; min-width: 44px; padding: 0 calc(var(--gap) * .5); white-space: nowrap; border: 1px dashed var(--chip-box); border-radius: 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; }
+.vb .vb-scheme .add[data-wanted] { border: 2px dashed var(--warn-border); background: var(--warn-soft); }
 .vb .vb-scheme .choice { z-index: 2; align-self: center; justify-self: end; margin: 0; padding: 3px; flex-wrap: nowrap; } .vb .vb-scheme .choice[data-port="2"] { justify-self: start; } .vb .vb-scheme .choice-label { align-self: center; }
 .vb-scheme .taken-off { opacity: .45; }
 .vb .vb-scheme .choice button:disabled { opacity: 1; color: var(--disabled-fg); } .vb .vb-scheme .choice button.on:disabled { color: var(--foreground); }

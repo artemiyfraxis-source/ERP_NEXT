@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
+import { ITEM_STAND } from "./vnaItemStand.fixture";
 import type { BenchAction } from "./vnaBenchWorkflow";
 import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget, VnaStandLink } from "./vnaBenchApi";
 
@@ -147,7 +148,7 @@ it("a СИ is offered its suggestion with the orientation, an own assembly the o
   const choice = { instrument_id: "f1", number: "СИ.041", name: "n", text: "t", reversed: true, measured: true };
   const chain = chainOf(withStand([]), { target: si, itemTitle: "x", plan: { refusal: null } as VnaBenchPlan,
     suggested: { ids: new Set(), choices: { left: [choice, { ...choice, instrument_id: "f2", number: "СИ.043", measured: false }], right: [] } } });
-  expect(chain.candidates(1, 0)?.map((one) => [one.number, one.reversed, one.note])).toEqual([["СИ.041", true, "снят — поправка учтётся"], ["СИ.043", true, "померить сначала"]]);
+  expect(chain.candidates(1, 0)?.map((one) => [one.number, one.reversed, one.note])).toEqual([["СИ.041", true, "снят — поправка учтётся"], ["СИ.043", true, "нужен замер"]]);
   expect(chain.views![0].proposal).toEqual([{ instrument_id: "f1", reversed: true, source: "proposed-confirmed" }]);
   const option = (id: string, number: string, usable = true) => ({ instrument_id: id, number, name: "n", text: "t", serial_number: null, characterized: usable, usable, fits: true });
   const own: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100 };
@@ -298,5 +299,46 @@ describe("pair of a СИ with a face of another series", () => {
   it("a refused pair says why on the partner; a СИ with SMA on both ends has no pair", () => {
     expect(build({ target: { ...target, pair_with: "m" }, plan: { ...pairPlan, refusal: { code: "pair_invalid", message: "Не свинчиваются" } } })).toMatchObject({ gap: false, fault: "Не свинчиваются" });
     expect(build({ plan: { ...pairPlan, pair_series: undefined, pair_choices: undefined } })).toBeNull();
+  });
+});
+
+describe("the server says how a СИ meets its ports (`plan.stand`)", () => {
+  const known = (raw: unknown) => raw as VnaBenchPlan, item = (raw: unknown) => ({ number: "ВО.311", name: "Переход", serial_number: null, ...(raw as object) }) as unknown as VnaBenchTarget;
+  const chainFor = (target: unknown, plan: unknown, two: VnaStandLink[] = []) => { const at = withStand([link("ff", "СИ.008")], two);
+    return buildStandChain({ state: at, session: at.session, target: item(target), itemTitle: "x", plan: known(plan), fixtures: null, suggested: null }); };
+  const lampFor = (target: unknown, plan: unknown) => { const at = withStand([link("ff", "СИ.008")]), chain = chainFor(target, plan);
+    return deriveStandStatus({ state: at, session: at.session!, target: item(target), plan: known(plan), item: null, action: { kind: "measure", label: "Измерить", reason: "" } as BenchAction, running: false, block: chain.block, todo: null, pair: chain.pair } as StatusInput); };
+
+  it("no fitting adapter is measured: a pair is needed, in the server's words; the choice for the port marks what has no file", () => {
+    const { target, plan } = ITEM_STAND.owner, chain = chainFor(target, plan);
+    expect(chain.pair).toMatchObject({ gap: true, side: 2, face: { series: "TNC", male: true }, text: plan.refusal!.message, refused: plan.stand.ports[1].reason });
+    expect(chain.wanted).toEqual([]);   // the place of the pair says it
+    expect(chain.candidates(2, 0)?.map((one) => [one.number, one.note, one.reversed])).toEqual([["ВО.041", "нужен замер", true], ["ВО.042", "нужен замер", true]]);
+    expect(lampFor(target, plan)).toEqual({ tone: "warn", text: "Нужна пара", detail: plan.refusal!.message });
+  });
+  it("the pair is chosen: both halves fit, nothing is wanted", () => {
+    const { paired, planPaired } = ITEM_STAND.owner, chain = chainFor(paired, planPaired);
+    expect(chain.pair).toMatchObject({ gap: false, fault: "", partner: { number: "ВО.041", fMax: 11, used: 0, limit: 500, due: null } });
+    expect(chain.wanted).toEqual([]);
+    expect(lampFor(paired, planPaired).text).toBe("Готов к замеру");
+  });
+  it("a measured adapter closes the side: it is put on the port, first in the list; the pair stays possible", () => {
+    const { target, plan } = ITEM_STAND.measured, chain = chainFor(target, plan);
+    expect(chain.pair).toMatchObject({ gap: false });
+    expect(chain.wanted).toEqual([2]);
+    expect(chain.candidates(2, 0)?.map((one) => [one.number, one.note])).toEqual([["ВО.042", "снят — поправка учтётся"], ["ВО.041", "нужен замер"]]);
+    expect(lampFor(target, plan)).toEqual({ tone: "warn", text: "Нет перехода", detail: plan.refusal!.message });
+  });
+  it("a wrong adapter stands on the side: its refusal and what fits after it", () => {
+    const { target, plan } = ITEM_STAND.wrong, chain = chainFor(target, plan, [link(target.right[0].instrument_id, "ВО.048")]);
+    expect(chain.pair).toMatchObject({ gap: false });
+    expect(chain.candidates(2, 1)?.map((one) => one.number)).toEqual(["ВО.041", "ВО.042"]);
+    expect(lampFor(target, plan)).toEqual({ tone: "danger", text: "Замер невозможен", detail: `${plan.refusal!.message}. ${plan.stand.reason}` });
+  });
+  it("a connector nobody stated is a warning, never a refusal", () => {
+    const { target, plan } = ITEM_STAND.unknown, chain = chainFor(target, plan);
+    expect(chain.warnings).toEqual(plan.stand.ports.map((one) => one.reason));
+    expect([chain.pair, chain.wanted]).toEqual([null, []]);
+    expect(lampFor(target, plan).text).toBe("Готов к замеру");
   });
 });

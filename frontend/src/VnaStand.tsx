@@ -93,7 +93,7 @@ function Resource({ row, wide }: { row: StandRow; wide: boolean }) {
 /** Открытое окно: переход на порту (`row`) или место для нового. */
 interface Pick { port: 1 | 2; index: number; row: StandRow | null; replacing: boolean }
 
-export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair }: {
+export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair, adding = null, onAdding }: {
   chain: StandChain;
   /** Управляет ли этот человек стендом: без права кнопок нет. */
   editable?: boolean;
@@ -111,6 +111,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   adapters?: StandPortChoice | null; onAdapter?: (port: 1 | 2, off: boolean) => void;
   /** Окно выбора парного перехода открывают с места на схеме и с пульта; `onPair(null)` — без пары. */
   pairOpen?: boolean; onPairOpen?: (open: boolean) => void; onPair?: (id: string | null) => void;
+  /** Пульт просит поставить переход на этот порт: открывается то же окно, что с кнопки «+» на схеме. */
+  adding?: 1 | 2 | null; onAdding?: (port: null) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, row: 13, nut: 22, draw: 46 });
@@ -126,6 +128,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   }, []);
   const [pick, setPick] = useState<Pick | null>(null);
   const [parts, setParts] = useState(false);
+  const { views } = chain;
+  useEffect(() => { if (!adding) return; if (views) setPick({ port: adding, index: views[adding - 1].links.length, row: null, replacing: false }); onAdding?.(null); }, [adding]);
   const calibrated = chain.stage === "calibrated";
   const one = calibrated ? chain.drawn[1] : [], two = calibrated ? chain.drawn[2] : [];
   const pair = calibrated ? chain.pair : null;
@@ -195,14 +199,14 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
-      onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > 12.1 * size.row ? pair ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
+    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+      onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > 12.1 * size.row ? pair || chain.wanted.length ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
-  const lines = (chain.views ?? []).flatMap((view) => [
+  const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
     ...(view.line ? [`Порт ${view.port}. ${view.line.charAt(0).toUpperCase()}${view.line.slice(1)}`] : []),
     // Причину, которой нет ни в строке сервера, ни в данных перехода, экран говорит отдельно.
     ...view.rows.flatMap((row) => row.reasons.filter((reason) => (reason.row === "other" || reason.row === "frequency") && !view.line.includes(reason.text) && !chain.block?.cause.includes(reason.text)).map((reason) => `${row.number} на порту ${row.port}: ${reason.text}`)),
-    ...view.rows.filter((row) => row.warning).map((row) => `${row.number} на порту ${row.port}: ${row.warning}`)]);
+    ...view.rows.filter((row) => row.warning).map((row) => `${row.number} на порту ${row.port}: ${row.warning}`)])];
   const item = chain.item;
   const roomy = rest > 140 * size.row / 13 + size.nut * 0.6 + 6;   // обе стороны изделия в одну строку
   const marks: [string, string] = item?.kind === "instrument" ? flipped ? ["2", "1"] : ["1", "2"] : ["А", "Б"];

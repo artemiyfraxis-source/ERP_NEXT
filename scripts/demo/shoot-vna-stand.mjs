@@ -90,13 +90,23 @@ const siDone = (extra) => ({ ...done, target: si, plan: siPlan, recorded_to: "к
 const tnc = { kind: "instrument", instrument_id: "si-tnc", number: "ВО.935", name: "Переход коаксиальный SMA вилка – TNC вилка", serial_number: "TST-935" };
 const mate = (number) => ({ instrument_id: number, number, name: "Переход коаксиальный", article: "TNC-SMA-FM", serial_number: `TST-${number.slice(-3)}`, grn: `FRX.26.900${number.slice(-3)}`, text: "TNC розетка – SMA вилка" });
 const pairPlan = { ...plan(undefined, { band_mhz: [1, 11000], norm_vswr: 1.15, norm_source: "паспорт изготовителя", connection_hint: "Пара ВО.935 (SMA→TNC) + ВО.972 (TNC→SMA), свинчена по TNC" }), pair_series: "TNC", pair_choices: [mate("ВО.972"), mate("ВО.973")] };
-const pairSaid = "Сторона 2 (TNC вилка) не подключится к порту 2: там 3,5 мм розетка перехода ВО.915. Подойдут парные ВО.972 и ВО.973";
+// как отвечает сервер #1598: `plan.stand` — чем сторона встаёт на порт и что закроет место
+const closing = (number, measured) => ({ ...mate(number), text: "SMA вилка – TNC розетка", reversed: true, measured });
+const side = (port, item_face, on_port, port_face, fits, reason = "", adapters = []) => ({ port, item_face, port_face, on_port, fits, reason, adapters });
+const itemStand = (reason, adapters) => ({ can_build: false, reason, ports: [side(1, "SMA вилка", "ВО.914", "3,5 мм розетка", true), side(2, "TNC вилка", "ВО.915", "3,5 мм розетка", false, reason, adapters)] });
+const refusedSide = (reason, adapters) => ({ ...pairPlan, norm_vswr: 1.15, traces: [], stand: itemStand(reason, adapters), refusal: { code: "no_adapter", message: reason, problems: [{ instrument_id: null, port: 2, code: "no_adapter", text: reason }] } });
+const pairSaid = "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.915, 3,5 мм розетка) — подходит переход SMA вилка – TNC розетка (ВО.972, ВО.973), но файла замера у него нет: измерьте изделие в паре с ним";
+const sideSaid = "Сторона 2 изделия (TNC вилка) не стыкуется с портом 2 (ВО.915, 3,5 мм розетка) — поставьте переход SMA вилка – TNC розетка (ВО.973)";
+const unknown = [1, 2].map((port) => `Сторона ${port} изделия: тип разъёма не указан — проверьте сами, что он стыкуется`);
 const FACES = { "si-tnc": [["SMA", "вилка"], ["TNC", "вилка"]], "si-935": [["3,5 мм", "вилка"], ["3,5 мм", "вилка"]] };
 const scenes = {
   "pair-none": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan },
   pair: { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
   "pair-facts": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, pair_choices: pairPlan.pair_choices.map((one) => ({ ...one, f_max_ghz: 11, resource_used: 64, resource_limit: 500, control_due: "2027-06-11" })) }, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
-  "pair-refusal": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, norm_vswr: 1.15, refusal: { code: "no_adapter", message: pairSaid, problems: [{ instrument_id: null, port: 2, code: "no_adapter", text: pairSaid }] } } },
+  "pair-refusal": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(pairSaid, [closing("ВО.972", false), closing("ВО.973", false)]) },
+  "side-adapter": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(sideSaid, [closing("ВО.973", true), closing("ВО.972", false)]) },
+  "side-window": { state: { session: session(), stand: both }, scan: tnc, plan: refusedSide(sideSaid, [closing("ВО.973", true), closing("ВО.972", false)]), click: ".vb-keys button.primary" },
+  "side-unknown": { state: { session: session(), stand: both }, scan: { ...si, instrument_id: "si-bare", name: "Переход коаксиальный" }, plan: { ...siPlan, adapter_note: unknown.join("; "), stand: { can_build: null, reason: "", ports: [side(1, null, "ВО.914", "3,5 мм розетка", null, unknown[0]), side(2, null, "ВО.915", "3,5 мм розетка", null, unknown[1])] } } },
   "pair-window": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход" },
   result: { state: { session: withEarlier({ items: [...earlier, done] }), stand: both }, plan: usual, count: 3 },
   ready: { state: { session: withEarlier(), stand: both }, scan: kb, plan: usual },

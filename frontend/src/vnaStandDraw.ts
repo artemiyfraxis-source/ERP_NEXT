@@ -4,9 +4,14 @@
 /** Конец детали: серия как её видит человек, вилка или розетка, угловой. */
 export interface Face { series: string; male: boolean; angled: boolean }
 
+/** Серия словами человека: в реестре «3.5mm», на экране «3,5 мм» (то же, что `series_text` сервера). */
+const seriesText = (series: string): string => {
+  const plain = series.toUpperCase().replace(",", ".").replace("ММ", "MM").replace(/\s/gu, "");
+  return plain === "3.5MM" ? "3,5 мм" : plain === "2.92MM" ? "2,92 мм" : series;
+};
 export function parseFace(text: string | null | undefined): Face | null {
   const match = /^(.+?)\s+(вилка|розетка)(.*)$/u.exec((text ?? "").trim());
-  return match ? { series: match[1], male: match[2] === "вилка", angled: /углов/u.test(match[3]) } : null;
+  return match ? { series: seriesText(match[1]), male: match[2] === "вилка", angled: /углов/u.test(match[3]) } : null;
 }
 /** Два конца по порядку реестра (сторона 1, сторона 2); не читаются — null. */
 export function parseFaces(text: string | null | undefined, faces?: string[] | null): [Face, Face] | null {
@@ -16,8 +21,8 @@ export function parseFaces(text: string | null | undefined, faces?: string[] | n
   return one && two ? [one, two] : null;
 }
 
-/** 3,5 мм и SMA стыкуются между собой (то же правило, что у сервера: `mating_key`). */
-const matingKey = (series: string): string => /^(3,5 мм|SMA)$/u.test(series) ? "SMA" : series;
+/** SMA, 3,5 мм и 2,92 мм стыкуются между собой (то же правило, что у сервера: `mating_key`). */
+const matingKey = (series: string): string => /^(3,5 мм|2,92 мм|SMA)$/u.test(series) ? "SMA" : series;
 /** Конец серии портов ВАЦ (SMA / 3,5 мм): остальные серии подключают через переход или в паре. */
 export const isPortSeries = (face: Face | null | undefined): boolean => Boolean(face && matingKey(face.series) === "SMA");
 export const mates = (a: Face | null | undefined, b: Face | null | undefined): boolean =>

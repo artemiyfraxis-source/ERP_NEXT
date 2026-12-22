@@ -1,12 +1,12 @@
 import type { ProductionInstrument } from "./api";
 import { formatDayMonth, formatNumber } from "./format";
 import { formatServerClock, serverDay, viewerDay } from "./serverTime";
-import { type Face, isPortSeries, mates, parseFaces, placeFixed, placeLink } from "./vnaStandDraw";
+import { type Face, isPortSeries, mates, parseFace, parseFaces, placeFixed, placeLink } from "./vnaStandDraw";
 import { verdictBig } from "./vswrLegacyBorder";
 import {
   fixtureChain, refusalText,
   type VnaBenchCablePart, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan,
-  type VnaBenchSession, type VnaBenchState, type VnaPortAdapterChoice, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
+  type VnaBenchSession, type VnaBenchState, type VnaItemPort, type VnaPortAdapterChoice, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
 } from "./vnaBenchApi";
 import type { BenchAction } from "./vnaBenchWorkflow";
 
@@ -69,6 +69,10 @@ export interface StandChain {
   /** Сеанса нет · калибровки нет (на портах АКМ, снимаемых переходов в тракте нет) · калибровка действует. */
   /** Парный переход СИ с концом чужой серии; null — не нужен. */
   pair: StandPair | null;
+  /** Порты, на которых стороне СИ не хватает перехода (сказал сервер). */
+  wanted: (1 | 2)[];
+  /** Разъём в карточке не указан — слова сервера; замеру не мешает. */
+  warnings: string[];
   stage: "closed" | "uncalibrated" | "calibrated";
   /** Стенд собран на один порт: порт 2 свободен. */
   onePort: boolean;
@@ -262,29 +266,37 @@ const linkReasons = (link: VnaStandLink): StandReason[] => {
 };
 
 /** Парный переход измеряемого СИ; null — оба конца СИ подключаются к портам сами. */
-function pairOf(input: StandInput, ports: readonly StandPort[], rows: Record<1 | 2, StandRow[]>, drawnOf: (port: 1 | 2) => StandRow[], nameOf: (id: string) => StandPart): StandPair | null {
+function pairOf(input: StandInput, ports: readonly StandPort[], rows: Record<1 | 2, StandRow[]>, drawnOf: (port: 1 | 2) => StandRow[], nameOf: (id: string) => StandPart, portOf: (port: 1 | 2) => VnaItemPort | null): StandPair | null {
   const { target, plan } = input;
   if (target?.kind !== "instrument" || !plan || !(plan.pair_series || plan.pair_choices?.length || target.pair_with)) return null;
   const choices = (plan.pair_choices ?? []).map((one): StandMate => ({ fMax: one.f_max_ghz, used: one.resource_used, limit: one.resource_limit, due: one.control_due, id: one.instrument_id, number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn }));
   const chosen: StandMate | null = target.pair_with ? choices.find((one) => one.id === target.pair_with) ?? { id: target.pair_with, ...nameOf(target.pair_with), ...(target.pair_number ? { number: target.pair_number } : {}) } : null;
-  const at = input.itemFaces?.findIndex((one) => !isPortSeries(one)) ?? -1, face = at < 0 ? null : input.itemFaces![at];
+  const said1 = parseFace(portOf(1)?.item_face), said2 = parseFace(portOf(2)?.item_face);
+  const own = !chosen && said1 && said2 ? [said1, said2] : input.itemFaces ?? null;   // концы СИ: из ответа плана, иначе из карточки
+  const at = own?.findIndex((one) => !isPortSeries(one)) ?? -1, face = at < 0 ? null : own![at];
   const side: 1 | 2 = !chosen && at === 0 ? 1 : 2, series = plan.pair_series || face?.series || "";
   // Чем заканчивается порт: последний стоящий переход, без переходов — плоскость калибровки.
   const fixed = placeFixed(parseFaces(ports[side - 1].cables[0]?.text), parseFaces(ports[side - 1].permanent[0]?.text));
   const plane = ports[side - 1].permanent.length ? fixed.adapter.outer : fixed.cable.outer;
   const endOf = (list: StandRow[]): Face | null => list.reduce<Face | null>((before, row) => placeLink(row.faces, before, side, Boolean(row.reversed)).outer, plane);
   const fits = (list: StandRow[]) => face ? mates(face, endOf(list)) : list.some((row) => row.faces?.some((one) => one.series === series));
-  const gap = !chosen && !fits(drawnOf(side)) && !fits(rows[side].filter((row) => row.index === null));
-  const code = plan.refusal?.code, said = plan.refusal ? refusalText(plan.refusal) : "";
+  const code = plan.refusal?.code, met = portOf(side);
+  // Сервер сказал: переход с замером есть — ставят его, пара не нужна; другой отказ (порядок, файл, частота) говорит за себя.
+  const gap = !chosen && (!code || code === "no_adapter") && (met ? met.fits === false && !met.adapters.some((one) => one.measured) && choices.length > 0
+    : !fits(drawnOf(side)) && !fits(rows[side].filter((row) => row.index === null)));
+  const said = plan.refusal ? refusalText(plan.refusal) : "";
   const other = face ? `${series} ${face.male ? "розетка" : "вилка"}` : `разъём ${series}`;
-  return { series, side, face, choices, gap, refused: gap && code === "no_adapter" ? said : "", fault: chosen && code === "pair_invalid" ? said : "",
+  return { series, side, face, choices, gap, refused: gap ? met?.reason || (code === "no_adapter" ? said : "") : "", fault: chosen && code === "pair_invalid" ? said : "",
     partner: chosen && { ...chosen, faces: parseFaces(chosen.text) },
-    text: !gap ? "" : code === "no_adapter" ? said : `${face ? `Сторона ${at + 1} у ${target.number} — ${series} ${face.male ? "вилка" : "розетка"}` : `У ${target.number} один конец — ${series}`}, к порту ${face ? "она" : "он"} не подключится. Мерить нужно в паре с переходом, у которого ${other} и SMA.${choices.length ? "" : " В реестре такого перехода нет."}` };
+    text: !gap ? "" : code === "no_adapter" ? said : met?.reason ? met.reason : `${face ? `Сторона ${at + 1} у ${target.number} — ${series} ${face.male ? "вилка" : "розетка"}` : `У ${target.number} один конец — ${series}`}, к порту ${face ? "она" : "он"} не подключится. Мерить нужно в паре с переходом, у которого ${other} и SMA.${choices.length ? "" : " В реестре такого перехода нет."}` };
 }
 
 /** Что стоит на портах и через что пойдёт замер: стоящее — из `state.stand`, цепочка замера — из плана. */
 export function buildStandChain(input: StandInput): StandChain {
   const { state, session, target, plan, fixtures, suggested } = input;
+  // Стыкуется ли СИ с портами, решает сервер; без ключа `stand` (старый сервер, отказ раньше проверки) — свой расчёт ниже.
+  const meets = target?.kind === "instrument" ? plan?.stand ?? null : null;
+  const portOf = (port: 1 | 2): VnaItemPort | null => meets?.ports.find((entry) => entry.port === port) ?? null;
   const base = standPorts(state, session);
   const instrument = target?.kind === "instrument";
   const choices = [...(suggested?.choices.left ?? []), ...(suggested?.choices.right ?? [])];
@@ -357,8 +369,11 @@ export function buildStandChain(input: StandInput): StandChain {
       number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn, note, reversed, standing: placeOf(one.instrument_id) });
     const single = index === 0 && before.length <= 1;   // КБ и СИ сервер подбирает по одному переходу на порт
     if (instrument) {
+      // Место после стоящего на порту: чем его закрыть, сервер назвал сам (снятые первыми).
+      const closing = !replacing && index === before.length ? portOf(port)?.adapters ?? [] : [];
+      if (closing.length) return closing.map((one) => view(one, one.measured ? "снят — поправка учтётся" : "нужен замер", one.reversed));
       const options = suggested?.choices[port === 1 ? "left" : "right"] ?? [];
-      return single && options.length ? options.map((one) => view(one, one.measured ? "снят — поправка учтётся" : "померить сначала", one.reversed)) : null;
+      return single && options.length ? options.map((one) => view(one, one.measured ? "снят — поправка учтётся" : "нужен замер", one.reversed)) : null;
     }
     const walked = plan.chain?.ports.find((entry) => entry.port === port);
     if (walked) {
@@ -376,8 +391,10 @@ export function buildStandChain(input: StandInput): StandChain {
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
       serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null } : {}),
   } : null;
-  const pair = pairOf(input, base.ports, { 1: both[0].rows, 2: both[1].rows }, drawnOf, nameOf);
-  return { source: base.source, pair, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
+  const pair = pairOf(input, base.ports, { 1: both[0].rows, 2: both[1].rows }, drawnOf, nameOf, portOf);
+  const wanted = ([1, 2] as const).filter((port) => portOf(port)?.fits === false && !(pair?.gap && pair.side === port));
+  const warnings = ([1, 2] as const).flatMap((port) => { const one = portOf(port); return one && one.fits === null && one.reason ? [one.reason] : []; });
+  return { source: base.source, pair, wanted, warnings, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
 }
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
@@ -454,7 +471,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (input.pair?.gap && !item?.verdict?.final) return { tone: "warn", text: "Нужна пара", detail: input.pair.text };
   if (plan?.refusal) {
     // Незаполненное место — не отказ: его ещё соберут.
-    return input.block?.kind === "incomplete" ? { tone: "warn", text: "Нет перехода", detail: input.block.cause } : { tone: "danger", text: "Замер невозможен", detail: refusalText(plan.refusal) };
+    return input.block?.kind === "incomplete" ? { tone: "warn", text: "Нет перехода", detail: input.block.cause } : { tone: "danger", text: "Замер невозможен", detail: [refusalText(plan.refusal), plan.stand?.can_build === false ? plan.stand.reason : ""].filter(Boolean).join(". ") };
   }
   const verdict = item?.verdict;
   if (verdict?.final) {

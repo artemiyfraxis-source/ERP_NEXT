@@ -14,6 +14,7 @@ import {
   type VnaBenchStep,
   type VnaBenchTarget,
 } from "./vnaBenchApi";
+import { ITEM_STAND } from "./vnaItemStand.fixture";
 
 /* Формы — как отвечает сервер `backend/app/workflows/vna_bench_api.py` (PR #973): `_state`, `_plan`, `resolve`. */
 
@@ -1113,6 +1114,38 @@ it("the partner's frequency, resource and control are read when the server sends
   fireEvent.click(screen.getByRole("button", { name: "Изменить пару СИ.051" }));
   expect(within(screen.getByRole("table", { name: "Подходят в пару" })).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(
     ["Номер", "Название", "Артикул", "Зав. №", "ГРН", "Разъёмы", "Частота", "Ресурс", "Контроль", "Действие"]);
+});
+
+it("a measured adapter closes the side: the key of the console opens the list of the port, measured first, and puts it there", async () => {
+  const { plan: refused } = ITEM_STAND.measured;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }),
+    stand: { source: "session", ports: [], stored: true, links: [{ port: 1, links: [], unused: null }, { port: 2, links: [], unused: null }] } as never }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(refused as unknown as VnaBenchPlan);
+  const declared = vi.spyOn(vnaBenchApi, "stand").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("СИ.035");
+  await lamp("Нет перехода");
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  fireEvent.click(screen.getAllByRole("button", { name: "Поставить переход на порт 2" }).find((button) => button.classList.contains("primary"))!);
+  const rows = within(await screen.findByRole("dialog", { name: "Переход на порт 2" })).getAllByRole("row").slice(1);
+  expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^ВО\.042.*снят — поправка учтётся/), expect.stringMatching(/^ВО\.041.*нужен замер/)]);
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "Поставить ВО.042" }));
+  await waitFor(() => expect(declared).toHaveBeenCalledWith("s1", expect.any(Number), 2, [{ instrument_id: refused.stand.ports[1].adapters[0].instrument_id, reversed: true, source: "picked" }]));
+});
+
+it("«тип разъёма не указан» is an amber line under the scheme, said once; the measurement stays open", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, stand: ITEM_STAND.unknown.plan.stand, adapter_note: ITEM_STAND.unknown.plan.adapter_note } as unknown as VnaBenchPlan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("СИ.035");
+  await lamp("Готов к замеру");
+  expect(await screen.findAllByText("Сторона 1 изделия: тип разъёма не указан — проверьте сами, что он стыкуется")).toHaveLength(1);
+  expect(document.querySelector(".vb-lines")).toHaveTextContent("Сторона 2 изделия: тип разъёма не указан");
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled();
 });
 
 it("the server's refusal about the open side takes the state line; «Измерить» is off, the pair is still one press away", async () => {
