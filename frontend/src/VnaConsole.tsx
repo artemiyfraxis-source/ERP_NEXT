@@ -11,13 +11,14 @@ import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 /* Левый пульт окна стенда (вариант Б): лампа — отсчёт или что сделать руками — клавиши — ниже партия и прошлые замеры. Всё на
    одних местах в любом состоянии; то, что говорит пульт, больше нигде на экране не повторяется. */
 
-export function VnaConsole({ status, side, read, keys, label, kind, children }: {
+export function VnaConsole({ status, side, read, keys, label, kind, step, children }: {
+  /** «calibration»: место под крупный итог не держим, галочка и клавиша стоят сразу под текстом. */ step?: string;
   /** Вид изделия: у КБ время записи стоит в лампе. */ kind?: string;
   status: StandStatus; /** Справа в лампе: «записано в 14:34». */ side?: string;
   read: ReactNode; keys: ReactNode; label: string; children?: ReactNode;
 }) {
   return <section className="vb-console">
-    <div className="vb-front" role="region" aria-label={label} data-kind={kind}>
+    <div className="vb-front" role="region" aria-label={label} data-kind={kind} data-step={step}>
       <div className="vb-lamp" data-tone={status.tone} data-long={status.text.length > 20 || undefined} role="status"><strong>{status.text}</strong>{side && <span>{side}</span>}</div>
       <div className="vb-read">{read}</div>
       <div className="vb-keys">{keys}</div>

@@ -33,8 +33,10 @@ const PLANS: Record<string, [VnaBenchTarget, object | null]> = {
   "СИ: another calibration": [si, { ...alone.plan, stand: undefined, refusal: { code: "other_calibration", message: "другая сетка" } }], "a kit": [kit, null],
 };
 const failure = (over: object) => ({ state: "recovery_required", can_retry: true, failure: { text: "Не вышло.", detail: null, go_on: true, name: null, target: null, capture: null, check_id: null, ...over } });
+const COLD = [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }];
 const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
-  ready: () => ({}), "not calibrated": () => ({ steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }] }),
+  ready: () => ({}), "not calibrated": () => ({ steps: COLD }),
+  "not calibrated, only the stop is left": () => ({ ...failure({}), can_retry: false, steps: COLD }), "not calibrated, must be repeated": () => ({ ...failure({ go_on: false }), steps: COLD }),
   "a view is lost": () => failure({}), "this sweep is lost": (target) => failure({ name: "она", target }), "another sweep is lost": () => failure({ name: "другая", target: { ...kb, position: 9 } }),
   "the VNA is off": () => ({ off: true }), "must be repeated": () => failure({ go_on: false }), "only the stop is left": () => ({ ...failure({}), can_retry: false }),
 };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildStandChain, calibrationLeft, correctionWords, deriveStandStatus, followStand, identText, portChoice, settledPlan, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
+import { parseFaces, placeLink, reversedOf } from "./vnaStandDraw";
 import { ITEM_STAND, OWNER_PAIR, PORT_CHOICE } from "./vnaItemStand.fixture";
 import type { BenchAction } from "./vnaBenchWorkflow";
 import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget, VnaStandLink } from "./vnaBenchApi";
@@ -124,7 +125,7 @@ it("a КБ whose plan takes other adapters: the standing ones are «в заме�
   expect(chain.views![0].rows.map((row) => row.state)).toEqual(["kept"]);
   expect(chain.views![0].proposal).toBeNull();
   expect(chain.views![1].rows.map((row) => [row.number, row.state])).toEqual([["СИ.046", "unused"], ["СИ.043", "unused"], ["СИ.009", "proposed"]]);
-  expect(chain.views![1].proposal).toEqual([{ instrument_id: "b1", reversed: false, source: "proposed-confirmed" }]);
+  expect(chain.views![1].proposal).toEqual([{ instrument_id: "b1", source: "proposed-confirmed" }]);   // nobody said the side: it is not sent
   expect(chain.drawn[2].map((one) => one.number)).toEqual(["СИ.046", "СИ.043"]);   // the drawing shows what stands on the table
   expect(standTodo(chain)).toMatchObject({ kind: "swap", ports: [{ port: 2, remove: [{ number: "СИ.046" }, { number: "СИ.043" }], put: [{ number: "СИ.009" }] }] });
 });
@@ -475,4 +476,28 @@ it("whose correction the measurement takes: from the plan of the server, never f
   expect(words(kb, [one("СИ.1")], { code: "x", message: "y" })).toBeNull();   // refused: nothing will be applied
   expect(words(kb, [])).toBeNull();
   expect(words({ kind: "instrument", pair_with: "p", left: null, right: [{ instrument_id: "си.7" }] }, [])).toEqual({ bare: false, text: "✓ Поправка на оснастку СИ.7 учтена" });
+});
+
+describe("the side of an adapter: said, said the other way, or not said", () => {
+  it("the drawing does not make up a side nobody said; equal ends stay equal", () => {
+    const ff = parseFaces("3,5 мм розетка – 3,5 мм розетка"), mf = parseFaces("3,5 мм розетка – 3,5 мм вилка"), plug = { series: "3,5 мм", male: true, angled: false };
+    for (const port of [1, 2] as const) {
+      const placed = placeLink(ff, plug, port, null);
+      expect([placed.side, reversedOf(placed, port), placed.inner, placed.outer]).toEqual([null, null, ff![0], ff![1]]);
+      expect(placeLink(null, plug, port, null).side).toBeNull();
+      expect(reversedOf(placeLink(mf, plug, port, null), port)).toBe(port === 2);   // different ends: the mating says it
+    }
+    expect([placeLink(ff, plug, 1, false).side, placeLink(ff, plug, 2, false).side, placeLink(ff, plug, 1, true).side]).toEqual([1, 2, 2]);
+  });
+  it("a pair gets the side of the stand; an unsaid one is left out, never `false`", () => {
+    const at = (reversed: boolean | null) => ({ ...withStand([link("a1", "СИ.008", { reversed, status: { ...good, faces: ["3,5 мм розетка", "3,5 мм розетка"] } as never })]) });
+    const pair = { kind: "instrument", instrument_id: "i1", number: "", name: "", serial_number: null, pair_with: "p" } as unknown as VnaBenchTarget;
+    const left = (reversed: boolean | null) => (followStand(pair, at(reversed)) as { left?: unknown }).left;
+    expect([left(null), left(false), left(true)]).toEqual([[{ instrument_id: "a1" }], [{ instrument_id: "a1", reversed: false }], [{ instrument_id: "a1", reversed: true }]]);
+  });
+  it("what the plan says about the side is shown and offered; without it nothing is", () => {
+    const planOf = (extra: object) => ({ ...plan, adapters: [{ end: "A", instrument_id: "a1", number: "СИ.008", name: "", text: "", characterized: true, ...extra }] }) as unknown as VnaBenchPlan;
+    const shown = (extra: object) => chainOf(withStand([link("a1", "СИ.008", { reversed: null })]), { target: kb, plan: planOf(extra) }).views![0].rows[0].reversed ?? null;
+    expect([shown({}), shown({ reversed: true }), shown({ side_to_port: 2 }), shown({ side_to_port: 1 })]).toEqual([null, true, true, false]);
+  });
 });

@@ -86,8 +86,11 @@ export interface VnaBenchStep {
 /** Что сейчас выполняет агент: экран показывает «Выполняется: …» и опрашивает состояние. */
 export interface VnaBenchCommand { label: string; state: "queued" | "running"; since: string }
 
-/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1. */
-export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
+/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1;
+ *  null или нет ключа — сторону никто не называл, её выберет сервер. */
+export interface VnaBenchFixture { instrument_id: string; reversed?: boolean | null }
+/** Звено с названной стороной; не названную не отправляем вовсе — «false» сервер прочёл бы как слово оператора. */
+export const withSide = <T extends object>(one: T, reversed: boolean | null | undefined): T & { reversed?: boolean } => reversed == null ? one : { ...one, reversed };
 
 /** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
 export function fixtureChain(value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] {
@@ -189,7 +192,7 @@ export interface VnaBenchPlan {
 
 /** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
 export interface VnaBenchIdent { article?: string; serial_number?: string | null; grn?: string }
-export interface VnaBenchFixtureChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string; reversed: boolean; measured: boolean }
+export interface VnaBenchFixtureChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string; reversed: boolean | null; measured: boolean; side_to_port?: 1 | 2 | null }
 export interface VnaBenchFixtureSuggestion {
   left: VnaBenchFixture[]; right: VnaBenchFixture[];
   choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
@@ -204,7 +207,9 @@ export interface VnaPairChoice extends VnaBenchAdapterChoice { f_max_ghz?: numbe
 export interface VnaBenchAdapterChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
 export interface VnaBenchAdapter extends VnaBenchIdent { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
   /** Ручная цепочка: поправка на переход вносится (false — его отражение входит в результат). */
-  corrected?: boolean }
+  corrected?: boolean;
+  /** Как он стоит у порта: сторона словами сервера и какой стороной к порту (`side_to_port`); нет ключей — сервер не сказал. */
+  reversed?: boolean | null; side_to_port?: 1 | 2 | null }
 
 /** Переход, который можно поставить в это место ручной цепочки («Сменить…», «Добавить переход»). */
 export interface VnaChainOption extends VnaBenchIdent {
@@ -220,7 +225,7 @@ export interface VnaChainPort {
   /** Автоподбор остановился раньше: на порту не «напрямую», а «не подобрано». */
   unresolved?: boolean;
   /** `exclude` — цепочка порта без этого перехода, уже стыкующаяся (сервер убирает и то, что без него не встанет). */
-  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[]; exclude?: string[] })[];
+  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean | null; side_to_port?: 1 | 2 | null; options: VnaChainOption[]; exclude?: string[] })[];
   add_options: VnaChainOption[];
 }
 export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
@@ -429,7 +434,7 @@ export interface VnaStandLinkStatus {
 export interface VnaStandLink extends VnaBenchIdent {
   instrument_id: string; number: string; name: string; text: string;
   /** Порт 1: сторона 2 перехода обращена к порту; порт 2: сторона 1 обращена к порту. */
-  reversed: boolean;
+  reversed: boolean | null;
   source: VnaStandLinkSource; set_at: string | null; confirmed: boolean;
   /** «Из прошлого раза»: ждёт подтверждения, в подборе пока не участвует. */
   carried_over: boolean;
@@ -439,7 +444,7 @@ export interface VnaStandLink extends VnaBenchIdent {
 }
 /** Порт стенда: звенья и строка сервера, почему стенд не ведёт замер (`null` — ведёт или на порту пусто). */
 export interface VnaStandPortLinks { port: number; links: VnaStandLink[]; unused?: string | null }
-export interface VnaStandLinkInput { instrument_id: string; reversed: boolean; source: VnaStandLinkSource }
+export interface VnaStandLinkInput { instrument_id: string; reversed?: boolean; source: VnaStandLinkSource }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
    1 МГц; меры «вилка» — через оснастку розетка–розетка, снятую на той же калибровке. Сервер хранит снятое в сеансе,
@@ -496,7 +501,7 @@ export interface VnaBenchFailureView {
 }
 export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
 
-export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
+export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean | null }[] }
 
 /** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
 export interface VnaRestoreFence {

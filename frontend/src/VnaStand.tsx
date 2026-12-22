@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { formatDay, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
+import { withSide } from "./vnaBenchApi";
 import type { StandRefusal, VnaBenchIdent, VnaStandLinkInput } from "./vnaBenchApi";
 import { isPortSeries, placeFixed, placeLink, parseFaces, schemeColumns, turnable, type Face, type Placed } from "./vnaStandDraw";
 import type { StandCandidate, StandChain, StandMate, StandPair, StandPart, StandPort, StandPortChoice, StandPortView, StandRow } from "./vnaStandModel";
@@ -163,7 +164,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     return real.permanent.length || !card || !number ? real : { ...real, permanent: [{ number, name: card.name, article: card.article, serial_number: card.serial_number, grn: card.grn, text: card.text || "3,5 мм розетка – 3,5 мм вилка", nameless: card.article === undefined }] }; };
   const inside = { 1: placeFixed(parseFaces(portOf(1).cables[0]?.text), parseFaces(portOf(1).permanent[0]?.text)), 2: placeFixed(parseFaces(portOf(2).cables[0]?.text), parseFaces(portOf(2).permanent[0]?.text)) };
   const planeFace = (port: 1 | 2) => portOf(port).permanent.length && !off(port) ? inside[port].adapter.outer : inside[port].cable.outer;
-  const placedOf = (port: 1 | 2, list: StandRow[]): Placed[] => list.reduce<Placed[]>((done, row) => [...done, placeLink(row.faces, done.length ? done.at(-1)!.outer : planeFace(port), port, Boolean(row.reversed))], []);
+  const placedOf = (port: 1 | 2, list: StandRow[]): Placed[] => list.reduce<Placed[]>((done, row) => [...done, placeLink(row.faces, done.length ? done.at(-1)!.outer : planeFace(port), port, row.reversed)], []);
   const placed = { 1: placedOf(1, one), 2: placedOf(2, two) };
   const against = (face: Face | null): Face | null => face && { series: "", male: !face.male, angled: false };
   const reach = (port: 1 | 2) => placed[port].at(-1)?.outer ?? planeFace(port);
@@ -179,7 +180,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const ends = (name: string, left: Face | null, right: Face | null) => left?.series && right && left.series === right.series && left.male === right.male && spans[name].to - spans[name].from < 9.5 * size.row
     ? <div key={`${name}-ends`} className="ends same" style={at(name, 1)}><span>{left.series}<br />обе {left.male ? "вилки" : "розетки"}</span></div> : <div key={`${name}-ends`} className="ends" style={at(name, 1)}>{[left, right].map((face, index) => <span key={index}>{face?.series ? <>{face.series}<br />{face.male ? "вилка" : "розетка"}</> : ""}</span>)}</div>;
   const own = (part: StandPart | undefined) => part?.nameless ? [0, 1, 2].map((key) => <span key={key} title="Сервер прислал только номер перехода">—</span>) : part ? [part.article || "—", part.serial_number || "—", <Grn key="g" value={part.grn} />] : [];
-  const sideNumbers = (place: Placed, port: 1 | 2): [number, number] => port === 1 ? [place.side, 3 - place.side] : [3 - place.side, place.side];
+  const sideNumbers = (place: Placed, port: 1 | 2): [number, number] | undefined => place.side === null ? undefined : port === 1 ? [place.side, 3 - place.side] : [3 - place.side, place.side];
   const calibratedPart = (port: 1 | 2) => {
     const cable = portOf(port).cables[0], adapter = portOf(port).permanent[0], { cable: c, adapter: a } = inside[port];
     const flip = (place: Placed): [Face | null, Face | null] => port === 1 ? [place.inner, place.outer] : [place.outer, place.inner];
@@ -314,14 +315,14 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
     if (!text || off || !find) return;
     void run(async () => {
       const found = await find(text);
-      return typeof found === "string" ? { text: found, problems: [], stale: false } : await declare?.(port, placed({ instrument_id: found.id, reversed: false, source: "scan" })) ?? null;
+      return typeof found === "string" ? { text: found, problems: [], stale: false } : await declare?.(port, placed({ instrument_id: found.id, source: "scan" })) ?? null;
     });
   };
   const list = chain.candidates(port, index, replacing);
   const notes = Boolean(list?.some((one) => one.note));
   const title = row ? `${row.number} на порту ${port}` : `Переход на порт ${port}`;
   const carried = view.rows.filter((one) => one.carried);
-  const put = (one: StandCandidate) => send(placed({ instrument_id: one.id, reversed: one.reversed, source: "picked" }));
+  const put = (one: StandCandidate) => send(placed(withSide({ instrument_id: one.id, source: "picked" as const }, one.reversed)));
   return <PageWindow label={title} size="l" close={close} initialFocus='input[name="vna-stand-number"]'><div className="panel vna-window vb-window">
     <div className="vna-window-head"><h2>{title}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>
     {row && <p className="vb-window-what">{[row.name, row.series, row.reasons.map((one) => one.text).join("; ")].filter(Boolean).join(". ")}</p>}
@@ -329,7 +330,7 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
     {row && row.index !== null && <div className="vb-window-acts">
       {row.carried && <button type="button" className="primary" disabled={off} onClick={() => send(view.links)}>{carried.length > 1 ? `Подтвердить все ${carried.length}: ${carried.map((one) => one.number).join(", ")}` : `Подтвердить ${row.number}`}</button>}
       <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.filter((_, at) => at !== index))}>Снять {row.number}</button>
-      {(turnable(row.faces) || row.sideOpen) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !link.reversed } : link))}>Развернуть</button>}
+      {(turnable(row.faces) || row.sideOpen) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !(link.reversed ?? row.reversed) } : link))}>Развернуть</button>}
     </div>}
     <h3>{row ? `Поставить вместо ${row.number}` : "Что поставить"}</h3>
     <form className="vb-window-find" aria-label={title} onSubmit={byNumber}>

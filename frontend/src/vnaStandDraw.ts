@@ -30,18 +30,18 @@ export const mates = (a: Face | null | undefined, b: Face | null | undefined): b
 export const sameFace = (a: Face, b: Face): boolean => a.series === b.series && a.male === b.male;
 
 /** Деталь на схеме: какой конец смотрит к порту ВАЦ (`inner`), какой к изделию (`outer`); `side` — номер стороны перехода у порта. */
-export interface Placed { inner: Face | null; outer: Face | null; side: 1 | 2 }
+export interface Placed { inner: Face | null; outer: Face | null; side: 1 | 2 | null }
 
 /** Снимаемый переход: стыкуется только одной стороной — ею и стоит; одинаковые концы — как объявил оператор (правило сервера). */
-export function placeLink(faces: [Face, Face] | null, before: Face | null, port: 1 | 2, reversed: boolean): Placed {
-  const declared: 1 | 2 = (port === 1) !== reversed ? 1 : 2;
+export function placeLink(faces: [Face, Face] | null, before: Face | null, port: 1 | 2, reversed: boolean | null | undefined): Placed {
+  const declared: 1 | 2 | null = reversed == null ? null : (port === 1) !== reversed ? 1 : 2;   // null — сторону никто не называл: и мы не называем
   if (!faces) return { inner: null, outer: null, side: declared };
   const one = mates(before, faces[0]), two = mates(before, faces[1]);
-  const side: 1 | 2 = one !== two ? (one ? 1 : 2) : declared;
-  return { inner: faces[side - 1], outer: faces[2 - side], side };
+  const side = one !== two ? (one ? 1 : 2) : declared, at = side ?? (port === 1 ? 1 : 2);
+  return { inner: faces[at - 1], outer: faces[2 - at], side };
 }
 /** Сторона звена словами сервера: у порта 1 «как измерен» — стороной 1 к ВАЦ, у порта 2 — стороной 2. */
-export const reversedOf = (placed: Placed, port: 1 | 2): boolean => (port === 1) !== (placed.side === 1);
+export const reversedOf = (placed: Pick<Placed, "side">, port: 1 | 2): boolean | null => placed.side === null ? null : (port === 1) !== (placed.side === 1);
 /** Чем порт кончается, если снять всё съёмное: концом постоянного перехода, без него — концом кабеля. */
 export function planeOf(cable: [Face, Face] | null, adapter: [Face, Face] | null, hasAdapter: boolean): Face | null {
   const fixed = placeFixed(cable, adapter);

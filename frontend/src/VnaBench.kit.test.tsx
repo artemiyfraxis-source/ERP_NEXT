@@ -73,7 +73,8 @@ it("guides the pass: female pieces directly, then the fixture of the current cal
   expect(kitMainAction(state(females), null, ["f8", null])).toMatchObject({ label: "Снять оснастку СИ.008", capture: { fixture_id: "f8" } });
   const fixture = view({ ...females, fixtures: [{ instrument_id: "f8", number: "СИ.008", bands: { low: { captured_at: "", summary: "", current: true } } }] });
   expect(kitMainAction(state(fixture), null, ["f8", null])).toMatchObject({ label: "Снять OPEN-M",
-    capture: { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: false }] } });
+    capture: { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8" }] } });   // the box was not shown: the side is not said
+  expect(kitMainAction(state(fixture), null, ["f8", null], [false, null])).toMatchObject({ capture: { fixtures: [{ instrument_id: "f8", reversed: false }] } });   // shown and left unticked: said
   // «Оснастка развёрнута» goes to the server as `reversed`: the stored fixture curve is then used the other way round.
   expect(kitMainAction(state(fixture), null, ["f8", null], [true, false])).toMatchObject({
     capture: { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: true }] } });
@@ -246,7 +247,7 @@ it("the calibration of the kit's session: the timer while it runs, the reason wh
   render(<VnaBench canEdit />);
   await waitFor(() => expect(read()).toHaveTextContent("Калибровка не выполнена: АКМ не отвечает"));
   expect(read()).toHaveTextContent("Подключите АКМ к СИ.006 и СИ.007.");
-  expect(read()).toHaveTextContent("АКМ на связи");
+  expect(read()).toHaveTextContent("АКМ был на связи при последнем опросе");
   expect(screen.getByRole("group", { name: "Цепочка подключения" })).toBeInTheDocument();
 });
 

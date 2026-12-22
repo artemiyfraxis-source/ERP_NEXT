@@ -385,7 +385,7 @@ it("puts the plan's adapter on the port by one declaration; the plan of the same
   const calls = planned.mock.calls.length;
   await waitFor(() => expect(put).toBeEnabled());
   fireEvent.click(put);
-  await waitFor(() => expect(declared).toHaveBeenCalledExactlyOnceWith("s1", 7, 1, [{ instrument_id: "si-008", reversed: false, source: "proposed-confirmed" }]));
+  await waitFor(() => expect(declared).toHaveBeenCalledExactlyOnceWith("s1", 7, 1, [{ instrument_id: "si-008", source: "proposed-confirmed" }]));
   await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
   expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Подтвердить установку" })).not.toBeInTheDocument());

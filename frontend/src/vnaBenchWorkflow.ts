@@ -1,4 +1,4 @@
-import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
+import { withSide, CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
 
 /** Шаги калибровки, которые прислал сервер: с 26.11.2026 — одна «Калибровка АКМ» (доверительный тест и нагрузку
  *  владелец отменил); старый сеанс — свои четыре шага. */
@@ -34,8 +34,10 @@ export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null
 };
 
 const numberOf = (target: VnaBenchTarget) => target.kind === "adhoc" ? target.factory_number || "" : "";
+/** Сторона в ключе: «развёрнут», «не развёрнут» и «никто не говорил» — три разных ответа. */
+export const sideMark = (reversed: boolean | null | undefined) => reversed == null ? ":?" : reversed ? ":r" : "";
 const captureKey = (capture: KitCaptureInput) => capture.fixture_id ? `fixture:${capture.fixture_id}`
-  : `piece:${capture.standard_id}:${(capture.fixtures ?? []).map((one) => `${one.instrument_id}${one.reversed ? ":r" : ""}`).join("+")}`;
+  : `piece:${capture.standard_id}:${(capture.fixtures ?? []).map((one) => `${one.instrument_id}${sideMark(one.reversed)}`).join("+")}`;
 /** То же изделие: у пары — оба перехода, у своей сборки — и номер. Переходы стенда не в счёт. */
 export const sameObject = (one: VnaBenchTarget, other: VnaBenchTarget) => benchTargetKey(one) === benchTargetKey(other) && numberOf(one) === numberOf(other);
 
@@ -52,7 +54,7 @@ export function withLinks(target: VnaBenchTarget, from: VnaBenchTarget): VnaBenc
 }
 
 export const linksKey = (target: VnaBenchTarget) => {
-  const side = (value: VnaBenchFixture | VnaBenchFixture[] | null | undefined) => fixtureChain(value).map((one) => `${one.instrument_id}${one.reversed ? ":r" : ""}`).join("+");
+  const side = (value: VnaBenchFixture | VnaBenchFixture[] | null | undefined) => fixtureChain(value).map((one) => `${one.instrument_id}${sideMark(one.reversed)}`).join("+");
   return target.kind === "instrument" ? `${side(target.left)}|${side(target.right)}`
     : target.kind === "adhoc" ? JSON.stringify([target.chain1 ?? null, target.chain2 ?? null]) : "";
 };
@@ -132,8 +134,9 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
 /** Оснастка розетка–розетка на порт 1 и порт 2 (её номер СИ), выбранная оператором; null — не выбрана. */
 export type KitFixtures = [string | null, string | null];
 /** «Оснастка развёрнута» на порту 1 и 2: к кабелю обращена не та сторона, что при её съёмке. */
-export type KitReversed = [boolean, boolean];
-const NOT_REVERSED: KitReversed = [false, false];
+/** Галочка «сторона 2 к кабелю» по местам; null — её не показывали, и сторону мы не называем. */
+export type KitReversed = [boolean | null, boolean | null];
+const NOT_REVERSED: KitReversed = [null, null];
 
 const fixtureNumber = (view: KitView, instrumentId: string) =>
   view.fixture_choices.find((choice) => choice.instrument_id === instrumentId)?.number ?? "оснастку";
@@ -159,7 +162,7 @@ export function kitPieceCapture(view: KitView, piece: KitPiece, fixtures: KitFix
   }
   return {
     kind: "kit-capture", label: `Снять ${piece.label}`, pieceId: piece.id,
-    capture: { standard_id: piece.id, fixtures: (slots as string[]).map((instrumentId, slot) => ({ instrument_id: instrumentId, reversed: reversed[slot] })) },
+    capture: { standard_id: piece.id, fixtures: (slots as string[]).map((instrumentId, slot) => withSide({ instrument_id: instrumentId }, reversed[slot])) },
   };
 }
 
