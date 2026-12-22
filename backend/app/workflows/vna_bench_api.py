@@ -3944,6 +3944,9 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
     kind per item). Only registry adapters, two different ones."""
     def action(uow, repository, row):
         _version(row, payload.version)
+        if stand_api.read_stand_stored(row.snapshot):
+            # Review #1548 r3: the stand window owns this session's stand; the old pickers touch nothing.
+            raise Refusal("stand_owned", stand_api.PORTS_REFUSED)
         if row.state != "ready":
             raise Refusal("device_busy", "Дождитесь окончания команды")
         ports = {}
@@ -3958,9 +3961,6 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
         if ports.get("port1") and ports.get("port1") == ports.get("port2"):
             raise ValueError("Один переход не может стоять на обоих портах — выберите для одного из них другой")
         repository.set_ports(row, ports, now)
-        # Review #1548: with a stand of its own the session follows the operator's command there too.
-        if (stand := stand_api.from_ports(row, ports, now)) is not None:
-            repository.set_stand(row, stand, now)
     return _act(factory, session_id, principal, now, action)
 
 
