@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { initState, makeGen, markPhaseConflict, type GenData } from "./tcGenLogic";
 import {
-  markLabel, markMaterialSource, markMatsFromRecords, markPlaceText, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness,
+  markLabel, markMaterialSource, markMatsFromRecords, offeredMarkMats, markPlaceText, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness,
   markSpecs, markTargets, mergeMarkRows, newMarkRow, productMarkRow, markTubeShrinks, seedMarks,
 } from "./tcGenMarks";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
@@ -262,4 +262,12 @@ it("only an installation phase conflicts with a printer card", () => {
   expect(markPhaseConflict("install", "INS_MARK")).toBe(false);
   expect(markPhaseConflict("print", "PRINT_MARK_TUBE")).toBe(false);
   expect(markPhaseConflict(undefined, "PRINT_MARK_TUBE")).toBe(false);
+});
+
+it("«В архив» (L15b): an archived material is offered only where this ETK already uses it", () => {
+  const mats = [{ name: "ТУТ 4/2", group: "ТУТ", unit: "м" }, { name: "ТУТ 6/3 стар", group: "ТУТ", unit: "м", archived: true }];
+  expect(offeredMarkMats(mats, []).map((m) => m.name)).toEqual(["ТУТ 4/2"]);
+  expect(offeredMarkMats(mats, [{ material: "туТ 6/3 стар" }]).map((m) => m.name)).toEqual(["ТУТ 4/2", "ТУТ 6/3 стар"]);
+  const active = mats.slice(0, 1);
+  expect(offeredMarkMats(active, [])).toBe(active); // nothing archived: the same list, the table's cache holds
 });

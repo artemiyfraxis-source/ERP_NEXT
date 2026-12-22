@@ -1,6 +1,7 @@
 """Главная «Сегодня» (RD5a): строки «Мои дела» по правам — счёт, ближайшая дата, куда вести; чужое не считается."""
 
 from datetime import date, datetime, timedelta
+from contextlib import contextmanager
 from decimal import Decimal
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from app.database import (
     build_techcards_uow_factory,
 )
 from app.main import app
+from app.workflows import home_today_api
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.production.infrastructure import ProductionInstrumentRow, ProductionPlanProjectRow
 from app.modules.production.plan import PLAN_KINDS, PlanEvent
@@ -64,6 +66,14 @@ def _as(permissions, level="foreman"):
 @pytest.fixture()
 def env():
     engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    with wired(engine) as found:
+        yield found
+    engine.dispose()
+
+
+@contextmanager
+def wired(engine):
+    """Приложение на этой базе (схема создаётся здесь): клиент, запись строк, журнал SQL. PostgreSQL-тест берёт его же."""
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     factories = {
@@ -84,7 +94,9 @@ def env():
 
     def seed(*rows):
         with sessions() as session:
-            session.add_all(rows)
+            for row in rows:  # по порядку: связей ORM между строками нет, PostgreSQL проверит внешние ключи
+                session.add(row)
+                session.flush()
             session.commit()
 
     yield TestClient(app), seed, statements
@@ -95,7 +107,6 @@ def env():
             delattr(app.state, name)
         else:
             setattr(app.state, name, value)
-    engine.dispose()
 
 
 def rows(client):
@@ -175,10 +186,12 @@ def test_storekeeper_sees_receiving_and_kitting_with_the_nearest_date(env):
     )
     _as(STOREKEEPER)
     found = rows(client)
-    assert found["receiving_wait"]["count"] == 2
-    assert found["receiving_wait"]["date"] == (TODAY + timedelta(days=1)).isoformat()
-    assert found["receiving_wait"]["hint"] == "ЧипДип, Компэл"
+    # «Ожидание» уже лежит — принимать; «В пути» на завтра — только ждать, без кнопки, но с днём прихода.
+    assert found["receiving_wait"]["count"] == 1 and found["receiving_wait"]["hint"] == "Компэл"
     assert found["receiving_wait"]["section"] == "receiving"
+    coming = found["receiving_expected"]
+    assert (coming["count"], coming["action"], coming["items"][0]["title"]) == (1, "", "ЧипДип")
+    assert coming["items"][0]["date"] == (TODAY + timedelta(days=1)).isoformat()
     assert found["receiving_quarantine"]["count"] == 1
     assert found["receiving_to_stock"]["count"] == 1
     assert found["kit_pick"]["count"] == 2 and found["kit_pick"]["date"] == (TODAY + timedelta(days=6)).isoformat()
@@ -284,7 +297,7 @@ def test_quality_sees_instruments_whose_verification_runs_out(env):
         fill(ProductionInstrumentRow, inventory_number="СИ.003", name="Мультиметр", kind="Средство измерений",
              status="Не используется", verification_due=NOW - timedelta(days=1), verification_number="3", verified_at=NOW - timedelta(days=300), version=1),
     )
-    _as({"quality": "edit"})
+    _as({"quality": "edit", "production": "view"})
     found = rows(client)
     assert found["instruments_due"]["count"] == 1
     assert found["instruments_due"]["hint"] == "СИ.001 Анализатор цепей"
@@ -352,7 +365,14 @@ def test_reads_stay_a_handful_of_statements_whatever_the_data(env):
     seed(*shipment("ОТГ-2", "Новая", TODAY, project="591К.3"), *shipment("ОТГ-3", "Собрана", TODAY, project="708К.2"),
          *shipment("ОТГ-4", "Новая", TODAY, project="713К.4"), receiving("Принято", "Компэл"), receiving("Карантин", "Ромашка"),
          kit("REQ.26.0000003", "Готов к выдаче", item="2"))
-    assert count(store, "storekeeper") == one <= 6
+    assert one <= 12
+    # Предметы пустой очереди не спрашиваются — поэтому сравнение с базой, где есть все виды дел.
+    full = count(store, "storekeeper")
+    seed(*shipment("ОТГ-5", "Новая", TODAY, project="591К.4"), *shipment("ОТГ-6", "Собрана", TODAY, project="708К.3"),
+         *(receiving(status, f"Поставщик {n}") for n in range(5) for status in ("Принято", "Карантин", "В пути")),
+         *(kit(f"REQ.26.00001{n:02}", status, project="901К.1", item=str(n)) for n in range(5) for status in ("Новая",)),
+         *(kit(f"REQ.26.00002{n:02}", status, project="902К.1", item=str(n)) for n in range(5) for status in ("Готов к выдаче",)))
+    assert count(store, "storekeeper") == full <= 15
     assert count({"myops": "edit"}, "operator") == 0
     admin = count({}, "superadmin")
     kitsets("708К.2", "713К.4")
@@ -366,7 +386,7 @@ def test_quality_counts_the_handed_boxes_of_the_final_operation(production_api):
     client, _operator = production_api
     task = _task(client, "706К.6", "КБ1", quantity=4, vswr="none")
     _hand(task, 4)
-    _as({"quality": "edit"})
+    _as({"quality": "edit", "production": "view"})
     found = rows(client)
     assert found["qc_boxes"]["count"] == 1
     assert found["qc_boxes"]["extra"] == "4 шт" and found["qc_boxes"]["hint"] == "706К.6 · КБ1"
@@ -388,12 +408,49 @@ def test_statement_counts_have_an_upper_bound(env):
 
     assert count(URL, {"myops": "edit"}, "operator") == 0
     assert count(f"{URL}/projects", {"myops": "edit"}, "operator") == 0
-    assert count(URL, {**STOREKEEPER, "shipping": "edit"}, "storekeeper") <= 6
-    assert count(URL, {}, "superadmin") <= 14  # 12 на стенде теста
+    assert count(URL, {**STOREKEEPER, "shipping": "edit"}, "storekeeper") <= 12
+    assert count(URL, {}, "superadmin") <= 20
+    # Дела закупщика — долгое чтение: цифры меню перечитывают быструю часть каждые две минуты, его там нет.
+    assert count(URL, {"procurement": "edit"}, "tech_lead") == 0
     # Набор фактов списка «Проекты» читается один раз (карточки проектов — вместе с ним, не вторым `kitsets.list()`).
     projects = count(f"{URL}/projects", {}, "superadmin")
-    assert projects <= 18  # 16 на стенде теста
+    assert projects <= 44
     assert sum("FROM techcard_kitsets" in text for text in statements) == 1
+
+
+def _broken(*_args, **_kwargs):
+    raise RuntimeError("модуль не ответил")
+
+
+def test_a_module_that_fails_takes_only_its_own_group(env, monkeypatch):
+    client, seed, _statements = env
+    kitsets("708К.2")
+    seed(receiving("Принято", "ЧипДип"), kit("REQ.26.0000002", "Новая", item="1"))
+    monkeypatch.setattr(home_today_api, "_receiving", _broken)
+    monkeypatch.setattr(home_today_api, "_shop", _broken)
+    _as({}, level="superadmin")
+    quick = client.get(URL)
+    assert quick.status_code == 200
+    assert quick.json()["failed"] == [{"group": "Приёмка", "sections": ["receiving"]}]
+    assert {"kit_pick", "ship_out", "qc_boxes", "login_locks"} <= {row["key"] for row in quick.json()["rows"]}
+    later = client.get(f"{URL}/projects").json()
+    assert later["failed"] == [{"group": "Цех", "sections": ["production"]}]
+    assert {"no_deadline", "no_techcard"} <= {row["key"] for row in later["rows"]}
+
+
+def test_a_healthy_answer_names_no_failed_groups(env):
+    client, _seed, _statements = env
+    _as({}, level="superadmin")
+    assert client.get(URL).json()["failed"] == [] == client.get(f"{URL}/projects").json()["failed"]
+
+
+def test_a_project_without_a_card_is_named_only_to_who_can_open_projects(env):
+    client, _seed, _statements = env
+    kitsets("708К.2")
+    _as({"techcards": "edit"}, level="tech_lead")
+    assert set(rows(client)) == {"etk_draft"}
+    _as({"techcards": "edit", "projects": "view"}, level="tech_lead")
+    assert "no_techcard" in rows(client)
 
 
 def test_the_quick_part_promises_the_project_rows_only_to_their_editors(env):
@@ -484,3 +541,44 @@ def test_draft_cards_open_the_card_or_their_project(env):
     seed(fill(ProjectTechcardRow, project="708К.2", item_index="КБ2", status="Черновик", project_key="708К.2",
               revision=1, version=1, created_at=NOW, updated_at=NOW))
     assert rows(client)["etk_draft"]["params"] == {"project": "708К.2"}
+
+
+def test_every_object_opens_itself_and_the_rest_are_counted(env):
+    client, seed, _statements = env
+    seed(*(kit(f"REQ.26.000000{n}", "Новая", TODAY + timedelta(days=10 - n), item=str(n)) for n in range(1, 6)))
+    _as({"fulfillment": "edit"})
+    row = rows(client)["kit_pick"]
+    # Раньше нужные сверху; кнопка несёт номер и id самой заявки; остальные — «все 5».
+    assert [item["title"] for item in row["items"]] == ["614К.1 · КБ5", "614К.1 · КБ4", "614К.1 · КБ3"]
+    assert row["more"] == 2 and row["count"] == 5 and row["hint"] == "614К.1 · КБ5, 614К.1 · КБ4, 614К.1 · КБ3 и ещё 2"
+    assert row["params"] == {"q": "614К.1"} and row["date"] == (TODAY + timedelta(days=5)).isoformat()
+    assert row["items"][0]["params"]["q"] == "REQ.26.0000005" and row["items"][0]["params"]["request"]
+    assert row["items"][0]["detail"] == "REQ.26.0000005"
+
+
+def test_a_delivery_is_taken_from_its_arrival_day_as_one_object(env):
+    client, seed, _statements = env
+    seed(receiving("В пути", "ЧипДип", TODAY), receiving("В пути", "ЧипДип", TODAY), receiving("В пути", "Компэл"),
+         receiving("Карантин", "Ромашка"), receiving("Принято", "Ромашка"))
+    _as({"receiving": "edit"})
+    found = rows(client)
+    [today] = found["receiving_wait"]["items"]
+    assert (today["title"], today["detail"], today["date"], today["overdue"]) == ("ЧипДип", "2 позиции", TODAY.isoformat(), False)
+    assert today["params"]["chip"] == "В пути" and today["params"]["line"]
+    [unknown] = found["receiving_expected"]["items"]
+    assert unknown["date"] is None and unknown["detail"] == "1 позиция · день прихода не указан"
+    assert found["receiving_quarantine"]["items"][0]["params"]["chip"] == "Карантин"
+    assert found["receiving_to_stock"]["items"][0]["params"]["chip"] == "Принято, не разложено"
+
+
+def test_projects_say_what_is_missing(env):
+    client, seed, _statements = env
+    kitsets("708К.2")
+    seed(fill(ProjectTechcardRow, project="614К.1", item_index="КБ1", status="Черновик", project_key="614К.1",
+              revision=1, version=1, created_at=NOW, updated_at=NOW))
+    _as({"projects": "edit", "techcards": "edit"}, level="pm")
+    found = rows(client)
+    assert found["no_deadline"]["items"][0]["detail"] == "без срока с 10.12"
+    assert found["no_deadline"]["items"][0]["params"] == {"project": "708К.2"}
+    assert found["no_techcard"]["items"][0]["detail"] == "1 КБ без ЭТК"
+    assert found["etk_draft"]["items"][0]["detail"] == "ЭТК не собрана"

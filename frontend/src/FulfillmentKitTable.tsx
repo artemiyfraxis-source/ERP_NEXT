@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi, UnknownResultError, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, bindPosition, bulkApi, BulkLotsPanel, isOffBook, OffBookQtyPopover, type BulkPosition } from "./FulfillmentBulkLots";
@@ -18,7 +18,10 @@ import "./fulfillmentBoard.css";
    «Нужно» и «Взято» суммой; одно «Взять» или «Выбрать…» резервирует всем КБ, которые её ждут, КБ по порядку, каждой
    своей строкой (сервер `take-items`, всё или ничего). Каждая КБ заказа — свой узкий столбец: сколько ей нужно на фоне
    цвета состояния (см. `kbCell`), раскладка словами — в подсказке ячейки. Место и позиция закреплены слева, «Берём» и
-   «⋯» — справа: при 18–30 КБ вбок прокручивается только середина. Вкладки КБ остаются построчными (карточка заявки). */
+   «⋯» — справа: при 18–30 КБ вбок прокручивается только середина. Вкладки КБ остаются построчными (карточка заявки).
+   Узко (критика 22.12.2026, K1: на 1366 закреплённая «Берём» закрывала «похожий артикул — проверьте»): когда таблица
+   целиком не входит, порядок другой — сначала то, по чему берут («Осталось», «ГРН»), потом КБ и остальные числа, а
+   предупреждение стоит в самой ячейке «Берём», под кнопкой. На широком экране — прежний порядок и столбец «Примечание». */
 
 type Pair = { request: FulfillmentRequest; line: FulfillmentLine };
 
@@ -35,8 +38,13 @@ export interface KitRow {
   /** Тихая вторая часть состояния — почему так: «по наименованию», «тот же артикул», «похожий артикул». */
   why: string;
   tone: Tone;
-  /** Примечание в строке (не состояние — его несут цвета КБ): «похоже по наименованию — проверьте», «есть, не заведено». */
+  /** Примечание в строке (не состояние — его несут цвета КБ): «похоже по наименованию — проверьте», «есть, не заведено».
+      Начинается с сомнения (`check`), если оно есть. */
   note: string;
+  /** Что проверить глазами до того, как взять: «похожий артикул — проверьте». Пусто — сомнений нет. */
+  check: string;
+  /** Остальное примечание — без `check`: «не хватает 906 шт», «отмечено «нет на складе»». */
+  rest: string;
   /** «Взять» без выбора: у позиции есть точные партии (`take` > 0). */
   takeable: boolean;
   /** Порядок обхода: 0 — найдено/похоже (по месту), 1 — ждёт, 2 — набрано. */
@@ -62,7 +70,8 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     const picked = pairs(item.picked_ids);
     if (!waiting.length && !picked.length) continue;
     const lot = item.lots[0];
-    let state = "ждёт поставки"; let why = ""; let tone: Tone = "neutral"; let order = 1;
+    // «Ждёт поставки» — только после отметки «нет на складе»: здесь партию просто не нашли, и никто её не заказывал.
+    let state = "не найдено на складе"; let why = ""; let tone: Tone = "neutral"; let order = 1;
     if (item.group === "found") { state = "найдено"; why = matchLabelText(item.match); tone = "success"; order = 0; }
     else if (item.group === "short") { state = item.note || "не хватает"; tone = "warning"; order = 0; }
     else if (item.group === "similar") {
@@ -78,15 +87,24 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     // Примечание строки — только то, что кладовщику надо сделать или знать сверх цвета КБ.
     // Не хватает (часть найдена или взята, партий на всё нет) — сколько, коротко; по КБ — в подсказках жёлтых ячеек.
     const missing = item.kbs.reduce((sum, kb) => sum + Math.max(num(kb.waiting) - num(kb.take), 0), 0);
-    const short = item.group !== "similar" && missing > 0 && (item.group === "short" || num(item.taken) > 0) ? `не хватает ${qty(missing)} ${item.unit}` : "";
-    let note = "";
-    if (item.group === "similar") note = state === "похоже — проверьте" ? `${why || "похоже"} — проверьте` : state;
-    else if (item.group === "found" || item.group === "short") note = why && why !== "тот же артикул" ? `найдено ${why} — проверьте` : "";
-    else if (picked.some(({ line }) => isOffBook(line))) note = "есть, не заведено";
-    if (waiting.some(({ line }) => absentMark(line)) && item.group !== "picked") note = [note, "отмечено «нет на складе»"].filter(Boolean).join(" · ");
-    note = [short, note].filter(Boolean).join(" · ");
+    const short = missing > 0 && (item.group === "short" || num(item.taken) > 0) ? `не хватает ${qty(missing)} ${item.unit}` : "";
+    let check = "";
+    const facts: string[] = [];
+    if (item.group === "similar") {
+      if (state === "похоже — проверьте") check = /проверьте$/.test(why) ? why : `${why || "похоже"} — проверьте`;
+      else {
+        // Сервер назвал недостачу или единицу, а партия всё равно только похожая: сомнение не теряется за числами.
+        if (!String(item.match).startsWith("exact") && item.match) check = `${matchLabelText(item.match)} — проверьте`;
+        if (!/^не хватает/.test(state) || !short) facts.push(state);
+      }
+    }
+    else if ((item.group === "found" || item.group === "short") && why && why !== "тот же артикул") check = `найдено ${why} — проверьте`;
+    else if (picked.some(({ line }) => isOffBook(line))) facts.push("есть, не заведено");
+    if (waiting.some(({ line }) => absentMark(line)) && item.group !== "picked") facts.push("отмечено «нет на складе»");
+    const rest = [short, ...facts].filter(Boolean).join(" · ");
+    const note = [check, rest].filter(Boolean).join(" · ");
     rows.push({
-      item, waiting, picked, state, why, tone, order, note,
+      item, waiting, picked, state, why, tone, order, note, check, rest,
       place: lot?.place ?? bound?.storage_location ?? "",
       site: lot?.warehouse ?? bound?.warehouse ?? "",
       takeable: (item.group === "found" || item.group === "short") && num(item.take) > 0,
@@ -217,9 +235,35 @@ const asCandidates = (lots: FulfillmentFoundLot[]) => lots.map((lot) => ({
   by: /^\w+-name/.test(String(lot.match)) || lot.match === "exact-name_article" ? "name" : "article",
 }) as unknown as FulfillmentCandidate);
 
+/** Шаг заказа в строке кнопок окна набора: «Передать к выдаче…», «Выдать…», «Выдать на N шт…». */
+export interface KitStep { id: string; label: string; run: () => void; disabled?: boolean; title?: string; describedBy?: string }
+
+/** Строка кнопок окна (критика 22.12, K4): справа внизу всегда ОДНА главная — следующий шаг этого заказа: пока есть что
+    взять — «Взять отмеченные», всё взято — «Передать к выдаче», передано — «Выдать». Остальные шаги рядом, обычные.
+    `note` — что отмечено или почему выдать пока нечего. */
+export function KitFoot({ take, steps, note, busy, onCancel }: { take?: KitStep; steps: KitStep[]; note?: ReactNode; busy: boolean; onCancel?: () => void }) {
+  const main = take ?? steps.find((step) => !step.disabled);
+  const button = (step: KitStep, primary: boolean) => <button key={step.id} type="button" className={primary ? "primary" : "secondary"}
+    disabled={busy || step.disabled} title={step.title} aria-describedby={step.describedBy} onClick={step.run}>{step.label}</button>;
+  return <div className="kit-foot">
+    <span className="kit-sum">{note}</span>
+    {onCancel && <button type="button" className="secondary" data-window-close="" onClick={onCancel}>Отмена</button>}
+    {steps.filter((step) => step !== main).map((step) => button(step, false))}
+    {main && button(main, true)}
+  </div>;
+}
+
+/** Ширина, на которую вся таблица набора ложится без прокрутки вбок: столбцы без КБ + столбец на каждую КБ + поля окна. */
+const FULL_TABLE = 1580; const KB_COLUMN = 53; const WINDOW_PADDING = 40; const WINDOW_SHARE = 0.96;
+/** Таблица целиком не входит в окно — порядок столбцов «узко» (см. начало файла). */
+export function useNarrowKit(kbs: number) {
+  const query = `(max-width: ${Math.ceil((FULL_TABLE + KB_COLUMN * kbs + WINDOW_PADDING) / WINDOW_SHARE)}px)`;
+  return useMedia(query);
+}
+
 type Run = (operation: () => Promise<{ message: string } | unknown>) => void;
 
-export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, onKb }: {
+export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, onKb, steps = [], why, onDirty }: {
   project: string;
   requests: FulfillmentRequest[];
   found: FulfillmentFound;
@@ -233,6 +277,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   onCancel?: () => void;
   /** Заголовок столбца КБ открывает её вкладку (карточку заявки). */
   onKb?: (requestId: string) => void;
+  /** Следующие шаги заказа для строки кнопок (передать, выдать): считает окно проекта. */
+  steps?: KitStep[];
+  /** Почему выдать пока нечего — словами в строке кнопок. */
+  why?: ReactNode;
+  /** Отсканированные коробки отмечены, но ещё не взяты: закрыть окно — потерять их (окно спросит). */
+  onDirty?: (dirty: boolean) => void;
   /** Скан с доски, который открыл это окно: строка ответа с «отменить» — здесь, а не под окном. */
   initialScan?: FulfillmentScanResult;
 }) {
@@ -283,6 +333,10 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     observer.observe(box);
     return () => observer.disconnect();
   }, []);
+  // Выбор партии открылся под строкой: на ноутбуке он уходил под низ рамки — строка встаёт к шапке таблицы.
+  useEffect(() => {
+    if (picker) document.querySelector<HTMLElement>(`[data-kit-item="${CSS.escape(picker.key)}"]`)?.scrollIntoView?.({ block: "start" });
+  }, [picker]);
   const scanning = useRef(false);
   const queue = useRef<string[]>([]);
 
@@ -290,6 +344,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     ...row.item.kbs.map((kb) => kb.kb), ...row.item.lots.map((lot) => lot.grn)], query));
   const takeable = rows.filter((row) => row.takeable);
   const marked = takeable.filter((row) => checked.has(row.item.key));
+  const pinned = pins.size > 0;
+  useEffect(() => { onDirty?.(pinned); }, [pinned]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onDirty?.(false), []);  // eslint-disable-line react-hooks/exhaustive-deps
+  const narrow = useNarrowKit(requests.length);
+  // «Набрано» — столбец владельца (17.12) — остаётся всегда; пока по заказу ничего не взято, он по ширине заголовка.
+  const nothingPicked = rows.every((row) => !(row.item.picked_articles ?? []).length);
   const allOn = takeable.length > 0 && marked.length === takeable.length;
   const toggle = (key: string) => setChecked((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
 
@@ -418,9 +478,14 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     return items;
   }
 
-  const cols = 14 + requests.length;
+  const cols = (narrow ? 12 : 14) + requests.length;
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
-  return <div className="kit-table">
+  const kbHeads = requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
+    {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
+      : kbColumnLabel(request)}</th>);
+  const lookalikes = rows.filter((row) => row.item.group === "similar").length;
+  const waitingRows = rows.filter((row) => row.item.group !== "picked").length;
+  return <div className={`kit-table${narrow ? " is-narrow" : ""}${nothingPicked ? " is-unpicked" : ""}`}>
     <div className="kit-scan-row"><form className="kit-scan" onSubmit={(event) => void submit(event)}>
       <input ref={field} type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
         placeholder="Сканируйте ГРН с коробки — строка отметится сама; или ищите позицию, артикул, место"
@@ -433,12 +498,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       <thead><tr>
         <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
           onChange={(event) => setChecked(event.target.checked ? new Set(takeable.map((row) => row.item.key)) : new Set())} /></label>}</th>
-        <th className="kit-place">Место</th><th className="kit-picked">Набрано</th><th className="kit-name">Позиция</th><th className="kit-art">Артикул КД</th>
-        {requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
-          {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
-            : kbColumnLabel(request)}</th>)}
-        <th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="kit-unit">Ед.</th>
-        <th>ГРН</th><th className="num">На месте</th><th className="kit-note">Примечание</th><th className="kit-take">Берём</th><th className="kit-act" aria-label="Действия" />
+        <th className="kit-place">Место</th><th className="kit-picked">Набрано</th><th className="kit-name">Позиция</th>
+        {narrow
+          ? <><th className="num">Осталось</th><th>ГРН</th>{kbHeads}<th className="num">Нужно</th><th className="num">Взято</th><th className="num">На месте</th><th className="kit-art">Артикул КД</th></>
+          : <><th className="kit-art">Артикул КД</th>{kbHeads}<th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="kit-unit">Ед.</th>
+            <th>ГРН</th><th className="num">На месте</th><th className="kit-note">Примечание</th></>}
+        <th className="kit-take">Берём</th><th className="kit-act" aria-label="Действия" />
       </tr></thead>
       <tbody>
         {shown.map((row) => {
@@ -448,6 +513,21 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
           const items = menu(row);
           const unit = row.item.unit;
           const anchor = row.waiting[0] ?? row.picked[0];
+          const inline = narrow ? <span className="kit-unit-inline"> {unit}</span> : null;
+          const partly = num(row.item.taken) > 0 && num(row.item.waiting) > 0;
+          const artCell = <td className="mono kit-art" data-label="Артикул КД">{row.item.article || "—"}</td>;
+          const kbCells = requests.map((request, index) => {
+            const cell = grid.cells.get(key)?.[index] ?? null;
+            return cell ? <td key={request.id} className={`num kit-kb${edge(index)}`} data-kb={cell.state} title={cell.text} aria-label={cell.text}>{qty(cell.need)}</td>
+              : <td key={request.id} className={`kit-kb is-out${edge(index)}`} title={`${kbColumnLabel(request)}: позиции нет`} aria-label={`${kbColumnLabel(request)}: позиции нет`} />;
+          });
+          const needCell = <td className="num kit-need" data-label="Нужно">{qty(row.item.need)}{inline}</td>;
+          // Часть позиции взята — словом: «набрано N из M поз.» в шапке считает позиции каждой КБ, а строка здесь — на весь заказ.
+          const gotCell = <td className="num kit-got" data-label="Взято">{num(row.item.taken) > 0 ? qty(row.item.taken) : "—"}{partly && <span className="kit-partly">частично</span>}</td>;
+          const leftCell = <td className="num kit-left" data-label="Осталось">{num(row.item.waiting) > 0 ? <>{qty(row.item.waiting)}{inline}</> : "—"}</td>;
+          const grnCell = <td className="mono kit-grn" data-label="ГРН">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
+            : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.item.lots.length > 1 ? ` +${row.item.lots.length - 1}` : ""}` : "—"}</td>;
+          const freeCell = <td className="num kit-free" data-label="На месте">{lot && row.item.group !== "picked" ? qty(lot.free) : "—"}</td>;
           const label = `${row.item.name}${many ? ` (${row.item.kbs.map((kb) => kb.kb).join(", ")})` : ""}`;
           return <FragmentRow key={key}>
             <tr data-kit-item={key} className={`kit-row is-${row.item.group}${checked.has(key) ? " is-on" : ""}${focusKey === key ? " is-focus" : ""}`}
@@ -458,29 +538,18 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               <td className="loc kit-place" data-label="Место" title={row.site ? `Площадка ${row.site}` : undefined}>{row.place ? `${row.place}${row.site ? ` · ${row.site}` : ""}` : "—"}</td>
               <PickedCell item={row.item} />
               <td className="kit-name" title={row.item.name}>{row.item.name}</td>
-              <td className="mono kit-art" data-label="Артикул КД">{row.item.article || "—"}</td>
-              {requests.map((request, index) => {
-                const cell = grid.cells.get(key)?.[index] ?? null;
-                return cell ? <td key={request.id} className={`num kit-kb${edge(index)}`} data-kb={cell.state} title={cell.text} aria-label={cell.text}>{qty(cell.need)}</td>
-                  : <td key={request.id} className={`kit-kb is-out${edge(index)}`} title={`${kbColumnLabel(request)}: позиции нет`} aria-label={`${kbColumnLabel(request)}: позиции нет`} />;
-              })}
-              <td className="num kit-need" data-label="Нужно">{qty(row.item.need)}<span className="kit-unit-inline"> {unit}</span></td>
-              <td className="num kit-got" data-label="Взято">{num(row.item.taken) > 0 ? qty(row.item.taken) : "—"}</td>
-              <td className="num kit-left" data-label="Осталось">{num(row.item.waiting) > 0 ? qty(row.item.waiting) : "—"}</td>
-              <td className="kit-unit">{unit}</td>
-              <td className="mono kit-grn" data-label="ГРН">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
-                : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.item.lots.length > 1 ? ` +${row.item.lots.length - 1}` : ""}` : "—"}</td>
-              <td className="num kit-free" data-label="На месте">{lot && row.item.group !== "picked" ? qty(lot.free) : "—"}</td>
+              {narrow ? <>{leftCell}{grnCell}{kbCells}{needCell}{gotCell}{freeCell}{artCell}</>
+                : <>{artCell}{kbCells}{needCell}{gotCell}{leftCell}<td className="kit-unit">{unit}</td>{grnCell}{freeCell}</>}
               {/* Телефон: столбцов КБ нет — раскладка по КБ строкой цветных меток в карточке позиции. */}
               <td className="kit-kb-marks" data-label="По КБ">{requests.map((request, index) => {
                 const cell = grid.cells.get(key)?.[index];
                 return cell ? <span key={request.id} className="kit-kb-mark" data-kb={cell.state} title={cell.text} aria-label={cell.text}>
                   {kbColumnLabel(request)} <b>{qty(cell.need)}</b></span> : null;
               })}</td>
-              <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.note}</td>
+              {!narrow && <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.check && <b>{row.check}</b>}{row.check && row.rest ? " · " : ""}{row.rest}</td>}
               {/* «Берём» (владелец 17.12: «исправь кнопки»): кнопка строки одной ширины, слева у «⋯»; взять со склада
                   («Взять», «Выбрать…») — основная, «есть, не заведено» — исключение, пунктиром; без действия — пусто. */}
-              <td className={`kit-take${(canEdit && (row.takeable || row.waiting.length > 0)) ? "" : " is-empty"}`}>{canEdit && row.takeable
+              <td className={`kit-take${(canEdit && (row.takeable || row.waiting.length > 0)) || (narrow && row.note) ? "" : " is-empty"}`}>{canEdit && row.takeable
                 ? <button type="button" className="secondary small kit-take-one is-main" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
                   onClick={(event) => { event.stopPropagation(); takeOne(row); }}>Взять {qty(row.item.take)}</button>
                 // Позиция, где нужен выбор, — «Выбрать…» в той же ячейке, где у найденной «Взять» (действие строки — в её ячейке).
@@ -492,8 +561,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                 : canEdit && row.waiting.length > 0 ? <button type="button" className="secondary small kit-take-one kit-offbook-one" disabled={busy}
                   onClick={(event) => { event.stopPropagation(); setOffBookAt(offBookAt?.key === key ? null : { key, anchor: event.currentTarget }); }}
                   aria-expanded={offBookAt?.key === key} aria-label={`Есть, не заведено: ${label}`}>Есть, не заведено…</button>
-                : null}</td>
-              <td className="kit-act">
+                : null}{narrow && row.note && <span className="kit-take-note">{row.check && <b><span aria-hidden="true">⚠ </span>{row.check}</b>}{row.rest && <span>{row.rest}</span>}</span>}</td>
+              <ActCell>
                 <CardMenu items={items} label={row.item.name} />
                 {offBookAt?.key === key && offBookAt.anchor.isConnected && (() => {
                   const bulk = bulkOf(row);
@@ -501,12 +570,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                     scope={bulk.kbs.length > 1 ? `по ${bulk.kbs.length} КБ` : undefined} busy={busy} onCancel={() => setOffBookAt(null)}
                     onConfirm={(quantity) => { setOffBookAt(null); setFocusKey(key); run(() => bindPosition(project, bulk, [], true, quantity)); }} />;
                 })()}
-              </td>
+              </ActCell>
             </tr>
             {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}><div className="kit-detail">
               {picker.kind === "lot"
                 ? <LotPicker line={anchor.line} lots={lots} busy={busy} suggested={row.item.group === "picked" ? [] : row.item.lots}
-                  reason={row.item.group === "similar" ? row.state : ""}
+                  reason={row.item.group === "similar" ? row.note : ""}
                   onPick={(lotId) => { setPicker(null); send([asItem(row, lotId, true)], key); }} />
                 : <BulkLotsPanel project={project} position={bulkOf(row)} versionKey={stamp} suggested={asCandidates(row.item.lots)}
                   busy={busy} run={(operation) => { setFocusKey(key); run(operation); }} onClose={() => setPicker(null)} />}
@@ -516,12 +585,11 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         {!shown.length && <tr><td colSpan={cols} className="empty">{rows.length ? "По запросу ничего нет — сотрите слова." : "Позиций нет."}</td></tr>}
       </tbody>
     </table></div>
-    {canEdit && <div className="kit-foot">
-      <span className="kit-sum">Отмечено <b>{marked.length}</b> из {rows.filter((row) => row.item.group !== "picked").length}
-        {marked.length > 0 && <> · в резерв: <b>{takeTotals(marked)}</b></>}</span>
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Отмена</button>}
-      <button type="button" className="primary" disabled={busy || !marked.length} onClick={take}>Взять отмеченные ({marked.length})</button>
-    </div>}
+    <KitFoot busy={busy} steps={steps} onCancel={onCancel}
+      take={canEdit && takeable.length > 0 ? { id: "take", label: `Взять отмеченные (${marked.length})`, run: take, disabled: !marked.length } : undefined}
+      note={<>{canEdit && takeable.length > 0 && <span>Отмечено <b>{marked.length}</b> из {waitingRows}{marked.length > 0 && <> · в резерв: <b>{takeTotals(marked)}</b></>}</span>}
+        {canEdit && !takeable.length && waitingRows > 0 && <span>{lookalikes ? `Проверьте похожие партии: ${lookalikes} поз.` : `Со склада взять нечего: не найдено ${waitingRows} поз.`}</span>}
+        {why}</>} />
     {fixing && <CorrectUnitWindow request={fixing.request} line={fixing.line} project={projectOf(fixing.request)} close={() => setFixing(null)}
       done={(message) => run(async () => ({ message }))} />}
   </div>;
@@ -548,6 +616,57 @@ function PickedCell({ item }: { item: FulfillmentFoundItem }) {
   return <td className={`mono kit-picked${item.substitute ? " is-sub" : ""}`} data-label="Набрано" title={title || undefined}>
     {articles.length > 0 && <span className="kit-picked-in">{item.substitute && <span className="kit-sub">замена</span>}
       <span className="kit-picked-art">{articles[0]}</span>{articles.length > 1 && <span className="kit-picked-more"> +{articles.length - 1}</span>}</span>}</td>;
+}
+
+/** Меню «⋯» строки поверх таблицы (снимок владельца 22.12: пункты закрывали кнопки «Берём» строк ниже). Ячейки «⋯» и
+    «Берём» закреплены с одним z-index, поэтому нижние строки рисовались поверх меню — ячейка с открытым меню помечается
+    `data-menu-open` и поднимается. Сам список — `position: fixed` у кнопки: рамка таблицы с прокруткой его не режет; не
+    входит вниз — открывается вверх. Кнопку прокрутили за рамку — список скрыт вместе с ней (фокус остаётся). */
+function ActCell({ children }: { children: React.ReactNode }) {
+  const cell = useRef<HTMLTableCellElement>(null);
+  useEffect(() => {
+    const td = cell.current;
+    if (!td) return;
+    const place = () => {
+      const list = td.querySelector<HTMLElement>(".board-menu-list");
+      td.toggleAttribute("data-menu-open", Boolean(list));
+      const button = td.querySelector(".board-menu-btn");
+      if (!list || !button) return;
+      const at = button.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = list;
+      const below = at.bottom + 4;
+      const above = at.top - 4 - height;
+      const top = below + height <= window.innerHeight - 8 ? below : above >= 8 ? above : Math.max(8, window.innerHeight - 8 - height);
+      list.style.top = `${top}px`;
+      list.style.left = `${Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8))}px`;
+      const frame = td.closest(".table-wrap")?.getBoundingClientRect();
+      const head = td.closest("table")?.tHead?.getBoundingClientRect();
+      // Без рамки с высотой (телефон прокручивает окно, а не таблицу) прятать нечего.
+      list.style.clipPath = frame && frame.height > 0 && (at.bottom <= (head?.bottom ?? frame.top) || at.top >= frame.bottom) ? "inset(50%)" : "";
+    };
+    const observer = new MutationObserver(place);
+    observer.observe(td, { childList: true, subtree: true });
+    const moved = () => { if (td.hasAttribute("data-menu-open")) place(); };
+    window.addEventListener("resize", moved);
+    window.addEventListener("scroll", moved, true);
+    return () => { observer.disconnect(); window.removeEventListener("resize", moved); window.removeEventListener("scroll", moved, true); };
+  }, []);
+  return <td ref={cell} className="kit-act">{children}</td>;
+}
+
+/** Подходит ли экран под медиазапрос; где его не понимают (тесты) — нет. */
+export function useMedia(query: string) {
+  const read = () => typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  const [matches, setMatches] = useState(read);
+  useEffect(() => {
+    setMatches(read());
+    if (typeof window.matchMedia !== "function") return;
+    const list = window.matchMedia(query);
+    const change = () => setMatches(list.matches);
+    list.addEventListener?.("change", change);
+    return () => list.removeEventListener?.("change", change);
+  }, [query]);  // eslint-disable-line react-hooks/exhaustive-deps
+  return matches;
 }
 
 function FragmentRow({ children }: { children: React.ReactNode }) {

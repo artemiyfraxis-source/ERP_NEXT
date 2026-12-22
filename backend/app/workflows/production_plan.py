@@ -51,6 +51,7 @@ from app.modules.production.plan_sheet import (
     sheet_cells,
     sheet_group,
 )
+from app.modules.production.qc_pieces import BoxJournal
 from app.modules.production.traceability import TAKEABLE_BOX, ProductionBox
 from app.modules.requests.domain import Request
 from app.modules.shipping.domain import FinishedGood
@@ -235,6 +236,7 @@ def kit_stage_facts(
     inspected: Collection[UUID] = (),
     worked: Collection[UUID] = (),
     runs: Mapping[str, int] | None = None,
+    box_journal: BoxJournal = BoxJournal(),
 ) -> tuple[dict[str, set[str]], dict[str, KitMark]]:
     """`kitStageFacts_`: which КБ has an issued techcard and a picked kit (the two markers, owner 29.10), work begun,
     finished production («Готово»), made goods at ОТК («ОТК»), finished goods accepted and packed, gone.
@@ -296,10 +298,12 @@ def kit_stage_facts(
         ):
             facts["work"].add(key)
     boxes, inspected = tuple(boxes), frozenset(inspected)
-    made = _made_runs(tasks, boxes, inspected, runs or {})
+    # Брак коробки ОТК (`box_journal`, читает `qc.box_journal()`): коробки R / C штук не добавляют, должное по браку —
+    # не «сделано» (`final_pieces`).
+    made = _made_runs(tasks, boxes, inspected, runs or {}, box_journal)
     facts["made"].update(made)
-    facts["qc"].update(made & _at_qc(tasks, boxes, inspected))
-    facts["passed"].update(made & _inspected_runs(tasks, boxes, inspected, runs or {}))
+    facts["qc"].update(made & _at_qc(tasks, boxes, inspected, box_journal))
+    facts["passed"].update(made & _inspected_runs(tasks, boxes, inspected, runs or {}, box_journal))
     # Регистр ГП (0111): принято / упаковано / отгружено всего по КБ — счётчики, которые двигает только ход журнала ГП.
     for good in goods:
         key = kit_stage_key(good.project, good.item_index)
@@ -317,14 +321,18 @@ def kit_stage_facts(
 
 
 def final_pieces(
-    live: Mapping[UUID, ProductionTask], boxes: Iterable[ProductionBox], counts: Callable[[ProductionBox], bool],
+    live: Mapping[UUID, ProductionTask], boxes: Iterable[ProductionBox], counts: Callable[[ProductionBox], bool], *,
+    box_journal: BoxJournal, settled: bool = False,
 ) -> dict[UUID, Decimal | None]:
     """Штуки коробок последней операции по заданию (только коробки, где ``counts``); None — у коробки нет штук в
-    фактах (всё задание)."""
+    фактах (всё задание). Брак коробки ОТК (`qc_pieces.BoxJournal` — одно правило для всех читателей): коробка R
+    («Сдать после доработки») и коробка C («как есть») штук не добавляют НИКОГДА — это те же штуки коробки B, чья
+    `quantity` их уже держит. ``settled`` («Готово», «ОТК пройден»): штуки брака коробки, которые ещё должны КБ (ждут
+    решения, на доработке, сданы в R и не приняты), не считаются — КБ покрывают принятое, допущенное и списанное."""
     pieces: dict[UUID, Decimal | None] = {}
     for box in boxes:
         task = live.get(box.task_id)
-        if task is None or not counts(box):
+        if task is None or not counts(box) or box.id in box_journal.returned:
             continue
         try:
             final = task.final_operation.id
@@ -333,6 +341,8 @@ def final_pieces(
         if box.operation_id != final:
             continue
         quantity = getattr(box, "quantity", None)
+        if quantity is not None and settled:
+            quantity = Decimal(quantity) - box_journal.owed.get(box.id, 0)
         current = pieces.get(task.id, Decimal(0))
         pieces[task.id] = None if quantity is None or current is None else current + Decimal(quantity)
     return pieces
@@ -340,10 +350,12 @@ def final_pieces(
 
 def _covered_runs(
     live: Mapping[UUID, ProductionTask], pieces: Mapping[UUID, Decimal | None], runs: Mapping[str, int], *,
-    done_counts: bool,
+    done_counts: bool, owed: Mapping[UUID, int] | None = None,
 ) -> set[str]:
     """КБ, у которых Σ штук заданий (не больше тиража задания) дошла до тиража КБ (``runs``; нет — всё запущенное).
-    ``done_counts`` — задание «Выполнено» считается сделанным целиком."""
+    ``done_counts`` — задание «Выполнено» считается сделанным целиком, кроме штук брака коробки ОТК, которые ещё должны
+    КБ (``owed``: задание → штук — ждут решения, на доработке, сданы в R): статус задания доработка не меняет, а КБ с ней
+    не «Готово» — как и у «Запущено» (`final_pieces(settled=True)`)."""
     launched: dict[str, int] = {}
     covered: dict[str, Decimal] = {}
     for task in live.values():
@@ -351,7 +363,7 @@ def _covered_runs(
         launched[key] = launched.get(key, 0) + task.quantity
         if done_counts and task.status is ProductionStatus.DONE:
             # Закрытое с недостачей (0263) сделало тираж без неё: КБ с недостачей не «Готово».
-            piece = Decimal(task.quantity - getattr(task, "finished_short", 0))
+            piece = Decimal(task.quantity - getattr(task, "finished_short", 0) - (owed or {}).get(task.id, 0))
         elif task.id in pieces:
             own = pieces[task.id]
             piece = min(Decimal(task.quantity), own if own is not None else Decimal(task.quantity))
@@ -367,32 +379,43 @@ def _live(tasks: Iterable[ProductionTask]) -> dict[UUID, ProductionTask]:
 
 def _made_runs(
     tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], inspected: frozenset[UUID], runs: Mapping[str, int],
+    box_journal: BoxJournal,
 ) -> set[str]:
     """КБ, весь тираж которых сделан — этап «Готово» (владелец 12.10: лестница; 22.10: только когда сделан весь
     тираж КБ, а не одно его задание; 29.10: сделанное — «Готово», у ОТК — «ОТК»). Сделано заданием: «Выполнено» — его
-    тираж; «Запущено» — штуки коробок последней операции в очереди ОТК (сдана монтажником) или проверенных ОТК, не
+    тираж без штук брака коробки, которые ещё должны КБ; «Запущено» — штуки коробок последней операции в очереди ОТК (сдана монтажником) или проверенных ОТК, не
     больше тиража задания (коробка без штук в фактах — всё задание). Отменённые не считаются."""
     live = _live(tasks)
     running = {task_id: task for task_id, task in live.items() if task.status is ProductionStatus.RUNNING}
-    pieces = final_pieces(running, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
-    return _covered_runs(live, pieces, runs, done_counts=True)
+    boxes = tuple(boxes)
+    pieces = final_pieces(running, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected,
+                          box_journal=box_journal, settled=True)
+    owed: dict[UUID, int] = {}
+    for box in boxes:
+        if box.id in box_journal.owed:
+            owed[box.task_id] = owed.get(box.task_id, 0) + box_journal.owed[box.id]
+    return _covered_runs(live, pieces, runs, done_counts=True, owed=owed)
 
 
-def _at_qc(tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], inspected: frozenset[UUID]) -> set[str]:
+def _at_qc(tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], inspected: frozenset[UUID],
+           box_journal: BoxJournal) -> set[str]:
     """КБ, у которых ОТК уже есть что проверять или он проверил: коробка последней операции живого (не отменённого)
     задания в очереди ОТК (сдана монтажником / подтверждена) или проверенная ОТК."""
     live = _live(tasks)
-    pieces = final_pieces(live, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
+    pieces = final_pieces(live, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected,
+                          box_journal=box_journal)
     return {kit_stage_key(live[task_id].project, live[task_id].item) for task_id in pieces}
 
 
 def _inspected_runs(
     tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], inspected: frozenset[UUID], runs: Mapping[str, int],
+    box_journal: BoxJournal,
 ) -> set[str]:
     """КБ, весь тираж которых проверил ОТК — этап «ОТК пройден»: Σ штук проверенных коробок последней операции (не
     больше тиража задания) дошла до тиража КБ. «Выполнено» без проверенных коробок не считается."""
     live = _live(tasks)
-    return _covered_runs(live, final_pieces(live, boxes, lambda box: box.id in inspected), runs, done_counts=False)
+    return _covered_runs(live, final_pieces(live, boxes, lambda box: box.id in inspected, box_journal=box_journal,
+                                            settled=True), runs, done_counts=False)
 
 
 def issued_runs(cards: Iterable, kitsets: Iterable[Kitset]) -> dict[str, int]:
@@ -461,6 +484,7 @@ def build_production_plan(
     boxes: Iterable[ProductionBox] = (),
     inspected: Collection[UUID] = (),
     worked: Collection[UUID] = (),
+    box_journal: BoxJournal = BoxJournal(),
 ) -> tuple[ProductionPlanRow, ...]:
     cards = tuple(cards)
     tasks = tuple(tasks)
@@ -486,7 +510,7 @@ def build_production_plan(
 
     facts, marks = kit_stage_facts(
         cards=cards, tasks=tasks, fulfillment=fulfillment, goods=goods, marks=marks,
-        boxes=boxes, inspected=inspected, worked=worked, runs=issued_runs(cards, kitsets),
+        boxes=boxes, inspected=inspected, worked=worked, runs=issued_runs(cards, kitsets), box_journal=box_journal,
     )
 
     # КБ проекта — из карточки набора (tcKitsetSyncErp_ → «Позиции проектов») и из карточек техкарт (`project_kits`).

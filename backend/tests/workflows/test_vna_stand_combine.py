@@ -120,7 +120,8 @@ def oracle(monkeypatch, pool: list[Adapter], items: list[Face], *, port_adapters
         article, row = _article(face)
         rows.append(row)
         ends.append(("A" if k == 0 else "B", article))
-    chain, refusal, _first = api._adapter_chain(SimpleNamespace(session=session), SimpleNamespace(snapshot=snapshot),
+    chain, refusal, _first = api._adapter_chain(SimpleNamespace(session=session),
+                                                SimpleNamespace(snapshot=snapshot, instrument_id=None),
                                                 ends, rows, today=TODAY, top_hz=TOP)
     back = {str(uuid5(NAMESPACE_URL, a.instrument_id)): a.number for a in pool}
     picked = {1: [], 2: []}
@@ -357,7 +358,7 @@ def test_link_status_texts():
     assert (status.control_overdue, status.control_text) == (False, "контроль до 01.03.2027")
     assert status.rf_unconfirmed and status.faces == ("SMA вилка", "SMA вилка")
     bare = st.link_status(adapter("ТП.081", F35, F35, file=True, problem="полоса уже нормы"), 6.5e9, TODAY)
-    assert bare.frequency_text == "предел частоты не указан" and bare.resource_text == "ресурс не указан"
+    assert bare.frequency_text == "предел частоты не указан" and bare.resource_text == "ресурс: предел не задан"
     assert bare.control_text == "срок контроля не указан" and bare.file_text == "файл снятия не годится: полоса уже нормы"
     assert bare.faces == ("3,5 мм розетка", "3,5 мм розетка") and bare.keys == ("SMA", "SMA")
     low = st.link_status(adapter("ТП.082", MS, MS, f_max_ghz=4.5), 6.5e9, TODAY)

@@ -41,7 +41,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, item_index_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -55,6 +55,7 @@ from app.workflows.item_names import ReferenceNames, StockNames, reference_recor
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.qc_pieces import BoxJournal
 from app.modules.production.traceability import ProductionBox
 from app.modules.production.plan import (
     kit_stage_key,
@@ -136,6 +137,7 @@ from app.modules.shipping.application import (
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
+from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
@@ -156,7 +158,8 @@ from app.modules.techcards.kitsets import (
     SupplyStock,
     component_unit,
     issue_tasks,
-    is_printer_label_tape,
+    is_printed_mark,
+    is_printer_consumable,
     nothing_to_pick,
     item_id,
     project_key,
@@ -771,6 +774,21 @@ def change_kitset_run(
     return result
 
 
+def _touched_marks(request: FulfillmentRequest, needs: Iterable[ItemNeed]) -> tuple[ItemNeed, ...]:
+    """Printed marks of a request the composition no longer sends to the kit: the need becomes what the storekeeper has
+    already covered or issued, so a recount drops the waiting part only and is never refused because of them."""
+    listed = {item_line_key(item.article, item.name) for item in needs}
+    kept: dict[tuple[str, str], ItemNeed] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        if line.waiting or key in listed or not is_printed_mark(line.article, line.name):
+            continue
+        have = kept[key].need if key in kept else Decimal("0")
+        # No unit: the need is the request's own lines added up, there is no composition unit to compare them with.
+        kept[key] = ItemNeed(article=line.article, name=line.name, unit="", need=have + line.requirement)
+    return tuple(kept.values())
+
+
 def _resize_kit_request(
     kitset: Kitset, assembly: KitAssembly, run_from: Decimal, command: ChangeRunCommand,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork], references_uow: Callable[[], Any] | None,
@@ -795,7 +813,8 @@ def _resize_kit_request(
 
     def resize(current: FulfillmentRequest) -> FulfillmentRequest:
         return resize_to_run(ResizeToRunCommand(
-            request_id=current.id, expected_version=current.version, needs=needs,
+            request_id=current.id, expected_version=current.version,
+            needs=(*needs, *_touched_marks(current, needs)),
             run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
             kb_quantity=kb_quantity_of(assembly.run), actor=command.actor, now=command.now,
         ), fulfillment_uow())
@@ -851,18 +870,28 @@ def requests_calc_reader(state: Any) -> CalcSpreadsheetReader:
     return reader_from_env()
 
 
+def request_is_live(request: Request) -> bool:
+    """A withdrawn request («Отменено») orders nothing: it is history, not a purchase."""
+    return request.status is not RequestStatus.CANCELLED
+
+
 def project_request_count(project: str, requests: Iterable[Request]) -> int:
-    """Requests already filed for the project — by project reference, purpose or `project.NNN` designation."""
+    """Live requests already filed for the project — by project reference, purpose or `project.NNN` designation."""
     canon = normalize_project_number(project)
-    count = 0
-    for request in requests:
-        targets = (
-            normalize_project_number(request.project_reference) if request.project_reference else "",
-            project_from_purpose(request.purpose),
-            project_from_purpose(request.designation),
-        )
-        count += canon in targets
-    return count
+    return sum(request_is_live(request) and request_matches_project(canon, request) for request in requests)
+
+
+def _calc_creation_key(project: str, requests: Iterable[Request]) -> str:
+    """One calc batch per project: a double click files it once. A withdrawn batch keeps its key taken and would be
+    handed back as if just created, so the next one gets a key that names what was withdrawn."""
+    key = f"kitset-requests:{normalize_project_number(project)}"
+    withdrawn = sorted(
+        str(request.id) for request in requests
+        if not request_is_live(request) and request.creation_key.partition("#")[0] == key
+    )
+    if not withdrawn:
+        return key
+    return f"{key}#{hashlib.sha256(' '.join(withdrawn).encode()).hexdigest()[:32]}"
 
 
 def create_kitset_requests(
@@ -870,10 +899,11 @@ def create_kitset_requests(
     requests_uow: Callable[[], RequestsUnitOfWork],
     reader: Callable[[], CalcSpreadsheetReader],
 ) -> KitsetRequestsResult:
-    """A project that already has requests gets none: re-creating it never doubles the purchase. Rows without a
+    """A project that already has live requests gets none: re-creating it never doubles the purchase. Rows without a
     readable quantity are left for the manual form and named in the result."""
     with requests_uow() as uow:
-        existing = project_request_count(command.project, uow.requests.recent(10_000))
+        filed = uow.requests.for_project(command.project)
+    existing = project_request_count(command.project, filed)
     if existing:
         return KitsetRequestsResult(existing=existing)
     extract = extract_from_calc(command.url, reader())
@@ -883,7 +913,7 @@ def create_kitset_requests(
     items, skipped, source_rows = [], [], []
     consumables = 0
     for item in extract.items:
-        if is_printer_label_tape(KitComponent(article=item.name, type=item.item_type)):
+        if is_printer_consumable(KitComponent(article="", name=item.name, type=item.item_type)):
             skipped.append(f"{item.name} — расходник маркиратора, закупка по составу не требуется")
             consumables += 1
             continue
@@ -907,7 +937,7 @@ def create_kitset_requests(
         procurement_deadline=command.procurement_deadline, items=tuple(items),
     ))
     created = create_requests(CreateRequestsCommand(
-        creation_key=f"kitset-requests:{normalize_project_number(command.project)}",
+        creation_key=_calc_creation_key(command.project, filed),
         drafts=tuple(drafts), actor=command.actor, now=command.now,
         designation_base=command.project.strip(), source="import", to_procurement=True,
         composition=composition, composition_source_rows=tuple(source_rows),
@@ -948,6 +978,8 @@ class KitsetFacts:
     # Production boxes and the ids of the boxes ОТК inspected: the ladder's «Готово» / «ОТК» stages.
     boxes: tuple[ProductionBox, ...] = ()
     inspected: frozenset[UUID] = frozenset()
+    # Брак коробки ОТК (`qc_pieces.BoxJournal`): коробки R / C и должное по браку — для штук «Готово» / «ОТК».
+    box_journal: BoxJournal = BoxJournal()
     # Ids of the tasks with a work session: the ladder's «В работе».
     worked: frozenset[UUID] = frozenset()
     # КБ runs (kit_stage_key → pieces, `issued_runs`): «Готово» / «ОТК» only once the whole run is made.
@@ -956,15 +988,17 @@ class KitsetFacts:
     kitsets: tuple[Kitset, ...] = ()
 
 
-def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID]]:
-    """Boxes, ОТК-inspected box ids and ids of ``tasks`` someone worked on (the ladder's «В работе») through the
-    production unit of work; a store without them reads empty."""
+def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID], BoxJournal]:
+    """Boxes, ОТК-inspected box ids, ids of ``tasks`` someone worked on (the ladder's «В работе») and the box-reject
+    journal's boxes (`qc_pieces.BoxJournal`) through the production unit of work; a store without them reads empty."""
     boxes, qc = getattr(uow, "boxes", None), getattr(uow, "qc", None)
     worked_of = getattr(getattr(uow, "production", None), "worked", None)
     worked = frozenset(worked_of([task.id for task in tasks])) if callable(worked_of) and tasks else frozenset()
     if boxes is None or qc is None:
-        return (), frozenset(), worked
-    return tuple(boxes.list(limit=100_000)), frozenset(qc.inspected_box_ids()), worked
+        return (), frozenset(), worked, BoxJournal()
+    inspected = frozenset(qc.inspected_box_ids())
+    # Журнал брака коробки пишет только приёмка ОТК: нет проверок — читать нечего.
+    return tuple(boxes.list(limit=100_000)), inspected, worked, qc.box_journal() if inspected else BoxJournal()
 
 
 def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) -> KitsetFacts:
@@ -979,7 +1013,8 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         listed = tuple(uow.production.list(limit=10_000))
         return listed, tuple(uow.plan_events.list_with_latest_progress()), tuple(uow.plan_projects.list()), _qc_facts(uow, listed)
 
-    tasks, events, projects, (boxes, inspected, worked) = read(production, read_production, ((), (), (), ((), frozenset(), frozenset())))
+    tasks, events, projects, (boxes, inspected, worked, box_journal) = read(
+        production, read_production, ((), (), (), ((), frozenset(), frozenset(), BoxJournal())))
     cards, kitsets = read(techcards, lambda uow: (
         tuple(uow.techcards.list()), tuple(uow.kitsets.list()) if hasattr(uow, "kitsets") else (),
     ), ((), ()))
@@ -992,6 +1027,7 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, kitsets),
         kitsets=kitsets,
@@ -1021,10 +1057,11 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         boxes = tuple(uow.boxes.for_tasks(ids)) if ids else ()
         own = {box.id for box in boxes}
         inspected = frozenset(box_id for box_id in uow.qc.inspected_box_ids() if box_id in own) if own else frozenset()
-        return tasks, events, projects, boxes, inspected, worked
+        box_journal = uow.qc.box_journal() if own else BoxJournal()
+        return tasks, events, projects, boxes, inspected, worked, box_journal
 
-    tasks, events, projects, boxes, inspected, worked = read(
-        production, read_production, ((), (), (), (), frozenset(), frozenset()),
+    tasks, events, projects, boxes, inspected, worked, box_journal = read(
+        production, read_production, ((), (), (), (), frozenset(), frozenset(), BoxJournal()),
     )
     cards = read(techcards, lambda uow: tuple(uow.techcards.for_project(project)))
     return KitsetFacts(
@@ -1036,6 +1073,7 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, (kitset,)),
         kitsets=(kitset,),
@@ -1049,6 +1087,7 @@ def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
     stage_facts, marks = kit_stage_facts(
         cards=facts.cards, tasks=facts.tasks, fulfillment=facts.fulfillment, goods=facts.goods, marks=raw,
         boxes=facts.boxes, inspected=facts.inspected, worked=facts.worked, runs=facts.runs,
+        box_journal=facts.box_journal,
     )
     marks = {key: replace(mark, skipped=raw[key].skipped) if key in raw else mark for key, mark in marks.items()}
     return stage_facts, marks
@@ -1600,7 +1639,7 @@ def _bound_stock(
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             pick = component.lot
-            if pick is None or component.tolling or is_printer_label_tape(component) or not component.article.strip():
+            if pick is None or component.tolling or is_printer_consumable(component) or not component.article.strip():
                 continue
             lot = by_id.get(pick.lot_id) if pick.lot_id is not None else None
             if lot is None and pick.grn:
@@ -1627,6 +1666,41 @@ def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
         article = "" if _same_text(lot.article, lot.name) else lot.article
         stock.append(SupplyStock(article=article, name=lot.name, quantity=free, unit=lot.unit))
     return stock
+
+
+def mark_positions(kitset: Kitset, *, by_name: bool = False) -> set[tuple[str, str]]:
+    """(КБ, article) of the printed marks that ARE positions of their КБ: a ГРН is bound in the specification. In every
+    other КБ the mark is the printer's consumable. ``by_name`` — a row without an article too, by its name; «Снабжение»
+    has no position for such a row, so what its kit holds must not close the same mark of another КБ."""
+    return {
+        (item_index_key(assembly.index), _supply_key(component.article or component.name))
+        for assembly in kitset.live_assemblies for component in assembly.components
+        if (component.article.strip() or by_name)
+        and is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
+    }
+
+
+def _supply_kits(
+    kitset: Kitset, requests: Iterable[FulfillmentRequest],
+) -> tuple[list[FulfillmentRequest], list[FulfillmentRequest]]:
+    """The project's kit requests as «Снабжение» counts them: a printed mark counts only in the КБ where it is a position
+    (`mark_positions`) — the same КБ its need is counted for; what an old kit of another КБ holds of it must not cover
+    that need. → (the requests to count, the requests with only the lines left out)."""
+    positions = mark_positions(kitset)
+    counted, elsewhere = [], []
+    for request in requests:
+        key = kit_key(request.purpose)
+        out = {
+            line.id for line in request.lines
+            if key is not None and is_printed_mark(line.article, line.name)
+            and (key[1], _supply_key(line.article or line.name)) not in positions
+        }
+        if not out:
+            counted.append(request)
+            continue
+        counted.append(replace(request, lines=tuple(line for line in request.lines if line.id not in out)))
+        elsewhere.append(replace(request, lines=tuple(line for line in request.lines if line.id in out)))
+    return counted, elsewhere
 
 
 def supply_kitting(project: str, requests: Iterable[FulfillmentRequest]) -> list[SupplyStock]:
@@ -1705,7 +1779,8 @@ def project_supply(
     procurement = read(procurement_uow, lambda uow: uow.procurement.for_project(
         project, tuple(request.id for request in requests),
     ))
-    kits = read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project))
+    all_kits = read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project))
+    kits, elsewhere = _supply_kits(kitset, all_kits)
     off_book = supply_off_book(kitset.project, requests, procurement, procurement_uow)
     rows = supply_rows(kitset.project, requests, procurement, lotless=[line_id for line_id, _item in off_book])
     lots, held = _stock_lots(kitset.project, fulfillment_uow)
@@ -1714,7 +1789,11 @@ def project_supply(
     bound, unbound = _bound_stock(kitset, lots, held, units)
     lines = supply_lines(
         kitset, rows, [*bound, *_free_stock(unbound, held)], supply_kitting(kitset.project, kits),
-        off_book=[item for _line_id, item in off_book], absent=supply_absent(kitset.project, kits),
+        off_book=[item for _line_id, item in off_book],
+        # What lies on the shelf is one for the project: a mark another КБ's kit took off the books, or found absent, is
+        # not there for this position either — though it covers none of its need.
+        off_book_taken=[item for item in supply_kitting(kitset.project, elsewhere) if item.off_book],
+        absent=supply_absent(kitset.project, all_kits),
         reference_units=units,
     )
     references = ReferenceNames(records)
@@ -2108,6 +2187,11 @@ def issue_from_kitset(
 # ── Удаление проекта каскадом (tcKitsetDelete) ──────────────────────────
 
 
+class KitsetHeld(KitsetValidationError):
+    """The project has issued documents (ETKs, ТД kits): nobody deletes it. The text is what the screen shows, word for
+    word."""
+
+
 def delete_kitset(
     project: str, actor: Actor, now: datetime,
     techcards_uow: Callable[[], TechcardsUnitOfWork],
@@ -2117,31 +2201,33 @@ def delete_kitset(
     requests_uow: Callable[[], RequestsUnitOfWork] | None = None,
     procurement_uow: Callable[[], ProcurementUnitOfWork] | None = None,
 ) -> dict[str, Any]:
-    """The card goes everywhere at once: composition and spec, the registry row, issued techcards with their
-    revisions, finished-goods rows without movement, and the project's tails that never moved
+    """The card goes everywhere at once: composition and spec, the registry row, techcards that were never issued,
+    finished-goods rows without movement, and the project's tails that never moved
     (`purge_project_tails`: the project's whole journal in the production plan — blockers, deadlines, «Проверка ТК»,
     «Отметка плана», so a project created again under the number starts clean; tasks without work, kit requests
     without issue, purchase requests with their procurement lines while nothing was ordered, invoiced or paid).
     Anything with movement stays and is named in ``tails.kept``; ``journal.deleted`` counts the removed journal
     rows. КД stays too, as in
     `tcKitsetDelete`: its register rows (with the files) outlive the card and show up again when the project is
-    loaded from the calculation anew."""
+    loaded from the calculation anew.
+    A project with an issued ETK or a ТД kit past its draft is not deleted at all (`KitsetHeld`, owner's retention rule:
+    techcards and documentation are kept five years) — it is closed by its stage instead; nothing is written then."""
     project = str(project or "").strip()
     if not project:
         raise KitsetValidationError("Не указан номер проекта")
     with techcards_uow() as uow:
+        # The project lock before anything is read: «Выдать ЭТК» takes the same one to save the card, so an issue is
+        # either seen by the check below or comes after the delete and finds no card.
+        lock_project_run(uow.session, project)
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+        holds = uow.techcards.project_holds(kitset.project)
+        if holds:
+            raise KitsetHeld(project_refusal(kitset.project, holds))
         lines = kitset.lines
         uow.kitsets.delete(kitset.project)
-        canon = project_key(kitset.project)
-        cards = revisions = td_issues = 0
-        for name in {card.project for card in uow.techcards.list() if project_key(card.project) == canon}:
-            dropped = uow.techcards.delete_project(name)
-            cards += dropped[0]
-            revisions += dropped[1]
-            td_issues += dropped[2]
+        cards, td_issues = uow.techcards.delete_project(kitset.project)
         _audit(uow, kitset.project, "techcards.kitset_deleted", actor, now, {
             "lines": str(lines), "cards": str(cards),
         })
@@ -2177,7 +2263,8 @@ def delete_kitset(
             tails_error = f"Журнал, задания, запросы на комплектацию и заявки проекта не удалены: {error}"
     return {
         "project": kitset.project, "deleted": lines, "erp": erp,
-        "cards": {"cards": cards, "revisions": revisions, "td_issues": td_issues}, "gp": gp,
+        # Ревизий среди удалённого не бывает: проект, у которого они есть, не удаляется.
+        "cards": {"cards": cards, "revisions": 0, "td_issues": td_issues}, "gp": gp,
         "journal": journal, "tails": tails, "tails_error": tails_error,
     }
 
@@ -2287,7 +2374,8 @@ def _journal_label(event: PlanEvent) -> str:
 
 
 def request_matches_project(canon: str, request: Request) -> bool:
-    """Заявка проекта — по № проекта, по цели или по обозначению «проект.NNN», как `project_request_count`."""
+    """Заявка проекта — по № проекта, по цели или по обозначению «проект.NNN».
+    Отозванные — тоже: история проекта и чистка хвостов берут все."""
     return canon in (
         normalize_project_number(request.project_reference) if request.project_reference else "",
         project_from_purpose(request.purpose),

@@ -55,6 +55,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Integer, String, Uuid, and_, case, cast, column, false, func, literal, null, or_, select, union_all, values
+from sqlalchemy.orm import aliased
 
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.archive_numbers import stored_number_candidates
@@ -68,10 +69,11 @@ from app.modules.production.infrastructure import (
     ProductionSerialRow,
     ProductionTaskRow,
     ProductionVswrMeasurementRow,
+    box_marks,
 )
 from app.modules.production.passport_documents import ProductionPassportDocumentRow, SqlAlchemyPassportDocumentRepository
 from app.modules.production.qc_items import STATE_NAMES, ReviewState
-from app.modules.production.vswr import HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
+from app.modules.production.vswr import AFTER_REWORK_GAP, HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
 from app.modules.production.plan import kit_stage_key
 from app.modules.shipping.infrastructure import FinishedGoodMoveRow, FinishedGoodRow
 from app.shared.clock import MOSCOW, as_utc, moscow_now
@@ -151,6 +153,8 @@ def _goods_state(good) -> str:
 
 def _vswr_verdict(measured) -> dict[str, str]:
     """КСВН вердикт строки реестра: «held» — «Годно» через переход без подтверждённых данных ждёт контролёра."""
+    if measured.before_rework:   # изделие с тех пор переделали — «Годно» прежнего замера о нём ничего не говорит
+        return {"verdict": "none", "verdict_name": AFTER_REWORK_GAP}
     if readiness(measured.verdict, measured.loss_verdict or "", measured.verdict_manual, measured.file_meta) == HELD:
         return {"verdict": HELD, "verdict_name": HELD_NAME}
     return {"verdict": measured.verdict, "verdict_name": VERDICT_NAMES.get(VswrVerdict(measured.verdict), measured.verdict)}
@@ -438,14 +442,20 @@ def _task_stats(session, cuts, *, cancelled: bool, date_from: date | None, date_
 
 def _goods_by_kb(session) -> dict[str, dict[str, Any]]:
     """Склад ГП по КБ (`kit_stage_key`): строка, первый и последний ход журнала и последний ход «в отгружено». Строк ~300,
-    ходы — двумя агрегатами, не построчно."""
+    ходы — агрегатами, не построчно."""
     moves = FinishedGoodMoveRow
     span = {row.finished_good_id: (row.first, row.last) for row in session.execute(select(
         moves.finished_good_id, func.min(moves.occurred_at).label("first"), func.max(moves.occurred_at).label("last"),
     ).group_by(moves.finished_good_id)).all()}
     shipped = {row.finished_good_id: row.last for row in session.execute(select(
         moves.finished_good_id, func.max(moves.occurred_at).label("last"),
-    ).where(moves.to_state == "shipped").group_by(moves.finished_good_id)).all()}
+    ).where(moves.to_state == "shipped", moves.kind != "reassign").group_by(moves.finished_good_id)).all()}
+    # Исправление позиции (0272) приносит КБ штуки, которые уехали раньше: дата — отгрузки той отправки, не исправления.
+    left = aliased(FinishedGoodMoveRow)
+    for row in session.execute(select(moves.finished_good_id, func.max(left.occurred_at).label("last")).join(
+            left, left.shipment_id == moves.shipment_id).where(
+            moves.kind == "reassign", moves.to_state == "shipped", left.kind == "ship").group_by(moves.finished_good_id)).all():
+        shipped[row.finished_good_id] = max(shipped.get(row.finished_good_id, row.last), row.last)
     result = {}
     columns = (FinishedGoodRow.id, FinishedGoodRow.project, FinishedGoodRow.item_index, FinishedGoodRow.name, FinishedGoodRow.grn,
                FinishedGoodRow.ordered, FinishedGoodRow.accepted, FinishedGoodRow.shipped, FinishedGoodRow.sent,
@@ -1113,7 +1123,7 @@ def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
     measurements = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
         measure.serial_id, measure.attempt, measure.max_vswr, measure.max_vswr_mhz, measure.norm_vswr_max,
         measure.verdict, measure.loss_peak_db, measure.loss_norm_db, measure.loss_verdict, measure.measured_at,
-        measure.verdict_manual, measure.file_meta,
+        measure.verdict_manual, measure.file_meta, box_marks()[1],
     ).where(measure.serial_id.in_(chunk))).all())
     review = ProductionQcReviewRow
     reviews = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
@@ -1164,7 +1174,8 @@ def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
                 # «Годно», ждущее подтверждения контролёра (`vswr.readiness`), — не «Годно».
                 **_vswr_verdict(measured),
                 "loss_db": _number(measured.loss_peak_db), "loss_norm_db": _number(measured.loss_norm_db),
-                "loss_verdict": measured.loss_verdict, "loss_verdict_name": LOSS_NAMES.get(measured.loss_verdict, ""),
+                **({"loss_verdict": "undefined", "loss_verdict_name": ""} if measured.before_rework else {
+                    "loss_verdict": measured.loss_verdict, "loss_verdict_name": LOSS_NAMES.get(measured.loss_verdict, "")}),
                 "measured_at": measured.measured_at.isoformat(),
             },
             "qc": None if decided is None else {

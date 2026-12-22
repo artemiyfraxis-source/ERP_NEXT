@@ -1765,14 +1765,17 @@ def shipped_moment(day: date | None, recorded: datetime) -> datetime:
     return datetime.combine(day, local.timetz())
 
 
-def _publish_shipped_out(good: FinishedGood, shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> None:
+def publish_shipped_out(
+    good: FinishedGood, shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork, *, at: datetime | None = None,
+) -> None:
+    """`at` — когда отправка уехала, если это не сейчас (исправление позиции в уехавшей)."""
     uow.outbox.add(OutboxMessage(
         # Версия строки ГП различает повторную отгрузку той же КБ после отката «Отгружено».
         id=uuid4(), topic=GOODS_SHIPPED_OUT_TOPIC,
         idempotency_key=f"{GOODS_SHIPPED_OUT_TOPIC}:{shipment.id}:{good.id}:v{good.version}", created_at=now,
         payload={
             "good_id": str(good.id), "project": good.project, "item_index": good.item_index,
-            "shipment_id": str(shipment.id), "shipped_at": shipped_moment(shipment.shipped_at, now).isoformat(),
+            "shipment_id": str(shipment.id), "shipped_at": (at or shipped_moment(shipment.shipped_at, now)).isoformat(),
             "actor_id": str(actor.id), "actor_name": actor.name, "actor_department": actor.department,
         },
     ))
@@ -1819,7 +1822,7 @@ def _mark_shipped(
         dispatched = good.dispatch(quantity)
         uow.goods.add(dispatched, _context(actor, now, shipment_id=shipment.id))
         if dispatched.shipped_out and not good.shipped_out:
-            _publish_shipped_out(dispatched, updated, actor, now, uow)
+            publish_shipped_out(dispatched, updated, actor, now, uow)
     _audit(shipment.id, "shipping.shipped", actor, now, {}, uow)
     if missing_reason is not None:
         _audit(shipment.id, "shipping.shipped_with_gaps", actor, now,

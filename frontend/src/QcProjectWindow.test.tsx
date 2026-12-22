@@ -27,7 +27,8 @@ const board = (extra: Partial<QcBoard> = {}): QcBoard => ({ groups: [], workshop
 
 const row = (position: number, state: string, extra: Record<string, unknown> = {}) => ({
   serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ4.${position}`, short: `.КБ4.${position}`,
-  state, state_name: state, attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
+  state, state_name: ({ waiting: "Ждёт ОТК", open: "Проверяется", accepted: "Годен", rework: "На доработке", rejected: "Брак — решение", rejected_batch: "Брак — приёмка коробкой",
+    scrapped: "Списан", idle: "Не сдано в ОТК" } as Record<string, string>)[state], attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
   decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, in_qc: true, in_sample: true, vswr: null, ...extra,
 });
 const vswr = (value: number, norm = 1.5) => ({ id: "v", attempt: 1, max_vswr: value, max_vswr_mhz: 1000, norm_vswr_max: norm, verdict: "pass", verdict_name: "", measured_at: "", inspector: "", instrument: "" });
@@ -86,6 +87,30 @@ it("marks a measured value over the norm in red and keeps the rejected row strip
   expect(decision).toHaveTextContent("Проверил Соколова Е.");
   expect(decision).toHaveTextContent("07.12 10:02");
   expect(decision).toHaveTextContent("Замечание: КСВН вне нормы");
+});
+
+// Гонка из CI (22.12): нажатие в тот же миг, когда строки появились, перебивал выбор по умолчанию — открывалось первое ждущее.
+it("keeps the row clicked at the very moment the rows appear: the default pick does not override it", async () => {
+  const flag = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  let give: (value: QcTaskCard) => void = () => undefined;
+  vi.spyOn(qualityApi, "task").mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  show();
+  const clicked = new Promise<void>((done) => {
+    const seen = new MutationObserver(() => {
+      const target = screen.queryByRole("row", { name: /КБ4\.2/ });
+      if (target) { seen.disconnect(); target.click(); done(); }
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+  });
+  const before = flag.IS_REACT_ACT_ENVIRONMENT;
+  flag.IS_REACT_ACT_ENVIRONMENT = false;   // как в браузере: эффекты отрисовки идут после неё, а не вместе с ней
+  try {
+    give(card(items4));
+    await clicked;
+    await new Promise((done) => setTimeout(done, 50));
+  } finally { flag.IS_REACT_ACT_ENVIRONMENT = before; }
+  expect(rowOf(2)).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
 });
 
 it("hides the КСВН column while no item of the КБ has a measurement, and keeps the list to number and state", async () => {
@@ -166,7 +191,7 @@ it("flags an escalated КБ and shows the ПЗ number only when the КБ has sev
   const buttons = within(screen.getByRole("navigation", { name: "КБ проекта" })).getAllByRole("button").filter((button) => button.hasAttribute("aria-pressed"));
   expect(buttons).toHaveLength(2);
   expect(buttons[0]).toHaveTextContent("КБ4 (ПЗ-0412)");
-  expect(buttons[0]).toHaveTextContent("сплошной — выборка не прошла");
+  expect(buttons[0]).toHaveTextContent("сплошной — выборка не прошла, замер каждой штуки");
   expect(buttons[1]).toHaveTextContent("КБ4 (ПЗ-0500)");
   await table();
 });
@@ -409,6 +434,65 @@ it("names the missing band of a set norm instead of asking for a field", async (
   expect(screen.getByRole("button", { name: "Загрузить замеры…" })).toBeDisabled();
   expect(screen.getByText(/в норме КСВН ЭТК нет полосы замера/)).toBeInTheDocument();
   expect(screen.queryByText(/Укажите полосу/)).not.toBeInTheDocument();
+});
+
+// Коробка после доработки у КБ по изделиям (повторное ревью T2): её видно в окне КБ, а «Принять партию» её штуки не считает.
+it("shows the rework box of a КБ accepted by items and leaves its pieces out of «Принять партию»", async () => {
+  const task = { id: "t4", number: "ПЗ-0412", project: "831К.", item: "831К..КБ4", name: "", quantity: 6 };
+  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T09:00:00+03:00",
+    items: [], vswr: null, box: { id: key, code, number: key, available, rework_of } }) as unknown as QcBoard["groups"][number];
+  const boxPane = vi.fn((entry: { key: string }) => <p>приёмка {entry.key}</p>);
+  const groups = [group("box:r", "831К·КБ4·R", "2", ["Б-0047"]), group("box:plain", "831К·КБ4·Б", "1", [])];
+  const props = { board: board({ groups }), boxPane, project: project([kb({ counts: counts({ items: 6, waiting: 5, accepted: 1 }) })]) };
+  show(props);
+  const boxes = await screen.findByRole("table", { name: "Коробки КБ4" });
+  expect(within(boxes).getAllByRole("row")).toHaveLength(2);   // только коробка после доработки, не обычная
+  expect(screen.getByRole("heading", { name: /Сдано после доработки — ждёт ОТК/ })).toBeInTheDocument();
+  expect(within(boxes).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Коробка", "Шт", "Сдано"]);
+  expect(await table()).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять партию · 3 шт" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3"));
+  fireEvent.click(within(boxes).getByRole("row", { name: /831К·КБ4·R/ }));
+  expect(screen.getByText("приёмка box:r")).toBeInTheDocument();
+  expect(screen.queryByTestId("pane")).toBeNull();
+});
+
+it("offers no «Принять партию» when everything that waits lies in the rework box, and opens that box", async () => {
+  vi.mocked(qualityApi.task).mockResolvedValue(card([row(1, "accepted"), row(2, "idle")]));
+  const group = { key: "box:r", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: null, items: [], vswr: null,
+    box: { id: "r", code: "R-1", number: "1", available: "1", rework_of: ["Б-0047"] } } as unknown as QcBoard["groups"][number];
+  show({ board: board({ groups: [group] }), boxPane: (entry) => <p>приёмка {entry.key}</p>, project: project([kb({ counts: counts({ items: 6, waiting: 1, accepted: 5 }) })]) });
+  expect(await screen.findByText("приёмка box:r")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Принять партию/ })).toBeNull();
+});
+
+// Изделия брака коробки (T2): где штука — словами сервера; сданную после доработки меряют из её строки, а решают коробкой.
+it("says where the pieces of a box reject are in the server's words and opens the piece from its row, the box from its own", async () => {
+  vi.mocked(qualityApi.task).mockResolvedValue(card([
+    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T09:00:00+03:00" }),
+    row(2, "rework", { state_name: "На доработке — сдать коробкой", in_qc: false, can_measure: false }),
+    row(3, "waiting", { state_name: "Ждёт ОТК в коробке 831К·КБ4·R", in_qc: false, can_measure: true, vswr: vswr(1.2), vswr_gap: "нужен новый замер после доработки" }),
+    row(4, "waiting"),
+  ]));
+  const group = { key: "box:r", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: null, items: [], vswr: null,
+    box: { id: "r", code: "831К·КБ4·R", number: "1", available: "1", rework_of: ["Б-0047"] } } as unknown as QcBoard["groups"][number];
+  show({ board: board({ groups: [group] }), boxPane: (entry) => <p>приёмка {entry.key}</p>,
+    project: project([kb({ escalated: true, vswr_mode: "sample", counts: counts({ items: 4, waiting: 2, rework: 1, accepted: 1 }) })]) });
+  await table();
+  const state = (n: number) => within(rowOf(n)).getAllByRole("cell")[1].querySelector(".qcb-tag")?.textContent;
+  expect([state(1), state(2), state(3), state(4)]).toEqual(["принято из доработки", "на доработке — сдать коробкой", "ждёт ОТК в коробке 831К·КБ4·R", "ждёт ОТК"]);
+  // Замер был до доработки: число не показано как действующее, причина — рядом.
+  expect(within(rowOf(3)).getAllByRole("cell")[2]).toHaveTextContent("—");
+  expect(within(rowOf(3)).getByText("нужен новый замер после доработки")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: /Сдано после доработки/ })).toHaveTextContent("контроль сплошной — замер каждой штуки");
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s4"));   // первое — то, что решают по изделию
+  // Строка изделия открывает изделие (там «Измерить КСВН на ВАЦ»), коробка — своей строкой выше: как и по скану.
+  fireEvent.click(rowOf(3));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3");
+  fireEvent.click(screen.getByRole("row", { name: /831К·КБ4·R 1/ }));
+  expect(screen.getByText("приёмка box:r")).toBeInTheDocument();
+  fireEvent.click(rowOf(2));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
 });
 
 // Ревью #1556: на планшете нет наведения — строки не должны путаться, когда в окне два задания с одним КБ или нет «КБ» в коротком номере.

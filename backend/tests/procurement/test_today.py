@@ -129,7 +129,7 @@ def test_deliveries_due_within_the_warning_window_arrive_late_ones_are_overdue()
     later = view(**paid, name="Через четыре", expected_arrival=date(2026, 9, 24), order_number="PO-4")
     result = page(today_line, soon, later)
     arrive = section(result, "arrive")
-    assert arrive["title"] == "Приедет сегодня–завтра" and arrive["tone"] == "accent"
+    assert arrive["title"] == "Скоро приедет" and arrive["tone"] == "accent"
     assert [(item["title"], item["detail"], item["days"]) for item in arrive["items"]] == [
         ("Сегодня", "ООО Б · заказ PO-2 · сегодня", None),
         ("Через три", "ООО Б · заказ PO-3 · через 3 дня", None),
