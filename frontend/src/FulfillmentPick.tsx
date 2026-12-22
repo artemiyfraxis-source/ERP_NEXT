@@ -171,7 +171,7 @@ export function useFound(project: string, versionKey: string, enabled: boolean) 
 }
 
 /** Строки одной заявки с группами «найдено / похоже / нет / набрано» (окно заявки: «есть на складе: место, ГРН»). Ошибка —
-    пусто: строка пишет прежнее «Ждём поставки», выбор ГРН работает и без этого. */
+    пусто: строка пишет «ждёт ГРН», выбор ГРН работает и без этого. */
 export function useRequestFound(requestId: string, versionKey: string, enabled: boolean) {
   const [found, setFound] = useState<Map<string, FulfillmentFoundPosition>>(() => new Map());
   useEffect(() => {
