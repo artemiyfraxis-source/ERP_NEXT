@@ -28,7 +28,7 @@ from app.modules.warehouse import receipt_ocr, receipts_application
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, StockLotRow
 from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, parse_upd_text
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.modules.warehouse.journal import EVENT_KIND_LABELS, event_text
 from app.shared.persistence import AuditEventRow, create_schema
@@ -65,10 +65,10 @@ def stand():
         actor=Actor(name="Кладовщик", department="Склад"), email="warehouse@example.test",
         roles=frozenset({"receiver"}), permissions={"warehouse": "edit", "scan": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in _STATE:
         if name in saved:
             setattr(app.state, name, saved[name])
@@ -279,7 +279,7 @@ def _read_scan(sessions, articles) -> str:
 
 
 def _at(moment):
-    app.dependency_overrides[moscow_now] = lambda: moment
+    app.dependency_overrides[shop_now] = lambda: moment
 
 
 def test_an_unfinished_delivery_stays_open_however_old_a_finished_one_does_not(stand):

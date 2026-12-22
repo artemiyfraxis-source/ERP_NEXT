@@ -26,6 +26,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.modules.production import ob099
 from app.modules.references.domain import SCREEN_GROUPS
+from app.shared.clock import as_utc
 from app.shared.persistence import Base
 
 SCOPE = "machine:report"
@@ -367,7 +368,7 @@ def since(moment: datetime, now: datetime) -> timedelta:
         moment = moment.replace(tzinfo=now.tzinfo)
     elif moment.tzinfo is not None and now.tzinfo is None:
         now = now.replace(tzinfo=moment.tzinfo)
-    return now - moment
+    return as_utc(now) - as_utc(moment)  # по UTC: в день перевода часов разность «по стене» врёт на час
 
 
 # The agent's own error lines (ASCII, tools/machine-agent) → what people read; an unknown one is never shown to the

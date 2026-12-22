@@ -5,7 +5,7 @@ from datetime import datetime
 
 from app.main import app
 from app.modules.production.norm_fact import STATS_SINCE
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.production.test_api import MASTER_ID, _as, production_api  # noqa: F401 — фикстура
 from tests.production.test_norm_fact import _as_operator
 from tests.production.test_work_time_log import _assigned_task
@@ -14,7 +14,7 @@ BEFORE, AFTER = (2026, 12, 3), (2026, 12, 4)
 
 
 def _now(day: tuple[int, int, int], hour: int, minute: int = 0) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(*day, hour, minute)
+    app.dependency_overrides[shop_now] = lambda: datetime(*day, hour, minute)
 
 
 def _work(client, task, day, minutes=30, good="10"):

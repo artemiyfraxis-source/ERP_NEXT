@@ -22,7 +22,7 @@ from app.modules.references.domain import TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import ProjectTechcard
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -60,10 +60,10 @@ def client():
         actor=Actor(id=MASTER, name="Мастер", department="Производство"),
         email="master@example.test", roles=frozenset({"foreman"}), permissions={"production": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
-    app.dependency_overrides[moscow_today] = lambda: NOW.date()
+    app.dependency_overrides[shop_now] = lambda: NOW
+    app.dependency_overrides[shop_today] = lambda: NOW.date()
     yield TestClient(app)
-    for dependency in (authenticated_principal, moscow_now, moscow_today):
+    for dependency in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(dependency, None)
     for name in ("production_uow_factory", "techcards_uow_factory", "references_uow_factory"):
         delattr(app.state, name)

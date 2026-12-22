@@ -13,6 +13,8 @@ from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 
 BASE = {"inventory_number": "TEST-CABLE.001.2", "name": "Тестовый кабельный тестер", "instrument_type": "Тестер"}
 EVIDENCE = {"verification_number": "TEST-PV", "verified_at": "2026-09-01T00:00:00", "verification_due": "2027-09-01T00:00:00"}
+# Даты поверки — календарные дни: API отдаёт их «YYYY-MM-DD», что бы ни прислал клиент (instrument_validity).
+EVIDENCE_SHOWN = {**EVIDENCE, "verified_at": "2026-09-01", "verification_due": "2027-09-01"}
 PENDING = "Поверка не подтверждена"
 
 
@@ -72,7 +74,7 @@ def test_legacy_active_payload_keeps_its_contract(production_api):
     assert result.status_code == 200, result.text
     instrument = result.json()["instrument"]
     assert instrument["status"] == "Действует"
-    assert all(instrument[key] == value for key, value in EVIDENCE.items())
+    assert all(instrument[key] == value for key, value in EVIDENCE_SHOWN.items())
 
 
 @pytest.mark.parametrize("extra", [

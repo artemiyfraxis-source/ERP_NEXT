@@ -4,7 +4,7 @@ from collections.abc import Callable
 import os
 
 from fastapi import FastAPI
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from .shared.clock import SHOP_TZ
@@ -111,11 +111,27 @@ def session_options(database_url: str) -> dict:
     return {}
 
 
+def _shop_zone_session(dbapi_connection, _record) -> None:
+    """`SET TIME ZONE` on every new PostgreSQL connection, after libpq applied its environment: a `PGTZ` left in the
+    container (or a manual psql habit) would otherwise win over the startup option. Autocommit, so a later rollback of
+    the first transaction cannot undo it."""
+    autocommit = dbapi_connection.autocommit
+    dbapi_connection.autocommit = True
+    try:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('TimeZone', %s, false)", (SHOP_TZ.key,))
+    finally:
+        dbapi_connection.autocommit = autocommit
+
+
 def build_engine(database_url: str) -> Engine:
     options: dict = {"pool_pre_ping": True, "connect_args": session_options(database_url)}
     if not database_url.startswith("sqlite"):
         options.update(pool_options())
-    return create_engine(database_url, **options)
+    engine = create_engine(database_url, **options)
+    if engine.dialect.name == "postgresql":
+        event.listen(engine, "connect", _shop_zone_session, insert=True)
+    return engine
 
 
 def build_uow_factory(engine: Engine) -> Callable[[], UnitOfWork]:

@@ -5,14 +5,15 @@
 
 Даты поверки (`verified_at`, `verification_due`) хранятся моментом (timestamptz), смысл у них — только календарный день.
 Новые пишутся полднем дня по времени цеха (`stored_day`): полдень читается той же датой в любом поясе ±11 ч. Старые
-записаны полуночью в поясе прежней сессии базы — по времени цеха это 22:00–23:00 предыдущего дня. Поэтому день читается
-от момента + 6 ч (`due_day`): старая полночь, новый полдень и полночь цеха дают одну и ту же дату. Без миграции.
+записаны полуночью в поясе прежней сессии базы — по времени цеха это 22:00–23:00 предыдущего дня. Поэтому день момента
+с поясом читается от момента + 6 ч (`due_day`): старая полночь, новый полдень и полночь цеха дают одну и ту же дату.
+Без миграции. Значение без пояса (SQLite, «2026-12-09» от клиента) — дата как записана.
 """
 
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 
-from app.shared.clock import SHOP_TZ, as_utc, shop_day, shop_moment
+from app.shared.clock import SHOP_TZ, as_utc, shop_day
 
 SOON_DAYS = 30
 Validity = Literal["valid", "soon", "expired"]
@@ -23,20 +24,18 @@ STORED_AT = time(12)
 
 
 def due_day(due: datetime | date) -> date:
-    """Календарный день даты поверки. Момент без пояса — время цеха (SQLite)."""
+    """Календарный день даты поверки. С поясом — день по времени цеха от момента + 6 ч; без пояса — дата как записана."""
     if isinstance(due, datetime):
-        return shop_day(as_utc(shop_moment(due)) + READ_SHIFT)
+        if due.tzinfo is None or due.utcoffset() is None:
+            return due.date()
+        return shop_day(as_utc(due) + READ_SHIFT)
     return due
 
 
 def stored_day(value: datetime | date | None) -> datetime | None:
     """Дата поверки для записи: 12:00 её календарного дня по времени цеха, с поясом, что бы ни прислал клиент
-    («2026-12-09», «2026-12-09T00:00:00+03:00», «…+01:00»)."""
+    («2026-12-09», «2026-12-08T21:00:00Z», «2026-12-09T00:00:00+01:00»)."""
     return None if value is None else datetime.combine(due_day(value), STORED_AT, SHOP_TZ)
-
-
-# Прежнее имя: срок хранится так же, как дата поверки.
-stored_due = stored_day
 
 
 def day_text(value: datetime | date | None) -> str | None:

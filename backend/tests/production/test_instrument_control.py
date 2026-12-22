@@ -12,7 +12,7 @@ from pypdf import PdfReader
 from app.main import app
 from app.modules.production.instrument_control import control_due, matings_word, next_control_date
 from app.modules.production.instrument_public import control_line, public_passport
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_instrument_matings import create, post
 from tests.production.test_instrument_passport import instrument, measured_file, rf
@@ -89,14 +89,14 @@ def test_card_label_and_passport_count_matings_since_the_measurement_day(product
     assert post(client, item, end="B", delta=7, kind="manual").status_code == 200
     with app.state.production_uow_factory().session_factory.begin() as session:
         for row in session.query(InstrumentMatingRow).all():
-            row.created_at = datetime(2026, 11, 15, 18, 0, tzinfo=MOSCOW)
+            row.created_at = datetime(2026, 11, 15, 18, 0, tzinfo=SHOP_TZ)
     _upload_measurement(client, item)
-    fixture_clock = app.dependency_overrides.get(moscow_now)
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, 18, 10, 0, tzinfo=MOSCOW)
+    fixture_clock = app.dependency_overrides.get(shop_now)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 11, 18, 10, 0, tzinfo=SHOP_TZ)
     try:
         _check_card_label_passport(client, item)
     finally:
-        app.dependency_overrides[moscow_now] = fixture_clock
+        app.dependency_overrides[shop_now] = fixture_clock
 
 
 def _check_card_label_passport(client, item):

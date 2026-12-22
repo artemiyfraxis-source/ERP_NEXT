@@ -13,7 +13,7 @@ from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.article_maker import split_article_maker, split_extras, with_extras
-from app.shared.clock import SHOP_TZ, shop_day, shop_moment
+from app.shared.clock import SHOP_TZ, as_utc, shop_day, shop_moment
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 from app.shared.unit_mass import mass_per_unit, parse_number
@@ -1911,7 +1911,7 @@ def _age(now: datetime, then: datetime) -> timedelta:
         then = then.replace(tzinfo=now.tzinfo)
     elif now.tzinfo is None and then.tzinfo is not None:
         now = now.replace(tzinfo=then.tzinfo)
-    return now - then
+    return as_utc(now) - as_utc(then)  # по UTC: в день перевода часов разность «по стене» врёт на час
 
 
 def _last_event(events: list[AuditEvent]) -> AuditEvent | None:

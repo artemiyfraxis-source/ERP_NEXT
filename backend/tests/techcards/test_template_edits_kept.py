@@ -20,7 +20,7 @@ from app.modules.techcards.infrastructure import (
     OperationCardDraftRow, OperationCardTemplateRow, RefreshRequestRow, SqlAlchemyOperationCardRepository,
 )
 from app.modules.techcards.template_sheets import DRAFT_BASE_KEY, TemplateDraft, draft_name
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
@@ -41,7 +41,7 @@ SHEETS = "/api/techcards/template-sheets"
 
 
 def _at(when: datetime) -> None:
-    app.dependency_overrides[moscow_now] = lambda: when
+    app.dependency_overrides[shop_now] = lambda: when
 
 
 def _as(name: str, number: int, references: str = "edit") -> None:

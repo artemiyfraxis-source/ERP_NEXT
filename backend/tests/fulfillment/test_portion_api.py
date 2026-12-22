@@ -18,7 +18,7 @@ from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -43,7 +43,7 @@ def shop():
     factory = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)  # noqa: E731
     app.state.fulfillment_uow_factory = factory
     app.dependency_overrides[authenticated_principal] = lambda: _principal(HANDOUT)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     lots = []
     with factory() as uow:
         for grn, quantity in (("FRX.26.0000001", "5"), ("FRX.26.0000002", "20")):
@@ -67,7 +67,7 @@ def shop():
         ), factory())
     yield TestClient(app), request, factory
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     if hasattr(app.state, "kit_delivered_reader"):
         del app.state.kit_delivered_reader

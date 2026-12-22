@@ -33,7 +33,7 @@ from app.modules.production.norm_fact import STATS_SINCE
 from app.modules.production.infrastructure import (
     ProductionTaskRow, ReadOnlyProductionUnitOfWork, SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork,
 )
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -319,8 +319,8 @@ def seeded_app(engine, resources=None):
     app.state.uow_factory = build_uow_factory(engine)
     app.state.procurement_uow_factory = build_procurement_uow_factory(engine)
     app.state.references_uow_factory = build_references_uow_factory(engine)
-    app.dependency_overrides[moscow_now] = lambda: NOW
-    app.dependency_overrides[moscow_today] = lambda: NOW.date()
+    app.dependency_overrides[shop_now] = lambda: NOW
+    app.dependency_overrides[shop_today] = lambda: NOW.date()
     client = TestClient(app)
     try:
         _as(MASTER, {"foreman"}, {"production": "edit", "myops": "edit", "quality": "edit"})
@@ -361,8 +361,8 @@ def seeded_app(engine, resources=None):
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
-        app.dependency_overrides.pop(moscow_today, None)
+        app.dependency_overrides.pop(shop_now, None)
+        app.dependency_overrides.pop(shop_today, None)
         app.state._state.clear()
         app.state._state.update(saved)
 

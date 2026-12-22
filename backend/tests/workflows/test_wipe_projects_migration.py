@@ -27,7 +27,7 @@ from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.application import CreateProjectTechcardCommand, create_project_techcard
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import Base
 from app.workflows.project_kitset import attach_document
@@ -178,8 +178,8 @@ def database(tmp_path, monkeypatch):
     app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     app.state.kitset_sheets_reader = FakeSheets()
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 29, 10, 0)
-    app.dependency_overrides[moscow_today] = lambda: date(2026, 9, 29)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 29, 10, 0)
+    app.dependency_overrides[shop_today] = lambda: date(2026, 9, 29)
     lot = StockLot.create(
         warehouse="ЦАР", grn="FRX.26.0000001", package="", name="Корпус Molex 43025-0400",
         item_type="Комплектующие", purpose="Склад", unit="шт", quantity=Decimal("15"),
@@ -212,7 +212,7 @@ def database(tmp_path, monkeypatch):
                     app.state.techcards_uow_factory)
     yield path, engine, client, lot
     del app.state.kitset_sheets_reader
-    for name in (authenticated_principal, moscow_now, moscow_today):
+    for name in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(name, None)
     for name in STATE:
         delattr(app.state, name)

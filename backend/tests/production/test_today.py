@@ -23,7 +23,7 @@ from app.modules.production.today import (
 )
 from app.modules.production.traceability import WorkSession
 from app.modules.techcards.kitsets import KitAssembly, Kitset
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from app.shared.persistence import AuditEventRow
@@ -186,7 +186,7 @@ def test_today_shows_running_work_overdue_and_late_projects(production_api):  # 
     with app.state.techcards_uow_factory() as uow:
         uow.techcards.save(replace(stray, deadline=date(2026, 9, 21)))
         uow.commit()
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 15, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 15, 0)
 
     body = client.get("/api/production/today").json()
 
@@ -239,8 +239,8 @@ def test_full_access_switches_to_zhuk_with_its_people_plan_and_handed_tasks(prod
 
 def test_today_on_an_empty_shop(production_api):  # noqa: F811
     client, _operator_id = production_api
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 26, 10, 0)  # суббота
-    app.dependency_overrides[moscow_today] = lambda: date(2026, 9, 26)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 26, 10, 0)  # суббота
+    app.dependency_overrides[shop_today] = lambda: date(2026, 9, 26)
 
     body = client.get("/api/production/today").json()
 

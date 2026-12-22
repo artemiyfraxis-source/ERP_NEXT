@@ -44,7 +44,7 @@ from app.modules.production.plan_sheet import (
 )
 
 
-TODAY = date(2026, 10, 5)  # «сегодня» по Москве (`moscow_today`)
+TODAY = date(2026, 10, 5)  # «сегодня» по Москве (`shop_today`)
 
 
 def _operation(norm=60, start=None, finish=None, shares=()):

@@ -66,4 +66,4 @@ def stats_from_start(monkeypatch: pytest.MonkeyPatch) -> None:
     from datetime import datetime
 
     from app.modules.production import norm_fact
-    monkeypatch.setattr(norm_fact, "STATS_SINCE", datetime(2000, 1, 1, tzinfo=norm_fact.MOSCOW))
+    monkeypatch.setattr(norm_fact, "STATS_SINCE", datetime(2000, 1, 1, tzinfo=norm_fact.SHOP_TZ))

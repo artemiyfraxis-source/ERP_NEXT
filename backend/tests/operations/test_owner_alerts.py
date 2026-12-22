@@ -19,6 +19,7 @@ from app.workflows.owner_alerts import (
     alert_on_dead_letters,
     daily_overdue_digest,
     digest_parts,
+    done_for,
     quarantine_escalations,
 )
 
@@ -147,6 +148,35 @@ def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
     with SqlAlchemyOperationsUnitOfWork(sessions) as uow:
         assert uow.notifications.unread_count("owner@example.test") == 1
         assert uow.notifications.unread_count("buyer@example.test") == 0
+
+
+def test_the_digest_is_not_sent_twice_when_the_shop_day_steps_back(sessions):
+    # Переход пояса цеха на запад (Москва → Берлин, 22.12.2026): сводка ушла в 23:10 «23-го» по прежнему поясу, после
+    # перехода те же часы показывают 22:10 «22-го». `==` отправил бы «22-е» второй раз; `>=` — нет.
+    _add(sessions, _user("admin", "owner@example.test"), _request("SM-1", TODAY - timedelta(days=1)))
+    assert daily_overdue_digest(NOW + timedelta(days=1), sessions) is True           # 30.09 отмечен
+    assert daily_overdue_digest(NOW, sessions) is False                              # день откатился на 29.09
+    assert daily_overdue_digest(NOW + timedelta(days=1, hours=1), sessions) is False  # снова 30.09 — уже был
+    assert daily_overdue_digest(NOW + timedelta(days=2), sessions) is True            # 01.10 — следующая
+    assert len(_outbox(sessions)) == 2
+
+
+def test_the_quarantine_escalation_gate_does_not_repeat_a_stepped_back_day(sessions):
+    _add(sessions, _receiving("R-1", "Карантин", TODAY - timedelta(days=200)))
+    assert quarantine_escalations(NOW + timedelta(days=1), sessions) == 1
+    _add(sessions, _receiving("R-2", "Карантин", TODAY - timedelta(days=200)))
+    assert quarantine_escalations(NOW, sessions) == 0                 # шаг назад: день уже пройден
+    assert quarantine_escalations(NOW + timedelta(days=2), sessions) == 1
+
+
+@pytest.mark.parametrize("mark,done", [
+    (None, False), ("", False), ("не дата", False),
+    ("2026-09-28", False),   # вчера — сегодня ещё нет
+    ("2026-09-29", True), ("2026-09-30", True),   # сегодня или завтрашний (день откатился) — уже было
+    ("2026-10-01", False),   # дальше завтрашнего — не настоящий день (сбитые часы): лучше отправить
+])
+def test_the_day_gate_reads_a_mark_of_today_or_tomorrow_as_done(mark, done):
+    assert done_for(mark, TODAY) is done
 
 
 def test_disposal_escalation_is_sent_once_per_quarantine_stay(sessions):

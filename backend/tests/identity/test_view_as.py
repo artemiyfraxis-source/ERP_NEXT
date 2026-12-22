@@ -27,12 +27,12 @@ from app.modules.identity.infrastructure import (
     seed_level_matrix,
 )
 from app.modules.identity.middleware import VIEW_AS_WRITES, VIEW_ONLY_DETAIL
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.identity.test_level_gates import _api_routes
 
 
-NOW = datetime(2026, 10, 12, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 12, 10, 0, tzinfo=SHOP_TZ)
 ADMIN_ID = UUID("50000000-0000-0000-0000-000000000001")
 OPERATOR_ID = UUID("50000000-0000-0000-0000-000000000002")
 ADMIN2_ID = UUID("50000000-0000-0000-0000-000000000003")
@@ -80,9 +80,9 @@ def view_api():
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = clock
-    app.dependency_overrides[moscow_now] = clock
+    app.dependency_overrides[shop_now] = clock
     yield sessions, clock
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         if hasattr(app.state, name):
             delattr(app.state, name)

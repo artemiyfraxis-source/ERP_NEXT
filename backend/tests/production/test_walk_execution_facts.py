@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow
 from app.modules.production.infrastructure import ProductionWorkSessionRow
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_board_handover import spied
@@ -83,7 +83,7 @@ def test_starting_work_ends_the_fitters_own_downtime_but_not_the_masters_or_a_wh
     mine = client.post("/api/production/downtime", json={
         "task_id": stopped["id"], "operation_id": stopped["operations"][0]["id"], "reason": "equipment"})
     assert mine.status_code == 200, mine.text
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 10, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 10, 30)
 
     started = client.post(
         f"/api/production/tasks/{working['id']}/operations/{working['operations'][0]['id']}/work/start", json={})
@@ -120,8 +120,8 @@ def test_starting_a_cutting_group_ends_the_fitters_own_downtime(assigned):  # no
 
 def test_made_pieces_entered_after_the_shift_keep_the_rest_of_a_future_share_in_its_window(production_api):  # noqa: F811
     client, operator_id = production_api
-    at = lambda day, hour, minute=0: datetime(2026, 9, day, hour, minute, tzinfo=MOSCOW)  # noqa: E731
-    app.dependency_overrides[moscow_now] = lambda: at(22, 9)
+    at = lambda day, hour, minute=0: datetime(2026, 9, day, hour, minute, tzinfo=SHOP_TZ)  # noqa: E731
+    app.dependency_overrides[shop_now] = lambda: at(22, 9)
     task = launch_from_card(client, "after-shift", "591K.3", "КБ1", 10, [("", "Монтаж", 360, 0)]).json()["task"]
     operation = task["operations"][0]
     shared = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/share", json={
@@ -130,7 +130,7 @@ def test_made_pieces_entered_after_the_shift_keep_the_rest_of_a_future_share_in_
     })
     assert shared.status_code == 200, shared.text
     planned = _tasks(client)[task["id"]]["operations"][0]["shares"][0]
-    app.dependency_overrides[moscow_now] = lambda: at(22, 18, 30)  # смена кончилась
+    app.dependency_overrides[shop_now] = lambda: at(22, 18, 30)  # смена кончилась
 
     made = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/manual-output",
                        json={"good_quantity": 3, "operator_id": str(operator_id)})

@@ -24,13 +24,13 @@ from app.modules.shipping.domain import FinishedGood, MoveContext
 from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow
 from app.modules.techcards.kitsets import KitAssembly, Kitset
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401  (fixture)
 
-NOW = datetime(2026, 12, 10, 9, 0, tzinfo=MOSCOW)  # четверг
+NOW = datetime(2026, 12, 10, 9, 0, tzinfo=SHOP_TZ)  # четверг
 TODAY = NOW.date()
 URL = "/api/today"
 STOREKEEPER = {"receiving": "edit", "warehouse": "edit", "fulfillment": "edit", "handout": "edit",
@@ -78,7 +78,7 @@ def env():
     saved = {name: getattr(app.state, name, None) for name in factories}
     for name, factory in factories.items():
         setattr(app.state, name, factory)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     statements: list[str] = []
     event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
 
@@ -89,7 +89,7 @@ def env():
 
     yield TestClient(app), seed, statements
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name, value in saved.items():
         if value is None:
             delattr(app.state, name)

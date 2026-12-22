@@ -22,7 +22,7 @@ from app.modules.production.infrastructure import (
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
-from app.shared.clock import MOSCOW, moscow_now, moscow_today
+from app.shared.clock import SHOP_TZ, shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.autoplan_rollback import EVENT_TYPE, run
@@ -73,8 +73,8 @@ def test_rollback_locks_all_projects_before_deleting_or_clearing_tasks(shop, mon
     assert calls[:2] == ["591К.3", "592К.1"]
 
 
-SINCE = at(8, 30).replace(tzinfo=MOSCOW)
-UNTIL = at(12).replace(tzinfo=MOSCOW)
+SINCE = at(8, 30).replace(tzinfo=SHOP_TZ)
+UNTIL = at(12).replace(tzinfo=SHOP_TZ)
 
 
 @pytest.fixture()
@@ -100,7 +100,7 @@ def shop():
     shop = Shop(TestClient(app), sessions)
     shop.clock(at(8))
     yield shop
-    for dependency in (authenticated_principal, moscow_now, moscow_today):
+    for dependency in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(dependency, None)
     for name in ("production_uow_factory", "techcards_uow_factory", "references_uow_factory"):
         delattr(app.state, name)
@@ -112,8 +112,8 @@ class Shop:
         self.http, self.sessions = http, sessions
 
     def clock(self, moment: datetime) -> None:
-        app.dependency_overrides[moscow_now] = lambda: moment
-        app.dependency_overrides[moscow_today] = lambda: moment.date()
+        app.dependency_overrides[shop_now] = lambda: moment
+        app.dependency_overrides[shop_today] = lambda: moment.date()
 
     def issue(self, index: str, *, project: str = "708К.1", run: str = "10") -> ProjectTechcard:
         config = {"ops": [

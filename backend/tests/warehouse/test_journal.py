@@ -14,7 +14,7 @@ from app.main import app
 from app.modules.warehouse.domain import StockLot, WriteOffEntry
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.journal import JournalEvent, event_text, journal_page
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -156,7 +156,7 @@ def journal_api():
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     app.state.warehouse_uow_factory = factory
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 21, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 21, 12, 0)
 
     def login(*roles: str, warehouse: str = "edit"):
         app.dependency_overrides[authenticated_principal] = lambda: Principal(
@@ -167,7 +167,7 @@ def journal_api():
     login("admin")
     yield TestClient(app), factory, login
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.warehouse_uow_factory
     engine.dispose()
 

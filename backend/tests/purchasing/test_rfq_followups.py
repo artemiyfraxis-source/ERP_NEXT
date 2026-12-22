@@ -9,14 +9,14 @@ from app.main import app
 from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.purchasing import settings as purchasing_settings
 from app.modules.purchasing.infrastructure import InvoiceRow, OrderFactRow, UpdDocumentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.purchasing.test_rfq_api import BASE, _as, _quote, _rfq, _supplier, rfq_api  # noqa: F401 — fixture
 
 TODAY = "/api/procurement/today"
 
 
 def _clock(day: int, hour: int = 11) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, 30)
 
 
 def _page(client) -> dict:

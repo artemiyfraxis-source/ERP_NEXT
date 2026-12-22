@@ -24,7 +24,7 @@ from app.modules.production.dispatch import DispatchCalendar, Progress, local, p
 from app.modules.production.domain import DEFAULT_SHIFT, OperationShare, ProductionOperation, ProductionTask, link_inputs
 from app.modules.production.execution import ManualOutputCommand, record_manual_output
 from app.modules.production.scheduling import schedule_task
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from tests.factories import Actor
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
@@ -36,7 +36,7 @@ STAGES = [("OP-1", "Резка", 315, 0), ("OP-2", "Монтаж", 315, 0), ("OP
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 9, day, hour, minute, tzinfo=MOSCOW)  # 21.09.2026 — понедельник
+    return datetime(2026, 9, day, hour, minute, tzinfo=SHOP_TZ)  # 21.09.2026 — понедельник
 
 
 def wall(value: datetime) -> str:
@@ -44,7 +44,7 @@ def wall(value: datetime) -> str:
 
 
 def clock(value: datetime) -> None:
-    app.dependency_overrides[moscow_now] = lambda: value
+    app.dependency_overrides[shop_now] = lambda: value
 
 
 def people(*rows: tuple[UUID, str]) -> None:

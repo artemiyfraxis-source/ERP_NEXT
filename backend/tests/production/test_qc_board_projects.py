@@ -14,7 +14,7 @@ from app.modules.production.infrastructure import BoxInspectionRecord, Productio
 from app.modules.production.plan import PlanProjectSnapshot
 from app.modules.production.qc_items import QcReview, ReviewState
 from app.modules.techcards.project_cards import ProjectTechcard
-from app.shared.clock import moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.workflows import qc_board_projects as projects_module
 from app.workflows.qc_board_projects import (
     counts_for_batch,
@@ -35,7 +35,7 @@ from tests.production.test_walk_execution_facts import _chain
 from tests.workflows.test_coax_vswr_api import GOOD, NOW, _as, _body, _instrument, _launch
 from tests.workflows.test_qc_plan_api import NORM, OPERATIONS
 
-MSK = ZoneInfo("Europe/Moscow")
+SHOP = SHOP_TZ  # время цеха (Берлин)
 
 
 def _etk(project, index, vswr="all", otk=None, deadline=None):
@@ -90,22 +90,22 @@ def _inspection(at, accepted, rejected):
                                inspector="Иванов", inspected_at=at)
 
 
-def test_today_counts_cut_at_the_moscow_midnight():
-    now = datetime(2026, 12, 7, 0, 30, tzinfo=MSK)
+def test_today_counts_cut_at_the_shop_midnight():
+    now = datetime(2026, 12, 7, 0, 30, tzinfo=SHOP)
     reviews = [
-        _review(ReviewState.ACCEPTED, datetime(2026, 12, 6, 23, 59, tzinfo=MSK)),   # вчера
-        _review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 0, 0, tzinfo=MSK)),     # ровно полночь — сегодня
-        _review(ReviewState.REJECTED, datetime(2026, 12, 7, 0, 10, tzinfo=MSK)),
-        _review(ReviewState.REWORK, datetime(2026, 12, 7, 0, 20, tzinfo=MSK)),
+        _review(ReviewState.ACCEPTED, datetime(2026, 12, 6, 23, 59, tzinfo=SHOP)),   # вчера
+        _review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 0, 0, tzinfo=SHOP)),     # ровно полночь — сегодня
+        _review(ReviewState.REJECTED, datetime(2026, 12, 7, 0, 10, tzinfo=SHOP)),
+        _review(ReviewState.REWORK, datetime(2026, 12, 7, 0, 20, tzinfo=SHOP)),
         _review(ReviewState.OPEN, None),
     ]
-    boxes = [_inspection(datetime(2026, 12, 6, 23, 0, tzinfo=MSK), 5, 1), _inspection(datetime(2026, 12, 7, 0, 5, tzinfo=MSK), 4, 2)]
+    boxes = [_inspection(datetime(2026, 12, 6, 23, 0, tzinfo=SHOP), 5, 1), _inspection(datetime(2026, 12, 7, 0, 5, tzinfo=SHOP), 4, 2)]
     assert today_counts(now, reviews, boxes) == {"checked": 3 + 6, "rejected": 1 + 2}
     # Конец дня: 23:59 ещё «сегодня», 00:00 следующих суток — уже нет; UTC-время тех же моментов даёт тот же день цеха.
-    late = datetime(2026, 12, 7, 20, 59, tzinfo=ZoneInfo("UTC"))  # 23:59 по Москве
-    assert today_counts(late, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=MSK))], []) == {"checked": 1, "rejected": 0}
-    next_day = datetime(2026, 12, 8, 0, 0, tzinfo=MSK)
-    assert today_counts(next_day, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=MSK))], []) == {"checked": 0, "rejected": 0}
+    late = datetime(2026, 12, 7, 22, 59, tzinfo=ZoneInfo("UTC"))  # 23:59 по Берлину (зимой UTC+1)
+    assert today_counts(late, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=SHOP))], []) == {"checked": 1, "rejected": 0}
+    next_day = datetime(2026, 12, 8, 0, 0, tzinfo=SHOP)
+    assert today_counts(next_day, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=SHOP))], []) == {"checked": 0, "rejected": 0}
 
 
 def test_counts_and_done_flag():
@@ -251,7 +251,7 @@ def test_batch_kb_counts_boxes_keeps_history_and_today(production_api):  # noqa:
         "version": 1, "accepted": 3, "rejected": 1, "defect_character": "4.1 Обжим", "defect_description": "надрыв",
         "instrument_ids": []})
     assert accepted.status_code == 200, accepted.text
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=5)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=5)
     board = _board(client)
     kb = _kb(_project(board, "706К.6"), "КБ1")
     assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 1, "accepted": 3, "scrapped": 0}
@@ -261,7 +261,7 @@ def test_batch_kb_counts_boxes_keeps_history_and_today(production_api):  # noqa:
     assert entry["box"] and entry["inspector"] and entry["inspected_at"]
     assert board["today"] == {"checked": 4, "rejected": 1}
     # Через двое суток решения уже не «сегодня», а история партий остаётся в окне.
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(days=2)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(days=2)
     later = _board(client)
     assert later["today"] == {"checked": 0, "rejected": 0} and len(later["batch_history"]) == 1
 

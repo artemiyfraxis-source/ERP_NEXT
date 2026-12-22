@@ -13,7 +13,7 @@ from app.main import app
 from app.modules.warehouse.application import WriteOffCommand, _received_day, write_off
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from tests.factories import Actor
 from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
@@ -49,7 +49,7 @@ def _journal_days():
 ])
 def test_a_date_after_today_or_before_the_receipt_is_refused(warehouse_api, day, detail):  # noqa: F811
     client, lot = warehouse_api
-    _received(lot, datetime(2026, 9, 8, 10, 0, tzinfo=MOSCOW))
+    _received(lot, datetime(2026, 9, 8, 10, 0, tzinfo=SHOP_TZ))
 
     response = _write_off(client, lot, day)
 
@@ -61,7 +61,7 @@ def test_a_date_after_today_or_before_the_receipt_is_refused(warehouse_api, day,
 @pytest.mark.parametrize("day", ["2026-09-08", "2026-09-15", "2026-09-21", None])
 def test_a_date_from_the_receipt_day_to_today_is_written(warehouse_api, day):  # noqa: F811
     client, lot = warehouse_api
-    _received(lot, datetime(2026, 9, 8, 10, 0, tzinfo=MOSCOW))
+    _received(lot, datetime(2026, 9, 8, 10, 0, tzinfo=SHOP_TZ))
 
     response = _write_off(client, lot, day)
 
@@ -93,7 +93,7 @@ def test_a_lot_without_an_arrival_event_is_bounded_by_today_only(warehouse_api):
 def test_without_a_date_a_workflow_write_off_is_dated_now(warehouse_api):  # noqa: F811
     """Workflow write-offs (kitting, misreceipt) send no ДАТА: the row is dated now, nothing to check."""
     _, lot = warehouse_api
-    _received(lot, datetime(2026, 9, 21, 11, 0, tzinfo=MOSCOW))
+    _received(lot, datetime(2026, 9, 21, 11, 0, tzinfo=SHOP_TZ))
     command = WriteOffCommand(lot_id=lot.id, expected_version=lot.version, quantity=Decimal("1"), purpose="713К.4",
                               reason="", actor=Actor(name="Кладовщик", department="Склад"),
                               now=datetime(2026, 9, 21, 12, 0))
@@ -108,7 +108,7 @@ def test_without_a_date_a_workflow_write_off_is_dated_now(warehouse_api):  # noq
 
 def test_a_lot_carried_over_from_the_sheets_names_the_transfer(warehouse_api):  # noqa: F811
     client, lot = warehouse_api
-    _received(lot, datetime(2026, 9, 5, 10, 0, tzinfo=MOSCOW), "warehouse.legacy_imported")
+    _received(lot, datetime(2026, 9, 5, 10, 0, tzinfo=SHOP_TZ), "warehouse.legacy_imported")
 
     response = _write_off(client, lot, "2026-09-01")
 
@@ -120,7 +120,7 @@ def test_a_row_dated_the_receipt_day_is_never_journaled_before_the_receipt(wareh
     """Received 20.09 at 15:00, written off «20.09» on 21.09 at 12:00: the row is 20.09 15:00:01, not 20.09 12:00
     (a balance below zero at that moment), and the journal lists it above the receipt, not under it."""
     client, lot = warehouse_api
-    _received(lot, datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW))
+    _received(lot, datetime(2026, 9, 20, 15, 0, tzinfo=SHOP_TZ))
 
     assert _write_off(client, lot, "2026-09-20").status_code == 200
     with app.state.warehouse_uow_factory() as uow:
@@ -134,16 +134,16 @@ def test_a_receipt_in_the_last_second_keeps_the_row_on_its_day():
     """Received 20.09 at 23:59:59: «+1 s» would cross into 21.09 — the row stays at 20.09 23:59:59."""
     from app.modules.warehouse.application import _dated_back
 
-    arrived = datetime(2026, 9, 20, 23, 59, 59, tzinfo=MOSCOW)
-    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived) == datetime(
-        2026, 9, 20, 23, 59, 59, 999999, tzinfo=MOSCOW)
-    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW),
-                       datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW)) == datetime(2026, 9, 20, 15, 0, 1, tzinfo=MOSCOW)
+    arrived = datetime(2026, 9, 20, 23, 59, 59, tzinfo=SHOP_TZ)
+    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=SHOP_TZ), arrived) == datetime(
+        2026, 9, 20, 23, 59, 59, 999999, tzinfo=SHOP_TZ)
+    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=SHOP_TZ),
+                       datetime(2026, 9, 20, 15, 0, tzinfo=SHOP_TZ)) == datetime(2026, 9, 20, 15, 0, 1, tzinfo=SHOP_TZ)
 
 
 def test_a_receipt_a_fraction_before_midnight_is_never_written_off_before_itself():
     from app.modules.warehouse.application import _dated_back
 
-    arrived = datetime(2026, 9, 20, 23, 59, 59, 300000, tzinfo=MOSCOW)
-    moment = _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived)
+    arrived = datetime(2026, 9, 20, 23, 59, 59, 300000, tzinfo=SHOP_TZ)
+    moment = _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=SHOP_TZ), arrived)
     assert moment >= arrived and moment.date() == date(2026, 9, 20)

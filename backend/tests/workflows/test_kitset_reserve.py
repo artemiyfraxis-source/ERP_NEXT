@@ -28,7 +28,7 @@ from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import kitset_reserve
@@ -70,14 +70,14 @@ def env():
         actor=Actor(id=UUID("40000000-0000-0000-0000-000000000001"), name="Технолог", department="Производство"),
         email="engineer@example.test", roles=frozenset({"engineer"}), permissions={"projects": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 6, 10, 0)
-    app.dependency_overrides[moscow_today] = lambda: datetime(2026, 10, 6).date()
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 6, 10, 0)
+    app.dependency_overrides[shop_today] = lambda: datetime(2026, 10, 6).date()
     app.state.kitset_sheets_reader = FakeSheets()
     client = TestClient(app)
     assert client.post("/api/techcards/kitsets/load", json={"url": CALC}).status_code == 200
     yield client, engine
     del app.state.kitset_sheets_reader
-    for name in (authenticated_principal, moscow_now, moscow_today):
+    for name in (authenticated_principal, shop_now, shop_today):
         app.dependency_overrides.pop(name, None)
     for name in STATE:
         delattr(app.state, name)
