@@ -1,5 +1,5 @@
 import type { GrnPassport } from "./grn";
-import { api, DELIVERY_FIELDS, type DeliveryValues, type ItemAddressee, type ProjectAddressee, type Shipment } from "./api";
+import { api, DELIVERY_FIELDS, type DeliveryValues, type ItemAddressee, type ItemCorrectionNote, type ProjectAddressee, type Shipment } from "./api";
 import type { PrintResult } from "./LabelPrint";
 
 /* «Приёмка с производства»: список всего, что в работе (GET /api/shipping/intake), приёмка кусками и данные отправки. */
@@ -15,6 +15,8 @@ export interface IntakeAct extends GrnPassport {
   taken?: string; shipped?: string;
   /** Есть только у акта перевода ошибочного прихода в ГП. */
   sources?: IntakeActSource[];
+  /** «Исправить позицию» (0272): штуки акта переходили на другую КБ или пришли с неё. Есть только у таких актов. */
+  corrections?: ItemCorrectionNote[];
 }
 
 export interface IntakeRow {
