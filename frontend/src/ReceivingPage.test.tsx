@@ -1121,6 +1121,16 @@ it("R3: supplier return with an erased quantity is not sent as the whole line", 
   expect(sent).toBe(0);
 });
 
+it("supplier return with nothing to return: the text explains, the button is off and names no «0 поз.»", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input) === "/api/receiving/supplier-return"
+    ? json({ lines: [], reasons: [], modes: {} }) : json({ lines: [line], next_cursor: null }));
+  render(<ReceivingPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Возврат поставщику" }));
+  expect(await screen.findByText("Принятых позиций нет — возвращать нечего.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Вернуть" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /0 поз/ })).toBeNull();
+});
+
 it("an expired shelf life is not promised as «Принять»: the server returns such a line", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [line], next_cursor: null }));
   render(<ReceivingPage />);

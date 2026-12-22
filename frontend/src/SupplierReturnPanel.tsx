@@ -104,7 +104,7 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
         <ReceivingFrame title="Возврат поставщику" sub="Отметьте, что уходит. Один акт — одна позиция, причина общая." close={onClose} error={error} foot={<>
           <p className="rcv-foot-note">{unknown.length > 0 && <span className="rcv-bad">не указано количество у <b>{unknown.length}</b>{writeOff ? " · " : ""}</span>}{writeOff && <>спишется со склада: <b>{writeOff}</b></>}</p>
           <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
-          <button type="submit" className="primary danger" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Оформляем…" : `Вернуть ${chosen.length} поз.`}</button>
+          <button type="submit" className="primary danger" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Оформляем…" : chosen.length ? `Вернуть ${chosen.length} поз.` : "Вернуть"}</button>
         </>}>
           {report && <div className="success-banner" role="status">{report}</div>}
           {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="secondary small" onClick={() => void load()}>Повторить</button></div>
