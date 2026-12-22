@@ -132,6 +132,8 @@ Parameter chips (аппликатор, высота обжима, отрыв, в
 the same order.
 Connector pictures: 3D only on the catalog series card; ETK sketches use two flat views (top + mounting side); harness
 pictures draw the real connector in top view, wire exit toward the harness, latch/slots on top — never a labelled box.
+Every connector picture shows latch/slots on top; side А left with wires right, side Б right with wires left; designator
+beside it.
 
 ## 7. Procedure — every screen change
 
@@ -161,7 +163,8 @@ pictures draw the real connector in top view, wire exit toward the harness, latc
    Then `ui-guidelines-audit` on the changed `.tsx`/`.css` (focus, keyboard, labels, tabular numbers) — fix or justify.
    A redesign: put the built result NEXT TO the render and list the differences — on data shaped like prod (block
    counts, long texts, banners), not only demo cards; repeat on prod read-only after the release (owner 11.12: a
-   standing rule, «а то часто получается нейрослоп»).
+   standing rule, «а то часто получается нейрослоп»). Applies to figures and sheet blocks too; not done until the comparison is
+   reported.
 5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). A session the owner talks to
    directly replies with before/after links, 2–5 Russian lines; a worker puts them in its report.
 

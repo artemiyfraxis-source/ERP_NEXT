@@ -47,7 +47,7 @@ class PlannedMachine:
 
 
 PLANNED = {
-    # BZW-886+Q2 cut/strip machine: a PLC with a vendor MES port, no ERP connection yet (memory bzw-machine-control).
+    # BZW-886+Q2 cut/strip machine: a PLC with a vendor MES port, no ERP connection yet (memory shop-machines).
     "ОБ.094": PlannedMachine(device="ПЛК станка"),
 }
 LINK_STATES = ("ok", "port_busy", "no_plc", "no_service")

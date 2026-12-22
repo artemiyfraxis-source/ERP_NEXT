@@ -67,6 +67,7 @@ the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, st
   newline="")`.
 - Never `git stash` / `stash pop` / `--autostash` (one stack for all worktrees; 08.12 a lane popped another's entry);
   set work aside with a `wip` commit or a scratchpad patch.
+- Before commit or push, re-check branch, worktree ownership and `git reflog`.
 - UI text, commits and PR text in Russian; agent notes in English.
 
 ## Before you report — the misses that cost a review round or a red CI (21.12.2026, eleven lanes)
