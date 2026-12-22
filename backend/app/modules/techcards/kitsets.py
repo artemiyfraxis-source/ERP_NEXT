@@ -906,20 +906,10 @@ def supply_lines(
     no rows → «со склада» if the spec has a ГРН or the line is already kitted (reserved/issued/off-book), else «не заведено».
     """
     lines: dict[str, dict[str, Any]] = {}
-    # A mark with a ГРН in one КБ is a position of the project: picked and bought quantities come without a КБ, so its
-    # need counts every КБ too.
-    stocked = {
-        _article_key(component.article) for assembly in kitset.live_assemblies for component in assembly.components
-        if component.lot is not None and is_printed_mark(component.article, component.name)
-    }
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             key = _article_key(component.article)
-            if not key or component.tolling:
-                continue
-            if is_printer_consumable(component) and not (
-                key in stocked and is_printed_mark(component.article, component.name)
-            ):
+            if not key or component.tolling or is_printer_consumable(component):
                 continue
             unit = component_unit(component, reference_units)
             line = lines.get(key)
@@ -1016,20 +1006,16 @@ def component_unit(component: KitComponent, reference_units: Mapping[str, str] |
     return unit_for_type(component.type, f"{component.article} {component.name}", reference_unit=reference)
 
 
-_TAPE_WORD = re.compile(r"\bлент(?:а|ы|у|е|ой)?\b", re.I)
-_TAPE_KIND = re.compile(r"vell|vl-s641|этикет|маркиров", re.I)
-_TAPE_LEAD = re.compile(r"\s*(?:лент(?:а|ы)\b|vell|vl-s641|этикет|маркиров)", re.I)
+_CABLE_LEAD = re.compile(r"\s*(?:кабель|провод|шлейф|жгут)\b", re.I)
 
 
 def _is_label_tape(component: KitComponent) -> bool:
-    """The printer's label tape, not an ordinary mounting one. Narrower than tcGenMarks.coaxMarkDefaults: the type, the
-    article or the name starts with a word of the rule, and «лента» is a word of its own — «Кабель ленточный,
-    маркировка синяя» is a cable."""
-    fields = (component.type, component.article, component.name)
-    text = " ".join(fields)
-    return bool(
-        _TAPE_WORD.search(text) and _TAPE_KIND.search(text) and any(_TAPE_LEAD.match(field) for field in fields)
-    )
+    """Same rule as tcGenMarks.coaxMarkDefaults: printer labels and ribbons, not ordinary mounting tapes. A row named as a
+    cable is never tape: «Кабель ленточный …, маркировка синяя»."""
+    if _CABLE_LEAD.match(component.name.strip() or component.article):
+        return False
+    text = f"{component.type} {component.article} {component.name}"
+    return bool(re.search(r"лент", text, re.I) and re.search(r"vell|vl-s641|этикет|маркиров", text, re.I))
 
 
 # The whole text of a printed mark, nothing after it: «Маркировка» alone or with ONE of — a quoted print with an optional

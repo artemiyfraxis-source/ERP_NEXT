@@ -1668,6 +1668,27 @@ def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
     return stock
 
 
+def _supply_kits(kitset: Kitset, requests: Iterable[FulfillmentRequest]) -> list[FulfillmentRequest]:
+    """The project's kit requests as «Снабжение» counts them: a printed mark counts only in the КБ where it is a position
+    (a ГРН bound in the specification) — the same КБ its need is counted for. In another КБ it is the printer's
+    consumable, and what an old kit holds of it must not cover the position's need."""
+    positions = {
+        (item_index_key(assembly.index), _supply_key(component.article))
+        for assembly in kitset.live_assemblies for component in assembly.components
+        if is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
+    }
+    counted = []
+    for request in requests:
+        key = kit_key(request.purpose)
+        lines = tuple(
+            line for line in request.lines
+            if key is None or not is_printed_mark(line.article, line.name)
+            or (key[1], _supply_key(line.article or line.name)) in positions
+        )
+        counted.append(request if len(lines) == len(request.lines) else replace(request, lines=lines))
+    return counted
+
+
 def supply_kitting(project: str, requests: Iterable[FulfillmentRequest]) -> list[SupplyStock]:
     """Already in the project's kits: reserved on a lot, issued (less what came back good), or marked «есть, не заведено».
     An off-book line covers its whole requirement before and after issue; a partial mark splits off the remainder.
@@ -1744,7 +1765,7 @@ def project_supply(
     procurement = read(procurement_uow, lambda uow: uow.procurement.for_project(
         project, tuple(request.id for request in requests),
     ))
-    kits = read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project))
+    kits = _supply_kits(kitset, read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project)))
     off_book = supply_off_book(kitset.project, requests, procurement, procurement_uow)
     rows = supply_rows(kitset.project, requests, procurement, lotless=[line_id for line_id, _item in off_book])
     lots, held = _stock_lots(kitset.project, fulfillment_uow)

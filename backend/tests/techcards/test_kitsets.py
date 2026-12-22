@@ -752,7 +752,9 @@ def test_a_printed_mark_is_one_of_the_known_texts(text):
     ("Лента монтажная 3M", ""),
     ("Кабель ленточный 10х0,08", "Кабель ленточный, маркировка синяя"),
     ("", "Кабель, лента экрана, маркировка синяя"),
-    ("", "Маркировка ленточного кабеля"),
+    ("Кабель ленточный 10х0,08, маркировка синяя", ""),
+    ("FC-10", "Шлейф, лента 1,27 мм с маркировкой"),
+    ("П-1", "Провод в ленте, маркировка белая"),
 ])
 def test_anything_else_stays_in_the_kit(article, name):
     assert not kitsets.is_printer_consumable(KitComponent(article=article, name=name))
@@ -761,6 +763,7 @@ def test_anything_else_stays_in_the_kit(article, name):
 @pytest.mark.parametrize("article,kind,name", [
     ("Лента Vell VL-S641", "Др", ""), ("VL-S641", "Лента", ""), ("LABEL-18", "Др", "Лента для этикеток"),
     ("Vell VL-S641 лента 18 мм", "Др", ""), ("Маркировочная лента 12 мм", "Др", ""),
+    ("Термотрансферная лента для этикеток", "Др", ""), ("RB-110", "Др", "Риббон, красящая лента для этикеток"),
 ])
 def test_the_printer_tape_is_still_a_consumable(article, kind, name):
     assert kitsets.is_printer_consumable(KitComponent(article=article, type=kind, name=name))
@@ -798,16 +801,3 @@ def test_a_kb_of_marks_only_has_nothing_to_pick_and_says_why():
         "набирать нечего: все позиции — расходник маркиратора"
     )
     assert kitsets.nothing_to_pick(assembly) == ""
-
-
-def test_a_mark_with_a_grn_in_one_kb_counts_the_need_of_every_kb():
-    """Picked and bought quantities come without a КБ, so the need of the position must not leave a КБ out."""
-    mark = {"art": "Маркировка кабеля", "type": "Др", "name": "Маркировка кабеля", "per": "4"}
-    kitset = manual_kitset(project="820К.1", customer="З", who="Т", now=NOW, assemblies=[
-        {"index": index, "name": "Жгут", "run": "10", "components": [mark]} for index in ("КБ1", "КБ2")
-    ])
-    assert supply_lines(kitset, []) == ()
-    kitset, _ = kitset.with_edits([{"index": "КБ1", "art": mark["art"], "lot": {"warehouse": "ЦАР", "grn": "G-1"}}],
-                                  who="Т", now=NOW)
-    (line,) = supply_lines(kitset, [], kitted=[SupplyStock(mark["art"], mark["name"], Decimal("40"), unit="шт")])
-    assert (line.need, line.kbs, line.kitted, line.short) == (Decimal("80"), ("КБ1", "КБ2"), Decimal("40"), Decimal("40"))

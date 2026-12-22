@@ -31,7 +31,15 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
     window.addEventListener("popstate", listener);
     return () => window.removeEventListener("popstate", listener);
   }, []);
-  if (place.project) return <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />;
+  // Итог «Создать проект из расчёта» — над открывшейся карточкой: что заведено и какие строки не взяты.
+  const [created, setCreated] = useState<{ project: string; note: string; bad: boolean } | null>(null);
+  useEffect(() => { setCreated((current) => (current && current.project !== place.project ? null : current)); }, [place.project]);
+  if (place.project) return <>
+    {created?.project === place.project && <div className={created.bad ? "warning-banner" : "success-banner"} role={created.bad ? "alert" : "status"}>
+      {created.note}{" "}<button type="button" className="secondary small" onClick={() => setCreated(null)}>Скрыть</button>
+    </div>}
+    <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />
+  </>;
   const tab = place.list;
   // «Коммерческие» — проекты заказчиков; «Внутренние» — собственные проекты компании.
   return <>
@@ -40,16 +48,18 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
         <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => { setProjectsListTab(key); setPlace(projectsPlace()); }}>{label}</button>)}
     </div>
     {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} />
-      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} />}
+      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} created={setCreated} />}
   </>;
 }
 
-function ProjectsHub({ canEdit, canRequest, principal }: { canEdit: boolean; canRequest: boolean; principal: Principal }) {
+function ProjectsHub({ canEdit, canRequest, principal, created }: {
+  canEdit: boolean; canRequest: boolean; principal: Principal; created: (result: { project: string; note: string; bad: boolean }) => void;
+}) {
   const [list, setList] = useState<ProjectList | null>(null);
   const [error, setError] = useState("");
   const [flash] = useState<Flash | null>(takeFlash);
-  const [notice, setNotice] = useState(flash?.tone === "ok" ? flash.text : "");
-  const [warning, setWarning] = useState(flash?.tone === "warn" ? flash.text : "");
+  const [notice] = useState(flash?.tone === "ok" ? flash.text : "");
+  const [warning] = useState(flash?.tone === "warn" ? flash.text : "");
   const [creating, setCreating] = useState(false);
 
   async function load() {
@@ -63,7 +73,7 @@ function ProjectsHub({ canEdit, canRequest, principal }: { canEdit: boolean; can
       {canEdit && <div className="page-actions"><button className="primary" onClick={() => setCreating(true)}>Создать проект из расчёта</button></div>}</header>
     {creating && <CreateFromCalc canRequest={canRequest} close={() => setCreating(false)} done={(project, note, bad) => {
       setCreating(false);
-      if (bad) setWarning(note); else setNotice(note);
+      created({ project, note, bad });
       openProjectInUrl(project);
     }} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -84,7 +94,7 @@ function dateAfter(days: number) {
 const PRINTER_CONSUMABLE = " — расходник маркиратора";
 
 /** Итог «Сразу создать заявки на закупку» для строки после заведения проекта. */
-export function requestsNote(res: KitsetLoadResult): string {
+function requestsNote(res: KitsetLoadResult): string {
   const made = res.requests;
   if (!made) return "";
   if (made.existing) return `заявки по проекту уже есть (${made.existing}) — новые не созданы`;

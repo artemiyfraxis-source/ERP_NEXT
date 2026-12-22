@@ -333,3 +333,29 @@ def test_the_same_run_drops_waiting_marks_and_the_kit_can_be_completed(factory):
     after, result = recount(factory, card, mark_line("60"), run="15", lines=(part.mark_off_book(),))
     assert result["changed"] and [line.article for line in after.lines] == ["43025-0400"]
     assert after.mark_complete().status is FulfillmentStatus.COMPLETE
+
+
+def test_a_mark_is_supplied_only_for_the_kb_where_its_grn_is_bound(factory):  # noqa: F811
+    """One set of КБ for the need, the picked and the ordered: КБ1 holds the ГРН, for КБ2 the mark is a consumable."""
+    from app.workflows.project_kitset import project_supply
+
+    mark = component(MARK, "Др", "4")
+    bound = replace(mark, lot=KitLot(None, "ЦАР", "FRX.26.0000001"))
+    part = component("43025-0400", "Разъём", "2")
+    card = replace(kitset("708К.", 2), assemblies=tuple(
+        KitAssembly(index=index, name="Жгут", run=Decimal("10"), components=(part, row))
+        for index, row in (("КБ1", bound), ("КБ2", mark))
+    ))
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    old = next(request for request in requests(factory) if "КБ2" in request.purpose)
+    with factory() as uow:  # an old kit of КБ2, made before the rule: its marks are covered off the books
+        uow.fulfillment.add(replace(old, version=old.version + 1, lines=(*old.lines, mark_line("40").mark_off_book())))
+        uow.commit()
+
+    lines, _requests = project_supply(card, None, None, factory)
+
+    (line,) = [item for item in lines if item.article == MARK]
+    assert (line.kbs, line.need, line.kitted, line.short) == (("КБ1",), Decimal("40"), Decimal("0"), Decimal("40"))
+    # Without a ГРН anywhere the mark is no position at all, whatever the old kit holds.
+    plain = replace(card, assemblies=tuple(replace(item, components=(part, mark)) for item in card.assemblies))
+    assert [item.article for item in project_supply(plain, None, None, factory)[0]] == ["43025-0400"]
