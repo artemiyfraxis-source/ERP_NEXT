@@ -33,7 +33,7 @@ from .application import (
     _archived_follow_load, archive_of, archived_detail, archived_record_reasons, archived_written_here, hold_load, load_keys,
     lock_new_identities, row_savepoint,
 )
-from .cable_structure import parse_hookup, shown
+from .cable_structure import decimal_or_none, parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
 from .domain import (
     BASE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_TAB_BY_KIND, CABLE_TABS, COAX_DROPPED_COLUMNS,
@@ -104,6 +104,14 @@ def _structure_cells(wire) -> dict[str, str]:
     """The structure of a монтажный wire that has no БД.ПРОВ cell, as the file shows it (`HOOKUP_TITLES`)."""
     return {HOOKUP_SERIES: wire.series if wire else "", HOOKUP_MATERIAL: wire.conductor_material if wire else "",
             HOOKUP_THICKNESS: shown(wire.insulation_thickness_mm) if wire else ""}
+
+
+def _structure_text(name: str, value: str) -> str:
+    """A structure cell as its save stores it («0,30» — «0,3», one space between words): the file's text and the stored one
+    are compared this way. A thickness that is no number stays as typed — the save refuses it."""
+    text = " ".join(str(value or "").split())
+    number = decimal_or_none(text) if name == HOOKUP_THICKNESS else None
+    return text if number is None else shown(number)
 
 
 class _TechTable:
@@ -300,12 +308,13 @@ class _TechTable:
         record = self._record(uow, item)
         mark = cable_mark(record)
         current = uow.cable_structure.hookup(normalized_cable_key(mark))
-        if normalized_cable_key(mark) == normalized_cable_key(item.values.get("Марка", mark)):  # not renamed by this very row
+        if normalized_cable_key(mark) == normalized_cable_key(item.values.get("Марка") or mark):  # not renamed by this very row
             stored = _structure_cells(current)
             # another colour of the mark in this file has written it already: not this row's change
-            extra = {name: value for name, value in extra.items() if stored[name] != value}
+            same = lambda name, value: _structure_text(name, stored[name]) == _structure_text(name, value)  # noqa: E731
+            extra = {name: value for name, value in extra.items() if not same(name, value)}
             # the file's «было», not the row just read: a person's save of the same cell while the load waited stays
-            if stale := [self.extras[name] for name in extra if stored[name] != item.values.get(name, "")]:
+            if stale := [self.extras[name] for name in extra if not same(name, item.values.get(name, ""))]:
                 raise StaleRecordError(f"{', '.join(stale)}: запись уже поменяли — откройте её заново")
             if not extra:
                 return
