@@ -1,22 +1,25 @@
 ---
 name: coax-vswr-acceptance
-description: "Owner 22.10 — a coax assembly's VSWR is judged against the limit its components allow (connector VSWR specs summed), never against a generic «good assembly ≤1,3»"
+description: "VSWR norms: assembly limit from its connectors, rounding to 0,05, СИ applicability from the item's own norm, concessions, adapter resource"
 metadata:
-  node_type: memory
   type: feedback
-  originSessionId: 51316a75-b68c-47c7-b496-e2ce4ac5a6ae
-  modified: 2026-10-22T10:13:35.464Z
 ---
 
-Acceptance of a coax cable assembly by VSWR: the limit comes from the components. Worst case
-Γmax = Γ1 + Γ2·10^(−2·A/20) (Γ = (КСВ−1)/(КСВ+1) of each connector's spec, A = cable loss in dB one way),
-КСВmax = (1+Γmax)/(1−Γmax). Two connectors at 1,35 on a short cable → ≤1,85. Below that = годная, whatever the
-ripple looks like (peaks/dips move with length).
-
-**Why:** 22.10 the owner measured a 11,5 cm SMA-C174P + SMA-C316F RUICHI assembly on RG316 (Arinst VNA-DL, SMA-MF06
-kit): peak 1,74 at 2,28 GHz. I called it «брак» against a generic norm; owner: «почему ты считаешь браком… мы исходим
-из комплектующих». Diagnosis that day: reflections sit in the crimp-ferrule zone (ripple 1270 MHz ≈ 8,2 cm between
-them), braid contact solid (wiggle test flat), solder bumps negligible (~1,02).
-**How to apply:** ask for / look up each connector's VSWR spec and frequency range first; a customer or drawing norm
-overrides only when stated. RUICHI VSWR specs were not findable online (22.10). Related: [[coax-contact-depth]],
-[[coax-data-sources]], [[one-article-one-row]].
+- Assembly: the limit comes from the components, never a generic «≤1,3» (owner 22.10). Γ = (КСВ−1)/(КСВ+1) per connector
+  spec; Γmax = Γ1 + Γ2·10^(−2A/20) (A = cable loss one way, dB); КСВmax = (1+Γmax)/(1−Γmax). Below it = годная, whatever
+  the ripple. A customer/КД norm overrides only when stated. Look up each connector's spec first.
+- Rounding (owner 01.12): a norm computed «по комплектующим» is rounded to the NEAREST 0,05 (1,44 → 1,45; 1,96 → 1,95;
+  1,425 → 1,45); a customer/КД norm stays as written. ETK, VNA bench and passport use the rounded value (СТО ФРАК-002 §13.2).
+- СИ applicability: «Пригоден до X ГГц» = highest frequency within the item's OWN norm — maker spec → MIL-PRF-55339 sheet →
+  else «норма не установлена». Never a shop threshold; 1.30 was never the owner's (18.11). Never attribute to the owner a
+  number he did not say. The passport stays short, no sources printed.
+- Concessions: «Допущен с отклонением» is built (role-restricted, reason, journal, bound over the norm;
+  `instrument_concessions_api`). The verdict stays as measured; the concession is the owner's explicit act.
+- СИ.034 (S-322, no maker spec): owner 18.11 «можно считать годным до 12 ГГц», the same evening preferred a proper
+  re-measurement so the passport says «соответствует». If a concession is used it prints «Допущен к применению до 12 ГГц
+  решением владельца 18.11.2026», never folded into the norm.
+- Open: re-measure СИ.034 by СТО ФРАК-002 (3 connections, 120°).
+- Adapter resource (owner 04.12, «оставь 500» 08.12): no-name SMA/N/TNC/BNC = series norm 500 matings («норма серии»), not
+  maker typicals; periodic control 12 months or 100 matings; ADP1A −60…+85 °C. F, RP-SMA, тип III: no norm → empty.
+  Values and sources: `docs/data/coax-series-resource-temp-2026-12-04.md`.
+Related: [[vna-measurement-setup]], [[coax-data-sources]], [[fakra-708k]] (708К. never measured).
