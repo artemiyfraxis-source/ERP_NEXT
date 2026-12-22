@@ -31,8 +31,9 @@ concurrency:
 # (restore-drill needs ubuntu-24.04: 26.04 has no postgresql-client-16). `erp-ci` — our own runners (label erp-ci,
 # prepared by scripts/ci/); deleting the variable switches back at once, without a PR — also the switch when the shop
 # server slows down under CI. A fork PR's `runs-on` below falls back to GitHub, but a fork runs its OWN workflow file:
-# what keeps fork code off our runners is GitHub's approval of runs from outside contributors plus the job gate on the
-# runner (scripts/ci/check-event.py: this repository, allowed actors only — anything else fails before any step).
+# fork code stays off our runners only while the repository requires approval for runs of ALL outside contributors (a
+# precondition, see docs) and the runner's job gate holds (scripts/ci/check-event.py: this repository, allowed actors
+# only). The gate holds only as long as no job of this repository has gone bad — see docs/development.md.
 # PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
 # one own runner host, so a fixed host port would collide.
 

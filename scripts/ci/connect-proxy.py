@@ -10,9 +10,11 @@ STALL_RETRANSMITS retransmissions of unacknowledged data pile up (a few seconds)
 retries at once instead of waiting for its 100 s timeout. An idle long-poll has nothing unacknowledged and is left
 alone. One log line per request: host, port, attempts used, connect time, result — never payloads.
 
-Only to the public internet: ports 443 and 80 only; every address the name resolves to is checked (private, loopback,
-link-local, shared/CGNAT 100.64.0.0/10, multicast, unspecified, reserved → refused) and the connect goes to exactly the
-address that was checked — no second resolution (DNS rebinding). At most MAX_CLIENTS tunnels at once.
+It refuses what a job has no business asking for: ports other than 443 and 80, and any name that resolves to a
+non-public address (private, loopback, link-local, shared/CGNAT 100.64.0.0/10, multicast, unspecified, reserved); the
+connect goes to exactly the address that was checked — no second resolution (DNS rebinding). At most MAX_CLIENTS
+tunnels at once. This is hygiene, NOT a security boundary: the proxy runs as the CI account and a job can bypass or
+replace it. The boundary is the host's fence for that account.
 
   python3 -I connect-proxy.py --port <port> [--listen 127.0.0.1]
 

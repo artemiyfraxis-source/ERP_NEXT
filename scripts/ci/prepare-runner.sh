@@ -16,7 +16,7 @@
 set -euo pipefail
 
 CI_ROOT=${CI_ROOT:-/ci}
-# Ten runners on the CI slice: 2 processes per job (4 per job on fewer threads made heavy vitest screens time out).
+# Test processes per job: 2 fits ten runners (4 per job on fewer runners made heavy vitest screens time out).
 WORKERS=${ERP_CI_WORKERS:-2}
 restart=0
 [ "${1:-}" = --restart ] && restart=1

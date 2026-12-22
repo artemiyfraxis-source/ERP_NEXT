@@ -3,12 +3,15 @@
 #   stale   leftovers of a cancelled or crashed job: containers older than any job's timeout (30 min), unused networks,
 #           anonymous volumes. Never touches what a running job uses. Run by job-started.sh before every job.
 #   weekly  stale + images, build cache, each runner's pip/npm cache over its bound, old runner logs and actions.
-#           Run by the CI account's erp-ci-prune.timer; skipped while the server's update script runs.
+#           Run by the CI account's erp-ci-prune.timer at a quiet hour; skipped while the server's update script is
+#           visibly running. With hidepid the CI account cannot see it: then the prune just runs, at idle CPU/IO priority.
 set -uo pipefail
 ci_root=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-stale}
-if [ "$mode" = weekly ] && pgrep -f 'deploy/update\.sh|erp-update' >/dev/null; then
-  echo "server update running — weekly prune skipped"; exit 0
+if [ "$mode" = weekly ]; then
+  renice -n 19 -p $$ >/dev/null 2>&1; ionice -c 3 -p $$ >/dev/null 2>&1
+  pgrep -u 0 >/dev/null || echo "other users' processes are hidden — cannot see a server update, pruning anyway"
+  if pgrep -f 'deploy/update\.sh|erp-update' >/dev/null; then echo "server update running — weekly prune skipped"; exit 0; fi
 fi
 now=$(date +%s)
 docker ps -aq | while read -r id; do

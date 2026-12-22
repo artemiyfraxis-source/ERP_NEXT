@@ -3,6 +3,10 @@
   "repository": {
     "full_name": "example-org/app"
   },
+  "sender": {
+    "login": "stranger",
+    "id": 5005
+  },
   "pull_request": {
     "number": 8,
     "head": {
