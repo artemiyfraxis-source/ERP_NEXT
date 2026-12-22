@@ -164,7 +164,7 @@ def test_offline_agent_prevents_single_and_bulk_jobs(production_api, case):
     item, sessions = setup(client, online=False)
     if case != "absent":
         with sessions.begin() as session:
-            session.add(LabelAgentRow(id=1, last_seen=NOW + timedelta(seconds=1) if case == "future" else NOW - timedelta(minutes=3),
+            session.add(LabelAgentRow(id=1, last_seen=NOW + timedelta(minutes=3) if case == "future" else NOW - timedelta(minutes=3),
                                       host="Склад", printer="" if case == "blank_printer" else "TSC"))
     assert client.get(f"{BASE}/label-agent").json()["online"] is False
     for path, data in [(f"/{item['id']}/label", {}), ("/labels", {"ids": [item["id"]]})]:
@@ -248,6 +248,64 @@ def test_agent_aware_and_naive_time_match(production_api):
         assert instrument_labels.label_agent_in(session, datetime(2026, 9, 22, 6, tzinfo=UTC))["online"]
         assert instrument_labels.label_agent_in(session, NOW + timedelta(minutes=2))["online"]
         assert not instrument_labels.label_agent_in(session, NOW + timedelta(minutes=2, seconds=1))["online"]
+        # 22.12.2026: the agent polled while a long request worked — its heartbeat is later than the request's `now`.
+        assert instrument_labels.label_agent_in(session, NOW - timedelta(seconds=4))["online"]
+
+
+def queue(sessions, item, now, **kwargs):
+    from app.shared.events import Actor
+    with sessions.begin() as session:
+        return instrument_labels.queue_instrument_labels_in(
+            session, [UUID(item["id"])], 1, Actor(id=uuid4(), name="ОТК", department="ОТК"), now, **kwargs)
+
+
+def test_waiting_label_is_one_per_instrument_and_carries_the_newest_content(production_api, monkeypatch):
+    client, _ = production_api
+    item, sessions = setup(client)
+    late = NOW + timedelta(minutes=10)   # the agent's last poll is 10 minutes old
+    with pytest.raises(instrument_labels.LabelAgentOffline):
+        queue(sessions, item, late)      # the other callers still refuse
+    first = queue(sessions, item, late, wait_for_printer=True)
+    assert first["status"] == "waiting" and len(first["job_ids"]) == 1
+    assert queue(sessions, item, late, wait_for_printer=True) == first   # the same label: nothing new
+    jobs, events = jobs_and_audit(sessions)
+    assert len(jobs) == len(events) == 1 and events[0].details["waiting"] is True
+    monkeypatch.setattr(instrument_labels, "tspl_job", lambda *args: b"NEW VERDICT")
+    assert queue(sessions, item, late, wait_for_printer=True) == first
+    jobs, events = jobs_and_audit(sessions)
+    assert [job.tspl for job in jobs] == [b"NEW VERDICT"] and len(events) == 2
+    # The printer is back but has not claimed the job yet: the waiting label is reused, not doubled.
+    with sessions.begin() as session:
+        session.get(LabelAgentRow, 1).last_seen = late
+    back = queue(sessions, item, late, wait_for_printer=True)
+    assert back == {**first, "status": "queued"} and len(jobs_and_audit(sessions)[0]) == 1
+
+
+def test_waiting_label_taken_by_the_agent_is_not_rewritten(production_api, monkeypatch):
+    client, _ = production_api
+    item, sessions = setup(client)
+    late = NOW + timedelta(minutes=10)
+    first = queue(sessions, item, late, wait_for_printer=True)
+    with sessions.begin() as session:
+        job = session.scalar(select(LabelJobRow))
+        job.status, job.taken_at, job.lease_until = "taken", late, late + timedelta(minutes=2)
+        old = job.tspl
+    monkeypatch.setattr(instrument_labels, "tspl_job", lambda *args: b"NEW VERDICT")
+    second = queue(sessions, item, late, wait_for_printer=True)
+    assert second["job_ids"] != first["job_ids"]
+    assert {job.status: job.tspl for job in jobs_and_audit(sessions)[0]} == {"taken": old, "pending": b"NEW VERDICT"}
+
+
+def test_waiting_needs_a_registered_printer(production_api):
+    client, _ = production_api
+    item, sessions = setup(client, online=False)
+    with pytest.raises(instrument_labels.LabelAgentOffline):
+        queue(sessions, item, NOW, wait_for_printer=True)
+    with sessions.begin() as session:
+        session.add(LabelAgentRow(id=1, last_seen=NOW, host="Склад", printer=" "))
+    with pytest.raises(instrument_labels.LabelAgentOffline):
+        queue(sessions, item, NOW, wait_for_printer=True)
+    assert jobs_and_audit(sessions) == ([], [])
 
 
 def test_passport_uses_registry_auth_is_generated_without_db_write_and_handles_missing(production_api):

@@ -288,10 +288,10 @@ export interface VnaBenchItem {
   label_instrument_id?: string | null;
   /** Парный переход: этикетки обеих карточек; когда есть — печатаем по каждой. */
   label_instrument_ids?: string[] | null;
-  /** Замер СИ записывается и этикетка печатается сами (владелец 04.12.2026): queued — в очереди принтера; offline —
-   *  принтер не на связи; failed — не напечатана; record_failed — замер не записан в карточку. null — не печаталась. */
-  label_status?: "queued" | "offline" | "failed" | "record_failed" | null;
-  /** Текст сервера к label_status: «Этикетка напечатана», «Принтер склада не на связи — этикетка не напечатана». */
+  /** Замер СИ записывается и этикетка печатается сами (владелец 04.12.2026): queued — отдана принтеру; waiting — ждёт
+   *  принтер в очереди (22.12.2026); offline — агента печати нет; failed — не напечатана; record_failed — замер не записан в карточку. null — не печаталась. */
+  label_status?: "queued" | "waiting" | "offline" | "failed" | "record_failed" | null;
+  /** Текст сервера к label_status: «Этикетка напечатана», «Этикетка в очереди — напечатается, когда…», «Принтер склада не на связи — этикетка не напечатана». */
   label_message?: string | null;
   /** Своя сборка: паспорт выдан — заводской № больше не меняется; `printed` — последнее задание на принтер ОТК. */
   passport_issued?: { at: string; by: string; printed?: { at: string; by: string; job_id: string; printer: string } | null } | null;

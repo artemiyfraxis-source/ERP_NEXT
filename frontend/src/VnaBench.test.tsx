@@ -647,11 +647,16 @@ it("shows a final adapter verdict recorded and its label printed by itself; a re
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   expect(screen.getByText("✓ Записано: карточка СИ.035, 19.11 15:10")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("Принтер склада не на связи — этикетка не напечатана");
-  fireEvent.click(screen.getByRole("button", { name: "Повторить печать" }));
+  // Одно действие на карточке — в красной строке; рядом с «Записано» его копии нет (владелец 22.12.2026).
+  const again = within(screen.getByRole("alert")).getByRole("button", { name: "Напечатать этикетку" });
+  expect(again).toHaveClass("primary");
+  expect(screen.queryByRole("button", { name: /^Печать этикет|Напечатать ещё раз/ })).not.toBeInTheDocument();
+  fireEvent.click(again);
   await waitFor(() => expect(reprint).toHaveBeenCalledWith("s1", "i1", 3));
   expect(await screen.findByText("✓ Записано: карточка СИ.035, 19.11 15:10 · этикетка напечатана")).toBeInTheDocument();
   expect(screen.queryByText(/этикетка не напечатана/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toHaveClass("secondary");
+  expect(screen.queryByRole("button", { name: "Напечатать этикетку" })).not.toBeInTheDocument();
   expect(record).not.toHaveBeenCalled();
   expect(print).not.toHaveBeenCalled();
 });
@@ -1184,6 +1189,37 @@ it("shows one verdict line per half, the muted estimate line and the server's re
   expect(screen.getByText(/Записано: карточки СИ.050 и СИ.051/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Печать этикеток" }));
   await waitFor(() => expect(print.mock.calls.map((call) => call[0])).toEqual(["si-050", "si-051"]));
+});
+
+it("shows a label waiting for the printer without a red banner and keeps the button", async () => {
+  const text = "Этикетка в очереди — напечатается, когда принтер выйдет на связь";
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035",
+    label_status: "waiting", label_message: text })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Печать этикетки" })).toHaveClass("secondary");
+});
+
+it("puts the action into the banner when a print without the session's label state failed", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  const print = vi.spyOn(productionApi, "printInstrumentLabel").mockRejectedValueOnce(new Error("Принтер склада не на связи"))
+    .mockResolvedValue(undefined as never);
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Печать этикетки" }));
+  const banner = await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Печать этикетки" })).not.toBeInTheDocument();
+  fireEvent.click(within(banner).getByRole("button", { name: "Напечатать этикетку" }));
+  expect(await screen.findByText("Этикетка отправлена на принтер.")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toBeInTheDocument();
+  expect(print).toHaveBeenCalledTimes(2);
 });
 
 it("shows the server text of pair_invalid and pair_split refusals", async () => {
