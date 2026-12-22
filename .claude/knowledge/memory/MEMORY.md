@@ -1,110 +1,66 @@
-- [ERP hub](erp-next-hub.md) — Index and module graph
-- [Owner rules](owner-working-rules.md) — Coordinator merges; routing, batch releases
-- [Claude directs Codex](claude-directs-codex.md) — Codex luna-only now; real work on Claude; no worker cap
-- [Request queue](owner-request-queue.md) — Visible queue; Claude does the work
-- [Owner goals](owner-goals-1005.md) — Order-to-issue flow; receiving on hold
-- [Live data](live-data-protocol.md) — Rehearsal mechanics, #1160 downgrade exemption
-- [Retention](records-retention.md) — Documents 3/5 years; backups 7 daily
-- [Vasily's code](vasily-code-permission.md) — Porting allowed with attribution
-- [Screens](erp-screens-rules.md) — Required skills and screenshot workflow
-- [Edit windows](edit-in-windows.md) — Cards/forms use modal PageWindow
-- [Server](erp-server.md) — Shop host, backups; addresses in brain erp-next-infra
-- [Prod checks](prod-screen-check.md) — Use saved web login; check released screens
-- [Staff/sites](staff-and-sites.md) — Roles, ЦАР/ЖУК and PIN
-- [Legacy diffs](supplymap-parity.md) — Deliberate differences and box ranges
-- Modules: [projects](module-projects.md) · [techcards](module-techcards.md)
-- Modules: [references](module-reference-db.md) · [warehouse](module-warehouse.md)
-- Modules: [fulfillment](module-fulfillment.md) · [production](module-production.md)
-- Modules: [shipping](module-shipping.md) · [procurement](module-procurement.md)
-- [Google access](google-wiring.md) — Calc reader; project КД on Drive
-- [Deferred](deferred-by-owner.md) — Traceability, boxes/defects section
-- [Cloud threads](cloud-threads-setup.md) — Parent cwd; manual hook; local-only MCP
-- [Merge gotchas](erp-merge-gotchas.md) — CRLF, Python, conflict checks; coordinator merges
-- [Local demo](erp-local-demo.md) — Preview, seeded demo and ports
-- [False-red gate](gate-red-without-failures.md) — CI is the gate; local-only false reds
-- [Python LF](windows-python-crlf.md) — Use newline="" for repo writes
-- [Project techcards](techcards-bulk.md) — On-request generate/refresh, shipped scope
-- [Worktrees](parallel-sessions-worktrees.md) — Worker ownership, base, ports, reflog
-- [Worktree cleanup](worktree-symlink-removal.md) — Junction trap and safe removal
-- [Limit reset](resume-at-limit-reset.md) — Persist worker state; schedule resume
-- [Public repo](repo-public-ci.md) — Keep secrets and private findings out
-- [Contacts](crimp-contacts-protocol.md) — REEL+BAG, null-spec, Molex hyphens; field gaps
-- [Prod DB fills](prod-reference-write.md) — Natural keys, existing dump, journal overwrites
-- [ETK revisions](etk-auto-revisions.md) — Automatic rebuilds after reference changes
-- [Contact depth](coax-contact-depth.md) — Trace dimensions; mm; MIL precedence
-- [U.FL vs MHF1](ufl-not-mhf.md) — Never merge distinct connector series
-- [Coax pins](coax-pin-type.md) — Angled soldering; collets vs shield crimp
-- [Coax VSWR](coax-vswr-acceptance.md) — Assembly limit from connector Γ1+Γ2
-- [VSWR rounding](vswr-norm-rounding.md) — Norm rounded to nearest 0,05
-- [Sparse columns](sparse-columns-are-junk.md) — Remove ~5%-filled columns; group order
-- [DB layouts](reference-lists-one-look.md) — Shared blocks; size before name
-- [Cable standard](cable-standard-by-type.md) — Construction norm, not maker/fire docs
-- [Coax sources](coax-data-sources.md) — Supplier rules, URLs; research log in docs
-- [ETK per ПФ](etk-by-semifinished.md) — One document per semi-finished item
-- [Applicator codes](applicator-code-kinds.md) — M/A/S; agents never write them
-- [Series tools](applicators-by-series.md) — All A* per series; S/M by wire range
-- [Connector art](connector-3d-only-on-card.md) — 3D on card; real top views in ETK
-- [Maker docs](maker-docs-from-russia.md) — Archive/mirrors for blocked sources
-- [Maker precedence](maker-docs-over-shop-values.md) — Overwrite shop values; journal old
-- [713К.4 deviations](713k4-accepted-deviations.md) — Agreed contact/wire and ferrule choices
-- [Supplier articles](one-article-one-row.md) — One row per article; cheapest seller
-- [Connector gender](connector-gender-names.md) — Name follows contact gender
-- [Wire/cable split](prov-kind-split-plan.md) — Own bases; grouped readers
-- [Tech-doc base](rv-td-base.md) — СТО, norms, templates and equipment facts
-- [Hybrid labels](vitya-hybrid-stage-options.md) — DB queue and print agent; no stage flags
-- [Wire suppliers](hookup-wire-suppliers.md) — Снабкабель/Паритет; row per colour
-- [USB scanner](warehouse-scanner-usb.md) — Pantum/WIA; PDF to model API, OCR fallback
-- [Warehouse SSH](warehouse-pc-ssh.md) — Agent repair via server jump; private recipe
-- [УПД model](upd-recognizer-openai.md) — Implemented API reader; settings, OCR fallback
-- [Scan learning](upd-scan-learning.md) — Compare accepted lots; supplier corrections planned
-- [Owner docs](owner-cant-open-artifacts.md) — Repo Markdown and GitHub links
-- [Peer requests](vitya-requests-verify.md) — Verify code and usage before implementing
-- [ГОСТ 72182](gost-72182-series.md) — Series map, local files; prod checks status unknown
-- [FAKRA 708К.](fakra-708k.md) — 6 drawing groups; 16.11 flow; later status unknown
-- [708К. no VSWR](708k-no-vswr.md) — No VNA adapters; ETK «не проверять»
-- [Receiving](receiving-now-vs-later.md) — Warehouse intake now; «Приёмка» later
-- [DB storage](db-tab-is-own-table.md) — Each tab owns its table and columns
-- [Scan on any PC](scanner-any-pc.md) — Route through browser PC's agent
-- [Stage warnings](flexible-stages-while-testing.md) — Stage/КБ quantities warn while testing
-- [Warehouse shipping](shipping-warehouse-sees-all.md) — Inline edits; group shipments; auto-close
-- [Copied calc №](calc-copy-wrong-number.md) — Explicit number; rename; NOT VALID checks
-- [VNA kit](vna-measurement-setup.md) — S50180, АКМ, cables, СИ numbers, S2VNA COM
-- [Serial & grouped tasks](factory-serial-and-grouped-tasks.md) — FRX serial label; one task per similar КБ
-- [BZW control](bzw-machine-control.md) — Own control of BZW PLC machines; read-only probe first
-- [ОБ.019 ERP HMI](ob019-erp-hmi-idea.md) — Implemented (hmi_open/close); bus facts, recipe
-- [СИ applicability](si-applicability-limit.md) — 1.30 never the owner's; assembly rule Γ1+Γ2
-- [СИ concessions](si-owner-concessions.md) — СИ.034 to 12 GHz; later status unknown
-- [Shrink default КВТ](shrink-default-kvt.md) — ETK tube without maker → КВТ same type/size
-- [Owner time](owner-time-berlin.md) — Berlin is the one time of the ERP, server and shop PCs; never MSK
-- [Equipment names](equipment-naming.md) — Research article; no seller ranges, no shop slang
-- [ERP devbox](erp-devbox.md) — Future home of ERP_NEXT; SSH, own stand
-- [One value per column](one-value-per-column.md) — Row per position with action; no stacked cells, no expanders
-- [Queue every request](owner-tasks-into-queue.md) — Plan-file asks and leftovers go to TASKS at once
-- [Print progress](check-print-progress-myself.md) — SSH to the PC queue; don't ask
-- [Unique scratch files](agent-unique-scratch-files.md) — Per-PR body files; shared pr-body.md cross-posts
-- [PR body edits](pr-body-edit-bash.md) — Bash/Python only; PowerShell flattens to one line
-- [Marking cover](marking-cover-rule.md) — Clear cover = label + 10 мм; tubes cut on machine
-- [Session board](multi-session-board.md) — Coordinator = SessionStart line; SendMessage; night audit
-- [SSH, not owner](use-ssh-dont-ask-owner.md) — Shop PC software steps myself; ask only physical/product
-- [Stock first](stock-first-then-issue.md) — Tools enter stock, then issued; OLD GRN kept
-- [Stock names](stock-full-names.md) — папа/мама, size, series by rows; audit across articles
-- [ОТК PC](otk-pc-local-account.md) — Local account, key SSH, Canon printer; names in brain
-- [No metrology](no-metrology-service.md) — Technical dept develops СТО; no metrology role
-- [Finish first](finish-before-new-session.md) — No mid-task session hops; finish, then say context is full
-- [Adapter resource](adapter-resource-series-norm.md) — Series norm 500; control 12 мес/100; ADP1A +85 °C
-- [Renders first](design-renders-first.md) — Render → build → compare on real-shaped data; mockups before code
-- [Bridge duplicates](partner-bridge-duplicates.md) — Mistyped number → duplicate; 830К fix recipe
-- [Cut allowance](cut-length-allowance.md) — +10 per lug/splice end; mark tubes 6/3
-- [Portion issue](portion-issue-1to1.md) — N pieces 1:1 by norm; over-report warns
-- [Like intake = one screen](like-intake-means-one-screen.md) — Copy the model screen's structure, not just style
-- [DB lists windowed](reference-lists-windowing.md) — Preload data, keep big lists windowed; measure on prod
-- [Coordinator on Fable](coordinator-on-fable.md) — Strongest model coordinates; save limit on the fleet
-- [Walkthrough = usability](walkthrough-means-usability.md) — Press everything, judge layout and steps, propose redesign + principle
-- [Print documents](print-documents-from-laptop.md) — ERP document print on warehouse Pantum; drawings on A4; Canon paths failed
-- [Power loss](power-loss-recovery.md) — Laptop on battery kills night runs; repo repair after hard power-off
-- [Row actions](row-action-in-row-cell.md) — Action in the row's cell; wide table windows
-- [Techcards by project](techcards-project-by-project.md) — One real project per pass; fix generator gaps; judge ETK view, pictures, texts, templates
-- [Crimp norm gap](crimp-norm-nearest-plus-10.md) — No norm for the section → nearest section +10 %, marked calculated
-- [Look at windows](coordinator-looks-at-every-window.md) — Coordinator judges every after-shot before merge
-- [Release look](release-look-opens-the-screens.md) — Open every tab that reads a changed field; API diff is not enough
-- [Server CI account](server-ci-account.md) — Fenced account runs CI and stands; no Claude on the server
+# ERP_NEXT memory — open a note only when its hook matches the task
+Procedure lives in erp-coordinator, the erp-worker card and erp-screens, not here.
+
+## Sessions, owner
+- [Session board](multi-session-board.md) — One coordinator; report to it
+- [Owner rules](owner-working-rules.md) — What to decide without asking; batch releases
+- [Owner time](owner-time-berlin.md) — Berlin everywhere; never MSK
+- [Owner docs](owner-cant-open-artifacts.md) — Repo Markdown, GitHub links
+- [Public repo](repo-public-ci.md) — What stays out of git
+
+## Ops
+- [Server](erp-server.md) — ssh refused, erp.sh eats stdin, netplan, erp_ro
+- [Server CI](server-ci-account.md) — Fenced account; no Claude on server
+- [Live data](live-data-protocol.md) — Rehearsal; never during a server update
+- [Prod look](prod-screen-check.md) — Saved web login, read-only
+- [Shop PCs](use-ssh-dont-ask-owner.md) — SSH yourself; PCs, printers, labels
+- [Printing](print-documents-from-laptop.md) — ERP print, duplex, A4
+- [False reds](gate-red-without-failures.md) — Local-only red tests
+- [Merges](erp-merge-gotchas.md) — CRLF conflicts; markers in .sh/.ps1
+- [Worktree removal](worktree-symlink-removal.md) — Links wipe main; recipe
+- [Local demo](erp-local-demo.md) — Preview vs seeded demo, ports
+- [Power loss](power-loss-recovery.md) — Battery; repair after power-off
+- [Cloud threads](cloud-threads-setup.md) — claude.ai cwd, manual hook
+- [Retention](records-retention.md) — УПД 3 y, ТД 5 y; backups 7 daily
+- [Витя](vitya-work.md) — Verify requests; no stage flags
+- [Ported code](ported-code-permission.md) — TECHMAP-GRAPHER, attribution
+- [Staff](staff-and-sites.md) — Roles, ЦАР/ЖУК, PIN; names in brain
+
+## Projects, techcards, production
+- [Projects](module-projects.md) — Calc link, Drive КД, rename_project
+- [Partner bridge](partner-bridge-duplicates.md) — Mistyped № → duplicate
+- [TC](module-techcards.md) — ПФ documents, КВТ default, crimp norm +10 %, bulk commands
+- [TC by project](techcards-project-by-project.md) — One project per pass
+- [ETK revisions](etk-auto-revisions.md) — Auto revisions; dry-run first
+- [Cut](cut-and-marking.md) — +10 per lug end, tubes, FRX serial, grouped cutting
+- [Mark covers](marking-cover-rule.md) — Label + 10 мм; off by default
+- [708К.](fakra-708k.md) — Owner decisions; never VSWR; КБ41 no ETK
+- [713К.4](713k4-accepted-deviations.md) — Two agreed warnings
+- [Production](module-production.md) — Resource board, operation shares
+- [Soft stages](flexible-stages-while-testing.md) — Warn, don't refuse
+- [Machines](shop-machines.md) — ОБ.019 control, BZW; write rules
+- [Deferred](deferred-by-owner.md) — Traceability, document chain
+- [Google](google-wiring.md) — Calc reader; КД on Drive
+
+## Warehouse, procurement, shipping
+- [Warehouse](module-warehouse.md) — Stock first, full lot names, FIFO
+- [Intake & УПД](receiving-and-upd-scan.md) — Поставка now; scan, model
+- [Procurement](module-procurement.md) — Requests, POs, receipt stages
+- [Fulfillment](module-fulfillment.md) — Requests, lot pick, write-off
+- [Portions](portion-issue-1to1.md) — N pieces 1:1; over-report warns
+- [Shipping](module-shipping.md) — Warehouse edits inline, auto-close, sent vs shipped
+- [Legacy diffs](supplymap-parity.md) — Deliberate differences, box ranges
+
+## Reference DB
+- [DB](module-reference-db.md) — Own table per tab, article = row, junk columns, naming
+- [Prod DB fills](prod-reference-write.md) — Natural keys, maker first
+- [Coax](coax-data-sources.md) — Suppliers, U.FL ≠ MHF, pin/shield type, cable standard
+- [Contact depth](coax-contact-depth.md) — Face → contact; MIL first
+- [Terms](terminals-and-applicators.md) — Crimp import; M/A/S; agents write no applicators
+- [Wire suppliers](hookup-wire-suppliers.md) — Row per colour
+- [Maker docs](maker-docs-from-russia.md) — Geo-blocked sites, mirrors
+
+## Quality, VNA, standards
+- [VSWR](coax-vswr-acceptance.md) — Γ1+Γ2, round to 0,05, СИ limits, adapter resource 500
+- [VNA](vna-measurement-setup.md) — Permanent port adapters, АКМ only, S2VNA COM traps
+- [СТО & ТД](sto-and-td.md) — ГОСТ facts, 72182, no metrology service

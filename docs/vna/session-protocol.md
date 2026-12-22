@@ -20,7 +20,7 @@ Extend `POST /api/stock/scan/agent/heartbeat`:
   "machine_id": "pc-1",
   "pc_name": "VNA-PC",
   "version": "2.8.0",
-  "vna": {"name": "Planar, S50180, 26030095, 26.2.2/2", "ready": true},
+  "vna": {"name": "Planar, S50180, ‹зав. № ВАЦ›, 26.2.2/2", "ready": true},
   "vna_control": {"version": 1, "methods": ["acm"]}
 }
 ```
@@ -137,7 +137,7 @@ Run heartbeat/polling separately from blocking COM execution. Extend the existin
 {
   "machine_id": "pc-1",
   "kinds": ["scan", "vna", "vna_control"],
-  "observed_vna_serial": "26030095"
+  "observed_vna_serial": "‹зав. № ВАЦ›"
 }
 ```
 
@@ -163,7 +163,7 @@ The response contains `job: null`, an ordinary job, or this envelope (control wo
   "expected_version": 4,
   "expected_step": 0,
   "instrument_id": "<registry UUID>",
-  "instrument_serial": "26030095",
+  "instrument_serial": "‹зав. № ВАЦ›",
   "op": "prepare",
   "args": {}
 }
@@ -235,7 +235,7 @@ Send to `POST /api/stock/vna/commands/{command_id}/result` using the bound agent
   "expected_version": 4,
   "expected_step": 0,
   "result": {
-    "serial": "26030095", "ready": true, "backup_id": "<UUID>",
+    "serial": "‹зав. № ВАЦ›", "ready": true, "backup_id": "<UUID>",
     "state_saved": true, "kit_assignments_saved": true
   }
 }
@@ -333,7 +333,7 @@ The older `s2vna-commissioning-2026-11-14.md` record verifies software setting I
 disconnected. Main's 16.11 follow-up adds these supplied real-hardware facts:
 
 - S50180 + ACM2520-111 completed full two-port ECAL. `K.ECAL.INFormation` reported
-  `ACM2520.2,26140008,...,100 kHz,20 GHz,...,3.5mm -F-,3.5mm -F-`.
+  `ACM2520.2,‹зав. № АКМ›,...,100 kHz,20 GHz,...,3.5mm -F-,3.5mm -F-`.
 - At 1601 points, 1 kHz IFBW and 10 MHz–18 GHz, ECAL took approximately 21 s; the BUS-triggered four-parameter sweep
   waited 3.9 s through `IEEE4882.OPC`. Two consecutive sweeps differed by at most 0.001 VSWR.
 - All required traces read `COR` after selecting them individually, despite `K.METHod.TYPE` remaining `RESPT`.

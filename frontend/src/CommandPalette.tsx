@@ -264,11 +264,13 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
 
   // The row picked with the arrows stays in the visible part of the list (SH-04).
   // Only after an arrow key: the mouse sets the active row too, and scrolling under the cursor would chain.
+  // The flag holds the row the arrow picked: an effect of an earlier render that runs after the key (React runs effects in a
+  // later task) is for another row and must not take the key's scroll.
   const activeKey = entries[active]?.key;
-  const keyboardMove = useRef(false);
+  const keyboardMove = useRef<string | null>(null);
   useEffect(() => {
-    if (!open || !activeKey || !keyboardMove.current) return;
-    keyboardMove.current = false;
+    if (!open || !activeKey || keyboardMove.current !== activeKey) return;
+    keyboardMove.current = null;
     document.getElementById(`palette-${activeKey}`)?.scrollIntoView?.({ block: "nearest" });
   }, [open, activeKey]);
 
@@ -282,8 +284,9 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
       event.preventDefault();
       if (!entries.length) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      keyboardMove.current = true;
-      setActive((current) => (current + step + entries.length) % entries.length);
+      const next = (active + step + entries.length) % entries.length;
+      keyboardMove.current = next === active ? null : entries[next].key;
+      setActive(next);
     } else if (event.key === "Enter") {
       event.preventDefault();
       entries[active]?.go();
@@ -312,7 +315,7 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
                 <div
                   key={entry.key} id={`palette-${entry.key}`} role="option" aria-selected={index === active}
                   className={index === active ? "palette-item active" : "palette-item"}
-                  onMouseMove={() => { keyboardMove.current = false; setActive(index); }} onClick={entry.go}
+                  onMouseMove={() => { keyboardMove.current = null; setActive(index); }} onClick={entry.go}
                 >
                   <span className="palette-title">{entry.title}</span>
                   {entry.subtitle && <span className="palette-sub">{entry.subtitle}</span>}
