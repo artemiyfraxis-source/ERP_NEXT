@@ -1209,6 +1209,8 @@ it.each([
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   await findObject("ВО.311");
+  await lamp("Стенд с прошлого изделия");   // the adapter of port 1 was not put on for this pair
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить стенд" }));
   await lamp(text);
   const key = screen.getByRole("button", { name: "Выбрать другой парный переход" });
   expect(key).toHaveClass("primary");

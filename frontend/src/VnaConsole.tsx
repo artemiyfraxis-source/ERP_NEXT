@@ -46,7 +46,7 @@ export function TodoTable({ todo }: { todo: StandTodo }) {
   const cell = (rows: { id: string; number: string; serial_number?: string | null }[]) => rows.length
     ? rows.map((row) => <span key={row.id} className="vb-swap-part">{row.number}{row.serial_number && <small>зав. № {row.serial_number}</small>}</span>) : "—";
   return <table className="vb-swap" data-long={todo.ports.some((one) => (one as { put?: unknown[] }).put?.length ?? 0 > 1) || undefined}>
-    <thead><tr><th scope="col"><span className="visually-hidden-text">порт</span></th>{todo.kind === "confirm" ? <th scope="col">стоит с прошлого раза</th> : <><th scope="col">снять</th><th scope="col">поставить</th></>}</tr></thead>
+    <thead><tr><th scope="col"><span className="visually-hidden-text">порт</span></th>{todo.kind === "confirm" ? <th scope="col">{todo.other ? "стоит с прошлого изделия" : "стоит с прошлого раза"}</th> : <><th scope="col">снять</th><th scope="col">поставить</th></>}</tr></thead>
     <tbody>{todo.kind === "confirm" ? todo.ports.map((one) => <tr key={one.port}><th scope="row">порт {one.port}</th><td className="put">{cell(one.rows)}</td></tr>)
       : todo.ports.map((one) => <tr key={one.port}><th scope="row">порт {one.port}</th><td>{one.remove.map((row) => <span key={row.id} className="vb-swap-part">{row.number}</span>)}{!one.remove.length && "—"}</td><td className="put">{cell(one.put)}</td></tr>)}</tbody></table>;
 }

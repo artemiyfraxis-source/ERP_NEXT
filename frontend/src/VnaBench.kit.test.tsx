@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiError } from "./api";
+import { ApiError, productionApi } from "./api";
 import { VnaBench, kitHint, kitPlane } from "./VnaBench";
 import {
   vnaBenchApi,
@@ -175,7 +175,7 @@ const read = () => document.querySelector(".vb-read") as HTMLElement;
 const lamp = (text: string) => waitFor(() => expect(document.querySelector(".vb-lamp")).toHaveTextContent(text));
 const scan = async (target: VnaBenchTarget) => {
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
-  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: target.kind === "instrument" ? target.number : "" } });
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: target.kind === "instrument" ? target.number : "FRX.1.КБ1.1" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
 };
 const portsOf = (offered: boolean) => [1, 2].map((port) => ({ port, cables: [{ number: `СИ.10${port}`, name: "Кабель", text: "SMA вилка – N вилка" }], permanent: [{ number: `СИ.00${port + 5}`, name: "Переход", text: "3,5 мм розетка – 3,5 мм вилка" }],
@@ -269,4 +269,43 @@ it("the plan of the item before answers after the kit was chosen from the found 
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(key).toBeInTheDocument();
   expect(planned).toHaveBeenCalledTimes(1);
+});
+
+/* Сеанс набора: первый проход снят и не сохранён, калибровка под второй сброшена. Другое изделие сеанс само не закрывает. */
+const halfway = (extra: Partial<VnaBenchSession> = {}) => state(null, { calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null },
+  session: session(view({ band: "high", pieces: done("low") }), { steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }] as never, ...extra }) });
+const cable = { kind: "assembly", task_id: "t1", task_number: "ПЗ-1", position: 1, serial: "FRX.1.КБ1.1", name: "Кабель", item: "КБ1" } as unknown as VnaBenchTarget;
+
+it("a cable scanned inside the kit's session never closes it by itself; «Откалибровать под этот объект» asks and names the standards that are not saved", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(halfway());
+  vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ screen_name: "", band_mhz: [1, 6000], points: 1, ifbw_hz: 1, power_dbm: 0, traces: [], norm_vswr: 1.3, norm_source: "", uncertainty: 0, connection_hint: "", refusal: { code: "other_calibration", message: "Сеанс открыт под набор мер" } } as never);
+  const close = vi.spyOn(vnaBenchApi, "close").mockImplementation(() => vnaBenchApi.state()), start = vi.spyOn(vnaBenchApi, "startSession").mockImplementation(() => vnaBenchApi.state());
+  render(<VnaBench canEdit />);
+  await screen.findByRole("region", { name: "Характеристика мер" });
+  await scan(cable);
+  const open = await screen.findByRole("button", { name: "Откалибровать под этот объект" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(close).not.toHaveBeenCalled();
+  expect(open).toHaveClass("secondary");
+  expect(screen.getByRole("button", { name: "Вернуться к набору СИ.004" })).toHaveClass("primary");
+  fireEvent.click(open);
+  const ask = await screen.findByRole("dialog", { name: /Откалибровать под этот объект/ });
+  expect(ask).toHaveTextContent("Снятые меры прохода «до 3 ГГц» не сохранены и пропадут.");
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(ask).not.toBeInTheDocument());
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс и открыть новый" }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+});
+
+it("«Убрать набор» in the middle of the passes, then back: the standards are where they were", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(halfway());
+  const close = vi.spyOn(vnaBenchApi, "close");
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Убрать набор — вернуться к изделиям" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к набору СИ.004" }));
+  expect(await screen.findByRole("region", { name: "Характеристика мер" })).toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
 });

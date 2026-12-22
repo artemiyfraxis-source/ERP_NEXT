@@ -287,7 +287,13 @@ export function followStand(target: VnaBenchTarget, state: VnaBenchState): VnaBe
         next[port === 2 ? "right" : "left"] = chain.length ? chain : null;
       }
     }
-  } else if (next.kind === "adhoc") { delete next.chain1; delete next.chain2; delete next.chain_confirmed; }
+  } else if (next.kind === "adhoc") {
+    // Поставили ровно то, что назвала цепочка от руки (в том числе «без поправки»), — выбор человека остаётся.
+    const stands = (port: number) => (state.stand?.links?.find((entry) => entry.port === port)?.links ?? []).map((link) => link.instrument_id).join();
+    const own = (next.chain1 != null || next.chain2 != null) && (next.chain1 ?? []).join() === stands(1) && (next.chain2 ?? []).join() === stands(2);
+    if (!own) { delete next.chain1; delete next.chain2; }
+    delete next.chain_confirmed;
+  }
   return next;
 }
 
@@ -463,7 +469,8 @@ export function buildStandChain(input: StandInput): StandChain {
 }
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
-export type StandTodo = { kind: "confirm"; ports: { port: 1 | 2; rows: StandRow[] }[] }
+/** `other` — подтверждён в этом сеансе, но для другого изделия: паре его молча не берём. */
+export type StandTodo = { kind: "confirm"; other?: boolean; ports: { port: 1 | 2; rows: StandRow[] }[] }
   | { kind: "swap"; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
 export function standTodo(chain: StandChain): StandTodo | null {
   const views = chain.views ?? [];
@@ -482,6 +489,8 @@ export type StandTone = "neutral" | "ok" | "warn" | "danger";
 export interface StandStatus { tone: StandTone; text: string; detail?: string }
 
 export interface StatusInput {
+  /** План не прочитан: почему. */
+  planError?: string;
   pair?: StandPair | null;
   /** Не выполнен шаг другого изделия, не того, что на схеме: его имя. */
   lost?: string;
@@ -539,6 +548,9 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (action.kind === "open") return { tone: "warn", text: "Нужна другая калибровка" };
   if (!target && input.todo) return { tone: "warn", text: "Проверьте стенд" };
   if (!target) return { tone: "neutral", text: "Стенд готов" };
+  if (input.planError) return { tone: "danger", text: "План не прочитан", detail: input.planError };
+  // Сначала стенд: остальное план скажет о том, что на столе подтверждено.
+  if (input.todo?.kind === "confirm" && !item?.verdict?.final) return { tone: "warn", text: input.todo.other ? "Стенд с прошлого изделия" : "Проверьте стенд" };
   if (input.pair?.gap && !item?.verdict?.final) return { tone: "warn", text: "Нужна пара", detail: input.pair.text };
   if (input.pair?.open && !item?.verdict?.final) return { tone: "warn", text: "Нет перехода", detail: plan?.refusal ? refusalText(plan.refusal) : input.pair.open };
   if (plan?.refusal) {
