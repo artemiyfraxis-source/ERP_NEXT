@@ -60,7 +60,7 @@ export function targetLine(target: VnaBenchTarget, plan: VnaBenchPlan | null): s
 }
 
 export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId, query, looking, scan, kitLabel, refresh,
-  onPick, onPorts, onOverview, adhocNumber = "", onAdhocNumber, focusKey = 0 }: {
+  onPick, onOverview, adhocNumber = "", onAdhocNumber, focusKey = 0 }: {
   mode: ConfigMode | null; onMode: (mode: ConfigMode) => void; target: VnaBenchTarget | null; plan: VnaBenchPlan | null;
   /** Идёт замер выбранного: строку не меняют. */
   locked: boolean; sessionId: string | null; query: string; looking: boolean;
@@ -68,7 +68,6 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   scan: ReactNode; kitLabel?: string; refresh: string;
   onPick: (target: VnaBenchTarget | null) => void;
   /** Переходы на портах — на весь сеанс (сервер, `/ports`); план показывает, какие стоят для этого объекта. */
-  onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
   onOverview: (overview: VswrTaskOverview | null) => void;
   /** Своя сборка: заводской № следующего замера (как набран; пусто — без номера). */
   adhocNumber?: string; onAdhocNumber?: (text: string) => void;

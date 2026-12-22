@@ -5791,9 +5791,6 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .passport-actions .link-button { padding: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .passport-actions .link-button:hover { text-decoration: underline; }
 @media (pointer: coarse) { .passport-actions .link-button { display: inline-flex; align-items: center; min-height: 40px; } }
-.vna-bench-fixture-chain { display: grid; gap: 4px; align-content: start; }
-.vna-bench-side-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.vna-bench-fixture-chain .link-button { padding: 0; justify-self: start; font-size: 13px; }
 /* «Печать чертежей…» карточки проекта (09.12.2026): шапка и строка кнопок закреплены, между ними — настройки и список КБ. */
 .page-window > .pp-window { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: var(--pw-max-h); }
 .pp-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--border); }

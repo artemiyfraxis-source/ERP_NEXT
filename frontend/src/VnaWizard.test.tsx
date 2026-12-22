@@ -342,36 +342,29 @@ it("reopens a not yet calibrated session for the chosen КБ by itself — there
   await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ assembly: { task_id: "t1", operation_id: null } }));
 });
 
-it("lets the operator put the stand adapters on the ports for the session and swap them; the plan follows", async () => {
+it("puts the plan's adapter on the port by one declaration; the plan of the same object is made again by the stand", async () => {
   const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "N-C58F", connector_b: "N-C58F", cable: "RG-58 C/U", length_mm: 1000, name: "Сборка" };
-  const choices = [{ instrument_id: "si-008", number: "СИ.008", name: "Переход", text: "SMA розетка – N вилка" },
-    { instrument_id: "si-009", number: "СИ.009", name: "Переход", text: "SMA розетка – N вилка" }];
-  // The last measured assembly comes back as the choice; a finished measurement leaves the ports free to change.
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)] }) }));
+  const links = (ids: string[]) => ({ source: "session" as const, ports: [], stored: ids.length > 0, links: [{ port: 1, unused: null, links: ids.map((id) => ({ instrument_id: id, number: "СИ.008", name: "Переход",
+    text: "SMA розетка – N вилка", reversed: false, source: "proposed-confirmed" as const, set_at: null, confirmed: true, carried_over: false, status: null, f_max_ghz: null, resource_used: null,
+    resource_limit: null, control_due: null, problem: null })) }, { port: 2, unused: null, links: [] }] });
+  // The last measured assembly comes back as the choice with an adapter of its own (an old run): the stand decides, not it.
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem({ ...adhoc, port1: "si-old" })] }), stand: links([]) }));
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
-  // The server answers with the adapters the session holds: after «Поменять» the plan is made again with them swapped.
-  let swapped = false;
-  const adapterOf = (end: string, id: string, number: string) => ({ end, instrument_id: id, number, name: "", text: "", characterized: true });
-  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async () => ({ ...plan, adapter_choices: { port1: choices, port2: choices },
-    adapters: swapped ? [adapterOf("A", "si-009", "СИ.009"), adapterOf("B", "si-008", "СИ.008")]
-      : [adapterOf("A", "si-008", "СИ.008"), adapterOf("B", "si-009", "СИ.009")] }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan,
+    adapters: [{ end: "A", instrument_id: "si-008", number: "СИ.008", name: "Переход", text: "SMA розетка – N вилка", characterized: true }] });
   render(<VnaBench canEdit />);
-  const stand = await screen.findByRole("region", { name: "Стенд" });
-  await waitFor(() => expect(within(stand).getByRole("button", { name: "Поменять переходы портов местами" })).toBeInTheDocument());
-  // Before the swap СИ.008 sits on port 1 (the first link after the port-1 block), СИ.009 on port 2.
-  const order = () => Array.from(stand.querySelectorAll(".vna-stand-link .vna-stand-number")).map((node) => node.textContent);
-  expect(order()).toEqual(["СИ.008", "СИ.009"]);
-  // The ports are the session's (review #1093): saved on the server, then the plan of the same object is made again.
-  const mounted = vi.spyOn(vnaBenchApi, "ports").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)],
-    ports: { port1: "si-009", port2: "si-008" } }) }));
+  const table = await screen.findByRole("table", { name: "Что стоит на портах" });
+  const put = await within(table).findByRole("button", { name: "Поставил СИ.008" });
+  expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
+  const after = state({ session: session({ version: 8, items: [passedItem(adhoc)] }), stand: links(["si-008"]) });
+  const declared = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async () => { vi.mocked(vnaBenchApi.state).mockResolvedValue(after); return after; });
   const calls = planned.mock.calls.length;
-  swapped = true;
-  fireEvent.click(within(stand).getByRole("button", { name: "Поменять переходы портов местами" }));
-  await waitFor(() => expect(mounted).toHaveBeenCalledWith("s1", 7, { port1: "si-009", port2: "si-008" }));
+  await waitFor(() => expect(put).toBeEnabled());
+  fireEvent.click(put);
+  await waitFor(() => expect(declared).toHaveBeenCalledExactlyOnceWith("s1", 7, 1, [{ instrument_id: "si-008", reversed: false, source: "proposed-confirmed" }]));
   await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
   expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
-  // After the swap the stand shows them the other way round: СИ.009 on port 1, СИ.008 on port 2.
-  await waitFor(() => expect(order()).toEqual(["СИ.009", "СИ.008"]));
+  await waitFor(() => expect(within(screen.getByRole("table", { name: "Что стоит на портах" })).queryByRole("button", { name: "Поставил СИ.008" })).not.toBeInTheDocument());
 });
 
 it("opens the methodology page from the action row", async () => {
@@ -428,38 +421,25 @@ it("says the adapter correction is taken into account when every adapter has its
   expect(within(screen.getByRole("group", { name: "Цепочка подключения" })).getByText("SMA розетка – SMA розетка")).toBeInTheDocument();
 });
 
-it("shows the adapter by its number, article, factory number and ГРН with the real 3,5 мм series; the replace list has the same columns", async () => {
+it("shows the adapter by its number, article, factory number and ГРН with the real 3,5 мм series (a server without the stand table)", async () => {
   const full = { end: "A", instrument_id: "vo-901", number: "ВО.901", name: "Переход коаксиальный", article: "ADP1A-35F-35F", serial_number: "ZZ-0001",
     grn: "TST.26.000001", text: "3,5 мм розетка – 3,5 мм розетка", characterized: true };
   const bare = { end: "B", instrument_id: "vo-903", number: "ВО.903", name: "Переход", text: "SMA вилка – N вилка", characterized: true };
   const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG-316", length_mm: 100, name: "Сборка A – B" };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)] }) }));
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
-  const second = { instrument_id: "vo-902", number: "ВО.902", name: "Переход", article: "ADP1A-35F-35F", serial_number: "ZZ-0002", text: "3,5 мм розетка – 3,5 мм розетка" };
-  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [full, bare],
-    adapter_choices: { port1: [{ ...full }, second], port2: [] } });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [full, bare] });
   render(<VnaBench canEdit />);
   const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
   await waitFor(() => expect(chain).toHaveTextContent("ВО.901"));   // the stand is drawn at once; the adapters come with the plan
-  const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("Переход") && node.textContent?.includes("ВО.901"))!;
+  const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("ВО.901"))!;
   expect(link.querySelector(".vna-stand-number")).toHaveTextContent("ВО.901");
   expect(link.querySelector(".vna-stand-article")).toHaveTextContent("ADP1A-35F-35F");
   expect(Array.from(link.querySelectorAll(".vna-stand-pair")).map((node) => node.textContent)).toEqual(["зав. № ZZ-0001", "ГРН TST.26.000001"]);
   expect(link.querySelector(".vna-stand-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
   // A link with only an inventory number: no article line; «зав. №» and «ГРН» say «—» (fixed lines, 21.12.2026).
   const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("ВО.903"))!;
-  // no «подобран по разъёмам» chip (VNA-T1b): the plan does not carry the facts it should say; nothing to swap → the registry link
-  expect(box.textContent).toBe("ПереходВО.903зав. № —ГРН —SMA вилка – N вилкадругого подходящего нет реестр СИ");
-  fireEvent.click(within(chain).getAllByText("заменить ▾")[0]);
-  const list = within(chain).getByRole("group", { name: "Заменить ВО.901" });
-  expect(within(list).getAllByText("ADP1A-35F-35F")).toHaveLength(2);
-  // one value per column: the header says «Зав. №» / «ГРН», the cells hold the values; a row is set with «поставить»
-  expect(within(list).getByRole("columnheader", { name: "Зав. №" })).toBeInTheDocument();
-  expect(within(list).getByText("ZZ-0002")).toBeInTheDocument();
-  expect(within(list).getByText("TST.26.000001")).toBeInTheDocument();
-  expect(within(list).getByRole("button", { name: "поставить" })).toBeInTheDocument();
-  expect(within(list).getByText("стоит")).toBeInTheDocument();
-  expect(within(list).getAllByText("3,5 мм розетка – 3,5 мм розетка")).toHaveLength(2);
+  expect(box.textContent).toBe("ВО.903зав. № —ГРН —SMA вилка – N вилка");
 });
 
 it("explains a plan refusal from the registry in plain words next to the main button", async () => {

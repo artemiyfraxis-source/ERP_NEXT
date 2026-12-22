@@ -10,9 +10,9 @@ import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
-import { RecentMeasures, ReplaceMenu, ReplaceTable, VnaStandChain } from "./VnaStand";
+import { RecentMeasures, ReplaceMenu, VnaStandChain, VnaStandTable } from "./VnaStand";
 import { VnaStatusStrip } from "./VnaStatusStrip";
-import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
+import { buildStandChain, deriveStandStatus, followStand, standTodo, withoutPorts } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
@@ -30,16 +30,17 @@ import {
   type KitView,
   REFUSAL_FALLBACK,
   refusalText,
+  standRefusal,
   vnaBenchApi,
+  type StandRefusal,
+  type VnaStandLinkInput,
   type VnaBenchCheck,
   type VnaBenchCheckKind,
   type VnaBenchCheckPhase,
   type VnaBenchDue,
   type VnaBenchDevice,
-  type VnaBenchFixture,
   type VnaBenchFixtureChoice,
   fixtureChain,
-  MAX_FIXTURES_PER_SIDE,
   type VnaBenchIdent,
   type VnaBenchItem,
   type VnaBenchAdapter,
@@ -874,52 +875,6 @@ const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrument" }>)
   const chain = count ? `оснастка: ${count}` : "напрямую";
   return target.pair_with ? `${chain}, парный переход` : chain;
 };
-const isFixture = (instrument: ProductionInstrument, exclude: string) => instrument.id !== exclude
-  && instrument.files.some((file) => /\.s2p$/i.test(file.file_name));
-
-function FixtureChain({ side, options, value, onChange, disabled }: {
-  side: "left" | "right"; options: ProductionInstrument[]; value: VnaBenchFixture[];
-  onChange: (value: VnaBenchFixture[] | null) => void; disabled: boolean;
-}) {
-  // «+ переход» открывает пустую строку; в план она попадает, только когда в ней выбран переход.
-  const [adding, setAdding] = useState(false);
-  const heading = side === "left" ? "Порт 1 → изделие" : "Порт 2 → изделие";
-  const label = `Оснастка ${side === "left" ? "слева" : "справа"}`;
-  const taken = new Set(value.map((fixture) => fixture.instrument_id));
-  const commit = (next: VnaBenchFixture[]) => onChange(next.length ? next : null);
-  const change = (index: number, patch: Partial<VnaBenchFixture>) => commit(value.map((fixture, at) => at === index ? { ...fixture, ...patch } : fixture));
-  const optionsFor = (own: string) => options.filter((fixture) => fixture.id === own || !taken.has(fixture.id));
-  const showEmpty = value.length === 0 || adding;
-  const optionList = (own: string) => optionsFor(own).map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name}</option>);
-  return <div className="vna-bench-fixture-chain" role="group" aria-label={heading}>
-    <span className="vna-bench-side-title">{heading}</span>
-    {value.map((fixture, index) => <div className="vna-bench-fixture" key={fixture.instrument_id}>
-      <label>{index + 1}) {label}
-        <select name={`vna-fixture-${side}-${index + 1}`} value={fixture.instrument_id} disabled={disabled}
-          onChange={(event) => change(index, { instrument_id: event.target.value })}>
-          {optionList(fixture.instrument_id)}
-        </select>
-      </label>
-      <label className="vna-bench-check"><input type="checkbox" name={`vna-fixture-${side}-${index + 1}-reversed`} checked={fixture.reversed} disabled={disabled}
-        onChange={(event) => change(index, { reversed: event.target.checked })} /> сторона 2 к ВАЦ</label>
-      <button type="button" className="secondary small" disabled={disabled} aria-label={`Убрать оснастку ${index + 1} ${side === "left" ? "слева" : "справа"}`}
-        onClick={() => commit(value.filter((_, at) => at !== index))}>×</button>
-    </div>)}
-    {showEmpty && <div className="vna-bench-fixture">
-      <label>{value.length > 0 ? `${value.length + 1}) ` : ""}{label} (к {value.length > 0 ? "изделию" : `порту ${side === "left" ? 1 : 2}`})
-        <select name={`vna-fixture-${side}-new`} value="" disabled={disabled}
-          onChange={(event) => { if (!event.target.value) return; setAdding(false); commit([...value, { instrument_id: event.target.value, reversed: false }]); }}>
-          <option value="">{value.length > 0 ? "выберите переход" : "нет — напрямую"}</option>
-          {optionList("")}
-        </select>
-      </label>
-      {adding && value.length > 0 && <button type="button" className="secondary small" aria-label="Не добавлять переход" disabled={disabled} onClick={() => setAdding(false)}>×</button>}
-    </div>}
-    {!showEmpty && value.length < MAX_FIXTURES_PER_SIDE && <button type="button" className="link-button" disabled={disabled} onClick={() => setAdding(true)}>+ переход</button>}
-  </div>;
-}
-
-
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
   openChecks, abort, abortBusy = false }: {
@@ -936,7 +891,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 }) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
-  const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.items.at(-1)?.target ?? null);
+  const [target, setTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.items.at(-1)?.target; return last ? withoutPorts(last) : null; });
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
@@ -975,7 +930,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const stepsDone = session ? calibrationDone(session) : false;
   const ready = stepsDone && calibrationValid;
 
-  async function loadPlan(next: VnaBenchTarget) {
+  /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
+  async function loadPlan(next: VnaBenchTarget, after?: VnaBenchState) {
+    const live = after?.session ?? session;
     if (!sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
     const request = ++planRequest.current;
     setPlan(null); setError("");
@@ -988,26 +945,28 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           ids: current?.instrumentId === next.instrument_id ? current.ids : new Set() }));
         // Оператор цепочку не выбирал (поля нет вовсе) и замера этого СИ в сеансе нет: план сам подставляет переходы
         // по разъёмам (владелец 04.12.2026) — оператор видит их в цепочке и может заменить.
-        if (next.left === undefined && next.right === undefined && !next.pair_with && !benchItem(session, next)
+        if (next.left === undefined && next.right === undefined && !next.pair_with
+          && ((after ?? state).stand?.stored || !benchItem(live, next))
           && (suggestion.left.length || suggestion.right.length)) {
           const picked = { ...next, left: suggestion.left.length ? suggestion.left : null, right: suggestion.right.length ? suggestion.right : null };
           setSuggested({ instrumentId: next.instrument_id, choices: suggestion.choices,
             ids: new Set([...suggestion.left, ...suggestion.right].map((fixture) => fixture.instrument_id)) });
           setTarget(picked);
-          await loadPlan(picked);
+          await loadPlan(picked, after);
           return;
         }
       }
       setPlan(result); setPlanSession(sessionId);
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
-      if (!result.refusal && ready && canEdit && !busy && session && session.owned !== false)
-        void act("preview", () => vnaBenchApi.preview(session.id, session.version, next));
+      if (!result.refusal && ready && canEdit && !busy && live && live.owned !== false)
+        void act("preview", () => vnaBenchApi.preview(live.id, live.version, next));
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
     }
   }
 
-  async function pick(next: VnaBenchTarget | null, autoOpen = false) {
+  async function pick(chosen: VnaBenchTarget | null, autoOpen = false) {
+    const next = chosen && withoutPorts(chosen);
     setFmaxText(""); setFmaxError("");
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
@@ -1059,8 +1018,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     void lookup(text, true);
   }, [linkedNumber]);
 
-  /** Оснастка или верхняя частота изменились — тот же объект, новый план. */
-  function retarget(change: Partial<{ left: VnaBenchFixture[] | null; right: VnaBenchFixture[] | null; fmax_ghz: number | null; pair_with: string | null }>) {
+  /** Верхняя частота или пара изменились — тот же объект, новый план. */
+  function retarget(change: Partial<{ fmax_ghz: number | null; pair_with: string | null }>) {
     if (!target) return;
     const next = { ...target, ...change } as VnaBenchTarget;
     if (next.kind === "instrument" && !next.pair_with) delete next.pair_with;  // без пары поля нет — обычный замер
@@ -1071,20 +1030,40 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     void loadPlan(next);
   }
 
-  /** «заменить ▾» в цепочке СИ: переход этой стороны — выбранный оператором (подбор с этой стороны снимается). */
-  function replaceSide(side: "left" | "right", value: VnaBenchFixture[] | null) {
-    if (target?.kind !== "instrument") return;
-    const other = side === "left" ? "right" : "left";
-    setSuggested((current) => current && { ...current, ids: new Set([...current.ids].filter((id) =>
-      fixtureChain(target[other]).some((fixture) => fixture.instrument_id === id))) });
-    retarget({ [side]: value });
+  /** Что стоит на порту — одна запись `POST …/stand` со всем списком звеньев порта; ответ (или перечитанное состояние после
+   *  отказа) — новый стенд, и план изделия составляется по нему заново. Прибору ничего не отправляется. */
+  async function declareStand(port: 1 | 2, links: VnaStandLinkInput[]): Promise<StandRefusal | null> {
+    if (!session || !canEdit) return null;
+    let refused: StandRefusal | null = null;
+    let after: VnaBenchState | null = null;
+    let sent = false;
+    await act("stand", async () => {
+      sent = true;
+      try { after = await vnaBenchApi.stand(session.id, session.version, port, links); }
+      catch (reason) {
+        refused = standRefusal(reason);
+        if (!refused) throw reason;
+        after = await vnaBenchApi.state();
+      }
+      return after;
+    });
+    if (!sent) return { text: "Дождитесь окончания предыдущего действия и повторите", problems: [], stale: false };
+    const shown = after as VnaBenchState | null, refusal = refused as StandRefusal | null;
+    if (shown && target && (!refusal || refusal.stale)) {
+      const next = followStand(target, shown);
+      setSuggested(null); setTarget(next);
+      await loadPlan(next, shown);
+    }
+    return refusal;
   }
-
-  /** Переходы на кабелях портов — на весь сеанс; план объекта пересчитывается с ними. */
-  async function setPorts(ports: { port1?: string | null; port2?: string | null }) {
-    if (!session || !canEdit) return;
-    await act("ports", () => vnaBenchApi.ports(session.id, session.version, ports));
-    if (target) await loadPlan(target);
+  /** Переход по номеру или скану: ищет сервер; годится ли он порту — тоже решает сервер при записи стенда. */
+  async function findAdapter(text: string): Promise<{ id: string } | string> {
+    try {
+      const found = (await vnaBenchApi.resolve(text)).candidates.filter((one): one is Extract<VnaBenchTarget, { kind: "instrument" }> => one.kind === "instrument");
+      if (found.length === 1) return { id: found[0].instrument_id };
+      return found.length ? `Подходит несколько: ${found.map((one) => one.number).join(", ")} — введите номер СИ`
+        : `Переход «${text}» в реестре СИ не найден`;
+    } catch (reason) { return failureText(reason, "Переход не найден"); }
   }
 
   function applyFmax() {
@@ -1436,10 +1415,6 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           <PlanDetails plan={plan} />
           {target.kind === "instrument" && <div className="vna-bench-chain">
             {fixtureError && <p className="error-banner" role="alert">{fixtureError} <button type="button" className="secondary" onClick={() => setFixtureAttempt((value) => value + 1)}>Повторить загрузку оснастки</button></p>}
-            <FixtureChain side="left" options={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && !fixtureChain(target.right).some((x) => x.instrument_id === f.id))}
-              value={fixtureChain(target.left)} disabled={busy || inProgress} onChange={(left) => replaceSide("left", left)} />
-            <FixtureChain side="right" options={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && !fixtureChain(target.left).some((x) => x.instrument_id === f.id))}
-              value={fixtureChain(target.right)} disabled={busy || inProgress} onChange={(right) => replaceSide("right", right)} />
             {(plan.pair_choices?.length || target.pair_with) && <label className="vna-bench-pair">Парный переход (деление пары)
               <select name="vna-pair-with" value={target.pair_with ?? ""} disabled={busy || inProgress}
                 onChange={(event) => retarget({ pair_with: event.target.value || null })}>
@@ -1466,26 +1441,22 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const standTitle = target ? standItemTitle(target) : "";
   const chainLocked = Boolean(busy) || inProgress;
   const standChain = buildStandChain({ state, session, target, itemTitle: standTitle, targetCard: item?.target_card, plan: shownPlan, fixtures,
-    suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null,
-    locked: chainLocked, onSide: replaceSide, onPorts: (ports) => void setPorts(ports) });
+    suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null });
+  const todo = kitMode ? "" : standTodo(standChain);
   const block = kitMode ? null : standChain.block;
-  // Причина у кнопки — одна: звенья схемы уже говорят, чем они плохи; здесь — что сделать (VNA-T1b). Звеньев может быть несколько
-  // («; » в отказе `adapter_uncharacterized`), у каждого — своя замена.
-  const faultyLinks = (block?.faults ?? []).map((fault) => [...standChain.left, ...standChain.right].find((link) => link.key === fault.key))
-    .filter((link): link is NonNullable<typeof link> => Boolean(link));
-  const swappable = faultyLinks.filter((link) => link.replace);
-  const stuck = faultyLinks.filter((link) => !link.replace).map((link) => link.number);
-  const numbersOf = (links: { number: string }[]) => links.map((link) => link.number).join(", ");
-  const faultReason = !faultyLinks.length ? "" : !canEdit ? ""   // смотрящему не на что указывать: таблицы замены у него нет
+  // Причина у кнопки — одна: звенья схемы уже говорят, чем они плохи; здесь — что сделать (VNA-T1b).
+  const faulty = (block?.faults ?? []).map((fault) => fault.number);
+  const faultReason = !faulty.length || !canEdit ? ""   // смотрящему не на что указывать: кнопок замены у него нет
     : chainLocked ? "Замена недоступна, пока идёт замер или команда"
-      : [swappable.length ? `Сначала замените ${numbersOf(swappable)} — подходящие ниже` : "",
-        stuck.length ? `Заменить ${stuck.join(", ")} нечем — проверьте реестр СИ` : "", block?.rest ?? ""].filter(Boolean).join(". ");
+      : [`Сначала замените ${faulty.join(", ")}${standChain.views ? " — в таблице стенда" : ""}`, block?.rest ?? ""].filter(Boolean).join(". ");
   const buttonReason = block?.kind === "incomplete" ? (canEdit ? `Сначала поставьте переход на порт ${block.side === "left" ? 1 : block.side === "right" ? 2 : ""}`.trim() : "")
-    : faultyLinks.length ? faultReason : actionReason;
+    : faulty.length ? faultReason : actionReason;
   const standStatus = kitMode ? { tone: "neutral" as const, text: action.reason || action.label }
     : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running,
       targetTitle: target ? (target.kind === "assembly" ? String(target.serial || standTitle) : target.kind === "instrument" ? target.number
-        : target.factory_number || "своей сборки") : "", block });
+        : target.factory_number || "своей сборки") : "", block, todo });
+  const standLocked = !session ? "" : inProgress || running ? "Идёт замер — переходы на портах не меняются"
+    : session.command || (session.state && session.state !== "ready") ? "Прибор выполняет команду — переходы можно будет менять, когда она закончится" : "";
   const recentKey = `${item?.id ?? ""}:${verdict?.code ?? ""}:${verdict?.final ?? ""}:${session?.id ?? ""}`;
   // Итог (окончательный или ждущий решения) — сразу под схемой; идёт замер — внизу «Замер…», а строка действия держит «Прервать».
   const resultUp = Boolean(session && target && item && !running && !kitMode && (verdict || item.refusal));
@@ -1499,7 +1470,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
     kitLabel={kitMode ? `Набор мер ${kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер` : undefined}
     refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
-    onPick={(picked) => void pick(picked)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview} scan={scanForm}
+    onPick={(picked) => void pick(picked)} onOverview={setOverview} scan={scanForm}
     adhocNumber={adhocNumber} onAdhocNumber={setAdhocNumber} focusKey={adhocFocus} /> : null;
   const since = session?.command?.since ? clock(session.command.since) : "";
   // Замер в сеансе идёт, даже если оператор уже отсканировал следующее (поле скана не заперто): «Прервать» остаётся здесь.
@@ -1530,11 +1501,6 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         </div>)}
       {view && target && !kitMode && !running && !measuringOther && <div className="vna-act-view">{view(target.kind !== "instrument")}</div>}
     </section>;
-  /** Отказ со звеном, у которого есть замена: подходящие — строками с «поставить» прямо под схемой (одно значение в колонке). */
-  const swapRows = canEdit && !chainLocked ? swappable.map((link) => <section key={link.key} className="vna-swap" aria-label={`Замена ${link.number}`}>
-      <h3>Замена {link.number}: подходят по разъёмам</h3>
-      <ReplaceTable items={link.replace!.items} label={link.replace!.label} />
-    </section>) : null;
   return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}
@@ -1546,17 +1512,22 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         <button type="button" className="secondary small" onClick={() => void pick(candidate)}>{targetTitle(candidate)}</button>
       </li>)}
     </ul>}
-    {!kitMode && <VnaStandChain chain={standChain} />}
+    {!kitMode && <VnaStandChain chain={standChain}>
+      <VnaStandTable chain={standChain} editable={canEdit && session?.owned !== false} locked={standLocked} declare={declareStand} find={findAdapter} />
+    </VnaStandChain>}
     {/* Ничего не выбрано — кнопки нет и причины у неё нет: вкладки «Что меряем» уже выше, середина схемы просит скан. */}
     {(!finalShown || measuringOther) && !(session && !target && !kitMode && action.kind === "measure" && !measuringOther) && actionRow}
-    {swapRows}
     {resultUp && resultSection(true)}
     {session && target && !kitMode && plan && !wrongCalibration && <>
       <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} measureFirst={(adapter) => {
         void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
           serial_number: null });
       }} onChain={canEdit && !busy && !inProgress ? setChain : undefined} />
-      {target.kind === "adhoc" && plan.chain && <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />}
+      {/* Обычный путь — таблица стенда; своя цепочка нужна, чтобы мерить без поправки на переход: пока её нет, она свёрнута. */}
+      {target.kind === "adhoc" && plan.chain && (standChain.views && !plan.chain.manual && !plan.refusal
+        ? <details className="vna-settings-row"><summary><b>Своя цепочка этого замера</b> <span className="machine-muted">без поправки на переход</span></summary>
+          <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} /></details>
+        : <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />)}
     </>}
     {session && session.steps.length > 1 && !ready && <StepList session={session} calibrationValid={calibrationValid} calibrationReason={state.calibration.reason} />}
     {error && <div className="error-banner" role="alert">{error}</div>}

@@ -36,12 +36,11 @@
 .vna-stand { display: grid; gap: 4px; padding: 8px 12px 10px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
 .vna-stand-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; }
 .vna-stand-head b { font-size: 14px; }
-.vna-stand-swap { margin-left: auto; padding: 0; min-height: 0; font-size: 13px; }
 /* В одну строку: порт 1 с переходами · изделие · переходы с портом 2 — без переноса (ширины не хватает — столбики, ниже). */
 .vna-stand-chain { display: flex; flex-wrap: nowrap; align-items: stretch; min-width: 0; padding-top: 16px; }
 .vna-stand-side { display: flex; flex-wrap: nowrap; align-items: stretch; flex: 0 1 auto; min-width: 0; }
 .vna-stand-mid { display: flex; align-items: flex-start; flex: 1 1 240px; min-width: 200px; }
-.vna-stand-port { display: grid; align-content: start; gap: 4px; flex: 0 0 196px; min-width: 0; padding: 7px 10px; border-radius: 6px;
+.vna-stand-port { display: grid; align-content: start; gap: 4px; flex: 0 0 240px; min-width: 0; padding: 7px 10px; border-radius: 6px;
   background: var(--foreground); color: var(--card); font-size: 12px; line-height: 1.3; }
 .vna-stand-port-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .vna-stand-port-head > b { font-size: 15px; }
@@ -52,22 +51,22 @@
 .vna-stand-plane { position: relative; flex: none; width: 12px; border-left: 2px dashed var(--muted-foreground); margin: 0 5px; }
 .vna-stand-plane i { position: absolute; top: -16px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-style: normal; font-size: 12px; color: var(--muted-foreground); }
 .vna-stand-arrow { display: flex; align-items: flex-start; align-self: flex-start; flex: none; padding: 18px 3px 0; color: var(--muted-foreground); font-size: 16px; }
-.vna-stand-slot { display: flex; align-items: stretch; flex: 1 1 150px; min-width: 132px; }
-.vna-stand-mid .vna-stand-slot { min-width: 0; flex: 1 1 auto; }
+.vna-stand-slot { display: flex; align-items: stretch; flex: 1 1 124px; min-width: 118px; max-width: 220px; }
+.vna-stand-mid .vna-stand-slot { min-width: 0; max-width: none; flex: 1 1 auto; }
 .vna-stand-cell { display: grid; align-content: start; gap: 2px; flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid var(--border);
   border-radius: 6px; background: var(--card); font-size: 13px; line-height: 1.3; }
 .vna-stand-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-cue { color: var(--primary); text-decoration: underline; white-space: nowrap; }
-/* Строки звена: имя (номер, артикул), «зав. № · ГРН», серия. Номер и артикул не режутся: артикул различает переходы. */
-.vna-stand-lines { display: grid; gap: 1px; min-width: 0; }
+/* Номер и артикул не режутся: артикул различает переходы. */
 .vna-stand-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
 .vna-stand-number { font-size: 15px; overflow-wrap: break-word; }
 .vna-stand-article { font-size: 13px; overflow-wrap: break-word; }
 .vna-stand-idents { display: flex; flex-wrap: wrap; gap: 0 8px; }
 .vna-stand-pair { white-space: nowrap; }
 .vna-stand-ident { font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-quiet { font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-quiet a { color: var(--primary); }
+.vna-stand-tag { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.vna-stand-tag[data-state="unfit"] { color: var(--tone-danger); }
+.vna-stand-tag[data-state="carried"], .vna-stand-tag[data-state="unused"], .vna-stand-tag[data-state="proposed"] { color: var(--tone-warn); }
+.vna-stand-link[data-state="proposed"] { border-style: dashed; border-color: var(--warn-border); }
 .vna-stand-text { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .vna-bench .vna-stand-title { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .vna-stand-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
@@ -79,20 +78,60 @@
 .vna-stand-missing-text { font-size: 13px; }
 .vna-stand-cell[data-fault] { border: 2px solid var(--tone-danger); background: var(--bg-red-5); }
 .vna-stand-fault { font-size: 13px; font-weight: 600; color: var(--tone-danger); }
-/* Вся карточка звена — место нажатия «заменить» (≥ 44 px, без наведения); подходящие — таблицей под ней. */
-.vna-stand-pick { position: relative; padding: 0; }
-.vna-stand-pick > summary { display: grid; align-content: start; gap: 2px; min-height: 44px; height: 100%; padding: 7px 10px; list-style: none; cursor: pointer; border-radius: 6px; }
-.vna-stand-pick > summary::-webkit-details-marker { display: none; }
-.vna-stand-pick > summary:hover { background: var(--bg-green-3); }
-.vna-stand-pick > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.vna-stand-pick[open] > summary { background: var(--bg-green-3); }
-.vna-stand-pick .vna-replace-menu { left: 0; }
-.vna-stand-side-2 .vna-stand-pick .vna-replace-menu { left: auto; right: 0; }
+
+/* ---- «что стоит на портах»: таблица под схемой, строка — звено, действие — в своей ячейке ---- */
+.vna-mount-locked { margin: 4px 0 0; font-size: 13px; }
+.vna-stand table.vna-mount { width: 100%; min-width: 0; margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; border-collapse: separate; border-spacing: 0;
+  background: var(--card); font-size: 13px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.vna-stand .vna-mount thead th { position: static; padding: 4px 8px; background: none; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.vna-stand .vna-mount-row > * { height: 46px; padding: 1px 8px; border-top: 1px solid var(--sheet-line); background: none; text-align: left; vertical-align: middle; white-space: normal; }
+.vna-stand .vna-mount thead th.num, .vna-stand .vna-mount-row > .num { text-align: right; white-space: nowrap; }
+.vna-stand .vna-mount-row > .nowrap, .vna-stand .vna-mount-row > .vna-mount-number { white-space: nowrap; }
+.vna-stand .vna-mount-row > .vna-mount-number { font-size: 15px; font-weight: 700; color: var(--foreground); }
+.vna-stand .vna-mount-port > td { padding: 0 8px; border-top: 1px solid var(--border); background: var(--panel-soft); }
+.vna-mount-line { display: flex; align-items: center; gap: 4px 12px; min-height: 46px; }
+.vna-mount-line > b { font-size: 14px; white-space: nowrap; }
+.vna-mount-line > span { min-width: 0; white-space: normal; }
+.vna-mount-line > .vna-mount-actions { flex: none; margin-left: auto; }
+.vna-bench .vna-mount button { min-height: 44px; padding: 0 10px; font-size: 13px; white-space: nowrap; }
+.vna-bench .vna-mount button.vna-mount-main { border-color: var(--primary); color: var(--primary); font-weight: 700; }
+.vna-mount-pair { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vna-mount-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.vna-mount-row[data-state="unfit"] .vna-mount-state, .vna-mount-bad, .vna-mount-refused { color: var(--tone-danger); font-weight: 600; }
+.vna-mount-row[data-state="unused"] .vna-mount-state, .vna-mount-row[data-state="carried"] .vna-mount-state, .vna-mount-row[data-state="proposed"] .vna-mount-state { color: var(--tone-warn); font-weight: 600; }
+.vna-mount-state > .vna-mount-refused { display: block; }
+.vna-stand .vna-mount-row[data-state="proposed"] > .vna-mount-number { color: var(--muted-foreground); }
+.vna-stand .vna-mount-picker > td { padding: 8px; border-top: 1px solid var(--border); white-space: normal; }
+.vna-mount-pick-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.vna-bench .vna-mount-pick-head input { width: 260px; height: 44px; }
+.vna-mount-pick-head > button:last-child { margin-left: auto; }
+.vna-mount-hint, p.vna-mount-refused { margin: 6px 0 0; }
+.vna-mount-scroll { margin-top: 6px; overflow-x: auto; }
 .vna-replace-table { border-collapse: collapse; font-size: 13px; }
 .vna-replace-table th { padding: 2px 8px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
-.vna-replace-table td { padding: 4px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; vertical-align: middle; }
+.vna-replace-table td { padding: 1px 8px; height: 46px; border-top: 1px solid var(--sheet-line); white-space: nowrap; vertical-align: middle; }
 .vna-replace-table tr.on td { background: var(--bg-green-3); }
-.vna-replace-table button { min-height: 44px; min-width: 96px; }
+@media (max-width: 1440px) {
+  .vna-stand .vna-mount thead th, .vna-stand .vna-mount-row > * { padding-left: 6px; padding-right: 6px; }
+  .vna-bench .vna-mount button { padding: 0 8px; }
+}
+/* Планшет и телефон: строка — карточка, у каждого значения его подпись. */
+@media (max-width: 1180px) {
+  .vna-stand table.vna-mount, .vna-mount > tbody, .vna-mount-port, .vna-stand .vna-mount-port > td, .vna-mount-picker, .vna-stand .vna-mount-picker > td { display: block; }
+  .vna-mount > thead { display: none; }
+  .vna-stand tr.vna-mount-row { display: grid; grid-template-columns: 90px repeat(4, minmax(0, 1fr)); gap: 6px 12px; padding: 8px 10px; border-top: 1px solid var(--border); }
+  .vna-stand .vna-mount-row > *, .vna-stand .vna-mount-row > .num { height: auto; padding: 0; border: 0; text-align: left; }
+  .vna-mount-row > [data-label]::before { content: attr(data-label); display: block; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+  .vna-mount-row > .vna-mount-wide { grid-column: span 2; }
+  .vna-mount-row > .vna-mount-last { align-self: end; }
+  .vna-mount-line { flex-wrap: wrap; padding: 6px 0; }
+}
+@media (max-width: 640px) {
+  .vna-stand tr.vna-mount-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vna-mount-row > .vna-mount-wide, .vna-mount-row > .vna-mount-last { grid-column: 1 / -1; }
+  .vna-mount-line > .vna-mount-actions { flex-wrap: wrap; }
+  .vna-bench .vna-mount-pick-head input { width: 100%; }
+}
 
 /* Столбиками: три перехода на сторону или узкий экран — порт 1 | изделие | порт 2, переходы под своим портом сверху вниз. */
 .vna-stand-chain[data-layout="stacked"] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; padding-top: 0; }
@@ -108,12 +147,12 @@
 .vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { transform: none; }
 .vna-stand-chain[data-layout="stacked"] .vna-stand-side .vna-stand-slot { flex: none; min-width: 0; }
 .vna-stand-chain[data-layout="stacked"] .vna-stand-mid .vna-stand-slot { flex: 1 1 0; }
-/* Карточка перехода в столбике — две строки: «номер артикул · зав. № · ГРН» и серия; «заменить ▾» — справа во второй строке. */
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link { position: relative; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label { position: absolute; bottom: 7px; right: 10px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label > span:first-child { display: none; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-lines { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-text { flex-basis: 100%; padding-right: 84px; }
+/* Карточка перехода в столбике: номер, артикул и состояние одной строкой, серия — второй. */
+.vna-stand-chain[data-layout="stacked"] .vna-stand-slot { max-width: none; }
+.vna-stand-chain[data-layout="stacked"] .vna-stand-link { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.vna-stand-chain[data-layout="stacked"] .vna-stand-text { flex: 1 0 100%; order: 1; }
+.vna-stand-chain[data-layout="stacked"] .vna-stand-tag { margin-left: auto; }
+.vna-stand-chain[data-layout="stacked"] .vna-stand-fault { flex-basis: 100%; order: 2; }
 /* Порт в столбике: кабель и постоянный переход — по одной строке «номер артикул · зав. № · ГРН»: блок не выше карточки перехода. */
 .vna-stand-chain[data-layout="stacked"] .vna-stand-port { gap: 2px; }
 .vna-stand-chain[data-layout="stacked"] .vna-stand-part { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
@@ -121,13 +160,16 @@
 .vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { top: -9px; left: auto; right: 0; padding-left: 6px; background: var(--panel-soft); }
 .vna-stand-chain[data-layout="stacked"] .vna-stand-arrow { font-size: 14px; line-height: 14px; }
 
+@media (max-width: 640px) {
+  .vna-stand-chain[data-layout="stacked"] { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .vna-stand-chain[data-layout="stacked"] .vna-stand-mid { align-self: stretch; min-width: 0; }
+}
+
 /* ---- строка действия и итог прямо под схемой ---- */
 .vna-bench-body > .vna-act { padding: 8px 12px; gap: 6px 16px; }
 .vna-bench-body > .vna-act .vna-act-why { flex-basis: 320px; }
 .vna-act-reason { font-weight: 600; color: var(--tone-danger); }
 .vna-act-reason[data-tone="warn"] { color: var(--tone-warn); }
-.vna-swap { display: grid; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-red-9); border-radius: 8px; background: var(--card); }
-.vna-swap h3 { margin: 0; font-size: 14px; }
 .vna-result[data-up] .vna-outcome { grid-template-columns: minmax(360px, 480px) minmax(0, 1fr); }
 .vna-result[data-up] .vna-outcome-card { padding: 12px 16px; gap: 6px; }
 .vna-result[data-up] .vna-outcome-chart { padding: 8px 12px; }

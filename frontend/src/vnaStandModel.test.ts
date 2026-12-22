@@ -1,10 +1,9 @@
-import { expect, it, vi } from "vitest";
-import type { ProductionInstrument } from "./api";
+import { expect, it } from "vitest";
 import {
-  buildStandChain, calibrationLeft, chainNumbers, deriveStandStatus, identText, isUnused, standPorts, type StatusInput,
+  buildStandChain, calibrationLeft, chainNumbers, deriveStandStatus, facingText, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
 import type { BenchAction } from "./vnaBenchWorkflow";
-import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget } from "./vnaBenchApi";
+import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget, VnaStandLink } from "./vnaBenchApi";
 
 /* Данные выдуманные: номера, зав. №, ГРН — не настоящие. */
 const part = (number: string, extra: Record<string, unknown> = {}) => ({ number, name: `Переход ${number}`, text: "3,5 мм вилка – 3,5 мм розетка",
@@ -25,8 +24,7 @@ const SKELETON = { source: "card" as const, ports: [
 
 const kb: VnaBenchTarget = { kind: "assembly", task_id: "t", task_number: "ПЗ-1", position: 1, serial: "FRX.1", name: "Кабель", item: "КБ1", operation_id: "o" };
 const input = (extra: Partial<Parameters<typeof buildStandChain>[0]> = {}) => ({
-  state: stateOf(), session: null, target: null, itemTitle: "", plan: null, fixtures: null, suggested: null, locked: false,
-  onSide: vi.fn(), onPorts: vi.fn(), ...extra });
+  state: stateOf(), session: null, target: null, itemTitle: "", plan: null, fixtures: null, suggested: null, ...extra });
 
 // ---- модель цепочки ----
 
@@ -81,37 +79,108 @@ it("without an item the middle is empty and no adapter is drawn as a candidate",
   expect([...chain.left, ...chain.right]).toEqual([]);
 });
 
-it("never offers a card marked «Не используется» in «заменить»; the mounted adapter stays drawn", () => {
-  const cards = [{ id: "a2", status: "Не используется" }, { id: "a3", status: "Действует" }, { id: "a1", status: "Не используется" }] as unknown as ProductionInstrument[];
-  expect(isUnused(cards, "a2")).toBe(true);
-  expect(isUnused(null, "a2")).toBe(false);
-  const chain = buildStandChain(input({ target: kb, itemTitle: "x", plan, fixtures: cards }));
-  expect(chain.left[0].number).toBe("СИ.008");   // the planner mounted it — it is drawn, whatever its status
-  expect(chain.left[0].replace?.items.map((entry) => entry.number)).toEqual(["СИ.008", "СИ.011"]);
+/* ---- «что стоит на портах» (VNA-T4c): строки из `state.stand`, цепочка замера — из плана ---- */
+
+const good = { faces: ["3,5 мм розетка", "3,5 мм розетка"], frequency_ok: true, frequency_text: "годен до 26,5 ГГц", resource_left: 212, resource_text: "ресурс: осталось 212 из 500",
+  control_overdue: false, control_text: "контроль до 14.08.2027", has_file: true, file_problem: "", file_text: "поправка учтётся" };
+const link = (id: string, number: string, extra: Partial<VnaStandLink> = {}): VnaStandLink => ({ instrument_id: id, number, name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка",
+  article: "ADP1A-35F-35F", serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}`, reversed: false, source: "picked", set_at: null, confirmed: true, carried_over: false,
+  status: good, f_max_ghz: 26.5, resource_used: 288, resource_limit: 500, control_due: "2027-08-14", problem: null, ...extra });
+const withStand = (one: VnaStandLink[], two: VnaStandLink[] = [], unused: (string | null)[] = [null, null]) => stateOf({ session: sessionOf(),
+  stand: { ...SKELETON, stored: true, links: [{ port: 1, links: one, unused: unused[0] }, { port: 2, links: two, unused: unused[1] }] } });
+const chainOf = (state: VnaBenchState, extra: Partial<Parameters<typeof buildStandChain>[0]> = {}) => buildStandChain(input({ state, session: state.session, ...extra }));
+
+it("without an item the links that stand on the ports are drawn and listed; a server that says nothing about the stand gives no table", () => {
+  const chain = chainOf(withStand([link("a1", "СИ.008")]));
+  expect(chain.left.map((one) => [one.number, one.state])).toEqual([["СИ.008", "kept"]]);
+  expect(chain.views?.map((view) => view.rows.length)).toEqual([1, 0]);
+  expect(chain.views?.[0].rows[0]).toMatchObject({ number: "СИ.008", article: "ADP1A-35F-35F", serial_number: "S008", grn: "FRX.26.000008", fMax: 26.5, used: 288, limit: 500,
+    due: "2027-08-14", state: "kept", text: "стоит", facing: "сторона 1, 3,5 мм розетка" });
+  expect(chainOf(stateOf({ stand: SKELETON, session: sessionOf() })).views).toBeNull();
+  expect(chainOf(stateOf({ stand: SKELETON })).views).toBeNull();   // no session: nothing is declared
 });
 
-it("offers «заменить» to a plain item only with choices, and not while locked", () => {
-  const instrument: VnaBenchTarget = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "Переход", serial_number: "N1", left: [{ instrument_id: "f1", reversed: false }] };
-  const choice = { instrument_id: "f1", number: "СИ.041", name: "n", text: "t", reversed: false, measured: true, article: "ADP1A", serial_number: "F1", grn: "G" };
-  const other = { ...choice, instrument_id: "f2", number: "СИ.043" };
-  const suggested = { ids: new Set(["f1"]), choices: { left: [choice, other], right: [] } };
-  const open = buildStandChain(input({ target: instrument, itemTitle: "СИ.035", plan: {} as VnaBenchPlan, suggested }));
-  expect(open.left[0]).toMatchObject({ number: "СИ.041", auto: true, article: "ADP1A", serial_number: "F1", grn: "G" });
-  expect(open.left[0].replace?.items.map((entry) => entry.number)).toEqual(["СИ.041", "СИ.043", "напрямую"]);
-  expect(open.direct.right).toBeNull();
-  const locked = buildStandChain(input({ target: instrument, itemTitle: "СИ.035", plan: {} as VnaBenchPlan, suggested, locked: true }));
-  expect(locked.left[0].replace).toBeNull();
+it("names on the link itself why it is unfit: control, resource, frequency, file, the registry — its own number is not repeated", () => {
+  const overdue = link("a1", "СИ.041", { status: { ...good, control_overdue: true, control_text: "контроль просрочен с 02.12.2026" } });
+  const worn = link("a2", "СИ.042", { status: { ...good, resource_left: 0, resource_text: "ресурс исчерпан: 500 из 500", has_file: false, file_text: "файла снятия нет" } });
+  const gone = link("a3", "СИ.043", { problem: "СИ.043: снят с использования", status: null });
+  const [one, two] = chainOf(withStand([overdue, link("a4", "СИ.044")], [worn, gone], ["стенд не используется для замера: …", null])).views!;
+  expect(one.rows.map((row) => [row.state, row.text])).toEqual([["unfit", "не годится: контроль просрочен с 02.12.2026"], ["unused", "в замер не берётся: рядом не годится СИ.041"]]);
+  expect(one.rows[0].dueBad).toBe(true);
+  expect(two.rows.map((row) => row.text)).toEqual(["не годится: ресурс исчерпан: 500 из 500; файла снятия нет", "не годится: снят с использования"]);
+  expect(two.rows[0].resourceOut).toBe(true);
+  expect(one.line).toBe("стенд не используется для замера: …");
 });
 
-it("a pick in «заменить» calls the caller with the side and the fixture", () => {
-  const onSide = vi.fn();
-  const instrument: VnaBenchTarget = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "П", serial_number: null };
-  const choice = { instrument_id: "f2", number: "СИ.043", name: "n", text: "t", reversed: true, measured: false };
-  const chain = buildStandChain(input({ target: instrument, itemTitle: "x", plan: {} as VnaBenchPlan, onSide,
-    suggested: { ids: new Set(), choices: { left: [choice], right: [] } } }));
-  expect(chain.direct.left?.summary).toBe("добавить переход");
-  chain.direct.left?.items[0].pick();
-  expect(onSide).toHaveBeenCalledWith("left", [{ instrument_id: "f2", reversed: true }]);
+it("a link «из прошлого раза» waits for a confirmation and the status line says so", () => {
+  const chain = chainOf(withStand([link("a1", "СИ.008", { source: "carried-over", confirmed: false, carried_over: true, set_at: "2026-12-20T09:00:00+03:00" })]));
+  expect(chain.views![0].rows[0]).toMatchObject({ state: "carried", carried: true, text: "из прошлого раза, стоит с 20.12" });
+  expect(standTodo(chain)).toBe("Переходы стоят с прошлого раза — подтвердите их или снимите");
+});
+
+it("a КБ whose plan takes other adapters: the standing ones are «в замер не берётся», the planned one is offered with the whole chain of the port", () => {
+  const chain = chainOf(withStand([link("a1", "СИ.008")], [link("x1", "СИ.046"), link("x2", "СИ.043")]), { target: kb, itemTitle: "x", plan });
+  expect(chain.views![0].rows.map((row) => row.state)).toEqual(["kept"]);
+  expect(chain.views![0].proposal).toBeNull();
+  expect(chain.views![1].rows.map((row) => [row.number, row.state])).toEqual([["СИ.046", "unused"], ["СИ.043", "unused"], ["СИ.009", "proposed"]]);
+  expect(chain.views![1].proposal).toEqual([{ instrument_id: "b1", reversed: false, source: "proposed-confirmed" }]);
+  expect(chain.right.map((one) => [one.number, one.state])).toEqual([["СИ.009", "proposed"]]);   // the drawing shows the chain of the measurement
+  expect(standTodo(chain)).toBe("Перед замером снимите СИ.046, СИ.043 с порта 2, поставьте СИ.009 на порт 2");
+});
+
+it("nothing to do when the ports hold exactly the plan's chain", () => {
+  const chain = chainOf(withStand([link("a1", "СИ.008")], [link("b1", "СИ.009")]), { target: kb, itemTitle: "x", plan });
+  expect(chain.views!.every((view) => view.proposal === null && view.rows.every((row) => row.state === "kept"))).toBe(true);
+  expect(standTodo(chain)).toBe("");
+});
+
+it("offers what the server offers for the position: the КБ choices for the only place of a port, nothing guessed beyond it", () => {
+  const chain = chainOf(withStand([link("a1", "СИ.008")], [link("a2", "СИ.010")]), { target: kb, itemTitle: "x", plan });
+  expect(chain.candidates(1, 0)?.map((one) => [one.number, one.standing])).toEqual([["СИ.008", "стоит"], ["СИ.010", "стоит на порту 2"], ["СИ.011", ""]]);
+  expect(chain.candidates(1, 1)).toBeNull();   // a second adapter: the server lists none — only by number or scan
+  expect(chain.candidates(2, 0)).toBeNull();   // the plan answers no choices for port 2
+  expect(chainOf(withStand([])).candidates(1, 0)).toBeNull();   // no item: there is no read of candidates
+});
+
+it("a СИ is offered its suggestion with the orientation, an own assembly the options of each place of the chain", () => {
+  const si: VnaBenchTarget = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "П", serial_number: null, left: [{ instrument_id: "f1", reversed: true }] };
+  const choice = { instrument_id: "f1", number: "СИ.041", name: "n", text: "t", reversed: true, measured: true };
+  const chain = chainOf(withStand([]), { target: si, itemTitle: "x", plan: { refusal: null } as VnaBenchPlan,
+    suggested: { ids: new Set(), choices: { left: [choice, { ...choice, instrument_id: "f2", number: "СИ.043", measured: false }], right: [] } } });
+  expect(chain.candidates(1, 0)?.map((one) => [one.number, one.reversed, one.note])).toEqual([["СИ.041", true, "снят — поправка учтётся"], ["СИ.043", true, "померить сначала"]]);
+  expect(chain.views![0].proposal).toEqual([{ instrument_id: "f1", reversed: true, source: "proposed-confirmed" }]);
+  const option = (id: string, number: string, usable = true) => ({ instrument_id: id, number, name: "n", text: "t", serial_number: null, characterized: usable, usable, fits: true });
+  const own: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100 };
+  const walked = { refusal: null, adapters: [{ end: "A", instrument_id: "a1", number: "СИ.008", name: "n", text: "t", characterized: true }], chain: { manual: false, warnings: [], ports: [
+    { port: 1, side: "left", end: "A", manual: false, plane: "p", item: "i", adapters: [{ ...option("a1", "СИ.008"), corrected: true, reversed: false, options: [option("a1", "СИ.008"), option("a3", "СИ.043", false)] }],
+      add_options: [option("a4", "СИ.044")] }] } } as unknown as VnaBenchPlan;
+  const adhoc = chainOf(withStand([link("a1", "СИ.008")]), { target: own, itemTitle: "x", plan: walked });
+  expect(adhoc.candidates(1, 0)?.map((one) => [one.number, one.note])).toEqual([["СИ.008", "измерен"], ["СИ.043", "без файла снятия"]]);
+  expect(adhoc.candidates(1, 1)?.map((one) => one.number)).toEqual(["СИ.044"]);
+});
+
+it("a refusal with the server's own reasons lands on the adapter and the port it names, whatever its wording", () => {
+  const refused = { ...plan, refusal: { code: "adapter_band", message: "общий текст", problems: [{ instrument_id: "b1", port: 2, code: "adapter_band", text: "Переход СИ.009 годен только до 4 ГГц" }] } } as VnaBenchPlan;
+  const chain = chainOf(withStand([link("a1", "СИ.008")], [link("b1", "СИ.009")]), { target: kb, itemTitle: "x", plan: refused });
+  expect(chain.block?.faults?.map((fault) => [fault.number, fault.side, fault.cause])).toEqual([["СИ.009", "right", "годен только до 4 ГГц"]]);
+  expect(chain.views![1].rows[0]).toMatchObject({ state: "unfit", text: "не годится: годен только до 4 ГГц" });
+  expect(standTodo(chain)).toBe("");   // the refusal itself says what is wrong
+});
+
+it("facing: port 1 meets side 1, port 2 side 2; a turned adapter — the other way round", () => {
+  expect([facingText(1, false), facingText(1, true), facingText(2, false), facingText(2, true, ["SMA вилка", "SMA розетка"])])
+    .toEqual(["сторона 1", "сторона 2", "сторона 2", "сторона 1, SMA вилка"]);
+});
+
+it("after a stand change the target follows the stand: no old chain or port choice of its own; a pair gets the links as they stand", () => {
+  const state = withStand([link("a1", "СИ.008", { reversed: true })]);
+  const si: VnaBenchTarget = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "П", serial_number: null, left: [{ instrument_id: "f1", reversed: false }], right: null, fmax_ghz: 6 };
+  expect(followStand(si, state)).toEqual({ kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "П", serial_number: null, fmax_ghz: 6 });
+  expect(followStand({ ...si, pair_with: "p" }, state)).toMatchObject({ left: [{ instrument_id: "a1", reversed: true }], right: null, pair_with: "p" });
+  const own: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, chain1: ["a"], chain2: [], chain_confirmed: true, port1: "a" };
+  expect(followStand(own, state)).toEqual({ kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100 });
+  expect(withoutPorts({ ...kb, port1: "a", port2: null })).toEqual(kb);
+  expect(withoutPorts(kb)).toBe(kb);
 });
 
 // ---- строка состояния ----

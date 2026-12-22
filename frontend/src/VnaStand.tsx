@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { failureText } from "./api";
-import { formatMoment, formatNumber } from "./format";
+import { formatDay, formatMoment, formatNumber } from "./format";
 import { formatServerClock } from "./serverTime";
-import { vnaBenchApi, type VnaBenchIdent, type VnaHistoryRow } from "./vnaBenchApi";
-import { REGISTRY_HREF, type ReplaceItem, type ReplaceSpec, type StandChain, type StandLink, type StandPart, type StandPort } from "./vnaStandModel";
+import { vnaBenchApi, type StandRefusal, type VnaBenchIdent, type VnaHistoryRow, type VnaStandLinkInput } from "./vnaBenchApi";
+import { REGISTRY_HREF, STAND_TAG, type StandCandidate, type StandChain, type StandLink, type StandPart, type StandPort, type StandPortView, type StandRow } from "./vnaStandModel";
 import "./VnaStand.css";
 
 /* Окно ВАЦ как сам стенд (концепция A «Схема стенда», docs/design/vna-bench-2026-12-21): поперёк экрана — «Порт 1 → переходы →
@@ -32,44 +32,11 @@ export function ReplaceMenu({ label, summary, items }: {
   </details>;
 }
 
-/** Подходящие на место звена — таблицей, одно значение в колонке, «поставить» в строке (VNA-T1b). Стоящий сейчас — «стоит». */
-export function ReplaceTable({ label, items }: { label: string; items: ReplaceItem[] }) {
-  const notes = items.some((entry) => entry.note);
-  return <table className="vna-replace-table" aria-label={label}>
-    <thead><tr><th scope="col">Номер</th><th scope="col">Артикул</th><th scope="col">Зав. №</th><th scope="col">ГРН</th><th scope="col">Разъёмы</th>
-      {notes && <th scope="col">Поправка</th>}<th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
-    <tbody>{items.map((entry) => <tr key={entry.key || "direct"} className={entry.on ? "on" : undefined}>
-      <td><b>{entry.number}</b></td>
-      <td>{entry.ident?.article || (entry.key ? "—" : "")}</td>
-      <td>{entry.ident?.serial_number || (entry.key ? "—" : "")}</td>
-      <td>{entry.ident?.grn || (entry.key ? "—" : "")}</td>
-      <td>{entry.text}</td>
-      {notes && <td className="machine-muted">{entry.note}</td>}
-      <td>{entry.on ? <span className="machine-muted">стоит</span>
-        : <button type="button" className="secondary small" onClick={(event) => {
-          (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open");
-          entry.pick();
-        }}>поставить</button>}</td>
-    </tr>)}</tbody>
-  </table>;
-}
-
 /** Зав. № и ГРН одной компактной строкой (пара «метка значение» не рвётся; пустое — «—»): видны без наведения. */
 function Idents({ part }: { part: VnaBenchIdent }) {
   return <span className="vna-stand-idents">
     <span className="vna-stand-ident vna-stand-pair">зав. № {part.serial_number || "—"}</span>
     <span className="vna-stand-ident vna-stand-pair">ГРН {part.grn || "—"}</span>
-  </span>;
-}
-
-/** Звено (владелец 21.12.2026: артикул — чтобы различать переходы, поэтому ничего не обрезается): номер жирным, артикул
- *  целиком, зав. № и ГРН одной строкой, настоящая серия. */
-function PartLines({ part }: { part: StandPart }) {
-  return <span className="vna-stand-lines">
-    <span className="vna-stand-name"><b className="vna-stand-number">{part.number || "—"}</b>
-      {part.article && <span className="vna-stand-article">{part.article}</span>}</span>
-    <Idents part={part} />
-    {part.text && <span className="vna-stand-text">{part.text}</span>}
   </span>;
 }
 
@@ -91,31 +58,24 @@ function PortBlock({ port, source }: { port: StandPort; source: StandChain["sour
   </div>;
 }
 
-/** Звено с заменой: вся карточка — место нажатия (≥ 44 px, без наведения), под ней — подходящие строками. */
-function Pickable({ spec, className, fault, children }: { spec: ReplaceSpec; className: string; fault?: boolean; children: ReactNode }) {
-  return <details className={`${className} vna-stand-pick`} data-fault={fault || undefined}>
-    <summary>{children}</summary>
-    <div className="vna-replace-menu" role="group" aria-label={spec.label}><ReplaceTable label={spec.label} items={spec.items} /></div>
-  </details>;
-}
-
+/** Звено на схеме: номер, артикул целиком, настоящая серия и состояние одним словом. Зав. №, ГРН и причина — в строке таблицы
+ *  под схемой; сервер без стенда таблицы не даёт — тогда они здесь же. */
 function LinkCell({ link }: { link: StandLink }) {
-  const body = <>
-    <span className="vna-stand-label"><span>Переход</span>{link.replace && <span className="vna-stand-cue">{link.replace.summary} ▾</span>}</span>
-    <PartLines part={link} />
-    {link.fault && <span className="vna-stand-fault" role="status">{link.fault}</span>}
-    {link.note && <span className="vna-stand-quiet"><span>{link.fault ? "нет другого подходящего" : link.note}</span>
-      {" "}<a href={REGISTRY_HREF} target="_blank" rel="noreferrer">{link.fault ? "проверьте реестр СИ" : "реестр СИ"}</a></span>}
-  </>;
-  return link.replace ? <Pickable spec={link.replace} className="vna-stand-cell vna-stand-link" fault={Boolean(link.fault)}>{body}</Pickable>
-    : <div className="vna-stand-cell vna-stand-link" data-fault={link.fault ? true : undefined}>{body}</div>;
+  return <div className="vna-stand-cell vna-stand-link" data-fault={link.fault || link.state === "unfit" ? true : undefined} data-state={link.state}>
+    <b className="vna-stand-number">{link.number || "—"}</b>
+    {link.article && <span className="vna-stand-article">{link.article}</span>}
+    {!link.state && <Idents part={link} />}
+    {link.text && <span className="vna-stand-text">{link.text}</span>}
+    {link.state ? <span className="vna-stand-tag" data-state={link.state}>{STAND_TAG[link.state]}</span>
+      : link.fault && <span className="vna-stand-fault" role="status">{link.fault}</span>}
+  </div>;
 }
 
 /** Нужная ширина схемы в одну строку: порт с пунктиром, звено со стрелкой, изделие. Меньше — переходы столбиком под портом. */
-const rowWidth = (links: number) => 2 * 214 + links * 170 + 260;
+const rowWidth = (links: number) => 2 * 262 + links * 146 + 220;
 
 /** Схема стенда. Изделия нет — в середине «Сканируйте изделие или СИ»; сеанса нет — кабели берутся из карточки ВАЦ. */
-export function VnaStandChain({ chain }: { chain: StandChain }) {
+export function VnaStandChain({ chain, children }: { chain: StandChain; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -130,26 +90,18 @@ export function VnaStandChain({ chain }: { chain: StandChain }) {
   const arrow = (direction: "→" | "←", key: string) => <span key={`a-${key}`} className="vna-stand-arrow" aria-hidden="true">{direction}</span>;
   const slot = (node: ReactNode, direction: "→" | "←", key: string) => [arrow(direction, key), <div className="vna-stand-slot" key={key}>{node}</div>];
   const block = chain.block;
-  // Пустая сторона: «добавить переход» (есть что поставить) или жёлтое «не хватает перехода» (отказ плана «no_adapter»).
-  const empty = (side: "left" | "right") => {
-    const spec = chain.direct[side];
-    const missing = block?.kind === "incomplete" && block.side === side;
-    if (!spec && !missing) return null;
-    const body = <>
-      <span className="vna-stand-label"><span>{missing ? "Нет перехода" : "Без перехода"}</span>{spec && <span className="vna-stand-cue">{spec.summary} ▾</span>}</span>
-      {missing && <span className="vna-stand-missing-text">{block.cause}</span>}
-      {missing && !spec && <span className="vna-stand-quiet"><span>подходящего на складе СИ нет</span>{" "}
-        <a href={REGISTRY_HREF} target="_blank" rel="noreferrer">проверьте реестр СИ</a></span>}
-    </>;
-    const className = `vna-stand-cell vna-stand-direct${missing ? " vna-stand-missing" : ""}`;
-    return spec ? <Pickable spec={spec} className={className}>{body}</Pickable> : <div className={className}>{body}</div>;
-  };
+  // Пустая сторона, которой плану не хватает перехода (отказ «no_adapter»): жёлтое место с причиной сервера.
+  const empty = (side: "left" | "right") => block?.kind === "incomplete" && block.side === side
+    ? <div className="vna-stand-cell vna-stand-direct vna-stand-missing">
+      <span className="vna-stand-label"><span>Нет перехода</span></span>
+      <span className="vna-stand-missing-text">{block.cause}</span>
+      {!chain.views && <a href={REGISTRY_HREF} target="_blank" rel="noreferrer">проверьте реестр СИ</a>}
+    </div> : null;
   const item = chain.item;
   const leftEmpty = chain.left.length ? null : empty("left");
   const rightEmpty = chain.right.length ? null : empty("right");
   return <section className="vna-stand" aria-label="Стенд">
-    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span>
-      {chain.swap && <button type="button" className="link-button vna-stand-swap" aria-label="Поменять переходы портов местами" onClick={chain.swap}>⇄ поменять порты местами</button>}</div>
+    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span></div>
     <div ref={ref} className="vna-stand-chain" data-layout={layout} role="group" aria-label="Цепочка подключения">
       <div className="vna-stand-side vna-stand-side-1">
         <PortBlock port={chain.ports[0]} source={chain.source} />
@@ -181,7 +133,171 @@ export function VnaStandChain({ chain }: { chain: StandChain }) {
         <PortBlock port={chain.ports[1]} source={chain.source} />
       </div>
     </div>
+    {children}
   </section>;
+}
+
+/* ---- «что стоит на портах»: таблица стенда. Действие — в ячейке, к которой относится; каждое — одна запись всего порта. ---- */
+
+const COLUMNS = 11;
+const NUMBER_WAYS = "Введите или отсканируйте номер";
+
+/** Открытый выбор: порт, место среди звеньев и вместо чего ставим ("" — новое звено). */
+interface Pick { port: 1 | 2; index: number; instead: string; replacing: boolean }
+
+export function VnaStandTable({ chain, editable, locked, declare, find }: {
+  chain: StandChain;
+  /** Управляет ли этот человек стендом: без права кнопок нет. */
+  editable: boolean;
+  /** Почему стенд сейчас не меняется («идёт команда»); "" — меняется. */
+  locked: string;
+  /** Одна запись порта; null — принято, иначе отказ сервера. */
+  declare: (port: 1 | 2, links: VnaStandLinkInput[]) => Promise<StandRefusal | null>;
+  /** Переход по номеру или скану (поиск ведёт сервер); строка — почему не найден. */
+  find: (query: string) => Promise<{ id: string } | string>;
+}) {
+  const [pick, setPick] = useState<Pick | null>(null);
+  const [query, setQuery] = useState("");
+  const [refusal, setRefusal] = useState<(StandRefusal & { port: 1 | 2 }) | null>(null);
+  const [working, setWorking] = useState(false);
+  const pending = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  useEffect(() => { if (pick) input.current?.focus(); }, [pick]);
+  if (!chain.views) return null;
+  const views = chain.views;
+  const off = Boolean(locked) || working;
+  const open = (next: Pick) => { setPick(next); setQuery(""); setRefusal(null); };
+  const shut = () => {
+    const port = pick?.port;
+    setPick(null); setRefusal(null);
+    if (port) table.current?.querySelector<HTMLButtonElement>(`[data-add="${port}"]`)?.focus();
+  };
+  async function run(task: () => Promise<(StandRefusal & { port: 1 | 2 }) | null>) {
+    if (pending.current) return;
+    pending.current = true; setWorking(true); setRefusal(null);
+    try {
+      const refused = await task();
+      setRefusal(refused);
+      if (!refused || refused.stale) setPick(null);
+    } finally { pending.current = false; setWorking(false); }
+  }
+  const send = (port: 1 | 2, links: VnaStandLinkInput[]) => void run(async () => {
+    const refused = await declare(port, links);
+    return refused && { ...refused, port };
+  });
+  /** Список порта с новым звеном на выбранном месте. */
+  const placed = (at: Pick, link: VnaStandLinkInput): VnaStandLinkInput[] => {
+    const links = views[at.port - 1].links;
+    if (at.replacing) return [link];   // вместо единственного предложенного: на порту стоит только выбранное
+    return at.instead ? links.map((one, index) => index === at.index ? link : one) : [...links, link];
+  };
+  const byNumber = (event: FormEvent) => {
+    event.preventDefault();
+    const at = pick, text = query.trim();
+    if (!at || !text || off) return;
+    void run(async () => {
+      const found = await find(text);
+      if (typeof found === "string") return { text: found, problems: [], stale: false, port: at.port };
+      const refused = await declare(at.port, placed(at, { instrument_id: found.id, reversed: false, source: "scan" }));
+      return refused && { ...refused, port: at.port };
+    });
+  };
+  const shown = new Set(views.flatMap((view) => view.rows.map((row) => row.id)));
+  /** Причины отказа на звене этой строки. */
+  const refusedOn = (row: StandRow): string => refusal ? [...new Set(refusal.problems.filter((one) => one.instrument_id === row.id
+    && (one.port === null || one.port === row.port)).map((one) => one.text))].join("; ") : "";
+  /** Причины, которые не легли ни на одну строку: у открытого выбора или в строке порта. */
+  const refusedRest = !refusal ? "" : refusal.problems.length
+    ? [...new Set(refusal.problems.filter((one) => !one.instrument_id || !shown.has(one.instrument_id) || !views.some((view) => view.rows.some((row) => row.id === one.instrument_id
+      && (one.port === null || one.port === view.port)))).map((one) => one.text))].join("; ") : refusal.text;
+
+  const picker = (at: Pick) => {
+    const list = chain.candidates(at.port, at.index, at.replacing);
+    const place = (one: StandCandidate) => send(at.port, placed(at, { instrument_id: one.id, reversed: one.reversed, source: "picked" }));
+    const notes = Boolean(list?.some((one) => one.note));
+    return <tr className="vna-mount-picker"><td colSpan={COLUMNS}>
+      <form className="vna-mount-pick-head" aria-label={`Выбор перехода на порт ${at.port}`} onSubmit={byNumber}
+        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); shut(); } }}>
+        <b>{at.instead ? `Вместо ${at.instead} на порт ${at.port}` : `Поставить на порт ${at.port}`}</b>
+        <input ref={input} name="vna-stand-number" aria-label="Скан или номер перехода" value={query} autoComplete="off" spellCheck={false}
+          placeholder="Скан или номер: СИ.008…" onChange={(event) => setQuery(event.target.value)} />
+        <button type="submit" className="secondary" disabled={off || !query.trim()}>Поставить</button>
+        <button type="button" className="secondary" onClick={shut}>Не менять</button>
+      </form>
+      {refusedRest && refusal?.port === at.port && <p className="vna-mount-refused" role="alert">{refusedRest}</p>}
+      {list ? <div className="vna-mount-scroll"><table className="vna-replace-table" aria-label="Подходят на это место">
+        <thead><tr><th scope="col">Номер</th><th scope="col">Название</th><th scope="col">Артикул</th><th scope="col">Зав. №</th><th scope="col">ГРН</th><th scope="col">Разъёмы</th>
+          {notes && <th scope="col">Поправка</th>}<th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
+        <tbody>{list.map((one) => <tr key={one.id} className={one.standing === "стоит" ? "on" : undefined}>
+          <td><b>{one.number}</b></td><td>{one.name || "—"}</td><td>{one.article || "—"}</td><td>{one.serial_number || "—"}</td><td>{one.grn || "—"}</td><td>{one.text}</td>
+          {notes && <td>{one.note}</td>}
+          <td>{one.standing ? <span className="machine-muted">{one.standing}</span>
+            : <button type="button" className="secondary" disabled={off} aria-label={`Поставить ${one.number}`} onClick={() => place(one)}>Поставить</button>}</td>
+        </tr>)}</tbody></table></div>
+        : <p className="machine-muted vna-mount-hint">{chain.item ? `${NUMBER_WAYS} — списка подходящих для этого места нет.`
+          : `${NUMBER_WAYS} — список подходящих появится, когда выбрано изделие.`}</p>}
+    </td></tr>;
+  };
+
+  const row = (view: StandPortView, one: StandRow) => {
+    const at = one.index;
+    const alone = view.rows.filter((entry) => entry.carried).length === 1;
+    const offered = view.rows.filter((entry) => entry.index === null);
+    const problem = refusedOn(one);
+    const turned = () => send(view.port, view.links.map((link, index) => index === at ? { ...link, reversed: !link.reversed } : link));
+    return <tr key={one.key} className="vna-mount-row" data-state={one.state}>
+      <th scope="row" data-label="Номер" className="vna-mount-number">{one.number || "—"}</th>
+      <td data-label="Название" className="vna-mount-wide">{one.name || "—"}</td>
+      <td data-label="Артикул">{one.article || "—"}</td>
+      <td data-label="Зав. №">{one.serial_number || "—"}</td>
+      <td data-label="ГРН" className="nowrap">{one.grn || "—"}</td>
+      <td data-label="До, ГГц" className="num">{one.fMax === null ? "—" : formatNumber(one.fMax, { digits: 1 })}</td>
+      <td data-label="Ресурс" className={`num${one.resourceOut ? " vna-mount-bad" : ""}`}>{one.limit === null ? "—" : `${formatNumber(one.used ?? 0, { digits: 0 })} из ${formatNumber(one.limit, { digits: 0 })}`}</td>
+      <td data-label="Контроль до" className={`nowrap${one.dueBad ? " vna-mount-bad" : ""}`}>{one.due ? formatDay(one.due) : "—"}</td>
+      <td data-label="К порту" className="vna-mount-wide"><div className="vna-mount-pair"><span>{one.facing || "—"}</span>
+        {editable && at !== null && <button type="button" className="secondary" disabled={off} aria-label={`Развернуть ${one.number}`} onClick={turned}>Развернуть</button>}</div></td>
+      <td data-label="Состояние" className="vna-mount-wide"><div className="vna-mount-pair"><span className="vna-mount-state">{one.text}
+        {problem && <span className="vna-mount-refused" role="alert">Не принято: {problem}</span>}</span>
+        {editable && one.carried && alone && <button type="button" className="secondary vna-mount-main" disabled={off} aria-label={`Подтвердить ${one.number}`}
+          onClick={() => send(view.port, view.links)}>Подтвердить</button>}
+        {editable && at === null && view.proposal && offered.length === 1 && <button type="button" className="secondary vna-mount-main" disabled={off} aria-label={`Поставил ${one.number}`}
+          onClick={() => send(view.port, view.proposal!)}>Поставил</button>}</div></td>
+      <td className="vna-mount-last">{editable && <div className="vna-mount-actions">
+        {at !== null ? <>
+          <button type="button" className="secondary" disabled={off} aria-label={`Заменить ${one.number}`} onClick={() => open({ port: view.port, index: at, instead: one.number, replacing: false })}>Заменить</button>
+          <button type="button" className="secondary" disabled={off} aria-label={`Снять ${one.number}`} onClick={() => send(view.port, view.links.filter((_, index) => index !== at))}>Снять</button>
+        </> : offered.length === 1 && view.links.length <= 1 && <button type="button" className="secondary" disabled={off} aria-label={`Другой вместо ${one.number}`}
+          onClick={() => open({ port: view.port, index: 0, instead: one.number, replacing: true })}>Другой</button>}
+      </div>}</td>
+    </tr>;
+  };
+
+  return <>
+    {locked && editable && <p className="vna-mount-locked machine-muted" role="status">{locked}</p>}
+    <table ref={table} className="vna-mount" aria-label="Что стоит на портах" aria-busy={working || undefined}>
+      <thead><tr><th scope="col">Номер</th><th scope="col">Название</th><th scope="col">Артикул</th><th scope="col">Зав. №</th><th scope="col">ГРН</th>
+        <th scope="col" className="num">До, ГГц</th><th scope="col" className="num">Ресурс</th><th scope="col">Контроль до</th><th scope="col">К порту</th><th scope="col">Состояние</th>
+        <th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
+      {views.map((view) => {
+        const carried = view.rows.filter((one) => one.carried), offered = view.rows.filter((one) => one.index === null);
+        return <tbody key={view.port} data-port={view.port}>
+          <tr className="vna-mount-port"><td colSpan={COLUMNS}><div className="vna-mount-line">
+            <b>Порт {view.port}</b>
+            <span className={view.line ? "tone-warn" : "machine-muted"}>{view.line ? `${view.line.charAt(0).toUpperCase()}${view.line.slice(1)}` : view.rows.length ? "" : "переходов нет"}</span>
+            {refusedRest && refusal?.port === view.port && !pick && <span className="vna-mount-refused" role="alert">{refusedRest}</span>}
+            {editable && <span className="vna-mount-actions">
+              {carried.length > 1 && <button type="button" className="secondary vna-mount-main" disabled={off} onClick={() => send(view.port, view.links)}>Подтвердить все {carried.length}</button>}
+              {view.proposal && offered.length > 1 && <button type="button" className="secondary vna-mount-main" disabled={off} onClick={() => send(view.port, view.proposal!)}>Поставил все {view.proposal.length} по плану</button>}
+              <button type="button" className="secondary" data-add={view.port} disabled={off} aria-label={`Поставить переход на порт ${view.port}`}
+                onClick={() => open({ port: view.port, index: view.links.length, instead: "", replacing: false })}>+ Поставить переход</button></span>}
+          </div></td></tr>
+          {view.rows.map((one) => row(view, one))}
+          {pick?.port === view.port && picker(pick)}
+        </tbody>;
+      })}
+    </table>
+  </>;
 }
 
 /** Сегодняшний замер — «14:12», прежний — «20.12 14:12». */

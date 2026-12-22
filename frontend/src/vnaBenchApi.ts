@@ -1,4 +1,4 @@
-import { api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
+import { ApiError, api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
 
 /* Клиент «ВАЦ — рабочее место» (план «ВАЦ только через ERP», слайс S5). Все формы экрана — в этом одном файле, по
    контракту сервера `backend/app/workflows/vna_bench_api.py` (S3/S4): входы — его модели SessionInput/Target/CheckInput,
@@ -13,7 +13,11 @@ export type VnaBenchCheckKind = "flex" | "weekly" | "monthly";
 export type VnaBenchVerdictCode = "pass" | "border" | "fail" | "not_assessed";
 
 /** Отказ агента или сервера: `code` — для перевода на экране, `message` — русский текст сервера. */
-export interface VnaBenchRefusal { code: string; message: string }
+export interface VnaBenchRefusal { code: string; message: string;
+  /** Отказ плана по одной причине: какой переход и на каком порту мешает (старый сервер поля не присылает). */
+  problems?: VnaStandProblem[] }
+/** Одна причина отказа: переход (`null` — причина не о звене) и порт, которые она называет, и текст сервера. */
+export interface VnaStandProblem { instrument_id: string | null; port: number | null; code: string; text: string }
 
 /** Показания датчиков; неизвестное — null (никогда не выдуманный 0 °C). */
 export interface VnaBenchTemperatures { vna_c: (number | null)[]; acm_c: number | null }
@@ -86,7 +90,6 @@ export interface VnaBenchCommand { label: string; state: "queued" | "running"; s
 export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
 
 /** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
-export const MAX_FIXTURES_PER_SIDE = 3;
 export function fixtureChain(value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] {
   if (!value) return [];
   return Array.isArray(value) ? value : [value];
@@ -363,8 +366,6 @@ export interface VnaBenchSession {
   characterization?: KitView | null;
   /** Сетка калибровки сеанса: «1–18 000 МГц, 2001 точка, −5 дБм». */
   profile?: VnaBenchProfile | null;
-  /** Переходы, которые оператор поставил на кабели порта 1 / 2: действуют на все следующие изделия сеанса. */
-  ports?: { port1?: string | null; port2?: string | null };
   /** Стенд по портам: кабель порта и постоянный переход на нём — для цепочки подключения на экране. */
   cables?: VnaBenchCable[];
 }
@@ -374,7 +375,37 @@ export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; 
 /** Скелет стенда (`state.stand`): по порту его кабели и постоянные переходы, что стоят внутри калибровки. «card» — по карточке
  *  ВАЦ, пока сеанса нет; «session» — как в открытом сеансе. Старый ответ сервера ключа не присылает. */
 export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[] }
-export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[] }
+export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
+  /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
+  links?: VnaStandPortLinks[];
+  /** Состояние стенда не читается или файлы снятия не прочитаны — причина словами сервера. */
+  problem?: string | null;
+  mode?: "two_port" | "one_port"; version?: number | null; carried_over?: boolean; stored?: boolean }
+
+/** Откуда звено: предложила программа и оператор подтвердил, скан или номер, выбор из списка, прошлый сеанс. */
+export type VnaStandLinkSource = "proposed-confirmed" | "scan" | "picked" | "carried-over";
+/** Годность звена словами сервера (`vna_stand.link_status`): частота, ресурс, контроль, файл снятия. */
+export interface VnaStandLinkStatus {
+  /** Настоящие серии сторон 1 и 2: «3,5 мм розетка». */
+  faces?: string[];
+  frequency_ok: boolean; frequency_text: string; resource_left: number | null; resource_text: string;
+  control_overdue: boolean; control_text: string; has_file: boolean; file_problem: string; file_text: string;
+}
+/** Звено, которое стоит на порту (от плоскости калибровки к изделию). */
+export interface VnaStandLink extends VnaBenchIdent {
+  instrument_id: string; number: string; name: string; text: string;
+  /** Порт 1: сторона 2 перехода обращена к порту; порт 2: сторона 1 обращена к порту. */
+  reversed: boolean;
+  source: VnaStandLinkSource; set_at: string | null; confirmed: boolean;
+  /** «Из прошлого раза»: ждёт подтверждения, в подборе пока не участвует. */
+  carried_over: boolean;
+  status: VnaStandLinkStatus | null; f_max_ghz: number | null; resource_used: number | null; resource_limit: number | null; control_due: string | null;
+  /** Отказ реестра: «СИ.041: снят с использования». */
+  problem: string | null;
+}
+/** Порт стенда: звенья и строка сервера, почему стенд не ведёт замер (`null` — ведёт или на порту пусто). */
+export interface VnaStandPortLinks { port: number; links: VnaStandLink[]; unused?: string | null }
+export interface VnaStandLinkInput { instrument_id: string; reversed: boolean; source: VnaStandLinkSource }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
    1 МГц; меры «вилка» — через оснастку розетка–розетка, снятую на той же калибровке. Сервер хранит снятое в сеансе,
@@ -708,11 +739,12 @@ export const vnaBenchApi = {
   /** Администратор: резервная копия настроек утеряна — снять блокировку прибора. */
   waiveRestore: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/waive-restore`, { version }),
+  /** Что стоит на одном порту: весь список звеньев от плоскости калибровки к изделию ([] — пусто). Поставить, снять,
+   *  заменить, развернуть, подтвердить — всё это одна такая запись; ответ — новое состояние (`state.stand`). */
+  stand: (sessionId: string, version: number, port: 1 | 2, links: VnaStandLinkInput[]) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/stand`, { version, port, links }),
   /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
    *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
-  /** Переходы на кабелях порта 1 / 2 на весь сеанс (владелец 02.12.2026): следующие изделия берут их, если подходят. */
-  ports: (sessionId: string, version: number, ports: { port1?: string | null; port2?: string | null }) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/ports`, { version, port1: ports.port1 || null, port2: ports.port2 || null }),
   preview: (sessionId: string, version: number, target: VnaBenchTarget) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/preview`, { version, target }),
   /** «Показать на ВАЦ»: сохранённый экран — на S2VNA в откалиброванном сеансе, без развёртки; калибровка остаётся. */
@@ -809,4 +841,15 @@ export function refusalText(refusal: VnaBenchRefusal | null | undefined): string
     return hint ? `${refusal.message.replace(/[.\s]+$/, "")}. ${hint}` : refusal.message;
   }
   return REFUSALS[refusal.code] || refusal.message || REFUSAL_FALLBACK;
+}
+
+/** Отказ записи стенда для окна: текст как прислал сервер и причины по звеньям. `stale` — стенд изменился в другом окне.
+ *  null — это не отказ сервера (нет связи): его показывает общий баннер. */
+export interface StandRefusal { text: string; problems: VnaStandProblem[]; stale: boolean }
+export function standRefusal(reason: unknown): StandRefusal | null {
+  if (!(reason instanceof ApiError)) return null;
+  const detail = reason.detail as { code?: unknown; message?: unknown; problems?: unknown } | undefined;
+  if (reason.status === 409 && detail?.code === "stale") return { text: "Стенд уже изменился — показан новый. Проверьте и повторите", problems: [], stale: true };
+  const problems = Array.isArray(detail?.problems) ? (detail.problems as VnaStandProblem[]).filter((one) => one && typeof one.text === "string") : [];
+  return { text: typeof detail?.message === "string" && detail.message ? detail.message : reason.message || REFUSAL_FALLBACK, problems, stale: false };
 }

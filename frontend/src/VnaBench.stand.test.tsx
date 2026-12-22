@@ -227,7 +227,7 @@ it("«Прервать» stays in the action row while a measurement runs, even 
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3));
 });
 
-it("a refusal naming a link: red on that link with its cause, «заменить» there, candidates as rows with «поставить»; the cause is said once", async () => {
+it("a refusal naming a link: red on that link with its cause said once; the button says what to do", async () => {
   const si: VnaBenchTarget = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход", serial_number: "N1",
     left: [{ instrument_id: "f27", reversed: false }] };
   const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "Переход", text: "SMA вилка – SMA розетка", reversed: false, measured: true,
@@ -243,7 +243,6 @@ it("a refusal naming a link: red on that link with its cause, «заменить
   const faulty = chain.querySelector("[data-fault]") as HTMLElement;
   expect(faulty).toHaveTextContent("СИ.027");
   expect(within(faulty).getByText("годен только до 4 ГГц, а норма изделия — до 6 ГГц")).toBeInTheDocument();
-  expect(within(faulty).getByText("заменить ▾")).toBeInTheDocument();
   const strip = document.querySelector(".vna-strip")!;
   expect(strip).toHaveAttribute("data-tone", "danger");
   expect(strip).toHaveTextContent("Замер невозможен: переход СИ.027 не годится");
@@ -251,11 +250,7 @@ it("a refusal naming a link: red on that link with its cause, «заменить
   const action = screen.getByRole("region", { name: "Действие" });
   expect(action.textContent).not.toContain("4 ГГц");   // beside the button: what to do, not the cause again
   expect(within(action).getByRole("button", { name: "Измерить" })).toBeDisabled();
-  const swap = screen.getByRole("region", { name: "Замена СИ.027" });
-  expect(within(swap).getByRole("columnheader", { name: "ГРН" })).toBeInTheDocument();
-  const onSide = vi.spyOn(vnaBenchApi, "plan");
-  fireEvent.click(within(swap).getAllByRole("button", { name: "поставить" })[0]);
-  await waitFor(() => expect(onSide).toHaveBeenLastCalledWith("s1", expect.objectContaining({ left: [{ instrument_id: "f41", reversed: false }] })));
+  expect(action).toHaveTextContent("Сначала замените СИ.027");
 });
 
 it("a slot not filled yet is amber «Не хватает перехода на порту 2», not red «Замер невозможен»", async () => {
@@ -301,7 +296,7 @@ it("keeps the tabs «Из ОТК / Своя сборка / СИ» in one place i
   expect(document.querySelector(".vna-strip")).toHaveTextContent("Идёт замер FRX.990К.КБ2.3");
 });
 
-it("a viewer sees the faulty link but no pointer at a replacement table he does not have", async () => {
+it("a viewer sees the faulty link but no advice to replace it", async () => {
   const si: VnaBenchTarget = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход", serial_number: "N1",
     left: [{ instrument_id: "f27", reversed: false }] };
   const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "Переход", text: "SMA", reversed: false, measured: true });
@@ -312,7 +307,6 @@ it("a viewer sees the faulty link but no pointer at a replacement table he does 
   render(<VnaBench canEdit={false} />);
   await pick("СИ.035");
   await waitFor(() => expect(document.querySelector("[data-fault]")).not.toBeNull());
-  expect(screen.queryByText(/подходящие ниже/)).not.toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Замена СИ.027" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Сначала замените/)).not.toBeInTheDocument();
   expect(document.querySelector(".vna-strip")).toHaveTextContent("Только просмотр");
 });
