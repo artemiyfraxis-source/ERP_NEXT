@@ -8,10 +8,8 @@ import { benchTargetKey } from "./vnaBenchWorkflow";
 import { latestVerdict } from "./vswrLegacyBorder";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
-/* «Что меряем» — строка-конфигуратор над схемой стенда (владелец 02.12.2026, как «Что режем» у ОБ.019): вкладки
-   «Из ОТК / Своя сборка / СИ» и поле скана — на одном месте во всех состояниях (VNA-T1b); выбранное — одной строкой
-   (из ОТК — профиль по ЭТК, изделие по заводскому номеру и «N из M измерено»; СИ — номер, зав. № и норма); своя сборка —
-   кабель, разъёмы, длина и норма по комплектующим. Пока идёт замер, строку не меняют. */
+/* «Что меряем» — выбор изделия под схемой стенда (владелец 02.12.2026, как «Что режем» у ОБ.019): вкладки «Из ОТК / Своя сборка / СИ».
+   Открыт, пока изделие не выбрано или по «Выбрать» у поля скана; выбранное изделие показано полями над схемой. */
 
 export type ConfigMode = "otk" | "adhoc" | "si";
 const MODES: { id: ConfigMode; title: string }[] = [
@@ -31,135 +29,31 @@ const serialState = (serial: VswrSerialRow) => serial.latest
   ? `${latestVerdict(serial.latest).word.toLowerCase()}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
   : "ждёт замера";
 
-/** Профиль КБ по ЭТК одной строкой: «831К. · КБ2 · RG-58 C/U · SMA-C58P / SMA-C58P · 1,0 м · КСВН ≤ 1,45 · 10 МГц–6 ГГц · затухание ≤ 2,3 дБ». */
-export function otkProfileLine(overview: VswrTaskOverview, plan: VnaBenchPlan | null): string {
-  const { task, norm } = overview;
-  const ends = (norm.ends ?? []).map((end) => end.article).filter(Boolean);
-  const vswrMax = norm.vswr_max ?? plan?.norm_vswr ?? null;
-  const band = norm.band_mhz ?? plan?.band_mhz ?? null;
-  const loss = norm.loss?.status === "ok" ? norm.loss.loss_max_db : null;
-  return [task.project, kbName(task), norm.cable, ends.length ? ends.join(" / ") : "",
-    norm.length_m ? `${formatNumber(norm.length_m, { digits: 2, minDigits: 1 })} м` : "",
-    vswrMax !== null ? `КСВН ≤ ${vswrText(vswrMax)}` : "норма КСВН не задана", band ? bandText(band[0], band[1]) : "",
-    loss !== null && loss !== undefined ? `затухание ≤ ${formatNumber(loss, { digits: 1, minDigits: 1 })} дБ` : ""]
-    .filter(Boolean).join(" · ");
-}
-
-/** Строка выбранного не из ОТК: своя сборка или СИ — с нормой и полосой плана. */
-export function targetLine(target: VnaBenchTarget, plan: VnaBenchPlan | null): string {
-  const norm = plan && !plan.refusal ? [plan.norm_vswr !== null ? `КСВН ≤ ${vswrText(plan.norm_vswr)}` : "без нормы",
-    bandText(plan.band_mhz[0], plan.band_mhz[1])] : [];
-  if (target.kind === "adhoc") {
-    return [target.cable, `${target.connector_a} / ${target.connector_b}`,
-      `${formatNumber(target.length_mm / 1000, { digits: 3, minDigits: 1 })} м`, ...norm].filter(Boolean).join(" · ");
-  }
-  if (target.kind === "instrument") {
-    return [target.number, `${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`, ...norm].filter(Boolean).join(" · ");
-  }
-  return [target.item, target.name, ...norm].filter(Boolean).join(" · ");
-}
-
-export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId, query, looking, scan, kitLabel, refresh,
-  onPick, onOverview, adhocNumber = "", onAdhocNumber, focusKey = 0 }: {
-  mode: ConfigMode | null; onMode: (mode: ConfigMode) => void; target: VnaBenchTarget | null; plan: VnaBenchPlan | null;
-  /** Идёт замер выбранного: строку не меняют. */
-  locked: boolean; sessionId: string | null; query: string; looking: boolean;
-  /** Поле скана (форма поиска рабочего места) — справа в заголовке. */
-  scan: ReactNode; kitLabel?: string; refresh: string;
+export function VnaConfigurator({ mode, onMode, target, locked, sessionId, query, looking, onPick, adhocNumber = "", onAdhocNumber, focusKey = 0 }: {
+  mode: ConfigMode | null; onMode: (mode: ConfigMode) => void;
+  /** Выбранная своя сборка — её поля остаются заполненными. */
+  target: VnaBenchTarget | null; locked: boolean; sessionId: string | null; query: string; looking: boolean;
   onPick: (target: VnaBenchTarget | null) => void;
-  onOverview: (overview: VswrTaskOverview | null) => void;
   /** Своя сборка: заводской № следующего замера (как набран; пусто — без номера). */
   adhocNumber?: string; onAdhocNumber?: (text: string) => void;
   /** Растёт при «Следующая сборка — выберите»: поля своей сборки получают курсор в первом поле. */
   focusKey?: number;
 }) {
-  const [editing, setEditing] = useState(false);
-  const key = target ? benchTargetKey(target) : "";
-  useEffect(() => { setEditing(false); }, [key]);
   const shown = mode ?? (target ? modeOf(target) : null);
-  const otkChosen = shown === "otk" && target?.kind === "assembly" && !editing;
-  const siChosen = shown === "si" && target?.kind === "instrument" && !editing;
-  const adhocChosen = shown === "adhoc" && target?.kind === "adhoc" && !editing;
-  return <section className="machine-block machine-what vna-config" aria-label="Что меряем" data-chosen={otkChosen || siChosen || adhocChosen || undefined}>
+  return <section className="vna-config" aria-label="Что меряем">
     <div className="vna-config-head">
       <h3>Что меряем</h3>
       <div className="seg-tabs" role="group" aria-label="Что меряем: откуда">
         {MODES.map((item) => <button key={item.id} type="button" className={shown === item.id ? "on" : ""} aria-pressed={shown === item.id}
-          disabled={locked} onClick={() => { setEditing(false); onMode(item.id); }}>{item.title}</button>)}
+          disabled={locked} onClick={() => onMode(item.id)}>{item.title}</button>)}
       </div>
-      {locked && <span className="machine-muted">идёт замер — выбор не меняется</span>}
-      <div className="vna-config-scan">{scan}</div>
     </div>
-    {kitLabel ? <p className="vna-config-line">{kitLabel}</p>
-      : !shown ? <p className="machine-muted">Выберите: изделие из задания ОТК, свою сборку из базы или СИ — или отсканируйте этикетку.</p>
-        : shown === "otk" ? (otkChosen && target?.kind === "assembly"
-          ? <OtkProfile target={target} plan={plan} locked={locked} refresh={refresh} onPick={onPick} onOverview={onOverview}
-            onOther={() => setEditing(true)} />
-          : <OtkPicker onPick={onPick} />)
-          : shown === "adhoc" ? (adhocChosen && target?.kind === "adhoc"
-            // Сборка выбрана — одной строкой (VNA-T1b); поля кабеля и разъёмов — по «Изменить сборку».
-            ? <div className="vna-config-profile">
-              <span className="vna-config-line">{targetLine(target, plan)}</span>
-              {plan?.norm_source && !plan.refusal && <span className="vna-config-src">норма: {plan.norm_source}</span>}
-              {plan && !plan.refusal && plan.norm_vswr === null && plan.no_norm_reason && <span className="vna-config-src tone-warn">{plan.no_norm_reason}</span>}
-              {onAdhocNumber && <label className="vna-config-number">Заводской №
-                <input name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно"
-                  value={adhocNumber} disabled={locked} onChange={(event) => onAdhocNumber(event.target.value)} />
-              </label>}
-              {!locked && <button type="button" className="secondary small vna-config-change" onClick={() => setEditing(true)}>Изменить сборку</button>}
-            </div>
-            : <AdhocRow key={focusKey} target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
-              number={adhocNumber} onNumber={onAdhocNumber} focus={focusKey > 0} />)
-            : siChosen && target?.kind === "instrument" ? <div className="vna-config-profile">
-              <span className="vna-config-line">{targetLine(target, plan)}</span>
-              {plan?.norm_source && !plan.refusal && <span className="vna-config-src">норма: {plan.norm_source}</span>}
-              {!locked && <button type="button" className="secondary small vna-config-change" onClick={() => setEditing(true)}>Другое СИ</button>}
-            </div> : null}
-    {shown === "si" && !siChosen && !kitLabel && <VnaTargetList sessionId={sessionId} query={query} visible={!looking}
-      onPick={(next) => onPick(next)} />}
+    {!shown ? <p className="machine-muted">Выберите, откуда изделие, или отсканируйте этикетку.</p>
+      : shown === "otk" ? <OtkPicker onPick={onPick} />
+        : shown === "adhoc" ? <AdhocRow key={focusKey} target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
+          number={adhocNumber} onNumber={onAdhocNumber} focus={focusKey > 0} />
+          : <VnaTargetList sessionId={sessionId} query={query} visible={!looking} onPick={(next) => onPick(next)} />}
   </section>;
-}
-
-/** Из ОТК, изделие выбрано: профиль по ЭТК одной строкой (не меняется) и изделие КБ по заводскому номеру. */
-function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther }: {
-  target: Extract<VnaBenchTarget, { kind: "assembly" }>; plan: VnaBenchPlan | null; locked: boolean; refresh: string;
-  onPick: (target: VnaBenchTarget) => void; onOverview: (overview: VswrTaskOverview | null) => void; onOther: () => void;
-}) {
-  const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    setError("");
-    productionApi.vswrTask(target.task_id).then((result) => { if (live) { setOverview(result); onOverview(result); } })
-      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить профиль КБ")); });
-    return () => { live = false; };
-    // onOverview is a state setter of the parent.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target.task_id, refresh]);
-  if (error) return <div className="error-banner" role="alert">{error}</div>;
-  if (!overview) return <p className="empty" role="status">Загрузка профиля КБ…</p>;
-  const measured = overview.serials.filter((serial) => serial.latest).length;
-  const source = overview.etk?.item_index ? `по ЭТК ${overview.etk.item_index}${overview.etk.revision != null
-    ? `, ред. ${overview.etk.revision}` : ""}` : "по ЭТК задания";
-  // Одна строка (VNA-T1b): профиль с нормой и одним источником, изделие, счётчик и «Другое КБ».
-  return <>
-    <div className="vna-config-profile">
-      <span className="vna-config-line">{otkProfileLine(overview, plan)}</span>
-      <span className="vna-config-src">{source}</span>
-      <label className="vna-config-inline">Изделие
-        <select name="vna-otk-serial" value={String(target.position)} disabled={locked}
-          onChange={(event) => {
-            const serial = overview.serials.find((row) => String(row.position) === event.target.value);
-            if (serial) onPick(otkTarget(overview.task, serial));
-          }}>
-          {overview.serials.map((serial) => <option key={serial.position} value={serial.position}>
-            {serialName(serial)} — {serialState(serial)}</option>)}
-        </select>
-      </label>
-      <span className="vna-config-note num">{measured} из {overview.serials.length} измерено</span>
-      {!locked && <button type="button" className="secondary small vna-config-change" onClick={onOther}>Другое КБ</button>}
-    </div>
-  </>;
 }
 
 /** Из ОТК, ещё не выбрано: проект → КБ → изделие тремя списками в одну строку (только задания с контролем КСВН). */

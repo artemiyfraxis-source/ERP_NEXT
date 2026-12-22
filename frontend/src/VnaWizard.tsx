@@ -25,62 +25,6 @@ export function otkTarget(task: VswrTaskOverview["task"], serial: VswrSerialRow)
     serial: serial.factory_number ?? null, name: task.name, item: task.item ?? "" };
 }
 
-/** Изделия КБ плитками: «КБ1: N из M измерено», у измеренного — вердикт, КСВН и «Паспорт». */
-export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }: {
-  taskId: string; current?: number | null; refresh?: string; onPick: (target: VnaBenchTarget) => void;
-  /** Изделия задания наверх — для «Следующее изделие». */
-  onOverview?: (overview: VswrTaskOverview) => void;
-}) {
-  const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
-  const [error, setError] = useState("");
-  const [printError, setPrintError] = useState("");
-  useEffect(() => {
-    let live = true;
-    setError("");
-    productionApi.vswrTask(taskId).then((result) => { if (live) { setOverview(result); onOverview?.(result); } })
-      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить изделия КБ")); });
-    return () => { live = false; };
-    // onOverview is a state setter of the parent.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taskId, refresh]);
-  async function passport(position: number) {
-    setPrintError("");
-    try { printCoaxPassport(await productionApi.vswrPassport(taskId, position)); }
-    catch (reason) { setPrintError(failureText(reason, "Паспорт не открыт")); }
-  }
-  if (error) return <div className="error-banner" role="alert">{error}</div>;
-  if (!overview) return <p className="empty" role="status">Загрузка изделий…</p>;
-  const { task, required, otk_control: otk } = overview;
-  // Выборочный контроль ОТК: на стенд идут только изделия выборки (и уже измеренные).
-  const serials = overview.serials.filter((serial) => serial.in_sample !== false || serial.latest);
-  const measured = serials.filter((serial) => serial.latest).length;
-  return <section className="vna-kb" aria-label={`Изделия ${kbName(task)}`}>
-    <div className="vna-kb-head">
-      <strong>{kbName(task)}: {measured} из {serials.length} измерено</strong>
-      <span className="vna-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
-        data-tone={serial.latest ? latestVerdict(serial.latest).tone : undefined} />)}</span>
-      {otk && otk.mode !== "all" ? <span className="muted-text">контроль ОТК: {otk.text}</span>
-        : required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}
-    </div>
-    <div className="vna-kb-tiles">
-      {serials.map((serial) => {
-        const latest = serial.latest;
-        return <div key={serial.position} className={`vna-kb-tile${serial.position === current ? " on" : ""}`}>
-          <button type="button" className="vna-kb-pick" aria-pressed={serial.position === current}
-            onClick={() => onPick(otkTarget(task, serial))}>
-            <strong>{serialName(serial)}</strong>
-            <span>{latest ? <><span className="status-chip" data-tone={latestVerdict(latest).tone}>{latestVerdict(latest).word}</span>
-              {" "}<span className="num">{vswrText(latest.max_vswr)}</span></> : <span className="muted-text">ждёт замера</span>}</span>
-          </button>
-          {latest && <button type="button" className="secondary small" onClick={() => void passport(serial.position)}
-            aria-label={`Паспорт ${serialName(serial)}`}>Паспорт</button>}
-        </div>;
-      })}
-    </div>
-    {printError && <div className="error-banner" role="alert">{printError}</div>}
-  </section>;
-}
-
 /** Следующее изделие задания без замера после текущего (по кругу); null — все измерены. */
 export function nextSerial(serials: VswrSerialRow[], current: number): VswrSerialRow | null {
   const open = serials.filter((serial) => serial.in_sample !== false && !serial.latest && serial.position !== current);

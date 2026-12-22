@@ -1,11 +1,12 @@
 import type { ProductionInstrument } from "./api";
 import { formatDayMonth, formatNumber } from "./format";
 import { formatServerClock, serverDay, viewerDay } from "./serverTime";
+import { parseFaces, type Face } from "./vnaStandDraw";
 import { verdictBig } from "./vswrLegacyBorder";
 import {
   fixtureChain, refusalText,
   type VnaBenchCablePart, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan,
-  type VnaBenchSession, type VnaBenchState, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
+  type VnaBenchSession, type VnaBenchState, type VnaPortAdapterChoice, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
 } from "./vnaBenchApi";
 import type { BenchAction } from "./vnaBenchWorkflow";
 
@@ -21,24 +22,29 @@ export type StandRowState = "kept" | "carried" | "unfit" | "unused" | "proposed"
 export const STAND_TAG: Record<StandRowState, string> = { kept: "стоит", carried: "из прошлого раза", unfit: "не годится",
   unused: "в замер не берётся", proposed: "поставьте" };
 
-export interface StandLink extends StandPart { key: string; id: string; side: "left" | "right"; index: number;
-  /** Состояние из таблицы «что стоит на портах»; сервер без стенда — поля нет. */
-  state?: StandRowState;
-  /** Звено, из-за которого замер невозможен: причина словами сервера («годен только до 4 ГГц, а норма изделия — до 6 ГГц»). */
-  fault?: string }
+/** Почему переход не годится: в какой строке его данных это видно (`other` — строки нет) и слова сервера. */
+export interface StandReason { row: "frequency" | "resource" | "control" | "other"; text: string }
 
-/** Строка таблицы: одно звено порта. `index` — место среди объявленных; null — звено ещё только предложено. */
+/** Одно звено порта — всё, что о нём показывает экран, без привязки к раскладке. `index` — место среди объявленных; null — звено ещё только предложено. */
 export interface StandRow extends VnaBenchIdent {
-  key: string; id: string; port: 1 | 2; index: number | null; number: string; name: string; state: StandRowState; text: string;
+  key: string; id: string; port: 1 | 2; index: number | null; number: string; name: string; state: StandRowState;
+  /** Почему не годится — по одной причине; пусто — годен. */
+  reasons: StandReason[];
+  /** Концы словами реестра и разобранные (сторона 1, сторона 2); не читаются — null. */
+  series: string; faces: [Face, Face] | null;
+  /** Как объявлена сторона; неизвестно (звено только предложено) — undefined. */
+  reversed?: boolean;
+  /** «с 14:12», прежний день — «с 20.12»; у предложенного — "". */
+  since: string;
   /** Звено ждёт подтверждения «из прошлого раза» (может быть и негодным — тогда `state` = unfit). */
   carried: boolean;
   /** Стоит, а плану выбранного изделия не нужно: до замера снять. */
   extra: boolean;
-  fMax: number | null; used: number | null; limit: number | null; resourceOut: boolean; due: string | null; dueBad: boolean;
-  /** Какой стороной звено обращено к порту: «сторона 1, SMA вилка»; неизвестно — "". */
-  facing: string;
+  fMax: number | null; used: number | null; limit: number | null; due: string | null;
   /** Ресурс на исходе: предупреждение плана словами сервера без своего номера; "" — нет. */
   warning: string;
+  /** Предел ресурса в карточке не задан — тихо, словами сервера; "" — задан или план об этом не говорит. */
+  resourceNote: string;
 }
 export interface StandPortView {
   port: 1 | 2;
@@ -55,11 +61,18 @@ export interface StandCandidate extends VnaBenchIdent { id: string; number: stri
   /** Уже стоит: на этом месте или на другом порту / месте. */
   standing: string }
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
-export interface StandItem extends VnaBenchIdent { title: string; ends: string; kind: "instrument" | "assembly" | "adhoc" }
+export interface StandItem extends VnaBenchIdent { title: string; kind: "instrument" | "assembly" | "adhoc";
+  /** Артикулы разъёмов сторон А и Б (или 1 и 2 у СИ); неизвестен — "". */
+  ends: [string, string] }
 export interface StandChain {
   source: "session" | "card" | "none";
+  /** Сеанса нет · калибровки нет (на портах АКМ, снимаемых переходов в тракте нет) · калибровка действует. */
+  stage: "closed" | "uncalibrated" | "calibrated";
+  /** Стенд собран на один порт: порт 2 свободен. */
+  onePort: boolean;
   ports: [StandPort, StandPort];
-  left: StandLink[]; right: StandLink[];
+  /** Что нарисовано на портах: стоящее, а если сервер о стоящем не говорит — цепочка плана. */
+  drawn: { 1: StandRow[]; 2: StandRow[] };
   item: StandItem | null;
   /** Что стоит на портах (таблица под схемой); null — сеанса нет или сервер о стенде не говорит. */
   views: StandPortView[] | null;
@@ -88,7 +101,7 @@ const withoutNumber = (text: string, number: string): string => !number ? text
 /** Отказ плана → место на схеме. Сервер называет звено номером («Переход СИ.027 годен только до 4 ГГц…»), несколько звеньев —
  *  через «; » (`adapter_uncharacterized`): каждое названное звено красное со своей частью причины, без повтора своего номера.
  *  «no_adapter» — место ещё не заполнено. */
-export function standBlock(plan: VnaBenchPlan | null, left: StandLink[], right: StandLink[]): StandBlock | null {
+export function standBlock(plan: VnaBenchPlan | null, left: StandRow[], right: StandRow[]): StandBlock | null {
   const refusal = plan?.refusal;
   if (!refusal || refusal.code === "other_calibration") return null;
   const cause = refusalText(refusal);
@@ -106,13 +119,13 @@ export function standBlock(plan: VnaBenchPlan | null, left: StandLink[], right: 
   const reasons = named.length ? named.map((one) => ({ part: one.text.trim(), id: one.instrument_id, port: one.port }))
     : cause.split(/;\s+/).map((text) => ({ part: text.trim(), id: null, port: null })).filter((one) => one.part);
   for (const { part, id, port } of reasons) {
-    const link = id ? links.find((entry) => entry.id === id && (port === null || (port === 1 ? "left" : "right") === entry.side)) ?? links.find((entry) => entry.id === id)
+    const link = id ? links.find((entry) => entry.id === id && (port === null || port === entry.port)) ?? links.find((entry) => entry.id === id)
       : named.length ? undefined : links.find((entry) => new RegExp(`(^|[^\\p{L}\\d.])${escapeRe(entry.number)}(?![\\d])`, "u").test(part));
     if (!link) { rest.push(part); continue; }
     const own = withoutNumber(part, link.number);
     const known = faults.find((fault) => fault.key === link.key);
     if (known) known.cause = `${known.cause}; ${own}`;
-    else faults.push({ key: link.key, number: link.number, side: link.side, cause: own });
+    else faults.push({ key: link.key, number: link.number, side: link.port === 1 ? "left" : "right", cause: own });
   }
   if (!faults.length) return { kind: "block", cause };
   return { kind: "block", cause, faults, ...(rest.length ? { rest: rest.join("; ") } : {}) };
@@ -151,12 +164,33 @@ export function standPorts(state: VnaBenchState | null | undefined, session: Vna
   return { source: session ? "session" : stand.source, ports };
 }
 
+/** Переход на кабеле при калибровке, по портам. Сеанс открыт — показано, с чем он открыт, и менять нечего. */
+export interface StandPortChoice { off: { 1: boolean; 2: boolean }; options: { 1: VnaPortAdapterChoice | null; 2: VnaPortAdapterChoice | null }; locked: boolean; note: string }
+export function portChoice(state: VnaBenchState | null | undefined, session: VnaBenchSession | null, wanted: readonly (1 | 2)[], ports: readonly StandPort[]): StandPortChoice | null {
+  const of = (port: 1 | 2) => state?.stand?.ports?.find((entry) => entry.port === port)?.port_adapter ?? null;
+  const options = { 1: of(1), 2: of(2) };
+  if (!options[1] && !options[2]) return null;
+  // Недоступный вариант не выбирается: остаётся тот, который сервер разрешает.
+  const off = (port: 1 | 2): boolean => { const one = options[port];
+    return session ? !ports[port - 1].permanent.length : Boolean(one?.without.ok) && (wanted.includes(port) || !one?.with.ok); };
+  const why = ([1, 2] as const).flatMap((port) => { const one = options[port]; return one ? [one.with, one.without].flatMap((option) => !option.ok && option.reason ? [`порт ${port}: ${option.reason}`] : []) : []; });
+  const note = session ? "Выбрано при открытии сеанса. Другой выбор — новый сеанс и новая калибровка" : why.join("; ");
+  return { off: { 1: off(1), 2: off(2) }, options, locked: Boolean(session), note: note && `${note.charAt(0).toUpperCase()}${note.slice(1)}` };
+}
+/** Порты без перехода — для `POST /sessions`; все с переходом — поля нет, запрос как раньше. */
+export const withoutAdapter = (choice: StandPortChoice | null): { without_port_adapter?: (1 | 2)[] } => {
+  const ports = ([1, 2] as const).filter((port) => choice?.options[port] && choice.off[port]);
+  return ports.length ? { without_port_adapter: ports } : {};
+};
+
 export interface StandInput {
   state: VnaBenchState | null | undefined;
   session: VnaBenchSession | null;
   target: VnaBenchTarget | null;
-  /** Название изделия на схеме (то же, что в «Что меряем»). */
+  /** Название изделия (номер и что это). */
   itemTitle: string;
+  /** Артикулы разъёмов сторон КБ — из ЭТК задания. */
+  ends?: [string, string];
   targetCard?: VnaBenchIdent | null;
   plan: VnaBenchPlan | null;
   fixtures: ProductionInstrument[] | null;
@@ -184,28 +218,24 @@ export function followStand(target: VnaBenchTarget, state: VnaBenchState): VnaBe
   return next;
 }
 
-/** «стоит с 14:12», прежний день — «стоит с 20.12». */
-const standsSince = (moment: string | null): string => !moment ? "стоит"
-  : `стоит с ${viewerDay(moment) === viewerDay(Date.now()) ? formatServerClock(moment) : formatDayMonth(serverDay(moment))}`;
-
-/** Какой стороной звено обращено к порту: порт 1 встречает сторону 1, порт 2 — сторону 2, развёрнутое — наоборот. */
-export const facingText = (port: 1 | 2, reversed: boolean, faces?: string[]): string => {
-  const side = (port === 1) !== reversed ? 1 : 2;
-  const face = faces?.[side - 1];
-  return face ? `сторона ${side}, ${face}` : `сторона ${side}`;
-};
+/** «с 14:12», прежний день — «с 20.12». */
+const standsSince = (moment: string | null): string => !moment ? ""
+  : `с ${viewerDay(moment) === viewerDay(Date.now()) ? formatServerClock(moment) : formatDayMonth(serverDay(moment))}`;
 
 const inputOf = (link: VnaStandLink): VnaStandLinkInput => ({ instrument_id: link.instrument_id, reversed: link.reversed, source: link.source });
 
-/** Почему стоящее звено не годится: реестр, частота, ресурс, контроль, файл снятия — словами сервера. */
-const linkReasons = (link: VnaStandLink): string[] => {
+const linkReasons = (link: VnaStandLink): StandReason[] => {
   const status = link.status;
-  return [link.problem ? withoutNumber(link.problem, link.number) : "",
-    ...(status ? [status.frequency_ok ? "" : status.frequency_text, status.resource_left === 0 ? status.resource_text : "",
-      status.control_overdue ? status.control_text : "", !status.has_file || status.file_problem ? status.file_text : ""] : [])].filter(Boolean);
+  const out: StandReason[] = link.problem ? [{ row: "other", text: withoutNumber(link.problem, link.number) }] : [];
+  if (!status) return out;
+  if (!status.frequency_ok) out.push({ row: "frequency", text: status.frequency_text });
+  if (status.resource_left === 0) out.push({ row: "resource", text: status.resource_text.replace(/^ресурс /u, "") });
+  if (status.control_overdue) out.push({ row: "control", text: status.control_text.replace(/^контроль /u, "") });
+  if (!status.has_file || status.file_problem) out.push({ row: "other", text: status.file_text });
+  return out;
 };
 
-/** Схема стенда и таблица «что стоит на портах»: стоящее — из `state.stand`, цепочка замера — из плана. */
+/** Что стоит на портах и через что пойдёт замер: стоящее — из `state.stand`, цепочка замера — из плана. */
 export function buildStandChain(input: StandInput): StandChain {
   const { state, session, target, plan, fixtures, suggested } = input;
   const base = standPorts(state, session);
@@ -230,69 +260,52 @@ export function buildStandChain(input: StandInput): StandChain {
       reversed: walked?.find((entry) => entry.instrument_id === adapter.instrument_id)?.reversed }));
   };
   const planned = { 1: plannedOf(1), 2: plannedOf(2) };
-  // Плана нет (изделие не выбрано, план считается) или отказ не назвал ни одного перехода — рисуем то, что стоит.
+  // Цепочка замера известна: план есть и либо годится, либо отказ назвал переходы.
   const byPlan = Boolean(target && plan && (!plan.refusal || planned[1].length || planned[2].length));
-  const drawn = (port: 1 | 2): StandLink[] => (byPlan ? planned[port] : declaredOf(port).map((link): Drawn => ({ ...nameOf(link.instrument_id), id: link.instrument_id })))
-    .map(({ reversed: _reversed, ...link }, index) => { const side = port === 1 ? "left" as const : "right" as const; return { ...link, key: `${side}-${link.id}-${index}`, side, index }; });
-  const leftDrawn = drawn(1), rightDrawn = drawn(2);
-  const block = target ? standBlock(plan, leftDrawn, rightDrawn) : null;
-  const faultOf = (port: 1 | 2, id: string): string => block?.faults?.find((fault) => fault.side === (port === 1 ? "left" : "right") && fault.key.startsWith(`${fault.side}-${id}-`))?.cause ?? "";
   const ready = byPlan && !plan?.refusal;
-  const warningOf = (port: 1 | 2, id: string, number: string): string => {
-    const one = plan?.resource_warnings?.find((entry) => entry.instrument_id === id && entry.port === port);
-    return one ? withoutNumber(one.text, number) : "";
+  const resourceOf = (port: 1 | 2, id: string, number: string): { warning: string; resourceNote: string } => {
+    const one = plan?.resource_warnings?.find((entry) => entry.instrument_id === id && entry.port === port), text = one ? withoutNumber(one.text, number) : "";
+    return one?.status === "unknown" ? { warning: "", resourceNote: text } : { warning: text, resourceNote: "" };
   };
-
+  const standing = (port: 1 | 2): StandRow[] => declaredOf(port).map((link, index) => ({ key: `${port}-${index}-${link.instrument_id}`, id: link.instrument_id, port, index,
+    number: link.number, name: link.name, article: link.article, serial_number: link.serial_number, grn: link.grn, state: "kept", reasons: linkReasons(link), carried: link.carried_over, extra: false,
+    series: link.text, faces: parseFaces(link.text, link.status?.faces), reversed: link.reversed, since: standsSince(link.set_at), fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit,
+    due: link.control_due, ...resourceOf(port, link.instrument_id, link.number) }));
+  const offered = (port: 1 | 2): StandRow[] => (byPlan ? planned[port] : []).filter((one) => !declaredOf(port).some((link) => link.instrument_id === one.id)).map((one) => ({
+    key: `${port}-plan-${one.id}`, id: one.id, port, index: null, number: one.number, name: one.name || "", article: one.article, serial_number: one.serial_number, grn: one.grn, state: "proposed", reasons: [],
+    carried: false, extra: false, series: one.text, faces: parseFaces(one.text), reversed: one.reversed, since: "", fMax: null, used: null, limit: null, due: null, ...resourceOf(port, one.id, one.number) }));
+  const raw = { 1: [...standing(1), ...offered(1)], 2: [...standing(2), ...offered(2)] };
+  const block = target ? standBlock(plan, raw[1], raw[2]) : null;
   const viewOf = (port: 1 | 2): StandPortView => {
-    const entry = standLinks?.find((one) => one.port === port);
-    const declared = declaredOf(port);
     const chain = planned[port];
-    const line = entry?.unused ?? "";
-    const reasons = declared.map((link) => [...new Set([...linkReasons(link), faultOf(port, link.instrument_id)].filter(Boolean))]);
-    const rows = declared.map((link, index): StandRow => {
-      const inPlan = ready && chain.some((one) => one.id === link.instrument_id), extra = ready && !inPlan;
-      const rowState: StandRowState = reasons[index].length ? "unfit" : link.carried_over ? "carried" : inPlan || !(extra || line) ? "kept" : "unused";
-      const broken = declared.find((_, at) => at !== index && reasons[at].length);
-      return { key: `${port}-${index}-${link.instrument_id}`, id: link.instrument_id, port, index, number: link.number, name: link.name, article: link.article,
-        serial_number: link.serial_number, grn: link.grn, state: rowState, carried: link.carried_over, extra,
-        text: rowState === "unfit" ? `не годится: ${reasons[index].join("; ")}`
-          : rowState === "carried" ? `из прошлого раза${link.set_at ? `, ${standsSince(link.set_at)}` : ""}`
-            : rowState === "kept" ? standsSince(link.set_at)
-              : extra ? chain.length ? "в замер не берётся: по плану другой переход" : "в замер не берётся: изделие подключается без перехода"
-                : broken ? `в замер не берётся: рядом не годится ${broken.number}` : "в замер не берётся",
-        fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit, resourceOut: link.status?.resource_left === 0,
-        due: link.control_due, dueBad: Boolean(link.status?.control_overdue), facing: facingText(port, link.reversed, link.status?.faces),
-        warning: warningOf(port, link.instrument_id, link.number) };
+    const line = standLinks?.find((one) => one.port === port)?.unused ?? "";
+    const rows = raw[port].map((row): StandRow => {
+      const fault = block?.faults?.find((one) => one.key === row.key)?.cause;
+      const reasons = fault && !row.reasons.some((one) => fault.includes(one.text)) ? [...row.reasons, { row: "other" as const, text: fault }] : row.reasons;
+      if (row.index === null) return { ...row, reasons, state: reasons.length ? "unfit" : "proposed" };
+      const inPlan = ready && chain.some((one) => one.id === row.id), extra = ready && !inPlan;
+      return { ...row, reasons, extra, state: reasons.length ? "unfit" : row.carried ? "carried" : inPlan || !(extra || line) ? "kept" : "unused" };
     });
-    const missing = byPlan ? chain.filter((one) => !declared.some((link) => link.instrument_id === one.id)) : [];
-    for (const one of missing) {
-      const fault = faultOf(port, one.id);
-      rows.push({ key: `${port}-plan-${one.id}`, id: one.id, port, index: null, number: one.number, name: one.name || "", article: one.article, serial_number: one.serial_number,
-        grn: one.grn, state: fault ? "unfit" : "proposed", carried: false, text: fault ? `не годится: ${fault}` : "по плану — поставьте", extra: false, fMax: null, used: null, limit: null,
-        resourceOut: false, due: null, dueBad: false, facing: one.reversed === undefined ? "" : facingText(port, one.reversed),
-        warning: warningOf(port, one.id, one.number) });
-    }
-    return { port, line, rows, links: declared.map(inputOf),
-      proposal: ready && missing.length ? chain.map((one): VnaStandLinkInput => ({ instrument_id: one.id,
-        reversed: one.reversed ?? declared.find((link) => link.instrument_id === one.id)?.reversed ?? false, source: "proposed-confirmed" })) : null };
+    const missing = rows.some((row) => row.index === null);
+    return { port, line, rows, links: declaredOf(port).map(inputOf),
+      proposal: ready && missing ? chain.map((one): VnaStandLinkInput => ({ instrument_id: one.id,
+        reversed: one.reversed ?? declaredOf(port).find((link) => link.instrument_id === one.id)?.reversed ?? false, source: "proposed-confirmed" })) : null };
   };
-  const views = standLinks ? [viewOf(1), viewOf(2)] : null;
-  const marked = (links: StandLink[], port: 1 | 2) => links.map((link) => {
-    const fault = faultOf(port, link.id);
-    const rowState = views?.[port - 1].rows.find((row) => row.id === link.id)?.state;
-    return { ...link, ...(fault ? { fault } : {}), ...(rowState ? { state: rowState } : {}) };
-  });
+  const both: [StandPortView, StandPortView] = [viewOf(1), viewOf(2)];
+  const views = standLinks ? both : null;
+  // На столе — то, что объявлено; порт пуст — предложенное программой (пунктиром).
+  const drawnOf = (port: 1 | 2): StandRow[] => { const rows = both[port - 1].rows, real = rows.filter((row) => row.index !== null); return real.length ? real : rows; };
 
   function candidates(port: 1 | 2, index: number, replacing = false): StandCandidate[] | null {
     if (!target || !plan) return null;
     const before = replacing ? planned[port].map((one) => one.id) : declaredOf(port).map((link) => link.instrument_id);
     const at = before[index];
-    const standing = (id: string): string => id === at && !replacing ? "стоит" : [1, 2].map((other) => {
+    const placeOf = (id: string): string => id === at && !replacing ? "стоит" : [1, 2].map((other) => {
       const place = declaredOf(other as 1 | 2).findIndex((link) => link.instrument_id === id);
       return place < 0 ? "" : other === port ? "уже на этом порту" : `стоит на порту ${other}`;
     }).find(Boolean) ?? "";
     const view = (one: VnaBenchIdent & { instrument_id: string; number: string; name: string; text: string }, note: string, reversed = false): StandCandidate => ({ id: one.instrument_id,
-      number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn, note, reversed, standing: standing(one.instrument_id) });
+      number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn, note, reversed, standing: placeOf(one.instrument_id) });
     const single = index === 0 && before.length <= 1;   // КБ и СИ сервер подбирает по одному переходу на порт
     if (instrument) {
       const options = suggested?.choices[port === 1 ? "left" : "right"] ?? [];
@@ -309,40 +322,32 @@ export function buildStandChain(input: StandInput): StandChain {
   }
   const item: StandItem | null = target ? {
     title: input.itemTitle, kind: target.kind,
-    // У СИ стороны — его маркировка («сторона 1» в подсказке сервера и протоколе), у КБ и своей сборки — А и Б.
-    ends: target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б",
+    ends: target.kind === "adhoc" ? [target.connector_a, target.connector_b] : input.ends ?? ["", ""],
     ...(target.kind === "instrument" ? { article: input.targetCard?.article || fixtures?.find((card) => card.id === target.instrument_id)?.article || "",
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
       serial_number: target.serial_number } : {}),
   } : null;
-  return { source: base.source, ports: base.ports, left: marked(leftDrawn, 1), right: marked(rightDrawn, 2), item, block, views, candidates };
+  return { source: base.source, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
 }
 
-/** Что сделать со стендом до замера — одной фразой для строки состояния; "" — стенд такой, как нужно. */
-export function standTodo(chain: StandChain): string {
+/** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
+export type StandTodo = { kind: "confirm"; ports: { port: 1 | 2; rows: StandRow[] }[] }
+  | { kind: "swap"; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
+export function standTodo(chain: StandChain): StandTodo | null {
   const views = chain.views ?? [];
-  const list = (rows: StandRow[]) => rows.map((row) => row.number).join(", ");
-  if (views.some((view) => view.rows.some((row) => row.carried))) return "Переходы стоят с прошлого раза — подтвердите их или снимите";
-  if (!chain.item || chain.block) return "";
-  const parts = views.flatMap((view) => {
-    const extra = view.rows.filter((row) => row.extra);
-    const missing = view.rows.filter((row) => row.state === "proposed");
-    return [extra.length ? `снимите ${list(extra)} с порта ${view.port}` : "", missing.length ? `поставьте ${list(missing)} на порт ${view.port}` : ""];
-  }).filter(Boolean);
-  return parts.length ? `Перед замером ${parts.join(", ")}` : "";
+  const carried = views.map((view) => ({ port: view.port, rows: view.rows.filter((row) => row.carried) })).filter((one) => one.rows.length);
+  if (carried.length) return { kind: "confirm", ports: carried };
+  if (!chain.item || chain.block) return null;   // отказ плана сам говорит, что мешает
+  const ports = views.map((view) => ({ port: view.port, remove: view.rows.filter((row) => row.extra), put: view.rows.filter((row) => row.state === "proposed") }))
+    .filter((one) => one.remove.length || one.put.length);
+  return ports.length ? { kind: "swap", ports } : null;
 }
 
-/** Номера (СИ.xxx) в порядке чтения схемы слева направо: порт 1, его кабели и постоянные переходы, звенья слева, изделие,
- *  звенья справа (от изделия к порту 2), порт 2. Так же идёт `BenchChain`. */
-export function chainNumbers(chain: StandChain): string[] {
-  const port = (value: StandPort) => [...value.cables.map((entry) => entry.number), ...value.permanent.map((entry) => entry.number)];
-  return [...port(chain.ports[0]), ...chain.left.map((link) => link.number), ...[...chain.right].reverse().map((link) => link.number), ...port(chain.ports[1])];
-}
-
-/* ---- строка состояния: одна, под шапкой ---- */
+/* ---- лампа пульта: одно состояние словом ---- */
 
 export type StandTone = "neutral" | "ok" | "warn" | "danger";
-export interface StandStatus { tone: StandTone; text: string }
+/** `text` — слово лампы; `detail` — одно предложение под ней, если состояние само знает, что делать. */
+export interface StandStatus { tone: StandTone; text: string; detail?: string }
 
 export interface StatusInput {
   state: VnaBenchState;
@@ -360,10 +365,8 @@ export interface StatusInput {
   canEdit?: boolean;
   loadError?: string;
   running?: boolean;
-  /** Изделие коротко («FRX.990К.КБ2.3», «СИ.035»): строка не переносится. */
-  targetTitle?: string;
-  /** Что сделать со стендом до замера (`standTodo`): поставить, снять, подтвердить. */
-  todo?: string;
+  /** Стенд расходится с нужным замеру (`standTodo`). */
+  todo?: StandTodo | null;
   /** Отказ плана на схеме (`standBlock`): строка называет состояние, причина — на звене или у кнопки. */
   block?: StandBlock | null;
 }
@@ -374,50 +377,41 @@ const tonesOf: Record<string, StandTone> = { ok: "ok", danger: "danger", warn: "
 export function deriveStandStatus(input: StatusInput): StandStatus {
   const { state, session, target, plan, item, action, reason, gate, loadError, running } = input;
   const { device } = state;
-  if (loadError) return { tone: "danger", text: "Нет связи с ERP — показано последнее известное состояние" };
-  if (state.restore_fence) return { tone: "danger", text: "Новый сеанс не откроется: настройки прибора ещё не вернулись (подробности ниже)" };
-  if (session && session.owned === false) return { tone: "neutral", text: `Сеанс ведёт ${session.operator || "другой сотрудник"} — управлять им может только он` };
-  if (input.canEdit === false) return { tone: "neutral", text: "Только просмотр — управлять ВАЦ может сотрудник ОТК с правом правки" };
-  if (device.refusal) return { tone: "danger", text: refusalText(device.refusal) };
-  if (!device.agent_online) return { tone: "danger", text: "Нет связи с ПК ВАЦ — агент не отвечает" };
-  if (device.vna_online === false) return { tone: "danger", text: "ВАЦ не подключён к ПК" };
-  if (session?.state === "recovery_required") return { tone: "danger", text: "Сеанс требует внимания: ВАЦ не ответил на шаг" };
+  if (loadError) return { tone: "danger", text: "Нет связи с ERP", detail: "Показано последнее известное состояние." };
+  if (state.restore_fence) return { tone: "danger", text: "Прибор заперт", detail: "Настройки прибора после прошлого сеанса ещё не вернулись." };
+  if (session && session.owned === false) return { tone: "neutral", text: "Сеанс чужой", detail: `Сеанс ведёт ${session.operator || "другой сотрудник"}, управлять им может только он.` };
+  if (input.canEdit === false) return { tone: "neutral", text: "Только просмотр", detail: "Управлять ВАЦ может сотрудник ОТК с правом правки." };
+  if (device.refusal) return { tone: "danger", text: "ВАЦ не готов", detail: refusalText(device.refusal) };
+  if (!device.agent_online) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Агент на ПК прибора не отвечает: проверьте, что ПК включён." };
+  if (device.vna_online === false) return { tone: "danger", text: "Нет связи с ВАЦ", detail: "Прибор не подключён к ПК: включите ВАЦ, подключите USB и запустите S2VNA." };
+  if (session?.state === "recovery_required") return { tone: "danger", text: "ВАЦ не ответил", detail: "Ответ прибора на последний шаг потерян." };
   // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
-  if (running && target) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
-  if (session?.command) return { tone: "neutral", text: `Выполняется: ${session.command.label}` };
-  if (device.warmup_min !== null && device.warmup_min < 40) return { tone: "warn", text: `Идёт прогрев: ещё ${formatNumber(40 - device.warmup_min)} мин` };
-  if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
-  if (!session) return { tone: "neutral", text: "Сеанс не открыт — откройте сеанс, затем калибровка АКМ" };
-  if (action.kind === "wait") return { tone: "neutral", text: action.reason ?? action.label };
+  if (running && target) return { tone: "neutral", text: "Идёт замер", detail: "Не трогайте изделие и кабели до конца развёртки." };
+  if (session?.command) return { tone: "neutral", text: "Прибор занят", detail: `Выполняется: ${session.command.label}.` };
+  if (device.warmup_min !== null && device.warmup_min < 40) return { tone: "warn", text: "Прибор греется", detail: `До начала работы ещё ${formatNumber(40 - device.warmup_min)} мин.` };
+  if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: session ? "Прибор не готов" : "Сеанс не открыт", detail: gate };
+  if (!session) return { tone: "neutral", text: "Сеанс не открыт" };
+  if (action.kind === "wait") return { tone: "neutral", text: "Прибор занят", detail: action.reason ?? action.label };
   if (action.kind === "step") {
-    const base = action.label.startsWith("Откалибровать заново") ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ";
-    return { tone: "warn", text: gate ? `${base} — ${gate.charAt(0).toLowerCase()}${gate.slice(1)}` : base };
+    // Первая калибровка — обычный шаг, а не отклонение: цвета нет.
+    return action.label.startsWith("Откалибровать заново") ? { tone: "warn", text: "Калибровка истекла" } : { tone: "neutral", text: "Нужна калибровка" };
   }
-  if (gate && !item?.verdict?.final) return { tone: "warn", text: gate };
-  if (action.kind === "open") return { tone: "warn", text: "Калибровка не годится этому объекту — нужен новый сеанс" };
-  if (!target && input.todo) return { tone: "warn", text: input.todo };
-  if (!target) return { tone: "neutral", text: "Стенд готов — сканируйте изделие или выберите, что меряем" };
-  if (running) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
+  if (gate && !item?.verdict?.final) return { tone: "warn", text: "Прибор не готов", detail: gate };
+  if (action.kind === "open") return { tone: "warn", text: "Нужна другая калибровка" };
+  if (!target && input.todo) return { tone: "warn", text: "Проверьте стенд" };
+  if (!target) return { tone: "neutral", text: "Стенд готов" };
   if (plan?.refusal) {
-    // Строка называет состояние; причина — один раз: на звене схемы или у кнопки «Измерить».
-    const block = input.block;
-    if (block?.kind === "incomplete") return { tone: "warn", text: block.side ? `Не хватает перехода на порту ${block.side === "left" ? 1 : 2}` : "Не хватает перехода" };
-    const numbers = (block?.faults ?? []).map((fault) => fault.number);
-    return { tone: "danger", text: numbers.length > 1 ? `Замер невозможен: переходы ${numbers.join(", ")} не годятся`
-      : numbers.length ? `Замер невозможен: переход ${numbers[0]} не годится` : "Замер невозможен" };
+    // Незаполненное место — не отказ: его ещё соберут.
+    return input.block?.kind === "incomplete" ? { tone: "warn", text: "Нет перехода", detail: input.block.cause } : { tone: "danger", text: "Замер невозможен", detail: refusalText(plan.refusal) };
   }
   const verdict = item?.verdict;
   if (verdict?.final) {
     const big = verdictBig(verdict, item?.target.kind === "instrument");
-    // Строка называет итог и изделие; числа (КСВН, частота, норма) — один раз, в поле итога под схемой (VNA-T1b).
-    // Спокойно по умолчанию: «годен» — обычное состояние (крупное слово — в поле итога), цвет — только у отклонения.
-    const tone = tonesOf[big.tone] ?? "neutral";
-    const word = `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}`;
-    return { tone: tone === "ok" ? "neutral" : tone, text: input.targetTitle ? `${word}: ${input.targetTitle}` : word };
+    return { tone: tonesOf[big.tone] ?? "neutral", text: `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}` };
   }
-  if (!plan) return { tone: "neutral", text: "Составляю план замера…" };
-  if (reason) return { tone: "warn", text: reason };
-  if (input.todo) return { tone: "warn", text: input.todo };
+  if (!plan) return { tone: "neutral", text: "Считаю план…" };
+  if (reason) return { tone: "warn", text: "Подождите", detail: reason };
+  if (input.todo) return { tone: "warn", text: input.todo.kind === "confirm" ? "Проверьте стенд" : input.todo.ports.some((one) => one.remove.length) ? "Стенд не по плану" : "Соберите стенд" };
   return { tone: "neutral", text: "Готов к замеру" };
 }
 

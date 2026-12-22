@@ -32,6 +32,11 @@
   --seg-fg: #4b5a58;
   --switch-off: #cfd6d5;
   --chip-box: #a9b3b1;
+  /* Металл разъёмов на схеме стенда ВАЦ: латунь — SMA, сталь — 3,5 мм и N. */
+  --metal-brass: #dcb65c;
+  --metal-brass-line: #7d5a16;
+  --metal-steel: #dfe4e7;
+  --metal-steel-line: #5b666e;
   --table-head: #f3f6f6;
   --table-head-fg: #3d4a5c;
   --table-zebra: #f3f6f7;

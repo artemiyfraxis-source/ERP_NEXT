@@ -132,8 +132,9 @@ export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrume
   role?: string; series?: string;
 };
 
-/** Ресурс перехода на исходе: порт, сколько сочленений из скольких и текст сервера («ВО.050: ресурс: осталось 60 из 500»). */
-export interface VnaResourceWarning { instrument_id: string; number: string; port: 1 | 2; used: number; limit: number; text: string }
+/** Ресурс перехода: «warning» — выбрано 80 % или больше («ВО.050: ресурс: осталось 60 из 500»); «unknown» — предел в карточке не
+ *  задан (`limit` — null): это сведение, а не предупреждение оператору. */
+export interface VnaResourceWarning { instrument_id: string; number: string; port: 1 | 2; used: number; limit: number | null; text: string; status?: "warning" | "unknown" }
 
 export interface VnaBenchPlanTrace { label: string; scale: string }
 
@@ -141,7 +142,7 @@ export interface VnaBenchPlan {
   /** Отпечаток цепочки этого плана: его возвращает каждый замер, и сервер откажет (`chain_changed`), если с тех пор подобрал бы
    *  другие переходы. Старый сервер поля не присылает. */
   chain_token?: string | null;
-  /** Переходы цепочки, у которых выбрано 80 % ресурса или больше; нет таких — поля нет. */
+  /** Переходы цепочки, у которых ресурс на исходе или его предел не задан; нет таких — поля нет. */
   resource_warnings?: VnaResourceWarning[];
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
@@ -382,7 +383,12 @@ export interface VnaBenchCablePart extends VnaBenchIdent { number: string; name:
 export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; adapter: VnaBenchCablePart | null }
 /** Скелет стенда (`state.stand`): по порту его кабели и постоянные переходы, что стоят внутри калибровки. «card» — по карточке
  *  ВАЦ, пока сеанса нет; «session» — как в открытом сеансе. Старый ответ сервера ключа не присылает. */
-export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[] }
+export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[];
+  /** Калибровать с постоянным переходом на кабеле или без него; старый сервер ключа не присылает. */
+  port_adapter?: VnaPortAdapterChoice | null }
+export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
+/** Выбор по порту до открытия сеанса; `reason` — почему вариант недоступен. `now` — с чем открыт сеанс, без сеанса null. */
+export interface VnaPortAdapterChoice { instrument_id: string | null; number: string | null; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: unknown }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
   /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
   links?: VnaStandPortLinks[];
@@ -491,6 +497,8 @@ export interface VnaBenchSessionInput {
   characterization?: { kit_id: string };
   /** Полная сетка 1 МГц – 18 ГГц с шагом не крупнее этого (прил. А.2 выбранной КБ), МГц. */
   step_mhz?: number;
+  /** Порты, на которых калибровка пойдёт без постоянного перехода; пусто — поля нет. */
+  without_port_adapter?: (1 | 2)[];
 }
 
 export interface VnaBenchProfile {

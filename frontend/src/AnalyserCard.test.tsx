@@ -66,12 +66,12 @@ it("opens the VNA workplace in the Planar card, keeps the passport folded in «�
   render(<MachinesPage canQuality />);
   fireEvent.click(await screen.findByText("СИ.002"));
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
-  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 · Planar S50180" })).toBeTruthy();
+  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 Planar S50180" })).toBeTruthy();
   expect(within(card).getByRole("button", { name: "Открыть сеанс" })).toBeEnabled();
-  // Владелец 04.12.2026: шапка рабочего места одна — «Журнал замеров · ··· · Закрыть»; подключение — «··· → Справка».
+  // Владелец 04.12.2026: шапка рабочего места одна — «скан · Журнал замеров · ⋯ · Закрыть»; подключение — «··· → Справка».
   expect(within(card).queryByRole("tab")).toBeNull();
   expect(card.querySelector(".machine-card-head")).toBeNull();
-  const head = card.querySelector(".vna-head")!;
+  const head = card.querySelector(".vb-top")!;
   expect(within(head as HTMLElement).getByRole("button", { name: "Журнал замеров" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "Подключение ВАЦ" })).toBeNull();
   fireEvent.click(within(card).getByRole("button", { name: "Справка: подключение и прибор" }));
@@ -107,7 +107,7 @@ it("an old «ОТК → ВАЦ» bookmark opens the analyser card the workplace 
   serve([]);
   render(<MachinesPage canQuality />);
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
-  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 · Planar S50180" })).toBeTruthy();
+  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 Planar S50180" })).toBeTruthy();
 });
 
 it("without ОТК on edit the Planar card says who runs the workplace and never asks the bench", async () => {

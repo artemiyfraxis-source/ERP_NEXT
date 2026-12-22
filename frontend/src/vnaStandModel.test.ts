@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  buildStandChain, calibrationLeft, chainNumbers, deriveStandStatus, facingText, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
+  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, standPorts, standTodo, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
 import type { BenchAction } from "./vnaBenchWorkflow";
 import type { VnaBenchPlan, VnaBenchSession, VnaBenchState, VnaBenchTarget, VnaStandLink } from "./vnaBenchApi";
@@ -48,7 +48,7 @@ it("tolerates an older answer: no `stand`, no `cables`, a port without lists", (
   expect(standPorts(stateOf(), null).source).toBe("none");
   expect(standPorts(stateOf({ stand: { source: "card", ports: [{ port: 2 }] } }), null).ports[1]).toEqual({ port: 2, cables: [], permanent: [] });
   const chain = buildStandChain(input({ state: undefined }));
-  expect(chainNumbers(chain)).toEqual([]);
+  expect(chain.drawn).toEqual({ 1: [], 2: [] });
   expect(chain.item).toBeNull();
 });
 
@@ -67,16 +67,16 @@ const plan = { adapters: [
 ], adapter_choices: { port1: [{ instrument_id: "a1", number: "СИ.008", name: "n", text: "t" }, { instrument_id: "a2", number: "СИ.010", name: "n", text: "t" },
   { instrument_id: "a3", number: "СИ.011", name: "n", text: "t" }], port2: [] } } as unknown as VnaBenchPlan;
 
-it("lists the links in reading order: port 1, left links, right links from the item to port 2, port 2", () => {
-  const chain = buildStandChain(input({ state: stateOf({ stand: SKELETON }), target: kb, itemTitle: "FRX.1 · Кабель", plan }));
-  expect(chainNumbers(chain)).toEqual(["СИ.100", "СИ.106", "СИ.008", "СИ.009", "СИ.101", "СИ.107"]);
-  expect(chain.item?.title).toBe("FRX.1 · Кабель");
+it("without a stand answer the chain of the plan is drawn, port by port from the plane to the item", () => {
+  const chain = buildStandChain(input({ state: stateOf({ stand: SKELETON }), target: kb, itemTitle: "FRX.1 · Кабель", plan, ends: ["SMA-1", "SMA-2"] }));
+  expect([chain.drawn[1], chain.drawn[2]].map((rows) => rows.map((row) => row.number))).toEqual([["СИ.008"], ["СИ.009"]]);
+  expect(chain.item).toMatchObject({ title: "FRX.1 · Кабель", ends: ["SMA-1", "SMA-2"] });
 });
 
 it("without an item the middle is empty and no adapter is drawn as a candidate", () => {
   const chain = buildStandChain(input({ state: stateOf({ stand: SKELETON }), plan }));
   expect(chain.item).toBeNull();
-  expect([...chain.left, ...chain.right]).toEqual([]);
+  expect(chain.drawn).toEqual({ 1: [], 2: [] });
 });
 
 /* ---- «что стоит на портах» (VNA-T4c): строки из `state.stand`, цепочка замера — из плана ---- */
@@ -92,10 +92,12 @@ const chainOf = (state: VnaBenchState, extra: Partial<Parameters<typeof buildSta
 
 it("without an item the links that stand on the ports are drawn and listed; a server that says nothing about the stand gives no table", () => {
   const chain = chainOf(withStand([link("a1", "СИ.008")]));
-  expect(chain.left.map((one) => [one.number, one.state])).toEqual([["СИ.008", "kept"]]);
+  expect(chain.drawn[1].map((one) => [one.number, one.state])).toEqual([["СИ.008", "kept"]]);
   expect(chain.views?.map((view) => view.rows.length)).toEqual([1, 0]);
   expect(chain.views?.[0].rows[0]).toMatchObject({ number: "СИ.008", article: "ADP1A-35F-35F", serial_number: "S008", grn: "FRX.26.000008", fMax: 26.5, used: 288, limit: 500,
-    due: "2027-08-14", state: "kept", text: "стоит", facing: "сторона 1, 3,5 мм розетка" });
+    due: "2027-08-14", state: "kept", reasons: [], since: "", reversed: false });
+  expect(chain.views?.[0].rows[0].faces?.map((face) => [face.series, face.male])).toEqual([["3,5 мм", false], ["3,5 мм", false]]);
+  expect(chain.stage).toBe("calibrated");
   expect(chainOf(stateOf({ stand: SKELETON, session: sessionOf() })).views).toBeNull();
   expect(chainOf(stateOf({ stand: SKELETON })).views).toBeNull();   // no session: nothing is declared
 });
@@ -105,17 +107,15 @@ it("names on the link itself why it is unfit: control, resource, frequency, file
   const worn = link("a2", "СИ.042", { status: { ...good, resource_left: 0, resource_text: "ресурс исчерпан: 500 из 500", has_file: false, file_text: "файла снятия нет" } });
   const gone = link("a3", "СИ.043", { problem: "СИ.043: снят с использования", status: null });
   const [one, two] = chainOf(withStand([overdue, link("a4", "СИ.044")], [worn, gone], ["стенд не используется для замера: …", null])).views!;
-  expect(one.rows.map((row) => [row.state, row.text])).toEqual([["unfit", "не годится: контроль просрочен с 02.12.2026"], ["unused", "в замер не берётся: рядом не годится СИ.041"]]);
-  expect(one.rows[0].dueBad).toBe(true);
-  expect(two.rows.map((row) => row.text)).toEqual(["не годится: ресурс исчерпан: 500 из 500; файла снятия нет", "не годится: снят с использования"]);
-  expect(two.rows[0].resourceOut).toBe(true);
+  expect(one.rows.map((row) => [row.state, row.reasons])).toEqual([["unfit", [{ row: "control", text: "просрочен с 02.12.2026" }]], ["unused", []]]);
+  expect(two.rows.map((row) => row.reasons)).toEqual([[{ row: "resource", text: "исчерпан: 500 из 500" }, { row: "other", text: "файла снятия нет" }], [{ row: "other", text: "снят с использования" }]]);
   expect(one.line).toBe("стенд не используется для замера: …");
 });
 
 it("a link «из прошлого раза» waits for a confirmation and the status line says so", () => {
   const chain = chainOf(withStand([link("a1", "СИ.008", { source: "carried-over", confirmed: false, carried_over: true, set_at: "2026-12-20T09:00:00+03:00" })]));
-  expect(chain.views![0].rows[0]).toMatchObject({ state: "carried", carried: true, text: "из прошлого раза, стоит с 20.12" });
-  expect(standTodo(chain)).toBe("Переходы стоят с прошлого раза — подтвердите их или снимите");
+  expect(chain.views![0].rows[0]).toMatchObject({ state: "carried", carried: true, since: "с 20.12" });
+  expect(standTodo(chain)).toMatchObject({ kind: "confirm", ports: [{ port: 1, rows: [{ number: "СИ.008" }] }] });
 });
 
 it("a КБ whose plan takes other adapters: the standing ones are «в замер не берётся», the planned one is offered with the whole chain of the port", () => {
@@ -124,14 +124,14 @@ it("a КБ whose plan takes other adapters: the standing ones are «в заме�
   expect(chain.views![0].proposal).toBeNull();
   expect(chain.views![1].rows.map((row) => [row.number, row.state])).toEqual([["СИ.046", "unused"], ["СИ.043", "unused"], ["СИ.009", "proposed"]]);
   expect(chain.views![1].proposal).toEqual([{ instrument_id: "b1", reversed: false, source: "proposed-confirmed" }]);
-  expect(chain.right.map((one) => [one.number, one.state])).toEqual([["СИ.009", "proposed"]]);   // the drawing shows the chain of the measurement
-  expect(standTodo(chain)).toBe("Перед замером снимите СИ.046, СИ.043 с порта 2, поставьте СИ.009 на порт 2");
+  expect(chain.drawn[2].map((one) => one.number)).toEqual(["СИ.046", "СИ.043"]);   // the drawing shows what stands on the table
+  expect(standTodo(chain)).toMatchObject({ kind: "swap", ports: [{ port: 2, remove: [{ number: "СИ.046" }, { number: "СИ.043" }], put: [{ number: "СИ.009" }] }] });
 });
 
 it("nothing to do when the ports hold exactly the plan's chain", () => {
   const chain = chainOf(withStand([link("a1", "СИ.008")], [link("b1", "СИ.009")]), { target: kb, itemTitle: "x", plan });
   expect(chain.views!.every((view) => view.proposal === null && view.rows.every((row) => row.state === "kept"))).toBe(true);
-  expect(standTodo(chain)).toBe("");
+  expect(standTodo(chain)).toBeNull();
 });
 
 it("offers what the server offers for the position: the КБ choices for the only place of a port, nothing guessed beyond it", () => {
@@ -163,8 +163,8 @@ it("a refusal with the server's own reasons lands on the adapter and the port it
   const refused = { ...plan, refusal: { code: "adapter_band", message: "общий текст", problems: [{ instrument_id: "b1", port: 2, code: "adapter_band", text: "Переход СИ.009 годен только до 4 ГГц" }] } } as VnaBenchPlan;
   const chain = chainOf(withStand([link("a1", "СИ.008")], [link("b1", "СИ.009")]), { target: kb, itemTitle: "x", plan: refused });
   expect(chain.block?.faults?.map((fault) => [fault.number, fault.side, fault.cause])).toEqual([["СИ.009", "right", "годен только до 4 ГГц"]]);
-  expect(chain.views![1].rows[0]).toMatchObject({ state: "unfit", text: "не годится: годен только до 4 ГГц" });
-  expect(standTodo(chain)).toBe("");   // the refusal itself says what is wrong
+  expect(chain.views![1].rows[0]).toMatchObject({ state: "unfit", reasons: [{ row: "other", text: "годен только до 4 ГГц" }] });
+  expect(standTodo(chain)).toBeNull();   // the refusal itself says what is wrong
 });
 
 it("a resource warning of the plan is on the adapter and the port it names, standing or proposed", () => {
@@ -173,11 +173,17 @@ it("a resource warning of the plan is on the adapter and the port it names, stan
   const views = chainOf(withStand([link("a1", "СИ.008")], []), { target: kb, itemTitle: "x", plan: warned }).views!;
   expect(views.map((view) => view.rows.map((row) => [row.state, row.warning]))).toEqual([[["kept", "ресурс: осталось 60 из 500"]], [["proposed", "ресурс: осталось 90 из 500"]]]);
   expect(chainOf(withStand([link("a1", "СИ.008")]), { target: kb, itemTitle: "x", plan }).views![0].rows[0].warning).toBe("");
+  // no limit on the card is a fact, not a warning
+  const unknown = { ...plan, resource_warnings: [{ instrument_id: "a1", number: "СИ.008", port: 1, used: 12, limit: null, text: "СИ.008: ресурс: предел не задан", status: "unknown" }] } as VnaBenchPlan;
+  expect(chainOf(withStand([link("a1", "СИ.008", { resource_limit: null })]), { target: kb, itemTitle: "x", plan: unknown }).views![0].rows[0]).toMatchObject({ warning: "", resourceNote: "ресурс: предел не задан", state: "kept" });
 });
 
-it("facing: port 1 meets side 1, port 2 side 2; a turned adapter — the other way round", () => {
-  expect([facingText(1, false), facingText(1, true), facingText(2, false), facingText(2, true, ["SMA вилка", "SMA розетка"])])
-    .toEqual(["сторона 1", "сторона 2", "сторона 2", "сторона 1, SMA вилка"]);
+it("before the calibration no adapter of the item is part of the path; one port — port 2 is free", () => {
+  const cold = withStand([link("a1", "СИ.008")]);
+  expect(chainOf({ ...cold, calibration: { ...cold.calibration, valid: false } }).stage).toBe("uncalibrated");
+  expect(chainOf(stateOf({ stand: SKELETON })).stage).toBe("closed");
+  expect(chainOf(cold).onePort).toBe(false);
+  expect(chainOf({ ...cold, stand: { ...cold.stand!, mode: "one_port" } }).onePort).toBe(true);
 });
 
 it("after a stand change the target follows the stand: no old chain or port choice of its own; a pair gets the links as they stand", () => {
@@ -201,52 +207,50 @@ const status = (extra: Partial<StatusInput> = {}) => {
 };
 
 it("says the connection problem first: the loss of ERP, the fence, the refusal, the agent, the VNA", () => {
-  expect(status({ loadError: "x" })).toMatchObject({ tone: "danger" });
+  expect(status({ loadError: "x" })).toMatchObject({ tone: "danger", text: "Нет связи с ERP" });
   const fence = { note: "ждёт восстановления настроек", session_id: "s", version: 1, pc: "ПК", closed_at: null, closed_by: null, can_waive_restore: false } as never;
-  expect(status({ state: stateOf({ restore_fence: fence }) })).toEqual({ tone: "danger", text: "Новый сеанс не откроется: настройки прибора ещё не вернулись (подробности ниже)" });   // the banner below says the reason; the line does not repeat its words
-  expect(status({ state: stateOf({ device: { ...stateOf().device, refusal: { code: "x", message: "Прибор занят другим сеансом" } } }) }).tone).toBe("danger");
-  expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }) }).text).toMatch(/агент не отвечает/);
-  expect(status({ state: stateOf({ device: { ...stateOf().device, vna_online: false } }) }).text).toBe("ВАЦ не подключён к ПК");
+  expect(status({ state: stateOf({ restore_fence: fence }) })).toMatchObject({ tone: "danger", text: "Прибор заперт" });
+  expect(status({ state: stateOf({ device: { ...stateOf().device, refusal: { code: "x", message: "Прибор занят другим сеансом" } } }) })).toEqual({ tone: "danger", text: "ВАЦ не готов", detail: "Прибор занят другим сеансом" });
+  expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }) })).toMatchObject({ tone: "danger", text: "Нет связи с ВАЦ", detail: expect.stringContaining("Агент на ПК прибора не отвечает") });
+  expect(status({ state: stateOf({ device: { ...stateOf().device, vna_online: false } }) })).toMatchObject({ text: "Нет связи с ВАЦ", detail: expect.stringContaining("не подключён к ПК") });
 });
 
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {
-  expect(status({ state: stateOf() , session: null, action: { kind: "open", label: "Открыть сеанс" } }).text).toMatch(/Сеанс не открыт/);
+  expect(status({ state: stateOf(), session: null, action: { kind: "open", label: "Открыть сеанс" } })).toEqual({ tone: "neutral", text: "Сеанс не открыт" });
   const warm = stateOf({ device: { ...stateOf().device, warmup_min: 10 }, session: sessionOf() });
-  expect(status({ state: warm })).toEqual({ tone: "warn", text: "Идёт прогрев: ещё 30 мин" });
-  expect(status({ action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" } })).toEqual({ tone: "warn", text: "Нужна калибровка АКМ" });
-  expect(status({ action: { kind: "step", label: "Откалибровать заново", step: "calibration" } }).text).toMatch(/недействительна/);
-  expect(status().text).toMatch(/сканируйте изделие/);
-  expect(status({ target: kb }).text).toBe("Составляю план замера…");
-  expect(status({ target: kb, plan: {} as VnaBenchPlan })).toEqual({ tone: "neutral", text: "Готов к замеру" });   // calm by default (VNA-T1b)
+  expect(status({ state: warm })).toEqual({ tone: "warn", text: "Прибор греется", detail: "До начала работы ещё 30 мин." });
+  expect(status({ action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" } })).toEqual({ tone: "neutral", text: "Нужна калибровка" });   // an ordinary step, no colour
+  expect(status({ action: { kind: "step", label: "Откалибровать заново", step: "calibration" } })).toEqual({ tone: "warn", text: "Калибровка истекла" });
+  expect(status()).toEqual({ tone: "neutral", text: "Стенд готов" });
+  expect(status({ target: kb }).text).toBe("Считаю план…");
+  expect(status({ target: kb, plan: {} as VnaBenchPlan })).toEqual({ tone: "neutral", text: "Готов к замеру" });
 });
 
-it("puts the reason of the blocked action in the line; a refusal names the state once, the cause stays on the link", () => {
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, reason: "Подтвердите очистку разъёмов" })).toEqual({ tone: "warn", text: "Подтвердите очистку разъёмов" });
+it("a stand that differs from the plan is amber; one that only has to be built or confirmed says so", () => {
+  const row = { number: "СИ.008" } as never, ready = { target: kb, plan: {} as VnaBenchPlan };
+  expect(status({ ...ready, todo: { kind: "swap", ports: [{ port: 1, remove: [row], put: [row] }] } })).toEqual({ tone: "warn", text: "Стенд не по плану" });
+  expect(status({ ...ready, todo: { kind: "swap", ports: [{ port: 1, remove: [], put: [row] }] } }).text).toBe("Соберите стенд");
+  expect(status({ todo: { kind: "confirm", ports: [{ port: 1, rows: [row] }] } })).toEqual({ tone: "warn", text: "Проверьте стенд" });
+});
+
+it("a refused plan is red with its reason; a place not filled yet is amber", () => {
   const refused = { refusal: { code: "x", message: "переход СИ.027 годен только до 4 ГГц" } } as unknown as VnaBenchPlan;
-  expect(status({ target: kb, plan: refused })).toEqual({ tone: "danger", text: "Замер невозможен" });
-  const onLink = { kind: "block" as const, cause: "годен только до 4 ГГц", faults: [{ key: "k", number: "СИ.027", side: "left" as const, cause: "годен только до 4 ГГц" }] };
-  expect(status({ target: kb, plan: refused, block: onLink })).toEqual({ tone: "danger", text: "Замер невозможен: переход СИ.027 не годится" });
-  expect(status({ target: kb, plan: refused, block: onLink }).text).not.toContain("4 ГГц");   // the cause is said once — on the link
-  const two = { ...onLink, faults: [...onLink.faults, { key: "m", number: "СИ.046", side: "right" as const, cause: "нет файла" }] };
-  expect(status({ target: kb, plan: refused, block: two }).text).toBe("Замер невозможен: переходы СИ.027, СИ.046 не годятся");
-  // a slot not filled yet is amber, not red
-  const missing = { kind: "incomplete" as const, cause: "На порту 2 нет перехода", side: "right" as const };
-  expect(status({ target: kb, plan: refused, block: missing })).toEqual({ tone: "warn", text: "Не хватает перехода на порту 2" });
+  expect(status({ target: kb, plan: refused })).toEqual({ tone: "danger", text: "Замер невозможен", detail: "переход СИ.027 годен только до 4 ГГц" });
+  expect(status({ target: kb, plan: refused, block: { kind: "incomplete", cause: "На порту 2 нет перехода", side: "right" } })).toEqual({ tone: "warn", text: "Нет перехода", detail: "На порту 2 нет перехода" });
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, reason: "считаю цепочку…" })).toEqual({ tone: "warn", text: "Подождите", detail: "считаю цепочку…" });
 });
 
 it("states a running command and a running measurement without a colour", () => {
   const busy = stateOf({ session: sessionOf({ command: { label: "калибровка АКМ", since: "2026-12-21T10:00:00+03:00", state: "running" } as never }) });
-  expect(status({ state: busy })).toEqual({ tone: "neutral", text: "Выполняется: калибровка АКМ" });
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, running: true, targetTitle: "FRX.1" })).toEqual({ tone: "neutral", text: "Идёт замер FRX.1" });
+  expect(status({ state: busy })).toEqual({ tone: "neutral", text: "Прибор занят", detail: "Выполняется: калибровка АКМ." });
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, running: true })).toMatchObject({ tone: "neutral", text: "Идёт замер" });
 });
 
-it("reads the final verdict with its worst point; a pass is calm, a fail is red", () => {
+it("the lamp carries the final verdict in its colour, also while the next command is being prepared", () => {
   const item = (code: string) => ({ target: kb, verdict: { code, final: true, worst_vswr: 1.234, worst_mhz: 4870, norm_vswr: 1.35 } }) as never;
-  const pass = status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass"), targetTitle: "FRX.1" });
-  expect(pass.tone).toBe("neutral");   // a pass is the normal state: the big word below is green, the line stays calm
-  expect(pass.text).toBe("Годен: FRX.1");   // the numbers are said once — in the verdict under the chain
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass") }).text).toBe("Годен");
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("fail") }).tone).toBe("danger");
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass") })).toEqual({ tone: "ok", text: "Годен" });
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("fail") })).toEqual({ tone: "danger", text: "Не годен" });
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass"), gate: "Дождитесь завершения текущего действия" }).text).toBe("Годен");
 });
 
 it("computes the share of the calibration that is left, clamped to 0…1", () => {
@@ -259,40 +263,17 @@ it("computes the share of the calibration that is left, clamped to 0…1", () =>
   expect(calibrationLeft({ ...calibration, valid_until: null }, at(12))).toBeNull();
 });
 
-// ---- строка состояния говорит то же, что кнопка (ревью #1547) ----
-
-it("tells a viewer «Только просмотр» and a foreign session whose it is, never «Готов к замеру»", () => {
+it("a viewer and a foreign session never read «Готов к замеру»", () => {
   const ready = { target: kb, plan: {} as VnaBenchPlan };
-  expect(status({ ...ready, canEdit: false })).toEqual({ tone: "neutral", text: "Только просмотр — управлять ВАЦ может сотрудник ОТК с правом правки" });
+  expect(status({ ...ready, canEdit: false })).toEqual({ tone: "neutral", text: "Только просмотр", detail: "Управлять ВАЦ может сотрудник ОТК с правом правки." });
   const foreign = stateOf({ session: sessionOf({ owned: false, operator: "Сидоров А. А." }) });
-  expect(status({ ...ready, state: foreign, canEdit: false }).text).toBe("Сеанс ведёт Сидоров А. А. — управлять им может только он");
-  expect(status({ ...ready, state: stateOf({ session: sessionOf({ owned: false, operator: null }) }), canEdit: false }).text).toMatch(/Сеанс ведёт другой сотрудник/);
-  expect(status({ ...ready }).text).toBe("Готов к замеру");   // an operator who may drive it still reads «Готов»
+  expect(status({ ...ready, state: foreign, canEdit: false })).toMatchObject({ text: "Сеанс чужой", detail: expect.stringContaining("Сеанс ведёт Сидоров А. А.") });
+  expect(status(ready).text).toBe("Готов к замеру");
 });
 
-it("puts the gate of the main button before «Сеанс не открыт» and «Нужна калибровка»", () => {
-  const notReady = { ...stateOf().device, s2vna_ready: false };
-  const gate = "Проверьте связь с ВАЦ и готовность прибора";
-  // device not ready, no session: the button is disabled for the gate — the line says the same
-  expect(status({ state: stateOf({ device: notReady }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate })).toEqual({ tone: "warn", text: gate });
-  // device not ready, a session waits for the calibration
-  const waiting = stateOf({ device: notReady, session: sessionOf() });
-  expect(status({ state: waiting, action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate }))
-    .toEqual({ tone: "warn", text: `Нужна калибровка АКМ — проверьте связь с ВАЦ и готовность прибора` });
-  expect(status({ state: waiting, action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate: "Подтвердите очистку разъёмов" }).text)
-    .toBe("Нужна калибровка АКМ — подтвердите очистку разъёмов");
-  // nothing chosen yet, but the device is not ready: not «Стенд готов»
-  expect(status({ state: waiting, gate }).text).toBe(gate);
-  // a final verdict stays on the line while the label is printing (busy)
-  const item = { target: kb, verdict: { code: "pass", final: true, worst_vswr: 1.1, worst_mhz: 100, norm_vswr: 1.35 } } as never;
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, item, gate: "Дождитесь завершения текущего действия" }).text).toMatch(/^Годен/);
-});
-
-it("says the device is away before any gate: offline with and without a session, and the restore fence", () => {
-  const offline = { ...stateOf().device, agent_online: false };
-  expect(status({ state: stateOf({ device: offline }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate: "Проверьте связь с ВАЦ и готовность прибора" }).text)
-    .toBe("Нет связи с ПК ВАЦ — агент не отвечает");
-  expect(status({ state: stateOf({ device: offline, session: sessionOf() }), action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate: "x" }).tone).toBe("danger");
-  const fence = { note: "ждёт восстановления настроек" } as never;
-  expect(status({ state: stateOf({ restore_fence: fence, session: null }), gate: "Проверьте связь с ВАЦ и готовность прибора" }).text).toMatch(/^Новый сеанс не откроется/);
+it("a device that is not ready is said before «Стенд готов»; the reason is the button's own", () => {
+  const waiting = stateOf({ device: { ...stateOf().device, s2vna_ready: false }, session: sessionOf() }), gate = "Проверьте связь с ВАЦ и готовность прибора";
+  expect(status({ state: waiting, gate })).toEqual({ tone: "warn", text: "Прибор не готов", detail: gate });
+  expect(status({ state: { ...waiting, session: null }, session: null, action: { kind: "open", label: "Открыть сеанс" }, gate })).toEqual({ tone: "warn", text: "Сеанс не открыт", detail: gate });
+  expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate }).text).toBe("Нет связи с ВАЦ");
 });
