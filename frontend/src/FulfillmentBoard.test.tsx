@@ -131,7 +131,6 @@ it("«Передать к выдаче: КБ…» (in «⋯» while another КБ
   const done2 = kit("663К.1", "КБ8", "Недоукомплектован", [bound("1")]);
   const open = kit("663К.1", "КБ3", "Недоукомплектован", [bound("1"), line("2")]);
   serve([done1, done2, open]);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<FulfillmentPage principal={principal} mode="all" />);
   const card = (await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).closest("article") as HTMLElement;
   expect(within(card).getByText("КБ2, КБ8 набраны полностью")).toBeInTheDocument();
@@ -140,8 +139,10 @@ it("«Передать к выдаче: КБ…» (in «⋯» while another КБ
   expect(within(card).getAllByRole("button", { name: /…$|^Передать/ }).map((button) => button.textContent)).toEqual(["Продолжить набор…"]);
   fireEvent.click(within(card).getByRole("button", { name: /Ещё действия/ }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Передать к выдаче: КБ2, КБ8" }));
+  const asked = await screen.findByRole("dialog", { name: "Передать к выдаче: КБ2, КБ8?" });
+  expect(posts).toEqual([]);
+  fireEvent.click(within(asked).getByRole("button", { name: "Передать к выдаче" }));
   await waitFor(() => expect(posts.map((post) => post.path)).toEqual([`/api/issues/${done1.id}/complete`, `/api/issues/${done2.id}/complete`]));
-  expect(confirm).toHaveBeenCalledTimes(1);
   expect(posts.map((post) => post.body)).toEqual([{ version: done1.version }, { version: done2.version }]);
 });
 
@@ -183,9 +184,11 @@ it("handout columns; «Выдать в цех…» of a card with two ready КБ
   expect(within(column("Закрыто")).queryByRole("button", { name: /^Открыть 100К\.1( · |$)/ })).not.toBeInTheDocument();
 
   fireEvent.click(within(column("К выдаче")).getByRole("button", { name: "Выдать в цех…" }));
-  const dialog = await screen.findByRole("dialog", { name: "789К.1" });
-  expect(within(dialog).getByRole("group", { name: "Выдать комплекты проекта 789К.1" })).toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  // Выбор КБ — своё окно на месте окна набора; закрыли — окно набора снова на месте.
+  const chooser = await screen.findByRole("dialog", { name: "Выдать комплекты · 789К.1" });
+  expect(within(chooser).getByRole("group", { name: "Выдать комплекты проекта 789К.1" })).toBeInTheDocument();
+  fireEvent.click(within(chooser).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "789К.1" })).getByRole("button", { name: "Закрыть" }));
 
   // «Выдать набранное…» of a single kit opens its own window.
   fireEvent.click(within(column("Набирается")).getByRole("button", { name: /Ещё действия/ }));

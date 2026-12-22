@@ -6078,6 +6078,7 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if refusal:
         _refused(uow, row, command, item, refusal, now)
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED)
+    from .vna_bench_checks import _control, _flex, _kit   # the checks import this module
     judge = {"instrument": _instrument, "assembly": _assembly, "adhoc": _adhoc, "flex": _flex, "control_standard": _control,
              "kit_standards": _kit, "kit_characterization": _kit_capture}[kind]
     outcome = judge(uow, repository, row, command, artifact, item, data, now)
