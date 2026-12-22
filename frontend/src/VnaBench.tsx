@@ -161,7 +161,8 @@ export const targetTitle = (target: VnaBenchTarget) => target.kind === "instrume
   ? `${target.number} · ${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`
   : target.kind === "adhoc" ? adhocName(target) : `${unitName(target)} · ${target.name}`;
 
-type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<void>;
+/** false — занято другим действием: это не отправлено. */
+type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>;
 /** Окна поверх рабочего места: экраны прибора, проверки ВАЦ, методика и справка — из «···», не на главном пути. */
 type Panel = "screens" | "checks" | "method" | "info" | null;
 
@@ -538,7 +539,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       : failureText(reason, "")) || REFUSAL_FALLBACK;
   };
   const act: Act = async (key, operation) => {
-    if (operationPending.current) return;
+    if (operationPending.current) return false;
     operationPending.current = true;
     stateGeneration.current += 1;
     stateRequest.current = null;
@@ -553,6 +554,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       operationPending.current = false;
       setBusy("");
     }
+    return true;
   };
   /** «Показать на ВАЦ»: отказ возвращается строкой — его показывает тот, кто вызвал (окно экрана, строка вида). */
   const showScreen = async (screenId: string): Promise<string> => {
@@ -934,7 +936,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   abort?: () => void; abortBusy?: boolean;
   freshReadings: boolean;
   session: VnaBenchSession | null; calibrationValid: boolean; canEdit: boolean; busy: boolean; blockedStart: boolean; act: Act;
-  open: (input?: VnaBenchSessionInput) => Promise<void>;
+  open: (input?: VnaBenchSessionInput) => Promise<unknown>;
   /** «Вид на ВАЦ» в строке действия: три кнопки; assembly — экран сборки вместо экрана перехода. */
   view?: (assembly: boolean) => ReactNode;
 }) {
@@ -946,7 +948,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
-  // Прочитанный план, экран которого на ВАЦ ещё не отправлен.
+  // Прочитанный план, экран которого на ВАЦ ещё не отправлен: прибор был занят.
   const [planned, setPlanned] = useState<{ target: VnaBenchTarget } | null>(null);
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
@@ -1017,7 +1019,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         }
       }
       setPlan(result); setPlanSession(sessionId);
-      setPlanned({ target: next });
+      // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы. Сервер узнаёт из
+      // этого и что теперь на кабелях (потерянное изделие с них снято), поэтому запрос уходит и с отказом плана; прибор занят — когда
+      // освободится (проверка #1623).
+      const later = () => { if (request === planRequest.current) setPlanned({ target: next }); };
+      if (ready && canEdit && !busy && session && session.owned !== false)
+        void act("preview", () => vnaBenchApi.preview(session.id, session.version, next)).then((sent) => { if (!sent) later(); });
+      else later();
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
     }
@@ -1039,11 +1047,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   useEffect(() => { if (target) void loadPlan(target); }, [sessionId]);
-  // Экран объекта — на ВАЦ до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы. Сервер узнаёт из этого и что
-  // теперь на кабелях — потерянное изделие с них снято, поэтому запрос уходит и с отказом плана, и, если прибор был занят, как только
-  // он освободится (проверка #1623): по разу на каждый прочитанный план.
   useEffect(() => {
-    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.command || session.owned === false) return;
+    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false) return;
     setPlanned(null);
     void act("preview", () => vnaBenchApi.preview(session.id, session.version, planned.target));
   }, [planned, planSession, ready, canEdit, busy, session]);
@@ -1833,7 +1838,7 @@ const PASSPORT_JOB: Record<AdhocPrintJob["status"], string> = {
 /** «Паспорт» своей сборки (владелец 17.12.2026): «Посмотреть» — лист «ПРОСМОТР», ничего не закрепляет; «Выдать и
  *  напечатать» — выдача, после неё заводской № не изменить; выданный — «Напечатать ещё раз». */
 function AdhocPassportWindow({ sessionId, item, close, refresh }: {
-  sessionId: string; item: VnaBenchItem; close: () => void; refresh: () => Promise<void>;
+  sessionId: string; item: VnaBenchItem; close: () => void; refresh: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1895,7 +1900,7 @@ function AdhocPassportWindow({ sessionId, item, close, refresh }: {
 
 /** «Заводской №» своей сборки в поле итога (владелец 17.12.2026): указать или исправить в окне — до выдачи паспорта;
  *  тот же номер у другого замера — предупреждение с тем замером (перемер той же сборки — обычное дело). */
-function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<void> }) {
+function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const number = item.target.kind === "adhoc" ? item.target.factory_number ?? null : null;
@@ -1938,7 +1943,7 @@ const savedAt = (item: VnaBenchItem): string => {
   return moment ? `, ${formatMoment(moment)}` : "";
 };
 
-function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<void> }) {
+function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<unknown> }) {
   const [printing, setPrinting] = useState(false);
   const [printed, setPrinted] = useState("");
   const [printError, setPrintError] = useState("");
