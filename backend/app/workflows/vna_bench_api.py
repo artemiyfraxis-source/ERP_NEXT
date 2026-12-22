@@ -2931,11 +2931,12 @@ def _count_at_the_end(uow, row, now) -> None:
     end is never held up by the counter — what could not be written is named in the audit, to be entered by hand."""
     if (lost := _lost_connection(uow, row)) is None:
         return
+    entries: list[dict] = []
     try:
+        entries = _capture_entries(row, lost.item)[1]
         _count_connection(uow, row, lost, now)
     except (*JUDGE_ERRORS, SQLAlchemyError) as error:
         LOG.exception("VNA matings not counted, session %s", row.id)
-        entries = _capture_entries(row, lost.item)[1]
         uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_matings_not_counted",
                                  actor=_actor(row.snapshot), occurred_at=now,
                                  details={"session_id": str(row.id), "connection": lost.key, "error": str(error)[:500], "matings": [

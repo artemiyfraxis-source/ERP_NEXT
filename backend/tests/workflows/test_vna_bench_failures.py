@@ -624,7 +624,8 @@ def test_a_sweep_stopped_while_it_waits_to_go_out_again_counts_its_connection(en
     assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 2
 
 
-def test_a_stop_goes_through_when_the_counter_fails_and_the_audit_names_what_to_enter(env, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("broken_at", ["record_batch", "_capture_entries"])
+def test_a_stop_goes_through_when_the_counter_fails_and_the_audit_names_what_to_enter(env, monkeypatch, broken_at):  # noqa: F811
     view = calibrate(env)
     fail(env, "capture", HUNG, times=1)
     measure(env, view)
@@ -633,7 +634,7 @@ def test_a_stop_goes_through_when_the_counter_fails_and_the_audit_names_what_to_
 
     def broken(*_args, **_kwargs):
         raise ValueError("счётчик сочленений недоступен")
-    monkeypatch.setattr("app.workflows.vna_bench_api.record_batch", broken)
+    monkeypatch.setattr(f"app.workflows.vna_bench_api.{broken_at}", broken)
     view = state(env)
     post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     env["stub"].drive()
@@ -641,8 +642,11 @@ def test_a_stop_goes_through_when_the_counter_fails_and_the_audit_names_what_to_
     with env["sessions"]() as session:
         event = session.scalar(select(AuditEventRow).where(AuditEventRow.event_type == "production.vna_bench_matings_not_counted"))
         assert event.details["session_id"] == view["session"]["id"] and "недоступен" in event.details["error"]
-        assert {(m["instrument_id"], m["end"], m["delta"]) for m in event.details["matings"]} >= {
-            (str(env["ids"]["dut"]), "A", 1), (str(env["ids"]["dut"]), "B", 1)}
+        named = {(m["instrument_id"], m["end"], m["delta"]) for m in event.details["matings"]}
+        if broken_at == "record_batch":
+            assert named >= {(str(env["ids"]["dut"]), "A", 1), (str(env["ids"]["dut"]), "B", 1)}
+        else:   # not even that could be told: the session and the connection are named
+            assert not named and event.details["connection"]
 
 
 def test_a_sweep_stopped_by_the_operator_counts_its_connection_once(env):  # noqa: F811
