@@ -57,19 +57,20 @@ def test_an_adapter_that_can_stay_on_a_port_is_never_eligible():
         assert port_adapter_sides(rf) is None or eligibility_problems(rf, **CARD), rf
 
 
-@pytest.mark.parametrize(("kit", "weekly_failed_at", "problem"), [
+@pytest.mark.parametrize(("kit", "weekly", "problem"), [
     (None, None, "ежемесячная проверка ВАЦ мерами 6650F27 ещё не проводилась"),
     ((NOW - timedelta(days=1), False), None, "последняя ежемесячная проверка ВАЦ мерами 6650F27 не пройдена"),
     ((datetime(2026, 11, 22, 11, tzinfo=UTC), True), None, "ежемесячная проверка ВАЦ мерами 6650F27 просрочена"),
-    ((NOW - timedelta(days=2), True), NOW - timedelta(days=1),
+    ((NOW - timedelta(days=2), True), (NOW - timedelta(days=1), False),
      "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"),
-    ((NOW - timedelta(days=2), True), NOW - timedelta(days=2),
+    ((NOW - timedelta(days=2), True), (NOW - timedelta(days=2), False),
      "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"),
     ((datetime(2026, 11, 22, 12, tzinfo=UTC), True), None, ""),   # the last moment of its month
-    ((NOW - timedelta(hours=1), True), NOW - timedelta(days=1), ""),
+    ((NOW - timedelta(hours=1), True), (NOW - timedelta(days=1), False), ""),   # the measures cleared the VNA
+    ((NOW - timedelta(days=2), True), (NOW - timedelta(days=1), True), ""),     # a passed repeat lifted the failure
 ])
-def test_a_new_curve_needs_a_fresh_passed_kit_check_made_after_the_last_failure(kit, weekly_failed_at, problem):
-    assert kit_check_problem(kit, weekly_failed_at, NOW) == problem
+def test_a_new_curve_needs_a_fresh_passed_kit_check_and_after_a_failure_one_made_since(kit, weekly, problem):
+    assert kit_check_problem(kit, weekly, NOW) == problem
 
 
 def test_a_curve_applies_only_at_the_connectors_it_was_taken_at():

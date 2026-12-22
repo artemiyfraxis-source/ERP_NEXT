@@ -52,8 +52,9 @@ def eligibility_problems(rf: RfDetails, *, quantity: int, serial_number: str, st
     return tuple(problems)
 
 
-def kit_check_problem(kit: tuple[datetime, bool] | None, weekly_failed_at: datetime | None, now: datetime) -> str:
-    """Why the VNA's last monthly kit check (performed at, passed) allows no new reference curve; '' — it does.
+def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime, bool] | None, now: datetime) -> str:
+    """Why no new reference curve may be taken after these last monthly (`kit`) and weekly checks of the VNA, each
+    (performed at, passed); '' — it may.
 
     The 6650F27 measures are the only independent proof that the VNA is right that day. Without it a drifted VNA would
     become its own reference, and a failed weekly check would be «fixed» by taking the curve again."""
@@ -64,7 +65,7 @@ def kit_check_problem(kit: tuple[datetime, bool] | None, weekly_failed_at: datet
         return "последняя ежемесячная проверка ВАЦ мерами 6650F27 не пройдена"
     if as_utc(now) > due_after("kit_standards", performed_at):
         return "ежемесячная проверка ВАЦ мерами 6650F27 просрочена"
-    if weekly_failed_at is not None and performed_at <= as_utc(weekly_failed_at):
+    if weekly is not None and not weekly[1] and performed_at <= as_utc(weekly[0]):
         return "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"
     return ""
 
