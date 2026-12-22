@@ -3297,16 +3297,18 @@ def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
     if chosen.target is None and chosen.capture is None and chosen.check_id is None:
         raise Refusal("page_outdated", f"Обновите страницу (F5): «Повторить» относится к {name}, а эта страница открыта до обновления "
                                        "ERP и не сообщает, что на ней выбрано")
+    single = sum(one is not None for one in (chosen.target, chosen.capture, chosen.check_id)) == 1   # two answers are none
     if lost["kind"] in ITEMS:
-        same = chosen.target is not None and _same_target(lost, chosen.target)
-        if same and not _same_links(row, lost, chosen.target):
+        same = single and chosen.target is not None and _same_target(lost, chosen.target)
+        # The plan's own token says the whole chain with its files (`_refuse_changed_chain`, below); a СИ says it in full anyway.
+        if same and (lost["kind"] == "instrument" or chosen.chain_token is None) and not _same_links(row, lost, chosen.target):
             raise Refusal("other_target", f"«Повторить» относится к {name} {_links_text(uow, _chain_links(row, lost))}, а на экране "
                                           f"выбрано {name} {_chosen_links_text(uow, chosen.target)} — верните прежние переходы или "
                                           "измерьте выбранное заново")
     elif lost["kind"] == "kit_characterization":
-        same = chosen.capture is not None and _same_capture(lost, chosen.capture)
+        same = single and chosen.capture is not None and _same_capture(lost, chosen.capture)
     else:
-        same = chosen.check_id == lost["run_id"]
+        same = single and chosen.check_id == lost["run_id"]
     if not same and lost["kind"] in CHECK_NAMES:
         raise Refusal("other_target", f"«Повторить» относится к проверке «{name}», а на экране выбрано {_chosen_name(uow, row, chosen)} "
                                       "— измерьте выбранное или начните проверку заново")
@@ -3318,13 +3320,16 @@ def _refuse_another_object(uow, row, lost: dict, chosen: RetryInput) -> None:
 def _same_links(row, lost: dict, target: Target) -> bool:
     """The adapters the screen shows are those of the lost step: its sweep is corrected by their files, whatever stands on the
     ports now. A СИ names its whole chain; nothing named is «напрямую». For an own assembly and a КБ the program picks, and the
-    request carries only what a person has set — the chain of a port by hand, the adapter of a port: what the screen says must be
-    what the step has, and what was set by hand for the step the screen must say."""
+    request carries only what a person has set for this object — the chain of a port by hand, the adapter of a port: what the
+    screen says must be what the step has, and what was set by hand for the step the screen must say. The adapters of the session
+    (`/ports`, the stand) it does not: every object takes them, and changing them leaves the failed step behind."""
     links = {port: [one for one in _chain_links(row, lost) if one["port"] == port] for port in (1, 2)}
     if target.kind == "instrument":
         return all([(one["instrument_id"], one["reversed"]) for one in links[port]] == [
             (str(one.instrument_id), one.reversed) for one in _side_chain(target, side)] for port, side in ((1, "left"), (2, "right")))
     own = lost.get("adhoc") or lost
+    session = {str(i) for i in _mounted(row).values()} | {
+        one.instrument_id for found in stand_api.selectable_links(row.snapshot).values() for one in found}
     picked = {port: [a.get("manual") is False for a in own.get("adapters") or () if (a["side"] == "left") == (port == 1)] for port in (1, 2)}
     for port, listed, named in ((1, target.chain1, target.port1), (2, target.chain2, target.port2)):
         ids = [one["instrument_id"] for one in links[port]]
@@ -3333,10 +3338,10 @@ def _same_links(row, lost: dict, target: Target) -> bool:
                 return False
         elif own.get("chain_manual") and not (picked[port] and all(picked[port])):
             return False   # listed by hand then; an empty list leaves no trace of who has made it
-        elif named is not None and ids[:1] != [str(named)]:
+        elif named is not None and str(named) not in ids:   # it may be the second one of the port (3,5 F–F, then SMA)
             return False
-        elif named is None and (own.get("ports") or {}).get(f"port{port}"):
-            return False
+        elif named is None and (was := (own.get("ports") or {}).get(f"port{port}")) is not None and was not in session:
+            return False   # named for this very object then, and the screen does not say so
     return True
 
 

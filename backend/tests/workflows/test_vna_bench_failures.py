@@ -698,6 +698,10 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
         code="other_target", message="«Повторить» относится к проверке «контрольная мера СИ.009», а на экране выбрано СИ.035 — измерьте "
                                      "выбранное или начните проверку заново")
+    # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
+    both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
+    assert both["code"] == "other_target" and "на экране выбрано СИ.035" in both["message"]
+    assert retry(env, view, 409, capture=dict(standard_id=str(uuid4())), check_id=check)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["checks"][0]["status"] == "passed"

@@ -37,7 +37,19 @@ const captureKey = (capture: KitCaptureInput) => capture.fixture_id ? `fixture:$
 /** То же изделие: у пары — оба перехода, у своей сборки — и номер. Переходы стенда не в счёт. */
 export const sameObject = (one: VnaBenchTarget, other: VnaBenchTarget) => benchTargetKey(one) === benchTargetKey(other) && numberOf(one) === numberOf(other);
 
-const linksKey = (target: VnaBenchTarget) => {
+/** Переходы названы: у СИ — по сторонам (null — «напрямую»), у своей сборки — цепочкой от руки. Скан и список замеров их не знают. */
+export const linksNamed = (target: VnaBenchTarget) => target.kind === "instrument" ? target.left !== undefined || target.right !== undefined
+  : target.kind === "adhoc" && (target.chain1 != null || target.chain2 != null);
+/** То же изделие с переходами `from` — потерянного шага или тех, что человек поставил на схеме. */
+export function withLinks(target: VnaBenchTarget, from: VnaBenchTarget): VnaBenchTarget {
+  if (target.kind === "instrument" && from.kind === "instrument") return { ...target, left: from.left ?? null, right: from.right ?? null };
+  if (target.kind !== "adhoc" || from.kind !== "adhoc") return target;
+  const next = { ...target, chain1: from.chain1 ?? null, chain2: from.chain2 ?? null };
+  delete next.chain_confirmed;   // подтверждали другую цепочку
+  return next;
+}
+
+export const linksKey = (target: VnaBenchTarget) => {
   const side = (value: VnaBenchFixture | VnaBenchFixture[] | null | undefined) => fixtureChain(value).map((one) => `${one.instrument_id}${one.reversed ? ":r" : ""}`).join("+");
   return target.kind === "instrument" ? `${side(target.left)}|${side(target.right)}`
     : target.kind === "adhoc" ? JSON.stringify([target.chain1 ?? null, target.chain2 ?? null]) : "";
