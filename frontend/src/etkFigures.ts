@@ -7,6 +7,7 @@ import {
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
 import { wireSection } from "./etkDocOps";
+import { etkEndLetter } from "./etkEndLetter";
 import { etkFigSplice, type FigContext } from "./etkFigSplice";
 import { etkFigSolder } from "./etkFigSolder";
 import { etkFigTube, etkFigWrap } from "./etkFigWrap";
@@ -61,7 +62,7 @@ export function etkFigCut(operation: Row, batch = 0): string {
   let body = text(16, 24, hint, "m");
   // Пробелы карты, общие для всей операции (допуск реза, длина зачистки конца), — плашками в шапке, а не на каждом проводе.
   const headGaps = [!tolerance && !mixed ? gapText("допуск реза") : "",
-    ...(["a", "b"] as const).map((key) => (ends[key].kind === "strip" || ends[key].kind === "tin") && !ends[key].len ? gapText(`зачистка ${key === "a" ? "А" : "Б"}`) : "")].filter(Boolean);
+    ...(["a", "b"] as const).map((key) => (ends[key].kind === "strip" || ends[key].kind === "tin") && !ends[key].len ? gapText(`зачистка ${etkEndLetter(operation, key === "a" ? "A" : "B", "Б")}`) : "")].filter(Boolean);
   let hx = FIG_W - 16 - headGaps.reduce((sum, label) => sum + chipWidth(label) + 8, -8);
   headGaps.forEach((label) => { body += chip(hx, 20, label); hx += chipWidth(label) + 8; });
   const endShape = (end: CutEnd, x: number, y: number, dir: 1 | -1) => {
@@ -91,7 +92,7 @@ export function etkFigCut(operation: Row, batch = 0): string {
       if (qty) body += text(16, y + 16, qty, "m");
     }
     const inA = ends.a.kind === "crimp" ? 38 : usable(ends.a) ? 26 : 0, inB = ends.b.kind === "crimp" ? 38 : usable(ends.b) ? 26 : 0;
-    body += text(x0 - 20, y + 5, "А", "b", "middle") + text(xe + 22, y + 5, "Б", "b", "middle");
+    body += text(x0 - 20, y + 5, etkEndLetter(operation, "A", "Б"), "b", "middle") + text(xe + 22, y + 5, etkEndLetter(operation, "B", "Б"), "b", "middle");
     body += wireLine(x0 + inA, y, xe - inB, y, color, mode === "dense" ? 10 : 12);
     body += endShape(ends.a, x0, y, -1) + endShape(ends.b, xe, y, 1);
     // Длина зачистки над концом; терминалу — его артикул из карты.
