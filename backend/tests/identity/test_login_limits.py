@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from threading import BoundedSemaphore
 from uuid import UUID
 
 import pytest
@@ -37,6 +38,7 @@ from app.modules.identity.login_limits import (
     LOCKOUT_AT,
     LOGIN_FAIL_LIMIT,
     PIN_DAY_ALERT,
+    SIGN_INS_AT_ONCE,
     UNKNOWN_CLIENT,
     client_key,
     span,
@@ -471,16 +473,28 @@ def test_an_unknown_login_is_answered_and_closed_exactly_like_a_real_one(shop):
     assert {event.details.get("login") for event in failed} == {"petrov", None}
 
 
-def test_unknown_logins_stop_filling_the_database(shop, monkeypatch):
+def test_unknown_logins_stop_filling_the_database_and_are_answered_as_before(shop, monkeypatch):
     monkeypatch.setattr(login_limits, "UNKNOWN_LOGINS_KEPT", 3)
+
+    def kept() -> set[str]:
+        return {key for key in shop.rows() if key.startswith("nobody:")}
+
     for index in range(8):
+        shop.wait(seconds=1)
         assert shop.password(shop.browser(), f"nobody{index}", "wrong-password").json()["detail"] == BAD_LOGIN
-    assert len([key for key in shop.rows() if key.startswith("nobody:")]) == 3
+        if index == 4:
+            before = kept()
+    assert len(before) == len(kept()) == 3 and not before & kept()  # the oldest give way to the new ones
     assert len(shop.events("identity.login_failed")) == 3
     assert shop.rows()["global:login"].failures == 8  # the overall count sees them all
+    # One more closes in its turn, as a real one does.
+    said = [shop.password(shop.browser(), "one-more", "wrong-password").status_code for _ in range(LOGIN_FAIL_LIMIT + 1)]
+    assert said == [401] * LOGIN_FAIL_LIMIT + [429] and len(kept()) == 3
+    assert len(shop.events("identity.login_failed")) == 3 + LOGIN_FAIL_LIMIT - 1  # all but the first, which needed room
     # An employee's own mistakes are counted and journalled as ever.
+    journalled = len(shop.events("identity.login_failed"))
     assert shop.password(shop.browser(), "petrov", "wrong-password").status_code == 401
-    assert shop.rows()["login:petrov"].failures == 1 and len(shop.events("identity.login_failed")) == 4
+    assert shop.rows()["login:petrov"].failures == 1 and len(shop.events("identity.login_failed")) == journalled + 1
 
 
 def test_locked_employees_are_people_not_counters_and_not_unknown_logins(shop):
@@ -522,15 +536,39 @@ def test_a_right_pin_among_attempts_sent_at_once_does_not_pass_the_limit(shop, m
         assert session.scalar(select(func.count()).select_from(IdentitySessionRow)) == 0
 
 
-def test_an_attempt_whose_turn_did_not_come_is_asked_to_repeat_and_is_not_counted(shop, monkeypatch):
-    def busy(_repository, _keys) -> None:
-        raise login_limits.SignInBusy("Сейчас слишком много попыток входа. Повторите через несколько секунд.")
+@pytest.mark.parametrize("busy", ["the process", "the account"])
+def test_an_attempt_among_too_many_is_asked_to_repeat_and_is_not_counted(shop, monkeypatch, busy):
+    if busy == "the process":
+        monkeypatch.setattr(login_limits, "_SLOTS", BoundedSemaphore(1))
+        login_limits._SLOTS.acquire()
+    else:
+        def its_turn_does_not_come(_repository, _keys) -> None:
+            raise login_limits.SignInBusy
 
-    monkeypatch.setattr(SqlAlchemyIdentityRepository, "lock_throttle_keys", busy)
+        monkeypatch.setattr(SqlAlchemyIdentityRepository, "lock_throttle_keys", its_turn_does_not_come)
     for answer in (shop.pin(shop.browser(), PETROV), shop.password(shop.browser(), "petrov", "wrong-password")):
         assert answer.status_code == 503 and answer.headers["Retry-After"] == "3"
         assert answer.json()["detail"] == "Сейчас слишком много попыток входа. Повторите через несколько секунд."
     assert shop.rows() == {}
+
+
+def test_a_process_works_on_a_few_sign_ins_at_once_and_takes_new_ones_when_they_end(shop, monkeypatch):
+    """While each is being checked one more comes, so they pile up."""
+    real, said, piled = application.verify_password, [], []
+
+    def check(secret: str, encoded: str) -> bool:
+        if len(piled) < SIGN_INS_AT_ONCE:  # the last of these finds no place
+            piled.append(secret)
+            said.append(shop.password(shop.browser(), f"nobody{len(piled)}", "wrong-password").status_code)
+        return real(secret, encoded)
+
+    monkeypatch.setattr(application, "verify_password", check)
+    # Right, wrong and refused, every one gives its place back: the second pile is like the first.
+    for attempt in (lambda: shop.password(shop.browser(), "petrov"), lambda: shop.pin(shop.browser(), PETROV)):
+        assert attempt().status_code == 200
+        assert said == [503] + [401] * (SIGN_INS_AT_ONCE - 1)
+        said.clear()
+        piled.clear()
 
 
 @pytest.mark.parametrize("change", ["pin", "level", "off"])

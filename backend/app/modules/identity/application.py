@@ -58,6 +58,7 @@ from .login_limits import (  # noqa: F401 — the names other modules take from 
     release_user_login_lock,
     series_over,
     sign_in_attempt,
+    sign_in_slot,
     signed_in_attempt,
 )
 
@@ -144,8 +145,8 @@ class IdentityRepository(Protocol):
         """One more wrong attempt, atomically; returns how many there are now."""
         ...
     def mark_rate_limit_audited(self, key: str, now: datetime) -> bool: ...
-    def unknown_logins_counted(self, besides: str) -> int: ...
     def drop_forgotten_throttles(self, windows_before: datetime, series_before: datetime) -> None: ...
+    def drop_unknown_logins(self, kept: int, *, but: str) -> bool: ...
     def reset_failures(self, key: str) -> None: ...
     def release_throttles(self, keys: tuple[str, ...] | None) -> int:
         """Delete the counters of these accounts with those of their known browsers (None — every counter); returns how
@@ -301,7 +302,7 @@ def _session_admin_mode(session: IdentitySession, user: IdentityUser, now: datet
 # A sign-in is two short transactions with the check of the secret between them: Argon2 takes tens of milliseconds, and
 # while it runs neither a database connection nor the account's counter is held. The first refuses a closed account
 # before any work; the second takes the account's turn, looks again — of many attempts sent at once only those within the
-# limit count, a right one among the rest included — and settles the attempt.
+# limit count, a right one among the rest included — and settles the attempt. A process does a few of them at a time.
 
 BAD_LOGIN = "Неверный логин или пароль. Проверьте раскладку и Caps Lock. Забыли пароль — обратитесь к администратору."
 PIN_BAD = (
@@ -339,9 +340,10 @@ def _settle(
     uow: UnitOfWork, attempt: Attempt, right: bool, checked: str, now: datetime, *, refusal: str, reason: str = "",
 ) -> LoginResult:
     with uow:
+        # The employee's row before the turn, as everywhere a secret is typed again.
+        user = _account_now(uow, attempt.user.id, checked, attempt.limit) if right and attempt.user is not None else None
         hold(uow, attempt)
         refuse_closed(uow, attempt, now)
-        user = _account_now(uow, attempt.user.id, checked, attempt.limit) if right and attempt.user is not None else None
         if user is None:
             record_miss(uow, attempt, now, reason=reason)
             raise AuthenticationError(refusal)
@@ -382,6 +384,7 @@ def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, now: da
     return LoginResult(secrets=kept, principal=principal)
 
 
+@sign_in_slot()
 def login(
     login: str,
     password: str,
@@ -403,6 +406,7 @@ def login(
     return _settle(uow, attempt, verify_password(password, encoded), encoded, now, refusal=BAD_LOGIN)
 
 
+@sign_in_slot()
 def login_with_pin(
     who: str,
     pin: str,

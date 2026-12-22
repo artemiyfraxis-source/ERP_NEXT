@@ -29,14 +29,20 @@ client and is not counted.
 
 EVERYBODY TOGETHER closes nothing: at 30 wrong attempts in 10 minutes, and at 40 wrong PINs in a day, the administrators
 are told (of the first once in 6 hours, however long it goes on); in the first case the limit of an address drops to 3 for
-new browsers until the window ends."""
+new browsers until the window ends.
+
+MANY AT ONCE: attempts at one account take turns (`hold`), and an API process works on a few sign-ins at a time
+(`sign_in_slot`). An attempt that finds no room is told to repeat in a few seconds: nothing was checked or counted."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from ipaddress import ip_address, ip_network
 from math import ceil
+from threading import BoundedSemaphore
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -64,8 +70,30 @@ class AuthenticationRateLimited(AuthenticationError):
 
 
 class SignInBusy(RuntimeError):
-    """Too many attempts at one account at once: this one did not get its turn and may be repeated (HTTP 503). Not a
-    ValueError on purpose: the routes answer those with 401/422, this one must reach the app-wide 503 handler."""
+    """Too many attempts at once: this one was not checked and may be repeated (HTTP 503). Not a ValueError on purpose:
+    the routes answer those with 401/422, this one must reach the app-wide 503 handler."""
+
+    def __init__(self) -> None:
+        super().__init__("Сейчас слишком много попыток входа. Повторите через несколько секунд.")
+
+
+# Sign-ins one API process works on at a time. Each takes 19 MB for Argon2, a processor for tens of milliseconds and, for
+# a moment, a database connection (a process has 15): however many are sent together, the rest of the ERP goes on.
+SIGN_INS_AT_ONCE = 4
+_SLOTS = BoundedSemaphore(SIGN_INS_AT_ONCE)
+
+
+@contextmanager
+def sign_in_slot() -> Iterator[None]:
+    """One of them, for the whole sign-in (used as a decorator). It does not wait: a waiting request would hold a thread
+    the others need."""
+    slots = _SLOTS
+    if not slots.acquire(blocking=False):
+        raise SignInBusy
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 SYSTEM_ACTOR = Actor(id=UUID(int=0), name="Identity", department="Система")
@@ -89,8 +117,8 @@ UNKNOWN_LOGIN = "nobody:"
 GLOBAL_KEY = EVERYBODY + "login"
 GLOBAL_TOLD_KEY = EVERYBODY + "told"
 GLOBAL_PIN_DAY_KEY = EVERYBODY + "pin-day"
-# Logins nobody has are counted too, or the answers would tell which ones exist — but not without end: past this many
-# different ones a wrong attempt adds neither a counter nor a journal row, only to the overall count.
+# Logins nobody has are counted too, or the answers would tell which ones exist — but not without end: only this many
+# counters are kept, the oldest give way to new ones, and an attempt that needed room is not journalled.
 UNKNOWN_LOGINS_KEPT = 1000
 
 
@@ -291,17 +319,17 @@ def hold(uow: UnitOfWork, attempt: Attempt) -> None:
 
 def record_miss(uow: UnitOfWork, attempt: Attempt, now: datetime, *, reason: str = "") -> None:
     """A wrong attempt: counted, journalled, closes what it has to close; at a threshold the administrators are told.
-    Commits. The counters are written in one order — account, address, everybody — so two attempts never wait for each
-    other in a circle."""
+    Commits. The order keeps attempts from waiting for each other in a circle: the counters of this one (account,
+    address), then those of others that are due to go — without waiting for any — and the overall ones last."""
     counters = uow.identity
-    counters.drop_forgotten_throttles(now - THROTTLE_WINDOW, now - LONGEST_MEMORY)
-    counted = attempt.user is not None or counters.unknown_logins_counted(attempt.key) < UNKNOWN_LOGINS_KEPT
-    series = counters.add_failure(attempt.key, now, attempt.limit.memory, from_last=True) if counted else 0
+    series = counters.add_failure(attempt.key, now, attempt.limit.memory, from_last=True)
     if attempt.client_key != UNKNOWN_CLIENT:
         counters.add_failure(attempt.client_key, now, THROTTLE_WINDOW)
+    counters.drop_forgotten_throttles(now - THROTTLE_WINDOW, now - LONGEST_MEMORY)
+    crowded = attempt.user is None and counters.drop_unknown_logins(UNKNOWN_LOGINS_KEPT, but=attempt.key)
     total = counters.add_failure(GLOBAL_KEY, now, THROTTLE_WINDOW)
     pins = counters.add_failure(GLOBAL_PIN_DAY_KEY, now, PIN_DAY) if attempt.limit is PIN else 0
-    if counted:
+    if not crowded:
         _journal(uow, "identity.login_failed", attempt, now, {
             "attempt": str(series), "total": str(total),
             **({"method": attempt.method} if attempt.method != "password" else {}),

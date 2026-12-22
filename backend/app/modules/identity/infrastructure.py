@@ -46,7 +46,7 @@ from .domain import FULL_ACCESS_LEVELS, LEVEL_SEED, AccessMode, IdentityUser, no
 from .documents import Acknowledgement, Document, DocumentKind, DocumentScope, DocumentVersion
 from .leave import LeaveConflict, LeaveKind, LeaveRequest, LeaveSignature, LeaveStatus, signature_order
 from .level_migration import followed_flags, level_for_role, shop_worker_rule, site_master_rule
-from .login_limits import ADDRESS, EVERYBODY, IN_BROWSER, UNKNOWN_LOGIN, SignInBusy, Throttle
+from .login_limits import ADDRESS, EVERYBODY, GLOBAL_KEY, IN_BROWSER, UNKNOWN_LOGIN, SignInBusy, Throttle
 
 
 # A row inserted without a level (a fixture, an old caller that knows only the role) takes it from its role, and the
@@ -671,7 +671,7 @@ class SqlAlchemyIdentityRepository:
                 self.session.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
         except DBAPIError as error:
             if getattr(error.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE:
-                raise SignInBusy("Сейчас слишком много попыток входа. Повторите через несколько секунд.") from error
+                raise SignInBusy from error
             raise
         self.session.execute(text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous})
 
@@ -701,31 +701,45 @@ class SqlAlchemyIdentityRepository:
             .values(rate_limit_audited_at=now)
         ).rowcount == 1
 
-    def unknown_logins_counted(self, besides: str) -> int:
-        return self.session.scalar(
-            select(func.count()).select_from(_THROTTLES)
-            .where(_THROTTLES.c.key.startswith(UNKNOWN_LOGIN, autoescape=True), _THROTTLES.c.key != besides)
-        ) or 0
-
     def drop_forgotten_throttles(self, windows_before, series_before) -> None:
-        """Addresses whose window has passed, and series nobody has added to for longer than any of them is remembered."""
-        moment = _THROTTLES.c.window_started_at
-        self.session.execute(delete(_THROTTLES).where(or_(
-            moment <= series_before, (moment <= windows_before) & _THROTTLES.c.key.startswith(ADDRESS, autoescape=True),
+        """Addresses whose window has passed, and series nobody has added to for longer than any of them is remembered. The
+        overall counters stay: there are three, and an old one starts again by itself."""
+        key, moment = _THROTTLES.c.key, _THROTTLES.c.window_started_at
+        self._drop_unless_in_use(select(key).where(or_(
+            (moment <= series_before) & ~key.startswith(EVERYBODY, autoescape=True),
+            (moment <= windows_before) & key.startswith(ADDRESS, autoescape=True),
         )))
+
+    def drop_unknown_logins(self, kept: int, *, but: str) -> bool:
+        """Of the logins nobody has, the oldest beyond `kept` — `but` for the one just counted. True — there were such."""
+        unknown = _THROTTLES.c.key.startswith(UNKNOWN_LOGIN, autoescape=True)
+        extra = (self.session.scalar(select(func.count()).select_from(_THROTTLES).where(unknown)) or 0) - kept
+        if extra <= 0:
+            return False
+        self._drop_unless_in_use(
+            select(_THROTTLES.c.key).where(unknown, _THROTTLES.c.key != but)
+            .order_by(_THROTTLES.c.window_started_at).limit(extra)
+        )
+        return True
+
+    def _drop_unless_in_use(self, keys) -> None:
+        """Those another attempt is writing now are passed over: an attempt that waits here keeps its own counters locked,
+        and the other may be waiting for one of them."""
+        if found := self.session.scalars(keys.with_for_update(skip_locked=True)).all():
+            self.session.execute(delete(_THROTTLES).where(_THROTTLES.c.key.in_(found)))
 
     def reset_failures(self, key: str) -> None:
         self.session.execute(delete(_THROTTLES).where(_THROTTLES.c.key == key))
 
     def release_throttles(self, keys: tuple[str, ...] | None) -> int:
         """Deletes the counters of these accounts with those of their known browsers; None — every counter, in the order
-        an attempt writes them (accounts, addresses, everybody), so the two do not wait for each other in a circle."""
+        an attempt writes them (record_miss), so the two do not wait for each other in a circle."""
         key = _THROTTLES.c.key
         if keys is not None:
             parts = [or_(*(or_(key == one, key.startswith(one + IN_BROWSER, autoescape=True)) for one in keys))]
         else:
             address, everybody = key.startswith(ADDRESS, autoescape=True), key.startswith(EVERYBODY, autoescape=True)
-            parts = [~or_(address, everybody), address, everybody]
+            parts = [~or_(address, everybody), address, key == GLOBAL_KEY, everybody]
         return sum(self.session.execute(delete(_THROTTLES).where(part)).rowcount or 0 for part in parts)
 
     def last_in_browser(self, session_id: UUID, now, signed_out_after) -> UUID | None:

@@ -154,7 +154,7 @@ async def production_resources_busy(_request: Request, error: ResourcesBusy) -> 
 
 @app.exception_handler(SignInBusy)
 async def sign_in_busy(_request: Request, error: SignInBusy) -> JSONResponse:
-    """Too many attempts at one account at once: this one waited its few seconds and gave its connection back."""
+    """Too many attempts at once: this one was not checked and may be repeated."""
     return JSONResponse(status_code=503, content={"detail": str(error)}, headers={"Retry-After": "3"})
 
 

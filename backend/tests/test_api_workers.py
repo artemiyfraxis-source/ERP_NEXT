@@ -25,6 +25,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.database import build_engine, pool_options
 from app.modules.identity import application as sign_in
 from app.modules.identity import infrastructure as identity_store
+from app.modules.identity import login_limits
 from app.modules.identity.application import (
     LOGIN_FAIL_LIMIT, UNKNOWN_CLIENT, AuthenticationError, AuthenticationRateLimited, login, login_with_pin,
 )
@@ -173,8 +174,10 @@ SIGN_IN_TABLES = [
 
 
 @pytest.fixture
-def doors(two_processes):
-    """The sign-in of two API processes over one database: a unit-of-work factory of each."""
+def doors(two_processes, monkeypatch):
+    """The sign-in of two API processes over one database: a unit-of-work factory of each. All attempts of a burst are let
+    in: these tests are about the turns they take, not about how many one process works on."""
+    monkeypatch.setattr(login_limits, "_SLOTS", threading.BoundedSemaphore(50))
     first, _ = two_processes
     Base.metadata.create_all(first, tables=SIGN_IN_TABLES)
     with sessionmaker(bind=first)() as session:
@@ -256,6 +259,38 @@ def test_first_mistakes_of_different_people_at_once_are_all_counted(two_processe
         assert session.scalar(select(func.count()).where(AuditEventRow.event_type == "identity.login_failed")) == 20
 
 
+def test_attempts_that_make_room_among_each_others_counters_do_not_wait_in_a_circle(two_processes, doors, monkeypatch):
+    """Both logins have a counter already and only one is to be kept: each attempt would drop the other's. They go step by
+    step together, so each holds what it has written while it looks for room."""
+    _postgres_only(two_processes)
+    names, wrong = ("one", "two"), "wrong-password"
+    for name in names:
+        with pytest.raises(AuthenticationError):
+            login(name, wrong, NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    monkeypatch.setattr(login_limits, "UNKNOWN_LOGINS_KEPT", 1)
+    store, together = identity_store.SqlAlchemyIdentityRepository, threading.Barrier(2, timeout=10)
+
+    def in_step(real, when=lambda *_args: True):
+        def step(*args, **kwargs):
+            done = real(*args, **kwargs)
+            if when(*args):
+                together.wait()
+            return done
+        return step
+
+    monkeypatch.setattr(store, "add_failure", in_step(store.add_failure, lambda _store, key, *_rest: key.startswith("nobody:")))
+    monkeypatch.setattr(store, "drop_unknown_logins", in_step(store.drop_unknown_logins))
+    refused = _at_once(2, lambda index: login(names[index], wrong, NOW, doors[index](), client_key=UNKNOWN_CLIENT))
+    assert refused == [AuthenticationError] * 2
+    monkeypatch.undo()
+    monkeypatch.setattr(login_limits, "UNKNOWN_LOGINS_KEPT", 1)
+    with pytest.raises(AuthenticationError):
+        login("three", wrong, NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    with sessionmaker(bind=two_processes[0])() as session:
+        counters = {row.key: row.failures for row in session.scalars(select(identity_store.IdentityLoginThrottleRow))}
+    assert counters["global:login"] == 5 and len(counters) == 2  # and one of an unknown login: the last
+
+
 def test_an_attempt_does_not_wait_for_its_turn_forever_and_the_rest_of_the_erp_does_not_wait_at_all(
     two_processes, doors, monkeypatch,
 ):
@@ -272,6 +307,24 @@ def test_an_attempt_does_not_wait_for_its_turn_forever_and_the_rest_of_the_erp_d
         # Only the wait for the turn is bounded: the transaction's own limit is put back for what it does next.
         assert stuck.session.scalar(text("SELECT current_setting('lock_timeout')")) == "10s"
     assert login_with_pin(str(FITTER), FITTER_PIN, NOW, doors[1](), client_key=UNKNOWN_CLIENT).principal.actor.id == FITTER
+
+
+def test_a_burst_of_sign_ins_leaves_the_process_its_connections(two_processes, doors, monkeypatch):
+    """Fifty at once, each at an account of its own, so they do not wait for each other's turn."""
+    _postgres_only(two_processes)
+    monkeypatch.setattr(login_limits, "_SLOTS", threading.BoundedSemaphore(login_limits.SIGN_INS_AT_ONCE))
+    pool, taken, real = two_processes[0].pool, [], sign_in.record_miss
+
+    def slowly(*args, **kwargs) -> None:
+        taken.append(pool.checkedout())
+        time.sleep(0.2)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(sign_in, "record_miss", slowly)
+    refused = _at_once(50, lambda index: login(
+        f"nobody{index}", "wrong-password", NOW, doors[0](), client_key=UNKNOWN_CLIENT))
+    assert set(refused) == {AuthenticationError, SignInBusy} and refused.count(AuthenticationError) == len(taken)
+    assert max(taken) <= login_limits.SIGN_INS_AT_ONCE and pool.checkedout() == 0
 
 
 def test_a_password_change_waits_for_a_sign_in_being_settled_and_ends_its_session(two_processes, doors, monkeypatch):
