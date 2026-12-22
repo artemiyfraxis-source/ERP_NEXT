@@ -1,6 +1,7 @@
 """Second half of test_vna_bench_api.py (split for the CI shard balance, 04.12.2026); see that file for context."""
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -868,6 +869,13 @@ def test_port_adapters_are_kept_in_the_snapshot_and_take_the_matings_instead_of_
     assert [c["port_adapter"] for c in cables] == [
         dict(instrument_id=str(one), inventory_number="СИ.006", end="A"),
         dict(instrument_id=str(two), inventory_number="СИ.007", end="A")]
+    # Other lanes read these two: a reference curve is bound to `plane`, a kept calibration to `calibrated_part_hash`.
+    assert [c["plane"] for c in cables] == [
+        dict(instrument_id=str(one), inventory_number="СИ.006", end="A", series="3.5mm", body="вилка", center="штырь"),
+        dict(instrument_id=str(two), inventory_number="СИ.007", end="A", series="3.5mm", body="вилка", center="штырь")]
+    with env["sessions"]() as session:
+        snapshot = session.scalar(select(VnaSessionRow)).snapshot
+    assert re.fullmatch("[0-9a-f]{64}", snapshot["calibrated_part_hash"])
     ids = env["ids"]
     assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [1, 1, 0, 0]   # the АКМ on the plane
     measure(env, view)

@@ -65,7 +65,8 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
-from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.vna_port_adapters import (calibrated_part_hash, outer_interface, plane_record,
+                                                      port_adapter_sides, port_planes, select_port_adapters)
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import (InstrumentFile, InstrumentFileKind, bare_number_candidates,
@@ -2514,7 +2515,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             snapshot = dict(**({"stand": carried} if carried else {}), profile=profile.model_dump(mode="json"),
                             profile_kind="assembly" if assembly else "characterization" if characterization else "adapter",
                             assembly=assembly, **({"characterization": characterization} if characterization else {}), vna_model=vna_model(f"{vna.name} {vna.doc_designation or ''}") or bench.VNA_MODEL,
-                            cables=cable_view,
+                            cables=cable_view, calibrated_part_hash=calibrated_part_hash(cable_view),
                             acm=dict(id=str(acm.id), serial=acm.serial_number.strip(), inventory_number=acm.inventory_number,
                                      definition=definition),
                             kit_definitions={str(acm.id): definition},
@@ -2563,6 +2564,10 @@ def _session_cables(uow, vna_id, cable_ids, ends) -> tuple[list, list[dict]]:
         # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
         cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
                                **({"port_adapter": port_adapter} if port_adapter else {})))
+    # What the АКМ will sit on, kept with the session: other lanes compare it (a kept calibration, a reference curve).
+    planes = port_planes(cable_view, rf.get(vna_id).interfaces, lambda key: rf.get(UUID(key)))
+    for cable, plane in zip(cable_view, planes):
+        cable["plane"] = plane_record(plane)
     return permanent, cable_view
 
 
