@@ -35,7 +35,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0270_vna_control_standard"
-down_revision = "0269_qc_rejected_pieces"
+down_revision = "0272_item_corrections"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

@@ -17,7 +17,8 @@
   whose finished-goods acceptance acts don't sum to their «принято» moves less what was shipped before ERP;
   finished-goods stock lots (0233) whose «передано» differs from their transfers, KBs whose «передано из запаса»
   differs from their transfers or 'transfer' moves, transfers without their matching move, transfers over-taken by
-  shipment line lots;
+  shipment line lots; KBs whose «упаковано» / «отгружено» differ from what their shipments picked, acceptance acts
+  over-taken by shipment line lots, item corrections (0272) that differ from their 'reassign' moves;
 - the revision after is not the head of the migrations directory.
 New tables and new rows are fine.
 
@@ -31,6 +32,12 @@ New tables and new rows are fine.
 Manual and imported reserves have no cover in the trail, and covers without a lot hold none: neither is reported.
 It never changes data; fixing what it finds is a separate, owner-approved plan. Works on PostgreSQL (production) and SQLite (tests); every check reads the real
 schema first, so a snapshot can be taken at any revision.
+
+    ERP_DATABASE_URL=… python -m app.db_integrity goods
+
+`goods` names what the finished-goods counts of a snapshot only count: read-only, one Russian line per КБ whose
+«упаковано» / «отгружено» differ from its shipments, per acceptance act the shipments took more from than it holds, and
+per КБ whose item corrections differ from the goods journal; exit 1 on any finding.
 """
 
 from __future__ import annotations
@@ -93,6 +100,11 @@ _COUNT_LABELS = {
     "finished_goods_acts_mismatch":
         "КБ, где штуки актов приёмки ГП не равны ходам «принято» без отгруженного до ERP",
     "shipment_line_lots_mismatch": "строки отправок, где штуки партий ГРН не равны набранному",
+    "goods_packed_mismatch": "КБ, где «упаковано» не равно набранному в отправках (с отгруженным до ERP)",
+    "goods_sent_mismatch": "КБ, где «отгружено» не равно набранному в уехавших отправках (с отгруженным до ERP)",
+    "goods_acts_over_taken": "акты приёмки ГП, из которых отправки взяли больше, чем в акте есть",
+    "item_corrections_moves_mismatch": "КБ, где исправления позиции не равны своим ходам в журнале ГП",
+    "item_corrections_shipments_over": "исправления позиции, где штук по отправкам больше, чем исправлено",
     "stock_lots_assigned_mismatch": "партии запаса ГП, где «передано в КБ» не равно сумме их передач",
     "finished_goods_transferred_mismatch":
         "КБ, где «передано из запаса» не равно сумме передач в неё или ходам «transfer» журнала",
@@ -124,6 +136,13 @@ LINE_LOTS = "shipment_line_lots"
 # берут из передачи не больше переданного.
 STOCK_LOTS = "finished_goods_stock_lots"
 LOT_TRANSFERS = "finished_goods_lot_transfers"
+# Отправки: «упаковано» КБ = набранное во всех неотменённых, «отгружено» — в уехавших (плюс отгруженное до ERP).
+SHIPMENTS = "shipments"
+_CANCELLED = "Отменена"
+_GONE = ("Отгружена", "Закрыта")
+# Исправление позиции (0272): штуки акта ушли на другую КБ; у обеих — ходы 'reassign', у новой КБ свой акт.
+CORRECTIONS = "finished_goods_item_corrections"
+CORRECTION_SHIPMENTS = "finished_goods_item_correction_shipments"
 _SUM_LABELS = {
     "stock_total": "сумма остатков по партиям (ПРИХОД − СПИСАНО)",
     "reserved_total": "сумма РЕЗЕРВА по партиям",
@@ -241,7 +260,11 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
     if schema.has(GOODS, "id", "before_erp") and schema.has(GOOD_MOVES, "finished_good_id", "kind", "quantity") \
             and schema.has(GOOD_ACTS, "finished_good_id", "quantity"):
         # Акты приёмки ГП (0128): Σ штук актов КБ = Σ ходов «принято» без отгруженного до ERP (у него актов нет).
-        acts = f"COALESCE((SELECT sum(a.{q('quantity')}) FROM {q(GOOD_ACTS)} a WHERE a.{q('finished_good_id')} = g.{q('id')}), 0)"
+        # Акт исправления позиции (0272) стоит на своём ходе 'reassign', а не на «принято»: в сумму не идёт.
+        corrected = (f" AND NOT EXISTS (SELECT 1 FROM {q(GOOD_MOVES)} r WHERE r.{q('id')} = a.{q('move_id')}"
+                     f" AND r.{q('kind')} = 'reassign')" if schema.has(GOOD_ACTS, "move_id") and schema.has(GOOD_MOVES, "id") else "")
+        acts = (f"COALESCE((SELECT sum(a.{q('quantity')}) FROM {q(GOOD_ACTS)} a WHERE a.{q('finished_good_id')} = g.{q('id')}"
+                f"{corrected}), 0)")
         accepted = (
             f"COALESCE((SELECT sum(m.{q('quantity')}) FROM {q(GOOD_MOVES)} m WHERE m.{q('finished_good_id')} = g.{q('id')}"
             f" AND m.{q('kind')} = 'accept'), 0)"
@@ -304,10 +327,13 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
             f" WHERE w.{q('id')} = p.{q('return_id')} AND w.{q('kind')} = 'return'))"
         ))
 
-    if schema.has(MISRECEIPTS, "act_id", "finished_good_id", "undone_at") and schema.has(
-            GOOD_ACTS, "id", "finished_good_id", "quantity", "created_at", "grn") and schema.has(
-            GOOD_MOVES, "finished_good_id", "from_state", "to_state", "quantity", "occurred_at"):
-        counts["misreceipt_undone_net_mismatch"] = _misreceipt_undone_mismatch(connection, q)
+    balances = _act_balances(connection, schema)
+    if schema.has(MISRECEIPTS, "act_id", "finished_good_id", "undone_at") and balances is not None:
+        counts["misreceipt_undone_net_mismatch"] = _misreceipt_undone_mismatch(connection, q, balances)
+    for key, rows in _goods_findings(connection, schema, balances).items():
+        counts[key] = len(rows)
+        if rows:
+            details[key] = rows[:_NAMED]
 
     catalogs = {"ob": "equipment_machines", "ob_measuring": "equipment_measuring_units",
                 "ob_support": "equipment_support_units", "ob_applicators": "equipment_applicators",
@@ -347,13 +373,20 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
     return counts, sums, details
 
 
-def _rolled_back(acts: list[tuple[Any, Any, Decimal]], rollbacks: list[tuple[Any, Decimal]]) -> dict[Any, Decimal]:
-    """Штук каждого акта КБ, снятых откатами «принято → в производстве»: откат снимает с самого нового акта, принятого к
-    его моменту, остаток — с предыдущего (копия `shipping.domain.roll_back_acts`; модуль не тянет код приложения).
-    `acts` — (id, когда, штук) в порядке создания; `rollbacks` — (когда, штук)."""
+def _rolled_back(acts: list[tuple[Any, Any, Decimal]], rollbacks: list[tuple[Any, Decimal]],
+                 corrected: list[tuple[Any, Any, Decimal]] = ()) -> dict[Any, Decimal]:
+    """Штук каждого акта КБ, снятых откатами «принято → в производстве» и исправлениями позиции (0272): откат снимает с
+    самого нового акта, принятого к его моменту, остаток — с предыдущего, исправление — со своего акта (копия
+    `shipping.domain.roll_back_acts`; модуль не тянет код приложения). `acts` — (id, когда, штук) в порядке создания;
+    `rollbacks` — (когда, штук); `corrected` — (когда, акт, штук, при отмене с минусом)."""
     taken = {act_id: Decimal(0) for act_id, _, _ in acts}
-    for when, quantity in sorted(rollbacks, key=lambda item: item[0]):
-        left = Decimal(quantity)
+    events = sorted([*((when, 0, act_id, Decimal(quantity)) for when, act_id, quantity in corrected if act_id in taken),
+                     *((when, 1, None, Decimal(quantity)) for when, quantity in rollbacks)], key=lambda item: (item[0], item[1]))
+    for when, _, own, quantity in events:
+        if own is not None:
+            taken[own] += quantity
+            continue
+        left = quantity
         for act_id, created, act_quantity in reversed([act for act in acts if act[1] <= when]):
             take = min(left, Decimal(act_quantity) - taken[act_id])
             if take > 0:
@@ -364,31 +397,156 @@ def _rolled_back(acts: list[tuple[Any, Any, Decimal]], rollbacks: list[tuple[Any
     return taken
 
 
-def _misreceipt_undone_mismatch(connection: Connection, q) -> int:
-    """Переводы в ГП (0259), где «отменён» не равно «штук акта на складе 0» (акт за вычетом откатов)."""
-    heads = connection.execute(text(
-        f"SELECT {q('act_id')}, {q('finished_good_id')}, {q('undone_at')} FROM {q(MISRECEIPTS)}")).all()
-    if not heads:
-        return 0
-    # Raw driver values bind back as they came (SQLite keeps UUIDs as hex text, PostgreSQL as uuid); str() only keys.
-    goods = {str(good): good for _, good, _ in heads}
+@dataclass(frozen=True)
+class _ActBalance:
+    good: str
+    grn: str
+    net: Decimal
+
+
+def _act_balances(connection: Connection, schema: _Schema) -> dict[str, _ActBalance] | None:
+    """Акт приёмки ГП → сколько в нём осталось (за вычетом откатов и исправлений позиции); None — актов в схеме нет."""
+    if not (schema.has(GOOD_ACTS, "id", "finished_good_id", "quantity", "created_at", "grn") and schema.has(
+            GOOD_MOVES, "finished_good_id", "kind", "from_state", "to_state", "quantity", "occurred_at")):
+        return None
+    q = schema.q
     acts: dict[str, list[tuple[Any, Any, Decimal]]] = {}
+    grns: dict[str, str] = {}
+    for act_id, good, created, quantity, grn in connection.execute(text(
+            f"SELECT {q('id')}, {q('finished_good_id')}, {q('created_at')}, {q('quantity')}, {q('grn')} FROM {q(GOOD_ACTS)}"
+            f" ORDER BY {q('created_at')}, {q('grn')}")):
+        acts.setdefault(str(good), []).append((str(act_id), created, Decimal(quantity)))
+        grns[str(act_id)] = grn
     rollbacks: dict[str, list[tuple[Any, Decimal]]] = {}
-    for key, good in goods.items():
-        acts[key] = [(str(act_id), created, Decimal(quantity)) for act_id, created, quantity in connection.execute(text(
-            f"SELECT {q('id')}, {q('created_at')}, {q('quantity')} FROM {q(GOOD_ACTS)} WHERE {q('finished_good_id')} = :good"
-            f" ORDER BY {q('created_at')}, {q('grn')}"), {"good": good}).all()]
-        rollbacks[key] = [(when, Decimal(quantity)) for when, quantity in connection.execute(text(
-            f"SELECT {q('occurred_at')}, {q('quantity')} FROM {q(GOOD_MOVES)} WHERE {q('finished_good_id')} = :good"
-            f" AND {q('from_state')} = 'accepted' AND {q('to_state')} = 'production'"), {"good": good}).all()]
-    taken = {key: _rolled_back(acts[key], rollbacks[key]) for key in goods}
+    for good, when, quantity in connection.execute(text(
+            f"SELECT {q('finished_good_id')}, {q('occurred_at')}, {q('quantity')} FROM {q(GOOD_MOVES)}"
+            f" WHERE {q('kind')} = 'correction' AND {q('from_state')} = 'accepted' AND {q('to_state')} = 'production'")):
+        rollbacks.setdefault(str(good), []).append((when, Decimal(quantity)))
+    corrected: list[tuple[Any, Any, Decimal]] = []
+    if schema.has(CORRECTIONS, "from_act_id", "to_act_id", "quantity", "created_at", "undone_at"):
+        for from_act, to_act, quantity, created, undone in connection.execute(text(
+                f"SELECT {q('from_act_id')}, {q('to_act_id')}, {q('quantity')}, {q('created_at')}, {q('undone_at')}"
+                f" FROM {q(CORRECTIONS)}")):
+            corrected.append((created, str(from_act), Decimal(quantity)))
+            if undone is not None:
+                corrected += [(undone, str(from_act), -Decimal(quantity)), (undone, str(to_act), Decimal(quantity))]
+    found = {}
+    for good, items in acts.items():
+        taken = _rolled_back(items, rollbacks.get(good, []), corrected)
+        for act_id, _, quantity in items:
+            found[act_id] = _ActBalance(good, grns[act_id], quantity - taken[act_id])
+    return found
+
+
+def _misreceipt_undone_mismatch(connection: Connection, q, balances: dict[str, _ActBalance]) -> int:
+    """Переводы в ГП (0259), где «отменён» не равно «штук акта на складе 0» (акт за вычетом откатов)."""
     bad = 0
-    for act_id, good, undone_at in heads:
-        quantity = next((amount for found, _, amount in acts[str(good)] if found == str(act_id)), None)
-        net = None if quantity is None else quantity - taken[str(good)].get(str(act_id), Decimal(0))
-        if net is None or (undone_at is not None) != (abs(net) <= Decimal(_EPS)):
+    for act_id, undone_at in connection.execute(text(f"SELECT {q('act_id')}, {q('undone_at')} FROM {q(MISRECEIPTS)}")):
+        balance = balances.get(str(act_id))
+        if balance is None or (undone_at is not None) != (abs(balance.net) <= Decimal(_EPS)):
             bad += 1
     return bad
+
+
+# How many rows of one kind a snapshot names in its details.
+_NAMED = 50
+
+
+def _goods_findings(connection: Connection, schema: _Schema, balances: dict[str, _ActBalance] | None) -> dict[str, list[dict[str, Any]]]:
+    """Готовая продукция против отправок, актов и исправлений: вид расхождения → строки с числами. Проверки, которым в
+    схеме этой ревизии нет колонок, пропускаются (вида в ответе нет)."""
+    q = schema.q
+    found: dict[str, list[dict[str, Any]]] = {}
+    if not schema.has(GOODS, "id", "project", "item_index", "shipped", "sent", "before_erp"):
+        return found
+    names = {str(good): (project, item) for good, project, item in connection.execute(text(
+        f"SELECT {q('id')}, {q('project')}, {q('item_index')} FROM {q(GOODS)}"))}
+
+    def row(good: Any, **values: Any) -> dict[str, Any]:
+        project, item = names.get(str(good), ("", ""))
+        return {"project": project, "item": item, **{key: _decimal(value) if isinstance(value, Decimal) else value
+                                                     for key, value in values.items()}}
+
+    if schema.has(SHIPMENT_LINES, "finished_good_id", "shipment_id", "picked") and schema.has(SHIPMENTS, "id", "status"):
+        gone = ", ".join(f"'{status}'" for status in _GONE)
+        picked = {str(good): (Decimal(str(live or 0)), Decimal(str(left or 0))) for good, live, left in connection.execute(text(
+            f"SELECT l.{q('finished_good_id')}, sum(CASE WHEN s.{q('status')} <> '{_CANCELLED}' THEN l.{q('picked')} ELSE 0 END),"
+            f" sum(CASE WHEN s.{q('status')} IN ({gone}) THEN l.{q('picked')} ELSE 0 END)"
+            f" FROM {q(SHIPMENT_LINES)} l JOIN {q(SHIPMENTS)} s ON s.{q('id')} = l.{q('shipment_id')}"
+            f" GROUP BY l.{q('finished_good_id')}"))}
+        found["goods_packed_mismatch"], found["goods_sent_mismatch"] = [], []
+        for good, packed, sent, before in connection.execute(text(
+                f"SELECT {q('id')}, {q('shipped')}, {q('sent')}, {q('before_erp')} FROM {q(GOODS)}"
+                f" ORDER BY {q('project')}, {q('item_index')}")):
+            live, left = picked.get(str(good), (Decimal(0), Decimal(0)))
+            for key, counted, lines in (("goods_packed_mismatch", packed, live), ("goods_sent_mismatch", sent, left)):
+                counted, before_erp = Decimal(str(counted)), Decimal(str(before))
+                if abs(counted - before_erp - lines) > Decimal(_EPS):
+                    found[key].append(row(good, counted=counted, before_erp=before_erp, in_shipments=lines))
+    if balances is not None and schema.has(LINE_LOTS, "act_id", "quantity"):
+        found["goods_acts_over_taken"] = []
+        for act_id, total in connection.execute(text(
+                f"SELECT {q('act_id')}, sum({q('quantity')}) FROM {q(LINE_LOTS)} WHERE {q('act_id')} IS NOT NULL"
+                f" GROUP BY {q('act_id')}")):
+            balance = balances.get(str(act_id))
+            if balance is not None and Decimal(str(total)) - balance.net > Decimal(_EPS):
+                found["goods_acts_over_taken"].append(row(
+                    balance.good, grn=balance.grn, in_act=balance.net, in_shipments=Decimal(str(total))))
+    if schema.has(CORRECTIONS, "from_good_id", "to_good_id", "quantity", "undone_at") and schema.has(
+            GOOD_MOVES, "finished_good_id", "kind", "from_state", "to_state", "quantity"):
+        standing: dict[str, Decimal] = {}
+        for source, target, quantity in connection.execute(text(
+                f"SELECT {q('from_good_id')}, {q('to_good_id')}, {q('quantity')} FROM {q(CORRECTIONS)}"
+                f" WHERE {q('undone_at')} IS NULL")):
+            standing[str(source)] = standing.get(str(source), Decimal(0)) - Decimal(str(quantity))
+            standing[str(target)] = standing.get(str(target), Decimal(0)) + Decimal(str(quantity))
+        journal: dict[str, Decimal] = {}
+        for good, came, left in connection.execute(text(
+                f"SELECT {q('finished_good_id')}, sum(CASE WHEN {q('from_state')} = 'production' THEN {q('quantity')} ELSE 0 END),"
+                f" sum(CASE WHEN {q('to_state')} = 'production' THEN {q('quantity')} ELSE 0 END) FROM {q(GOOD_MOVES)}"
+                f" WHERE {q('kind')} = 'reassign' GROUP BY {q('finished_good_id')}")):
+            journal[str(good)] = Decimal(str(came or 0)) - Decimal(str(left or 0))
+        found["item_corrections_moves_mismatch"] = [
+            row(good, corrected=standing.get(good, Decimal(0)), in_journal=journal.get(good, Decimal(0)))
+            for good in sorted(standing.keys() | journal.keys())
+            if abs(standing.get(good, Decimal(0)) - journal.get(good, Decimal(0))) > Decimal(_EPS)]
+        if schema.has(CORRECTION_SHIPMENTS, "correction_id", "quantity"):
+            found["item_corrections_shipments_over"] = [
+                row(good, corrected=Decimal(str(quantity)), in_shipments=Decimal(str(total)))
+                for good, quantity, total in connection.execute(text(
+                    f"SELECT c.{q('from_good_id')}, c.{q('quantity')}, sum(s.{q('quantity')}) FROM {q(CORRECTIONS)} c"
+                    f" JOIN {q(CORRECTION_SHIPMENTS)} s ON s.{q('correction_id')} = c.{q('id')}"
+                    f" GROUP BY c.{q('id')}, c.{q('from_good_id')}, c.{q('quantity')}"
+                    f" HAVING sum(s.{q('quantity')}) > c.{q('quantity')} + {_EPS}"))]
+    return found
+
+
+def goods_report(engine: Engine) -> dict[str, list[dict[str, Any]]]:
+    """Read-only: which КБ and acts the finished-goods counts of a snapshot are about."""
+    with engine.connect() as connection:
+        schema = _Schema(connection)
+        return _goods_findings(connection, schema, _act_balances(connection, schema))
+
+
+def goods_lines(report: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """The goods report in Russian, one line per finding."""
+    words = {
+        "goods_packed_mismatch": lambda item: (
+            f"{item['project']} {item['item']}: «упаковано» {item['counted']} (из них до ERP {item['before_erp']}), а в "
+            f"отправках набрано {item['in_shipments']}."),
+        "goods_sent_mismatch": lambda item: (
+            f"{item['project']} {item['item']}: «отгружено» {item['counted']} (из них до ERP {item['before_erp']}), а в "
+            f"уехавших отправках {item['in_shipments']}."),
+        "goods_acts_over_taken": lambda item: (
+            f"{item['project']} {item['item']}: из акта {item['grn']} отправки взяли {item['in_shipments']}, а в нём "
+            f"{item['in_act']}."),
+        "item_corrections_moves_mismatch": lambda item: (
+            f"{item['project']} {item['item']}: по исправлениям позиции {item['corrected']}, а в журнале ГП "
+            f"{item['in_journal']}."),
+        "item_corrections_shipments_over": lambda item: (
+            f"{item['project']} {item['item']}: исправлено {item['corrected']}, а по отправкам {item['in_shipments']}."),
+    }
+    return [words[key](item) for key in words for item in report.get(key, [])]
 
 
 def _has_lot_key(schema: _Schema) -> bool:
@@ -791,7 +949,26 @@ def main(argv: list[str] | None = None) -> int:
     comp.add_argument("--migrations-dir", default=str(DEFAULT_MIGRATIONS_DIR))
     reco = commands.add_parser("reconcile", help="read-only report of «Со склада» reserves; exit 1 on any finding")
     reco.add_argument("--database-url", default=os.getenv("ERP_DATABASE_URL", ""))
+    good = commands.add_parser("goods", help="read-only report of finished goods against shipments and acts; exit 1 on any finding")
+    good.add_argument("--database-url", default=os.getenv("ERP_DATABASE_URL", ""))
     args = parser.parse_args(argv)
+
+    if args.command == "goods":
+        if not args.database_url:
+            print("Задайте ERP_DATABASE_URL (или --database-url).", file=sys.stderr)
+            return 2
+        engine = create_engine(args.database_url)
+        try:
+            findings = goods_lines(goods_report(engine))
+        finally:
+            engine.dispose()
+        for line in findings:
+            print(line)
+        if findings:
+            return 1
+        print("Готовая продукция сходится: «упаковано» и «отгружено» равны набранному в отправках, из актов взято не больше, "
+              "чем в них есть, исправления позиции равны своим ходам.")
+        return 0
 
     if args.command == "reconcile":
         if not args.database_url:

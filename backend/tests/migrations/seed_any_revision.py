@@ -351,6 +351,9 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
     **{("fulfillment_requests", name): None
        for name in ("remainder_closed_kb", "remainder_closed_by", "remainder_closed_at", "remainder_closed_reason")},
     ("finished_goods", "before_erp"): Decimal(0),
+    # Seeded shipment lines pick nothing (below), so a КБ has nothing packed or sent: both equal Σ picked (0272 checks).
+    ("finished_goods", "shipped"): Decimal(0),
+    ("finished_goods", "sent"): Decimal(0),
     # Nothing is transferred from the (empty) no-order stock into a КБ: «передано» = Σ transfers = 0 (0233).
     ("finished_goods", "transferred"): Decimal(0),
     # Σ партий ГРН строки отправки = её набранному (0173): column-by-column fill can't line a lot up with its line, so
@@ -601,7 +604,10 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0,
               # A move to finished goods: Σ lot pieces = the act's pieces, each lot line a 'writeoff' (and, once undone,
               # a 'return') of the journal, «отменён» = the act's net 0 (0259_misreceipt_to_finished); empty is valid.
-              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0}
+              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0,
+              # An item correction needs two КБ, their two acts and 'reassign' moves for the same pieces (0272); empty is
+              # valid.
+              "finished_goods_item_corrections": 0, "finished_goods_item_correction_shipments": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({
     "warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings", "techcard_partner_feed_state",
