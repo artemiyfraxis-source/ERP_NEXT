@@ -331,6 +331,15 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     return result;
   }
 
+  /** Засев уточнён уже под открытым черновиком (форма выданной карты подобрана по её сборке): к нему вернёт «Отбросить», черновик остаётся как есть.
+   *  false — черновика больше нет (отброшен, собран на другом устройстве): форму открывают заново. */
+  function reseed(seed: T): boolean {
+    const state = known.current;
+    if (state.key !== key || !state.rev) return false;
+    state.seed = seed;
+    return true;
+  }
+
   function reconcile(target: Target, epoch: number) {
     const api = live.current.server;
     if (!api) return;
@@ -525,7 +534,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   }
   /** Ждёт ли форма выбора по отложенному черновику (пока ждёт — ничего не сохраняется). */
   const holding = () => known.current.held;
-  return { open, clear, discard, bind, status, restored, touched, kept, reopenKept, startOver, dropKeptCopies, holding };
+  return { open, reseed, clear, discard, bind, status, restored, touched, kept, reopenKept, startOver, dropKeptCopies, holding };
 }
 
 /** Строка у кнопки «Создать»: восстановленный черновик с «Отбросить» и состояние автосохранения. */

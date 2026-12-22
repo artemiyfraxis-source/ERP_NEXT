@@ -10,6 +10,9 @@ import {
 } from "./tcGenLogic";
 import { MARK_KIND_TP80E, newMarkRow } from "./tcGenMarks";
 
+// Работа этих проверок задана числом форм и построений, а не временем: на занятой машине они дольше, но не краснеют.
+vi.setConfig({ testTimeout: 300_000 });
+
 /*
  * Выданная ЭТК без снимка формы открывается той же картой — или называет, чего не прочла (22.12). Сборка для каждого случая строится нынешним
  * генератором и приводится к виду, какой хранят старые карты: без ключей операций, вкладки, распиновки, с прежними записями. Данные выдуманы.
@@ -67,6 +70,14 @@ function sameCard(D: GenData, config: Row) {
   expect(wires(back.again)).toEqual(wires(config));
   return back;
 }
+
+/** Поля сборки — путями, и сборка, где одно из них изменено. */
+type Path = Array<string | number>;
+const isObject = (value: unknown): value is Row => !!value && typeof value === "object";
+const leaves = (value: unknown, path: Path = []): Path[] => (isObject(value) ? Object.entries(value).flatMap(([key, x]) => leaves(x, [...path, Array.isArray(value) ? Number(key) : key])) : [path]);
+const inPlace = (value: unknown, [key, ...rest]: Path, next: (was: unknown) => unknown): unknown => (key === undefined ? next(value)
+  : Array.isArray(value) ? value.map((x, i) => (i === key ? inPlace(x, rest, next) : x)) : { ...(value as Row), [key]: inPlace((value as Row)[key], rest, next) });
+const other = (was: unknown) => (typeof was === "boolean" ? !was : typeof was === "number" ? was + 1 : was !== "" && Number.isFinite(Number(was)) ? String(Number(was) + 1) : `${was}Ы`);
 
 const TWO = data([RED, BLACK, HUB, PLUG, PIN, SOCKET]);
 const twoWires = (patch: Partial<GenState> = {}) => form(TWO, "inter", [{ compId: "red", length: 200 }, { compId: "black", length: 200 }],
@@ -153,7 +164,7 @@ describe("strips", () => {
     const now = { ...D, cableRecords: [{ mark: "CU-4G", cores: 4, colors: [], screen: "", kind: "multi" as const }] };
     const back = open(now, config);
     expect(back.lost).toEqual([
-      "кабель 1 «CU-4G»: в карте — одним проводом, по справочнику жил 4 — проверьте жилы, разделку оболочки и жил",
+      "кабель 1 «CU-4G» по карте — один провод, по справочнику в нём 4 жилы; проверьте разделку оболочки и жил",
       "операция «CUT_WIRE+2strip»: карта операции «CUT_WIRE+2strip» → «CUT_COAX+2strip», зачистка А 5 → 20 мм, зачистка В 5 → 20 мм",
       "лишняя операция «STRIP_WIRE» (А1)", "лишняя операция «STRIP_WIRE» (В1)",
     ]);
@@ -165,7 +176,7 @@ describe("strips", () => {
     expect(op(config, "cutWire").strip).toMatchObject({ a: true, lenA: "3.2" });
     const strip = (lenA: string) => ({ ...config, ops: ops(config).map((item) => (item.opKey === "cutWire" ? { ...item, strip: { ...(item.strip as Row), lenA } } : item)) });
     const back = open(TWO, strip("3,5"));
-    expect(back.lost).toEqual(["откуда зачистка 3,5 мм у конца А1: в БД.ТЕР у «КТ-01» — 3,2 мм (в форме оставлена из карты)"]);
+    expect(back.lost).toEqual(["зачистка у конца А1 — 3,5 мм по карте, в БД.ТЕР у «КТ-01» — 3,2 мм; в форме оставлено по карте"]);
     expect(op(back.again, "cutWire").strip).toMatchObject({ lenA: "3,5" });
     const same = open(TWO, strip("3,2"));
     expect([same.lost, same.S.endpoints[0].stripLen]).toEqual([[], undefined]);
@@ -175,7 +186,7 @@ describe("strips", () => {
     const config = issued(TWO, twoWires());
     const old = { ...config, strip: { a: false, b: true, lenA: "", lenB: "3.2" } };
     const back = open(TWO, old);
-    expect(back.lost).toEqual(["конец В1: в карте отмечено «Без зачистки (OTP)», а резка его не зачищает — в форме отметки нет, операции те же"]);
+    expect(back.lost).toEqual(["у конца В1 в карте отмечено «Без зачистки (OTP)», но резка его не зачищает; в форме отметки нет, операции те же"]);
     expect(work(back.again)).toEqual(work(config));
     // Резка такой конец зачищает — отметка на месте, даже если в сборке она не записана.
     const now = issued(TWO, form(TWO, "inter", [{ compId: "red", length: 200 }], [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "plug", termId: "sock", otp: true }]));
@@ -205,7 +216,7 @@ describe("cables and ends", () => {
       ops: ops(right).map((item) => (Array.isArray(item.wires) ? { ...item, wires: [lugRow, ...(item.wires as Row[])], ...(item.wireSources ? { wireSources: ["", ...(item.wireSources as string[])] } : {}),
         ...(item.pins ? { pins: ["", ...(item.pins as string[])] } : {}) } : item)) };
     const back = open(D, wrong);
-    expect(back.lost).toEqual(["кабель 1 «НКИ 1,5-4» — наконечник конца В1: в «Кабели» не возвращён"]);
+    expect(back.lost).toEqual(["кабель 1 «НКИ 1,5-4» по карте — наконечник конца В1; в «Кабелях» формы его нет"]);
     expect(back.S.wires.map((w) => w.compId)).toEqual(["red", "black"]);
     expect(back.S.endpoints[1]).toMatchObject({ side: "B", termId: "lug" });
     expect(work(back.again)).toEqual(work(right));
@@ -220,7 +231,7 @@ describe("cables and ends", () => {
     expect(S.endpoints.map((ep) => ep.wireIdxs)).toEqual([[0, 1], [2, 3], [0, 2], [1, 3]]);
     // Два одинаковых разъёма на стороне А: откуда провод, сборка не различает — это названо.
     const back = open(D, without(issued(D, form(D, "complex", four, ends({ connId: "hub", termId: "pin" }))), "pinout", "connections"));
-    expect(back.lost).toEqual(["провода «МГТФ 0,2 красный» 105 мм, 4 шт: какой из них между какими концами, в сборке не записано — разложены по порядку"]);
+    expect(back.lost).toEqual(["провода «МГТФ 0,2 красный» 105 мм, 4 шт: какой между какими концами, в карте не записано; в форме — по порядку"]);
   });
 
   it("contacts of the operations, when the pinout itself was not saved yet: «1-4» and lists; names of contacts are not numbers", () => {
@@ -232,7 +243,7 @@ describe("cables and ends", () => {
     const back = open(D, pinned("1-4"));
     expect(back.lost).toEqual([]);
     expect(back.S.endpoints.map((ep) => ep.pins)).toEqual([{ 0: "1, 2, 3, 4" }, { 0: "4, 3, 2, 1" }]);
-    expect(open(D, pinned("V, GND")).lost[0]).toBe("контакты «V, GND» конца А1 — не номера, в распиновку не вошли");
+    expect(open(D, pinned("V, GND")).lost[0]).toBe("контакты «V, GND» конца А1 — не номера, в распиновке формы их нет");
   });
 
   it("the technologist's «распиновка проверена» stays with the same pinout", () => {
@@ -247,7 +258,7 @@ describe("cables and ends", () => {
   it("a length no card is built with is named, not cut down", () => {
     const config = issued(TWO, form(TWO, "inter", [{ compId: "red", length: 200000 }], [{ side: "A", connId: "hub", termId: "pin" }]));
     const back = open(TWO, config);
-    expect(back.lost).toEqual(["кабель 1 «МГТФ 0,2 красный»: длина 200005 мм больше 50000 — с ней карта не соберётся, проверьте по чертежу"]);
+    expect(back.lost).toEqual(["кабель 1 «МГТФ 0,2 красный» — 200005 мм по карте, а больше 50000 мм генератор не принимает"]);
     expect(wires(back.again)[0].length).toBe(200005);
   });
 });
@@ -273,7 +284,7 @@ describe("tubes, sleeves, splices, marks", () => {
     const D = data([CABLE, HUB, PLUG, PIN, SOCKET, TUBE]);
     const S = (qty: number) => form(D, "complex", [{ compId: "cab", length: 300 }, { compId: "cab", length: 200, qty, jacketShrink: { A: true, B: false, mat: "", len: "" } }], [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "plug", termId: "sock" }]);
     expect(sameCard(D, issued(D, S(2))).S.wires.map((w) => !!w.jacketShrink?.A)).toEqual([false, true]);
-    expect(open(D, issued(D, S(1))).lost).toEqual(["трубка на срезе оболочки А: 1 из 2 — у каких кабелей, в сборке не записано"]);
+    expect(open(D, issued(D, S(1))).lost).toEqual(["трубка на срезе оболочки А — на 1 из 2 кабелей; на каких, в карте не записано"]);
   });
 
   it("pieces of one tube for the jackets and for the cups: a connector's cups are one length, so there is only one way", () => {
@@ -291,7 +302,7 @@ describe("tubes, sleeves, splices, marks", () => {
     const { S: known } = sameCard(D, issued(D, S(3, "8", "10")));
     expect(known.endpoints.map((ep) => ep.tutLen)).toEqual(["8", "10"]);
     const back = open(D, issued(D, S(2, "8", "10")));
-    expect(back.lost).toEqual(["ТУТ на чашки концов А1, В1 (2×8 мм, 2×10 мм): какой конец с какой трубкой, в сборке не записано — проверьте у разъёмов"]);
+    expect(back.lost).toEqual(["ТУТ на чашки концов А1, В1 — 2×8 мм, 2×10 мм; у какого конца какая, в карте не записано"]);
     // Без трубок у одного разъёма — тоже известно по числу.
     const one = issued(D, { ...S(3, "8", ""), endpoints: S(3, "8", "").endpoints.map((ep, i) => (i ? { ...ep, tutOff: true } : ep)) });
     expect(sameCard(D, one).S.endpoints.map((ep) => !!ep.tutOff)).toEqual([false, true]);
@@ -325,13 +336,13 @@ describe("tubes, sleeves, splices, marks", () => {
     const pair = without(issued(D, S(6, [{ id: "s1", name: "Т1", ends: at(1, 2, 3) }, { id: "s2", name: "Т2", ends: at(4, 5) }])), "pinout");
     expect(op(pair, "splice").label).toContain("Сростки Т1, Т2");
     const two = open(D, pair);
-    expect(two.lost).toEqual(["сростки Т1, Т2: какие провода сходятся в каждом, в сборке не записано — число и размеры есть, схемы нет", "схема ПФ"]);
+    expect(two.lost).toEqual(["какие провода сходятся в сростках Т1, Т2, в карте не записано; число и размеры есть, схемы нет", "схема ПФ — не как в карте"]);
     expect(two.S.spl).toMatchObject({ enabled: true, count: "2", wires: "3, 2", tut: "20" });
     // Простая сборка названий операций не хранит — и размера сростка тоже.
     const plain = without(issued(D, S(4, [{ id: "s1", ends: at(1, 2, 3) }], false)), "pinout");
     expect(op(plain, "splice").label).toBeUndefined();
     const back = open(D, plain);
-    expect(back.lost).toEqual(["сросток: сколько в нём проводов, в сборке не записано — в форме сведены все свободные концы (3)"]);
+    expect(back.lost).toEqual(["сколько проводов в сростке, в карте не записано; в форме сведены все свободные концы — 3"]);
     expect(work(back.again)).toEqual(work(plain));
   });
 
@@ -359,33 +370,79 @@ describe("tubes, sleeves, splices, marks", () => {
   });
 
   const MARKED = data([RED, XT, XT9, TUBE]);
-  const marked = (D: GenData) => form(D, "complex", [{ compId: "red", length: 300 }], [{ side: "A", connId: "xt", tutLen: "8" }, { side: "B", connId: "xt9", tutLen: "8" }],
-    { mark: true, markRows: Array.from({ length: 10 }, (_, i) => newMarkRow({ target: "", text: `М${i + 1}`, material: MARK_KIND_TP80E, place: "free", where: `место ${i + 1}`, qty: "1" })) });
+  const marked = (D: GenData, count = 10) => form(D, "complex", [{ compId: "red", length: 300 }], [{ side: "A", connId: "xt", tutLen: "8" }, { side: "B", connId: "xt9", tutLen: "8" }],
+    { mark: true, markRows: Array.from({ length: count }, (_, i) => newMarkRow({ target: "", text: `М${i + 1}`, material: MARK_KIND_TP80E, place: "free", where: `место ${i + 1}`, qty: "1" })) });
+
+  const RENAMED = { ...MARKED, markMats: [{ name: "ТТК 6/2 белая", group: "ТТК", unit: "м" }] };
 
   it("marks are never given up for a closer look: a tube the reference now calls otherwise is one line", () => {
     const config = issued(MARKED, marked(MARKED));
-    const now = { ...MARKED, markMats: [{ name: "ТТК 6/2 белая", group: "ТТК", unit: "м" }] };
-    const back = open(now, config);
+    const back = open(RENAMED, config);
     expect(back.S.markRows.map((row) => row.text)).toEqual(Array.from({ length: 10 }, (_, i) => `М${i + 1}`));
     expect(back.lost).toEqual(["материал «Трубка термоусаживаемая маркировочная Ø 6 мм» теперь — «ТТК 6/2 белая»"]);
     expect(work(back.again)).toEqual(work(config));
   });
 
+  /** Карта до 10.12: метки надевала «Надеть трубки» — одна операция на трубки и метки, своей у меток не было. */
+  const together = (config: Row): Row => {
+    const on = op(config, "onMark"), worn = op(config, "insSleeves"), at = ops(config).indexOf(on) + 1, route = config.route as Row;
+    const texts = (on.marks as Row[]).map((mark) => `маркировка «${mark.text}»`);
+    return { ...config, route: { ...route, blocks: (route.blocks as Row[]).map((block) => ({ ...block, ops: (block.ops as number[]).filter((n) => n !== at).map((n) => (n > at ? n - 1 : n)) })) },
+      ops: ops(config).filter((item) => item !== on).map((item) => (item === worn ? { ...item, label: String(item.label).replace("Надеть трубки: ", `Надеть трубки: ${texts.join("; ")}; `), tutCount: Number(item.tutCount) + texts.length,
+        shrinkMaterials: [...(on.shrinkMaterials as Row[]), ...(item.shrinkMaterials as Row[])] } : item)) };
+  };
+  const TRUNK = { ...MARKED, components: [...MARKED.components, WIDE] };
+  const trunk = (D: GenData, count = 10) => together(issued(D, { ...marked(D, count), hs: { enabled: true, manual: true, rows: [{ compId: "wide", len: "50", cnt: "1", auto: false }] } }));
+  const sleeves = (config: Row, patch: (item: Row) => Row) => ({ ...config, ops: ops(config).map((item) => (item.opKey === "insSleeves" ? { ...item, ...patch(item) } : item)) });
+  const MOVED = "метки теперь надевает своя операция «Надеть метки», а не «Надеть трубки»";
+  const parted = (lost: string[]) => lost.find((line) => line.startsWith(MOVED));
+
   it("marks once put on together with the trunk tubes: the operation they became is named, nothing else", () => {
-    const S = { ...marked(MARKED), hs: { enabled: true, manual: true, rows: [{ compId: "tube", len: "50", cnt: "1", auto: false }] } };
-    const config = issued(MARKED, S), on = op(config, "onMark");
-    // До 10.12 метки надевала «Надеть трубки»: одна операция на трубки и метки, своей у меток не было.
-    const texts = (on.marks as Row[]).map((mark) => `маркировка «${mark.text}»`), at = ops(config).indexOf(on) + 1, route = config.route as Row;
-    const old = { ...config, route: { ...route, blocks: (route.blocks as Row[]).map((block) => ({ ...block, ops: (block.ops as number[]).filter((n) => n !== at).map((n) => (n > at ? n - 1 : n)) })) },
-      ops: ops(config).filter((item) => item !== on).map((item) => (item.opKey === "insSleeves"
-        ? { ...item, label: String(item.label).replace("Надеть трубки: ", `Надеть трубки: ${texts.join("; ")}; `), tutCount: Number(item.tutCount) + 10 } : item)) };
-    const { lost, again } = open(MARKED, old);
-    expect(lost).toHaveLength(1);
-    expect(lost[0]).toMatch(/^операция «Надеть трубки: маркировка «М1».* теперь — «Надеть трубки: ТУТ 3\/1,5мм на жгут — 1 шт» и «Надеть метки — «М1».*»$/);
+    const old = trunk(TRUNK), { lost, again } = open(TRUNK, old);
+    expect(lost).toEqual([MOVED]);
     expect(op(again, "onMark").tutCount).toBe(10);
-    // Метка, которой в печати карты нет, форма не вернёт — «теперь» её не прячет.
-    const more = { ...old, ops: ops(old).map((item) => (item.opKey === "insSleeves" ? { ...item, label: String(item.label).replace("Надеть трубки: ", "Надеть трубки: маркировка «М11»; ") } : item)) };
-    expect(open(MARKED, more).lost[0]).toMatch(/, без меток «М11»$/);
+  });
+
+  it("marks once put on together with the trunk tubes: whatever did not come into the two operations is named", () => {
+    const old = trunk(TRUNK);
+    // Трубки из состава ушли: «Надеть трубки» в форме нет — осталась одна «Надеть метки».
+    const bare = open(MARKED, old).lost;
+    expect(parted(bare)).toBe(`${MOVED}; трубки «ТУТ 6/3мм на жгут — 1 шт» не повторяются`);
+    expect(bare[0]).toBe("материала «ТУТ 6/3мм» нет в составе");
+    // Метка, которой в печати карты нет, и метка, о которой операция не говорила.
+    expect(parted(open(TRUNK, sleeves(old, (item) => ({ label: String(item.label).replace("Надеть трубки: ", "Надеть трубки: маркировка «М11»; ") }))).lost)).toBe(`${MOVED}; меток «М11» в ней нет`);
+    expect(parted(open(TRUNK, sleeves(old, (item) => ({ label: String(item.label).replace("маркировка «М3»; ", "") }))).lost)).toBe(`${MOVED}; метки «М3» в ней лишние`);
+    // Число, время, карта, трубки прежней операции.
+    expect(parted(open(TRUNK, sleeves(old, () => ({ tutCount: 14 }))).lost)).toBe(`${MOVED}; число меток 13 → 10`);
+    expect(parted(open(TRUNK, sleeves(old, () => ({ tOp: "25" }))).lost)).toBe(`${MOVED}; у «Надеть метки» не как в карте — время операции`);
+    expect(parted(open(TRUNK, sleeves(old, () => ({ templateId: "t-SEAL", opNum: "SEAL" }))).lost)).toContain("; у «Надеть метки» карта операции «SEAL» → «INS_TUT»");
+    expect(parted(open(TRUNK, sleeves(old, () => ({ shrinkMaterials: [{ art: "ТУТ 8/4мм", name: "ТУТ 8/4мм" }] }))).lost)).toBe(`${MOVED}; другие трубки`);
+  });
+
+  // То, что сверка прощает (имя трубки, метки, ушедшие в свою операцию), не должно прятать соседнее поле: каждое меняется по очереди.
+  it.each([["a tube called otherwise", RENAMED, issued(MARKED, marked(MARKED, 2))], ["marks put on together with the tubes", TRUNK, trunk(TRUNK, 2)]] as Array<[string, GenData, Row]>)(
+    "%s: any field of the operations changed by hand is in the form or in the list", (_name, D, config) => {
+      const known = JSON.stringify(open(D, config).lost);
+      let told = 0;
+      leaves(ops(config)).forEach((path) => {
+        const changed = { ...config, ops: inPlace(ops(config), path, other) }, back = open(D, changed), [at, ...field] = path;
+        if (JSON.stringify(back.lost) !== known) { told += 1; return; }
+        const value = (list: Row[]) => field.reduce<unknown>((x, key) => (isObject(x) ? x[key] : undefined), list.find((item) => item.opKey === ops(changed)[Number(at)].opKey));
+        expect({ path, value: value(ops(formConfig(D, back.S))) }).toEqual({ path, value: value(ops(changed)) });
+      });
+      expect(told).toBeGreaterThan(50);
+    });
+
+  it("a tube called otherwise forgives only its own name in the operation's name: whatever else changed there is named", () => {
+    const worn = (tube: string, rest: string) => ({ ops: [{ opKey: "insSleeves", type: "insTut", label: `Надеть трубки: ${tube} на жгут — 1 шт${rest}`, shrinkMaterials: [{ art: tube, name: tube }], tutCount: 1 }] });
+    const OLD = "ТУТ 6/3мм", NEW = "ТТК 6/3 чёрная", HOUSING = "; детали корпуса А1 (DB-9F)", called = `материал «${OLD}» теперь — «${NEW}»`;
+    expect(restoreLosses(worn(NEW, HOUSING), worn(OLD, HOUSING))).toEqual([called]);
+    // Детали корпуса по прежним правилам записаны только в названии: пропали — это видно.
+    expect(restoreLosses(worn(NEW, ""), worn(OLD, HOUSING))).toEqual([called, `операция «Надеть трубки: ${OLD} на жгут — 1 шт${HOUSING}»: теперь — «Надеть трубки: ${NEW} на жгут — 1 шт»`]);
+    // Трубка в названии — коротко, с видом впереди; другое число в нём — разница.
+    const heat = (tube: string, name: string, count: number) => ({ ops: [{ opKey: "heatShrA1", type: "heatTut", label: `Усадка ТУТ на разъёме X1 — ${name}, ${count} шт`, tutArt: tube, tutName: tube }] });
+    expect(restoreLosses(heat("Трубка 8/4 белая", "ТУТ Трубка 8/4", 2), heat("ТУТ 8/4мм чёрная", "ТУТ 8/4", 2))).toEqual(["материал «ТУТ 8/4мм чёрная» теперь — «Трубка 8/4 белая»"]);
+    expect(restoreLosses(heat("Трубка 8/4 белая", "ТУТ Трубка 8/4", 2), heat("ТУТ 8/4мм чёрная", "ТУТ 8/4", 3))[1]).toBe("операция «Усадка ТУТ на разъёме X1 — ТУТ 8/4, 3 шт»: теперь — «Усадка ТУТ на разъёме X1 — ТУТ Трубка 8/4, 2 шт»");
   });
 
   it("a material that left the kit is named once, next to the operations that went with it", () => {
@@ -423,6 +480,12 @@ describe("what is not a loss", () => {
     warn.mockRestore();
   });
 
+  it("a connector changed together with another field of the end: both are named", () => {
+    const crimp = (ep: Row, epB: Row) => ({ ops: [{ opKey: "cutWire", type: "cutWireCrimp", label: "Резка с обжимом", ep: { connArt: "К-2", connName: "К-2", termArt: "КТ-01", termName: "КТ-01", double: false, ...ep }, epB: { termArt: "КТ-02", termName: "КТ-02", perTerm: 2, ...epB } }] });
+    expect(restoreLosses(crimp({ connArt: "В-4", connName: "В-4", double: true }, { termArt: "КТ-01", termName: "КТ-01", perTerm: 3 }), crimp({}, {}))).toEqual([
+      "операция «Резка с обжимом»: разъём «К-2» → «В-4», терминал «КТ-02» → «КТ-01» В; не как в карте — двойной обжим, проводов в терминал В"]);
+  });
+
   it("another order of keys: the database keeps its own", () => {
     const shuffled = (value: unknown): unknown => (Array.isArray(value) ? value.map(shuffled)
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffled(item)])) : value);
@@ -444,12 +507,11 @@ describe("what is not a loss", () => {
  */
 describe("any form comes back from its own card", () => {
   const KIT = data([RED, BLACK, CABLE, part("cab2", "Кабель", "LiYCY 3x0,5"), HUB, PLUG, PIN, SOCKET, XT, XT9, part("db", "Соед", "DB-9F"), LUG, TUBE, WIDE, GLUE, part("net", "Др", "Оплётка ОП-3"), part("seal", "Др", "Герметик Г-1")]);
-  const UNKNOWN = [/^откуда зачистка .* в БД\.ТЕР у /, /^трубка на срезе оболочки .* в сборке не записано$/, /^ТУТ на чашки концов .* в сборке не записано/, /^отрезки трубок .* по сборке не различить/,
-    /^зачистка конца .* в сборке не записано$/, /^провода .* в сборке не записано/];
+  const UNKNOWN = [/^зачистка у конца .* мм по карте, в БД\.ТЕР у /, /^трубка на срезе оболочки .* в карте не записано$/, /^ТУТ на чашки концов .* в карте не записано$/, /^отрезки трубок .* в карте не записано/,
+    /^зачистка у конца .* какие из них его, не записано$/, /^провода .* в карте не записано/];
+  const random = (seed: number) => { let n = seed; return () => { n = (n + 0x6d2b79f5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
   function randomForm(seed: number): GenState {
-    let n = seed;
-    const rnd = () => { n = (n + 0x6d2b79f5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)], chance = (p: number) => rnd() < p;
+    const rnd = random(seed), pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)], chance = (p: number) => rnd() < p;
     const tab = pick(["inter", "complex", "complex"] as const), cable = chance(0.35), count = 1 + Math.floor(rnd() * (cable ? 2 : 4));
     const list = Array.from({ length: count }, () => ({ compId: pick(cable ? ["cab", "cab2"] : ["red", "black"]), length: pick([100, 150, 300]), qty: chance(0.15) ? 2 : 1,
       ...(cable && chance(0.3) ? { jacket: "25" } : {}), ...(cable && chance(0.4) ? { jacketShrink: { A: chance(0.6), B: chance(0.6), mat: pick(["", "wide"]), len: pick(["", "30"]) } } : {}) }));
@@ -474,11 +536,38 @@ describe("any form comes back from its own card", () => {
     return chance(0.35) ? { ...S, genRules: 7, endLetters: "АБ" } : S;
   }
   it.each([1, 2, 3, 4, 5, 6])("25 random forms, set %i", (block) => {
+    let whole = 0;
     for (let i = 0; i < 25; i += 1) {
-      const seed = block * 1000 + i, config = issued(KIT, randomForm(seed)), back = open(KIT, i % 2 ? without(config, "pinout", "connections") : config);
+      const seed = block * 1000 + i, config = issued(KIT, randomForm(seed)), old = i % 2 ? without(config, "pinout", "connections") : config, back = open(KIT, old);
       const strange = back.lost.filter((line) => !UNKNOWN.some((known) => known.test(line)));
       expect({ seed, strange, work: work(back.again) }).toEqual({ seed, strange: [], work: work(config) });
+      // Ничего не названо — значит, сборка та же целиком, до последнего поля: сверяет не то сравнение, что составляет список.
+      if (back.lost.length) continue;
+      const again = formConfig(KIT, back.S)!;
+      expect({ seed, config: i % 2 ? without(again, "pinout", "connections") : again }).toEqual({ seed, config: comparableConfig(old) });
+      whole += 1;
     }
+    expect(whole).toBeGreaterThan(10);
+  });
+
+  // Карту правят и мимо генератора (22.12: причина «не проверять КСВН», таблицы соединений). Любое её поле форма либо повторяет, либо называет: сверка,
+  // которая прощает лишнее, роняет эту проверку. Ничего не задают только остатки выключенных свивки и лужения и отпечаток проверенной распиновки.
+  it.each([1, 2, 3])("one field of the card changed by hand is in the form or in the list, set %i", (block) => {
+    const rnd = random(block);
+    let silent = 0, told = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const seed = block * 10_000 + i, config = issued(KIT, randomForm(seed));
+      if (open(KIT, config).lost.length) continue; // уже есть что назвать — новую строку от прежней не отличить
+      const paths = leaves(config).filter((path) => path[path.length - 1] !== "sig" && !((path[0] === "twist" || path[0] === "tin") && (config[path[0]] as Row).enabled === false));
+      for (let k = 0; k < 4; k += 1) {
+        const path = paths[Math.floor(rnd() * paths.length)], changed = inPlace(config, path, other) as Row, back = open(KIT, changed);
+        if (back.lost.length) { told += 1; continue; }
+        expect({ seed, path, config: formConfig(KIT, back.S) }).toEqual({ seed, path, config: comparableConfig(changed) });
+        silent += 1;
+      }
+    }
+    expect(told).toBeGreaterThan(10);
+    expect(silent).toBeGreaterThan(0);
   });
 });
 

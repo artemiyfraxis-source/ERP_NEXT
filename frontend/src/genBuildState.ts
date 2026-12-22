@@ -21,13 +21,18 @@ export type GenSnapshot = {
   S: GenState;
   terEdits: Record<string, Record<string, string>>;
   coaxAdd: Record<string, Record<string, string>>;
+  /** «Проверьте перед выпуском» формы, восстановленной из сборки (genConfigRestore): список едет со снимком, пока карту не выпустили. */
+  lost?: string[];
 };
+
+/** Список «Проверьте перед выпуском» из снимка: нет его или записано не то — пустой. */
+const lostLines = (value: unknown): string[] => (Array.isArray(value) ? value.filter((line): line is string => typeof line === "string" && line.trim() !== "") : []);
 
 const kitKey = (c: Comp) => `${c.type || ""}|${c.art || c.name || ""}`.toLowerCase().trim();
 const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-export function genSnapshot(components: Comp[], S: GenState, terEdits: GenSnapshot["terEdits"], coaxAdd: GenSnapshot["coaxAdd"]): GenSnapshot {
-  return { v: FORMAT, kit: components.map((c) => ({ id: c.id, key: kitKey(c) })), S, terEdits, coaxAdd };
+export function genSnapshot(components: Comp[], S: GenState, terEdits: GenSnapshot["terEdits"], coaxAdd: GenSnapshot["coaxAdd"], lost: string[] = []): GenSnapshot {
+  return { v: FORMAT, kit: components.map((c) => ({ id: c.id, key: kitKey(c) })), S, terEdits, coaxAdd, ...(lost.length ? { lost } : {}) };
 }
 
 /** Сколько строк снимка есть в нынешнем составе (тип + артикул, дубли — по порядку) и сколько строк состава в снимке нет. */
@@ -43,11 +48,13 @@ export function snapshotKitMatch(components: Comp[], snap: GenSnapshot): { same:
 export function snapshotFromConfig(config: unknown): GenSnapshot | null {
   const raw = isPlain(config) ? config[GEN_STATE_KEY] : null;
   if (!isPlain(raw) || raw.v !== FORMAT || !Array.isArray(raw.kit) || !isPlain(raw.S) || !Array.isArray(raw.S.wires) || !Array.isArray(raw.S.endpoints)) return null;
+  const lost = lostLines(raw.lost);
   return {
     v: FORMAT, kit: (raw.kit as GenSnapshot["kit"]).filter((item) => isPlain(item) && typeof item.id === "string"),
     S: withVswrReason(withMarkPrinter(raw.S as unknown as GenState, config), config),
     terEdits: isPlain(raw.terEdits) ? (raw.terEdits as GenSnapshot["terEdits"]) : {},
     coaxAdd: isPlain(raw.coaxAdd) ? (raw.coaxAdd as GenSnapshot["coaxAdd"]) : {},
+    ...(lost.length ? { lost } : {}),
   };
 }
 

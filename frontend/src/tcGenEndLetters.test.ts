@@ -944,11 +944,11 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     const { D, S } = form("rework");
     const config = makeGen(D, at(S, 7)).buildConfig();
     expect(config).toMatchObject({ genRules: 3, endLetters: "АБ" });
-    const back = stateFromConfig(D, config)!;
+    const back = stateFromConfig(D, config, { ms: Infinity })!;
     expect(back.S).toMatchObject({ genRules: 3, endLetters: "АБ" });
     expect(back.lost).toEqual([]);
     expect(makeGen(D, back.S).getActiveOps().map((o) => o.label)).toContain("Зачистка конца Б");
-    const old = stateFromConfig(D, makeGen(D, at(S, null)).buildConfig())!;
+    const old = stateFromConfig(D, makeGen(D, at(S, null)).buildConfig(), { ms: Infinity })!;
     expect(old.S).not.toHaveProperty("endLetters");
     expect(old.lost).toEqual([]);
   });

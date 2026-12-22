@@ -108,7 +108,7 @@ describe("round trip: inter tab, twist, tin and strip", () => {
     const { cfg, back, again } = roundTrip(data, S);
     expect((cfg.twist as Row).enabled).toBe(true);
     // 3 мм набрал технолог, но в сборке без снимка это не записано: число остаётся как в карте и названо — в БД.ТЕР другое.
-    expect(back.lost).toEqual(["откуда зачистка 3 мм у конца А1: в БД.ТЕР у «SXH-001T-P0.6» — 2 мм (в форме оставлена из карты)"]);
+    expect(back.lost).toEqual(["зачистка у конца А1 — 3 мм по карте, в БД.ТЕР у «SXH-001T-P0.6» — 2 мм; в форме оставлено по карте"]);
     expect(again).toEqual(cfg);
   });
 
@@ -201,25 +201,36 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const built = { ops: [op("c"), op("b", { tPrep: "5" }), op("a", { wrapLen: "20", tutParts: [2], sleeves: [2], mystery: 2 })], topology: { x: 2 }, oddTop: 2 };
     const lost = restoreLosses(built, target);
     expect(lost).toEqual([
-      "операция «Операция a»: длина ленты/оплётки, отрезки трубок, гильзы сростков, прочие параметры операции",
-      "операция «Операция b»: время ПЗ",
-      "порядок операций",
-      "раскладка жгута",
-      "прочие параметры сборки",
+      "операция «Операция a»: не как в карте — длина ленты/оплётки, отрезки трубок, гильзы сростков, прочие параметры операции",
+      "операция «Операция b»: не как в карте — время ПЗ",
+      "порядок операций — не как в карте",
+      "раскладка жгута — не как в карте",
+      "прочие параметры сборки — не как в карте",
     ]);
     expect(lost.join(" ")).not.toMatch(/[a-z]{3,}/);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("«mystery»"));
     warn.mockRestore();
   });
 
-  it("the notice lists every item: up to six in the sentence, more as a full list", () => {
+  it("the notice lists every item: up to six as sentences, more as a full list; an edited form asks for the same check", () => {
     const six = Array.from({ length: 6 }, (_, i) => `пункт ${i + 1}`);
     expect(restoreNote(six)).toEqual({ warn: true, items: [],
-      text: `Форма восстановлена из выданной ЭТК; не восстановлено: ${six.join("; ")} — проверьте перед выпуском.` });
+      text: "Форма восстановлена из выданной ЭТК. Проверьте перед выпуском: пункт 1. Пункт 2. Пункт 3. Пункт 4. Пункт 5. Пункт 6." });
     const nine = [...six, "пункт 7", "пункт 8", "пункт 9"];
-    expect(restoreNote(nine)).toEqual({ warn: true, items: nine,
-      text: "Форма восстановлена из выданной ЭТК; не восстановлено — 9 пунктов (список ниже), проверьте перед выпуском." });
-    expect(restoreNote(["пункт 1"], true).text).toBe("Форма восстановлена из выданной ЭТК и изменена; при открытии не восстановлено: пункт 1 — проверьте перед выпуском.");
+    expect(restoreNote(nine)).toEqual({ warn: true, items: nine.map((line) => line.replace("п", "П")),
+      text: "Форма восстановлена из выданной ЭТК. Проверьте перед выпуском 9 пунктов — список ниже." });
+    expect(restoreNote(["пункт 1"], true)).toEqual(restoreNote(["пункт 1"]));
+    expect(restoreNote([], true).text).toBe("Форма восстановлена из выданной ЭТК. Что изменится в ЭТК — вместе с данными справочников и нормами — покажет „Проверка“.");
+    expect(restoreNote(["пункт 1"], true, "собранной").text).toBe("Форма восстановлена из собранной ЭТК. Проверьте перед выпуском: пункт 1.");
+  });
+
+  it("the saved form carries the list only when there is one; without it, or with something else in its place, it opens as before", () => {
+    const plain = genSnapshot(KB6, kb6(data), {}, {});
+    expect(JSON.stringify(genSnapshot(KB6, kb6(data), {}, {}, []))).toBe(JSON.stringify(plain));
+    expect(Object.keys(plain)).toEqual(["v", "kit", "S", "terEdits", "coaxAdd"]);
+    const saved = (lost: unknown) => ({ gen_state: JSON.parse(JSON.stringify({ ...plain, lost })) });
+    expect(snapshotFromConfig(saved(["пункт 1", "", 5, "пункт 2"]))!.lost).toEqual(["пункт 1", "пункт 2"]);
+    for (const other of [undefined, null, "пункт", {}, []]) expect(snapshotFromConfig(saved(other))).not.toHaveProperty("lost");
   });
 
   it("the backend release test sends the config of the RESTORED form (__fixtures__/tcN01RestoreRelease.json)", () => {
@@ -231,7 +242,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
   it("the fitting is capped: a spent budget says so, the residue stays in the list", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const stored = { ...cfg, ops: [...(cfg.ops as Row[]), { type: "custom", opKey: "demoExtra", label: "Операция демо" }] };
-    const back = stateFromConfig(data, stored, { builds: 0 })!;
+    const back = stateFromConfig(data, stored, { builds: 0, ms: Infinity })!;
     expect(back.lost[0]).toBe(FIT_STOPPED);
     expect(back.lost).toContain("операция «Операция демо» не повторяется");
   });
@@ -267,7 +278,7 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const back = restoreOf({ ...data, components: KB6.filter((c) => c.id !== "kit-0") }, cfg)!;
     expect(back.lost[0]).toBe("кабеля «НВ4 1,5 красный» нет в составе");
-    expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК; не восстановлено: кабеля «НВ4 1,5 красный» нет в составе;.* — проверьте перед выпуском\.$/);
+    expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК\. Проверьте перед выпуском: кабеля «НВ4 1,5 красный» нет в составе\. [А-Я].*\.$/);
     expect(back.lost.filter((line) => line.includes("НВ4 1,5 красный") && line.includes("составе"))).toHaveLength(1);
   });
 

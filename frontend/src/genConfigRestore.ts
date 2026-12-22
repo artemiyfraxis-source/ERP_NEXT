@@ -349,13 +349,13 @@ function readWires(D: GenData, config: Row): ReadWires {
     if (isLugConn_(hit || { id: "", type: "", name: text(wire.name), art: text(wire.art), qty: 0 }) || ends.some(({ ep }) => ep.termArt && norm(ep.termArt) === norm(wire.art))) {
       drop.add(idx);
       const where = at ? `конца ${endLetterRu_(at.side, lettersOf(config))}${at.ord || ""}` : "";
-      notes.push(`кабель ${idx + 1} «${art}» — наконечник${where ? ` ${where}` : ""}: в «Кабели» не возвращён${where ? "" : ", на каком он конце — в сборке не записано"}`);
+      notes.push(`кабель ${idx + 1} «${art}» по карте — наконечник${where ? ` ${where}` : ", на каком он конце, не записано"}; в «Кабелях» формы его нет`);
       return;
     }
     if (!hit) { drop.add(idx); missing.push(art); }
     // «Взять марку из БД»: карта держит марку справочника вместо наименования состава — строка состава та же (по артикулу).
     else if (hit.art && text(wire.name) && norm(wire.name) !== norm(hit.name) && isReferenceMark(D, wire.name)) compMarks[compMarkKey(hit.art)] = text(wire.name);
-    if (Number(wire.length) > LENGTH_MAX_MM_) notes.push(`кабель ${idx + 1} «${art}»: длина ${text(wire.length)} мм больше ${LENGTH_MAX_MM_} — с ней карта не соберётся, проверьте по чертежу`);
+    if (Number(wire.length) > LENGTH_MAX_MM_) notes.push(`кабель ${idx + 1} «${art}» — ${sizeRu(wire.length)} мм по карте, а больше ${LENGTH_MAX_MM_} мм генератор не принимает`);
     const colors = Array.isArray(wire.coreColors) ? wire.coreColors.map(text) : null;
     wires.push({ idx, compId: hit?.id || "", length: Number(wire.length) || 0, qty: Number(wire.qty) || 1,
       ...(Number(wire.cores) > 1 ? { cores: Number(wire.cores) } : {}), ...(colors ? { coreColors: colors } : {}) });
@@ -391,7 +391,7 @@ function readEnds(D: GenData, config: Row, wires: WireEntry[]): { ends: End[]; n
       const blank: Endpoint = { id: `${side.toLowerCase()}${ord}`, side, connId: "", method: "crimp", methodAuto: false, sdrTmpl: null, termId: "", termAuto: false, wireIdxs: active.length ? [NO_WIRES] : [], otp: false,
         double: false, label: "", solderStrip: "", tutLen: "" };
       if (!hit) {
-        notes.push(`конец ${name}: операций у него в сборке нет — разъём и провода не записаны`);
+        notes.push(`у конца ${name} в карте нет операций: разъём и провода не записаны`);
         ends.push({ ep: blank, stored: {}, at: [], ops: [] });
         continue;
       }
@@ -411,7 +411,7 @@ function readEnds(D: GenData, config: Row, wires: WireEntry[]): { ends: End[]; n
         const list = (pinned.pins as unknown[]).map(text), cores = new Map<number, Array<number | null>>();
         own.forEach((row, i) => {
           const pos = shield(row) >= 0 ? shield(row) : at[plain.indexOf(i)], numbers = parsePinList_(list[i]);
-          if (list[i]?.trim() && !numbers.length) notes.push(`контакты «${list[i].trim()}» конца ${name} — не номера, в распиновку не вошли`);
+          if (list[i]?.trim() && !numbers.length) notes.push(`контакты «${list[i].trim()}» конца ${name} — не номера, в распиновке формы их нет`);
           if (pos === undefined || pos < 0 || !numbers.length) return;
           const line = cores.get(pos) || [], from = shield(row) >= 0 ? unitsOf(cfgWires[pos]) : taken[pos];
           while (line.length < from) line.push(null);
@@ -443,7 +443,7 @@ function twinNotes(config: Row, ends: End[], S: GenState): string[] {
     const known = (end: End | undefined, pos: number) => !!end?.ep.pins?.[active[pos].idx];
     if (from.length < 2 || new Set(b).size < 2 || list.every((pos, i) => known(a[i], pos) && known(b[i], pos))) return [];
     if (new Set(from).size === from.length && b.every((end) => end?.ops.some((op) => Array.isArray(op.wireSources)))) return [];
-    return [`провода «${artName(all[list[0]])}» ${text(all[list[0]].length)} мм, ${list.length} шт: какой из них между какими концами, в сборке не записано — разложены по порядку`];
+    return [`провода «${artName(all[list[0]])}» ${sizeRu(all[list[0]].length)} мм, ${list.length} шт: какой между какими концами, в карте не записано; в форме — по порядку`];
   });
 }
 
@@ -529,7 +529,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         if (!core && !rotor && solder && cut) core = cutLen(cut, side) || "";
         // Кабель, записанный одним проводом, назван отдельно — со всеми концами сразу.
         if (rotor && cut && cutLen(cut, side) && !isRotorCut(cut) && Number(cfgWires[cable[0]].cores) > 1) {
-          notes.push(`конец ${name}: кабель «${artName(cfgWires[cable[0]])}» в карте зачищен как провод (${sizeRu(cutLen(cut, side))} мм) — разделка оболочки и жил не записана`);
+          notes.push(`у конца ${name} кабель «${artName(cfgWires[cable[0]])}» по карте зачищен как провод — ${sizeRu(cutLen(cut, side))} мм; разделка оболочки и жил не записана`);
         }
       }
       // Жилы под обжим зачищает своя операция или обжим с зачисткой (ОТП). Нет её — у первого разъёма стороны верна отметка сборки, у остальных это
@@ -554,7 +554,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         // Сложенную жилу без ОТП резка зачищает своей длиной — другая длина и есть след отметки.
         patch.otp = first ? flag && (atCut || len !== null || !cuts.some((c) => plain.includes(c.at))) : !atCut && len !== null && (!pinned || (!!ep.fold && !sameSize(len, FOLD_STRIP_MM_)));
         if (first && flag && !patch.otp) {
-          notes.push(`конец ${name}: в карте отмечено «Без зачистки (OTP)», а резка его не зачищает — в форме отметки нет, операции те же`);
+          notes.push(`у конца ${name} в карте отмечено «Без зачистки (OTP)», но резка его не зачищает; в форме отметки нет, операции те же`);
           target = { ...target, strip: { ...(isRow(target.strip) ? target.strip : {}), [side.toLowerCase()]: false, [`len${side}`]: "" } };
         }
       }
@@ -567,7 +567,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       Object.assign(patch, set(plain.length ? len : core || null));
       if (plain.length) choices.push(...others(lens, set, ep, name));
       if (patch.stripLen && base !== "—" && !inRange(patch.stripLen, base)) {
-        notes.push(`откуда зачистка ${sizeRu(patch.stripLen)} мм у конца ${name}: в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм (в форме оставлена из карты)`);
+        notes.push(`зачистка у конца ${name} — ${sizeRu(patch.stripLen)} мм по карте, в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм; в форме оставлено по карте`);
       }
     }
     next = patchEnd(ep.id, patch)(next);
@@ -580,7 +580,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
 }
 /** Другие длины зачистки того же конца (одинаковые провода резали разными операциями): берётся та, при которой сборка совпадает. */
 const others = (lens: Array<string | null>, patch: (len: string | null) => Partial<Endpoint>, ep: Endpoint, name: string): Choice[] => (lens.length < 2 ? []
-  : [{ note: `зачистка конца ${name}: одинаковые провода резаны на ${lens.map((x) => (x === null ? "без зачистки" : `${sizeRu(x)} мм`)).join(" и ")} — какие из них его, в сборке не записано`,
+  : [{ note: `зачистка у конца ${name}: одинаковые провода по карте зачищены по-разному — ${lens.map((x) => (x === null ? "без зачистки" : `${sizeRu(x)} мм`)).join(" и ")}; какие из них его, не записано`,
     options: lens.slice(1).map((len) => patchEnd(ep.id, { solderStrip: "", stripLen: undefined, ...patch(len) })) }]);
 
 /** Обжим при резке: стороны, которые обжал станок. То же, что выбрал бы генератор сам, — без ручного выбора. */
@@ -725,7 +725,7 @@ function readTubes(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState):
     if (!found.length) return;
     set(found[0].map((own) => pieces[own[0]?.piece] || none));
     if (list[list.length - 1].rest) cupPieces = found[0][list.length - 1].map((x) => ({ ...pieces[x.piece], count: x.count }));
-    if (found.length > 1) notes.push(`отрезки трубок ${[...new Set(pieces.map((p) => `${p.art} ${p.count}×${p.len || "?"} мм`))].join(", ")}: какие из них куда, по сборке не различить — разложены по порядку`);
+    if (found.length > 1) notes.push(`отрезки трубок ${[...new Set(pieces.map((p) => `${p.art} ${p.count}×${p.len ? sizeRu(p.len) : "?"} мм`))].join(", ")}: какой куда, в карте не записано; в форме — по порядку`);
   });
 
   // Рукав поверх разъёма.
@@ -741,7 +741,7 @@ function readTubes(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState):
     const every = gen.cableEnds_(side).map((x) => x.w), pieces = (w: WireEntry) => Number(w.qty) || 1, all = every.reduce((n, w) => n + pieces(w), 0);
     const worn = (w: WireEntry) => next.wires.find((x) => x.idx === w.idx)?.jacketShrink, twin = (w: WireEntry) => { const own = worn(w); return !!own && !own[side] && own.mat === mat && own.len === len; };
     const mine = [...every.filter(twin), ...every.filter((w) => !worn(w))], sets = pickSums(mine.map(pieces), count), own = (sets[0] || []).map((at) => mine[at]);
-    if (sets.length !== 1) notes.push(`трубка на срезе оболочки ${endLetterRu_(side, ab)}: ${count} из ${all} — у каких кабелей, в сборке не записано`);
+    if (sets.length !== 1) notes.push(`трубка на срезе оболочки ${endLetterRu_(side, ab)} — на ${count} из ${all} кабелей; на каких, в карте не записано`);
     next = { ...next, wires: next.wires.map((w) => (own.some((x) => x.idx === w.idx) ? { ...w, jacketShrink: { A: false, B: false, ...w.jacketShrink, mat, len, [side]: true } } : w)) };
   });
   // Термоусадка на жгут: трубка из состава, а если её там нет — из БД.МАТ, как «Добавить трубку».
@@ -776,8 +776,7 @@ function readTubes(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState):
       next = cupPatch(plans[0])(next);
       const names = solder.map((x) => `${endLetterRu_(x.id[0] === "b" ? "B" : "A", ab)}${x.id.slice(1)}`).join(", ");
       if (plans.length > 1) {
-        choices.push({ options: plans.slice(1).map(cupPatch), note: `ТУТ на чашки концов ${names} (${cupPieces.map((c) => `${c.count}×${c.len || "?"} мм`).join(", ")}): `
-          + "какой конец с какой трубкой, в сборке не записано — проверьте у разъёмов" });
+        choices.push({ options: plans.slice(1).map(cupPatch), note: `ТУТ на чашки концов ${names} — ${cupPieces.map((c) => `${c.count}×${c.len ? sizeRu(c.len) : "?"} мм`).join(", ")}; у какого конца какая, в карте не записано` });
       }
     }
   }
@@ -838,7 +837,7 @@ function readWraps(D: GenData, config: Row, ends: End[], S: GenState): { S: GenS
       if (!shared) list.forEach((x) => {
         const key = `${x.side}${x.ord}`, len = text(x.op.wrapLen);
         if (!own.has(key)) own.set(key, len);
-        else if (own.get(key) !== len) notes.push(`рукав ветви ${endLetterRu_(x.side, lettersOf(config))}${x.ord}: слои разной длины (${own.get(key)} и ${len} мм) — в форме длина ветви одна`);
+        else if (own.get(key) !== len) notes.push(`у рукава ветви ${endLetterRu_(x.side, lettersOf(config))}${x.ord} по карте слои разной длины — ${sizeRu(own.get(key))} и ${sizeRu(len)} мм; в форме длина одна`);
       });
     });
     ends.forEach(({ ep, at }) => {
@@ -883,13 +882,13 @@ function readSplices(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState
     const loose = looseEnds(gen, ends, S);
     if (count === 1 && loose.length > 1 && (!sized || loose.length === sizes[0])) {
       next = { ...next, splices: [{ id: "s1", ends: loose, ...(names && names !== "С1" ? { name: names } : {}) }], spl: { ...next.spl, sleeves: sleeves.length ? { s1: sleeves[0] } : undefined } };
-      if (!sized) notes.push(`сросток: сколько в нём проводов, в сборке не записано — в форме сведены все свободные концы (${loose.length})`);
+      if (!sized) notes.push(`сколько проводов в сростке, в карте не записано; в форме сведены все свободные концы — ${loose.length}`);
     } else {
       unnamed.push(...named);
-      notes.push(`сростки${names ? ` ${names}` : ""}: какие провода сходятся в ${count > 1 ? "каждом" : "нём"}, в сборке не записано — ${sized ? "число и размеры есть" : "есть только число"}, схемы нет`);
+      notes.push(`какие провода сходятся в ${count > 1 ? "сростках" : "сростке"}${names ? ` ${names}` : ""}, в карте не записано; ${sized ? "число и размеры есть" : "есть только число"}, схемы нет`);
     }
   } else if (sleeves.length) next = { ...next, spl: { ...next.spl, sleeves: Object.fromEntries([...drawn.map((sp) => sp.id), SPLICE_REST_].map((id) => [id, sleeves[0]])) } };
-  if (sleeves.length > 1) notes.push(`гильзы сростков ${used.map((x) => `${artName(x)} ×${text(x.count)}`).join(", ")}: какая на каком, в сборке не записано`);
+  if (sleeves.length > 1) notes.push(`гильзы сростков ${used.map((x) => `${artName(x)} ×${text(x.count)}`).join(", ")}: какая на каком, в карте не записано`);
   return { S: next, notes, unnamed };
 }
 
@@ -909,7 +908,7 @@ function readTails(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSta
   if (!next.tails?.length) {
     const loose = looseEnds(gen, ends, next).filter((end) => !(next.splices || []).some((sp) => sp.ends.some((x) => same(x, end))));
     if (loose.length && !(next.spl.enabled && !next.splices?.length)) next = { ...next, tails: loose };
-    else notes.push("свободные концы под лужение или наконечник: какие, в сборке не записано");
+    else notes.push("какие свободные концы под лужение или наконечник, в карте не записано");
   }
   return { S: next, notes };
 }
@@ -1002,7 +1001,7 @@ function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): 
   if (S.endpoints.some((ep) => { const conn = after.getCompById(ep.connId); return !(conn && isRjConn_(conn)); })) {
     after.activeWires_().forEach((w, i) => { if (after.wireCores_(w) > 1 && !w.cores) cores.set(i, after.wireCores_(w)); });
   }
-  const cables = [...cores].map(([i, n]) => `кабель ${after.activeWires_()[i].idx + 1} «${artName(rows(config.wires)[i])}»: в карте — одним проводом, по справочнику жил ${n} — проверьте жилы, разделку оболочки и жил`);
+  const cables = [...cores].map(([i, n]) => `кабель ${after.activeWires_()[i].idx + 1} «${artName(rows(config.wires)[i])}» по карте — один провод, по справочнику в нём ${n} ${n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "жилы" : "жил"}; проверьте разделку оболочки и жил`);
   let target = cores.size ? withCores(strips.target, cores) : strips.target;
   if (splices.unnamed.length) {
     const bare = (label: string) => splices.unnamed.reduce((rest, names) => rest.replace(` ${names}`, ""), label);
@@ -1103,7 +1102,7 @@ export type ConfigRestore = { S: GenState; lost: string[] };
 /** Подгонка формы: до FIT_BUILDS построений конфигурации и FIT_MS миллисекунд (713К.4 — самый большой жгут — укладывается). */
 export const FIT_BUILDS = 1500;
 export const FIT_MS = 4000;
-export const FIT_STOPPED = "подбор формы остановлен по времени — оставшиеся расхождения ниже";
+export const FIT_STOPPED = "на подбор формы не хватило времени; что с картой не совпало — дальше по списку";
 
 /** Сборка, которую восстанавливает stateFromConfig (коакс и «Ручная сборка» — своими путями). */
 export const restorable = (config: unknown) => isRow(config) && config.mode !== "coax" && config.mode !== "manual" && rows(config.ops).length > 0;
@@ -1140,7 +1139,7 @@ export function stateFromConfig(D: GenData, config: unknown, limits: { builds?: 
   const near = seeds.length < 2 ? 0 : seeds.map(({ S, target }) => score(D, fitLengths(D, S, target, budget), target, budget)).reduce((at, n, i, all) => (n < all[at] ? i : at), 0);
   const { target, choices, ...seed } = seeds[near];
   const { S, notes } = fit(D, seed.S, target, choices, budget);
-  const { lines, renamed } = lossesOf(formConfig(D, S), target);
+  const { lines, renamed } = lossesOf(formConfig(D, S), target, read.config);
   const own = [...read.notes, ...read.missing.map((art) => `кабеля «${art}» нет в составе`), ...goneMaterials(D, read.config, S).filter((art) => !renamed.has(art)).map((art) => `материала «${art}» нет в составе`),
     ...seed.notes, ...notes];
   return { S, lost: [...new Set([...own, ...(budget.spent && lines.length ? [FIT_STOPPED] : []), ...lines])] };
@@ -1203,14 +1202,19 @@ const WIRE_FIELDS: Record<string, string> = {
   outerDiameter: "Ø изоляции", conductorDiameter: "Ø жилы",
 };
 
+const END_FIELDS: Record<string, string> = {
+  connArt: "разъём", connName: "разъём", termArt: "терминал", termName: "терминал", sdrTmpl: "карта пайки разъёма", label: "обозначение разъёма",
+  double: "двойной обжим", doublePins: "двойной обжим", perTerm: "проводов в терминал", fold: "складывание жилы",
+};
+
 /** Подпись поля; неизвестное — «прочие параметры …» (код — разработчику в консоль, не технологу на экран). */
 function fieldLabel(labels: Record<string, string>, key: string, of: string): string {
   if (labels[key]) return labels[key];
   console.warn(`TC-N01: нет подписи для ключа сборки «${key}» (${of})`);
   return `прочие параметры ${of}`;
 }
-/** «3,5 → 3,2 мм»: было в карте → стало в форме; числа — с запятой. */
-const change = (was: unknown, now: unknown) => `${sizeRu(was)} → ${sizeRu(now)} мм`;
+/** «3,5 → 3,2 мм»: было в карте → стало в форме; числа — с запятой, размера нет — «6 мм → нет». */
+const change = (was: unknown, now: unknown) => { const [x, y] = [sizeRu(was), sizeRu(now)]; return x === "—" ? `нет → ${y} мм` : y === "—" ? `${x} мм → нет` : `${x} → ${y} мм`; };
 /** Разделка по концам и слоям: «зачистка А 3,5 → 3,2 мм, жилы В 5 → 3 мм»; станок другого конца не трогает — «зачистка В есть → нет». */
 function stripChanges(was: unknown, now: unknown, ab: boolean): string[] {
   const x = isRow(was) ? was : {}, y = isRow(now) ? now : {}, diff = stripDiff(x, y);
@@ -1220,105 +1224,159 @@ function stripChanges(was: unknown, now: unknown, ab: boolean): string[] {
     return sizes.length || !diff.includes(side.toLowerCase()) ? sizes : [`зачистка ${end} ${x[side.toLowerCase()] ? "есть → нет" : "нет → есть"}`];
   });
 }
-/** Разъём и терминал конца: какой был и какой стал. */
-function endChanges(was: unknown, now: unknown, word: string): string[] {
-  const x = isRow(was) ? was : {}, y = isRow(now) ? now : {};
-  const parts = ([["connArt", "разъём"], ["termArt", "терминал"]] as const).filter(([key]) => text(x[key]) !== text(y[key])).map(([key, name]) => `${name} «${text(x[key]) || "—"}» → «${text(y[key]) || "—"}»`);
-  return parts.length ? parts : [word];
+/** Конец операции: разъём и терминал — какой был и какой стал (наименование меняется вместе с артикулом), остальное — названием. */
+function endChanges(was: unknown, now: unknown): { said: string[]; other: string[] } {
+  const x = isRow(was) ? was : {}, y = isRow(now) ? now : {}, swapped = (["conn", "term"] as const).filter((part) => text(x[`${part}Art`]) !== text(y[`${part}Art`]));
+  return { said: swapped.map((part) => `${END_FIELDS[`${part}Art`]} «${text(x[`${part}Art`]) || "—"}» → «${text(y[`${part}Art`]) || "—"}»`),
+    other: [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((key) => !same(x[key], y[key]) && !swapped.some((part) => key.startsWith(part))).map((key) => fieldLabel(END_FIELDS, key, "разъёма")) };
 }
 /** Поля, которые идут за картой операции: сменилась карта — сменились и они. */
 const CARD_KEYS = new Set(["templateId", "opNum", "tmplHint", "cardWant", "tPrep", "tOp", "tMachine"]);
-/** Что изменилось в полях: длины, карты и концы — числами, кодами и артикулами, остальное — названием поля. */
+/** Что изменилось в полях: названия, длины, карты и концы — как было и как стало, остальное — «не как в карте — провода, число трубок». */
 function changes(labels: Record<string, string>, was: Row, now: Row, of: string, ab: boolean): string {
   const card = of === "операции" && text(was.templateId) !== text(now.templateId);
   const fields = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !same(was[key], now[key]) && !(key === "strip" && !stripDiff(was.strip, now.strip).length) && !(card && CARD_KEYS.has(key)));
-  const word = (key: string) => fieldLabel(labels, key, of).replace(/ В$/, ` ${endLetterRu_("B", ab)}`);
-  return [...new Set([...(card ? [`карта операции «${text(was.opNum) || "—"}» → «${text(now.opNum) || "—"}»`] : []), ...fields.flatMap((key) => (key === "strip" && of === "операции" ? stripChanges(was.strip, now.strip, ab)
-    : key === "ep" || key === "epB" ? endChanges(was[key], now[key], word(key))
-      : key === "length" && of === "кабеля" ? [`длина ${change(was.length, now.length)}`] : [word(key)]))])].join(", ");
+  const said = card ? [`карта операции «${text(was.opNum) || "—"}» → «${text(now.opNum) || "—"}»`] : [], other: string[] = [];
+  fields.forEach((key) => {
+    if (key === "ep" || key === "epB") {
+      const end = endChanges(was[key], now[key]), at = key === "epB" ? ` ${endLetterRu_("B", ab)}` : "";
+      said.push(...end.said.map((line) => `${line}${at}`)); other.push(...end.other.map((word) => `${word}${at}`));
+      return;
+    }
+    const own = key === "strip" && of === "операции" ? stripChanges(was.strip, now.strip, ab)
+      : key === "length" && of === "кабеля" ? [`длина ${change(was.length, now.length)}`] : key === "label" && text(now.label) ? [`теперь — «${text(now.label)}»`] : [];
+    if (own.length) said.push(...own); else other.push(fieldLabel(labels, key, of).replace(/ В$/, ` ${endLetterRu_("B", ab)}`));
+  });
+  return [[...new Set(said)].join(", "), other.length ? `не как в карте — ${[...new Set(other)].join(", ")}` : ""].filter(Boolean).join("; ");
 }
 
 /** Списки материалов операции: отрезки, трубки усадки, метки. */
 const MATERIAL_LISTS = ["tutParts", "shrinkMaterials", "marks"];
-/** Материал, который те же операции называют иначе: имя трубки меток и ТУТ на чашки берутся из справочника и состава, а не из формы. Одной строкой
- *  на материал — вместо «трубки, метки, отрезки трубок» у каждой операции; только когда замена везде одна и нового имени в карте не было. */
-function renamedMaterials(was: Row[], now: Map<string, Row>): Map<string, string> {
-  const pairs = new Map<string, Set<string>>();
-  const put = (a: string, b: string) => { if (a && b) pairs.set(a, (pairs.get(a) || new Set()).add(b)); };
+/** Материал, который те же операции называют иначе: как он записан в карте и как — в форме. */
+type Renamed = Map<string, { was: Row; now: Row }>;
+/** Имя трубки меток и ТУТ на чашки берутся из справочника и состава, а не из формы: одной строкой на материал — вместо «трубки, метки, отрезки
+ *  трубок» у каждой операции; только когда замена везде одна и нового имени в карте не было. */
+function renamedMaterials(was: Row[], now: Map<string, Row>): Renamed {
+  const pairs = new Map<string, { was: Row; now: Map<string, Row> }>();
+  const put = (a: Row, b: Row) => { if (artName(a) && artName(b)) { const own = pairs.get(artName(a)) || { was: a, now: new Map<string, Row>() }; own.now.set(artName(b), b); pairs.set(artName(a), own); } };
   was.forEach((op) => {
     const mine = now.get(text(op.opKey));
     if (!mine) return;
-    put(text(op.tutArt), text(mine.tutArt));
-    MATERIAL_LISTS.forEach((key) => { const a = rows(op[key]), b = rows(mine[key]); if (a.length === b.length) a.forEach((x, i) => put(artName(x), artName(b[i]))); });
+    put({ art: op.tutArt, name: op.tutName }, { art: mine.tutArt, name: mine.tutName });
+    MATERIAL_LISTS.forEach((key) => { const a = rows(op[key]), b = rows(mine[key]); if (a.length === b.length) a.forEach((x, i) => put(x, b[i])); });
   });
-  return new Map([...pairs].flatMap(([art, names]) => (names.size === 1 && !pairs.has([...names][0]) ? [[art, [...names][0]] as const] : [])));
+  return new Map([...pairs].flatMap(([art, pair]) => { const [name] = pair.now.keys(); return pair.now.size === 1 && !pairs.has(name) ? [[art, { was: pair.was, now: pair.now.get(name)! }] as const] : []; }));
 }
-/** Операция сборки с нынешними именами материалов; её название, если другим его сделало только имя трубки, — тоже нынешнее. */
-function withMaterials(op: Row, mine: Row | undefined, renamed: Map<string, string>): Row {
-  if (!mine || !renamed.size) return op;
-  const next: Row = { ...op };
-  if (renamed.get(text(op.tutArt)) === text(mine.tutArt)) Object.assign(next, { tutArt: mine.tutArt, tutName: mine.tutName });
-  MATERIAL_LISTS.forEach((key) => {
-    const list = rows(mine[key]);
-    if (Array.isArray(op[key])) next[key] = rows(op[key]).map((x, i) => (list[i] && renamed.get(artName(x)) === artName(list[i]) ? { ...x, art: list[i].art, name: list[i].name } : x));
-  });
-  return !same(next, op) && same({ ...next, label: mine.label }, mine) ? { ...next, label: mine.label } : next;
+/** Операция сборки с нынешними именами заменённых материалов. */
+function withMaterials(op: Row, renamed: Renamed): Row {
+  if (!renamed.size) return op;
+  const swap = (x: Row): Row => { const pair = renamed.get(artName(x)); return pair && text(pair.was.name) === text(x.name) ? { ...x, art: pair.now.art, name: pair.now.name } : x; };
+  const { art: tutArt, name: tutName } = swap({ art: op.tutArt, name: op.tutName });
+  return readableOp({ ...op, ...("tutArt" in op ? { tutArt, tutName } : {}), ...Object.fromEntries(MATERIAL_LISTS.filter((key) => Array.isArray(op[key])).map((key) => [key, rows(op[key]).map(swap)])) });
+}
+/** Как имя трубки пишут названия операций: артикул, наименование, коротко («ТТК 6/2») и с видом впереди («ТУТ Трубка 6/2»). */
+const tubeWords = (tube: Row): string[] => [text(tube.art), text(tube.name)].filter(Boolean)
+  .flatMap((word) => [word, /^.*?\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?/.exec(word)?.[0].replace(/\s+/g, " ").trim() || word]).flatMap((word) => [word, `ТУТ ${word}`, `ТТК ${word}`]);
+/** Два названия, где разное только имя заменённой трубки, — одно и то же. Любая другая разница в названии — разница: «Детали корпуса А1» по
+ *  прежним правилам записаны только в нём. */
+function sameNaming(was: unknown, now: unknown, renamed: Renamed): boolean {
+  if (text(was) === text(now)) return true;
+  const plain = (label: unknown, side: "was" | "now") => [...renamed.values()].flatMap((pair, i) => tubeWords(pair[side]).map((word) => [word, i] as const)).sort(([a], [b]) => b.length - a.length)
+    .reduce((rest, [word, i]) => rest.split(word).join(`\u0000${i}\u0000`), text(label));
+  return renamed.size > 0 && plain(was, "was") === plain(now, "now");
 }
 
-/** «Надеть трубки: маркировка «Х1»; ТТК 6/2 на жгут — 1 шт» сборок до 10.12: теперь метки надевает своя операция, трубки — прежняя. */
-const MARK_PART = /^маркировка «/;
-type MarksApart = { was: Row; marks: Row; rest?: Row; /** Надписи, которых в новой операции нет: они потеряны, а не переехали. */ gone: string[] };
-function marksApart(was: Row[], now: Map<string, Row>): MarksApart[] {
-  const known = new Set(was.map((op) => text(op.opKey))), marks = now.get("onMark");
-  if (!marks || known.has("onMark")) return [];
-  return was.filter((op) => /^insSleevesB?$/.test(text(op.opKey))).flatMap((op) => {
-    const parts = text(op.label).replace(/^[^:]*:\s*/, "").split("; "), rest = parts.filter((part) => !MARK_PART.test(part));
-    const gone = parts.filter((part) => MARK_PART.test(part)).map((part) => part.replace("маркировка ", "")).filter((title) => !text(marks.label).includes(title));
-    return rest.length === parts.length ? [] : [{ was: op, marks, gone, ...(rest.length ? { rest: now.get(text(op.opKey)) || now.get("insSleeves") } : {}) }];
+/** «Надеть трубки: маркировка «Х1»; ТТК 6/2 на жгут — 1 шт» сборок до 10.12: теперь метки (`titles`) надевает своя операция, трубки и детали корпуса
+ *  (`parts`) — прежняя (`rest`; нет её — они не повторяются). */
+type MarksApart = { was: Row; marks: Row; rest?: Row; parts: string[]; titles: string[] };
+const MARK_PART = /^маркировка «(.*)»$/, HOUSING_PART = /^детали корпуса /;
+const partsOf = (op: Row | undefined) => text(op?.label).replace(/^[^:]*:\s*/, "").split("; ").filter(Boolean);
+/** Сколько трубок в частях названия: «… — 4 шт»; поверх разъёма — одна; детали корпуса — не трубки. */
+const tubesIn = (parts: string[]) => parts.reduce((n, part) => n + (HOUSING_PART.test(part) ? 0 : Number(/ — (\d+) шт$/.exec(part)?.[1] ?? 1)), 0);
+function marksApart(was: Row[], now: Map<string, Row>): Map<string, MarksApart> {
+  const known = new Set(was.map((op) => text(op.opKey))), marks = now.get("onMark"), found = new Map<string, MarksApart>();
+  if (!marks || known.has("onMark")) return found;
+  was.filter((op) => /^insSleevesB?$/.test(text(op.opKey))).forEach((op) => {
+    const all = partsOf(op), parts = all.filter((part) => !MARK_PART.test(part)), key = text(op.opKey), other = key === "insSleeves" ? "insSleevesB" : "insSleeves";
+    if (parts.length === all.length) return;
+    const rest = now.get(key) || (known.has(other) ? undefined : now.get(other));
+    found.set(key, { was: op, marks, parts, titles: all.flatMap((part) => MARK_PART.exec(part)?.[1] ?? []), ...(parts.length && rest ? { rest } : {}) });
   });
+  return found;
 }
-/** Схема ПФ — её ПФ, стрелки и операции в них, а не номера операций (лишняя сдвигает номера всех следующих) и не порядок строк. */
+/** Что есть в одном списке и чего нет в другом: одинаковые — столько раз, сколько записаны. */
+function minus<T>(list: T[], other: T[], equal: (a: T, b: T) => boolean): T[] {
+  const left = [...other];
+  return list.filter((x) => { const at = left.findIndex((y) => equal(x, y)); if (at >= 0) left.splice(at, 1); return at < 0; });
+}
+/** Название операции без того, что в ней перечислено: «Надеть метки — «Х1», «Х2»» → «Надеть метки». */
+const shortName = (op: Row) => `«${text(op.label).split(/: | — /)[0]}»`;
+/** Прежняя операция трубок и меток против двух нынешних: что из неё не повторяется, что лишнее, другая карта, время, трубки. */
+function apartChanges({ was, marks, rest, parts, titles }: MarksApart, renamed: Renamed, ab: boolean): string {
+  const naming = (a: string, b: string) => sameNaming(a, b, renamed), alike = (a: string, b: string) => a === b;
+  const now = partsOf(rest), lost = minus(parts, now, naming), extra = minus(now, parts, (a, b) => naming(b, a));
+  const marked = rows(marks.marks).map((mark) => text(mark.text) || text(mark.target)), gone = minus(titles, marked, alike), added = minus(marked, titles, alike);
+  const count = [(Number(was.tutCount) || 0) - tubesIn(parts), Number(marks.tutCount) || 0], quoted = (list: string[]) => list.map((x) => `«${x}»`).join(", ");
+  const own = (op: Row, keys: (key: string) => boolean) => Object.fromEntries(Object.entries(op).filter(([key]) => keys(key)));
+  // Карта и время — у обеих нынешних операций те же, что были у одной; остальные поля сверяются у той, что осталась при трубках.
+  const CARD = ["templateId", "opNum", "tPrep", "tOp", "tMachine"], APART = ["opKey", "label", "tutCount", "shrinkMaterials", "marks", "markTube", "cardWant"];
+  const fields = [...(rest ? [[rest, (key: string) => !APART.includes(key)] as const] : []), [marks, (key: string) => CARD.includes(key)] as const]
+    .map(([op, keys]) => [shortName(op), changes(OP_FIELDS, own(was, keys), own(op, keys), "операции", ab)]).filter(([, what]) => what);
+  const tubes = (list: Row[]) => [...new Set(list.map((tube) => `${text(tube.art)}|${text(tube.name)}`))].sort(), worn = [...rows(rest?.shrinkMaterials), ...rows(marks.shrinkMaterials)];
+  const [sleeves, housings] = [lost.filter((part) => !HOUSING_PART.test(part)), lost.filter((part) => HOUSING_PART.test(part))];
+  return [`метки теперь надевает своя операция ${shortName(marks)}, а не ${shortName(was)}`, rest && shortName(rest) !== shortName(was) ? `остальное — ${shortName(rest)}` : "", gone.length ? `меток ${quoted(gone)} в ней нет` : "", added.length ? `метки ${quoted(added)} в ней лишние` : "",
+    "tutCount" in was && !gone.length && !added.length && count[0] !== count[1] ? `число меток ${count.join(" → ")}` : "",
+    sleeves.length ? `трубки ${quoted(sleeves)} не повторяются` : "", housings.length ? `${housings.join(", ")} не повторяются` : "", extra.length ? `лишнее — ${quoted(extra)}` : "",
+    "shrinkMaterials" in was && !lost.length && !same(tubes(rows(was.shrinkMaterials)), tubes(worn)) ? "другие трубки" : "", ...fields.map(([op, what]) => `у ${op} ${what}`)].filter(Boolean).join("; ");
+}
+/** Схема ПФ — её ПФ и стрелки со всеми полями; операции в ПФ — ключами, а не номерами (лишняя сдвигает номера всех следующих), порядок строк не важен. */
 function schemeOf(config: Row, keyOf: (op: Row) => string): string[] {
   const route = isRow(config.route) ? config.route : {}, keys = rows(config.ops).map(keyOf);
-  return [...rows(route.blocks).map((block) => JSON.stringify([block.name, (Array.isArray(block.ops) ? block.ops : []).map((n) => keys[Number(n) - 1]).filter(Boolean)])),
-    ...rows(route.edges).map((edge) => JSON.stringify([edge.from, edge.to, edge.item]))].sort();
+  const plain = (value: unknown): unknown => (Array.isArray(value) ? value.map(plain)
+    : isRow(value) ? Object.entries(value).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, x]) => [key, plain(x)]) : value);
+  return [...rows(route.blocks).map((block) => ({ ...block, ops: (Array.isArray(block.ops) ? block.ops : []).map((n) => keys[Number(n) - 1]).filter(Boolean) })), ...rows(route.edges)]
+    .map((line) => JSON.stringify(plain(line))).sort();
 }
 
 /** Что не совпало: «операция «Резка…»: зачистка А 3,5 → 3,2 мм», «кабель 2 «НВ4 1,5 красный»: длина 420 → 500 мм» — по-русски, коротко, все пункты. */
 export const restoreLosses = (built: Row | null, stored: Row): string[] => lossesOf(built, stored).lines;
 
-function lossesOf(built: Row | null, stored: Row): { lines: string[]; renamed: Map<string, string> } {
+/** `own` — та же сборка с названиями операций, как они напечатаны в карте: по ним операцию ищут в ЭТК. */
+function lossesOf(built: Row | null, stored: Row, own: Row = stored): { lines: string[]; renamed: Renamed } {
   if (!built) return { lines: ["форма не собирается — проверьте поля"], renamed: new Map() };
   const [now, was] = aligned(built, stored), ab = [now, was].some(lettersOf);
-  const mine = new Map(rows(now.ops).map((op) => [text(op.opKey), op])), renamed = renamedMaterials(rows(was.ops), mine);
-  const target: Row = Array.isArray(was.ops) ? { ...was, ops: rows(was.ops).map((op) => withMaterials(op, mine.get(text(op.opKey)), renamed)) } : was;
+  const mine = new Map(rows(now.ops).map((op) => [text(op.opKey), op])), split = marksApart(rows(was.ops), mine);
+  const renamed = renamedMaterials(rows(was.ops).filter((op) => !split.has(text(op.opKey))), mine);
+  const target: Row = Array.isArray(was.ops) ? { ...was, ops: rows(was.ops).map((op) => withMaterials(op, renamed)) } : was;
   const apart = marksApart(rows(target.ops), mine);
-  const out = [...renamed].map(([art, name]) => `материал «${art}» теперь — «${name}»`);
+  const out = [...renamed].map(([art, pair]) => `материал «${art}» теперь — «${artName(pair.now)}»`);
+  const differs = (key: string) => { out.push(`${fieldLabel(CONFIG_LABELS, key, "сборки")} — не как в карте`); };
+  const titles = new Map(rows(own.ops).map((op) => [text(op.opKey), text(op.label)]));
   for (const key of new Set([...Object.keys(target), ...Object.keys(now)])) {
     if (same(now[key], target[key]) || (key === "strip" && !stripDiff(now.strip, target.strip).length)) continue;
     if (key === "ops") {
       const left = new Map(rows(target.ops).map((op) => [text(op.opKey), op])), right = mine;
       // Без своего названия операции двух концов — с одной картой: конец назван рядом.
-      const name = (op: Row) => {
-        const end = /([AB])(\d*)$/.exec(text(op.opKey)), word = text(op.label) || text(op.opNum) || (op.type === "coaxVswr" ? "Контроль КСВН" : "без названия");
-        return `«${word}»${!text(op.label) && end ? ` (${endLetterRu_(end[1], ab)}${end[2]})` : ""}`;
+      const name = (op: Row, title = text(op.label)) => {
+        const end = /([AB])(\d*)$/.exec(text(op.opKey)), word = title || text(op.opNum) || (op.type === "coaxVswr" ? "Контроль КСВН" : "без названия");
+        return `«${word}»${!title && end ? ` (${endLetterRu_(end[1], ab)}${end[2]})` : ""}`;
       };
       for (const [opKey, op] of left) {
-        const split = apart.find((x) => x.was === op), own = right.get(opKey);
-        if (split) {
-          out.push(`операция ${name(op)} теперь — ${split.rest ? `${name(split.rest)} и ` : ""}${name(split.marks)}${split.gone.length ? `, без меток ${split.gone.join(", ")}` : ""}`);
-          if (own && !split.rest) out.push(`лишняя операция ${name(own)}`);
+        const parted = apart.get(opKey), form = right.get(opKey), title = `операция ${name(op, titles.get(opKey))}`;
+        if (parted) {
+          out.push(apartChanges(parted, renamed, ab));
+          if (form && !parted.rest) out.push(`лишняя операция ${name(form)}`);
           continue;
         }
-        if (!own) { out.push(`операция ${name(op)} не повторяется`); continue; }
-        const what = changes(OP_FIELDS, op, own, "операции", ab);
-        if (what) out.push(`операция ${name(op)}: ${what}`);
+        if (!form) { out.push(`${title} не повторяется`); continue; }
+        const what = changes(OP_FIELDS, sameNaming(op.label, form.label, renamed) ? { ...op, label: form.label } : op, form, "операции", ab);
+        if (what) out.push(`${title}: ${what}`);
       }
-      const shown = new Set(apart.flatMap((x) => [text(x.marks.opKey), text(x.rest?.opKey)]));
+      const shown = new Set([...apart.values()].flatMap((x) => [text(x.marks.opKey), text(x.rest?.opKey)]));
       for (const [opKey, op] of right) if (!left.has(opKey) && !shown.has(opKey)) out.push(`лишняя операция ${name(op)}`);
       // Порядок — среди операций, которые есть в обеих сборках (лишняя или пропавшая его не меняет).
       const order = (list: Row[], other: Map<string, Row>) => list.map((op) => text(op.opKey)).filter((k) => other.has(k));
-      if (!same(order(rows(target.ops), right), order(rows(now.ops), left))) out.push("порядок операций");
+      if (!same(order(rows(target.ops), right), order(rows(now.ops), left))) out.push("порядок операций — не как в карте");
       continue;
     }
     if (key === "strip") { out.push(`${CONFIG_LABELS.strip}: ${stripChanges(target.strip, now.strip, ab).join(", ")}`); continue; }
@@ -1335,34 +1393,34 @@ function lossesOf(built: Row | null, stored: Row): { lines: string[]; renamed: M
     }
     if (key === "route") {
       // Операции, которых нет в другой сборке, уже названы; метки, ушедшие в свою операцию, — та же операция.
-      const moved = new Map(apart.filter((x) => !x.rest).map((x) => [text(x.was.opKey), text(x.marks.opKey)])), known = new Set(rows(target.ops).map((op) => moved.get(text(op.opKey)) || text(op.opKey)));
+      const moved = new Map([...apart.values()].filter((x) => !x.rest).map((x) => [text(x.was.opKey), text(x.marks.opKey)])), known = new Set(rows(target.ops).map((op) => moved.get(text(op.opKey)) || text(op.opKey)));
       const here = (op: Row) => { const opKey = text(op.opKey); return mine.has(opKey) && known.has(opKey) ? opKey : ""; };
-      if (!same(schemeOf(now, here), schemeOf(target, (op) => here({ opKey: moved.get(text(op.opKey)) || op.opKey })))) out.push(fieldLabel(CONFIG_LABELS, key, "сборки"));
+      if (!same(schemeOf(now, here), schemeOf(target, (op) => here({ opKey: moved.get(text(op.opKey)) || op.opKey })))) differs(key);
       continue;
     }
     if (key === "coax" && isRow(now.coax) && isRow(target.coax)) { out.push(`${CONFIG_LABELS.coax}: ${changes(COAX_FIELDS, target.coax, now.coax, "коаксиальной сборки", ab)}`); continue; }
     // Выключенная свивка и выключенное лужение ничего не задают: их остаточные поля — не разница.
     if ((key === "twist" || key === "tin") && [now[key], target[key]].every((x) => isRow(x) && x.enabled === false)) continue;
-    out.push(fieldLabel(CONFIG_LABELS, key, "сборки"));
+    differs(key);
   }
   return { lines: [...new Set(out)], renamed };
 }
 
-/** Строка о восстановлении на «Исходных данных»: короткий список — в тексте, длинный — раскрывающимся списком ниже. */
+/** Строка о восстановлении на «Исходных данных»: короткий список — предложениями в тексте, длинный — раскрывающимся списком ниже. */
 export type RestoreNote = { text: string; items: string[]; warn: boolean };
 export const NOTE_INLINE = 6;
+const itemsRu = (n: number) => { const d = n % 10, dd = n % 100; return `${n} ${d === 1 && dd !== 11 ? "пункт" : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? "пункта" : "пунктов"}`; };
 
-export function restoreNote(lost: string[], edited = false): RestoreNote {
-  const head = edited ? "Форма восстановлена из выданной ЭТК и изменена" : "Форма восстановлена из выданной ЭТК";
+/** `edited` — форму с тех пор правили; `source` — чья это сборка: выданной ЭТК или ещё не выпущенной. */
+export function restoreNote(lost: string[], edited = false, source: "выданной" | "собранной" = "выданной"): RestoreNote {
+  const head = `Форма восстановлена из ${source} ЭТК`;
   if (!lost.length) {
     return { text: edited ? `${head}. Что изменится в ЭТК — вместе с данными справочников и нормами — покажет „Проверка“.`
       : `${head}: параметры формы совпадают. Данные справочников и нормы сверит „Проверка“.`, items: [], warn: false };
   }
-  const what = edited ? "при открытии не восстановлено" : "не восстановлено";
-  if (lost.length <= NOTE_INLINE) return { text: `${head}; ${what}: ${lost.join("; ")} — проверьте перед выпуском.`, items: [], warn: true };
-  const n = lost.length, d = n % 10, dd = n % 100;
-  const word = d === 1 && dd !== 11 ? "пункт" : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? "пункта" : "пунктов";
-  return { text: `${head}; ${what} — ${n} ${word} (список ниже), проверьте перед выпуском.`, items: lost, warn: true };
+  const lines = lost.map((line) => line.charAt(0).toUpperCase() + line.slice(1));
+  if (lost.length <= NOTE_INLINE) return { text: `${head}. Проверьте перед выпуском: ${[lost[0], ...lines.slice(1)].map((line) => `${line}.`).join(" ")}`, items: [], warn: true };
+  return { text: `${head}. Проверьте перед выпуском ${itemsRu(lost.length)} — список ниже.`, items: lines, warn: true };
 }
 
 /** Сверка формы, восстановленной другим путём (коакс, ручная сборка), с сохранённой сборкой. */

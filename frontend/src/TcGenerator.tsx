@@ -565,9 +565,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const timesTrusted = useRef(true);
   /** Карта, для которой форма уже засеяна (layout-эффект ниже): по нему применяется выбор маркировки проекта. */
   const [seededCard, setSeededCard] = useState("");
-  /** Форма выданной карты без снимка восстановлена из её сборки (TC-N01): строка на «Исходных данных»; `json` — форма, как
-   *  открыта (после первой правки строка говорит, что форма изменена). */
-  const [restoredFrom, setRestoredFrom] = useState<{ card: string; lost: string[]; json: string } | null>(null);
+  /** Форма карты без снимка восстановлена из её сборки (TC-N01): строка на «Исходных данных». Живёт, пока карту не выпустили (`revision` — с какой открыта):
+   *  и поверх черновика формы, и у сохранённого черновика ЭТК (`gen_state.lost`); `json` — форма, как открыта. */
+  const [restoredFrom, setRestoredFrom] = useState<{ card: string; revision: number; lost: string[]; json: string } | null>(null);
+  const reopened = restoredFrom && restoredFrom.card === card.id && restoredFrom.revision === card.revision ? restoredFrom : null;
   /** Карта, форма которой ещё подбирается по выданной сборке (подгонка идёт после первой отрисовки). */
   const [restoring, setRestoring] = useState("");
   const restoreJob = useRef(0);
@@ -643,18 +644,22 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setSeededCard(card.id);
     const job = ++restoreJob.current;
     setRestoring("");
-    setRestoredFrom(null);
-    const config = card.document?.build_config;
-    if (restored || snap || !config || form.S !== legacy) return; // ручная сборка, снимок формы, черновик с правками
+    /** Строка о восстановлении; `shown` — открыта сама восстановленная форма, без него — черновик поверх неё: говорить есть о чём, только если что-то не сошлось. */
+    const restoredAs = (lost: string[], shown?: GenState) => setRestoredFrom(shown || lost.length ? { card: card.id, revision: card.revision, lost, json: shown ? JSON.stringify(shown) : "" } : null);
+    // Черновик ЭТК, собранный из восстановленной формы: сверить её уже не с чем — что проверить, помнит снимок.
+    restoredAs(issuedCard ? [] : snap?.lost ?? []);
+    const config = card.document?.build_config, own = form.S === legacy; // own — открыта форма карты, а не черновик с правками
+    if (restored || snap || !config) return; // ручная сборка, снимок формы
     if (!restorable(config)) {
       // Коакс без снимка (restoreCoaxFromConfig) — сверяется со своей сборкой одной сборкой формы.
-      if (legacy.tab === "coax") setRestoredFrom({ card: card.id, lost: restoreCheck(formConfig(D, legacy), config), json: JSON.stringify(opened) });
+      if (legacy.tab === "coax") restoredAs(restoreCheck(formConfig(D, legacy), config), own ? opened : undefined);
       return;
     }
     // Собранная карта без снимка (выдана до 14.10, TC-N01): форма — из её сборки (кабели, разъёмы, разделка, операции), подогнанная
     // по ней; что не сошлось — строкой на «Исходных данных». Подгонка тяжёлая (сотни сборок конфигурации) — после первой
-    // отрисовки, под строкой «Восстанавливаю форму…»; ничего не пишется: только форма в браузере.
-    setRestoring(card.id);
+    // отрисовки, под строкой «Восстанавливаю форму…»; ничего не пишется: только форма в браузере. Под черновиком она подбирается тоже: из неё — что
+    // проверить перед выпуском и форма, к которой возвращает «Отбросить».
+    if (own) setRestoring(card.id);
     window.setTimeout(() => {
       if (job !== restoreJob.current) return;
       const started = performance.now();
@@ -664,18 +669,17 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       if (import.meta.env.DEV) console.info(`TC-N01: форма ${card.item_index} подобрана за ${Math.round(performance.now() - started)} мс`);
       setRestoring("");
       if (job !== restoreJob.current) return;
-      const from = fromCfg ? fromCfg.S : legacy;
+      const from = fromCfg ? fromCfg.S : legacy, lost = fromCfg ? fromCfg.lost : restoreCheck(formConfig(D, legacy), config);
+      if (!own && draft.reseed(seedOf(ensureSeparateLengths(from)))) { restoredAs(lost); return; }
       // Черновик, пришедший с сервера за время подгонки, открывается вместо формы (open читает его из браузера).
       const again = fromCfg ? draft.open(seedOf(from)) : form;
       const shown = fromCfg ? apply(again, from) : opened;
-      if (again.S !== from) return;
-      setRestoredFrom({ card: card.id, lost: fromCfg ? fromCfg.lost : restoreCheck(formConfig(D, legacy), config), json: JSON.stringify(shown) });
+      restoredAs(lost, again.S === from ? shown : undefined);
     }, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refs, card.id, kit]);
-  // После первой правки строка о восстановлении говорит, что форма изменена (что изменится — покажет «Проверка»).
-  const restoreLine = useMemo(() => (restoredFrom && restoredFrom.card === card.id
-    ? restoreNote(restoredFrom.lost, JSON.stringify(S) !== restoredFrom.json) : null), [restoredFrom, S, card.id]);
+  // Без расхождений: после первой правки форма уже не «совпадает» — что изменится в ЭТК, покажет «Проверка».
+  const restoreLine = useMemo(() => (reopened ? restoreNote(reopened.lost, JSON.stringify(S) !== reopened.json, issuedCard ? "выданной" : "собранной") : null), [reopened, S, issuedCard]);
 
   // Повторный заказ (10.12): карта пустая, а то же изделие уже выдано в другом проекте — её настройки берутся кнопкой на
   // «Исходных данных». Читается список карт и сама карта-источник; ничего не пишется, пока технолог не соберёт ЭТК.
@@ -1239,7 +1243,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const pinout = reworkTab ? null : pinoutRecord(gen, S);
     // Снимок формы: пересборка открывает карту с прошлыми настройками (genBuildState.ts); движок ЭТК его не читает.
     // Принятое как есть — не здесь: оно уходит отдельно и хранится в ЭТК (`accepted_warnings`, кто и когда — сервер).
-    const snapshot = genSnapshot(components, S, terEdits, coaxAdd);
+    const snapshot = genSnapshot(components, S, terEdits, coaxAdd, issuedCard ? [] : reopened?.lost);
     const withPinout = { ...(pinout ? { ...cfg, pinout } : cfg), [GEN_STATE_KEY]: snapshot };
     if (reworkTab) return withPinout;
     return routeOverride ? { ...withPinout, route: routePayload(routeOverride) } : withPinout;
@@ -1296,7 +1300,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (error || (!reworkTab && routeOverride && routeProblem(routeOverride, routeOps, finalName))) return null;
     const skipped = kitOutside(check);
     return { config: typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg), accepted: sentAccepted };
-  }, [buildPreview, manualTab, step, manual, manualCfg, sentAcceptedKey, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [buildPreview, manualTab, step, manual, manualCfg, sentAcceptedKey, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd, reopened]); // eslint-disable-line react-hooks/exhaustive-deps
   const previewLoad = useCallback((body: Record<string, unknown>) =>
     buildPreview!(body.config as Record<string, unknown>, body.accepted as AcceptedEntry[]), [buildPreview]);
   const pf = useBuildPreview(previewBody, buildPreview ? previewLoad : undefined);
@@ -2691,7 +2695,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       check={checkSub} checkTone={blocking ? "block" : left ? "warn" : "ok"} issue={issueSub} issueDone={issuedCard} />
     {step === "input" && status.text && status.error && <div className="error-banner gen-error" role="alert" ref={errorBanner}>{status.text}</div>}
     {step === "input" && restoreLine && <div className={restoreLine.warn ? "warning-inline gen-restored" : "gen-restored"} role="status">{restoreLine.text}
-      {restoreLine.items.length > 0 && <details className="gen-restored-list"><summary>Не восстановлено — {restoreLine.items.length} {plural(restoreLine.items.length, "пункт", "пункта", "пунктов")}</summary>
+      {restoreLine.items.length > 0 && <details className="gen-restored-list"><summary>Что проверить</summary>
         <ul>{restoreLine.items.map((item) => <li key={item}>{item}</li>)}</ul></details>}</div>}
     {step === "input" && copyTaken?.card === card.id && emptyCard && <div className="gen-restored" role="status">{copyTaken.text}</div>}
     {step === "input" && copyOffer && copyTaken?.card !== card.id && <div className="gen-copy-offer" role="region" aria-label="Настройки из другого проекта">
