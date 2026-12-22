@@ -732,54 +732,80 @@ it("«Копировать» does not take the article, the bag article, the sup
   expect(sent.Series).toBe("I-DS1070");
 });
 
-it("«Удалить запись…» of a terminal window confirms, deletes and shows the server's refusal in words", async () => {
-  const deleted: string[] = [];
-  let refuse = true;
+it("«В архив…» of a terminal window shows where it is used, asks a reason and takes the row out of the list", async () => {
+  const posted: Array<{ path: string; body: unknown }> = [];
+  let archived = false;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
-    if (path === "/api/references/tech-operations/t1" && init?.method === "DELETE") {
-      deleted.push(path);
-      return refuse ? new Response(JSON.stringify({ detail: "Запись используется, удалить её нельзя: ЭТК проектов, выдана: 100К.1 поз. КБ1" }), { status: 422, headers: { "Content-Type": "application/json" } })
-        : json({ id: "t1" });
+    if (path === "/api/references/tech-operations/t1/usage") return json({ places: ["ЭТК 100К.1 поз. КБ1, выдана"], total: 3, complete: false });
+    if (path === "/api/references/tech-operations/t1/archive" && init?.method === "POST") {
+      posted.push({ path, body: JSON.parse(String(init.body)) }); archived = true; return json({ id: "t1", tab: "ter", archived: true, reason: "дубль" });
     }
-    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: refuse ? [terRecord] : [] });
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: archived ? 1 : 0, records: archived ? [] : [terRecord] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   fireEvent.click(await screen.findByText("T-DS1070-SC600"));
-  fireEvent.click(await screen.findByRole("button", { name: "Удалить запись…" }));
-  expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
-  expect(await screen.findByText(/ЭТК проектов, выдана: 100К\.1 поз\. КБ1/)).toBeInTheDocument();
-  refuse = false;
-  fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить запись" })).toBeNull());
-  expect(deleted).toHaveLength(2);
-  expect(await screen.findByText(/удалена/)).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "В архив…" }));
+  const confirm = screen.getByRole("dialog", { name: /^В архив: / });
+  expect(await within(confirm).findByText("ЭТК 100К.1 поз. КБ1, выдана")).toBeInTheDocument();
+  expect(within(confirm).getByText("и ещё 2")).toBeInTheDocument();
+  expect(within(confirm).getByText(/не успела пройти все места/)).toBeInTheDocument();
+  fireEvent.change(within(confirm).getByLabelText("Причина"), { target: { value: "дубль" } });
+  fireEvent.click(within(confirm).getByRole("button", { name: "В архив" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^В архив: / })).toBeNull());
+  expect(posted).toEqual([{ path: "/api/references/tech-operations/t1/archive", body: { reason: "дубль" } }]);
+  expect(await screen.findByText(/перенесена в архив/)).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText("T-DS1070-SC600")).toBeNull());
+  expect(screen.getByRole("button", { name: "Архив · 1" })).toBeInTheDocument();
 });
 
-it("«Удалённые записи» lists the deletions and «Вернуть запись» brings one back", async () => {
-  let listed = [{ event_id: "e1", occurred_at: "2026-12-21T10:00:00", actor: "Артемий", tab: "ter", display_text: "AUD-TEST-001", reason: "" }];
-  const restored: string[] = [];
+it("«Архив · N» lists the archived records and «Вернуть из архива» brings one back with a reason", async () => {
+  const posted: unknown[] = [];
+  let archived = true;
+  const shelved = { ...terRecord, archived: true, archive_reason: "дубль", archive_by: "Артемий", archive_at: "2026-12-22T10:00:00" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
-    if (path.startsWith("/api/references/tech-operations/deleted")) return json({ items: listed, has_more: false });
-    if (path === "/api/references/tech-operations/restore" && init?.method === "POST") {
-      restored.push(JSON.parse(String(init.body)).event_id); listed = []; return json({ id: "t1", tab: "ter" });
+    if (path === "/api/references/tech-operations/t1/unarchive" && init?.method === "POST") {
+      posted.push(JSON.parse(String(init.body))); archived = false; return json({ id: "t1", tab: "ter", archived: false, reason: "нужна" });
     }
-    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [] });
+    if (path.startsWith("/api/references/tech-operations?") && path.includes("include_archived=true")) {
+      return json({ metadata: null, columns: terColumns, archived_count: archived ? 1 : 0, records: archived ? [shelved] : [terRecord] });
+    }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: archived ? 1 : 0, records: archived ? [] : [terRecord] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="ter" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Удалённые записи" }));
-  expect(await screen.findByText("AUD-TEST-001")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть запись" }));
-  await waitFor(() => expect(restored).toEqual(["e1"]));
-  expect(await screen.findByText("Удалённых записей нет.")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Архив · 1" }));
+  expect(await screen.findByText("Артемий")).toBeInTheDocument();
+  expect(screen.getByText("дубль")).toBeInTheDocument();
+  expect(screen.queryByText("Записей нет.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть из архива" }));
+  const window = screen.getByRole("dialog", { name: /^Вернуть из архива: / });
+  expect(within(window).getByText("дубль")).toBeInTheDocument();
+  fireEvent.change(within(window).getByLabelText("Причина"), { target: { value: "нужна" } });
+  fireEvent.click(within(window).getByRole("button", { name: "Вернуть из архива" }));
+  await waitFor(() => expect(posted).toEqual([{ reason: "нужна" }]));
+  expect(await screen.findByText(/возвращена из архива/)).toBeInTheDocument();
+});
+
+it("a person with only the «add» right sees no «В архив…»", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: 0, records: [terRecord] });
+    if (path.startsWith("/api/techcards/") || path.startsWith("/api/references/tech-operations/crimp")) return json({ items: [], series: [], owners: {} });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={{ ...admin, roles: ["operator"], permissions: { erpref: "view", erprefadd: "edit" } }} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "В архив…" })).toBeNull();
 });
 
 it("«Тип контакта» in the window is a choice of the list's words and stores the sheet's value", async () => {

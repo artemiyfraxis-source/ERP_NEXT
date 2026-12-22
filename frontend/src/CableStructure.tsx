@@ -19,7 +19,7 @@ import { ColorPicker, MakersInput } from "./WireFieldWidgets";
 import { MAKERS, STANDARD, makerSuggestions } from "./wireMakers";
 import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
-import { EditWindow, RecordDeleteWindow, type EditWindowControl } from "./RecordDelete";
+import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
 
 /* Structured cable reference (owner 10.10.2026: «наведи порядок в базах коаксиалов, монтажных проводов и сечений»):
    «Сечения AWG ↔ мм²» (one row per conductor size), «Монтажные провода» (series + conductor as a size row + insulation,
@@ -230,7 +230,7 @@ const JACKET_MATERIAL = "Материал оболочки";
 
 const EMPTY = <span className="muted">—</span>;
 
-export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, toolbar, removeColumn }: {
+export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, toolbar, removeColumn, onArchive, chips }: {
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
@@ -240,10 +240,13 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   toolbar?: ReactNode;
   /** «Удалить столбец» своего столбца БД.ПРОВ (окно подтверждения — у страницы). */
   removeColumn?: (name: string) => (() => void) | undefined;
+  /** «В архив…» строки провода: окно — у страницы; нет обработчика — нет и кнопки. */
+  onArchive?: (target: ArchiveTarget) => void;
+  /** Чипы-отборы страницы после своих («Архив · N»). */
+  chips?: ReactNode;
 }) {
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState("");
-  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const gauges = useMemo(() => data.gauges ?? [], [data.gauges]);
   const byId = useMemo(() => new Map(gauges.map((gauge) => [gauge.id, gauge])), [gauges]);
   // Grouped by series, sizes in a series by section as a number (the server's order is by text: 10, 16, 2,5, 4).
@@ -357,11 +360,9 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
         ? <HookupEditor row={opened} columns={rowCols} gauges={gauges} control={control}
           onSaved={async (message) => { if (message) setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel}
           kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf}
-          onRemove={opened.record ? () => setRemoving({ id: opened.record!.id, name: opened.cable }) : undefined} />
+          onRemove={opened.record && onArchive ? () => onArchive({ id: opened.record!.id, name: opened.cable }) : undefined} />
         : <HookupCard row={opened} gauge={gaugeOf(opened)} columns={rowCols} />}
     </EditWindow>}
-    {removing && <RecordDeleteWindow id={removing.id} name={removing.name} close={() => setRemoving(null)}
-      onDeleted={async (message) => { setRemoving(null); setOpenId(""); await onSaved(message); }} />}
     <DataTable
       label="Монтажные провода"
       rows={rows}
@@ -389,6 +390,7 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       frame
       sortHint={CABLE_SORT_HINT.wire}
       columnTools={toolbar}
+      chips={chips}
       primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
@@ -420,7 +422,7 @@ const SECTION_CELLS = [[MARK, TYPE, STRANDS], [CORE_MATERIAL, JACKET_MATERIAL], 
 
 function HookupEditor({ row, columns, gauges, control, onRemove, onSaved, onError, onCancel, kindSelect, seriesColors, makerNames, hookupOf }: {
   control?: EditWindowControl;
-  /** «Удалить запись…»: окно подтверждения у страницы; нет обработчика — нет и кнопки. */
+  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
   onRemove?: () => void;
   seriesColors: (series: string) => string;
   /** The structure of a mark already in the list (another colour of it), null — none. */
@@ -541,7 +543,7 @@ function HookupEditor({ row, columns, gauges, control, onRemove, onSaved, onErro
       </label>)}</div>
     </details>}
     <div className="form-actions cable-actions">
-      {onRemove && <button type="button" className="link-button danger-link" disabled={busy} onClick={onRemove}>Удалить запись…</button>}
+      {onRemove && <button type="button" className="link-button" disabled={busy} onClick={onRemove}>В архив…</button>}
       {row?.record && kindSelect(row, kind, setKind)}
       <button type="button" className="primary" disabled={busy || (kind === "wire" && (!wire.gauge_id || !wire.series.trim())) || (!row && !(fields[MARK] ?? "").trim())} onClick={() => void save()}>
         {row ? "Сохранить" : "Добавить провод"}

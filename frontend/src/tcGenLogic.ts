@@ -2857,7 +2857,7 @@ export function makeGen(D: GenData, S: GenState) {
     const taken = new Set(S.hs.rows.map((row) => row.compId));
     const kit = shrinkCandidates_().filter((c) => !taken.has(c.id));
     const names = new Set(comps().flatMap((c) => [c.art, c.name]).filter(Boolean).map((x) => String(x).trim().toLowerCase()));
-    const ref = (D.markMats || []).filter((m) => /^(тут|ттк)$/i.test(m.group) && !names.has(m.name.trim().toLowerCase()) && !taken.has(REF_TUBE_ + m.name));
+    const ref = (D.markMats || []).filter((m) => !m.archived && /^(тут|ттк)$/i.test(m.group) && !names.has(m.name.trim().toLowerCase()) && !taken.has(REF_TUBE_ + m.name));
     return { kit, ref };
   }
 
@@ -4720,7 +4720,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Трубка TP80E этого Ø — как у маркировки проводов: трубка справочника БД.МАТ этого Ø (светлая первой; позиции состава не
    *  берём — трубка расходник, не состав), нет такой — «Трубка термоусаживаемая маркировочная Ø …». */
   const kdMarkTubeName_ = (mm: number): string =>
-    wireMarkTubeBySize((D.markMats || []).filter((m) => markIsTube(m.name)).map((m) => m.name), mm) || markerTubeName(mm);
+    wireMarkTubeBySize((D.markMats || []).filter((m) => !m.archived && markIsTube(m.name)).map((m) => m.name), mm) || markerTubeName(mm);
   // ── Маркировка проводов «откуда → куда» (владелец 26.10, 708К.5 п.8) ──
   const wireMarksOn_ = () => isComplex_() && !!S.wireMarks?.enabled;
   /** Лазер ОБ.019 (владелец 20.11): надписи — в операциях резки, печатной маркировки нет. */
@@ -4793,7 +4793,7 @@ export function makeGen(D: GenData, S: GenState) {
   function wireMarkTubeOptions_(): string[] {
     // Позиции состава с готовой надписью («Маркировка "5" 4/2мм») — трубки под один разъём, а не под провода: не берём.
     const kit = markComps_().filter((c) => markIsTube(`${c.name || ""} ${c.art || ""}`) && !/["«"][^"»"]+["»"]/.test(c.name || c.art || "")).map((c) => c.art || c.name || "");
-    return [...new Set([...kit, ...(D.markMats || []).filter((m) => markIsTube(m.name)).map((m) => m.name)].filter(Boolean))];
+    return [...new Set([...kit, ...(D.markMats || []).filter((m) => !m.archived && markIsTube(m.name)).map((m) => m.name)].filter(Boolean))];
   }
   /** Трубки в выбор формы (10.12, G15): только те, что налезут на самый толстый маркируемый провод (до усадки ≥ Ø + 0,5 мм) и
    *  сядут плотно (после усадки ≤ Ø); таких нет — все, что налезут; не налезет ни одна или Ø неизвестен — все (ревью 10.12:
@@ -4903,7 +4903,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Прозрачные трубки на выбор поверх метки: позиции состава, затем БД.МАТ (pickCoverTube оставит прозрачные ТУТ). */
   function wireMarkCoverOptions_(): Array<{ art: string; name: string }> {
     const kit = comps().map((c) => ({ art: c.art || c.name || "", name: c.name || c.art || "" }));
-    const ref = (D.markMats || []).map((m) => ({ art: m.art || m.name, name: m.name }));
+    const ref = (D.markMats || []).filter((m) => !m.archived).map((m) => ({ art: m.art || m.name, name: m.name }));
     const seen = new Set<string>();
     return [...kit, ...ref].filter((item) => item.name && !seen.has(item.name.toLowerCase()) && !!seen.add(item.name.toLowerCase()));
   }

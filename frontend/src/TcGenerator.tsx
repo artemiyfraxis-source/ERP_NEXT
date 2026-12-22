@@ -168,7 +168,7 @@ import { NO_ARCHIVED, archivedSetOf, keptArchivedCodes, keptOfDocument, withoutA
 import { markingApi } from "./markingApi";
 import { applyEnd, firstFreePin, pinConns, pinRows, pinSummary, quickPins, spliceLines } from "./tcGenPinTable";
 import { useTerminalPairs } from "./useTerminalPairs";
-import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromHarness, markTargets, mergeMarkRows, seedMarks, type MarkPrinter } from "./tcGenMarks";
+import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, offeredMarkMats, markRowsByConnectors, markRowsFromHarness, markTargets, mergeMarkRows, seedMarks, type MarkPrinter } from "./tcGenMarks";
 
 /** library — карточки библиотеки операций целиком (код, сторона, нормы) для «Ручной сборки». */
 type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[]; archived: ArchivedSet };
@@ -261,7 +261,7 @@ export function draftUsable(D: GenData, value: { S?: unknown; manual?: unknown; 
 }
 
 /** Тесты: справочники генератора так, как их читает форма. */
-export const generatorRefs = () => loadRefs();
+export const generatorRefs = (force = false) => loadRefs(force);
 
 function loadRefs(force = false): Promise<Refs> {
   if (!refsCache || force) refsCache = readRefs();
@@ -277,14 +277,16 @@ async function readRefs(): Promise<Refs> {
     safe(referencesApi.techOperations("op", "", 5000, false, true), noRecords),
     // БД.ТЕР целиком — «Терминалы» и «Наконечники» (с 0165 — отдельные базы): контакты ищутся по артикулу среди всех строк
     // листа, как до разделения; наконечник — строка с `ter_kind` "lug" (lugRecordsOf).
-    safe(referencesApi.techOperations("ter", "", 5000, true), noRecords),
-    safe(referencesApi.techOperations("coax", "", 5000), noRecords),
+    // «В архив» (L15b): записи баз — с архивными, после действующих: что уже называет архивную, находит её как раньше, а при
+    // одинаковом артикуле первой находится действующая; в выбор для нового архивные не идут (`archived` у трубок и наконечников).
+    safe(referencesApi.techOperations("ter", "", 5000, true, true), noRecords),
+    safe(referencesApi.techOperations("coax", "", 5000, false, true), noRecords),
     safe(referencesApi.wireDia(), { columns: [], series: [], records: [] }),
     safe(referencesApi.coaxDia(), noRecords),
-    safe(referencesApi.techOperations("mat", "", 5000, true), noRecords),
+    safe(referencesApi.techOperations("mat", "", 5000, true, true), noRecords),
     // БД.ПРОВ: число жил, цвета жил по порядку и экран кабеля — для распиновки и операций с оболочкой. Весь лист —
     // монтажные и базы кабелей (коаксиальные, многожильные, LAN); вид кабеля — `cable_kind` строки.
-    safe(referencesApi.techOperations("prov", "", 5000, true), noRecords),
+    safe(referencesApi.techOperations("prov", "", 5000, true, true), noRecords),
     safe(referencesApi.coaxCards(), { cards: [] }),
   ]);
   return {
@@ -298,7 +300,8 @@ async function readRefs(): Promise<Refs> {
     coaxRecords: (coax?.records || []).map((record) => coaxFromFields(record.fields)),
     wireDia: wireDiaFromRecords((wireDia?.records || []).map((record) => record.fields)),
     coaxCableDia: coaxDiaFromRecords((kabCoax?.records || []).map((record) => record.fields)),
-    markMats: markMatsFromRecords((mat?.records || []).map((record) => record.fields)),
+    markMats: [...markMatsFromRecords((mat?.records || []).filter((record) => !record.archived).map((record) => record.fields)),
+      ...markMatsFromRecords((mat?.records || []).filter((record) => record.archived).map((record) => record.fields)).map((item) => ({ ...item, archived: true }))],
     cableRecords: (prov?.records || []).map((record) => cableRecFromFields(record.fields || {}, record.cable_kind)).filter((record): record is CableRec => !!record),
     lugRecords: lugRecordsOf(ter?.records),
     coaxCards: coaxCards?.cards || [],
@@ -1754,11 +1757,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const lugMaterials: MaterialOption[] = [
     ...components.filter((c) => /наконеч|ншв|нки|нви|нкв|ншп/i.test(`${c.type} ${c.art} ${c.name}`) || (D.lugRecords || []).some((r) => lugArt(r) === c.art))
       .map((c) => ({ label: `${c.art || c.name} · из состава`, material: { compId: c.id } })),
-    ...(D.lugRecords || []).map((r) => ({ label: `${lugArt(r)} · ${r.type} · БД`, material: { art: lugArt(r), name: r.type } })),
+    ...(D.lugRecords || []).filter((r) => !r.archived).map((r) => ({ label: `${lugArt(r)} · ${r.type} · БД`, material: { art: lugArt(r), name: r.type } })),
   ];
   const tubeMaterials: MaterialOption[] = [
     ...gen.shrinkCandidates_().map((c) => ({ label: `${c.art || c.name} · из состава`, material: { compId: c.id } })),
-    ...(D.markMats || []).filter((m) => /^(тут|ттк)$/i.test(m.group)).map((m) => ({ label: `${m.name} · БД`, material: { art: m.art || m.name, name: m.name } })),
+    ...(D.markMats || []).filter((m) => !m.archived && /^(тут|ттк)$/i.test(m.group)).map((m) => ({ label: `${m.name} · БД`, material: { art: m.art || m.name, name: m.name } })),
   ];
   const tubeTargets: Parameters<typeof TopologyTubes>[0]["targets"] = complex ? [
     ...pinUnitList.filter((u) => !u.shield).flatMap((u) => (["A", "B"] as const).flatMap((side) => {
@@ -2455,7 +2458,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <h4>Маркировка</h4>
         <MarkTable enabled={S.mark} onEnabled={(on) => update({ mark: on })} title="Маркировка ветвей и изделия"
           hint={kdMarks.length ? `${kdMarks.length} ${plural(kdMarks.length, "метка", "метки", "меток")} · ${markTotal(S.markRows)} шт. на изделие` : marks.length ? `бирки из состава: ${marks.map((m) => `${m.art || m.name} × ${m.qty}`).join("; ")}` : "метки на ветви, разъёмы и изделие: надпись, где, чем печатать"}
-          rows={S.markRows} onChange={(markRows) => update({ markRows })} kitMarks={marks} comps={D.components} productDesignation={card.item_index} mats={D.markMats || []}
+          rows={S.markRows} onChange={(markRows) => update({ markRows })} kitMarks={marks} comps={D.components} productDesignation={card.item_index} mats={offeredMarkMats(D.markMats || [], S.markRows)}
           targets={markTargets(gen.markConnectors_(), active.map((w) => compLabel(w.compId)))}
           onByConnectors={marksByConnectors} onFromDrawing={() => void marksFromDrawing()} drawingBusy={markDrawing.busy} note={markDrawing.note} tp80eMm={gen.kdMarkTubeMm_}
           {...(complex ? { printer: gen.markPrinter_(), onPrinter: (markPrint: MarkPrinter) => update({ markPrint }) } : {})} plan={markPlanNow} />
@@ -2619,7 +2622,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {Number(rework.length.replace(",", ".")) > 0 && Number(rework.quantity.replace(",", ".")) > 0 &&
       <p className="gsec-meta">Расход входного изделия: {formatNumber(Number(rework.length.replace(",", ".")) * Number(rework.quantity.replace(",", ".")) / 1000, { digits: 4 })} м</p>}
     <MarkTable enabled={rework.mark} onEnabled={(mark) => setRework({ mark })} hint="" rows={rework.markRows} onChange={(markRows) => setRework({ markRows })}
-      targets={["Изделие"]} kitMarks={gen.markComps_()} comps={components} mats={D.markMats || []} />
+      targets={["Изделие"]} kitMarks={gen.markComps_()} comps={components} mats={offeredMarkMats(D.markMats || [], rework.markRows)} />
     {rework.mark && <div className="opt-grid">{rework.markRows.map((row, index) => {
       const material = markSpecs([{ ...row, target: "Изделие" }], components)[0]?.name || row.material;
       // The shared table recognizes tube names; an opaque kit article needs its own length control.

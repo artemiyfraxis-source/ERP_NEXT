@@ -5831,8 +5831,3 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .pp-jobs .device-error { display: block; color: var(--tone-danger); }
 @media (max-width: 1100px) { .pp-settings { grid-template-columns: 1fr 1fr; } }
 @media (pointer: coarse) { .pp-files label { min-height: 40px; } .pp-files input[type="checkbox"] { width: 22px; height: 22px; } }
-
-.db-deleted-link { display: flex; justify-content: flex-end; margin: 0 0 4px; font-size: 12px; }
-.db-deleted-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.db-deleted-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted-foreground); padding: 4px 8px; border-bottom: 1px solid var(--border); }
-.db-deleted-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }

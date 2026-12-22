@@ -76,7 +76,8 @@ function json(body: unknown) {
 
 type Call = { path: string; method: string; body: unknown };
 
-const deleteReply = { status: 200, detail: "" };
+// «В архив» (L15b): ids, ушедшие в архив, — в следующих ответах «/cables» их нет (как у сервера), счётчик архива растёт.
+const shelf = { ids: new Set<string>(), usage: { places: ["партия FRX.26.0000042"], total: 1, complete: true } as { places: string[]; total: number; complete: boolean } | null };
 function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -87,14 +88,20 @@ function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
       bases: [], tabs: { ob: 192, ter: 528, coax: 181, kab_awg: 22, mat: 0, heat_shrink: 2, cov: 0, kab_coax: 30, prov: 52, cab_coax: 47, cab_multi: 9, cab_lan: 0 },
       cables: { coax: 47, wire: 52, multi: 9 }, gauges: 24,
     });
-    if (path === "/api/references/cables") return json({ columns: [...COLUMNS, "Цвета", "Поставщик"], counts: { coax: 3, wire: 3, multi: 1 }, rows, gauges: GAUGES });
+    if (path === "/api/references/cables") return json({ columns: [...COLUMNS, "Цвета", "Поставщик"], counts: { coax: 3, wire: 3, multi: 1 },
+      archived_counts: { coax: 0, wire: shelf.ids.size, multi: 0, lan: 0 }, rows: rows.filter((row) => !shelf.ids.has(row.record?.id ?? "")), gauges: GAUGES });
     if (path.startsWith("/api/references/coverings?")) return json({ counts: {}, titles: {}, rows: [] });
     if (path.endsWith("/hookup")) return json({ hookup: rows[4].hookup_suggestion, record: rows[4].record });
     if (path.startsWith("/api/references/wire-gauges")) return json(GAUGES[0]);
     if (path === "/api/references/cables/diameters") return json(dia("d-new", "x", "", "", ""));
     if (path.startsWith("/api/references/cables/")) return json(rows[0]);
-    if (path.startsWith("/api/references/tech-operations/") && method === "DELETE") {
-      return deleteReply.status === 200 ? json({ id: path.split("/").pop() }) : new Response(JSON.stringify({ detail: deleteReply.detail }), { status: deleteReply.status, headers: { "Content-Type": "application/json" } });
+    if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/usage")) {
+      return shelf.usage ? json(shelf.usage) : new Response(JSON.stringify({ detail: "нет связи" }), { status: 500, headers: { "Content-Type": "application/json" } });
+    }
+    if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/archive") && method === "POST") {
+      const id = path.split("/")[4];
+      shelf.ids.add(id);
+      return json({ id, tab: "prov", archived: true, reason: "x" });
     }
     if (path.startsWith("/api/references/tech-operations/") && method === "PATCH") return json(rows[0].record);
     if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/tab") && method === "PUT") return json(rows[0].record);
@@ -116,7 +123,7 @@ function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
 
 // Раскладка колонок пишется в localStorage эффектом таблицы: чистим и до теста, и после размонтирования (cleanup идёт
 // после afterEach файла), иначе поздняя запись предыдущего теста попадает в следующий.
-beforeEach(() => { window.localStorage.clear(); deleteReply.status = 200; deleteReply.detail = ""; });
+beforeEach(() => { window.localStorage.clear(); shelf.ids.clear(); shelf.usage = { places: ["партия FRX.26.0000042"], total: 1, complete: true }; });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
 // The coax table has no hidden column since 25.10; a saved layout with nothing hidden — as a user's own one.
 const showAllCoax = (hidden: string[] = []) => window.localStorage.setItem("erp-table:db:cables:coax:2510", JSON.stringify({ hidden }));
@@ -537,7 +544,7 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сечение 0,07 мм²" })).toBeNull());
 });
 
-describe("hook-up wire window and deleting a mistaken record", () => {
+describe("hook-up wire window and a mistaken record «В архив»", () => {
   it("opens a wire in a window, asks before closing a changed one and shows the empty numbers as a dash", async () => {
     mockApi();
     render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
@@ -567,32 +574,43 @@ describe("hook-up wire window and deleting a mistaken record", () => {
     expect(screen.getByRole("dialog", { name: "Новый монтажный провод" })).toBeInTheDocument();
   });
 
-  it("deletes a record after the confirmation and names the place that uses it when the server refuses", async () => {
+  it("archives a wire with a reason after showing where it is used; the row leaves the list and «Архив · 1» appears", async () => {
     const calls: Call[] = [];
     mockApi(calls);
-    deleteReply.status = 422;
-    deleteReply.detail = "Запись используется, удалить её нельзя: склад: партии (FRX.26.0000042). Сначала уберите её оттуда или исправьте саму запись";
     render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
     fireEvent.click(await screen.findByText("ПВАМ 0,50"));
-    fireEvent.click(screen.getByRole("button", { name: "Удалить запись…" }));
-    expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
-    expect(await screen.findByText(/склад: партии \(FRX\.26\.0000042\)/)).toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument(); // refused: nothing closed
-
-    deleteReply.status = 200;
-    fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить запись" })).toBeNull());
-    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path))
-      .toEqual(["/api/references/tech-operations/w-pvam", "/api/references/tech-operations/w-pvam"]);
-    expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "В архив…" }));
+    const confirm = screen.getByRole("dialog", { name: "В архив: ПВАМ 0,50" });
+    expect(await within(confirm).findByText("партия FRX.26.0000042")).toBeInTheDocument(); // information, not a refusal
+    const submit = within(confirm).getByRole("button", { name: "В архив" });
+    expect(submit).toBeDisabled(); // the reason is required
+    fireEvent.change(within(confirm).getByLabelText("Причина"), { target: { value: "дубль марки" } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "В архив: ПВАМ 0,50" })).toBeNull());
+    expect(calls.find((call) => call.method === "POST" && call.path.endsWith("/archive"))).toMatchObject({
+      path: "/api/references/tech-operations/w-pvam/archive", body: { reason: "дубль марки" } });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull());
+    expect(screen.queryByText("ПВАМ 0,50")).toBeNull();
+    expect(await screen.findByRole("button", { name: "Архив · 1" })).toBeInTheDocument();
   });
 
-  it("offers the delete in the coax cable card too", async () => {
+  it("archives even when the usage check failed, and says so", async () => {
+    mockApi();
+    shelf.usage = null;
+    render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
+    fireEvent.click(await screen.findByText("ПВАМ 0,50"));
+    fireEvent.click(screen.getByRole("button", { name: "В архив…" }));
+    expect(await screen.findByText(/Не удалось проверить, где используется/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Причина"), { target: { value: "ошибка" } });
+    fireEvent.click(screen.getByRole("button", { name: "В архив" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "В архив: ПВАМ 0,50" })).toBeNull());
+  });
+
+  it("offers «В архив…» in the coax cable card too", async () => {
     mockApi();
     render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
     fireEvent.click(await screen.findByText("RG316"));
-    expect(screen.getByRole("button", { name: "Удалить запись…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "В архив…" })).toBeInTheDocument();
   });
 });
 

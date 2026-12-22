@@ -1,5 +1,5 @@
 import { PageWindow } from "./PageWindow";
-import { EditWindow, RecordDeleteWindow, type EditWindowControl } from "./RecordDelete";
+import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import { CABLE_KIND_LABELS, CoaxCardView, cardColumns, freq, kindColumns, moveText, num, range, spanText } from "./CableStructure";
@@ -118,13 +118,17 @@ function draftOf(row: CableRow | null, columns: string[], kind: CableKind): Draf
   };
 }
 
-export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, removeColumn }: {
+export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, removeColumn, onArchive, chips }: {
   kind: CableKind;
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
   onError: (message: string) => void;
   toolbar?: ReactNode;
+  /** «В архив…» записи кабеля: окно — у страницы; нет обработчика — нет и кнопки. */
+  onArchive?: (target: ArchiveTarget) => void;
+  /** Чипы-отборы страницы после своих («Архив · N»). */
+  chips?: ReactNode;
   /** «Удалить столбец» своего столбца БД.ПРОВ (окно подтверждения — у страницы). */
   removeColumn?: (name: string) => (() => void) | undefined;
 }) {
@@ -261,9 +265,8 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
   // Group order and the list's columns; a column the owner just added (not in the order) is shown.
   const columns = arrangeCableColumns(kind, allColumns, (key) => own.includes(key) && !knownCableColumn(key));
   const [openId, setOpenId] = useState("");
-  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const opened = rows.find((row) => row.id === openId) ?? null;
-  const remove = (row: CableRow) => row.record ? () => setRemoving({ id: row.record!.id, name: row.cable }) : undefined;
+  const remove = (row: CableRow) => row.record && onArchive ? () => onArchive({ id: row.record!.id, name: row.cable }) : undefined;
 
   return <>
     {opened && kind === "coax" && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} onError={onError}
@@ -278,8 +281,6 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       {(control) => <CableEditor row={null} kind={kind} data={data} control={control}
         onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
     </EditWindow>}
-    {removing && <RecordDeleteWindow id={removing.id} name={removing.name} close={() => setRemoving(null)}
-      onDeleted={async (message) => { setRemoving(null); setOpenId(""); await onSaved(message); }} />}
     <DataTable
       key={kind}
       label={CABLE_KIND_LABELS[kind]}
@@ -306,6 +307,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       frame
       sortHint={CABLE_SORT_HINT[kind]}
       columnTools={toolbar}
+      chips={chips}
       primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
@@ -332,7 +334,7 @@ function lossAtMarkers(card: CoaxCard | null | undefined): string {
     VNA markers and the compatible connectors; «Править» swaps in the record's editor. */
 function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, onRemove, close }: {
   row: CableRow; kind: CableKind; data: CablesResult; canEdit: boolean;
-  /** «Удалить запись…»: окно подтверждения у списка; нет обработчика — нет и кнопки. */
+  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
   onRemove?: () => void;
   onSaved: (message: string) => Promise<void> | void; onError: (message: string) => void; close: () => void;
 }) {
@@ -392,7 +394,7 @@ function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, onRemove,
       <h2>{row.cable}</h2>
       <div className="cable-sheet-actions">
         {canEdit && !editing && <button type="button" className="primary small" onClick={() => setEditing(true)}>Править</button>}
-        {canEdit && !editing && onRemove && <button type="button" className="secondary small danger-link" onClick={onRemove}>Удалить запись…</button>}
+        {canEdit && !editing && onRemove && <button type="button" className="secondary small" onClick={onRemove}>В архив…</button>}
         <button type="button" className="secondary small" onClick={close} aria-label="Закрыть карточку">Закрыть</button>
       </div>
     </div>
@@ -577,7 +579,7 @@ function CableEditor({ row, kind, data, control, onRemove, onSaved, onError, onC
       {MAKERS in draft.fields && <MakersInput value={draft.fields[MAKERS] ?? ""} onChange={(value) => setField(MAKERS, value)} suggestions={makerNames} />}
     </div>}
     <div className="form-actions cable-actions">
-      {onRemove && <button type="button" className="link-button danger-link" onClick={onRemove}>Удалить запись…</button>}
+      {onRemove && <button type="button" className="link-button" onClick={onRemove}>В архив…</button>}
       {row?.record && kindSelect(row, draft.kind, (next) => setDraft({ ...draft, kind: next }))}
       <button type="button" className="primary" disabled={busy || (!row && !Object.values(draft.fields).some((value) => value.trim()))} onClick={() => void save()}>
         {row ? "Сохранить" : "Добавить запись"}
