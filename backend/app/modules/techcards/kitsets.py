@@ -891,7 +891,7 @@ def _supply_match(lines: dict[str, dict[str, Any]], article: object, name: objec
 def supply_lines(
     kitset: Kitset, rows: Iterable[SupplyRow], stock: Iterable[SupplyStock] = (),
     kitted: Iterable[SupplyStock] = (), off_book: Iterable[SupplyStock] = (), absent: Iterable[SupplyStock] = (),
-    *, reference_units: Mapping[str, str] | None = None,
+    *, off_book_taken: Iterable[SupplyStock] = (), reference_units: Mapping[str, str] | None = None,
 ) -> tuple[SupplyLine, ...]:
     """Positions of the spec against purchasing, keyed by the КД article (the one key calc and purchase share).
 
@@ -900,6 +900,7 @@ def supply_lines(
     by its name. Each row, lot and kit line counts for one position only. `off_book` — procurement covers «Есть на
     складе, без ГРН» (no lot holds them, so they are in no `stock`): they count for the position less the kit lines
     marked «есть, не заведено» of it; bound to a ГРН, a cover leaves them and is counted with its lot instead.
+    `off_book_taken` — «есть, не заведено» of kits that do not count for the position: only taken off `off_book`.
     `absent` — kit lines the storekeeper marked «нет на складе» (owner 12.10.2026): the shelf does not have what the
     books show, so «Свободно» of the position drops by them (never below zero) and the need shows as «Не хватает».
     Stage = the LATEST row of the position (one bought, another still requested → it is on its way);
@@ -952,6 +953,10 @@ def supply_lines(
                     lines[key]["kitted_off_book"] += item.quantity
                 if field_name == "kitted":
                     lines[key]["issued"] += min(item.issued, item.quantity)
+    for item in off_book_taken:
+        key = _supply_match(lines, item.article, item.name, item.unit)
+        if key is not None and item.quantity > 0:
+            lines[key]["kitted_off_book"] += item.quantity
     article_units: dict[str, set[str]] = {}
     for line in lines.values():
         article_units.setdefault(_article_key(line["article"]), set()).add(line["unit"])
@@ -1006,7 +1011,7 @@ def component_unit(component: KitComponent, reference_units: Mapping[str, str] |
     return unit_for_type(component.type, f"{component.article} {component.name}", reference_unit=reference)
 
 
-_CABLE_LEAD = re.compile(r"\s*(?:кабель|провод|шлейф|жгут)\b", re.I)
+_CABLE_LEAD = re.compile(r"\s*(?:кабел(?:ь|и)|провода?|шлейфы?|жгуты?)\b", re.I)
 
 
 def _is_label_tape(component: KitComponent) -> bool:
