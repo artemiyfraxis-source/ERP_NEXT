@@ -7,7 +7,7 @@
  */
 import { assignPhysicalPin, doublePin, pinUnits, unassignPin, type PinoutEnd, type PinUnit } from "./pinoutCheck";
 import { assignPinJoined, joinSplice, leaveJoin, setTail, spliceLabel } from "./tcGenSplices";
-import { endJoined, makeGen, parsePinList_, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
+import { endJoined, endLetterRu_, endLettersAB_, makeGen, parsePinList_, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
 /** Значение выбора конца: "" — не задан, "tail", "new" (новый сросток), "sp:<id>", "pin:<разъём>:<контакт>", "pin:<разъём>:auto". */
 export type EndValue = string;
@@ -28,13 +28,17 @@ export type PinRow = {
   cells: Record<Side, PinCell>;
   /** Что не так со строкой — по-русски, рядом со строкой. */
   problems: string[];
+  /** «Конец … не задан» — текст этой строки по стороне: форма снимает его у конца с наконечником по стороне, не по тексту
+   *  (буква конца в тексте — по правилам карты, «Б» с правил 7). */
+  endProblems?: Partial<Record<Side, string>>;
   /** Пояснения без ошибки: «2 провода в чашке X5·3». */
   notes?: string[];
 };
 
 /** Откуда число контактов разъёма: задано технологом, из базы разъёмов, по названию (подсказка — проверить), не известно. */
 export type PinCountFrom = "own" | "base" | "name" | "";
-export type PinConn = { id: string; key: string; side: Side; designation: string; conn: string;
+/** `key` — ключ конца («В1», для поиска), `name` — имя для людей («Б1» по правилам 7). */
+export type PinConn = { id: string; key: string; name?: string; side: Side; designation: string; conn: string;
   /** Контактов в корпусе (0 — не известно). */
   count: number;
   countFrom?: PinCountFrom;
@@ -84,7 +88,7 @@ export function pinConns(ends: PinoutEnd[], S: Pick<GenState, "endpoints">, coun
     const base = counts[end.id] || 0;
     const hint = own || base ? 0 : pinCountFromName(names[end.id] ?? end.conn) || 0;
     const [count, countFrom]: [number, PinCountFrom] = own > 0 ? [own, "own"] : base > 0 ? [base, "base"] : hint > 0 ? [hint, "name"] : [0, ""];
-    return { id: end.id, key: end.key, side: end.side, designation: (ep?.label || "").trim(), conn: end.conn, count, countFrom, own: ownText, used,
+    return { id: end.id, key: end.key, ...(end.name && end.name !== end.key ? { name: end.name } : {}), side: end.side, designation: (ep?.label || "").trim(), conn: end.conn, count, countFrom, own: ownText, used,
       ...(ep?.method === "solder" ? { solder: true } : {}) };
   });
 }
@@ -92,17 +96,19 @@ export function pinConns(ends: PinoutEnd[], S: Pick<GenState, "endpoints">, coun
 /** Сколько контактов предлагать в списке конца: известное число, иначе до занятых и ещё по строке на каждую жилу. */
 export const pinSpan = (conn: Pick<PinConn, "count" | "used">, rows: number) => (conn.count > 0 ? conn.count : Math.max((conn.used || 0) + 1, rows));
 
-export const connName = (c: Pick<PinConn, "key" | "designation">) => c.designation || c.key;
+export const connName = (c: Pick<PinConn, "key" | "designation" | "name">) => c.designation || c.name || c.key;
 
 /** Строки таблицы — все жилы (экраны не берём: их контакт по желанию). */
-export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "splices" | "tails" | "topology">, pinoutEnds: PinoutEnd[]): PinRow[] {
+export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "splices" | "tails" | "topology" | "genRules" | "endLetters">, pinoutEnds: PinoutEnd[]): PinRow[] {
   const seen = new Set<number>();
+  const letter = (side: Side) => endLetterRu_(side, endLettersAB_(S));
   const dupBy = new Map<string, number[]>(pinoutEnds.map((e) => [e.id, e.dups]));
   return units.filter((u) => !u.shield).map((u): PinRow => {
     const first = !seen.has(u.idx);
     seen.add(u.idx);
     const cells = {} as Record<Side, PinCell>;
     const problems: string[] = [];
+    const endProblems: Partial<Record<Side, string>> = {};
     const notes: string[] = [];
     (["A", "B"] as const).forEach((side) => {
       const sideConns = conns.filter((c) => c.side === side);
@@ -127,14 +133,17 @@ export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "s
       else {
         cell = { side, value: "", extra: [], text: "—" };
         // Сторона с разъёмами ждёт контакта; сторона без разъёмов — свободный конец, это не ошибка.
-        if (sideConns.length) problems.push(`Конец ${side === "A" ? "А" : "В"} не задан: выберите контакт, сросток или свободный конец`);
+        if (sideConns.length) {
+          endProblems[side] = `Конец ${letter(side)} не задан: выберите контакт, сросток или свободный конец`;
+          problems.push(endProblems[side]!);
+        }
       }
       cells[side] = cell;
     });
     if (cells.A.value.startsWith("sp:") && cells.A.value === cells.B.value) problems.push("Оба конца провода в одном сростке");
     if (!cells.A.value && !cells.B.value && !problems.length) problems.push("Провод никуда не идёт");
     return { key: u.key, idx: u.idx, unit: u.unit, num: u.num, name: u.name, colorName: u.colorName, color: u.color, stripe: u.stripe, length: u.length, first, cells, problems,
-      ...(notes.length ? { notes } : {}) };
+      ...(Object.keys(endProblems).length ? { endProblems } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
 
@@ -260,7 +269,7 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
     const targets = rows.filter((row) => row.cells[side].value === "" || mine(row));
     plan = targets.slice(0, pins.length).map((row, k) => ({ row, pin: pins[k] }));
     clear = targets.slice(pins.length).filter(mine);
-    if (pins.length > targets.length) return fail(`Свободных жил на стороне ${side === "A" ? "А" : "В"} — ${targets.length}, контактов в строке — ${pins.length}`);
+    if (pins.length > targets.length) return fail(`Свободных жил на стороне ${endLetterRu_(side, endLettersAB_(S))} — ${targets.length}, контактов в строке — ${pins.length}`);
   }
   if (!plan.length) return fail("Нечего расставлять");
   const out = plan.find((p) => conn.count > 0 && p.pin > conn.count);

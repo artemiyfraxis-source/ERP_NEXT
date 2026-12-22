@@ -65,3 +65,24 @@ it("a reader of the ETK, a draft ETK and a setter without «Техкарты п�
   render(<EtkSheet card={card()} principal={principal({ erptctpl: "view", etksizes: "edit" })} onChange={() => undefined} />);
   expect(screen.queryByLabelText("Зачистка начала (сторона А), мм")).toBeNull();
 });
+
+it("карта с буквами «А/Б»: поле — «сторона Б»; отказ сервера, который зовёт сторону прежней «В», встаёт под это же поле", async () => {
+  const base = card(), operation = (base.document as unknown as { operations: Array<Record<string, unknown>> }).operations[0];
+  Object.assign(operation, { endLetters: "АБ", fields: { strip: { a: true, b: true, lenA: "5", lenB: "4" } } });
+  for (const letter of ["В", "Б"]) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => (String(input).endsWith("/sizes") && init?.method === "PATCH"
+      ? new Response(JSON.stringify({ detail: `Зачистка конца (сторона ${letter}): больше длины реза` }), { status: 422, headers: { "Content-Type": "application/json" } })
+      : new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const { unmount } = render(<EtkSheet card={base} principal={principal({ techcards: "view", etksizes: "edit" })} onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Полный по СТО" }));
+    expect(screen.queryByLabelText("Зачистка конца (сторона В), мм")).toBeNull();
+    const field = screen.getByLabelText("Зачистка конца (сторона Б), мм");
+    fireEvent.change(field, { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: /Сохранить размеры/ }));
+    await waitFor(() => expect(field).toHaveAttribute("aria-invalid", "true"));
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)).toHaveTextContent(/^больше длины реза$/);
+    unmount();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  }
+});

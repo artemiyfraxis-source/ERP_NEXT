@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectTechcard } from "./api";
 import { etkPfGroups, type EtkPfOperation } from "./etkRoute";
+import { etkEndLetter } from "./etkEndLetter";
 import { etkLabelObject } from "./etkSheetModel";
 import { ETK_SHEET_MODES, useEtkSheetMode } from "./etkSheetMode";
 import { StatusChip } from "./StatusChip";
@@ -212,7 +213,7 @@ export function etkTocGroups<T extends { position?: number; side?: unknown }>(ro
   const titles = list.map((entry, index) => title(entry, index));
   // Две операции с одним названием («Пайка разъёма X1…X10 — TS-1» ×2) различает сторона, если она есть в данных операции.
   const sideTitle = (index: number) => {
-    const side = list[index].side === "A" ? "А" : list[index].side === "B" ? "В" : "";
+    const own = list[index].side, side = own === "A" || own === "B" ? etkEndLetter(list[index], own) : "";
     return side && !/сторон/i.test(titles[index]) && titles.filter((other) => other === titles[index]).length > 1 ? `${titles[index]} (сторона ${side})` : titles[index];
   };
   const item = (index: number): EtkTocItem => ({

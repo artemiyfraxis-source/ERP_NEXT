@@ -141,7 +141,7 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     const b1 = S.endpoints.find((e) => e.side === "B")!.id;
     const own = updateEndpoint(D, S, b1, { pinCount: "40" });
     const t2 = table(D, own);
-    expect(quickPins(D, own, t2.conns, t2.rows, b1, "1-30").note).toBe("Свободных жил на стороне В — 24, контактов в строке — 30");
+    expect(quickPins(D, own, t2.conns, t2.rows, b1, "1-30").note).toBe("Свободных жил на стороне Б — 24, контактов в строке — 30");
     const placed = quickPins(D, S, t.conns, t.rows, "a1", "1\t4").state;
     const t3 = table(D, placed);
     // Паяльная чашка: второй провод в контакт можно, третий — нет.
@@ -217,16 +217,16 @@ describe("одно имя разъёма в названиях операций 
     expect(["GIMBAL", "I3", "5", "", "А1"].map(connDesignation_)).toEqual(["", "", "", "", ""]);
   });
 
-  it("«Межплатная»: обозначение разъёма — в названиях операций и в соединениях; без него — как раньше «В1»", () => {
+  it("«Межплатная»: обозначение разъёма — в названиях операций и в соединениях; без него — имя конца «Б1»", () => {
     const D = data(BASE);
     const S0 = initState(D);
     expect(S0.tab).toBe("inter");
     const plain = makeGen(D, S0).getActiveOps().map((o) => o.label);
-    expect(plain).toContain("Опрессовка терминалов В1");
+    expect(plain).toContain("Опрессовка терминалов Б1");
     const b = S0.endpoints.find((e) => e.side === "B")!;
     const S = updateEndpoint(D, S0, b.id, { label: "X7" });
     const gen = makeGen(D, S);
-    expect(gen.getActiveOps().map((o) => o.label)).toEqual(plain.map((l) => l.replaceAll(" В1", " X7")));
+    expect(gen.getActiveOps().map((o) => o.label)).toEqual(plain.map((l) => l.replaceAll(" Б1", " X7")));
     expect(gen.connections_().list.every((c) => c.to.label === "X7")).toBe(true);
     // Подпись-название, оставшаяся от другой вкладки, соединений не меняет (обозначение — только X…).
     expect(makeGen(D, updateEndpoint(D, S0, b.id, { label: "PWR" })).connections_().list.every((c) => c.to.label === "")).toBe(true);

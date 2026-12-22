@@ -97,12 +97,12 @@ it("warns at the connector and at «Соединения»; «Проверка»
   const onBuild = mount();
   const sideA = await screen.findByRole("region", { name: "Сторона А" });
   expect(within(sideA).getAllByText("Распиновка не задана").length).toBeGreaterThan(0);
-  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не задана: А1, В1")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не задана: А1, Б1")).toBeInTheDocument();
 
   toCheck();
   const check = screen.getByRole("region", { name: "Проверка перед выпуском" });
   const row = within(check).getByText("Распиновка не проверена.").closest("li")!;
-  expect(row).toHaveTextContent("А1 PHR-8, В1 XHP-4");
+  expect(row).toHaveTextContent("А1 PHR-8, Б1 XHP-4");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(onBuild).not.toHaveBeenCalled();
   // «Проверить распиновку» в строке — к панели контактов первого разъёма.
@@ -168,7 +168,7 @@ it("confirmed pinout collapses to a summary, builds without asking, survives a r
   expect(screen.queryByLabelText("Контакты А1: НВ4 0,2 белый")).not.toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка проверена")).toBeInTheDocument();
   // Текстовой сводки «провод · А1 → В1: 3→2» под схемой больше нет (14.10): соединения — в схеме связей.
-  expect(screen.getByRole("region", { name: "Соединения по распиновке" })).not.toHaveTextContent("А1 → В1: 3→2");
+  expect(screen.getByRole("region", { name: "Соединения по распиновке" })).not.toHaveTextContent(/А1 → [ВБ]1: 3→2/);
 
   toCheck();
   expect(screen.queryByText("Распиновка не проверена.")).not.toBeInTheDocument();
@@ -186,7 +186,7 @@ it("confirmed pinout collapses to a summary, builds without asking, survives a r
   fireEvent.click(screen.getAllByRole("button", { name: "Изменить" })[1]);
   fireEvent.change(screen.getByLabelText("Контакты В1: НВ4 0,2 белый"), { target: { value: "4" } });
   expect(screen.getAllByRole("button", { name: "Подтвердить распиновку" })).toHaveLength(2);
-  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не проверена: А1, В1")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не проверена: А1, Б1")).toBeInTheDocument();
 });
 
 // ── Редактор на схеме (владелец 12.10) ──
@@ -265,7 +265,7 @@ it("«Заполнить автоматически»: pin to pin, asks before o
   expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Заменить распиновку автоматической"));
   expect(["белый", "зеленый", "красный", "черный"].map((c) => [pins("А1", `НВ4 0,2 ${c}`), pins("В1", `НВ4 0,2 ${c}`)])).toEqual([["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"]]);
   expect(screen.getByText("А1 (PHR-8): 4 провода на 8 контактов, свободны 5–8.")).toBeInTheDocument();
-  expect(screen.getByText("В1 (XHP-4): число контактов разъёма неизвестно — 4 провода по порядку на 1–4.")).toBeInTheDocument();
+  expect(screen.getByText("Б1 (XHP-4): число контактов разъёма неизвестно — 4 провода по порядку на 1–4.")).toBeInTheDocument();
 
   // Оба корпуса в базе: пустая распиновка заполняется сама, но остаётся «не проверена».
   cleanup();
@@ -273,7 +273,7 @@ it("«Заполнить автоматически»: pin to pin, asks before o
   withHousings({ "XHP-4": { ...PHR8, art: "XHP-4", family: "jst-xh", cols: 3, n: 3, grid: [[1, 2, 3]] } });
   mount();
   // В XHP-3 4 провода не помещаются — само не заполняет, говорит почему.
-  expect(await screen.findByText("В1 (XHP-4): 3 контакта, а 4 провода — всем контакта не хватит.")).toBeInTheDocument();
+  expect(await screen.findByText("Б1 (XHP-4): 3 контакта, а 4 провода — всем контакта не хватит.")).toBeInTheDocument();
   expect(pins("А1", "НВ4 0,2 белый")).toBe("");
   cleanup();
   resetPinoutHousings();
@@ -281,7 +281,7 @@ it("«Заполнить автоматически»: pin to pin, asks before o
   mount();
   await waitFor(() => expect(pins("В1", "НВ4 0,2 черный")).toBe("4"));
   expect(pins("А1", "НВ4 0,2 черный")).toBe("4");
-  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не проверена: А1, В1")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не проверена: А1, Б1")).toBeInTheDocument();
 });
 
 it("one connector: each wire runs to its free end, which shows tinning, stripping or no processing live", async () => {
@@ -298,7 +298,7 @@ it("one connector: each wire runs to its free end, which shows tinning, strippin
   await waitFor(() => expect(figure.querySelectorAll(".pin-free")).toHaveLength(2));
   expect(figure.querySelectorAll('[data-end="А1"] svg .pin-cell')).toHaveLength(2);
   expect(pins("А1", "Силиконовый 30AWG черный")).toBe("1, 2");
-  expect(figure).toHaveTextContent("Сторона В — свободные концы");
+  expect(figure).toHaveTextContent("Сторона Б — свободные концы");
   expect(figure).toHaveTextContent("1.1 · Силиконовый 30AWG черный · длина 100 мм");
   expect(figure).not.toHaveTextContent("Соединения появятся");
   const kinds = () => [...figure.querySelectorAll(".pin-free")].map((g) => `${g.getAttribute("data-free")}: ${g.querySelector(".pin-free-label")!.textContent}`);
@@ -369,7 +369,7 @@ it("click a connected pin, then a cavity of the second B connector: «Добав
   mount();
   await fillUsb();
   fireEvent.click(screen.getByRole("tab", { name: "Сложная сборка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Добавить разъём на сторону В" }));
+  fireEvent.click(screen.getByRole("button", { name: "Добавить разъём на сторону Б" }));
   const second = screen.getByLabelText("Разъём В2");
   fireEvent.change(second, { target: { value: [...(second as HTMLSelectElement).options].find((o) => o.textContent === "XHP-4")!.value } });
   await waitFor(() => expect(document.querySelectorAll('[data-end="В2"] svg .pin-cell')).toHaveLength(4));
@@ -377,22 +377,22 @@ it("click a connected pin, then a cavity of the second B connector: «Добав
   fireEvent.click(cell("А1", 3));
   fireEvent.click(cell("В2", 4));
   const offer = screen.getByRole("group", { name: "Ответвление" });
-  expect(offer).toHaveTextContent("А1, конт. 3 → В2, конт. 4");
+  expect(offer).toHaveTextContent("А1, конт. 3 → Б2, конт. 4");
   fireEvent.click(within(offer).getByRole("button", { name: "двойной обжим" }));
   fireEvent.click(within(offer).getByRole("button", { name: "Добавить ответвление" }));
   expect(screen.queryByRole("group", { name: "Ответвление" })).not.toBeInTheDocument();
-  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → В1·2 + В2·4");
+  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → Б1·2 + Б2·4");
   expect(cell("В2", 4)).toHaveAccessibleName("В2, контакт 4: 5 · НВ4 0,2 белый");
   const route = document.querySelector('.pin-route[data-wire="1"]') ?? document.querySelector('.pin-route[data-from="А1·3"]')!;
   // Список «провод → контакты» убран (14.10): в строке ответвления только переключатели режима.
   expect(route.querySelectorAll(".pin-route-to, .pin-glyph")).toHaveLength(0);
   // Режим переключается на самом ответвлении: сросток.
   fireEvent.click(within(route as HTMLElement).getByRole("button", { name: "сросток" }));
-  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → В1·2 + В2·4");
+  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → Б1·2 + Б2·4");
   expect(within(route as HTMLElement).getByRole("button", { name: "сросток" })).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(within(route as HTMLElement).getByRole("button", { name: "Убрать" }));
-  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → В1·2");
-  expect(chip("НВ4 0,2 белый")).not.toHaveTextContent("В2");
+  expect(chip("НВ4 0,2 белый")).toHaveTextContent("А1·3 → Б1·2");
+  expect(chip("НВ4 0,2 белый")).not.toHaveTextContent(/[ВБ]2/);
 });
 
 it("a core colour is picked on the palette: single, two-colour (base + stripe), reset; it reaches the chip, the cavity and the config", async () => {
