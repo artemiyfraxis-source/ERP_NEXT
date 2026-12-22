@@ -11,13 +11,14 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production.cutting_infrastructure import CuttingGroupRow, CuttingMemberRow
-from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
+from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardRepository
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
 from app.shared.persistence import AuditEventRow, OutboxMessageRow
 from app.workflows import machine_writes_api
@@ -372,7 +373,7 @@ def test_transfer_writes_etk_nominal_plus_machine_corrections(machines_api):
     assert offsets["strip_front_mm"]["offset"] == "0,40" and "получилось 4,60 мм" in offsets["strip_front_mm"]["reason"]
 
 
-def _issued_card(sessions):
+def _issued_card(sessions, project="708К."):
     now = machine_writes_api_now()
     operation = {"type": "cutWireStrip", "code": "CUT_WIRE", "position": 1, "connector": "",
                  "fields": {"strip": {"a": True, "b": True, "lenA": "5", "lenB": "6,5", "modeA": "full",
@@ -381,7 +382,7 @@ def _issued_card(sessions):
                                                               "tolerance": ""}], "tooling": [], "safety": [],
                           "defects": []}}
     card = ProjectTechcard(
-        id=uuid4(), version=1, project="708К.", item_index="КБ1", product_name="Жгут", source_calculation="",
+        id=uuid4(), version=1, project=project, item_index="КБ1", product_name="Жгут", source_calculation="",
         deadline=None, status=TechcardStatus.ISSUED, revision=1, document={"operations": [operation]},
         manual_operation_keys=(), created_at=now, updated_at=now, issued_at=now)
     with sessions.begin() as session:
@@ -413,6 +414,119 @@ def test_etk_correction_makes_a_revision_notifies_the_technologist_and_journals_
                                                  "group_id": str(group_id)})
     assert length.status_code == 422 and "длину" in length.json()["detail"]
     assert _post(admin, CARD + "/correction", {"parameter": "strip_back_mm", "case": "machine"}).status_code == 422
+
+
+def _technologist_saves_first(monkeypatch, *card_ids):
+    """The ETK is saved by someone else between the setter's read and his save: his UPDATE finds another version."""
+    save, cards = SqlAlchemyTechcardRepository.save, ProjectTechcardRow.__table__
+
+    def save_second(self, card):
+        if card.id in card_ids:
+            self.session.execute(update(cards).where(cards.c.id == card.id).values(version=card.version + 7))
+        save(self, card)
+
+    monkeypatch.setattr(SqlAlchemyTechcardRepository, "save", save_second)
+
+
+def _etk(sessions, card_id):
+    with sessions() as session:
+        card = SqlAlchemyTechcardRepository(session).get(card_id)
+        return card.revision, card.document["operations"][0]["fields"]["strip"]["lenB"]
+
+
+CHANGED_BY_ANOTHER = ("ЭТК 708К. только что изменена другим сотрудником — размер в неё не записан. "
+                      "Исправьте размер в ЭТК ещё раз.")
+
+
+def test_a_setter_who_loses_the_etk_to_a_technologist_is_told_the_machine_correction_is_saved(machines_api, monkeypatch):
+    sessions, clock, admin, ob019, _ = machines_api
+    _report(_bridge(admin))
+    card_id = _issued_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+    body = {"parameter": "strip_back_mm", "case": "both", "offset": "-0,2", "etk_value": "7", "measured": "7,2",
+            "group_id": str(_job(sessions))}
+    with monkeypatch.context() as race:
+        _technologist_saves_first(race, card_id)
+        late = _post(admin, CARD + "/correction", body)
+
+    assert late.status_code == 409
+    assert late.json()["detail"] == f"Поправка станка сохранена. {CHANGED_BY_ANOTHER}"
+    assert _offsets(admin)["strip_back_mm"] == "-0,20"
+    assert _etk(sessions, card_id) == (1, "6,5")
+    with sessions() as session:  # neither the technologist nor the machine's journal hears of an edit that is not there
+        assert session.scalar(select(OutboxMessageRow).where(OutboxMessageRow.topic == "notification.requested")) is None
+    assert "production.machine_etk_corrected" not in [kind for kind, _ in _events(sessions, ob019)]
+
+    again = _post(admin, CARD + "/correction", body)  # the same press again: the ETK goes, the offset is not doubled
+    assert again.status_code == 200 and again.json()["etk"][0]["revision"] == 2
+    assert _offsets(admin)["strip_back_mm"] == "-0,20" and _etk(sessions, card_id) == (2, "7")
+
+
+def test_an_etk_only_correction_that_loses_says_nothing_about_the_machine(machines_api, monkeypatch):
+    sessions, clock, admin, _, _ = machines_api
+    _report(_bridge(admin))
+    card_id = _issued_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+    _technologist_saves_first(monkeypatch, card_id)
+    late = _post(admin, CARD + "/correction", {"parameter": "strip_back_mm", "case": "etk", "etk_value": "7",
+                                               "group_id": str(_job(sessions))})
+    assert (late.status_code, late.json()["detail"]) == (409, CHANGED_BY_ANOTHER)
+
+
+def test_a_batch_names_the_etk_it_did_correct_before_the_one_that_was_taken(machines_api, monkeypatch):
+    """A job of two projects: the first ETK is corrected, the second was saved by a technologist at that moment."""
+    sessions, clock, admin, _, _ = machines_api
+    _report(_bridge(admin))
+    first, second = _issued_card(sessions, "707К."), _issued_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [first, second])
+    _technologist_saves_first(monkeypatch, second)
+    late = _post(admin, CARD + "/corrections", {"items": [
+        {"parameter": "strip_front_mm", "case": "machine", "offset": "0,3"},
+        {"parameter": "strip_back_mm", "case": "etk", "etk_value": "7", "group_id": str(_job(sessions))}]})
+    assert late.status_code == 409
+    assert late.json()["detail"] == f"Поправка станка сохранена, ЭТК 707К. исправлена (ревизия 2). {CHANGED_BY_ANOTHER}"
+    assert _offsets(admin)["strip_front_mm"] == "0,30"
+    assert (_etk(sessions, first), _etk(sessions, second)) == ((2, "7"), (1, "6,5"))
+
+
+def test_a_queued_length_pulse_is_not_called_saved(machines_api, monkeypatch):
+    sessions, clock, admin, _, _ = machines_api
+    _report(_bridge(admin), registers={**WORDS, "33": 0, "54": 100, "55": 0})
+    card_id = _issued_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+    _technologist_saves_first(monkeypatch, card_id)
+    late = _post(admin, CARD + "/corrections", {"items": [
+        {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325", "seen_correction": "1,00"},
+        {"parameter": "strip_back_mm", "case": "etk", "etk_value": "7", "group_id": str(_job(sessions))}]})
+    assert (late.status_code, late.json()["detail"]) == (409, f"Поправка длины в очереди на станок. {CHANGED_BY_ANOTHER}")
+    assert admin.get(CARD + "/control").json()["commands"][0]["status"] == "queued"
+
+
+@pytest.mark.parametrize(("error", "status", "detail"), [
+    (IntegrityError("", {}, Exception("UNIQUE constraint failed: techcard_revisions.project_card_id, techcard_revisions.revision")),
+     409, CHANGED_BY_ANOTHER),
+    (IntegrityError("", {}, Exception("CHECK constraint failed: ck_td_issues_notice")), 500, machine_writes_api.ETK_FAILED),
+    (RuntimeError("the database is gone"), 500, machine_writes_api.ETK_FAILED),
+], ids=["next-revision-taken", "refused-by-a-check", "any-other-fault"])
+def test_whatever_stops_the_etk_the_setter_hears_the_machine_correction_is_saved(machines_api, monkeypatch, caplog, error, status, detail):
+    sessions, clock, admin, _, _ = machines_api
+    _report(_bridge(admin))
+    card_id = _issued_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+
+    def fails(command, uow):
+        raise error
+
+    monkeypatch.setattr(machine_writes_api, "edit_project_operation", fails)
+    body = {"parameter": "strip_back_mm", "etk_value": "7", "group_id": str(_job(sessions))}
+    late = _post(admin, CARD + "/correction", {**body, "case": "both", "offset": "-0,2"})
+    assert (late.status_code, late.json()["detail"]) == (status, f"Поправка станка сохранена. {detail}")
+    assert _offsets(admin)["strip_back_mm"] == "-0,20"
+    logged = [record.exc_info[1] for record in caplog.records if record.name == machine_writes_api.__name__]
+    assert logged == ([error] if status == 500 else [])  # a fault leaves its trace in the log, someone's edit does not
+    if status == 500:  # nothing was saved before it: a fault like any other
+        with pytest.raises(type(error)):
+            _post(admin, CARD + "/correction", {**body, "case": "etk"})
 
 
 # --- «Правка после пробы» from the measured value; the wire plan without a job (owner 19.11.2026) ---
