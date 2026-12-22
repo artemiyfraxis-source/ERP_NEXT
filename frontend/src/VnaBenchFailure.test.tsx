@@ -336,3 +336,25 @@ it("one preview for one read plan: its answer does not read the plan again; an i
   } finally { vi.useRealTimers(); }
   expect(preview.mock.calls.map((call) => (call[2] as { instrument_id: string }).instrument_id)).toEqual(["СИ.010"]);
 });
+
+it.each([["СИ", (left: unknown) => si("СИ.035", { left } as never)], ["своя сборка", (left: unknown) => ({ kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, name: "Сборка", factory_number: "", ...(left ? { chain1: [X.instrument_id], chain2: [] } : {}) }) as unknown as VnaBenchTarget]])(
+  "the page opened again during the sweep (%s): the list names no adapters — no screen goes out until those of the lost step are on the scheme", async (_kind, made) => {
+  planned();
+  const bareTarget = made(undefined), whole = made([X]);
+  const item = { id: "i1", version: 1, target: bareTarget, plan: PLAN, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null } as unknown as VnaBenchSession["items"][number];
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, items: [item], command: { label: "развёртка", state: "running", since: FROM } });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now); vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] } as never);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] } as never);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+    now = lost(whole, "она", "через СИ.061 (порт 1)"); now.session!.items = [item];
+    await vi.advanceTimersByTimeAsync(4000);
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(4000);
+  } finally { vi.useRealTimers(); }
+  const chain = (target: unknown) => { const one = target as { left?: { instrument_id: string }[]; chain1?: string[] }; return one.chain1 ?? one.left?.map((each) => each.instrument_id) ?? null; };
+  expect(preview.mock.calls.map((call) => chain(call[2]))).toEqual([[X.instrument_id]]);   // one, and with the adapters
+});

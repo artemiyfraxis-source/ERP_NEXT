@@ -253,7 +253,6 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   unmount();
 
   read.mockResolvedValue(state({ session: session({ items: [border(true)] }) }));
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   const decided = state({ session: session({ items: [{ ...border(true),
     verdict: { ...border(true).verdict!, code: "pass", final: true, decision_needed: false, reason: "Решение контролёра: принято" } }] }) });
   // Deterministic in the full run (#1101): after the decision every later read (a poll, a late preview) is the decided state.
@@ -266,11 +265,9 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalled());
   await waitFor(() => expect(screen.getByRole("button", { name: "Принять" })).toBeEnabled());
   expect(screen.getByRole("button", { name: "Брак" })).toBeEnabled();
-  await waitFor(() => {
-    if (!decide.mock.calls.length) fireEvent.click(screen.getByRole("button", { name: "Принять" }));
-    expect(decide).toHaveBeenCalledWith("s1", "i1", 7, "accept");
-  });
-  expect(confirm).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Принять" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Принять изделие как годное?" })).getByRole("button", { name: "Принять" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledWith("s1", "i1", 7, "accept"));
   await lamp("Годен");
   const result = screen.getByRole("region", { name: "Замер" });
   expect(await within(result).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
@@ -697,11 +694,14 @@ it("changes, excludes and restores the adapters of an own assembly right from th
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain2: [] })));
   expect(await screen.findByText("напрямую к ВО.002")).toBeInTheDocument();
   expect(screen.getByText(warning)).toBeInTheDocument();
-  const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
-  expect(ask).toHaveBeenCalledWith(`${warning}. Подключить всё равно?`);
+  const ask = await screen.findByRole("dialog", { name: "Подключить всё равно?" });
+  expect(ask).toHaveTextContent(`${warning}.`);
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(ask).not.toBeInTheDocument());
   expect(measured).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Подключить и измерить" }));
   await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ chain2: [], chain_confirmed: true }), expect.objectContaining({ chain: expect.objectContaining({ manual: true }) })));
   fireEvent.click(screen.getByRole("button", { name: "Вернуть автоподбор" }));
   await waitFor(() => expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("chain1"));

@@ -5,6 +5,7 @@ import { connectionPrompt } from "./VnaBench";
 import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
 import { REFUSAL_FALLBACK, chainChanged, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { useConfirm } from "./useConfirm";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
 
@@ -64,6 +65,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   const openedHere = useRef("");
   const latest = useRef<VnaBenchState | null>(null);
   latest.current = state;
+  const [ask, askWindow] = useConfirm();
 
   const session = state?.session?.status === "open" ? state.session : null;
   const info = session ? infos.find((entry) => entry.id === session.id) ?? null : null;
@@ -117,23 +119,25 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   }
 
   /** Закрыть открытый сеанс: что пропадёт — названо в вопросе; отказ — ничего не делать. */
-  function confirmClose(open: VnaBenchSession, why: string): boolean {
+  async function confirmClose(open: VnaBenchSession, why: string): Promise<boolean> {
     if (!state) return false;
     const losses = sessionLosses(state, open, info);
-    return !losses.length || window.confirm(`${why} Будет потеряно: ${losses.join(", ")}.`);
+    // Пока отвечали, сеанс могли закрыть или открыть другой — тогда ничего не делаем.
+    return !losses.length || await ask({ title: why, action: "Закрыть сеанс", danger: true, text: `Будет потеряно: ${losses.join(", ")}.` }) && latest.current?.session?.id === open.id;
   }
-  const prepare = () => {
-    if (session && session.owned !== false && !confirmClose(session, "Закрыть открытый сеанс ВАЦ и настроить прибор под это задание?")) return;
+  const versionOf = (open: VnaBenchSession) => latest.current?.session?.id === open.id ? latest.current.session.version : open.version;
+  const prepare = async () => {
+    if (session && session.owned !== false && !await confirmClose(session, "Закрыть открытый сеанс ВАЦ и настроить прибор под это задание?")) return;
     void act("open", async () => {
-      if (session && session.owned !== false) await vnaBenchApi.close(session.id, session.version);
+      if (session && session.owned !== false) await vnaBenchApi.close(session.id, versionOf(session));
       const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId } });
       if (next.session) openedHere.current = next.session.id;
       return next;
     });
   };
-  const close = () => {
-    if (!session || !confirmClose(session, "Закрыть сеанс ВАЦ?")) return;
-    void act("close", () => vnaBenchApi.close(session.id, session.version));
+  const close = async () => {
+    if (!session || !await confirmClose(session, "Закрыть сеанс ВАЦ?")) return;
+    void act("close", () => vnaBenchApi.close(session.id, versionOf(session)));
   };
 
   // Объект замера — изделие по заводскому номеру, как его находит стенд (скан); план — полоса, точки, норма.
@@ -209,14 +213,14 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
     : decisionNeeded ? `${reason} — решите: годен или брак.`
       : prompt ?? (!item && plan && !plan.refusal ? plan.connection_hint : null);
-  const decide = (decision: "accept" | "reject") => {
+  const decide = async (decision: "accept" | "reject") => {
     if (!session || !item) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
-    if (!window.confirm(`${word}? ${reason} — решение запишется в замеры изделия от вашего имени.`)) return;
+    if (!await ask({ title: `${word}?`, action: decision === "accept" ? "Принять" : "Брак", danger: decision === "reject", text: `${reason} — решение запишется в замеры изделия от вашего имени.` })) return;
     void act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
   };
 
-  return <section className="qc-vna" aria-label="ВАЦ">
+  return <section className="qc-vna" aria-label="ВАЦ">{askWindow}
     <div className="qc-vna-head">
       <h3>ВАЦ</h3>
       <span className="muted">{deviceText || "прибор не найден"}</span>
@@ -247,8 +251,8 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}
       {ours && !target && <span className="muted">Все сданные изделия задания померены.</span>}
       {ours && decisionNeeded && <>
-        <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять как годное"}</button>
-        <button type="button" className="secondary small danger-text" disabled={Boolean(busy)} onClick={() => decide("reject")}>Брак</button>
+        <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять как годное"}</button>
+        <button type="button" className="secondary small danger-text" disabled={Boolean(busy)} onClick={() => void decide("reject")}>Брак</button>
       </>}
     </div>}
     {item?.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}

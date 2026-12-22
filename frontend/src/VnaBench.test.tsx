@@ -102,6 +102,13 @@ async function findObject(text: string) {
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
 }
 
+/** Ответить на вопрос окна ERP: «Отмена» или кнопка действия. */
+const answer = async (title: string, button = "Отмена") => {
+  const dialog = await screen.findByRole("dialog", { name: title });
+  fireEvent.click(within(dialog).getByRole("button", { name: button }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+};
+
 it("before a session: «Открыть сеанс» and the scan, no list of instruments; then the calibration step", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null }));
   const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ steps: [step("calibration", "pending")] }),
@@ -648,11 +655,11 @@ it("lets an administrator close a session without restoring when the restore kee
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ВАЦ: проверка чтением не совпала")).toBeInTheDocument();   // в «Подробностях»
   expect(screen.getByRole("button", { name: "Прервать сеанс и вернуть прибор в состояние до сеанса" })).toBeInTheDocument();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без восстановления" }));
+  await answer("Закрыть сеанс без восстановления?");
   expect(release).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без восстановления" }));
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await answer("Закрыть сеанс без восстановления?", "Закрыть без восстановления");
   await waitFor(() => expect(release).toHaveBeenCalledWith("s1", expect.any(Number)));
 });
 
@@ -732,12 +739,13 @@ it("offers an administrator «Закрыть без ВАЦ» on the stopped-sess
   const closeWithoutVna = vi.spyOn(vnaBenchApi, "closeWithoutVna").mockResolvedValue(state({ session: null }));
   render(<VnaBench canEdit />);
   expect(await screen.findByText(/Прерывание ждёт ВАЦ 26030095: прибор не подключён, с 15:12/)).toBeInTheDocument();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
-  expect(closeWithoutVna).not.toHaveBeenCalled();
-  expect(confirm.mock.calls[0][0]).toBe("Сеанс будет закрыт без возврата настроек прибора. Настройки вернутся автоматически, "
+  expect(await screen.findByRole("dialog", { name: "Закрыть сеанс без ВАЦ?" })).toHaveTextContent("Сеанс будет закрыт без возврата настроек прибора. Настройки вернутся автоматически, "
     + "когда ВАЦ снова подключат; до этого новый сеанс на этом приборе не откроется.");
+  await answer("Закрыть сеанс без ВАЦ?");
+  expect(closeWithoutVna).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
+  await answer("Закрыть сеанс без ВАЦ?", "Закрыть без ВАЦ");
   await waitFor(() => expect(closeWithoutVna).toHaveBeenCalledWith("s1", 3));
 });
 
@@ -767,11 +775,11 @@ it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets 
   expect(screen.getByText(/когда ВАЦ подключат к ПК ОТК-121/)).toBeInTheDocument();
   expect(screen.getByText(/ПК ОТК-121 занят управлением ВАЦ — сканы на нём ждут\./)).toBeInTheDocument();
   const label = "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)";
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: label }));
+  await answer("Снять блокировку без возврата настроек?");
   expect(waive).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: label }));
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await answer("Снять блокировку без возврата настроек?", "Снять блокировку");
   await waitFor(() => expect(waive).toHaveBeenCalledWith("s0", 7));
   unmount();
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: { ...fence, can_waive_restore: false } }));
@@ -983,14 +991,14 @@ it("measures a КБ in the calibrated session when its plan has no refusal — n
 it("asks before closing the session and closes it only after the confirmation", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
   const close = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(state({ session: null }));
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс" }));
+  expect(await screen.findByRole("dialog", { name: "Закрыть сеанс?" })).toHaveTextContent(/калибровка до \d\d:\d\d пропадёт/);
+  await answer("Закрыть сеанс?");
   expect(close).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс" }));
+  await answer("Закрыть сеанс?", "Закрыть сеанс");
   await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 3));
-  expect(confirm).toHaveBeenCalledTimes(2);
-  confirm.mockRestore();
 });
 
 

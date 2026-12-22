@@ -482,8 +482,8 @@ it("a new session: the pair on the scheme is planned through what stands in it n
   render(<VnaBench canEdit />);
   await waitFor(() => expect(planned).toHaveBeenCalled());
   read.mockResolvedValue(state([link("a8", "СИ.078", ff)], [], { session: session({ id: "s2" }) }));
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс", hidden: true }));   // the answer: another session is open already
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс?" })).getByRole("button", { name: "Закрыть сеанс" }));
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s2", expect.objectContaining({ left: [{ instrument_id: "a8", reversed: false }], right: null })));
 });
 

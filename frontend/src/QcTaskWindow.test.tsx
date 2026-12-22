@@ -160,12 +160,15 @@ it("closes a calibrated session only after naming what is lost, and drops an unt
     calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+03:00", valid_until: "2026-11-27T18:30:00+03:00", reason: null, temperatures: null } });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(calibrated);
   const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   open();
   fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс" }));
-  expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Будет потеряно: калибровка АКМ от 27\.11 14:30/));
+  const ask = await screen.findByRole("dialog", { name: "Закрыть сеанс ВАЦ?" });
+  expect(ask).toHaveTextContent(/Будет потеряно: калибровка АКМ от 27\.11 14:30/);
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(ask).not.toBeInTheDocument());
   expect(closed).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть сеанс ВАЦ?" })).getByRole("button", { name: "Закрыть сеанс" }));
   await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
 });
 
