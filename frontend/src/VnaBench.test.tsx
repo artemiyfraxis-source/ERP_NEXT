@@ -1194,7 +1194,7 @@ it("shows one verdict line per half, the muted estimate line and the server's re
 it("shows a label waiting for the printer without a red banner and keeps the button", async () => {
   const text = "Этикетка в очереди — напечатается, когда принтер выйдет на связь";
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
-    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035",
+    recorded_at: "2026-12-22T10:09:00+01:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035",
     label_status: "waiting", label_message: text })] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
@@ -1210,7 +1210,7 @@ it.each([
 ] as const)("shows the %s label state: the reason, and the print only for a recorded measurement", async (label_status, label_message, recorded) => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
     verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
-    recorded_at: recorded ? "2026-12-22T10:09:00+03:00" : null, recorded_to: recorded ? "карточка СИ.035" : null,
+    recorded_at: recorded ? "2026-12-22T10:09:00+01:00" : null, recorded_to: recorded ? "карточка СИ.035" : null,
     label_instrument_id: recorded ? "si-035" : null, label_status, label_message })] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
@@ -1222,7 +1222,7 @@ it.each([
 
 it("puts the action into the banner when a print without the session's label state failed", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
-    recorded_at: "2026-12-22T10:09:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" })] }) }));
+    recorded_at: "2026-12-22T10:09:00+01:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" })] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   const print = vi.spyOn(productionApi, "printInstrumentLabel").mockRejectedValueOnce(new Error("Принтер склада не на связи"))
