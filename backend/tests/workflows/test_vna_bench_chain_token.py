@@ -83,21 +83,29 @@ def press(env, target, token=None, expect=200, reason=REMEASURE):  # noqa: F811
 
 
 def stored(env):  # noqa: F811
-    """Everything a capture could have written: the session row, the ledger, the items, the journal. Not the note that what was refused
-    had been on the cables (`refused_connection`): it is the one thing a refused press leaves."""
+    """Everything a capture could have written: the session row, the ledger, the items, the journal."""
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow))
-        snapshot = {k: v for k, v in row.snapshot.items() if k != api.REFUSED_CONNECTION}
-        return (row.version, row.state, copy.deepcopy(row.steps), copy.deepcopy(snapshot),
+        return (row.version, row.state, copy.deepcopy(row.steps), copy.deepcopy(row.snapshot),
                 *(session.scalar(select(func.count()).select_from(table))
                   for table in (InstrumentMatingRow, VnaBenchItemRow, AuditEventRow)))
 
 
+def only_worn(env, before) -> bool:  # noqa: F811
+    """A refused press has left nothing but the wear of the two cable ends: the object was on them and comes off (`_book_refused`) —
+    once for the same object."""
+    now, note = stored(env), api.REFUSED_BOOKED
+    bare = lambda snapshot: {k: v for k, v in snapshot.items() if k != note}  # noqa: E731
+    assert now[:3] == before[:3] and now[5] == before[5] and bare(now[3]) == bare(before[3])
+    assert now[4] - before[4] == (0 if now[3][note] == before[3].get(note) else 2)
+    return True
+
+
 def refused(env, before, answer):  # noqa: F811
-    """The refusal in the envelope of every bench refusal; nothing stored, nothing for the agent."""
+    """The refusal in the envelope of every bench refusal; nothing for the agent."""
     assert set(answer) == {"detail"} and set(answer["detail"]) == {"code", "message"}
     assert answer["detail"]["code"] == "chain_changed"
-    assert stored(env) == before and env["stub"].poll() is None
+    assert only_worn(env, before) and env["stub"].poll() is None
     return answer["detail"]["message"]
 
 
@@ -359,9 +367,8 @@ def test_a_repeat_without_the_token_never_corrects_by_an_adapter_that_is_not_on_
     assert look(bench, TARGET) == ["ВО.050"]
     press(bench, TARGET)   # the 500th mating is allowed
     bench["stub"].drive()
-    before = stored(bench)
     for number in (None, "FRX.M.2"):   # the number of the next piece is typed without a new plan either
-        message = refused(bench, before, press(bench, {**TARGET, "factory_number": number}, expect=409))
+        message = refused(bench, stored(bench), press(bench, {**TARGET, "factory_number": number}, expect=409))
         assert message == REPLACED.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
     # What it says works: the page is opened again, the plan shows the new chain and says what it replaced.
     assert shown(bench, TARGET)["adapter_note"] == NOTE.format("порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055")
@@ -505,7 +512,7 @@ def test_an_assembly_refused_for_its_adapter_was_connected_through_it(bench):  #
     other = {**TARGET, "length_mm": 151}   # the next assembly, screwed to the adapter that is on the port
     for _ in range(2):
         assert press(bench, other, before, expect=409)["detail"]["code"] == "chain_changed"
-    assert matings(bench, cable) == start
+    assert matings(bench, cable) == start + 1   # at once, and once
     press(bench, other, shown(bench, other)["chain_token"])
     bench["stub"].drive()
     assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
