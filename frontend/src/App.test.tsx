@@ -641,6 +641,28 @@ it("one module's failure is said in its own group and repeated from there; the r
   expect(within(deeds).queryByText(/не посчитаны/)).toBeNull();
 });
 
+it("a single row the server could not count is named; only waiting rows — nothing to do yet", async () => {
+  const wait = { ...BUYER_ROW, key: "buy_arrive", label: "Скоро приедет", action: "", count: 1, more: 0, items: [{ ...BUYER_ROW.items[0], title: "ООО «ЧипДип» · заказ PO-002" }] };
+  let failed: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(buyer);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [wait], failed });
+    return json({}, 404);
+  });
+
+  const first = render(<App />);
+  expect(await screen.findByText("Делать пока нечего — ниже то, чего ждём.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "ООО «ЧипДип» · заказ PO-002" })).toBeInTheDocument();
+  expect(screen.queryByText(/дел нет/)).toBeNull();
+  first.unmount();
+
+  failed = [{ group: "Снабжение", sections: ["procurement"], label: "Скоро приедет" }];
+  render(<App />);
+  expect(await screen.findByText("«Скоро приедет» — не посчитано")).toBeInTheDocument();
+  expect(screen.queryByText(/Делать пока нечего/)).toBeNull();
+});
+
 it("after «Повторить» the second request waits for the first: its rows are not lost and «считаю…» does not hang", async () => {
   let quick = 0;
   let answer: (value: Response) => void = () => undefined;
