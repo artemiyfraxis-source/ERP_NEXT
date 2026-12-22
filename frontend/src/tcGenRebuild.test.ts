@@ -1,0 +1,241 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TcGenerator, opFingerprint } from "./TcGenerator";
+import type { KitsetBom, ProjectTechcard } from "./api";
+import coaxCard from "./fixtures/coaxSmaRg316Rev1.json";
+import { toCheck } from "./test/pressBuild";
+import { formConfig } from "./genConfigRestore";
+import { genSnapshot } from "./genBuildState";
+import { generatorData, refsFromRecords } from "./tcGenBatch";
+import { opWithoutCardWarning } from "./tcGenCheck";
+import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenState } from "./tcGenLogic";
+import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
+
+/* Пересборка выданной ЭТК без браузера обязана отправить ровно то, что отправила бы форма, открытая на этой карте: здесь
+   форма настоящая (TcGenerator), справочники и карты — выдуманные. */
+
+type Row = Record<string, unknown>;
+const refs: RebuildRefs = {
+  templates: [
+    { id: "cut", title: "CUT_WIRE_auto | Резка", category: "Резка" },
+    { id: "strip2", title: "CUT_WIRE+2strip | Резка с разделкой", category: "Резка" },
+    { id: "prs", title: "PRS_TERMINAL_auto | Опрессовка терминалов", category: "Опрессовка терминалов" },
+    { id: "press", title: "PRS_TERMINAL_press | Опрессовка терминалов без зачистки", category: "Опрессовка терминалов" },
+    { id: "ins", title: "INS_terminal_2.50 | Монтаж терминалов", category: "Монтаж терминалов" },
+    ...["CUT_COAX_auto", "STRIP_COAX_auto", "SDR_COAX_pin", "PRS_SLEEVE_coax", "INS_SLEEVE_coax", "INS_housing_COAX", "CUT_TUT_short", "INS_TUT", "HEAT_TYT_short", "CTRL_VSWR_coax"]
+      .map((code) => ({ id: code.toLowerCase(), title: `${code} | ${code}`, category: "Коакс" })),
+  ],
+  op: [
+    { opNumber: "CUT_WIRE_auto", opName: "Резка", tOp: "3,5", tPrep: "180", tMachine: "3,5" },
+    { opNumber: "CUT_WIRE+2strip", opName: "Резка с разделкой", tOp: "6,5", tPrep: "600", tMachine: "6,5" },
+    { opNumber: "PRS_TERMINAL_auto", opName: "Опрессовка", tOp: "6", tPrep: "1800", tMachine: "3" },
+    { opNumber: "INS_terminal_2.50", opName: "Монтаж", tOp: "8", tPrep: "120", tMachine: "" },
+  ],
+  ter: [{ id: "t1", fields: { terArticle: "SXH-001T-P0.6", terLPlus: "5", terLMinus: "2,75", terStep: "2.50", terApplicator: "S12", terStrip: "2,5" }, ter_kind: "contact" }],
+  coax: [], kab_coax: [], wire_dia: [{ AWG: "26", "ГОСТ": "0,12", "Ø жилы": "0,41", UL1061: "—", "МГТФ": "0,9" }], prov: [], mat: [], coax_cards: [],
+};
+const kit = (extra: KitsetBom["components"] = [], index = "КБ1"): KitsetBom => ({
+  project: "900К.", index, name: "Жгут XHP 150мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
+  components: [
+    Object.assign({ id: "kit-0", kd: "", type: "Провод", name: "МГТФ 0,12", art: "МГТФ 0,12", qty: 0.3 }, { unit: "м" }), // единицу строки отдаёт сервер
+    { id: "kit-1", kd: "", type: "Терминал", name: "Контакт XH", art: "SXH-001T-P0.6", qty: 4 },
+    { id: "kit-2", kd: "", type: "Соед", name: "Колодка XH 2", art: "XHP-2", qty: 2 },
+    ...extra,
+  ],
+});
+const card = (build_config: Row | null, operations: Row[] = []): ProjectTechcard => ({
+  id: "40000000-0000-0000-0000-000000000090", version: 3, project: "900К.", item_index: "КБ1", product_name: "Жгут XHP 150мм", source_calculation: "", deadline: null,
+  status: build_config ? "Выдана" : "Черновик", revision: build_config ? 2 : 0, manual_operation_keys: [],
+  document: build_config ? { kit: {}, operations, warnings: [], build_config } : null,
+  created_at: "2026-12-18T08:00:00+01:00", updated_at: "2026-12-18T08:00:00+01:00", issued_at: build_config ? "2026-12-18T08:00:00+01:00" : null,
+});
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: refs.templates.map((t) => ({ ...t, code: t.title.split(" | ")[0], name: "", steps: 1, tooling: 1 })) });
+    if (path.startsWith("/api/references/tech-operations?")) {
+      const tab = new URLSearchParams(path.split("?")[1]).get("tab");
+      const rows = tab === "ter" ? refs.ter : tab === "op" ? refs.op.map((fields, i) => ({ id: `op${i}`, fields })) : [];
+      return json({ metadata: null, columns: [], records: rows.map((row) => ({ tab, display_text: "", source_sheet: "", ...row })) });
+    }
+    if (path === "/api/references/wire-dia") return json({ columns: [], series: [], records: refs.wire_dia.map((fields, i) => ({ id: `w${i}`, display_text: "", source_sheet: "", fields })) });
+    if (path === "/api/references/technology/resolve-terminal") return json({ applicator: "S12", crimp_height: "", pull_force: "", by_section: [] });
+    if (path === "/api/references/coax-cards") return json({ cards: [] });
+    if (path.includes("/generator-draft")) return json({ draft: null });
+    if (path.includes("/assembly/drafts")) return json({ items: [] });
+    return json({ metadata: null, columns: [], records: [], items: [] });
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
+
+/** Что отправит настоящая форма, открытая на карте и сразу отправленная на сохранение (`edit` — правка до отправки). */
+async function formSends(shown: ProjectTechcard, bom: KitsetBom, edit?: () => Promise<void>): Promise<Row> {
+  const onBuild = vi.fn().mockResolvedValue(true);
+  const view = render(createElement(TcGenerator, { card: { ...shown, status: "Черновик" }, busy: false, onBuild, onDiscard: vi.fn(), kit: bom }));
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+  if (edit) await edit();
+  toCheck();
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик ЭТК" }));
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+  view.unmount();
+  return plain(onBuild.mock.calls[0][0] as Row);
+}
+const replay = (shown: ProjectTechcard, bom: KitsetBom, given: RebuildRefs = refs): RebuildResult =>
+  plain(runRebuild({ mode: "rebuild", refs: given, items: [{ key: "1", item_index: shown.item_index, bom: bom as RebuildItem["bom"], document: shown.document as Row }] }).items[0]);
+
+const opKeys = (config: Row | null) => ((config?.ops as Row[]) || []).map((op) => op.opKey);
+
+const data = () => generatorData(refsFromRecords(refs), kit() as never);
+/** «Сложная сборка»: провод 420 мм, терминалы на обоих концах, обозначения по чертежу. */
+function harness(): GenState {
+  const D = data();
+  let S = complexByHand(switchGenTab(initState(D), "complex"));
+  if (!S.endpoints.some((e) => e.side === "A")) S = addEndpoint(S, "A");
+  if (!S.endpoints.some((e) => e.side === "B")) S = addEndpoint(S, "B");
+  const [a, b] = [S.endpoints.find((e) => e.side === "A")!, S.endpoints.find((e) => e.side === "B")!];
+  S = updateEndpoint(D, S, a.id, { label: "X1", connId: "kit-2", termId: "kit-1", termAuto: false, otp: true, stripLen: "2,5" });
+  S = updateEndpoint(D, S, b.id, { label: "X2", connId: "", termId: "kit-1", termAuto: false, otp: true, stripLen: "2,5" });
+  return { ...toggleLengthMode({ ...S, wires: [{ idx: 0, compId: "kit-0", length: 420, qty: 2 }], nextWireIdx: 1 }, 0), mark: false, markRows: [] };
+}
+
+describe("пересборка выданной ЭТК повторяет форму", () => {
+  it("карта со снимком формы: та же сборка, введённое время на месте с отпечатком", async () => {
+    const prs = () => screen.getByLabelText(/^Подготовка, сек: Опрессовка терминалов А1/) as HTMLInputElement;
+    const built = await formSends(card(null), kit(), async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
+      await waitFor(() => expect(prs()).toHaveValue("1800"));
+      fireEvent.change(prs(), { target: { value: "77" } });
+    });
+    const issued = card(built);
+    const result = replay(issued, kit());
+    expect(result).toMatchObject({ from: "form", error: "", lost: [], dropped: [] });
+    expect(result.config).toEqual(await formSends(issued, kit()));
+    expect((result.config!.ops as Row[]).find((op) => op.opKey === "prsTermA1")).toMatchObject({ tPrep: "77" });
+  });
+
+  it("время без отпечатка принимается, чужой отпечаток снимает время — как в форме", async () => {
+    const built = await formSends(card(null), kit(), async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
+      fireEvent.change(await screen.findByLabelText(/^Подготовка, сек: Опрессовка терминалов А1/), { target: { value: "77" } });
+    });
+    const with_ = (edit: (entry: Row) => void) => {
+      const copy = plain(built);
+      Object.values((copy.gen_state as { S: { times: Record<string, Row> } }).S.times).forEach(edit);
+      return card(copy);
+    };
+    const old = with_((entry) => { delete entry.fp; });
+    expect(replay(old, kit()).config).toEqual(await formSends(old, kit()));
+    const foreign = with_((entry) => { entry.fp = "другая операция"; });
+    const dropped = replay(foreign, kit());
+    expect(dropped.config).toEqual(await formSends(foreign, kit()));
+    expect(dropped.dropped).toEqual([expect.stringMatching(/изменились разъём, терминал или число — введённое время снято/)]);
+    expect((dropped.config!.ops as Row[]).find((op) => op.opKey === "prsTermA1")).toMatchObject({ tPrep: "1800" });
+  });
+
+  it("«Сложная сборка» со снимком и карта без него: то, что отправила бы форма", async () => {
+    const S = harness();
+    const config = formConfig(data(), S)!;
+    const withForm = card({ ...config, gen_state: genSnapshot(data().components, S, {}, {}) });
+    const result = replay(withForm, kit());
+    expect(result.from).toBe("form");
+    expect(result.config).toEqual(await formSends(withForm, kit()));
+
+    const bare = card(plain(config));
+    const restored = replay(bare, kit());
+    expect(restored.from).not.toBe("form");
+    expect(restored.config).toEqual(await formSends(bare, kit()));
+    expect(opKeys(restored.config)).toEqual(opKeys(config));
+  });
+
+  it("коаксиальная карта: контроль КСВН и состав — из её сборки", async () => {
+    const config = plain((coaxCard as { document: { build_config: Row } }).document.build_config);
+    const coax = config.coax as Row, a = coax.sideA as Row;
+    const bom: KitsetBom = { ...kit(), name: "Коаксиальный кабель 100мм", components: [
+      { id: "kit-0", kd: "", type: "Кабель", name: String(coax.cableName || coax.cableArt), art: String(coax.cableArt), qty: 0.1 },
+      { id: "kit-1", kd: "", type: "Соед", name: String(a.connName || a.article), art: String(a.article), qty: 2 },
+    ] };
+    const issued = card(config);
+    const result = replay(issued, bom);
+    expect(result.error).toBe("");
+    expect(result.config).toEqual(await formSends(issued, bom));
+    expect((result.config!.coax as Row).cableLength).toBe(coax.cableLength);
+  });
+});
+
+describe("чего форма не вернула — сказано, а не потеряно", () => {
+  const issued = () => { const S = harness(); return card({ ...formConfig(data(), S)!, gen_state: genSnapshot(data().components, S, {}, {}) }); };
+
+  it("состав изменился после сборки — строкой", () => {
+    const more = kit([{ id: "kit-3", kd: "", type: "Терминал", name: "Контакт", art: "SPH-002T", qty: 2 }]);
+    expect(replay(issued(), more).lost).toEqual(["Состав изменился: добавлено 1, убрано 0 — проверьте"]);
+    const less = { ...kit(), components: kit().components.filter((c) => c.id !== "kit-1") };
+    expect(replay(issued(), less).lost).toEqual(["Состав изменился: добавлено 0, убрано 1 — проверьте"]);
+  });
+
+  it("операция, которой форма не умеет, у карты без снимка — в списке потерянного", () => {
+    const config = formConfig(data(), harness())!;
+    const result = replay(card({ ...plain(config), ops: [...(config.ops as Row[]), { type: "custom", opKey: "own1", label: "Своя операция" }] }), kit());
+    expect(result.from).toBe("recipe");
+    expect(result.lost).toContain("операция «Своя операция» не повторяется");
+  });
+
+  it("схема ПФ, правленная руками, едет с пересборкой, пока подходит к операциям; не подходит — названа", () => {
+    const base = issued(), config = base.document!.build_config as Row, ops = config.ops as Row[];
+    const operations = ops.map((op, i) => ({ position: i + 1, type: op.type }));
+    const route = { blocks: [{ key: "a", name: "Свой ПФ", ops: ops.map((_, i) => i + 1), final: true }], edges: [] };
+    const fits = replay(card({ ...config, route }, operations), kit());
+    expect(fits.lost).toEqual([]);
+    expect(fits.config!.route).toEqual(route);
+    const stale = replay(card({ ...config, route: { ...route, blocks: [{ ...route.blocks[0], ops: [1] }] } }, operations), kit());
+    expect(stale.lost).toEqual(["схема ПФ, правленная вручную"]);
+  });
+
+  it("форма не собирается — причина вместо сборки; поломка одной карты не роняет остальные", () => {
+    const S = { ...harness(), wires: [{ idx: 0, compId: "kit-0", length: 200000, qty: 2 }] };
+    const long = card({ ...formConfig(data(), harness())!, gen_state: genSnapshot(data().components, S, {}, {}) });
+    const items = [long, issued()].map((c, i) => ({ key: String(i), bom: (i ? kit() : { ...kit() }) as RebuildItem["bom"], document: c.document as Row }));
+    const broken = { key: "x", bom: { ...kit(), components: null } as never, document: issued().document as Row };
+    const [first, bad, last] = runRebuild({ mode: "rebuild", refs, items: [items[0], broken, items[1]] }).items;
+    expect(first).toMatchObject({ config: null, error: "Поле «Длина кабеля 1»: «200000» — не больше 50000." });
+    expect(bad.error).toMatch(/^генератор не справился: /);
+    expect(last.error).toBe("");
+  });
+
+  it("операция без карточки не войдёт в ЭТК — предупреждение словами экрана", () => {
+    const labels = makeGen(data(), harness()).getActiveOps().filter((spec) => spec.type === "insTerm").map((spec) => spec.label || "");
+    const bare = (given: RebuildRefs) => replay(issued(), kit(), given).warnings.filter((text) => text.startsWith("Операция без карточки"));
+    expect(labels.length).toBeGreaterThan(0);
+    expect(bare({ ...refs, templates: refs.templates.filter((t) => t.id !== "ins") })).toEqual(labels.map(opWithoutCardWarning));
+    expect(bare(refs)).toEqual([]);
+  });
+
+  it("архивная операция остаётся карте, в которой она уже стоит", () => {
+    const archived = { templateIds: ["prs"], codes: ["prs_terminal_auto"] };
+    const issuedCard = issued(), codes = (issuedCard.document!.build_config as Row).ops as Row[];
+    const operations = codes.map((op) => ({ code: op.opNum, template_id: op.templateId }));
+    const kept = replay(card(issuedCard.document!.build_config as Row, operations), kit(), { ...refs, archived });
+    expect((kept.config!.ops as Row[]).map((op) => op.templateId)).toEqual(codes.map((op) => op.templateId));
+  });
+});
+
+it("архивные материалы и наконечники приходят с отметкой, после действующих, — как у формы", () => {
+  const tube = (name: string) => ({ "Наименование": name, "Группа": "ТУТ", "Ед. изм.": "м" });
+  const lug = (id: string, archived?: boolean) => ({ id, fields: { terArticle: id, terType: "НКИ" }, ter_kind: "lug", ...(archived ? { archived } : {}) });
+  const read = rebuildRefs({ ...refs, mat: [tube("ТУТ 4/2")], mat_archived: [tube("ТУТ 6/3")], ter: [lug("НКИ-1"), lug("НКИ-2", true)] });
+  expect(read.markMats.map((item) => [item.name, item.archived ?? false])).toEqual([["ТУТ 4/2", false], ["ТУТ 6/3", true]]);
+  expect(read.lugRecords!.map((item) => [item.article, item.archived ?? false])).toEqual([["НКИ-1", false], ["НКИ-2", true]]);
+});
+
+it("отпечаток времени — тот же, что у формы", () => {
+  const S = harness(), ops = makeGen(data(), S).getActiveOps();
+  expect(ops.length).toBeGreaterThan(2);
+  for (const spec of [...ops, { ...ops[0], epIds: ["a1", "b1"], units: 3, parts: [{ art: "X", name: "X", qty: 2 }] as never }]) {
+    expect(timeFingerprint(spec, S.endpoints)).toBe(opFingerprint(spec, S.endpoints));
+  }
+});

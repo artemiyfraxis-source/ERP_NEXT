@@ -249,7 +249,7 @@ it("«Весь заказ»: one row per position over all КБ — sums, a colo
   // «Розетка SMA» нужна в КБ1 и КБ2 — одна строка: по столбцу на КБ (сколько ей нужно), «Нужно» суммой, одна кнопка на 8 шт.
   const cells = within(rows[0]).getAllByRole("cell").map((cell) => cell.textContent);
   // «Набрано» — между «Место» и «Позиция»: ничего не взято — пусто.
-  expect(cells.slice(1, 8)).toEqual(["1·А·2 · ЦАР", "", "Розетка SMA", "SMA-1", "4", "4", "8 шт"]);
+  expect(cells.slice(1, 8)).toEqual(["1·А·2 · ЦАР", "", "Розетка SMA", "SMA-1", "4", "4", "8"]);
   expect(within(rows[0]).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" })).toHaveTextContent("Взять 8");
   expect(within(rows[0]).getByRole("checkbox")).toBeChecked();
   // «Берём» (владелец 17.12): взять со склада — основная кнопка, «есть, не заведено» — исключение, другим видом.
@@ -362,7 +362,9 @@ it("«Весь заказ»: «Выбрать…» on a lookalike opens the pick
   const picker = within(dialog).getByRole("searchbox", { name: "Поиск партии для Деталь 1-2" }).closest(".lot-picker") as HTMLElement;
   const rows = within(picker).getAllByRole("row").slice(1);
   expect(rows[0]).toHaveTextContent("FRX.26.0000012");
-  expect(rows[0]).toHaveTextContent("найдено для строки");
+  // Почему партия стоит первой — своим столбцом; причина проверки — над поиском, та же, что у кнопки строки.
+  expect(rows[0]).toHaveTextContent(/похоже/);
+  expect(picker).toHaveTextContent("похожий артикул — проверьте");
   // Блок под строкой лежит в видимой ширине рамки таблицы и пересчитывается при её изменении (иначе «Доступно» и кнопки уезжают за край).
   const detail = picker.closest(".kit-detail") as HTMLElement;
   expect(detail).not.toBeNull();

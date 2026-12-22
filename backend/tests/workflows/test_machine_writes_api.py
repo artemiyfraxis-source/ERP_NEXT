@@ -3,9 +3,11 @@ the runner on the machine PC claims and confirms by read-back; only an idle mach
 written; corrections after a trial — the machine's offset, the ETK revision «правка наладчика», or both — are
 journaled on the machine."""
 
+import logging
 import re
 from datetime import timedelta
 from decimal import Decimal
+from logging.handlers import BufferingHandler
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -508,7 +510,7 @@ def test_a_queued_length_pulse_is_not_called_saved(machines_api, monkeypatch):
     (IntegrityError("", {}, Exception("CHECK constraint failed: ck_td_issues_notice")), 500, machine_writes_api.ETK_FAILED),
     (RuntimeError("the database is gone"), 500, machine_writes_api.ETK_FAILED),
 ], ids=["next-revision-taken", "refused-by-a-check", "any-other-fault"])
-def test_whatever_stops_the_etk_the_setter_hears_the_machine_correction_is_saved(machines_api, monkeypatch, caplog, error, status, detail):
+def test_whatever_stops_the_etk_the_setter_hears_the_machine_correction_is_saved(machines_api, monkeypatch, error, status, detail):
     sessions, clock, admin, _, _ = machines_api
     _report(_bridge(admin))
     card_id = _issued_card(sessions)
@@ -518,11 +520,17 @@ def test_whatever_stops_the_etk_the_setter_hears_the_machine_correction_is_saved
         raise error
 
     monkeypatch.setattr(machine_writes_api, "edit_project_operation", fails)
+    # The module logs into a logger of this test: a migration test earlier in the same worker runs alembic's fileConfig, which
+    # switches off every logger the process already has (production migrates in its own process).
+    kept = BufferingHandler(capacity=100)
+    own = logging.Logger(machine_writes_api.__name__)
+    own.addHandler(kept)
+    monkeypatch.setattr(machine_writes_api, "log", own)
     body = {"parameter": "strip_back_mm", "etk_value": "7", "group_id": str(_job(sessions))}
     late = _post(admin, CARD + "/correction", {**body, "case": "both", "offset": "-0,2"})
     assert (late.status_code, late.json()["detail"]) == (status, f"Поправка станка сохранена. {detail}")
     assert _offsets(admin)["strip_back_mm"] == "-0,20"
-    logged = [record.exc_info[1] for record in caplog.records if record.name == machine_writes_api.__name__]
+    logged = [record.exc_info[1] for record in kept.buffer]
     assert logged == ([error] if status == 500 else [])  # a fault leaves its trace in the log, someone's edit does not
     if status == 500:  # nothing was saved before it: a fault like any other
         with pytest.raises(type(error)):

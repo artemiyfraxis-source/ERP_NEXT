@@ -9,7 +9,6 @@ declare const process: { cwd(): string };
    Файлы ниже ещё на старой `width` (она переводится в вид внутри PageWindow, `sizeOfWidth`): они принадлежат полосам,
    которые переключатся на `size` при ребейзе, — как только файл переведён, его надо убрать из списка. */
 const ON_OLD_WIDTH = [
-  "FulfillmentPage.tsx", "FulfillmentPortion.tsx", "FulfillmentUnitFix.tsx", // полоса KIT-MERGE
   "GenPfScheme.tsx", "GenCheck.tsx", "TcGenerator.tsx",                        // файлы генератора, PR #1369 / #1370
 ];
 const dir = `${process.cwd()}/src`;

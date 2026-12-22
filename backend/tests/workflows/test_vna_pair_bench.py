@@ -27,7 +27,7 @@ from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, port, post, retry,  # noqa: F401
-                                                session_path, state)
+                                                session_path, state, straight)
 from tests.workflows.test_vna_fixture_chain import card, content_of, dut_network, mating_totals, network, profile_points
 
 TAU = 150e-12   # each half's delay
@@ -57,6 +57,7 @@ def pair_card(env, number, faces, name="Переход коаксиальный 
 def pair_bench(env, gamma_a=0.01, gamma_b=0.008, *, asymmetric=0.0, b_above_3_5_ghz=None):
     """СИ.050 (BNC вилка – SMA вилка: its SMA is side 2, turned) + СИ.051 (BNC розетка – SMA розетка), screwed by BNC
     and swept SMA to SMA straight on the cables (no fixtures)."""
+    straight(env)   # its SMA розетка sits on the cable of port 2 itself
     view = calibrate(env)
     points = profile_points(env)
     a = pair_card(env, "СИ.050", (port("BNC"), port("SMA")), name="Переход коаксиальный BNC вилка – SMA вилка")
@@ -225,6 +226,16 @@ def test_a_pair_that_cannot_be_split_refuses_the_sweep_in_words(env):
     assert item["refusal"]["message"].startswith("Пару нельзя разделить: |S21 − S12| = 0,1"), item["refusal"]
     with env["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow)) == 0
+    # The refusal itself sends the operator to the joint («Пересоберите пару»): the pair measured again was assembled anew, and
+    # every one of its four ends has worked twice.
+    assert "Пересоберите пару" in item["refusal"]["message"]
+    ends = [("СИ.050", "A"), ("СИ.050", "B"), ("СИ.051", "A"), ("СИ.051", "B")]
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == dict.fromkeys(ends, 1)
+    measure(env, state(env), pair.target)
+    env["stub"].drive()
+    again = state(env)["session"]["items"][-1]
+    assert again["id"] != item["id"] and again["refusal"]["code"] == "pair_split"
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == dict.fromkeys(ends, 2)
 
 
 def test_a_lost_pair_is_repeated_only_with_the_same_partner(env):
@@ -271,10 +282,10 @@ def test_a_pair_is_refused_in_words(env):
                                                "розетка одной серии")
     tnc = pair_card(env, "СИ.054", (port("TNC", False), port("SMA")), norm_id="")
     assert refused(pair_with=str(tnc))[1] == "Стороны пары разных серий: СИ.050 — BNC вилка, СИ.054 — TNC розетка"
-    # a fixture on the right must mate B's SMA end (SMA розетка): a 3,5 мм розетка (to B) – вилка (to the cable) does not
+    # a fixture on the right must mate B's SMA end (SMA розетка): a 3,5 мм розетка – розетка sits on the cable, not on B
     points = pair.points
-    male = card(env, "СИ.055", (port(male=False), port()), data=network(points, 1.0))
-    assert refused(right=dict(instrument_id=str(male)))[1] == (
+    sockets = card(env, "СИ.055", (port(male=False), port(male=False)), data=network(points, 1.0))
+    assert refused(right=dict(instrument_id=str(sockets)))[1] == (
         "СИ.055 не стыкуется с СИ.051 — проверьте порядок или «сторона 2 к ВАЦ»")
     assert refused() == (None, None)
 
@@ -300,6 +311,7 @@ def _marked_content(content: bytes, gamma: float) -> bytes:
 
 def test_a_split_fixture_narrows_the_item_norm_and_says_so(env):
     """Main 04.12.2026 (Q1): a СИ fixture that is a split half — guard band Γ_norm − Γ_res; the plan names it."""
+    straight(env)
     view = calibrate(env)
     points = profile_points(env)
     left = card(env, "СИ.060", (port(), port(male=False)), data=network(points, 1.0))

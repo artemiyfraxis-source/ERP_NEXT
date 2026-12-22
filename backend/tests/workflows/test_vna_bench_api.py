@@ -4,6 +4,7 @@ import base64
 import hashlib
 from pathlib import Path
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -355,6 +356,30 @@ def start_old_flex(env):
 
 # 0258 (СТО ФРАК-002 п. 12.4.1): «Измерить заново» carries the controller's reason; a first measurement ignores it.
 REMEASURE = "момент затяжки не соответствует"
+
+
+def second_cable(env, male):
+    """The free end of the cable of port 2, before the calibration: a side with matings keeps its connector."""
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        cable = registry.get(env["ids"]["cable2"])
+        registry.save(env["ids"]["cable2"], replace(cable, interfaces=(cable.interfaces[0], port(male=male))))
+        session.commit()
+
+
+def straight(env):
+    """The default СИ is вилка – розетка: to sit between the port cables without an adapter, the cable of port 2 must end
+    in a вилка (22.12.2026: a side that does not mate its port is refused). `env` gives both cables a розетка, as the chain
+    and own-assembly tests need them."""
+    second_cable(env, True)
+
+
+@pytest.fixture(autouse=True)
+def straight_bench(request):
+    """Most tests of this file measure that СИ directly on the cables; the own assemblies ask for the two sockets back. A
+    module that imports `env` keeps them."""
+    if "env" in request.fixturenames:
+        straight(request.getfixturevalue("env"))
 
 
 def measure(env, view, target=None, expect=200, reason=REMEASURE):
@@ -1848,6 +1873,7 @@ def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = dut_vswr
@@ -1904,6 +1930,7 @@ def test_a_legacy_adhoc_border_is_re_measured_decided_and_gets_a_passport(env, m
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1958,6 +1985,7 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     plan = post(env, session_path(view, "/plan"), {"target": target})
@@ -1988,6 +2016,7 @@ def _no_norm_measured(env, monkeypatch):
 
     rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     env["stub"].dut_vswr = 1.6
@@ -2047,6 +2076,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
         session.flush()
         RfRepository(session).save(adapter, RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35"))
         session.commit()
+    second_cable(env, False)
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     refused = post(env, session_path(view, "/plan"), {"target": target})

@@ -16,7 +16,7 @@ from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.main import app
-from app.workflows import vna_stand_api as stand_api
+from app.workflows import vna_bench_api as api, vna_stand_api as stand_api
 from app.workflows.vna_stand import Face
 from app.workflows.vna_bench_api import _assembly_matings
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
@@ -24,8 +24,10 @@ from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
     ADHOC_ROWS,
+    _legacy_border_adhoc,
     calibrate,
     calibrate_from_waiting,
+    connect_next,
     env,
     measure,
     port,
@@ -36,7 +38,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _run_adapters,
                                                      _second_adapter, _stand_card)
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench  # noqa: F401 — the «своя сборка» stand
-from tests.workflows.test_vna_fixture_chain import card, network, profile_points
+from tests.workflows.test_vna_fixture_chain import card, mating_totals, network, profile_points
 
 
 def declare(env, port_no, ids, expect=200, view=None, **extra):
@@ -311,7 +313,7 @@ def test_two_mounted_links_per_port_parity_and_a_swap(env, monkeypatch):
     with app.state.production_uow_factory() as uow:
         row = uow.session.scalar(select(VnaSessionRow))
         result, _ = stand_api.combine(uow, row, [Face("SMA", "розетка"), None], today=env["clock"].now.date(),
-                                      top_hz=18e9, kind="adhoc")
+                                      top_hz=18e9)
     # Only the mounted links are judged here (the engine proposes the rest): СИ.051 fits, the stand still asks.
     assert result[1].needs_confirmation and [link.state for link in result[1].links] == ["kept"]
 
@@ -413,6 +415,33 @@ def test_assembly_matings_count_every_joint_of_a_chain_once_at_the_first_connect
     assert sorted(ends) == sorted({(f"L{k}", end) for k in range(count) for end in "AB"})
     again = _assembly_matings(row, {"connection_no": 2}, cable)
     assert again == [_entry(f"L{count - 1}", "B"), _entry(f"R{count - 1}", "B" if count - 1 == 1 else "A")]
+
+
+def test_the_ends_of_a_declared_symmetric_link_are_counted_as_it_stands():
+    """`stand` — what only the declaration knows (`declared_orientation`); a link it does not name keeps the end of its plan."""
+    link = lambda i, side: dict(side=side, order=0, instrument_id=i, reversed=False)  # noqa: E731
+    row = SimpleNamespace(snapshot={"cables": [dict(instrument_id="c1", end="B"), dict(instrument_id="c2", end="B")]})
+    adapters = [link("L", "left"), link("R", "right")]
+    for item in (dict(kind="assembly", assembly=dict(adapters=adapters)), dict(kind="adhoc", adhoc=dict(adapters=adapters))):
+        ends = lambda stand: {e["instrument_id"]: e["end"] for e in api._capture_entries(  # noqa: E731
+            row, {**item, "connection_no": 2}, stand)[1] if e["instrument_id"] in "LR"}   # the ends toward the item
+        assert ends(None) == ends({}) == {"L": "B", "R": "A"} and ends({"L": True}) == {"L": "A", "R": "A"}
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_ledger_takes_the_orientation_of_a_symmetric_link_from_the_stand(bench, turned):  # noqa: F811
+    """SMA вилка – вилка: mating cannot tell which end is on the cable and the plan of an own assembly always says «as measured» —
+    the stand knows (#1598). The end toward the item is mated at every connection, the end on the cable with the first."""
+    link = _sma_mm(bench, "ВО.055")
+    view = state(bench)
+    post(bench, session_path(view, "/stand"), {"version": view["session"]["version"], "port": 1, "links": [
+        {"instrument_id": str(link), "reversed": turned, "source": "picked"}]})
+    measure(bench, state(bench), TARGET)
+    bench["stub"].drive()
+    _legacy_border_adhoc(bench)   # a series of the old rule: the second connection of the same item
+    connect_next(bench, state(bench)["session"]["items"][0])
+    toward, cable = ("A", "B") if turned else ("B", "A")
+    assert mating_totals(bench, {"ВО.055": link}) == {("ВО.055", toward): 2, ("ВО.055", cable): 1}
 
 
 def test_a_cleared_stand_is_not_carried_and_an_older_one_never_comes_back(env):
@@ -558,9 +587,10 @@ def test_a_permanent_port_adapter_is_refused_and_never_carried_over(env):
     assert carried is None   # it is now a permanent adapter: dropped — and an emptied stand is not carried
 
 
-def test_the_kb_plane_is_the_free_cable_end_and_the_si_plane_is_the_snapshot_end(env):
+def test_the_plane_of_the_stand_is_the_free_cable_end(env):
     """Parity run 22.12.2026: C50SMNM.2 is listed «SMA вилка – N вилка» and the snapshot keeps the default end «B» (the
-    N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too."""
+    N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too. Since
+    22.12.2026 every engine starts from it."""
     with env["sessions"]() as session:
         registry = RfRepository(session)
         registry.save(env["ids"]["cable1"], replace(registry.get(env["ids"]["cable1"]), interfaces=(port(), port("N"))))
@@ -569,16 +599,17 @@ def test_the_kb_plane_is_the_free_cable_end_and_the_si_plane_is_the_snapshot_end
     ff = card(env, "СИ.008", (port(male=False), port(male=False)), data=network(profile_points(env), 1.0))
     view = declare(env, 1, [ff])
     assert unused(view, 1) is None, unused(view, 1)   # no item chosen: no fit judgement an engine could contradict
-    # A СИ through the stand: its engine reads the snapshot's N end, so the stand does not suggest the link either.
-    plan_ = plan(env, dict(kind="instrument", instrument_id=str(env["ids"]["dut"])))
-    assert plan_["fixture_suggestion"]["left"] != [dict(instrument_id=str(ff), reversed=False)]
+    # A СИ through the stand: its engine reads the free SMA end too (22.12.2026; it read the N end, on the VNA), so the
+    # declared link reaches the item.
+    item = card(env, "СИ.199", (port(), port()), name="Переход 3,5 мм вилка – вилка")
+    plan_ = plan(env, dict(kind="instrument", instrument_id=str(item)))
+    assert plan_["fixture_suggestion"]["left"] == [dict(instrument_id=str(ff), reversed=False)]
+    assert plan_["stand"]["ports"][0]["port_face"] == "3,5 мм вилка"
     with app.state.production_uow_factory() as uow:
         row = uow.session.scalar(select(VnaSessionRow))
-        assert row.snapshot["cables"][0]["end"] == "B"
-        # КБ: the planner's rule (the free end); своя сборка / СИ: the snapshot's end, as their engines read it today.
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "assembly")[0][0] == Face("3.5mm", "вилка", "штырь")
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "adhoc")[0][0] == Face("N", "вилка", "штырь")
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "instrument")[0][0] == Face("N", "вилка", "штырь")
+        assert row.snapshot["cables"][0]["end"] == "B" and row.snapshot["cables"][0]["plane"]["end"] == "A"
+        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id) == [
+            (Face("3.5mm", "вилка", "штырь"), "СИ.100"), (Face("3.5mm", "розетка", "гнездо"), "СИ.101")]
 
 
 def test_a_refusal_for_another_task_carries_no_norm_of_the_session_kb(env, monkeypatch):
@@ -792,9 +823,9 @@ def test_ports_in_a_session_without_a_stand_is_main_and_creates_no_stand(env, mo
     assert [a["number"] for a in plan(env, target)["adapters"] if a["end"] == "A"] == ["СИ.050", "СИ.041"]
 
 
-def test_planes_that_differ_judge_no_mating_without_an_item(env, monkeypatch):
-    """C50SMNM.2 «SMA вилка – N вилка», end «B»: the КБ plane is 3,5 мм вилка, the СИ / своя сборка plane is N вилка. A
-    link that mates only one of them is not judged on mating while no item is chosen."""
+def test_a_declared_link_is_judged_from_the_free_cable_end_without_an_item(env, monkeypatch):
+    """C50SMNM.2 «SMA вилка – N вилка», end «B»: every engine starts from the free 3,5 мм вилка, so with no item chosen the
+    link that sits only on the N end (it is on the VNA) is already said to be of no use."""
     with env["sessions"]() as session:
         registry = RfRepository(session)
         registry.save(env["ids"]["cable1"], replace(registry.get(env["ids"]["cable1"]), interfaces=(port(), port("N"))))
@@ -805,8 +836,9 @@ def test_planes_that_differ_judge_no_mating_without_an_item(env, monkeypatch):
                        RfDetails((port("N", male=False), port("N")), "adapter", True, "Паспорт"), thru_file=True)
     on_35 = _stand_card(env, "СИ.082", "Переход 3,5 мм розетка – розетка",
                         RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт"), thru_file=True)
-    for adapter in (on_n, on_35):
-        assert unused(declare(env, 1, [adapter]), 1) is None
+    assert unused(declare(env, 1, [on_35]), 1) is None
+    line = unused(declare(env, 1, [on_n]), 1)
+    assert line and "СИ.081" in line and "не стыкуется" in line, line
 
 
 def _two_vilka_item(env):
