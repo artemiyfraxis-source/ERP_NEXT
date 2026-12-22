@@ -75,7 +75,6 @@ const instrument = (id: string, number: string, files: string[]): ProductionInst
 
 /** Шаг 3: «СИ / переходник из реестра» — список СИ появляется только за этим выбором. */
 async function chooseSi() {
-  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "СИ (переход)" }));
 }
 
@@ -182,7 +181,6 @@ it("opens the existing connection plan when an instrument is picked from the reg
   expect(await screen.findByText(plan.connection_hint!)).toBeInTheDocument();
   expect(resolve).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "СИ для замера" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByRole("region", { name: "СИ для замера" })).toBeInTheDocument();
   fireEvent.click(await screen.findByText("СИ.035"));
@@ -208,7 +206,6 @@ it("refreshes the measured instrument date after an accepted measurement and ret
   fireEvent.click(screen.getByText("СИ.035"));
   fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
   await screen.findByText("ГОДЕН");
-  fireEvent.click(screen.getByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByText("23.11.2026")).toBeInTheDocument();
   expect(screen.queryByText("не мерили")).not.toBeInTheDocument();
@@ -381,7 +378,7 @@ it("opens a session on the adapter grid: one calibration step, then «Что м�
   fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
   fireEvent.click(screen.getByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(run).toHaveBeenCalledWith("s1", 3, "calibration"));
-  expect(await screen.findByRole("region", { name: "Объект замера" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Что меряем" })).toBeInTheDocument();
   expect(screen.queryByText(/Нагрузка|не проверен/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /нагрузк|доверительный тест/i })).not.toBeInTheDocument();
 });
@@ -434,8 +431,11 @@ it("finds an adapter, shows its plan card with the fixture chain and the suggest
   expect(screen.getByText("1 кГц")).toBeInTheDocument();
   expect(screen.getByText("0 дБм")).toBeInTheDocument();
   expect(screen.getByText("КСВН S11 (1…1,1) · Передача (S21), дБ (−0,5…0 дБ)")).toBeInTheDocument();
-  // Норма — одна строка под объектом, не повтор в карточке плана.
-  expect(document.querySelector(".vna-object-chosen p")).toHaveTextContent("норма КСВН ≤ 1,06, 10–18 000 МГц, U 0,012 (ADP1A, изготовитель)");
+  // Норма — одна строка в «Что меряем» с одним источником, не повтор в карточке плана (VNA-T1b: без U в верхней строке).
+  const what = screen.getByRole("region", { name: "Что меряем" });
+  expect(what).toHaveTextContent("КСВН ≤ 1,06 · 10 МГц–18 ГГц");
+  expect(within(what).getByText("норма: ADP1A, изготовитель")).toBeInTheDocument();
+  expect(what).not.toHaveTextContent("U 0,012");
   expect(screen.getByText(/Цепочка «напрямую»/)).toBeInTheDocument();
   expect(screen.getByText("по серии и норме: до 18 ГГц")).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Замер" })).toBeInTheDocument();
@@ -575,7 +575,7 @@ it("shows an adapter above the norm but within norm + U as Годен after one 
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · погрешность 0,012");
   expect(screen.queryByRole("table", { name: "Подключения" })).not.toBeInTheDocument();   // one connection decides
   expect(screen.queryByText(/на границе/i)).not.toBeInTheDocument();
   expect(screen.queryByText(/в пределах нормы/)).not.toBeInTheDocument();
@@ -599,7 +599,7 @@ it("asks a legacy adapter series on the border (before 04.12.2026) for connectio
   render(<VnaBench canEdit />);
   // Незаконченная старая серия СИ: следующее подключение — «НУЖЕН НОВЫЙ ЗАМЕР» (`vswrLegacyBorder`), не «НА ГРАНИЦЕ».
   expect(await screen.findByText("НУЖЕН НОВЫЙ ЗАМЕР")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · погрешность 0,012");
   expect(screen.getByText("Подключение 2 из 3 — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: /норма не более 1,06/ })).toBeInTheDocument();
   expect(screen.getByText("Норма + U 0,012")).toBeInTheDocument();
@@ -1202,7 +1202,7 @@ it("renders an unpaired run unchanged", async () => {
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,08 на 3 100 МГц · норма ≤ 1,15 · U 0,02");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН 1,08 на 3 100 МГц · норма ≤ 1,15 · погрешность 0,02");
   expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
 });
 
