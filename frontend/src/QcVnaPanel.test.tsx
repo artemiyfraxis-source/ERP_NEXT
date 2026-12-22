@@ -43,7 +43,9 @@ it("asks the reason before «Измерить заново» and sends it with t
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([done()]));
   const measure = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench([done()]));
   open();
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить заново: FRX.831К.КБ1.3" }));
+  const again = await screen.findByRole("button", { name: "Измерить заново: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(again).toBeEnabled());
+  fireEvent.click(again);
   expect(measure).not.toHaveBeenCalled();
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
   fireEvent.click(within(form).getByRole("button", { name: "Загрязнение" }));
@@ -59,7 +61,9 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
   const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal)
     .mockResolvedValue(bench([done()]));
   open();
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
+  const press = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(press).toBeEnabled());   // no measurement before its plan: the plan carries the chain token
+  fireEvent.click(press);
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
   fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "не тот переход" } });
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
