@@ -2610,8 +2610,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {S.coax.sideB && <section className="gsec full" aria-label="Контроль КСВН"><div className="gsec-head"><h3>Контроль КСВН</h3></div>
       <div className="opt-grid">
         {S.coax.sideB && <div className="gfield span-all"><span className="gfield-label">Режим
-          {S.coax.vswrMode === "sample" && <small>первое изделие партии и далее каждое {coaxVswrControl_(S.coax)?.every}-е</small>}
-          {coaxVswrControl_(S.coax)?.reason && <small>причина: {S.coax.vswrReason}</small>}</span>
+          {S.coax.vswrMode === "sample" && <small>первое изделие партии и далее каждое {coaxVswrControl_(S.coax)?.every}-е</small>}</span>
           <div className="gvswr">
             <Seg<CoaxVswrMode> label="Контроль КСВН" value={S.coax.vswrPassport ? "all" : S.coax.vswrMode || "all"}
               options={S.coax.vswrPassport ? COAX_VSWR_OPTIONS.filter(([key]) => key === "all") : COAX_VSWR_OPTIONS}
@@ -2620,6 +2619,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
               <NumInput unit="шт" integer aria-label="Выборка: одно изделие из" min={2}
                 value={S.coax.vswrEvery ?? String(COAX_VSWR_EVERY)}
                 onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, vswrEvery: event.target.value } }))} /></label>}
+            {coaxVswrControl_(S.coax)?.reason && <small className="gvswr-ref">причина: {S.coax.vswrReason}</small>}
           </div></div>}
         <div className="span-all"><Toggle checked={!!S.coax.vswrPassport} title="Паспорт по ВАЦ на каждое изделие"
           hint="замер каждого изделия, паспорт по заводскому номеру"
