@@ -95,7 +95,9 @@ it("never takes the VNA by itself: one button prepares it for the task, then AKM
   await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
+  const press = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(press).toBeEnabled());   // the plan first
+  fireEvent.click(press);
   await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target, plan));
   expect(vnaBenchApi.resolve).toHaveBeenCalledWith("FRX.831К.КБ1.3");
 });
