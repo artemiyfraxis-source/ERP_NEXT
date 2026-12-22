@@ -2036,6 +2036,7 @@ def test_the_way_back_needs_an_issued_hand_edited_operation(letters_api, monkeyp
     kept = _try_steps(letters_api, card, "Зачистить конец В по месту").json()
     monkeypatch.setattr(application, "load_templates", lambda *args: [])
     refused = _return(letters_api, kept)
+    monkeypatch.undo()
     assert refused.status_code == 422 and "вернуть её к шаблону нельзя" in refused.text
     assert letters_api.get(f"/api/techcards/projects/{card['id']}").json()["revision"] == kept["revision"]
 
@@ -2053,3 +2054,19 @@ def test_the_lost_race_says_what_to_do_with_this_card(letters_api, monkeypatch, 
     assert refused.status_code == 422 and "Шаблон операции CUT_WIRE изменили после того" in refused.text
     assert ("«Вернуть операцию к шаблону»" in refused.text) is hand and ("Откройте операцию заново" in refused.text) is not hand
     assert letters_api.get(f"/api/techcards/projects/{card['id']}").json()["revision"] == card["revision"]
+
+
+def test_a_hand_edit_the_builder_cannot_fill_says_so_before_the_tick(letters_api, sessions):
+    """No build config (an imported ETK) — the save would be refused whatever is typed: the served card says it."""
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    card = _try_steps(letters_api, _issued(letters_api, "P-401"), "Зачистить конец В по месту").json()
+    stored = _stored(sessions, card)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.techcards.save(replace(stored, document={name: value for name, value in stored.document.items() if name != "build_config"}))
+        uow.commit()
+    read = letters_api.get(f"/api/techcards/projects/{card['id']}").json()
+    assert read["template_refusals"][_key_of(card)].startswith("Сборщик не заполняет карту этой операции")
+    refused = _try_steps(letters_api, read, "Зачистить конец В, ещё", to_template=True)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Сборщик не заполняет карту этой операции")

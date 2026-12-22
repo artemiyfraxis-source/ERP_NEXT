@@ -4,6 +4,7 @@ import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkPrintPages } from "./etkPrint";
 import { etkCardSourceNote, etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
+import { changedLinesOnly } from "./EtkReturnToTemplate";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
 // Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
@@ -163,6 +164,14 @@ it("«Вернуть операцию к шаблону» names the text that go
   expect(String(post?.[0])).toContain(`/api/techcards/projects/t/template-return/${encodeURIComponent(KEY)}`);
   expect(JSON.parse(String(post?.[1]?.body))).toEqual({ version: 3 });
   expect(await screen.findByText("Операция возвращена к шаблону · ревизия 2")).toBeInTheDocument();
+});
+
+it("of a long text only the lines that differ are listed", () => {
+  const item = { operation_key: KEY, label: "", field: "Требование безопасности" };
+  expect(changedLinesOnly({ ...item, old: "Очки надеть.\nПерчатки надеть.", new: "Очки надеть." })).toEqual({ ...item, old: "Перчатки надеть.", new: "" });
+  expect(changedLinesOnly({ ...item, old: "Одна", new: "Другая" })).toEqual({ ...item, old: "Одна", new: "Другая" });
+  expect(changedLinesOnly({ ...item, old: "А\nБ", new: "Б\nА" })).toEqual({ ...item, old: "А\nБ", new: "Б\nА" });  // only the order
+  expect(changedLinesOnly({ ...item, old: ["Линейка"], new: [] })).toEqual({ ...item, old: ["Линейка"], new: [] });
 });
 
 it("a refusal of the way back is said in the window, nothing is confirmed over it", async () => {

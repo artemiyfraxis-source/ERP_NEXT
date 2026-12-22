@@ -345,6 +345,8 @@ _COLUMN_WORDS = {"name": "название", "inventory_number": "инвента
 # The screen a template is edited on, and what is left of an edit the template cannot take — in every refusal.
 OPERATIONS_SCREEN = "«База данных → Операции»"
 WITHOUT_TICK = "в карте изменение сохранится без галочки «Сохранить также в шаблон»"
+NOT_FILLED = ("Сборщик не заполняет карту этой операции по шаблону (нет данных сборки или операция в них другая) — в шаблоне её можно "
+              f"править только в разделе {OPERATIONS_SCREEN}; {WITHOUT_TICK}")
 
 
 def _refusal(element: str, feminine: bool) -> ValueError:
@@ -452,8 +454,7 @@ def template_record(
     edited text keeps the template's letters (`etk_wording.stored_end_phrases`). This is the only path from a built card
     into a template; the template screen, the sheets and «Новая операция» write the template's own texts."""
     if not filled:
-        raise ValueError("Сборщик не заполняет карту этой операции по шаблону (нет данных сборки или операция в них другая) — в шаблоне "
-                         f"её можно править только в разделе {OPERATIONS_SCREEN}; {WITHOUT_TICK}")
+        raise ValueError(NOT_FILLED)
     if TEMPLATE_LINE not in filled:
         raise TypeError("template_record: the filled card must come from fresh_card — its lines name the template's")
     texts = _template_texts(template) if letters == END_LETTERS_AB else []

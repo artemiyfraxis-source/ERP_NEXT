@@ -11,6 +11,16 @@ export function EtkChangesTable({ items, next = "Стало" }: { items: Revisio
     </tr>)}</tbody></table>;
 }
 
+/** Из многострочного текста (требование безопасности, дефекты) — только строки, которых нет с другой стороны: видно, что именно
+ *  пропадёт, а не весь текст дважды. */
+export function changedLinesOnly(item: RevisionChange): RevisionChange {
+  if (typeof item.old !== "string" || typeof item.new !== "string") return item;
+  const [old, now] = [item.old, item.new].map((text) => text.split("\n").map((line) => line.trim()).filter(Boolean));
+  if (old.length < 2 && now.length < 2) return item;
+  const gone = old.filter((line) => !now.includes(line)), come = now.filter((line) => !old.includes(line));
+  return gone.length || come.length ? { ...item, old: gone.join("\n"), new: come.join("\n") } : item;
+}
+
 /** «Вернуть операцию к шаблону» — у операции, правленной в этой ЭТК вручную: окно называет текст, который пропадёт, и только
  *  после подтверждения карта операции заполняется по шаблону новой ревизией. */
 export function EtkReturnToTemplate({ card, operationKey, title, onStart, onReturned }: {
@@ -28,7 +38,7 @@ export function EtkReturnToTemplate({ card, operationKey, title, onStart, onRetu
     let live = true;
     setChanges(null); setError("");
     techcardsApi.operationReturnPreview(card.id, operationKey)
-      .then((answer) => { if (live) setChanges(revisionChanges(answer.changes)); })
+      .then((answer) => { if (live) setChanges(revisionChanges(answer.changes).map(changedLinesOnly)); })
       .catch((reason) => { if (live) setError(failureText(reason, "Что изменится — не прочитано")); });
     return () => { live = false; };
   }, [open, card.id, card.version, operationKey]);

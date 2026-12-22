@@ -35,7 +35,7 @@ from .etk_derive import (
     open_warnings, with_accepted,
 )
 from .etk_live import (
-    OPERATIONS_SCREEN, VIEW_KEYS, WITHOUT_TICK, edited_now, filled_alike, first_difference, fresh_card, fresh_operation,
+    NOT_FILLED, OPERATIONS_SCREEN, VIEW_KEYS, WITHOUT_TICK, edited_now, filled_alike, first_difference, fresh_card, fresh_operation,
     load_templates, seen_versions, stamp_templates, template_for, template_record, template_version,
 )
 from .domain.route import RouteError, parse_route, route_json, route_totals
@@ -1006,7 +1006,7 @@ _HAND_WAYS = (f"Измените операцию в разделе {OPERATIONS_
 
 def _template_changed(template: OperationCardTemplate, *, hand: bool = False) -> TechcardValidationError:
     who = f", {template.changed_by}" if template.changed_by else ""
-    when = f" ({template.changed_at:%d.%m.%Y %H:%M}{who})" if template.changed_at else ""
+    when = f" ({template.changed_at:%d.%m.%Y}{who})" if template.changed_at else ""
     filled = "по прежнему тексту заполнили и правили эту карту" if hand else "по нему заполнили эту карту"
     what_next = _HAND_WAYS if hand else "Откройте операцию заново после обновления карты"
     return TechcardValidationError(
@@ -1031,7 +1031,7 @@ def _refused_before_edit(current: ProjectTechcard, operation: Mapping[str, Any],
                          built: Mapping[str, Any] | None) -> TechcardValidationError | None:
     """Why «Сохранить также в шаблон» is refused whatever the technologist types into the card, None — it depends on that."""
     if built is None:
-        return None
+        return TechcardValidationError(NOT_FILLED)
     hand = _hand_edited(current, operation_key(dict(operation)))
     version = _card_from(current, stored, templates, template, lambda: built["card"])
     if not version:
@@ -1090,14 +1090,14 @@ def operation_template_edit(
     if template is None:
         raise TechcardValidationError("У операции нет шаблона в библиотеке — сохранить правку в шаблон нельзя")
     built = fresh_operation(document, key, templates)
-    filled = built["card"] if built is not None else None
+    filled = built["card"] if built is not None else {}
     hand = _hand_edited(current, key)
     if refused := _refused_before_edit(current, operation, stored, templates, template, built):
         raise refused
     letters = end_letters_of(document.get("build_config"))
-    seen = None if hand or filled is None or filled_alike(stored.get("card"), filled) else stored.get("card")
+    seen = None if hand or filled_alike(stored.get("card"), filled) else stored.get("card")
     try:
-        edited = edited_now(operation["card"], seen, filled or {})
+        edited = edited_now(operation["card"], seen, filled)
         edit = normalize_record_edit(template_record(template, filled, edited, letters=letters))
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
