@@ -365,6 +365,29 @@ it("the arrow keeps the active row in view; the mouse does not scroll", async ()
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
 
+it("an arrow pressed the moment the answer is drawn scrolls to the row it picked, not to the first one", async () => {
+  // The answer is committed and its effects are not run yet (React runs them in a later task): a MutationObserver callback
+  // is the microtask in between — the moment a fast hand (or a busy machine) presses the arrow.
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const rows = Array.from({ length: 30 }, (_, i) => ({ group: "Склад", title: `Лот ${i}`, subtitle: "", section: "stock", params: {}, rank: 2 }));
+  const input = await typeQuery(person({ warehouse: "view" }), "лот", rows);
+  const pressed = new Promise<void>((done) => {
+    const watch = new MutationObserver(() => {
+      if (!document.getElementById("palette-r29")) return;
+      watch.disconnect();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      done();
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+  });
+  await pressed;
+  await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe("palette-r1"));
+  await waitFor(() => expect(scroll).toHaveBeenCalled());
+  expect(scroll.mock.instances.map((row) => (row as HTMLElement).id)).toEqual(["palette-r1"]);
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
 it("the second «Закупка» is the one scrolled to and named by aria-activedescendant", async () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
