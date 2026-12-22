@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,7 +20,7 @@ from app.modules.techcards.infrastructure import (
     OperationCardDraftRow, OperationCardTemplateRow, RefreshRequestRow, SqlAlchemyOperationCardRepository,
 )
 from app.modules.techcards.template_sheets import DRAFT_BASE_KEY, TemplateDraft, draft_name
-from app.shared.clock import shop_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
@@ -31,7 +31,7 @@ from .test_new_operation_api import _op_rows, _seed
 from .test_operation_card_api import EDIT, _template, operation_library_api, put_card  # noqa: F401
 
 T1, T2, T3 = datetime(2026, 9, 24, 10, 0), datetime(2026, 9, 24, 11, 0), datetime(2026, 9, 24, 12, 0)
-MSK = timezone(timedelta(hours=3))
+SHOP = SHOP_TZ  # часы сервера — время цеха (Берлин)
 INS_ROW = {
     "Номер": "INS_CAP", "Название": "Монтаж", "Машина": "", "Время подготовки, сек": "120",
     "opNumber": "INS_CAP", "opName": "Монтаж", "tPrep": "120",
@@ -415,16 +415,16 @@ def test_the_template_mark_of_a_draft_never_leaves_the_draft(operation_library_a
 def test_a_draft_grid_save_takes_the_time_exactly_as_the_api_returned_it(operation_library_api):
     client = operation_library_api
     _seed(client, [_ins_cap()])
-    _at(datetime(2026, 9, 24, 10, 0, 0, 120000, tzinfo=MSK))  # the server clock is aware; SQLite gives it back naive
+    _at(datetime(2026, 9, 24, 10, 0, 0, 120000, tzinfo=SHOP))  # the server clock is aware; SQLite gives it back naive
     draft = _open(client)
-    assert draft["updatedAt"] == "2026-09-24T10:00:00.120000+03:00"
+    assert draft["updatedAt"] == "2026-09-24T10:00:00.120000+02:00"   # летнее время цеха
     grid = draft["rows"]
 
-    _at(datetime(2026, 9, 24, 11, 0, tzinfo=MSK))
+    _at(datetime(2026, 9, 24, 11, 0, tzinfo=SHOP))
     first = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
     late = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
     reloaded = client.get(f"{SHEETS}/drafts/{draft['id']}").json()
-    _at(datetime(2026, 9, 24, 12, 0, tzinfo=MSK))
+    _at(datetime(2026, 9, 24, 12, 0, tzinfo=SHOP))
     again = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": reloaded["updatedAt"]})
 
     assert first.status_code == 200, first.text

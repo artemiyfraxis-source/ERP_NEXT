@@ -377,15 +377,15 @@ def test_a_goods_row_held_by_a_row_the_check_does_not_read_is_movement_not_a_con
 
 # ── доработки после ревью (11.12.2026) ───────────────────────────────────────
 
-def test_the_exclusion_moment_is_aware_moscow_time_in_the_command_and_the_card(stand):
+def test_the_exclusion_moment_is_aware_shop_time_in_the_command_and_the_card(stand):
     client, _sessions = stand
 
     answer = _exclude(client)
 
-    assert answer.json()["excluded"]["at"] == "2026-12-10T10:00:00+03:00"
+    assert answer.json()["excluded"]["at"] == "2026-12-10T10:00:00+01:00"   # время цеха (Берлин, зима)
     card = client.get(f"/api/techcards/kitsets/{PROJECT}").json()
     assert {item["index"]: item["excluded"] and item["excluded"]["at"] for item in card["assemblies"]}["КБ2"] == (
-        "2026-12-10T10:00:00+03:00")
+        "2026-12-10T10:00:00+01:00")
 
 
 def test_the_run_of_an_excluded_kb_cannot_be_changed_nor_previewed(stand):
