@@ -17,8 +17,7 @@ from .application import ConcurrentProductionUpdate, ProductionRepository
 from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
-from .qc_pieces import (check_by_box, close_rework_box, decide_pieces, locked_reject, recheck_view,
-                        rework_box_released)
+from .qc_pieces import check_by_box, close_rework_box, decide_pieces, locked_reject, rework_box_pieces
 from .traceability import (
     DefectDisposition,
     InstrumentCategory,
@@ -69,8 +68,7 @@ class SerialRepository(Protocol):
     def assign_qc(self, task_id: UUID, box_id: UUID, accepted: int, rejected: int) -> Sequence[SerialUnit]: ...
     def assign_qc_items(self, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID]) -> Sequence[SerialUnit]: ...
     # Коробка R после доработки брака коробки (`qc_pieces`): её же изделия; замеры до выдачи в доработку не в счёт.
-    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int,
-                         released: dict[UUID, datetime | None]) -> Sequence[SerialUnit]: ...
+    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int, pieces: frozenset[UUID]) -> Sequence[SerialUnit]: ...
     # Изделия брака коробки из одного места в другое (статус, коробка); сколько передвинуто — меньше: их уже изменили.
     def relocate(self, serial_ids: Sequence[UUID], expected: tuple[SerialStatus, UUID | None],
                  target: tuple[SerialStatus, UUID | None]) -> int: ...
@@ -94,9 +92,8 @@ class QcRepository(Protocol):
     def close_rework_pieces(self, box_id: UUID, serial_ids: Sequence[UUID], outcome: Any, closed_at: datetime,
                             closed_by: str) -> int: ...
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool: ...
-    # Последняя выдача изделия в доработку по любой его строке журнала — отсечка замера КСВН (приёмка R, «как есть»).
-    def latest_release(self, serial_ids: Sequence[UUID]) -> dict[UUID, datetime | None]: ...
     def rejected_by_items(self, inspection_id: UUID) -> bool: ...  # брак решён по изделиям (`qc_pieces.items_refusal`)
+    def box_rejects(self, task_id: UUID) -> list[tuple[UUID, datetime, str]]: ...  # для сплошного контроля (`qc_items.escalation`)
 
 
 class QualityUnitOfWork(Protocol):
@@ -591,8 +588,8 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     by_items = bool(command.accepted_serial_ids or command.rejected_serial_ids)
     # Коробка R — сдано после доработки брака коробки (`qc_pieces.hand_in_box_rework`): ОТК принимает её изделия
     # числом, как любую коробку партией; замеры КСВН до выдачи в доработку не в счёт.
-    released = rework_box_released(uow, box.id)
-    if released and by_items:
+    returned = rework_box_pieces(uow, box.id)
+    if returned and by_items:
         raise ProductionValidationError("Коробку, сданную после доработки брака коробки, ОТК принимает числом, а не по "
                                         "изделиям")
     if by_items and (len(command.accepted_serial_ids) != command.accepted
@@ -601,7 +598,7 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     reviews = getattr(uow, "qc_reviews", None)
     # Коробка R не делит мест с изделиями, которые ОТК проверяет по номерам: в ней свои штуки (`queue_boxes`) — её
     # принимают числом и тогда, когда другие изделия КБ на проверке.
-    if not by_items and not released and reviews is not None and reviews.items_in_progress(task.id):
+    if not by_items and not returned and reviews is not None and reviews.items_in_progress(task.id):
         raise ProductionValidationError(
             "Изделия этого задания проверяются по номерам — решение коробки запишется само, когда решены все её изделия")
     if command.defect_number is not None and not (by_items and command.rejected):
@@ -612,13 +609,12 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     uow.serials.ensure_task(task.id, task.number, task.quantity)
     if by_items:
         serials = uow.serials.assign_qc_items(box.id, command.accepted_serial_ids, command.rejected_serial_ids)
-    elif released:
-        serials = uow.serials.assign_qc_rework(box.id, command.accepted, command.rejected, released)
+    elif returned:
+        serials = uow.serials.assign_qc_rework(box.id, command.accepted, command.rejected, returned)
     else:
         serials = uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected)
     if not by_items and command.accepted_guard is not None:
-        command.accepted_guard(recheck_view(uow, released), task,
-                               [item for item in serials if item.status is SerialStatus.QC_ACCEPTED])
+        command.accepted_guard(uow, task, [item for item in serials if item.status is SerialStatus.QC_ACCEPTED])
     inspection = QcInspection(
         id=uuid4(), box_id=box.id, inspector_id=command.actor.id,
         inspected_at=command.now, accepted=command.accepted,
@@ -633,7 +629,7 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     rejected_ids = [item.id for item in serials if item.status is SerialStatus.DEFECT]
     if len(rejected_ids) != command.rejected:
         raise ProductionValidationError("Число забракованных изделий не сходится с браком коробки")
-    if released:
+    if returned:
         # Коробка R: строки брака, по которому сдано, закрываются (принято / снова брак) раньше новых строк брака R —
         # у изделия одна открытая строка (частичный UNIQUE 0269).
         close_rework_box(uow, box.id, [item.id for item in serials if item.status is SerialStatus.QC_ACCEPTED],
@@ -645,7 +641,7 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
         "defect_number": defect_number,
         "instrument_ids": [str(value) for value in command.instrument_ids],
         **({"by_items": True} if by_items else {}),
-        **({"after_rework": True} if released else {}),
+        **({"after_rework": True} if returned else {}),
     }, uow)
     if not by_items:
         # По изделиям паспорт уходит с «Годен» каждого изделия (`qc_item_decision`); партией — с приёмкой коробки.

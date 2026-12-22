@@ -967,7 +967,9 @@ def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID]
     worked = frozenset(worked_of([task.id for task in tasks])) if callable(worked_of) and tasks else frozenset()
     if boxes is None or qc is None:
         return (), frozenset(), worked, BoxJournal()
-    return tuple(boxes.list(limit=100_000)), frozenset(qc.inspected_box_ids()), worked, qc.box_journal()
+    inspected = frozenset(qc.inspected_box_ids())
+    # Журнал брака коробки пишет только приёмка ОТК: нет проверок — читать нечего.
+    return tuple(boxes.list(limit=100_000)), inspected, worked, qc.box_journal() if inspected else BoxJournal()
 
 
 def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) -> KitsetFacts:

@@ -357,10 +357,11 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionSerialRow,
         ProductionTaskRow,
         ProductionVswrMeasurementRow,
+        box_marks,
     )
     from .qc_items import BY_BATCH, ReviewState, sample_vswr, stands
     from .traceability import DefectDisposition, SerialStatus
-    from .vswr import is_incomplete, readiness
+    from .vswr import is_incomplete, readiness, valid_now
 
     measured = select(ProductionSerialRow.task_id).join(
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
@@ -387,19 +388,20 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     latest_id: dict[UUID, UUID] = {}
     facts: dict[UUID, list[SimpleNamespace]] = {}   # замеры изделия (попытка, когда, готовность, неполный ли)
     for start in range(0, len(ids), 500):
-        for (serial_id, attempt, verdict, loss, at, measurement_id, manual, meta, repeat_of, top,
-             norm) in session.execute(select(
+        for (serial_id, attempt, verdict, loss, at, measurement_id, manual, meta, repeat_of, top, norm, box_rejects,
+             before_rework) in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
                 ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
                 ProductionVswrMeasurementRow.measured_at, ProductionVswrMeasurementRow.id,
                 ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
                 ProductionVswrMeasurementRow.repeat_of, ProductionVswrMeasurementRow.max_vswr,
-                ProductionVswrMeasurementRow.norm_vswr_max,
+                ProductionVswrMeasurementRow.norm_vswr_max, *box_marks(),
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
             # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
             ready = readiness(verdict, loss, manual, meta)
             facts.setdefault(serial_id, []).append(SimpleNamespace(
-                attempt=attempt, measured_at=at, outcome=ready, incomplete=is_incomplete(verdict, top, norm)))
+                attempt=attempt, measured_at=at, outcome=ready, incomplete=is_incomplete(verdict, top, norm),
+                box_rejects=box_rejects, before_rework=before_rework))
             if serial_id not in latest or attempt > latest[serial_id][0]:
                 latest[serial_id] = (attempt, ready, at, repeat_of is not None)
                 latest_id[serial_id] = measurement_id
@@ -423,13 +425,13 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                 by_batch[serial_id] = state == ReviewState.ACCEPTED.value and str(reason or "").startswith(BY_BATCH)
 
     def standing(serial_id: UUID) -> SimpleNamespace | None:
-        """Свой замер текущей попытки ОТК (`qc_items.stands`)."""
+        """Свой замер текущей попытки ОТК (`vswr.valid_now`, `qc_items.stands`)."""
         if serial_id not in latest:
             return None
         opened_at, reworked = standing_of.get(serial_id, (None, False))
         attempt = last_review.get(serial_id, (0, False, False))[0]
-        last = max(facts[serial_id], key=lambda item: item.attempt)
-        return last if stands(attempt, opened_at, reworked, last.measured_at) else None
+        last = valid_now(max(facts[serial_id], key=lambda item: item.attempt))
+        return last if last is not None and stands(attempt, opened_at, reworked, last.measured_at) else None
 
     def item(serial, task) -> RegisterItem:
         own = standing(serial.id)

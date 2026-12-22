@@ -1035,9 +1035,28 @@ def _rejected_by_items():
         inspection).exists()
 
 
-def _utc(moment: datetime) -> datetime:
-    """Сравнение моментов из SQLite (наивные) и PostgreSQL: наивное — как UTC (как `qc_items._aware`)."""
-    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
+def box_marks():
+    """Две колонки к выборке замеров КСВН. `box_rejects` — сколько раз изделие забраковали коробкой ОТК (журнал 0269) до
+    этого замера (0 — замер первой попытки, только такой покрывает группу: `qc_items.sample_vswr`). `before_rework` —
+    после замера изделие переделывали, он не в счёт (`vswr.valid_now`): по браку коробки — замер не позже последней выдачи
+    в доработку («как есть» прямо из брака пишет `released_at` той же минутой, что допуск, — это не выдача); по изделию —
+    то же, что `qc_items.stands`: не позже открытия попытки после доработки или решения «Доработка»."""
+    measurement, piece = ProductionVswrMeasurementRow, ProductionQcRejectedPieceRow
+    inspection = ProductionQcInspectionRow
+    rejects = select(func.count()).select_from(piece).join(inspection, inspection.id == piece.inspection_id).where(
+        piece.serial_id == measurement.serial_id, inspection.inspected_at < measurement.measured_at,
+    ).correlate(measurement).scalar_subquery()
+    released = select(piece.serial_id).where(
+        piece.serial_id == measurement.serial_id, piece.released_at >= measurement.measured_at,
+        or_(piece.outcome.is_(None), piece.outcome != PieceOutcome.CONCEDED.value, piece.released_at < piece.closed_at),
+    ).correlate(measurement).exists()
+    review = ProductionQcReviewRow
+    reworked = select(review.id).where(review.serial_id == measurement.serial_id, or_(
+        and_(review.attempt > 1, review.opened_at >= measurement.measured_at),
+        and_(review.state == "rework", review.decided_at >= measurement.measured_at),
+        and_(review.disposition == DefectDisposition.REWORK.value, review.disposed_at >= measurement.measured_at),
+    )).correlate(measurement).exists()
+    return rejects.label("box_rejects"), or_(released, reworked).label("before_rework")
 
 
 def _sql_values(values) -> str:
@@ -3034,26 +3053,18 @@ class SqlAlchemySerialRepository:
             row.status = wanted[row.id].value
         return [self._domain(row) for row in rows]
 
-    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int,
-                         released: dict[UUID, datetime | None]) -> list[SerialUnit]:
+    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int, pieces: frozenset[UUID]) -> list[SerialUnit]:
         """Приёмка коробки R, сданной после доработки брака коробки (`qc_pieces`): её же изделия («В работе» в коробке R)
         — годные «Принято ОТК», брак «Брак». Как `assign_qc`: брак берёт сначала изделия, чей последний замер КСВН «не
-        годно», годные — прошедшие замер, затем не мерянные; в счёт только замеры после выдачи в доработку (`released`)."""
+        годно», годные — прошедшие замер, затем не мерянные; замеры до выдачи в доработку не в счёт (`latest_verdicts`)."""
         rows = list(self.session.scalars(select(ProductionSerialRow).where(
             ProductionSerialRow.current_box_id == box_id,
             ProductionSerialRow.status == SerialStatus.IN_PROGRESS.value,
         ).order_by(ProductionSerialRow.position).with_for_update()))
-        if {row.id for row in rows} != set(released) or len(rows) != accepted + rejected:
+        if {row.id for row in rows} != pieces or len(rows) != accepted + rejected:
             raise ProductionValidationError(
                 f"В коробке после доработки {len(rows)} изделий — годные и брак ОТК должны покрыть их все")
-        latest: dict[UUID, tuple[int, VswrVerdict]] = {}
-        for item in SqlAlchemyVswrRepository(self.session).outcomes(serial_ids=[row.id for row in rows]):
-            since = released.get(item.serial_id)
-            if since is not None and _utc(item.measured_at) <= _utc(since):
-                continue   # замер до выдачи в доработку — того изделия, каким оно было до неё
-            if item.serial_id not in latest or item.attempt > latest[item.serial_id][0]:
-                latest[item.serial_id] = (item.attempt, item.outcome)
-        verdicts = {serial_id: verdict for serial_id, (_attempt, verdict) in latest.items()}
+        verdicts = SqlAlchemyVswrRepository(self.session).latest_verdicts([row.id for row in rows])
         failed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.FAIL] + [
             row for row in rows if verdicts.get(row.id) in (VswrVerdict.BORDER, VswrVerdict.HELD)]
         candidates = [row for row in rows if verdicts.get(row.id) is VswrVerdict.PASS] + [
@@ -3119,8 +3130,10 @@ class SqlAlchemyVswrRepository:
         self.session = session
 
     @staticmethod
-    def _domain(row: ProductionVswrMeasurementRow, serial_number: str) -> VswrMeasurement:
+    def _domain(row: ProductionVswrMeasurementRow, serial_number: str, box_rejects: int,
+                before_rework: bool) -> VswrMeasurement:
         return VswrMeasurement(
+            box_rejects=box_rejects, before_rework=bool(before_rework),
             id=row.id, serial_id=row.serial_id, attempt=row.attempt, instrument_id=row.instrument_id,
             band_from_mhz=row.band_from_mhz, band_to_mhz=row.band_to_mhz,
             max_vswr=row.max_vswr, max_vswr_mhz=row.max_vswr_mhz,
@@ -3144,7 +3157,7 @@ class SqlAlchemyVswrRepository:
         )
 
     def _select(self):
-        return select(ProductionVswrMeasurementRow, ProductionSerialRow.serial_number).join(
+        return select(ProductionVswrMeasurementRow, ProductionSerialRow.serial_number, *box_marks()).join(
             ProductionSerialRow, ProductionSerialRow.id == ProductionVswrMeasurementRow.serial_id,
         )
 
@@ -3200,19 +3213,19 @@ class SqlAlchemyVswrRepository:
         rows = self.session.execute(self._select().where(ProductionSerialRow.task_id == task_id).order_by(
             ProductionSerialRow.position, ProductionVswrMeasurementRow.attempt,
         ))
-        return [self._domain(row, number) for row, number in rows]
+        return [self._domain(*found) for found in rows]
 
     def list_for_serial(self, serial_id: UUID) -> list[VswrMeasurement]:
         rows = self.session.execute(self._select().where(
             ProductionVswrMeasurementRow.serial_id == serial_id,
         ).order_by(ProductionVswrMeasurementRow.attempt))
-        return [self._domain(row, number) for row, number in rows]
+        return [self._domain(*found) for found in rows]
 
     def latest_for_serial(self, serial_id: UUID) -> VswrMeasurement | None:
         found = self.session.execute(self._select().where(
             ProductionVswrMeasurementRow.serial_id == serial_id,
         ).order_by(ProductionVswrMeasurementRow.attempt.desc()).limit(1)).first()
-        return self._domain(found[0], found[1]) if found is not None else None
+        return self._domain(*found) if found is not None else None
 
     def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]:
         """Замеры задания (или изделий) без трасс и файлов — для правила свидетеля КСВН одним запросом."""
@@ -3220,7 +3233,7 @@ class SqlAlchemyVswrRepository:
 
         row = ProductionVswrMeasurementRow
         query = select(row.serial_id, row.attempt, row.measured_at, row.verdict, row.loss_verdict, row.verdict_manual,
-                       row.file_meta, row.max_vswr, row.norm_vswr_max)
+                       row.file_meta, row.max_vswr, row.norm_vswr_max, *box_marks())
         if task_id is not None:
             query = query.join(ProductionSerialRow, ProductionSerialRow.id == row.serial_id).where(
                 ProductionSerialRow.task_id == task_id)
@@ -3231,22 +3244,24 @@ class SqlAlchemyVswrRepository:
             query = query.where(row.serial_id.in_(ids))
         return [VswrOutcome(serial_id=serial_id, attempt=attempt, measured_at=at,
                             outcome=VswrVerdict(readiness(verdict, loss or "undefined", manual, meta)),
-                            incomplete=is_incomplete(verdict, top, norm))
-                for serial_id, attempt, at, verdict, loss, manual, meta, top, norm in self.session.execute(query)]
+                            incomplete=is_incomplete(verdict, top, norm), box_rejects=rejects,
+                            before_rework=bool(stale))
+                for (serial_id, attempt, at, verdict, loss, manual, meta, top, norm, rejects,
+                     stale) in self.session.execute(query)]
 
     def latest_verdicts(self, serial_ids: Sequence[UUID]) -> dict[UUID, VswrVerdict]:
         """serial_id → готовность по последнему замеру — худшее из КСВН и затухания (0226); не мерянных изделий в
-        ответе нет."""
+        ответе нет, как и мерянных только до выдачи в доработку по браку коробки (`vswr.valid_now`: нужен новый замер)."""
         if not serial_ids:
             return {}
         rows = self.session.execute(select(
             ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
             ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
-            ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
+            ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta, box_marks()[1],
         ).where(ProductionVswrMeasurementRow.serial_id.in_(list(serial_ids))))
         latest: dict[UUID, tuple[int, str]] = {}
-        for serial_id, attempt, verdict, loss, manual, meta in rows:
-            if serial_id not in latest or attempt > latest[serial_id][0]:
+        for serial_id, attempt, verdict, loss, manual, meta, before_rework in rows:
+            if not before_rework and (serial_id not in latest or attempt > latest[serial_id][0]):
                 # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — «held».
                 latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta))
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
@@ -3274,6 +3289,7 @@ class BoxInspectionRecord:
     inspector: str
     inspected_at: datetime
     handed_at: datetime | None = None
+    box_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -3334,7 +3350,7 @@ class SqlAlchemyQcRepository:
         rows = self.session.execute(query.order_by(ProductionQcInspectionRow.inspected_at, ProductionQcInspectionRow.id))
         return [BoxInspectionRecord(id=row.id, task_id=task_id, box=code or number or "", accepted=row.accepted,
                                     rejected=row.rejected, inspector=" ".join(str(name or "").split()),
-                                    inspected_at=row.inspected_at, handed_at=closed_at)
+                                    inspected_at=row.inspected_at, handed_at=closed_at, box_id=row.box_id)
                 for row, task_id, code, number, closed_at, name in rows]
 
     def decision_for(self, inspection_id: UUID) -> QcDecision | None:
@@ -3463,6 +3479,36 @@ class SqlAlchemyQcRepository:
                 boxes[piece.rework_box_id] = (number, code, version, bool(accepted))
         return found
 
+    def box_rejects(self, task_id: UUID) -> list[tuple[UUID, datetime, str]]:
+        """Каждый брак изделия задания коробкой ОТК: (изделие, когда, № брака) — для сплошного контроля
+        (`qc_items.escalation`), одним запросом."""
+        rows = self.session.execute(
+            select(ProductionQcRejectedPieceRow.serial_id, ProductionQcInspectionRow.inspected_at,
+                   ProductionQcInspectionRow.defect_number)
+            .join(ProductionQcInspectionRow,
+                  ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
+            .join(ProductionSerialRow, ProductionSerialRow.id == ProductionQcRejectedPieceRow.serial_id)
+            .where(ProductionSerialRow.task_id == task_id))
+        return [(serial_id, at, number or "") for serial_id, at, number in rows]
+
+    def concessions(self, serial_ids: Sequence[UUID]) -> dict[UUID, tuple[QcInspection, QcDecision]]:
+        """Изделия, допущенные «как есть» по браку коробки (строка `conceded`), → (проверка с браком, решение) — для
+        паспорта («Допущено с отклонением…»)."""
+        ids = list(serial_ids)
+        if not ids:
+            return {}
+        row = ProductionQcRejectedPieceRow
+        found: dict[UUID, tuple[QcInspection, QcDecision]] = {}
+        known: dict[UUID, tuple[QcInspection | None, QcDecision | None]] = {}
+        for serial_id, inspection_id in self.session.execute(select(row.serial_id, row.inspection_id).where(
+                row.serial_id.in_(ids), row.outcome == PieceOutcome.CONCEDED.value)).all():
+            if inspection_id not in known:
+                known[inspection_id] = self.get(inspection_id), self.decision_for(inspection_id)
+            inspection, decision = known[inspection_id]
+            if inspection is not None and decision is not None:
+                found[serial_id] = inspection, decision
+        return found
+
     def box_journal(self) -> BoxJournal:
         """Коробки журнала брака коробки для счёта штук по коробкам (`qc_pieces.BoxJournal`) — одним запросом."""
         return box_journal(self.session.execute(
@@ -3473,19 +3519,6 @@ class SqlAlchemyQcRepository:
                   ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
             .outerjoin(ProductionQcDecisionRow,
                        ProductionQcDecisionRow.inspection_id == ProductionQcRejectedPieceRow.inspection_id)).all())
-
-    def latest_release(self, serial_ids: Sequence[UUID]) -> dict[UUID, datetime | None]:
-        """Изделие → последняя выдача в доработку по ЛЮБОЙ его строке журнала брака коробки (отсечка замера КСВН для
-        приёмки и «как есть»), одним запросом; не выдавалось — None."""
-        ids = list(dict.fromkeys(serial_ids))
-        found: dict[UUID, datetime | None] = dict.fromkeys(ids)
-        if ids:
-            for serial_id, released in self.session.execute(
-                    select(ProductionQcRejectedPieceRow.serial_id, func.max(ProductionQcRejectedPieceRow.released_at))
-                    .where(ProductionQcRejectedPieceRow.serial_id.in_(ids))
-                    .group_by(ProductionQcRejectedPieceRow.serial_id)):
-                found[serial_id] = released
-        return found
 
     def rejection_list(self, task_ids: Sequence[UUID] | None = None) -> list[dict]:
         """Браки коробок для `GET /qc/rejections` (и этих заданий — «Мои задания») — одним запросом: проверка, её
@@ -3596,12 +3629,13 @@ class SqlAlchemyQcRepository:
             outcome=PieceOutcome.CONCEDED.value, rework_box_id=box_id,
             released_at=func.coalesce(row.released_at, conceded_at), closed_at=conceded_at, closed_by=closed_by)
 
-    def clear_rework_box(self, box_id: UUID, serial_ids: Sequence[UUID]) -> int:
-        """«Отменить сдачу после доработки»: открытые строки коробки R — снова на доработке (без коробки)."""
+    def clear_rework_box(self, box_id: UUID, serial_ids: Sequence[UUID], released_at: datetime) -> int:
+        """«Отменить сдачу после доработки»: открытые строки коробки R — снова на доработке (без коробки), выданы с этой
+        минуты: изделие вернулось к монтажнику, и замер, сделанный, пока оно лежало в R, больше не в счёт."""
         row = ProductionQcRejectedPieceRow
         return self._change_pieces(
             row.rework_box_id == box_id, row.serial_id.in_(list(serial_ids)), row.outcome.is_(None),
-            rework_box_id=None)
+            rework_box_id=None, released_at=released_at)
 
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool:
         """«Исправить решение»: одно решение на брак (UNIQUE) — то же строкой, новым словом и актом, если его не

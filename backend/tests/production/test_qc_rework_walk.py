@@ -1,21 +1,24 @@
 """Обход состояний брака коробки на 2 штуки (`qc_pieces`, ревью #1573): КАЖДОЕ достижимое командами состояние, а не
 выбранные примеры. В каждом состоянии строка журнала, статус и коробка изделия, должное по коробкам
-(`box_journal.owed`) и доска ОТК говорят одно; выполняются ровно те команды, что в таблице «решение × состояние штуки»
-(`docs/architecture/production.md`), остальные отказывают; из каждого состояния достижимо конечное — КБ ничего не должны.
+(`box_journal.owed`) и доска ОТК говорят одно; выполняются ровно те команды, что в таблице `TABLE` «решение × состояние
+штуки» (таблица в `docs/architecture/production.md` — она же, сверяет `test_the_doc_table…`), остальные отказывают; из
+каждого состояния достижимо конечное — КБ ничего не должны.
 
 Состояние — последняя строка журнала каждой штуки: какой это брак по счёту (0 — коробки B, 1 — брак коробки R той же
 штуки), решение по нему, слово (`piece_word`), сдана ли на склад ГП, — и лежат ли штуки в одном браке / одной коробке.
-Четыре обхода: брак и новый брак коробки R (доработка → снова брак → доработка → принято, коробка R принята частично);
-склад ГП; отмена задания в любой момент; попытка ОТК другого изделия того же КБ в любой момент. Новый брак коробки R — в
-первом обходе (вместе со смешанным режимом он втрое дольше; вручную пройден: 291 состояние, 899 переходов, 22.12.2026).
+Шесть обходов: брак и новый брак коробки R (доработка → снова брак → доработка → принято, коробка R принята частично) — у
+КБ партией и у смешанного КБ, где другое изделие уже на проверке ОТК; склад ГП; отмена задания в любой момент; задание
+«Выполнено» (доработка его статус не меняет, а этап «Готово» КБ — только без должного по браку); попытка ОТК другого
+изделия того же КБ в любой момент и его «Годен».
 Узел обхода — копия файла базы: команда выполняется из него, а не повтором пути."""
 
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 import shutil
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -24,7 +27,9 @@ from app.main import app
 from app.modules.production.application import ConcurrentProductionUpdate, cancel_task_in
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.execution import HandoffBoxCommand, handoff_box
-from app.modules.production.infrastructure import ProductionBoxRow, ProductionQcInspectionRow, ProductionSerialRow
+from app.modules.production.infrastructure import (
+    ProductionBoxRow, ProductionQcDecisionRow, ProductionQcInspectionRow, ProductionSerialRow, ProductionTaskRow,
+)
 from app.modules.production.qc_items import (
     NO_VSWR, DecideItemCommand, RecordCheckCommand, ReviewCheck, decide_item, record_check,
 )
@@ -41,6 +46,7 @@ from tests.factories import Actor
 from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _kb, _task, file_api  # noqa: F401
 from tests.production.test_qc_items import QUALITY, _board, _hand
+from tests.production.test_qc_rework_return import _ladder
 from tests.workflows.test_coax_vswr_api import NOW, _as
 
 REWORK, SCRAP, AS_IS = DefectDisposition.REWORK, DefectDisposition.SCRAP, DefectDisposition.USE_AS_IS
@@ -51,12 +57,43 @@ CHECKLIST = (ReviewCheck(position=1, kind="visual", title="Внешний осм
                          required=True),)
 ITEM_WAITING, ITEM_OPEN, ITEM_ACCEPTED = "ждёт", "проверяется", "принято"
 
+# Решение по браку → состояние штуки (`piece_word`) → команды; «*» — только пока ВСЕ штуки брака в этом состоянии.
+# Пусто — команд нет. Единственный источник: обход сверяет с ним каждую команду, документ — дословно.
+OLD_AS_IS = "как есть (до шага T2)"
+TABLE = {
+    None: {"pending": [f"решение «{item.value}»" for item in (REWORK, SCRAP, AS_IS)]},
+    REWORK: {"rework": ["сдать", "списать остаток", f"исправить на «{SCRAP.value}»", f"исправить на «{AS_IS.value}»*"],
+             "rechecking": ["приёмка R", "отменить сдачу"]},
+    SCRAP: {"scrapped": [f"исправить на «{REWORK.value}»*", f"исправить на «{AS_IS.value}»*"],
+            "rechecking": ["приёмка R"]},
+    AS_IS: {},
+    OLD_AS_IS: {"use_as_is": [f"исправить на «{REWORK.value}»*", f"исправить на «{SCRAP.value}»*"]},
+}
+COLUMNS = (("ждёт решения", ("pending", "use_as_is")), ("на доработке", ("rework",)), ("сдана в R", ("rechecking",)),
+           ("списана", ("scrapped",)), ("принята, допущена, снова брак", ("accepted", "conceded", "rejected_again")))
+DOC = Path(__file__).parents[3] / "docs" / "architecture" / "production.md"
+
+
+def doc_table() -> list[str]:
+    """`TABLE` строками markdown — ровно они стоят в `production.md`."""
+    names = {None: "нет", OLD_AS_IS: OLD_AS_IS}
+    return ["| Решение \\ штука | " + " | ".join(title for title, _words in COLUMNS) + " |", "|---" * (len(COLUMNS) + 1) + "|",
+            *(f"| {names.get(decision) or decision.value} | " + " | ".join(
+                "; ".join(command for word in words for command in cells.get(word, ())) or "—" for _title, words in COLUMNS)
+              + " |" for decision, cells in TABLE.items())]
+
+
+def allowed_by_table(decision, words: set[str], whole: bool) -> set[str]:
+    """Команды брака со штуками в состояниях `words`; `whole` — ни одна штука не ушла в брак коробки R."""
+    return {command.rstrip("*") for word in words for command in TABLE[decision].get(word, ())
+            if not command.endswith("*") or (whole and words == {word})}
+
 
 class Stand:
     """Один КБ на файловой базе: брак коробки B на 2 штуки и (в обходе с изделием) третья штука в своей коробке."""
 
-    def __init__(self, client, tmp_path, *, goods: bool, item: bool):
-        self.client, self.folder, self.made = client, tmp_path / "walk", 0
+    def __init__(self, client, tmp_path, *, goods: bool, item: bool, done: bool = False):
+        self.client, self.folder, self.made, self.done = client, tmp_path / "walk", 0, done
         self.folder.mkdir()
         self.task = _task(client, "760К.1", "КБ1", quantity=3 if item else 2, vswr="none")
         self.engine = app.state.production_uow_factory().session_factory.kw["bind"]
@@ -69,6 +106,11 @@ class Stand:
                               if serial.id not in self.pieces), None)
         if item:
             _hand(self.task, 1, minutes=1)
+        if done:
+            with self.uow() as uow:
+                row = uow.session.get(ProductionTaskRow, UUID(self.task["id"]))
+                row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", NOW, "Мастер", "stages"
+                uow.commit()
         self.good = None
         if goods:
             good = FinishedGood.create(project=self.task["project"], item_index=self.task["item"], customer="", article="",
@@ -143,7 +185,7 @@ class Stand:
         """Журнал = статус и коробка изделия = должное по коробкам. → слова должных штук."""
         places = {"pending": ("Брак", "own"), "scrapped": ("Брак", "own"), "rework": ("На доработке", None),
                   "rechecking": ("В работе", "rework"), "accepted": ("Принято ОТК", "rework"),
-                  "conceded": ("Принято ОТК", "rework")}
+                  "conceded": ("Принято ОТК", "rework"), "use_as_is": ("Брак", "own")}
         for piece in state.pieces:
             status, where = places[piece.word]
             box = {"own": piece.box_of_reject, "rework": piece.rework_box, None: None}[where]
@@ -152,6 +194,8 @@ class Stand:
         owed = [word for word in words if word in OWED]
         assert dict(state.journal.owed) == ({self.box_b: len(owed)} if owed else {}), (words, state.journal)
         assert state.by_items == [], "брак, принятый числом, не становится решённым по изделиям"
+        if self.done:
+            assert _ladder(self.task)["made"] is not bool(owed), words
         return set(owed)
 
     def check_board(self, state) -> None:
@@ -191,34 +235,35 @@ class Stand:
             here = [piece for piece in state.pieces if piece.inspection == inspection]
             decision, words = here[0].disposition, {piece.word for piece in here}
             whole = inspection != self.root or len(here) == len(self.pieces)   # ни одна штука не ушла в брак коробки R
+            may = allowed_by_table(OLD_AS_IS if "use_as_is" in words else decision, words, whole)
             at_rework = [piece.number for piece in here if piece.word == "rework"]
-            may_replace = {
-                None: set(), AS_IS: set(),
-                REWORK: ({SCRAP} if at_rework else set()) | ({AS_IS} if whole and words == {"rework"} else set()),
-                SCRAP: {REWORK, AS_IS} if whole and words == {"scrapped"} else set()}[decision]
             for disposition in (REWORK, SCRAP, AS_IS):
-                yield f"решение {disposition.value}", decision is None, lambda i=inspection, v=version, d=disposition: (
+                title = f"решение «{disposition.value}»"
+                yield title, title in may, lambda i=inspection, v=version, d=disposition: (
                     decide_qc_rejection(DecideQcRejectionCommand(
                         inspection_id=i, disposition=d, act_reference="Акт", actor=ACTOR, now=now, version=v), self.uow()))
-                yield f"исправить на {disposition.value}", disposition in may_replace, (
+                title = f"исправить на «{disposition.value}»"
+                yield title, title in may, (
                     lambda i=inspection, v=version, d=disposition: replace_box_decision(ReplaceBoxDecisionCommand(
                         inspection_id=i, disposition=d, act_reference="Акт 2", version=v, actor=ACTOR, now=now), self.uow()))
-            yield "списать остаток", bool(at_rework), lambda i=inspection, n=len(at_rework): scrap_box_rework_rest(
+            yield "списать остаток", "списать остаток" in may, lambda i=inspection, n=len(at_rework): scrap_box_rework_rest(
                 ScrapBoxReworkRestCommand(inspection_id=i, pieces=max(n, 1), reason="брак", actor=ACTOR, now=now), self.uow())
-            for count in range(1, len(at_rework) + 1):
-                yield f"сдать {count}", not state.cancelled, lambda i=inspection, v=version, n=tuple(at_rework[:count]): (
+            for count in range(1, len(at_rework) + 1):   # в отменённом задании сдать нельзя
+                yield f"сдать {count}", "сдать" in may and not state.cancelled, lambda i=inspection, v=version, n=tuple(
+                        at_rework[:count]): (
                     hand_in_box_rework(HandInBoxReworkCommand(inspection_id=i, numbers=n, version=v, actor=ACTOR, now=now,
                                                               privileged=True), self.uow()))
         for box in dict.fromkeys(piece.rework_box for piece in state.pieces if piece.word == "rechecking"):
             inside = [piece for piece in state.pieces if piece.word == "rechecking" and piece.rework_box == box]
-            yield "отменить сдачу", inside[0].disposition is REWORK, lambda b=box: cancel_box_rework_hand_in(
+            may = allowed_by_table(inside[0].disposition, {"rechecking"}, False)
+            yield "отменить сдачу", "отменить сдачу" in may, lambda b=box: cancel_box_rework_hand_in(
                 CancelHandInCommand(box_id=b, expected_version=state.versions[b], reason="не те", actor=ACTOR, now=now,
                                     privileged=True), self.uow())
             for rejected in range(0, len(inside) + 1):
                 if rejected and not (again and inside[0].depth == 0):
                     continue   # брак брака коробки R — та же машина; второй раз по кругу не идём
-                yield f"приёмка R: брак {rejected} из {len(inside)}", True, lambda b=box, a=len(inside), r=rejected: (
-                    self.inspect(b, a - r, r))
+                yield f"приёмка R: брак {rejected} из {len(inside)}", "приёмка R" in may, (
+                    lambda b=box, a=len(inside), r=rejected: self.inspect(b, a - r, r))
         if goods:
             for box in dict.fromkeys(piece.box for piece in state.pieces
                                      if piece.word in ("accepted", "conceded") and not piece.goods):
@@ -226,14 +271,18 @@ class Stand:
                     box_id=b, expected_version=state.versions[b], actor=ACTOR, now=now, finished_good_id=self.good), self.uow())
         if cancel and not state.cancelled:
             yield "отменить задание", True, self.cancel_task
-        if item and state.item == ITEM_WAITING:
-            yield "попытка ОТК другого изделия", True, lambda: record_check(RecordCheckCommand(
-                serial_id=self.item, position=1, result="ok", value="", instrument_id=None, expected_version=0,
-                checklist=CHECKLIST, etk_revision=None, actor=ACTOR, now=now), self.uow())
-        if item and state.item == ITEM_OPEN:
+        if item == "любой момент" and state.item == ITEM_WAITING:
+            yield "попытка ОТК другого изделия", True, self.open_item
+        if item == "любой момент" and state.item == ITEM_OPEN:
             yield "«Годен» другому изделию", True, lambda: decide_item(DecideItemCommand(
                 serial_id=self.item, decision="accept", expected_version=state.review.version, checklist=CHECKLIST,
                 etk_revision=None, actor=ACTOR, now=now, vswr=NO_VSWR), self.uow())
+
+    def open_item(self):
+        """Контролёр начал проверять другое изделие КБ: с этой минуты КБ смешанный."""
+        record_check(RecordCheckCommand(
+            serial_id=self.item, position=1, result="ok", value="", instrument_id=None, expected_version=0,
+            checklist=CHECKLIST, etk_revision=None, actor=ACTOR, now=NOW + timedelta(hours=1)), self.uow())
 
     def cancel_task(self):
         with self.uow() as uow:
@@ -242,15 +291,53 @@ class Stand:
             uow.commit()
 
 
+def test_the_doc_table_is_the_one_the_walk_checks():
+    """Таблица «решение × состояние штуки → команды» в документе модуля — построчно `TABLE` этого обхода."""
+    rows = [line.strip() for line in DOC.read_text(encoding="utf-8").splitlines()]
+    begin = next((index for index, line in enumerate(rows) if line.startswith("| Решение \\ штука")), None)
+    assert begin is not None, "в production.md нет таблицы команд брака коробки"
+    assert rows[begin:begin + len(TABLE) + 2] == doc_table()
+    assert not rows[begin + len(TABLE) + 2].startswith("|")
+
+
+def test_an_old_use_as_is_can_only_be_replaced(file_api, tmp_path):  # noqa: F811
+    """Решение «как есть», записанное до шага T2 (коробки C нет, штуки «Брак» в коробке B): выполняются ровно команды его
+    строки таблицы."""
+    client, _ = file_api
+    stand = Stand(client, tmp_path, goods=False, item=False)
+    with stand.uow() as uow:
+        uow.session.add(ProductionQcDecisionRow(id=uuid4(), inspection_id=stand.root, disposition=AS_IS.value,
+                                                decided_by="Мастер", decided_at=NOW, act_reference="Акт"))
+        uow.commit()
+    state = stand.read()
+    assert {piece.word for piece in state.pieces} == {"use_as_is"} and not stand.check(state)
+    copy, done = stand.save(), set()
+    for title, allowed, command in stand.commands(state, again=False, goods=False, cancel=False, item=False):
+        stand.load(copy)
+        if allowed:
+            command()
+            stand.check(stand.read())
+            done.add(title)
+        else:
+            with pytest.raises(REFUSED):
+                command()
+    assert done == {command.rstrip("*") for command in TABLE[OLD_AS_IS]["use_as_is"]}
+
+
 @pytest.mark.parametrize(("name", "options"), [
-    ("новый брак коробки R", {"again": True, "goods": False, "cancel": False, "item": False}),
-    ("склад ГП", {"again": False, "goods": True, "cancel": False, "item": False}),
-    ("отмена задания", {"again": False, "goods": False, "cancel": True, "item": False}),
-    ("попытка ОТК другого изделия", {"again": False, "goods": False, "cancel": False, "item": True}),
+    ("новый брак коробки R", {"again": True, "goods": False, "cancel": False, "item": ""}),
+    ("новый брак R в смешанном КБ", {"again": True, "goods": False, "cancel": False, "item": "на проверке"}),
+    ("склад ГП", {"again": False, "goods": True, "cancel": False, "item": ""}),
+    ("отмена задания", {"again": False, "goods": False, "cancel": True, "item": ""}),
+    ("задание «Выполнено»", {"again": False, "goods": False, "cancel": False, "item": "", "done": True}),
+    ("попытка ОТК другого изделия", {"again": False, "goods": False, "cancel": False, "item": "любой момент"}),
 ])
 def test_every_reachable_state_agrees_and_leads_to_an_end(file_api, tmp_path, name, options):  # noqa: F811
     client, _ = file_api
-    stand = Stand(client, tmp_path, goods=options["goods"], item=options["item"])
+    options = dict(options)
+    stand = Stand(client, tmp_path, goods=options["goods"], item=bool(options["item"]), done=options.pop("done", False))
+    if options["item"] == "на проверке":
+        stand.open_item()
     start = stand.read()
     owed = {stand.key(start): stand.check(start)}
     stand.check_board(start)
@@ -291,6 +378,8 @@ def test_every_reachable_state_agrees_and_leads_to_an_end(file_api, tmp_path, na
     titles = {title for found in ways.values() for title in found}
     assert {("rechecking", "rework"), ("rechecking", "scrapped"), ("conceded", "conceded")} <= {
         tuple(sorted(pair)) for pair in words}
+    walked = {rule.rstrip("*") for decision in (None, REWORK, SCRAP) for rules in TABLE[decision].values() for rule in rules}
+    assert {command for command in walked if not any(title.startswith(command) for title in titles)} == set()
     if options["again"]:
         assert "приёмка R: брак 1 из 2" in titles                       # коробка R принята частично
         assert any(piece[0] == 1 and piece[2] == "accepted" for key in owed for piece in key[0])   # круг до конца
@@ -301,5 +390,6 @@ def test_every_reachable_state_agrees_and_leads_to_an_end(file_api, tmp_path, na
         assert {word for key, left in owed.items() if key[3] for word in left} == OWED
     if options["item"]:
         assert {word for key, left in owed.items() if key[4] == ITEM_OPEN for word in left} == OWED
+    if options["item"] == "любой момент":
         assert any(key[4] == ITEM_ACCEPTED and "rechecking" in left for key, left in owed.items())   # «Годен» при R в ОТК
     print(f"{name}: состояний {len(owed)}, переходов {sum(len(found) for found in ways.values())}")   # pytest -rP

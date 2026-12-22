@@ -285,6 +285,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     inspections_by_task: dict[UUID, list[BoxInspectionRecord]] = defaultdict(list)
     for item in loaded.inspections:
         inspections_by_task[item.task_id].append(item)
+    boxes_by_task: dict[UUID, list[Any]] = defaultdict(list)
+    for box in boxes:
+        boxes_by_task[box.task_id].append(box)
     rows = []
     for key, ids in loaded.members.items():
         kbs = []
@@ -294,12 +297,15 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
             document, otk = rules.etk_of(task)
             progress = rules.vswr_progress(document, serials, {}, otk)
             batch = not rules.items_mode(document, serials, bool(reviews))
-            handed = _latest(box.closed_at or box.created_at for box in task_boxes)
+            # Все коробки в очереди ОТК, и коробка R: у КБ по изделиям `task_boxes` — места изделий, без неё.
+            handed = _latest(box.closed_at or box.created_at for box in final_boxes(boxes_by_task[task_id], task))
             rejects = loaded.rejects.get(task_id) or BoxRejectCounts()
             if batch:
                 done = inspections_by_task.get(task_id, [])
                 accepted = sum(item.accepted for item in done)
-                waiting = 0 if task_id in loaded.shipped else sum(int(box.available) for box in task_boxes)
+                # КБ, отгруженный мимо ОТК: коробки уже не ждут, а штуки коробки R ждут — решения по ним ещё нет.
+                waiting = (rejects.rechecking if task_id in loaded.shipped
+                           else sum(int(box.available) for box in task_boxes))
                 # Брак коробок — по журналу (0269): ждёт решения, на доработке (КБ не готов), выбыл.
                 counts = counts_for_batch(task.quantity, waiting, accepted, rejects.written_off, rejects.pending,
                                           rework=rejects.rework)

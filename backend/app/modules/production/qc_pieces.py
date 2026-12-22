@@ -22,8 +22,10 @@
 Коробка R («Сдать после доработки») и коробка C («как есть») — `ProductionBox.submitted` финальной операции БЕЗ строк
 `production_outputs`: «сделано» операции (`execution._made`) и сдачи не растут, это те же штуки коробки B. Коробка B не
 меняется никогда (она может быть уже на складе ГП — `accept_into_stock` повторно её не принимает). Замеры КСВН изделия
-до выдачи в доработку не в счёт (`recheck_view`, как `qc_items.vswr_since`): измеренному нужен новый годный замер; при
-КСВН по выборке изделие, которое не мерили ни разу, идёт по замеру образца группы — как и при доработке по изделию.
+до выдачи в доработку не в счёт (`vswr.valid_now`, как `qc_items.vswr_since`): измеренному нужен новый годный замер. При
+КСВН по выборке изделие, которое не мерили ни разу, идёт по замеру образца группы — первой попытки образца, до его
+первого брака коробкой (`qc_items.sample_vswr`): образец после доработки — свидетель только себе, как и при доработке по
+изделию.
 Принять R и допустить «как есть» можно только через проверки ОТК (`box_vswr_guard`, `box_use_as_is_refusal`) — отказ
 проверки отменяет команду целиком.
 
@@ -46,7 +48,7 @@ from decimal import Decimal
 from enum import Enum
 import hashlib
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -243,6 +245,48 @@ def piece_refusal(uow, serial) -> str | None:
     return CLOSED_REFUSALS[last.outcome] if last is not None and last.outcome is not None else SCRAPPED_BY_BOX
 
 
+@dataclass(frozen=True)
+class PieceNote:
+    """Изделие брака коробки для окна КБ и карточки изделия ОТК (решения ОТК по самому изделию нет): `state`, `name` —
+    состояние плитки и его слова ("" — как без журнала: «Брак — приёмка коробкой»); `refusal` — почему его нельзя
+    проверять и решать по изделию, пока оно идёт путём коробки (тот же текст, что у отказа команды); "" — путь пройден."""
+    state: str = ""
+    name: str = ""
+    refusal: str = ""
+
+
+CLOSED_NAMES = {PieceOutcome.ACCEPTED: "Принято из доработки", PieceOutcome.CONCEDED: "Допущено «как есть»"}
+
+
+def piece_notes(uow, task_id: UUID) -> dict[UUID, PieceNote]:
+    """Изделие → `PieceNote` по журналу брака коробок задания (один запрос, `rejection_facts`). Изделия вне журнала и
+    списанного — нет."""
+    rows: dict[UUID, list[RejectedPiece]] = {}
+    boxes: dict[UUID, tuple] = {}
+    for pieces, rework in uow.qc.rejection_facts([task_id]).values():
+        boxes.update(rework)
+        for piece in pieces:
+            rows.setdefault(piece.serial_id, []).append(piece)
+    found: dict[UUID, PieceNote] = {}
+    for serial_id, pieces in rows.items():
+        piece = next((item for item in pieces if item.open), None)
+        if piece is None:
+            last = _latest_closed(pieces)
+            if last is not None and last.outcome in CLOSED_NAMES:
+                found[serial_id] = PieceNote("accepted", CLOSED_NAMES[last.outcome])
+            continue
+        state = piece_state(piece)
+        refusal = BOX_REJECT_REFUSALS.get(state or "", SCRAPPED_BY_BOX)
+        if state == "rework":
+            found[serial_id] = PieceNote("rework", "На доработке — сдать коробкой", refusal)
+        elif state == "rechecking":
+            number, code = boxes[piece.rework_box_id][:2]
+            found[serial_id] = PieceNote("waiting", f"Ждёт ОТК в коробке {code or number}", refusal)
+        else:
+            found[serial_id] = PieceNote(refusal=refusal)
+    return found
+
+
 def box_reject_refusal(uow, serial) -> str:
     """`piece_refusal` изделия «Брак» без решения по изделию (строк нет — «списано коробкой»)."""
     return piece_refusal(uow, serial) or SCRAPPED_BY_BOX
@@ -342,62 +386,6 @@ def locked_reject(uow, inspection_id: UUID) -> BoxReject:
                      tuple(uow.qc.rejected_pieces_of(inspection.id)))
 
 
-# --- Замер КСВН после доработки --------------------------------------------------------------------------------------
-
-
-class _RecheckReviews:
-    """Попытки ОТК задания с попыткой «после доработки» каждого выданного изделия: открыта в `released_at` — правило
-    свидетеля (`qc_items.standing_vswr`) берёт свой замер изделия, только сделанный позже, как у попытки после «Сдать
-    после доработки» по изделию (`vswr_since`). Ничего не пишет."""
-
-    def __init__(self, inner, released: Mapping[UUID, datetime]):
-        self._inner, self._released = inner, dict(released)
-
-    def _with_recheck(self, reviews: Sequence[Any], serial_ids: Iterable[UUID]) -> list[Any]:
-        from .qc_items import QcReview, ReviewState
-
-        result = list(reviews)
-        for serial_id in serial_ids:
-            at = self._released.get(serial_id)
-            if at is None:
-                continue
-            attempt = max((item.attempt for item in result if item.serial_id == serial_id), default=1) + 1
-            result.append(QcReview(id=uuid5(serial_id, f"recheck:{at.isoformat()}"), serial_id=serial_id,
-                                   attempt=attempt, state=ReviewState.OPEN, version=1, etk_revision=None,
-                                   opened_at=at, checks=()))
-        return result
-
-    def for_task(self, task_id: UUID) -> list[Any]:
-        inner = list(self._inner.for_task(task_id)) if self._inner is not None else []
-        return self._with_recheck(inner, list(self._released))
-
-    def for_serial(self, serial_id: UUID) -> list[Any]:
-        inner = list(self._inner.for_serial(serial_id)) if self._inner is not None else []
-        return self._with_recheck(inner, [serial_id])
-
-    def __getattr__(self, name: str):
-        return getattr(self._inner, name)
-
-
-class RecheckView:
-    """UoW для проверки приёмки (`box_vswr_guard`) изделий, прошедших доработку по браку коробки (`released`: изделие →
-    когда выдано): всё как у `uow`, кроме попыток ОТК (`_RecheckReviews`). Замер до выдачи в доработку не в счёт —
-    нужен новый (паспорт без годного замера не выдаётся)."""
-
-    def __init__(self, uow, released: Mapping[UUID, datetime]):
-        self._uow = uow
-        self.qc_reviews = _RecheckReviews(getattr(uow, "qc_reviews", None), released)
-
-    def __getattr__(self, name: str):
-        return getattr(self._uow, name)
-
-
-def recheck_view(uow, released: Mapping[UUID, datetime | None]):
-    """`RecheckView` для выданных в доработку изделий; не выдавали — сам `uow`."""
-    found = {serial_id: at for serial_id, at in released.items() if at is not None}
-    return RecheckView(uow, found) if found else uow
-
-
 AcceptedGuard = Callable[[Any, ProductionTask, Sequence[SerialUnit]], None]
 
 
@@ -462,9 +450,7 @@ def concede_pieces(uow, reject: BoxReject, pieces: Sequence[RejectedPiece], act:
     if not pieces or len(chosen) != len(pieces):
         raise _stale(reject.inspection)
     if guard is not None:
-        # Отсечка замера — последняя выдача изделия в доработку по ЛЮБОЙ его строке журнала (снова забракованное
-        # коробкой R выдавалось по строке коробки B, у строки R `released_at` нет).
-        guard(recheck_view(uow, uow.qc.latest_release([piece.serial_id for piece in pieces])), task, chosen)
+        guard(uow, task, chosen)
     final = task.final_operation
     count = len(pieces)
     submitted = ProductionBox.submitted(
@@ -626,13 +612,10 @@ def hand_in_box_rework(command: HandInBoxReworkCommand, uow) -> HandInResult:
 # --- Приёмка ОТК коробки R (P2 → P3a / P3b) — из `quality.inspect_box_in_transaction` ------------------------------
 
 
-def rework_box_released(uow, box_id: UUID) -> dict[UUID, datetime | None]:
-    """Изделия, сданные в коробку R после доработки (открытые строки с этой коробкой), → последняя выдача изделия в
-    доработку по любой его строке журнала. Пусто — коробка обычная."""
+def rework_box_pieces(uow, box_id: UUID) -> frozenset[UUID]:
+    """Изделия, сданные в коробку R после доработки (открытые строки с этой коробкой). Пусто — коробка обычная."""
     pieces = getattr(uow.qc, "pieces_in_rework_box", None)
-    ids = [piece.serial_id for piece in pieces(box_id)] if pieces is not None else []
-    latest = uow.qc.latest_release(ids) if ids else {}
-    return {serial_id: latest.get(serial_id) for serial_id in ids}
+    return frozenset(piece.serial_id for piece in pieces(box_id)) if pieces is not None else frozenset()
 
 
 def close_rework_box(uow, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID], actor: Actor,
@@ -683,7 +666,8 @@ class CancelHandInResult:
 
 def cancel_box_rework_hand_in(command: CancelHandInCommand, uow) -> CancelHandInResult:
     """«Отменить сдачу после доработки» по браку коробки (образец — `execution.cancel_rework_hand_in` брака цеха):
-    сдача по ошибке, пока ОТК не принимал коробку R. Штуки снова «На доработке» без коробки (P1, строки без коробки R),
+    сдача по ошибке, пока ОТК не принимал коробку R. Штуки снова «На доработке» без коробки (P1, строки без коробки R,
+    `released_at` — эта минута: замер, сделанный в R, после новой переделки не в счёт),
     коробка R удаляется так же, как отменённая сдача брака цеха (`SqlAlchemyBoxRepository.holds` пуст —
     `delete_with_outputs`; сдач у R нет). Всё о сдаче — в журнал действий (`production.qc_rework_hand_in_cancelled`);
     outbox нет. Тот, кто сдал (участник задания), мастер или администратор; версия коробки — защита от устаревшей формы."""
@@ -728,7 +712,7 @@ def cancel_box_rework_hand_in(command: CancelHandInCommand, uow) -> CancelHandIn
             raise _stale(reject.inspection)
         if uow.serials.relocate(ids, (SerialStatus.IN_PROGRESS, box.id), (SerialStatus.REWORK, None)) != len(ids):
             raise _stale(reject.inspection)
-        if uow.qc.clear_rework_box(box.id, ids) != len(ids):
+        if uow.qc.clear_rework_box(box.id, ids, command.now) != len(ids):
             raise _stale(reject.inspection)
         reasons = list(uow.boxes.holds(box.id))
         if box.status is not BoxStatus.OPERATOR_CLOSED or box.consumed or box.reserved or box.rejected or reasons:

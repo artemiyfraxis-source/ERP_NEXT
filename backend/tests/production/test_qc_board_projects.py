@@ -435,7 +435,8 @@ def file_api(tmp_path, monkeypatch):
     monkeypatch.setattr(test_api, "create_engine", lambda *_args, **_kwargs: create_engine(url))
     generator = test_api.production_api.__wrapped__()
     yield next(generator)
-    generator.close()
+    # Дойти до уборки за `yield`: `close()` её пропускает, и фабрики этого теста доставались чужим тестам того же процесса.
+    next(generator, None)
 
 
 def test_two_box_rejects_in_a_row_get_different_defect_numbers(file_api):

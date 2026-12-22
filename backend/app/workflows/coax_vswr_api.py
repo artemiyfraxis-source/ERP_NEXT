@@ -29,8 +29,10 @@ from sqlalchemy import select
 
 from app.modules.production.api import production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.traceability import SerialStatus
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import (
+    AFTER_REWORK_GAP,
     CONFIRMATION_KEY,
     CONFIRMATION_NAME,
     awaits_confirmation,
@@ -732,23 +734,29 @@ def _etk_documents(techcards_factory: Callable[[], Any] | None, tasks) -> dict[t
     return found
 
 
+def _retest(serial, stale) -> bool:
+    """Изделие вернулось из доработки («В работе») с замером, сделанным до неё: нужен новый замер. «На доработке» мерить
+    ещё нельзя (`vswr._measurable`) — его последний замер показывают как был."""
+    return serial.id in stale and serial.status is SerialStatus.IN_PROGRESS
+
+
 def _progress(uow_factory, task, required: list[int]) -> dict[str, Any]:
     """Сколько из требуемых изделий задания уже имеют замер, сколько изделий в браке по последнему замеру и наибольший
-    КСВН последних замеров; заданию без замеров изделия не перебираем."""
-    latest: dict[UUID, VswrMeasurement] = {}
-    for item in list_vswr_for_task(task.id, uow_factory()):  # позиция, попытка — последняя перекрывает
-        latest[item.serial_id] = item
-    if not latest:
+    КСВН последних замеров; заданию без замеров изделия не перебираем. Замер до доработки не в счёт
+    (`qc_items.standing_and_stale`): переделанное изделие, вернувшееся из доработки, требует нового и вне выборки
+    (`retest`)."""
+    from app.modules.production.qc_items import standing_and_stale
+
+    latest, stale = standing_and_stale(list_vswr_for_task(task.id, uow_factory()))
+    if not latest and not stale:
         return {"measured": 0, "failed": 0, "max_vswr": None}
-    count = 0
     with uow_factory() as uow:
-        for position in required:
-            serial = uow.serials.by_position(task.id, position)
-            if serial is not None and serial.id in latest:
-                count += 1
+        serials = {serial.position: serial for serial in uow.serials.list_for_task(task.id)}
+    positions = set(required) | {position for position, serial in serials.items() if _retest(serial, stale)}
     peaks = [item.max_vswr for item in latest.values() if item.max_vswr is not None]
     return {
-        "measured": count,
+        "total": len(positions),
+        "measured": sum(1 for position in positions if position in serials and serials[position].id in latest),
         "failed": sum(item.outcome is VswrVerdict.FAIL for item in latest.values()),
         "max_vswr": _num(max(peaks)) if peaks else None,
     }
@@ -763,7 +771,10 @@ def task_measurements(
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
-    """По изделиям задания: действующий (последний) замер и число попыток; изделия без замера — attempts 0."""
+    """По изделиям задания: действующий (последний) замер и число попыток; изделия без замера — attempts 0. Изделие,
+    вернувшееся из доработки, мерить заново: `latest` — null, `vswr_gap` — почему, `in_sample` — и вне выборки."""
+    from app.modules.production.qc_items import standing_and_stale
+
     task = _task(uow_factory, task_id)
     rows = list(list_vswr_for_task(task.id, uow_factory()))
     latest: dict[UUID, VswrMeasurement] = {}
@@ -771,6 +782,7 @@ def task_measurements(
     for item in rows:  # порядок: позиция, попытка — последняя попытка перекрывает
         latest[item.serial_id] = item
         attempts[item.serial_id] = attempts.get(item.serial_id, 0) + 1
+    standing, stale = standing_and_stale(rows)
     serials = []
     with uow_factory() as uow:
         for position in range(1, task.quantity + 1):
@@ -789,8 +801,9 @@ def task_measurements(
     otk = otk_state(uow_factory, task, document)
     # Требуемые замеры — по всей партии задания (выборка 1 из N: первое и каждое N-е; «Контроль ОТК» — только образцы
     # выборки ОТК, на сплошном контроле — все), замерено — у кого есть замер. Стенд ВАЦ предлагает только `in_sample`.
-    measured = {position for position, serial in serials if serial.id in latest}
-    required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position)]
+    retest = {position for position, serial in serials if _retest(serial, stale)}
+    measured = {position for position, serial in serials if serial.id in standing}
+    required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position) or position in retest]
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
@@ -805,8 +818,10 @@ def task_measurements(
             "position": position, "serial_id": str(serial.id), "serial_number": serial.serial_number,
             "factory_number": serial.factory_number,
             "status": serial.status.value, "attempts": attempts.get(serial.id, 0),
-            "in_sample": otk.measured(control, position),
-            "latest": _measurement_result(latest[serial.id]) if serial.id in latest else None,
+            "in_sample": otk.measured(control, position) or position in retest,
+            "latest": (_measurement_result(latest[serial.id])
+                       if serial.id in latest and position not in retest else None),
+            "vswr_gap": AFTER_REWORK_GAP if serial.id in stale else "",
         } for position, serial in serials],
     }
 
