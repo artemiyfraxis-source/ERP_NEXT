@@ -95,6 +95,7 @@ const FACES = { "si-tnc": [["SMA", "вилка"], ["TNC", "вилка"]], "si-93
 const scenes = {
   "pair-none": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan },
   pair: { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
+  "pair-facts": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, pair_choices: pairPlan.pair_choices.map((one) => ({ ...one, f_max_ghz: 11, resource_used: 64, resource_limit: 500, control_due: "2027-06-11" })) }, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
   "pair-refusal": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, norm_vswr: 1.15, refusal: { code: "no_adapter", message: pairSaid, problems: [{ instrument_id: null, port: 2, code: "no_adapter", text: pairSaid }] } } },
   "pair-window": { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход" },
   result: { state: { session: withEarlier({ items: [...earlier, done] }), stand: both }, plan: usual, count: 3 },

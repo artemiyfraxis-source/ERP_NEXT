@@ -185,6 +185,9 @@ export const withoutAdapter = (choice: StandPortChoice | null): { without_port_a
   return ports.length ? { without_port_adapter: ports } : {};
 };
 
+/** Переход, который можно взять в пару. Поля нет (undefined) — сервер его не прислал; null — в карточке не задано. */
+export interface StandMate extends StandPart { id: string; fMax?: number | null; used?: number | null; limit?: number | null; due?: string | null }
+
 /** Парный замер СИ: у него один конец SMA / 3,5 мм, другой — чужой серии. Второй переход пары навинчивают на чужой конец. */
 export interface StandPair {
   series: string;
@@ -192,8 +195,8 @@ export interface StandPair {
   side: 1 | 2;
   /** Чужой конец СИ; карточка не читается — null. */
   face: Face | null;
-  partner: (StandPart & { id: string; faces: [Face, Face] | null }) | null;
-  choices: (StandPart & { id: string })[];
+  partner: (StandMate & { faces: [Face, Face] | null }) | null;
+  choices: StandMate[];
   /** Чужому концу не к чему подключиться: ни пары, ни перехода этой серии на порту. */
   gap: boolean;
   /** Что сказать: отказ сервера, пока его нет — своими словами; "" — пара собрана или не нужна. */
@@ -262,8 +265,8 @@ const linkReasons = (link: VnaStandLink): StandReason[] => {
 function pairOf(input: StandInput, ports: readonly StandPort[], rows: Record<1 | 2, StandRow[]>, drawnOf: (port: 1 | 2) => StandRow[], nameOf: (id: string) => StandPart): StandPair | null {
   const { target, plan } = input;
   if (target?.kind !== "instrument" || !plan || !(plan.pair_series || plan.pair_choices?.length || target.pair_with)) return null;
-  const choices = (plan.pair_choices ?? []).map((one) => ({ id: one.instrument_id, number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn }));
-  const chosen = target.pair_with ? choices.find((one) => one.id === target.pair_with) ?? { id: target.pair_with, ...nameOf(target.pair_with), ...(target.pair_number ? { number: target.pair_number } : {}) } : null;
+  const choices = (plan.pair_choices ?? []).map((one): StandMate => ({ fMax: one.f_max_ghz, used: one.resource_used, limit: one.resource_limit, due: one.control_due, id: one.instrument_id, number: one.number, name: one.name, text: one.text, article: one.article, serial_number: one.serial_number, grn: one.grn }));
+  const chosen: StandMate | null = target.pair_with ? choices.find((one) => one.id === target.pair_with) ?? { id: target.pair_with, ...nameOf(target.pair_with), ...(target.pair_number ? { number: target.pair_number } : {}) } : null;
   const at = input.itemFaces?.findIndex((one) => !isPortSeries(one)) ?? -1, face = at < 0 ? null : input.itemFaces![at];
   const side: 1 | 2 = !chosen && at === 0 ? 1 : 2, series = plan.pair_series || face?.series || "";
   // Чем заканчивается порт: последний стоящий переход, без переходов — плоскость калибровки.

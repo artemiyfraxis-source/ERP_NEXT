@@ -1090,6 +1090,8 @@ it("a face of another series: the pair is chosen on the stand from plan.pair_cho
   expect(document.querySelector(".vb-read")).toHaveTextContent("Свинтите СИ.035 и СИ.051 по BNC.");
   expect(document.querySelector(".vb-read table")).toHaveTextContent(/порт 1СИ\.035.+порт 2СИ\.051/);
   expect(document.querySelector(".vb-item")).toHaveTextContent("ПараСИ.051");
+  // the server sent no frequency, resource and control of the partner: a dash that says so, not an empty cell
+  expect(within(scheme).getAllByTitle("Сервер эти данные о парном переходе не прислал").map((node) => node.textContent)).toEqual(["—", "—", "—"]);
   await openSettings();
   expect(settingsSummary()).toMatch(/ · напрямую, парный переход$/);
   expect(screen.queryByLabelText("Парный переход (деление пары)")).toBeNull();   // one control, on the stand
@@ -1098,6 +1100,19 @@ it("a face of another series: the pair is chosen on the stand from plan.pair_cho
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", si035));
   expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("pair_with");
   await lamp("Нужна пара");
+});
+
+it("the partner's frequency, resource and control are read when the server sends them", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [{ ...si035, pair_with: "si-051" } as VnaBenchTarget] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...pairPlan, pair_choices: [{ ...pairPlan.pair_choices![0], f_max_ghz: 11, resource_used: 40, resource_limit: 500, control_due: null }] });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("СИ.035");
+  await waitFor(() => expect(screen.getByRole("group", { name: "Цепочка подключения" })).toHaveTextContent("до 11 ГГц40 из 500не заданв паре"));
+  fireEvent.click(screen.getByRole("button", { name: "Изменить пару СИ.051" }));
+  expect(within(screen.getByRole("table", { name: "Подходят в пару" })).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(
+    ["Номер", "Название", "Артикул", "Зав. №", "ГРН", "Разъёмы", "Частота", "Ресурс", "Контроль", "Действие"]);
 });
 
 it("the server's refusal about the open side takes the state line; «Измерить» is off, the pair is still one press away", async () => {

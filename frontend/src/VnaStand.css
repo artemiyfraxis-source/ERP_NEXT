@@ -163,8 +163,7 @@
 .vb-scheme .frame[data-state="proposed"] { border: 1.5px dashed var(--warn-border); background: transparent; }
 .vb-scheme .frame[data-state="wanted"] { border: 2px dashed var(--warn-border); background: var(--warn-soft); } .vb-scheme .frame[data-state="spare"] { border-style: dashed; background: transparent; }
 .vb-scheme .mate-text { z-index: 2; display: grid; align-content: start; gap: 4px; min-width: 0; padding: 0 calc(var(--gap) * .6); overflow: hidden; font-size: var(--fs-row); line-height: 1.25; overflow-wrap: anywhere; }
-/* Слова отказа на месте пары: сколько помещается; целиком они на пульте и в подсказке. */
-.vb-scheme .mate-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; } @media (max-width: 1599px) { .vb-scheme .mate-text > span { -webkit-line-clamp: 3; } } @media (min-width: 2200px) { .vb-scheme .mate-text > span { -webkit-line-clamp: 7; } }
+.vb .vb-scheme .act[data-side="2"] button { text-align: right; }
 .vb-scheme .act { z-index: 2; align-self: end; margin: 0 1px calc(var(--foot) + 1px); }
 .vb .vb-scheme .act button { width: 100%; min-height: 44px; padding: 0 calc(var(--gap) * .6); border: 0; border-top: 1px solid var(--sheet-line); border-radius: 0 0 6px 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; text-align: left; }
 .vb .vb-scheme .act button:hover:not(:disabled) { background: var(--bg-teal-7); }
