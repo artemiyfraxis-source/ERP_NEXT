@@ -398,7 +398,9 @@ export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[];
 export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
 /** Выбор по порту до открытия сеанса; `reason` — почему вариант недоступен. `now` — с чем открыт сеанс, без сеанса null.
  *  `number` null — у порта нет своей карточки перехода, выбирать нечего. */
-export interface VnaPortAdapterChoice { instrument_id: string | null; number: string | null; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
+export interface VnaPortAdapterChoice extends VnaBenchIdent { instrument_id: string | null; number: string | null;
+  /** Карточка перехода; ключей нет — сервер прислал только номер. */
+  name?: string; text?: string; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
 export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
   /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
   links?: VnaStandPortLinks[];

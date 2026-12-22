@@ -157,8 +157,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
 
   // Что куда повёрнуто: от порта к изделию каждый следующий конец стыкуется с предыдущим.
   // До сеанса сервер не рисует переход, который открыть нельзя (один на два порта), но номер его называет; постоянный переход порта — всегда 3,5 мм розетка – вилка.
-  const portOf = (port: 1 | 2): StandPort => { const real = chain.ports[port - 1], number = choice?.options[port]?.number;
-    return real.permanent.length || !number ? real : { ...real, permanent: [{ number, text: "3,5 мм розетка – 3,5 мм вилка", nameless: true }] }; };
+  const portOf = (port: 1 | 2): StandPort => { const real = chain.ports[port - 1], card = choice?.options[port], number = card?.number;
+    return real.permanent.length || !card || !number ? real : { ...real, permanent: [{ number, name: card.name, article: card.article, serial_number: card.serial_number, grn: card.grn, text: card.text || "3,5 мм розетка – 3,5 мм вилка", nameless: card.article === undefined }] }; };
   const inside = { 1: placeFixed(parseFaces(portOf(1).cables[0]?.text), parseFaces(portOf(1).permanent[0]?.text)), 2: placeFixed(parseFaces(portOf(2).cables[0]?.text), parseFaces(portOf(2).permanent[0]?.text)) };
   const planeFace = (port: 1 | 2) => portOf(port).permanent.length && !off(port) ? inside[port].adapter.outer : inside[port].cable.outer;
   const placedOf = (port: 1 | 2, list: StandRow[]): Placed[] => list.reduce<Placed[]>((done, row) => [...done, placeLink(row.faces, done.length ? done.at(-1)!.outer : planeFace(port), port, Boolean(row.reversed))], []);
@@ -176,7 +176,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     : <div key={`${name}-${index}`} className="c" style={at(name, index + 3)} title={titles[index]}>{value}</div>);
   const ends = (name: string, left: Face | null, right: Face | null) => left?.series && right && left.series === right.series && left.male === right.male && spans[name].to - spans[name].from < 9.5 * size.row
     ? <div key={`${name}-ends`} className="ends same" style={at(name, 1)}><span>{left.series}<br />обе {left.male ? "вилки" : "розетки"}</span></div> : <div key={`${name}-ends`} className="ends" style={at(name, 1)}>{[left, right].map((face, index) => <span key={index}>{face?.series ? <>{face.series}<br />{face.male ? "вилка" : "розетка"}</> : ""}</span>)}</div>;
-  const own = (part: StandPart | undefined) => part && !part.nameless ? [part.article || "—", part.serial_number || "—", <Grn key="g" value={part.grn} />] : [];
+  const own = (part: StandPart | undefined) => part?.nameless ? [0, 1, 2].map((key) => <span key={key} title="Сервер прислал только номер перехода">—</span>) : part ? [part.article || "—", part.serial_number || "—", <Grn key="g" value={part.grn} />] : [];
   const sideNumbers = (place: Placed, port: 1 | 2): [number, number] => port === 1 ? [place.side, 3 - place.side] : [3 - place.side, place.side];
   const calibratedPart = (port: 1 | 2) => {
     const cable = portOf(port).cables[0], adapter = portOf(port).permanent[0], { cable: c, adapter: a } = inside[port];

@@ -354,3 +354,18 @@ it("one adapter for two ports: the lamp says so, it is drawn on both; taken off 
   fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс" }));
   await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ without_port_adapter: [1] }));
 });
+
+it("one adapter for two ports: only its number is known — dashes with the reason; the card, once the server sends it, is shown", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, calibration: { valid: false } as never, stand: PORT_CHOICE.single as never }));
+  const { unmount } = render(<VnaBench canEdit />);
+  await lamp("Не хватает перехода");
+  expect(screen.getAllByTitle("Сервер прислал только номер перехода")).toHaveLength(6);
+  unmount();
+  const card = { name: "Переход ADP1A-35M-35F", article: "ADP1A-35M-35F", serial_number: "A6", grn: "", text: "3,5 мм розетка – 3,5 мм вилка" };
+  read.mockResolvedValue(state({ session: null, calibration: { valid: false } as never, stand: { ...PORT_CHOICE.single, ports: PORT_CHOICE.single.ports.map((one) => ({ ...one, port_adapter: { ...one.port_adapter, ...card } })) } as never }));
+  render(<VnaBench canEdit />);
+  await lamp("Не хватает перехода");
+  expect(screen.queryByTitle("Сервер прислал только номер перехода")).not.toBeInTheDocument();
+  expect(screen.getAllByText("A6")).toHaveLength(2);
+  expect(screen.getAllByText("ADP1A-35M-35F")).toHaveLength(2);
+});
