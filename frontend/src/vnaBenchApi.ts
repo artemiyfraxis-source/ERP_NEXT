@@ -371,6 +371,10 @@ export interface VnaBenchSession {
 
 export interface VnaBenchCablePart extends VnaBenchIdent { number: string; name: string; text: string }
 export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; adapter: VnaBenchCablePart | null }
+/** Скелет стенда (`state.stand`): по порту его кабели и постоянные переходы, что стоят внутри калибровки. «card» — по карточке
+ *  ВАЦ, пока сеанса нет; «session» — как в открытом сеансе. Старый ответ сервера ключа не присылает. */
+export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[] }
+export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[] }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
    1 МГц; меры «вилка» — через оснастку розетка–розетка, снятую на той же калибровке. Сервер хранит снятое в сеансе,
@@ -438,6 +442,7 @@ export interface VnaBenchState {
   due: VnaBenchDue[];
   session: VnaBenchSession | null;
   restore_fence?: VnaRestoreFence | null;
+  stand?: VnaBenchStand | null;
 }
 
 /** Тело «Открыть сеанс»: без `assembly` — сетка «ОТК — переход» (СИ и проверки); с ним — полоса ЭТК задания. */
