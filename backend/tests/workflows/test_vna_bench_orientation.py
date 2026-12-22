@@ -26,7 +26,7 @@ from tests.workflows import test_kit_characterization_bench as kit
 from tests.workflows.test_kit_characterization_bench import env as kit_env  # noqa: F401
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, env,  # noqa: F401
                                                 env as bench_env, port, post, session_path, state, straight)
-from tests.workflows.test_vna_bench_api_more import _kb_session, _real_plan_setup, _thru_file
+from tests.workflows.test_vna_bench_api_more import _kb_session, _real_plan_setup, _stand_card, _thru_file
 from tests.workflows.test_vna_bench_chain_token import press, shown
 from tests.workflows.test_vna_bench_stand import _declare_raw
 from tests.workflows.test_vna_fixture_chain import card, content_of, dut_network, embed, profile_points
@@ -286,6 +286,26 @@ def test_the_stand_says_the_side_of_a_like_ended_link(env):  # noqa: F811
     links = declare(env, 1, (like, True), (unlike, False))["stand"]["links"][0]["links"]
     assert [(one["reversed"], one["side_to_port"]) for one in links] == [(True, 2), (False, None)]
     assert declare(env, 1, (like, None))["stand"]["links"][0]["links"][0]["side_to_port"] == 1
+
+
+def test_a_turn_in_place_is_a_new_putting_on(env):  # noqa: F811
+    """«Стоит с» tells whether an adapter was on before a pair's last sweep: turned, it was taken off and put on again. A flag of
+    an adapter that has one way to stand is no turn."""
+    calibrate(env)
+    like, series, unlike = (_stand_card(env, number, "Переход", RfDetails(ends, "adapter", True, "Паспорт")) for number, ends in (
+        ("СИ.061", (port(), port())), ("СИ.062", (port(male=False), port("SMA", male=False))), ("СИ.063", (port(), port(male=False)))))
+
+    def stands_since(adapter, *turns):
+        declare(env, 1)
+        found = []
+        for turned in turns:
+            env["clock"].now += timedelta(minutes=1)
+            link, = declare(env, 1, (adapter, turned))["stand"]["links"][0]["links"]
+            found.append((link["reversed"], link["set_at"]))
+        return found
+    for adapter, turns_it in ((like, True), (series, True), (unlike, False)):
+        first, same, turned, back = stands_since(adapter, False, False, True, False)
+        assert same == first and (turned[1] > same[1]) == turns_it == (back[1] > turned[1]), (adapter, first, turned)
 
 
 def test_an_undeclared_adapter_stands_as_the_own_assembly_always_took_it(env, monkeypatch):  # noqa: F811

@@ -401,12 +401,11 @@ def _symmetric(adapter: Adapter) -> bool:
 
 
 def declared_orientation(uow, snapshot: dict) -> dict[str, bool]:
-    """{instrument_id: reversed} of the declared links that only the declaration can orient (`_symmetric`): which of its two like
-    ends is toward the port — and so which one the ledger counts (10.7). The plan of a КБ or an own assembly cannot know it."""
-    declared = {one.instrument_id: one.reversed for links in selectable_links(snapshot).values() for one in links}
-    registry = RfRepository(uow.session)
-    faces = {i: [face_of(p) for p in registry.get(UUID(i)).interfaces] for i in declared}
-    return {i: turned for i, turned in declared.items() if len(faces[i]) == 2 and faces[i][0] == faces[i][1]}
+    """{instrument_id: reversed} of `declared_turns` for the ledger (10.7): which of its two like ends is toward the port, and so
+    which one is counted. The chain of an item says the same since it is corrected by the declared side."""
+    if not any(selectable_links(snapshot).values()):
+        return {}
+    return {card_id: turned for (_port, card_id), turned in declared_turns(snapshot, RfRepository(uow.session).list()).items()}
 
 
 def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, today: date,
@@ -646,9 +645,16 @@ def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
 
 # ---- the operator declares a port (`POST …/stand`) -------------------------------------------------------------------
 
+def _turns_in_place(rf: RfDetails) -> bool:
+    """The adapter can stand in the same place either way: both its ends take the same mate (3,5 мм and SMA розетка too).
+    Any other one has a single way to stand, whatever its flag says."""
+    ends = [(mating_key(p.series), p.body) for p in rf.interfaces]
+    return len(ends) == 2 and ends[0] == ends[1]
+
+
 def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | None, now: datetime) -> dict:
     """The new `snapshot["stand"]`: `links` (each {instrument_id, reversed, source}) on `port`, confirmed now — a link
-    standing where it stood keeps its «стоит с»; `mode` when given. ValueError with every reason refused (unknown card,
+    standing where it stood keeps its «стоит с», one turned there was taken off and put on again; `mode` when given. ValueError with every reason refused (unknown card,
     not an adapter, a permanent port adapter, SMA розетка – розетка, «Не используется», over MAX_LINKS, twice, both
     ports) for the declared port only — a stale link on the other port does not block it."""
     if port is None and mode is None:
@@ -662,11 +668,13 @@ def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | No
     ports = dict(current["ports"])
     if port is not None:
         before = {(k, one.instrument_id): one for k, one in enumerate(ports.get(port, ()))}
-        new = []
+        new, registry = [], RfRepository(uow.session)
         for index, raw in enumerate(links):
-            key = str(raw["instrument_id"])
+            key, turned = str(raw["instrument_id"]), bool(raw.get("reversed", False))
             old = before.get((index, key))
-            new.append(Link(instrument_id=key, reversed=bool(raw.get("reversed", False)),
+            if old is not None and old.reversed != turned and _turns_in_place(registry.get(UUID(key))):
+                old = None
+            new.append(Link(instrument_id=key, reversed=turned,
                             set_at=old.set_at if old is not None and old.set_at else now,
                             source=raw.get("source") or "picked", confirmed=True))
         ports[port] = tuple(new)
