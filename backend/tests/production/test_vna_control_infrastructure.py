@@ -28,8 +28,8 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.mating_infrastructure import MatingRepository
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_REFERENCE, VnaCheckRepository,
-                                                             VnaCheckRow)
+from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_REFERENCE, VnaCheckAnnulmentRow,
+                                                             VnaCheckRepository, VnaCheckRow)
 from app.modules.production.vna_checks import ControlStandard
 from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
                                                                VnaControlUseRow, VnaReferenceCurveRow)
@@ -143,6 +143,16 @@ class Stand:
 
     def check(self, kind: str, **changes) -> UUID:
         return self.add(self.check_row(kind, **changes))
+
+    def annul(self, check: UUID, reason: str = "мера была грязной") -> None:
+        failed = self.session.get(VnaCheckRow, check)
+        self.session.add(VnaCheckAnnulmentRow(check_id=check, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=NOW,
+                                              annulled_by=self.actor.id, annulled_by_name=self.actor.name, reason=reason))
+        self.session.flush()
+
+    def stops(self, vna: UUID | None = None) -> list[str]:
+        """The kinds of checks that stop the measurements of the VNA now, as `_gates` of the bench asks it."""
+        return [item["kind"] for item in self.journal.due(vna or self.vna, NOW) if item["status"] == "failed"]
 
     def file(self, card: UUID | None = None, content: bytes = b"# HZ S RI R 50\n") -> UUID:
         return self.add(ProductionInstrumentFileRow(
@@ -382,6 +392,50 @@ def test_the_journal_takes_a_weekly_row_only_with_the_curve_in_force_of_its_vna(
         "control_standard": "ok", "kit_standards": "ok"}
 
 
+def test_an_annulled_failure_no_longer_stops_the_vna_and_the_check_before_it_speaks_again(stand):
+    passed_at = NOW - timedelta(days=20)
+    stand.check("kit_standards", at=passed_at)
+    first = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=2))
+    second = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=1))
+    stand.annul(second)
+    assert stand.stops() == ["kit_standards"]   # the failure before it stands: each is decided on its own
+    stand.annul(first)
+    weekly, monthly = stand.journal.due(stand.vna, NOW)
+    assert (monthly["status"], monthly["last_passed"], monthly["last_at"]) == ("ok", True, passed_at)
+    assert monthly["due_at"] == datetime(2027, 1, 2, 12, tzinfo=UTC)   # the date of the next one did not move
+    assert weekly["status"] == "never" and stand.stops() == []
+    assert stand.count(VnaCheckRow, VnaCheckRow.kind == "kit_standards") == 3   # nothing left the journal
+    later = stand.check("kit_standards", passed=False)
+    assert stand.stops() == ["kit_standards"]   # an annulment is of one check, not of the next
+    stand.annul(later)
+    assert stand.stops() == []
+
+
+def test_an_annulled_failure_with_nothing_before_it_only_warns_and_stays_with_its_vna(stand):
+    second = stand.card("СИ.001", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
+    stand.annul(stand.check("kit_standards", passed=False))
+    stand.check("kit_standards", passed=False, vna=second)
+    assert [item["status"] for item in stand.journal.due(stand.vna, NOW)] == ["never", "never"]
+    assert stand.stops(second) == ["kit_standards"]
+
+
+def test_an_annulment_lifts_the_stop_but_proves_nothing_for_a_new_curve(stand):
+    """A curve rests on a passed check made after the failure: else a drifted VNA would become its own reference."""
+    stand.check("kit_standards", at=NOW - timedelta(days=3))
+    standard = stand.appoint()
+    curve = stand.take(standard)
+    weekly = stand.check("control_standard", passed=False, at=NOW - timedelta(days=2), reference_id=curve.id)
+    stand.annul(weekly)
+    with pytest.raises(ProductionValidationError, match="снять нельзя: после непройденной еженедельной проверки"):
+        stand.take(standard, reason="проверка")
+    stand.annul(stand.check("kit_standards", passed=False, at=NOW - timedelta(days=1)))
+    assert stand.stops() == []
+    with pytest.raises(ProductionValidationError, match="6650F27 не пройдена"):
+        stand.take(standard, reason="проверка")
+    stand.check("kit_standards")
+    assert stand.take(standard, reason="проверка").in_force
+
+
 # First in every child interpreter of these tests. Importing SQLAlchemy asks Windows (WMI) for the processor, and on a PC
 # short of memory the child dies of it (0x8007000E in `platform._wmi_query`, exit code 0xC000070A). Without `_wmi` Python
 # reads the name from the environment, as it does on Linux.
@@ -391,7 +445,7 @@ import importlib
 module = importlib.import_module("app.modules.production." + sys.argv[1])
 from app.shared.persistence import Base
 for name in ("production_vna_control_standards", "production_vna_control_uses", "production_vna_reference_curves",
-             "production_vna_checks"):
+             "production_vna_checks", "production_vna_check_annulments"):
     print(name, *sorted({key.column.table.name for key in Base.metadata.tables[name].foreign_keys}))
 """
 
@@ -403,12 +457,13 @@ def test_either_module_alone_knows_every_table_its_keys_point_at(module):
     done = subprocess.run([sys.executable, "-c", PROBE, module], cwd=Path(__file__).parents[2], capture_output=True,
                           text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
-    assert done.stdout.split("\n")[:4] == [
+    assert done.stdout.split("\n")[:5] == [
         "production_vna_control_standards identity_users production_instruments production_vna_control_uses",
         "production_vna_control_uses identity_users production_vna_control_standards",
         "production_vna_reference_curves identity_users production_instrument_files production_instruments "
         "production_vna_checks production_vna_control_standards production_vna_sessions",
-        "production_vna_checks production_instruments production_vna_reference_curves"]
+        "production_vna_checks production_instruments production_vna_reference_curves",
+        "production_vna_check_annulments identity_users production_vna_checks"]
 
 
 @pytest.fixture()

@@ -17,7 +17,11 @@
   Действующая кривая бывает только у действующего назначения: `in_force` — TRUE, пока строка действует, и NULL после
   закрытия; ключ (назначение, `in_force`) с NULL не проверяется, поэтому история остаётся. Расхождение двух подключений —
   не больше предела; разъём и карточка на каждом порту записаны.
-- Все три таблицы — записи, их не переписывают (триггеры, как в 0218 и 0220). Строки истории не меняются и не удаляются.
+- `production_vna_check_annulments` — аннулированная проверка: непройденная еженедельная или ежемесячная, которая больше не
+  останавливает замеры ВАЦ; кто, когда и почему так решил. Сама проверка остаётся в журнале без изменений. На проверку —
+  одна строка (первичный ключ). Пройденную проверку, проверку другого ВАЦ и другого вида не пускает составной ключ: вид и
+  «не пройдена» — столбцы под CHECK. Кому можно аннулировать (суперадминистратору), спрашивает команда, а не база.
+- Все четыре таблицы — записи, их не переписывают (триггеры, как в 0218 и 0220). Строки истории не меняются и не удаляются.
   Назначение и кривую можно только закрыть, один раз; закрытую строку не меняют и не открывают снова. Применение
   меняется только вместе со следующей версией — вернуться к прежней нельзя, — и строка истории не появляется раньше этой
   смены. Пересборка этих таблиц в SQLite (batch_alter_table) триггеры теряет: их нужно создать заново, а
@@ -33,8 +37,8 @@
 старых строк — и следующая её пересборка (batch_alter_table с recreate) должна идти с `PRAGMA ignore_check_constraints =
 ON`, как здесь. Столбец `production_instrument_files.is_reference` остаётся.
 
-DESTRUCTIVE = False. Откат отказывает, пока есть назначения, кривые или замеры контрольного перехода, которых прежние
-правила не допускают: это записи о точности измерений (СТО п. 15.4).
+DESTRUCTIVE = False. Откат отказывает, пока есть назначения, кривые, аннулированные проверки или замеры контрольного
+перехода, которых прежние правила не допускают: это записи о точности измерений (СТО п. 15.4).
 """
 
 from alembic import op
@@ -46,8 +50,8 @@ branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
 
-STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
-                           "production_vna_reference_curves")
+STANDARDS, USES, CURVES, ANNULMENTS = ("production_vna_control_standards", "production_vna_control_uses",
+                                       "production_vna_reference_curves", "production_vna_check_annulments")
 JOURNAL, ITEMS = "production_vna_checks", "production_vna_bench_items"
 INSTRUMENTS, FILES, SESSIONS, USERS = ("production_instruments", "production_instrument_files", "production_vna_sessions",
                                        "identity_users")
@@ -88,6 +92,10 @@ CURVE_CHECKS = {
                                           "superseded_at IS NOT NULL AND superseded_by IS NOT NULL AND "
                                           "superseded_by_name IS NOT NULL AND length(trim(superseded_by_name)) > 0)",
 }
+ANNULMENT_CHECKS = {
+    "ck_vna_check_annulments_check": "kind IN ('control_standard','kit_standards') AND check_passed = FALSE",
+    "ck_vna_check_annulments_annulled": "length(trim(annulled_by_name)) > 0 AND length(trim(reason)) > 0",
+}
 IN_FORCE = (("uq_vna_control_standards_vna_active", STANDARDS, "vna_id", "retired_at IS NULL"),
             ("uq_vna_control_standards_adapter_active", STANDARDS, "adapter_id", "retired_at IS NULL"),
             ("uq_vna_reference_curves_active", CURVES, "standard_id", "superseded_at IS NULL"))
@@ -106,6 +114,7 @@ USE_AHEAD = "Запись о применении контрольного пе�
 STANDARD_KEPT = ("Назначение контрольного перехода не переписывают: его только закрывают, а применение меняют следующей "
                  "версией (0270)")
 CURVE_KEPT = "Эталонную кривую не переписывают и не удаляют — её заменяют новой (0270)"
+ANNULMENT_KEPT = "Запись об аннулированной проверке ВАЦ не меняется и не удаляется (0270)"
 # The rules of 0205 / 0223, word for word: the downgrade puts back exactly what they made.
 OLD_ITEM_CHECKS = {
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
@@ -167,6 +176,8 @@ def _keep_the_records() -> None:
            "(NEW.version = OLD.version AND NEW.stand_use <> OLD.stand_use)")
     _guard(CURVES, "UPDATE", CURVE_KEPT, closed, *(f"NEW.{name} {differs} OLD.{name}" for name in TAKEN))
     _guard(CURVES, "DELETE", CURVE_KEPT)
+    _guard(ANNULMENTS, "UPDATE", ANNULMENT_KEPT)
+    _guard(ANNULMENTS, "DELETE", ANNULMENT_KEPT)
 
 
 def upgrade() -> None:
@@ -251,6 +262,20 @@ def upgrade() -> None:
                      ["instrument_id", "id", "kind", "passed"]) for check in ("kit_check", "calibration_check")),
         sa.UniqueConstraint("id", "vna_id", name="uq_vna_reference_curves_owner"),
     )
+    op.create_table(
+        ANNULMENTS,
+        sa.Column("check_id", sa.Uuid(), primary_key=True),
+        sa.Column("instrument_id", sa.Uuid(), nullable=False),
+        sa.Column("kind", sa.String(20), nullable=False),
+        sa.Column("check_passed", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("annulled_at", sa.DateTime(timezone=True), nullable=False),
+        _key("annulled_by", USERS),
+        sa.Column("annulled_by_name", sa.String(255), nullable=False),
+        sa.Column("reason", sa.String(500), nullable=False),
+        *_rules(ANNULMENT_CHECKS),
+        _composite("fk_vna_check_annulments_check", ["instrument_id", "check_id", "kind", "check_passed"], JOURNAL,
+                   ["instrument_id", "id", "kind", "passed"]),
+    )
     for name, table, column, where in IN_FORCE:
         op.create_index(name, table, [column], unique=True, sqlite_where=sa.text(where), postgresql_where=sa.text(where))
     _keep_the_records()
@@ -278,14 +303,16 @@ def downgrade() -> None:
     kept = {what: count for what, query in (
         ("назначений", f"SELECT count(*) FROM {STANDARDS}"),
         ("эталонных кривых", f"SELECT count(*) FROM {CURVES}"),
+        ("аннулированных проверок", f"SELECT count(*) FROM {ANNULMENTS}"),
         ("замеров контрольного перехода с повтором или файлом",
          f"SELECT count(*) FROM {ITEMS} WHERE kind = 'control_standard' AND (connection_no > 1 OR recorded_file_id IS NOT NULL)"),
     ) if (count := bind.execute(sa.text(query)).scalar_one())}
     if kept:
-        raise RuntimeError("0270 откат: есть записи о контрольном переходе ВАЦ ("
+        raise RuntimeError("0270 откат: есть записи о проверках ВАЦ ("
                            + ", ".join(f"{what} {count}" for what, count in kept.items())
                            + ") — это записи о точности измерений (СТО ФРАК-002-2026, п. 15.4), откат их потерял бы")
     _item_checks(OLD_ITEM_CHECKS)
+    op.drop_table(ANNULMENTS)
     with op.batch_alter_table(JOURNAL) as batch:
         batch.drop_constraint(REFERENCE_CHECK, type_="check")
         batch.drop_constraint(REFERENCE_FK, type_="foreignkey")

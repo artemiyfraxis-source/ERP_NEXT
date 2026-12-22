@@ -2,11 +2,11 @@
 
 The migration keeps every row; the database refuses a second control adapter, an appointment to anything but a VNA, a
 foreign curve, a curve without this VNA's passed kit check or without an appointment in force, a change of use nobody
-explained and a record rewritten afterwards — one case per rule, on plain rows of the tables exactly as the migration made
+explained, a passed check annulled and a record rewritten afterwards — one case per rule, on plain rows of the tables exactly as the migration made
 them (reflected, so a later migration cannot break these tests). Every case runs in a transaction that is rolled back."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import shutil
@@ -28,15 +28,15 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.db_integrity import take_snapshot
 from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
-from tests.production.test_vna_control_infrastructure import NO_WMI, Stand
+from tests.production.test_vna_control_infrastructure import NO_WMI, NOW, Stand
 
 REVISION = "0270_vna_control_standard"
-STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
-                           "production_vna_reference_curves")
+STANDARDS, USES, CURVES, ANNULMENTS = ("production_vna_control_standards", "production_vna_control_uses",
+                                       "production_vna_reference_curves", "production_vna_check_annulments")
 JOURNAL, ITEMS, FILES, SESSIONS = ("production_vna_checks", "production_vna_bench_items", "production_instrument_files",
                                    "production_vna_sessions")
 CARDS = "production_instruments"
-NEW, TOUCHED = (STANDARDS, USES, CURVES), (JOURNAL, ITEMS, SESSIONS, CARDS)
+NEW, TOUCHED = (STANDARDS, USES, CURVES, ANNULMENTS), (JOURNAL, ITEMS, SESSIONS, CARDS)
 USE_KEY = "fk_vna_control_standards_use"   # checked at COMMIT: the appointment and its history point at each other
 AT = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
 RETIRED = dict(retired_at=AT, retired_by="@user", retired_by_name="Контролёр", retired_reason="куплен второй переход",
@@ -45,7 +45,8 @@ SUPERSEDED = dict(superseded_at=AT, superseded_by="@user", superseded_by_name="�
 # The columns a row may still change: it is closed, or its use moves on.
 MOVING = {STANDARDS: {*RETIRED, "version", "stand_use"}, CURVES: {*SUPERSEDED}}
 KEPT = {STANDARDS: "Назначение контрольного перехода не переписывают", USES: "История применения контрольного перехода не меняется",
-        CURVES: "Эталонную кривую не переписывают и не удаляют"}
+        CURVES: "Эталонную кривую не переписывают и не удаляют",
+        ANNULMENTS: "Запись об аннулированной проверке ВАЦ не меняется и не удаляется"}
 OTHER = {bool: False, float: 0.5, str: "иначе", datetime: datetime(2026, 12, 23, tzinfo=timezone.utc)}
 # What each kind of journal row must hold; the verdict follows the numbers (0195, 0221).
 PASSED = {"session": {}, "kit_standards": dict(standard_inventory="СИ.003", kit_ratio=0.5),
@@ -142,6 +143,12 @@ class Bench:
                                  set_by_name="Контролёр", reason="куплен второй переход"), **changes})
         connection.execute(self.tables[USES].insert(), [row])
 
+    def annulment(self, connection, **changes):
+        """Of the failed monthly check; that it is a failed one comes from the database."""
+        row = self.named({**dict(check_id="@kit_failed", instrument_id="@vna", kind="kit_standards", annulled_at=AT,
+                                 annulled_by="@user", annulled_by_name="Руководитель", reason="мера была грязной"), **changes})
+        connection.execute(self.tables[ANNULMENTS].insert(), [row])
+
     def curve(self, connection, **changes):
         """A valid curve of `@standard`: its constant columns come from the database."""
         return self.insert(connection, CURVES, **{**dict(
@@ -199,16 +206,17 @@ class Bench:
     @contextmanager
     def records_open(self, connection):
         """For the clean-up after a committed case: nothing else may delete these records."""
+        kept = (USES, CURVES, ANNULMENTS)
         if self.postgresql:
-            for table in (USES, CURVES):
+            for table in kept:
                 connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
             yield
             self.commit(connection)   # no ALTER TABLE over keys still waiting for COMMIT
-            for table in (USES, CURVES):
+            for table in kept:
                 connection.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
             return
-        triggers = connection.exec_driver_sql("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
-                                              f"AND tbl_name IN ('{USES}', '{CURVES}')").all()
+        triggers = connection.exec_driver_sql(
+            f"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN {kept}").all()
         for name, _sql in triggers:
             connection.exec_driver_sql(f"DROP TRIGGER {name}")
         yield
@@ -239,7 +247,8 @@ class Bench:
 IN_FORCE = {"uq_vna_control_standards_vna_active": f"{STANDARDS}.vna_id",
             "uq_vna_control_standards_adapter_active": f"{STANDARDS}.adapter_id",
             "uq_vna_reference_curves_active": f"{CURVES}.standard_id"}
-SQLITE_UNIQUE = {**IN_FORCE, f"{USES}_pkey": f"{USES}.standard_id, {USES}.version"}
+SQLITE_UNIQUE = {**IN_FORCE, f"{USES}_pkey": f"{USES}.standard_id, {USES}.version",
+                 f"{ANNULMENTS}_pkey": f"{ANNULMENTS}.check_id"}
 
 
 @contextmanager
@@ -582,6 +591,50 @@ def test_what_a_curve_rests_on_cannot_be_taken_away(bench):
                 connection.execute(statement)
 
 
+def test_a_failed_weekly_or_monthly_check_is_annulled_once(bench):
+    with bench.attempt() as connection:
+        bench.annulment(connection)
+        bench.annulment(connection, check_id="@weekly_failed", kind="control_standard")   # a row older than 0270 too
+        assert connection.execute(select(bench.tables[ANNULMENTS].c.check_passed)).scalars().all() == [False, False]
+        with bench.refused(f"{ANNULMENTS}_pkey"):
+            bench.annulment(connection, reason="ещё раз")
+
+
+@pytest.mark.parametrize(("constraint", "changes"), [
+    ("fk_vna_check_annulments_check", dict(check_id="@kit")),                              # a passed check
+    ("ck_vna_check_annulments_check", dict(check_id="@kit", check_passed=True)),           # and said to be one
+    ("ck_vna_check_annulments_check", dict(check_id="@calibration_failed", kind="session")),   # stops nothing: no need
+    ("fk_vna_check_annulments_check", dict(kind="control_standard")),                      # another kind than the check's own
+    ("fk_vna_check_annulments_check", dict(instrument_id="@vna2")),                        # another VNA
+    ("fk_vna_check_annulments_check", dict(check_id="@nobody")),
+    ("ck_vna_check_annulments_annulled", dict(reason=" ")),
+    ("ck_vna_check_annulments_annulled", dict(annulled_by_name="")),
+    (f"{ANNULMENTS}_annulled_by_fkey", dict(annulled_by="@nobody")),
+])
+def test_an_annulment_that_breaks_a_rule_is_refused(bench, constraint, changes):
+    with bench.attempt() as connection, bench.refused(constraint):
+        bench.annulment(connection, **changes)
+
+
+def test_an_annulment_is_never_rewritten_or_deleted(bench):
+    rows = bench.tables[ANNULMENTS]
+    for statement in (*(rows.update().values({column.name: bench.another(column)}) for column in rows.columns), rows.delete()):
+        with bench.attempt() as connection:
+            bench.annulment(connection)
+            with bench.rewritten(ANNULMENTS):
+                connection.execute(statement)
+
+
+def test_an_annulled_check_stays_in_the_journal_as_the_failed_one_it_was(bench):
+    journal = bench.tables[JOURNAL]
+    failed = journal.c.id == bench.ids["kit_failed"]
+    for statement in (journal.update().where(failed).values(passed=True, kit_ratio=0.5), journal.delete().where(failed)):
+        with bench.attempt() as connection:
+            bench.annulment(connection)
+            with bench.refused("fk_vna_check_annulments_check"):
+                connection.execute(statement)
+
+
 def test_a_control_adapter_is_connected_three_times_and_recorded_to_its_card(bench):
     group = bench.new()
     with bench.attempt() as connection:
@@ -616,7 +669,7 @@ def test_only_the_rule_about_older_weekly_rows_is_left_unvalidated(bench):
                           "uq_vna_reference_curves_active": "(superseded_at IS NULL)"}
 
 
-@pytest.mark.parametrize("what", ["appointment", "curve", "repeat", "file"])
+@pytest.mark.parametrize("what", ["appointment", "curve", "repeat", "file", "annulment"])
 def test_the_downgrade_refuses_to_lose_records(bench, what):
     with bench.engine.begin() as connection:
         made = []
@@ -629,13 +682,16 @@ def test_the_downgrade_refuses_to_lose_records(bench, what):
             made.append((ITEMS, bench.item(connection, connection_no=2)))
         if what == "file":
             made.append((ITEMS, bench.item(connection, recorded_file_id="@other_file", recorded_at=AT)))
+        if what == "annulment":
+            bench.annulment(connection)
     try:
         with pytest.raises(RuntimeError, match="0270 откат: .* откат их потерял бы"):
             command.downgrade(_config(bench.url), bench.parent)
         assert inspect(bench.engine).has_table(CURVES)
     finally:
         with bench.engine.begin() as connection, bench.records_open(connection):
-            connection.execute(bench.tables[USES].delete())
+            for table in (USES, ANNULMENTS):
+                connection.execute(bench.tables[table].delete())
             for table, key in made:
                 connection.execute(bench.tables[table].delete().where(bench.tables[table].c.id == key))
 
@@ -682,6 +738,8 @@ def test_every_step_of_the_repository_passes_the_guards(bench):
         stand.appoint(stand.spare, reason="переход упал", current=(standard.id, standard.version))
         assert [use for _version, use, _who, _why in stand.uses(standard)] == ["shared", "control_only", "shared"]
         assert (standard.in_force, first.in_force, second.in_force) == (None, None, None)
+        stand.annul(stand.check("kit_standards", passed=False, at=NOW + timedelta(hours=1)))
+        assert stand.stops() == []
         if bench.postgresql:
             session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))   # what COMMIT checks
         else:
