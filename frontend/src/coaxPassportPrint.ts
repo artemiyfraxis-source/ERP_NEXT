@@ -214,7 +214,9 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
  *  годного замера это неправда (владелец): решает сервер (`passport_available`), слова — его. */
 export function passportRefusal(passport: CableAssemblyPassport): string {
   if (passport.passport_available !== false) return "";
-  return passport.etk_unread || passport.withheld || passport.archived?.reason || "Паспорт не выдаётся: ОТК ещё не приняло изделие";
+  // У паспорта на партию `withheld` — список номеров, а не слова: берём только текст.
+  const said = [passport.etk_unread, passport.refused, passport.withheld, passport.archived?.reason].find((text) => typeof text === "string" && text.trim() !== "");
+  return typeof said === "string" ? said : "Паспорт не выдаётся: ОТК ещё не приняло изделие или нет действующего годного замера";
 }
 
 /** Один вход печати листа для всех кнопок «Паспорт»: отказ — исключением, его показывает экран кнопки. */

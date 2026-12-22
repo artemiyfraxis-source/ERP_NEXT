@@ -200,7 +200,9 @@ it("prints nothing when the server does not issue the passport, and says why in 
   const refused = (over: Partial<CableAssemblyPassport>) => passport([check], { passport_available: false, ...over });
   expect(passportRefusal(refused({ withheld: "нужен новый замер после доработки" }))).toBe("нужен новый замер после доработки");
   expect(passportRefusal(refused({ archived: { reason: "Паспорт не выдаётся: изделие не принято ОТК" } }))).toBe("Паспорт не выдаётся: изделие не принято ОТК");
-  expect(passportRefusal(refused({}))).toBe("Паспорт не выдаётся: ОТК ещё не приняло изделие");
+  const plain = "Паспорт не выдаётся: ОТК ещё не приняло изделие или нет действующего годного замера";
+  expect(passportRefusal(refused({}))).toBe(plain);
+  expect(passportRefusal(refused({ withheld: [], archived: null }))).toBe(plain);   // паспорт на партию: список, не слова
   const frames = document.querySelectorAll("iframe").length;
   expect(() => printCoaxPassport(refused({ withheld: "нужен новый замер после доработки" }))).toThrow("нужен новый замер после доработки");
   expect(document.querySelectorAll("iframe")).toHaveLength(frames);

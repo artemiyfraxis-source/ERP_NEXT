@@ -1850,7 +1850,8 @@ export interface CableAssemblyPassport {
   passport_available?: boolean;
   /** Почему не выдаётся: ЭТК не прочитана, нет годного замера; `archived.reason` — у изделия с выданным раньше паспортом. */
   etk_unread?: string;
-  withheld?: string | null;
+  withheld?: string | unknown[] | null;
+  refused?: unknown;
   archived?: { reason?: string } | null;
   /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
   public_url?: string;
