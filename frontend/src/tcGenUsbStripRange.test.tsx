@@ -1,0 +1,154 @@
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NumInput, numberInputError } from "./GenControls";
+import { TcGenerator } from "./TcGenerator";
+import type { KitsetBom, ProjectTechcard } from "./api";
+import { autoConfig } from "./tcGenBatch";
+import { initState, makeGen, numberRange_, updateEndpoint, updateWire, USB_CORE_STRIP_, type Comp, type Endpoint, type GenData, type GenState } from "./tcGenLogic";
+import { toCheck } from "./test/pressBuild";
+
+/*
+ * Зачистка жил USB под пайку — «3–4 мм» (владелец 26.10): генератор ставит её сам, а проверка чисел 08.12 её же не принимала — новая
+ * карта USB-кабеля не сохранялась вовсе. Диапазон принимает только это поле; у всех остальных чисел формы всё как было.
+ */
+type Row = Record<string, unknown>;
+const WAS = (text: string) => `«${text}» — не число: введите число, например 150,5`;
+const parts: Comp[] = [
+  { id: "kit-0", type: "Кабель", name: "Кабель USB 4x0,1", art: "Кабель USB 4x0,1", qty: 0.2 },
+  { id: "kit-1", type: "Соед", name: "USB-AM", art: "USB-AM", qty: 1 },
+  { id: "kit-2", type: "Соед", name: "USB-AF", art: "USB-AF", qty: 1 },
+];
+const TEMPLATES = ["CUT_COAX+2strip", "STRIP_CABLE_usb_2.0", "SDR_USB_A_2.0"].map((code) => ({ id: code, title: `${code} | ${code}`, category: "Пайка" }));
+const data = (components: Comp[] = parts, name = "Кабель USB 180мм"): GenData => ({ components, assemblyInfo: { "Индекс": "КБ1", "Наименование": name, "Кол-во": "10" },
+  templates: TEMPLATES, ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [] });
+const D = data();
+const strips = (config: Row) => (config.ops as Row[]).filter((op) => op.type === "stripCable").map((op) => op.strip);
+const with_ = (S: GenState, patch: Partial<Endpoint>, at = 0) => updateEndpoint(D, S, S.endpoints[at].id, patch);
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
+
+describe("the rule", () => {
+  it.each([["3–4", "3–4"], ["3-4", "3–4"], ["3 – 4", "3–4"], [" 3 - 4 ", "3–4"], ["2,5—3", "2,5–3"]])("«%s» is a range, written «%s»", (typed, written) => {
+    expect(numberInputError(typed, { range: true })).toBe("");
+    expect(numberRange_(typed)).toBe(written);
+  });
+
+  it.each(["4–3", "3–", "a–b", "–4", "3–3", "3–4–5"])("«%s» is refused: a range is expected", (typed) => {
+    expect(numberInputError(typed, { range: true })).toBe(`«${typed}» — ожидается число или диапазон от меньшего к большему, например 3–4`);
+    expect(numberRange_(typed)).toBe("");
+  });
+
+  it("a number stays a number, a word is refused as before", () => {
+    for (const ok of ["", "5", "3,5", "3.5"]) expect(numberInputError(ok, { range: true })).toBe("");
+    expect(numberInputError("пять", { range: true })).toBe(WAS("пять"));
+  });
+
+  it("no other number accepts a range — the refusals are today's, word for word", () => {
+    for (const typed of ["3–4", "3-4"]) {
+      for (const rule of [{}, { length: true }, { min: 1 }, { max: 10 }]) expect(numberInputError(typed, rule)).toBe(WAS(typed));
+      expect(numberInputError(typed, { integer: true })).toBe(`«${typed}» — не число: введите целое число`);
+    }
+  });
+});
+
+describe("a USB card", () => {
+  it("a new one is built with the range the generator itself has put, form and batch alike", () => {
+    const S = initState(D);
+    expect(S.endpoints.map((ep) => ep.solderStrip)).toEqual([USB_CORE_STRIP_, USB_CORE_STRIP_]);
+    const check = makeGen(D, S).validate();
+    expect(check.error).toBe("");
+    expect(strips(check.cfg)).toEqual([{ a: true, lenA: "", b: false, lenB: "", coreA: "3–4" }, { a: false, lenA: "", b: true, lenB: "", coreB: "3–4" }]);
+    const batch = autoConfig(D);
+    expect(batch.error).toBe("");
+    expect(strips(batch.config!)).toEqual(strips(check.cfg));
+  });
+
+  it("however the range is typed, the card carries the seed's spelling", () => {
+    const S = initState(D), cfg = JSON.stringify(makeGen(D, S).buildConfig());
+    for (const typed of ["3-4", "3 – 4", " 3—4"]) {
+      const gen = makeGen(D, with_(S, { solderStrip: typed }));
+      expect(gen.validate().error).toBe("");
+      expect(JSON.stringify(gen.buildConfig())).toBe(cfg);
+    }
+    expect(strips(makeGen(D, with_(S, { solderStrip: "4" })).buildConfig())[0]).toMatchObject({ coreA: "4" });
+  });
+
+  it("a wrong range stops the save and names the field", () => {
+    for (const typed of ["4–3", "3–", "a–b"]) {
+      expect(makeGen(D, with_(initState(D), { solderStrip: typed })).validate()).toMatchObject({ field: "Зачистка А1",
+        error: `Поле «Зачистка А1»: «${typed}» — ожидается число или диапазон от меньшего к большему, например 3–4.` });
+    }
+  });
+
+  it("the other numbers of the same connector and cable refuse a range as before", () => {
+    const S = initState(D), refused = (state: GenState, field: string) => expect(makeGen(D, state).validate()).toMatchObject({ field, error: `Поле «${field}»: ${WAS("3–4")}.` });
+    refused(with_(S, { jacket: "3–4" }), "Разделка оболочки А1");
+    refused(with_(S, { solderAllow: "3–4" }), "Припуск на пайку А1");
+    refused(with_(S, { tutOff: false, tutLen: "3–4" }), "Длина ТУТ А1");
+    refused(with_(S, { shrinkOn: true, shrinkLen: "3–4" }), "Длина термоусадки поверх разъёма А1");
+    refused(updateWire(S, S.wires[0].idx, { jacket: "3–4" }), "Разделка кабеля 1");
+  });
+
+  it("another soldered connector and a crimped end keep one number: that length goes to the cutting machine", () => {
+    const wires = data([{ id: "w", type: "Провод", name: "НВ4 1,5 красный", art: "НВ4 1,5 красный", qty: 0.4 }, { id: "x", type: "Соед", name: "XT60", art: "XT60", qty: 2 }], "Кабель 150мм");
+    const xt = initState(wires);
+    expect(makeGen(wires, updateEndpoint(wires, xt, xt.endpoints[0].id, { solderStrip: "3–4" })).validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+    // тот же USB-разъём на одиночных проводах: жилы зачищает резка
+    const loose = data([{ id: "w", type: "Провод", name: "МГТФ 0,12", art: "МГТФ 0,12", qty: 0.4 }, parts[1]], "Кабель 150мм"), usb = initState(loose);
+    expect(makeGen(loose, updateEndpoint(loose, usb, usb.endpoints[0].id, { solderStrip: "3–4" })).validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+    const crimp = data([wires.components[0], { id: "t", type: "Терминал", name: "НВИ 1,5-4", art: "НВИ 1,5-4", qty: 1 }], "Кабель 150мм"), lug = initState(crimp);
+    expect(makeGen(crimp, updateEndpoint(crimp, lug, lug.endpoints[0].id, { otp: true, stripLen: "3–4" })).validate().error).toBe(`Поле «Зачистка А1»: ${WAS("3–4")}.`);
+  });
+});
+
+describe("the field", () => {
+  function Field({ range }: { range?: boolean }) {
+    const [text, setText] = useState("");
+    return <><NumInput unit="мм" range={range} aria-label="Зачистка А1" value={text} onChange={(event) => setText(event.target.value)} /><output data-testid="state">{text}</output></>;
+  }
+  const leave = (text: string) => { const input = screen.getByLabelText("Зачистка А1"); fireEvent.focus(input); fireEvent.change(input, { target: { value: text } }); fireEvent.blur(input); return input; };
+
+  it("a hyphen typed by hand becomes the seed's dash on leaving; a wrong range is red with the reason", () => {
+    render(<Field range />);
+    expect(screen.getByLabelText("Зачистка А1")).toHaveAttribute("inputmode", "text"); // на цифровой клавиатуре планшета тире нет
+    expect(leave("3-4")).toHaveValue("3–4");
+    expect(screen.getByTestId("state")).toHaveTextContent("3–4");
+    expect(leave("4–3")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent("ожидается число или диапазон");
+    expect(leave("1 000,5")).toHaveValue("1000,5");
+  });
+
+  it("a field without the rule refuses it as before and keeps its decimal keyboard", () => {
+    render(<Field />);
+    expect(leave("3-4")).toHaveAttribute("inputmode", "decimal");
+    expect(screen.getByRole("alert")).toHaveTextContent(WAS("3-4"));
+  });
+
+  it("in the generator: a new USB card opens without a red field and is saved with 3–4 мм", async () => {
+    const kit: KitsetBom = { project: "P-1", index: "КБ1", name: "Кабель USB 180мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
+      components: parts.map((c) => ({ id: c.id, type: c.type, name: c.name, art: c.art, kd: "", qty: Number(c.qty) })) };
+    const card = { id: "40000000-0000-0000-0000-000000000031", version: 1, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null, status: "Черновик",
+      revision: 0, manual_operation_keys: [], document: null, created_at: "2026-12-22T10:00:00+01:00", updated_at: "2026-12-22T10:00:00+01:00", issued_at: null } as unknown as ProjectTechcard;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      const body = path.split("?")[0] === "/api/techcards/templates" ? { metadata: null, items: TEMPLATES.map((t) => ({ ...t, code: t.id, name: "", steps: 1, tooling: 1 })) }
+        : path.includes("/generator-draft") ? { draft: null } : path.includes("/assembly/drafts") ? { items: [] } : path === "/api/references/coax-cards" ? { cards: [] } : { metadata: null, columns: [], records: [], items: [] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const onBuild = vi.fn().mockResolvedValue(true);
+    render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kit} />);
+    const field = await screen.findByLabelText("Зачистка А1");
+    expect(field).toHaveValue("3–4");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "3-4" } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue("3–4");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+    toCheck();
+    fireEvent.click(await screen.findByRole("button", { name: "Сохранить черновик ЭТК" }));
+    await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+    expect(strips(onBuild.mock.calls[0][0] as Row)[0]).toMatchObject({ coreA: "3–4" });
+  });
+});

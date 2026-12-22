@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { COAX_SHIELD_OPTIONS, numberInputProblem_, type NumberRule } from "./tcGenLogic";
+import { COAX_SHIELD_OPTIONS, numberInputProblem_, numberRange_, type NumberRule } from "./tcGenLogic";
 import "./genControls.css";
 
 /* Элементы формы генератора техкарт (владелец 04.10: «дизайн генератора топорный»): сегменты вместо радиокнопок
@@ -73,13 +73,15 @@ type NumInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value
   value: string | number | undefined; unit?: string; integer?: boolean; min?: number; max?: number;
   /** Длина реза (1 мм … 50 м; «1,000» — переспросить, 1 или 1000 мм). */
   length?: boolean;
+  /** Кроме числа поле принимает диапазон «3–4»; набранный с дефисом или пробелами приводится к этой записи при выходе из поля. */
+  range?: boolean;
 };
 
 /** Числовое поле генератора: текст с `inputMode` числа, «150,5» и «150.5» — 150,5, пробелы тысяч убираются при выходе из
  *  поля. Неверное число не подменяется догадкой: поле красное с подсказкой, «Создать» стоит (NumGuard). Пока поле в
  *  фокусе, в нём ровно то, что набрано (у полей с числом в форме — длина, кол-во — набранное «150,» не съедается). */
-export function NumInput({ value, unit, integer, min, max, length, onChange, onFocus, onBlur, className, ...props }: NumInputProps) {
-  const rule: NumberRule = { integer, min, max, length };
+export function NumInput({ value, unit, integer, min, max, length, range, onChange, onFocus, onBlur, className, ...props }: NumInputProps) {
+  const rule: NumberRule = { integer, min, max, length, range };
   const hintId = useId();
   const guard = useContext(NumGuard);
   const need = useContext(NumNeed);
@@ -103,7 +105,7 @@ export function NumInput({ value, unit, integer, min, max, length, onChange, onF
   const emit = (next: string) => onChange?.({ target: { value: next }, currentTarget: { value: next } } as unknown as ChangeEvent<HTMLInputElement>);
   const shown = !!error && (!focused || draft === focusText);
   const missing = !!need && need === label && !text.trim();
-  const input = <input {...props} ref={ref} type="text" inputMode={integer ? "numeric" : "decimal"} autoComplete="off" value={text}
+  const input = <input {...props} ref={ref} type="text" inputMode={integer ? "numeric" : range ? "text" : "decimal"} autoComplete="off" value={text}
     className={className} aria-invalid={shown || missing || props["aria-invalid"] || undefined} aria-describedby={shown ? hintId : props["aria-describedby"]}
     onFocus={(event) => { setFocused(true); setDraft(text); setFocusText(text); onFocus?.(event); }}
     onChange={(event) => { setDraft(event.target.value); onChange?.(event); }}
@@ -111,8 +113,9 @@ export function NumInput({ value, unit, integer, min, max, length, onChange, onF
       setFocused(false);
       const typed = draft ?? text;
       if (!numberInputError(typed, rule)) {
+        const tidy = range ? numberRange_(typed) : "";
         // «1 000,5» → «1000,5»: дальше по форме число читается без пробелов.
-        if (/\s/.test(typed.trim())) emit(typed.trim().replace(/[\s  ]/g, ""));
+        if (tidy) { if (tidy !== typed) emit(tidy); } else if (/\s/.test(typed.trim())) emit(typed.trim().replace(/[\s  ]/g, ""));
         setDraft(null);
       }
       onBlur?.(event);
