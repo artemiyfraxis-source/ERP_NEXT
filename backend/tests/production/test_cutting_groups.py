@@ -991,3 +991,58 @@ def test_equipment_rename_does_not_change_recipe_key():
     assert one is not None and two is not None, (why, why2)
     assert one.key == two.key and one.snapshot == two.snapshot
     assert one.tooling[0][0]["name"] != two.tooling[0][0]["name"]  # display data stays available
+
+
+# ── ключ рецепта и пояс цеха (22.12.2026) ─────────────────────────────────
+
+OLD_ZONE, SHOP_TEXT, UTC_TEXT = "2026-11-17T10:00:00.120000+03:00", "2026-11-17T08:00:00.120000+01:00", "2026-11-17T07:00:00.120000Z"
+
+
+def with_card_dates(value, *, suffix="", length="100"):
+    """An issued ETK stored with the view's `card_changed_at` text (a whole-document save keeps what the page sent)."""
+    doc = document(length=length)
+    for op in doc["operations"]:
+        op["card_changed_at"] = value
+    return doc
+
+
+def test_the_recipe_key_takes_the_instant_of_the_card_not_its_text():
+    keys = {recipe(with_card_dates(text))[0].key for text in (OLD_ZONE, SHOP_TEXT, UTC_TEXT)}
+    assert len(keys) == 1
+    # Перевод часов: один момент летом и зимой записан с разным смещением — рецепт тот же; другой момент — другой.
+    spring = ("2027-03-28T03:30:00+02:00", "2027-03-28T02:30:00+01:00", "2027-03-28T01:30:00+00:00")
+    assert len({recipe(with_card_dates(text))[0].key for text in spring}) == 1
+    first, second = "2027-10-31T02:30:00+02:00", "2027-10-31T02:30:00+01:00"   # повторный час — два разных момента
+    assert recipe(with_card_dates(first))[0].key != recipe(with_card_dates(second))[0].key
+    # Дата или время без пояса момента не называют — ключ прежний, по тексту.
+    assert recipe(with_card_dates("2026-11-17"))[0].key == recipe(document())[0].key
+    assert recipe(with_card_dates("2026-11-17"))[0].snapshot["operations"][0]["card_revision"] == "2026-11-17"
+
+
+def test_a_group_stored_with_the_old_zone_text_still_takes_the_same_recipe(production_api, monkeypatch):
+    """Группа, созданная до перехода: ключ — по тексту «…+03:00». Новое задание с той же картой («…+01:00») встаёт в неё,
+    а не заводит вторую; своё значение группа меняет только при этом, без миграции."""
+    from app.modules.production import cutting as module
+
+    client, _ = production_api
+    monkeypatch.setattr(module, "_moment_key", lambda value: str(value or "").strip())   # код до перехода
+    batch(client, [issue("КБ1", with_card_dates(OLD_ZONE))])
+    [old] = groups(client)
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(old["id"]))
+        stored, snapshot = row.recipe_key, row.recipe
+        assert snapshot["operations"][0]["card_revision"] == OLD_ZONE and module.digest(snapshot) == stored
+    monkeypatch.undo()
+
+    current = recipe(with_card_dates(SHOP_TEXT))[0].key
+    assert stored != current and module.stored_key(stored, snapshot) == current
+    assert module.stored_key("чужой ключ", snapshot) == "чужой ключ"      # не свой дайджест — не трогаем
+    assert groups(client)[0]["recipe_key"] == current
+    with app.state.production_uow_factory() as uow:   # чтение ничего не переписало
+        assert uow.cutting.get(UUID(old["id"])).recipe_key == stored
+
+    batch(client, [issue("КБ2", with_card_dates(SHOP_TEXT, length="120"))])
+    [group] = groups(client)
+    assert group["id"] == old["id"] and len(group["rows"]) == 2
+    with app.state.production_uow_factory() as uow:
+        assert uow.cutting.get(UUID(old["id"])).recipe_key == current

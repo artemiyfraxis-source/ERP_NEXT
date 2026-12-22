@@ -50,7 +50,7 @@ def _set_status(task, status):
 def test_an_empty_queue_is_an_answer_not_an_error(production_api):  # noqa: F811
     client, _ = production_api
     _as({"quality": "edit"})
-    assert _queue(client) == {"generated_at": "2026-09-22T09:00:00+03:00", "waiting_total": 0, "tasks": [], "instruments": []}
+    assert _queue(client) == {"generated_at": "2026-09-22T09:00:00+02:00", "waiting_total": 0, "tasks": [], "instruments": []}
 
 
 def test_a_running_task_waits_with_the_norm_text_and_its_units(production_api):  # noqa: F811

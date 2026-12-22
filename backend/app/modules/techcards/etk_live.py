@@ -22,6 +22,8 @@ import hashlib
 import json
 from typing import Any
 
+from app.shared.clock import shop_moment
+
 from .etk_builder import COMBINED_DEFECTS, build_etk, with_coax_connectors
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
@@ -205,7 +207,7 @@ def live_document(
             view.update(card_source=SNAPSHOT, card_changed_at="")
         else:
             view.update(card_source=TEMPLATE,
-                        card_changed_at=template.changed_at.isoformat() if template.changed_at else "")
+                        card_changed_at=shop_moment(template.changed_at).isoformat() if template.changed_at else "")
             if refill_all or seen.get(template_id) != template_version(template):
                 refill[index] = template
         result.append(view)

@@ -472,3 +472,15 @@ def test_the_edit_stamp_never_looks_like_the_old_text_stamp(now):
     assert not re.fullmatch(r"\s*\d{1,2}\.\d{1,2}\.\d{4}\s+\d{1,2}:\d{2}(:\d{2})?\s*", stamp)
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d", stamp), stamp
     assert as_utc(datetime.fromisoformat(stamp)) == as_utc(shop_moment(now)).replace(second=0, microsecond=0)
+
+
+def test_the_view_reads_both_stamp_shapes_and_only_the_old_text_comes_without_a_zone():
+    """Экран читает момент правки без пояса как время прежнего сервера: без пояса отдаётся только прежний текст, всё
+    переведённое или новое — со смещением."""
+    from app.modules.techcards.etk_live import _edited_at
+
+    assert _edited_at({"edited": {"at": "21.12.2026 13:25", "by": "т"}}) == "2026-12-21T13:25:00"
+    assert _edited_at({"edited": {"at": "2026-12-22T14:05+01:00"}}) == "2026-12-22T14:05:00+01:00"
+    assert _edited_at({"edited": {"at": "2027-07-01T09:00+02:00"}}) == "2027-07-01T09:00:00+02:00"
+    for empty in ({}, {"edited": None}, {"edited": {}}, {"edited": {"at": ""}}, {"edited": {"at": "вчера"}}):
+        assert _edited_at(empty) == ""
