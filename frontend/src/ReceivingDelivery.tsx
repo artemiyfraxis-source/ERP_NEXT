@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { NBSP, formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
-import { LineQuality, PrefilledQuantity, ReceivingFrame, isQuantity, quantityDiff } from "./ReceivingDeliveryFields";
+import { LineQuality, PrefilledQuantity, ReceivingFrame, isQuantity, isZero, quantityDiff } from "./ReceivingDeliveryFields";
 import { StatusChip } from "./StatusChip";
 import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
@@ -173,6 +173,8 @@ const noQuantity = (row: Pick<DeliveryRow, "line" | "document" | "fact">) => !is
 /** Расхождение словом, знаком и цветом. УПД против заказа («недовоз», «сверх заказа») — жёлтым, пересчитанное против УПД
  *  («недостача», «излишек») — красным; знак — в какую сторону. Те же слова — в строке под таблицей и во входном контроле. */
 export interface CheckPart { word: string; amount: string; tone: "warn" | "bad"; after?: string }
+/** Ноль в количестве — позиции нет в поставке: её не принимают нулём, а снимают с неё галочку. */
+const NOT_ARRIVED = "не пришло — снимите галочку у строки";
 export const CHECK_LEGEND = "Жёлтым — УПД против заказа: недовоз (−), сверх заказа (+). Красным — факт против УПД: недостача (−), излишек (+). "
   + "Серым — расхождения нет: число подставлено («как в заказе», «как в УПД») или введено («сосчитано»). Брак — в «Отклонении».";
 
@@ -183,7 +185,7 @@ export function deliveryCheck(row: Pick<DeliveryRow, "line" | "document" | "fact
   const counted = quantityDiff(fact, document) ?? 0;
   const amount = (value: number) => `${value < 0 ? "−" : "+"}${formatNumber(Math.abs(value))}${NBSP}${row.line.unit}`;
   const parts: CheckPart[] = [];
-  if (noQuantity(row)) return { parts, source: "none" as const, note: "укажите количество" };
+  if (noQuantity(row)) return { parts, source: "none" as const, note: [document, fact].some(isZero) ? NOT_ARRIVED : "укажите количество" };
   if (ordered) parts.push({ word: ordered < 0 ? "недовоз" : "сверх заказа", amount: amount(ordered), tone: "warn", ...(ordered < 0 ? { after: "→ дозавоз" } : {}) });
   if (counted) parts.push({ word: counted < 0 ? "недостача" : "излишек", amount: amount(counted), tone: "bad" });
   const source = row.fact.trim() ? "counted" as const : row.document.trim() ? "document" as const : "order" as const;
@@ -441,10 +443,10 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                       <td className="num" data-label="Факт">{row.ticked ? formatNumber(factOf(row)) : ""}</td>
                     </> : <>
                       <td className="num" data-label="По УПД">{row.ticked
-                        ? <PrefilledQuantity label={`По УПД: ${title}`} value={row.document} fallback={row.line.ordered_quantity} disabled={locked} onChange={(document) => edit(id, { document })} />
+                        ? <PrefilledQuantity label={`По УПД: ${title}`} zeroHint={NOT_ARRIVED} value={row.document} fallback={row.line.ordered_quantity} disabled={locked} onChange={(document) => edit(id, { document })} />
                         : <input type="number" className="qty" aria-label={`По УПД: ${title}`} value="" readOnly disabled />}</td>
                       <td className="num" data-label="Факт">{row.ticked
-                        ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} value={row.fact} fallback={documentOf(row)} disabled={locked} onChange={(fact) => edit(id, { fact })} />
+                        ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} zeroHint={NOT_ARRIVED} value={row.fact} fallback={documentOf(row)} disabled={locked} onChange={(fact) => edit(id, { fact })} />
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
                     <td id={`check-${id}`} data-label="Сверка" className={row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{!row.ticked ? "не пришло" : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>

@@ -28,6 +28,7 @@
 | Поставка | ![](mockup-delivery-1366.png) | ![](after-delivery-1366.png) |
 | Недостача, недовоз, брак | ![](mockup-partial-1366.png) | ![](after-partial-1366.png) |
 | Стёртое количество | — | ![](after-erased-1366.png) |
+| Ноль в «Факте» | — | ![](after-zero-1366.png) |
 | Нет категории | ![](mockup-error-1366.png) | ![](after-error-1366.png) |
 | Вопрос при закрытии | ![](mockup-dirty-1366.png) | ![](after-dirty-1366.png) |
 | По УПД | ![](mockup-upd-1366.png) | ![](after-upd-1366.png) |

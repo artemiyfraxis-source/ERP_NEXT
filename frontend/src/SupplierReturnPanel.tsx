@@ -123,7 +123,7 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
                       <td className="nowrap" data-label="ГРН">{line.grn ?? "—"}</td>
                       <td className="nowrap" data-label="Склад">{line.stock_balance !== null ? line.stock_warehouse : "не разложена"}</td>
                       <td className="num" data-label="Есть">{formatNumber(line.stock_balance ?? wholeOf(line))} {line.unit}</td>
-                      <td className="num" data-label="Вернуть">{line.id in picked && <PrefilledQuantity label={`Количество: ${title(line)}, ${line.legacy_id}`} value={picked[line.id]} fallback={wholeOf(line)} disabled={busy} onChange={(value) => setPicked((current) => ({ ...current, [line.id]: value }))} />}</td>
+                      <td className="num" data-label="Вернуть">{line.id in picked && <PrefilledQuantity label={`Количество: ${title(line)}, ${line.legacy_id}`} zeroHint="не возвращаете — снимите галочку у строки" value={picked[line.id]} fallback={wholeOf(line)} disabled={busy} onChange={(value) => setPicked((current) => ({ ...current, [line.id]: value }))} />}</td>
                       <td className="fill" aria-hidden="true" />
                     </tr>
                   ))}

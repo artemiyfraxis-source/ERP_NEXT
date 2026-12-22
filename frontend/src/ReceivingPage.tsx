@@ -393,7 +393,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   }
 
   // Пока новый отбор едет, на экране прежние строки, приглушённо: выбор и поиск целы. Не приехал — их не показываем.
-  useEffect(() => { setPlaced(null); void reload(); }, [chip]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPlaced(null); setOpenId(""); void reload(); }, [chip]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function openDelivery(group: ExpectedGroup, line = "") {
     setNotice(""); setUpdRows(null); setDeliveryDirty(false); setHighlight(line); setDelivery(group);
@@ -587,7 +587,8 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         toolbar={(
           <label className="inline-select">Группировать<select value={group} onChange={(event) => setGroup(event.target.value)}><option value="">нет</option><option value="supplier">по поставщику</option><option value="order">по заказу</option></select></label>
         )}
-        onRowClick={(line) => { setError(""); setNotice(""); setOpenId(line.id); }}
+        // Приглушённые строки — прежнего отбора: окно такой строки закрылось бы вместе с набранным, когда придёт новый.
+        onRowClick={(line) => { if (!loaded) return; setError(""); setNotice(""); setOpenId(line.id); }}
         rowTitle={(line) => cardActions(line, readOnly).inspectable ? "Открыть входной контроль" : "Открыть карточку строки"}
       /></div>}
       {placed && <p className="rcv-placed" role="status">Разложено: {placed.count} · последняя — {placed.last}</p>}

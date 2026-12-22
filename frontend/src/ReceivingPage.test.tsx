@@ -1027,7 +1027,8 @@ it("R3: an erased or wrong «Факт» never turns back into the prefill: leavi
     expect(fact).not.toHaveFocus();
     expect(fact).toHaveValue(value === "0" ? 0 : null); // подставленные 10 не вернулись
     expect(fact).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByText("укажите количество")).toHaveClass("rcv-bad");
+    expect(screen.getByText(value === "0" ? "не пришло — снимите галочку у строки" : "укажите количество")).toHaveClass("rcv-bad");
+    expect(fact).toHaveAttribute("title", value === "0" ? "не пришло — снимите галочку у строки" : "Укажите количество больше нуля");
     expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeDisabled();
     expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("не указано количество у 1 · факт как в заказе у 1");
     fireEvent.submit(document.querySelector("form.rcv-win")!); // Enter мимо кнопки
@@ -1295,6 +1296,40 @@ it("deep link without a chip (or an unknown one) stops after the first page of t
   render(<ReceivingPage />);
   expect(await screen.findByText(/Строка из ссылки не найдена/)).toBeInTheDocument();
   expect(paths.filter((path) => path.includes("after="))).toEqual([]);
+});
+
+it("a dimmed row of the previous chip opens no window, and an opened one does not come back with its chip", async () => {
+  let arrive: (() => void) | undefined;
+  const held = { ...line, id: "q1", legacy_id: "SM-Q1", status: "Карантин" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.includes(`status=${encodeURIComponent("Карантин")}`)) {
+      await new Promise<void>((resolve) => { arrive = resolve; });
+      return json({ lines: [held], next_cursor: null });
+    }
+    return isQueue(path) ? json({ lines: [line], next_cursor: null }) : json({});
+  });
+  render(<ReceivingPage />);
+  await openRow();
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Закрыть окно" }));
+  await openRow();
+  await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
+
+  fireEvent.click(screen.getByRole("button", { name: /^Карантин/ }));
+  expect(screen.queryByRole("dialog")).toBeNull(); // строка прежнего отбора
+  await waitFor(() => expect(arrive).toBeDefined());
+  await openRow(); // ещё на экране, приглушена
+  expect(document.querySelector(".rcv-stale")).not.toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  arrive!();
+  expect(await screen.findByText("SM-Q1")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await openRow("SM-Q1");
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Входной контроль SM-Q1" })).getByRole("button", { name: "Закрыть окно" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Все" }));
+  expect(await screen.findByText("SM-20260921-01")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull(); // прежнее окно само не всплывает
 });
 
 it("changing the grouping or the chip keeps the typed search and the ticked rows", async () => {
