@@ -17,7 +17,9 @@ export type MarkRow = { target: string; text: string; material: string; place: M
    *  справочника этого размера, а в комплектующие операции идёт эта позиция. Нет поля — как до 10.12: материал сам позиция. */
   kit?: string };
 /** Материал маркировки из БД.МАТ: наименование (оно же ключ строки), группа, единица. */
-export type MarkMat = { name: string; group: string; unit: string; art?: string };
+export type MarkMat = { name: string; group: string; unit: string; art?: string;
+  /** Запись в архиве (L15b): находится по имени, как раньше, но в выбор для нового не идёт (`offeredMarkMats`). */
+  archived?: boolean };
 /** Метка в конфиге операции insMark: art/name/qty — как у бирок из состава (комплектующие), остальное — для ЭТК. */
 export type MarkSpec = {
   art: string; name: string; qty: number; target: string; text: string; place: string; placeKind: MarkPlace; placeMm: string;
@@ -152,6 +154,13 @@ export function markMatsFromRecords(records: Array<Record<string, string>>): Mar
 
 type CompLike = { art?: string; name?: string };
 const norm = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** «В архив» (L15b): материалы справочника на выбор — действующие и те архивные, что уже стоят в строках этой ЭТК. */
+export function offeredMarkMats(mats: MarkMat[], rows: ReadonlyArray<{ material?: string }>): MarkMat[] {
+  if (!mats.some((mat) => mat.archived)) return mats;
+  const used = new Set(rows.map((row) => norm(row.material || "")).filter(Boolean));
+  return mats.filter((mat) => !mat.archived || used.has(norm(mat.name)) || (!!mat.art && used.has(norm(mat.art))));
+}
 
 /** Материал строки в справочнике или в составе; null — «нет в справочнике». Пустой материал — не проверяется. Строка,
  *  привязанная к позиции состава (`kit`), расходует её — материал не проверяется. */

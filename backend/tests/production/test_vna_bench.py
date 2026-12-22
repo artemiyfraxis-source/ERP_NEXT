@@ -29,6 +29,32 @@ def test_session_steps_follow_the_agent_order():
     assert "0,56 Н·м" in steps[1]["label"]   # SMA cable plug on the 3,5 mm ACM port: the SMA torque (11.2)
 
 
+def test_what_is_on_s2vna_after_the_steps_so_far():
+    """The agent sweeps on the very screen it is asked for and begins a calibration on the profile's own traces only."""
+    profile = bench.adapter_profile()
+    shown = bench.screen_step(screen("adapter"))
+    profiled = bench.step("apply_profile", dict(profile=profile))
+    hash_ = shown["args"]["screen_hash"]
+    for steps, on_screen, overlaid in (
+            ([], None, False), ([profiled], None, False), ([profiled, shown], hash_, True),
+            ([profiled, shown, profiled], None, False),                          # the profile takes the screen off
+            ([profiled, {**shown, "left": "unsent"}], None, False),              # it never reached the instrument
+            ([profiled, shown, {**profiled, "left": "unsent"}], hash_, True),
+            ([profiled, {**shown, "left": "unknown"}], None, True),              # half a screen: neither of them
+            ([profiled, shown, {**profiled, "left": "refused"}], None, True)):
+        assert (bench.shown_screen_hash(steps), bench.profile_overlaid(steps)) == (on_screen, overlaid), steps
+        ops = [s["op"] for s in bench.calibration_steps(SNAPSHOT, acm_connected=True, done=steps)]
+        assert ops == ["apply_profile"] * overlaid + ["begin_calibration", "acm_calibrate", "save_calibration", "device_status"]
+    # What the agent expects a release to name stays the last screen it put on, whatever is shown — unless a later one failed
+    # on the instrument: whether the agent kept it as put on, nobody knows, and no name is always accepted.
+    assert bench.last_screen_hash([profiled, shown, profiled]) == bench.released_screen_hash([profiled, shown, profiled]) == hash_
+    other = {**shown, "args": {**shown["args"], "screen_hash": "e" * 64}}
+    assert bench.released_screen_hash([profiled, shown, {**other, "left": "unsent"}]) == hash_
+    assert bench.released_screen_hash([profiled, shown, {**other, "left": "unknown"}]) is None
+    assert bench.last_screen_hash([profiled, shown, {**other, "left": "unknown"}]) == hash_
+    assert bench.released_screen_hash([profiled]) is None
+
+
 def _cables(*numbers):
     return [dict(instrument_id=f"c{i}", end="B", **({"port_adapter": dict(instrument_id=f"p{i}", inventory_number=n,
                                                                             end="A")} if n else {}))
@@ -73,7 +99,9 @@ def test_fit_screen_adds_hidden_traces_clips_lines_and_drops_markers_outside_the
 
 @pytest.mark.parametrize("calibrated,expected", [
     (None, "Нет действующей калибровки"), (NOW - timedelta(hours=4, seconds=1), "Калибровка старше 4 часов"),
-    (NOW + timedelta(minutes=1), "Калибровка старше 4 часов"), (NOW - timedelta(hours=3, minutes=59), "")])
+    # The completing request began a moment after the one that reads it: an overlap, not a clock set back (22.12.2026).
+    (NOW + timedelta(seconds=5), ""), (NOW + timedelta(minutes=1), ""),
+    (NOW + timedelta(minutes=2), "Калибровка старше 4 часов"), (NOW - timedelta(hours=3, minutes=59), "")])
 def test_calibration_lasts_four_hours(calibrated, expected):
     assert bench.calibration_refusal(calibrated, NOW).startswith(expected)
     if calibrated is not None:   # SQLite returns the moment without its zone

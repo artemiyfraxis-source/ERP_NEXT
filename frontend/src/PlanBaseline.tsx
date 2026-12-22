@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { EMPTY, formatMoment } from "./format";
+import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
 import { StatusChip } from "./StatusChip";
 import "./plan-baseline.css";
 
@@ -127,16 +128,20 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
   const [data, setData] = useState<BaselineResult>(() => readBaseline(null));
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  // Отказ чтения — не «не зафиксирован»: пока ответа нет, блок не предлагает фиксировать (критика 22.12, P2).
+  const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   // Два быстрых щелчка до перерисовки: состояние ещё старое, а запрос уже ушёл — защита синхронная (PP-11).
   const inFlight = useRef(false);
 
-  useEffect(() => {
+  function load() {
+    setFailure("");
     api<unknown>(BASELINE_URL)
-      .then((result) => setData(readBaseline(result)))
-      .catch((reason) => setError(failureText(reason, "Базовый план не загружен")))
-      .finally(() => setLoaded(true));
-  }, []);
+      .then((result) => { setData(readBaseline(result)); setLoaded(true); })
+      .catch((reason) => setFailure(failureText(reason, "Базовый план не загружен")));
+  }
+
+  useEffect(load, []);
 
   async function fix() {
     if (inFlight.current) return;
@@ -172,7 +177,7 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
   const settled = loaded && header !== null && data.rows.every((row) => row.status !== "Запущено" && !deviates(row));
   // Короткая подпись — шапка с итогами помещается в одну строку на 1366; полное имя — для чтения с экрана и в подсказке.
   const fixName = settled ? "Зафиксировать новый план" : "Зафиксировать план";
-  const fixButton = canEdit && <button type="button" className="secondary small baseline-fix" disabled={busy || !loaded} onClick={() => void fix()}
+  const fixButton = canEdit && !failure && <button type="button" className="secondary small baseline-fix" disabled={busy || !loaded} onClick={() => void fix()}
     aria-label={busy ? undefined : fixName} title={`${fixName}: снимок сроков и тиражей запущенных заданий на сейчас; прежние снимки остаются`}>
     {busy ? "Фиксирую…" : "Зафиксировать"}
   </button>;
@@ -208,7 +213,8 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
       {fixButton}
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {!loaded ? <div className="empty">Загрузка…</div>
+    {failure ? <LoadFailure text={failure} onRetry={load} />
+      : !loaded ? <LoadSkeleton />
       : !header ? <div className="empty">Базовый план не зафиксирован — {canEdit ? "нажмите «Зафиксировать», и факт заданий сравнится с этим снимком" : "его фиксирует мастер планирования"}.</div>
         : <DataTable rows={data.rows} columns={columns} rowKey={(row) => row.task_id} label="Отклонения от базового плана"
           storageKey="production:baseline" presets={[{ label: "С отклонениями", test: deviates }]} defaultPreset="С отклонениями"

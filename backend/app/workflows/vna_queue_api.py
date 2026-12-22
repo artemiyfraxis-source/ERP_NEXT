@@ -8,7 +8,8 @@
 - «СИ на контроль»: карточки с замером-характеристикой, чей контроль (`instrument_control.control_due`) просрочен или
   подходит; «Не используется» не показываются.
 
-В очередь попадают только задания «Запущено»: «Выполнено» и «Отменено» ВАЦ уже не ждёт. Число запросов не зависит от числа
+В очередь попадают задания «Запущено»; «Выполнено» — только с изделиями, вернувшимися из доработки, которым нужен новый
+замер (сдавать после доработки можно и там); «Отменено» ВАЦ уже не ждёт. Число запросов не зависит от числа
 изделий: задания, изделия и замеры читаются по одному запросу на всех, ЭТК — раз на (карточку, ревизию), контроль СИ — по
 карточкам с файлом замера. Только чтение: чтение идёт через `production_read_uow_factory`."""
 
@@ -20,17 +21,18 @@ from typing import Annotated, Any, Mapping
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.modules.production.api import production_read_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
     ProductionInstrumentFileRow, ProductionInstrumentRow, ProductionSerialRow, ProductionTaskRow,
-    ProductionVswrMeasurementRow,
+    ProductionVswrMeasurementRow, box_marks,
 )
 from app.modules.production.mating_infrastructure import instrument_control
-from app.modules.production.vswr import HELD, readiness
+from app.modules.production.traceability import SerialStatus
+from app.modules.production.vswr import AFTER_REWORK_GAP, HELD, readiness
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.shared.clock import MOSCOW, moscow_now
 from app.workflows.otk_sample import otk_state_in
@@ -48,9 +50,12 @@ SOON_MATINGS = 10              # … или осталось столько со
 WAITING_SERIAL = ("В работе", "На доработке")   # «Принято ОТК», «Сдано на ГП», «Брак» ВАЦ уже не ждёт
 UNUSED = "Не используется"
 
+RETEST = "retest"               # изделие переделали после замера: тот замер не в счёт (`vswr.valid_now`)
+
 STATE_OK = "ok"
 STATE_ETK_UNREAD = "etk_unread"
-VERDICT_NAMES = {"pass": "годен", "fail": "не годен", "held": "ждёт подтверждения", "none": "нет замера"}
+VERDICT_NAMES = {"pass": "годен", "fail": "не годен", "held": "ждёт подтверждения", "none": "нет замера",
+                 RETEST: AFTER_REWORK_GAP}
 ETK_UNREAD_TEXT = "ЭТК не прочитана — норма и план замеров неизвестны"
 NO_NORM_TEXT = "норма не задана"
 
@@ -126,19 +131,33 @@ def _documents(techcards_factory: Callable | None, tasks) -> dict[tuple, Any]:
 
 
 def _latest(rows) -> dict[UUID, tuple[str, datetime]]:
-    """serial_id → (вердикт готовности, время) последней попытки: «pass» / «fail» / «held» (`vswr.readiness`)."""
+    """serial_id → (вердикт готовности, время) последней попытки: «pass» / «fail» / «held» (`vswr.readiness`); замер до
+    доработки (по браку коробки или по изделию) не в счёт — `RETEST`."""
     best: dict[UUID, tuple[int, str, datetime]] = {}
-    for serial_id, attempt, measured_at, verdict, loss, manual, meta in rows:
+    for serial_id, attempt, measured_at, verdict, loss, manual, meta, before_rework in rows:
         if serial_id not in best or attempt > best[serial_id][0]:
-            state = readiness(verdict, loss, manual, meta)
-            best[serial_id] = (attempt, "held" if state == HELD else ("pass" if state == "pass" else "fail"), measured_at)
+            state = RETEST if before_rework else readiness(verdict, loss, manual, meta)
+            best[serial_id] = (attempt, "held" if state == HELD else (state if state in ("pass", RETEST) else "fail"),
+                               measured_at)
     return {serial_id: (state, at) for serial_id, (_attempt, state, at) in best.items()}
+
+
+def _returned_pieces():
+    """EXISTS к заданию: изделие вернулось из доработки («В работе») — лежит в коробке R (у других изделий «В работе»
+    коробки нет) или мерили его только до доработки."""
+    serial, measure = ProductionSerialRow, ProductionVswrMeasurementRow
+    stale = select(measure.id).where(measure.serial_id == serial.id, box_marks()[1]).correlate(serial).exists()
+    return select(serial.id).where(
+        serial.task_id == ProductionTaskRow.id, serial.status == SerialStatus.IN_PROGRESS.value,
+        or_(serial.current_box_id.is_not(None), stale)).correlate(ProductionTaskRow).exists()
 
 
 def _tasks_in_queue(uow, techcards_factory, refs_factory, now: datetime) -> list[dict[str, Any]]:
     session = uow.session
-    running = list(session.scalars(select(ProductionTaskRow).where(ProductionTaskRow.status == ProductionStatus.RUNNING.value)
-                                   .order_by(ProductionTaskRow.created_at, ProductionTaskRow.id)))
+    running = list(session.scalars(select(ProductionTaskRow).where(or_(
+        ProductionTaskRow.status == ProductionStatus.RUNNING.value,
+        and_(ProductionTaskRow.status == ProductionStatus.DONE.value, _returned_pieces()),
+    )).order_by(ProductionTaskRow.created_at, ProductionTaskRow.id)))
     if not running:
         return []
     shipped = shipped_task_ids(uow, running)
@@ -181,13 +200,14 @@ def _tasks_in_queue(uow, techcards_factory, refs_factory, now: datetime) -> list
     ids = list(plans)
     serials: dict[UUID, list] = {task_id: [] for task_id in ids}
     for row in session.execute(select(ProductionSerialRow.id, ProductionSerialRow.task_id, ProductionSerialRow.position,
-                                      ProductionSerialRow.status, ProductionSerialRow.factory_number)
+                                      ProductionSerialRow.status, ProductionSerialRow.factory_number,
+                                      ProductionSerialRow.current_box_id)
                                .where(ProductionSerialRow.task_id.in_(ids)).order_by(ProductionSerialRow.position)):
         serials[row.task_id].append(row)
     measure = ProductionVswrMeasurementRow
     latest = _latest(session.execute(
         select(measure.serial_id, measure.attempt, measure.measured_at, measure.verdict, measure.loss_verdict,
-               measure.verdict_manual, measure.file_meta)
+               measure.verdict_manual, measure.file_meta, box_marks()[1])
         .join(ProductionSerialRow, ProductionSerialRow.id == measure.serial_id).where(ProductionSerialRow.task_id.in_(ids))))
     result = []
     for task in running:
@@ -204,15 +224,22 @@ def _tasks_in_queue(uow, techcards_factory, refs_factory, now: datetime) -> list
         if measure_this is not None:
             total = sum(1 for position in range(1, task.quantity + 1) if measure_this(position))
             for row in serials[task.id]:
-                if row.status not in WAITING_SERIAL or not measure_this(row.position):
-                    continue
                 state, at = latest.get(row.id, ("none", None))
-                if state in ("pass", "held"):
+                if row.status not in WAITING_SERIAL or state in ("pass", "held"):
                     continue
+                if state == RETEST and row.status != SerialStatus.IN_PROGRESS.value:
+                    continue   # ещё у монтажника: замер сервер не запишет (`vswr._measurable`), пока не сдадут
+                if task.status == ProductionStatus.DONE.value and state != RETEST and row.current_box_id is None:
+                    continue   # «Выполнено»: ждут только вернувшиеся из доработки
+                if not measure_this(row.position):
+                    if state != RETEST:
+                        continue
+                    total += 1   # вне выборки, но мерили до доработки — без своего нового замера ОТК его не примет
                 waiting += 1
                 if len(units) < UNIT_ROWS_LIMIT:
                     units.append({"serial_id": str(row.id), "position": row.position, "factory_number": row.factory_number,
-                                  "verdict": state, "verdict_name": VERDICT_NAMES[state], "measured_at": _moscow(at)})
+                                  "verdict": "none" if state == RETEST else state, "verdict_name": VERDICT_NAMES[state],
+                                  "measured_at": _moscow(at)})
         result.append({**plan, "waiting": waiting if total is not None else None, "total": total, "units": units,
                        "units_more": max(0, waiting - len(units))})
     return result
