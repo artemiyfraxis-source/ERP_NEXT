@@ -706,7 +706,7 @@ it("offers «Повторить» when a harmless step lost its answer — the c
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ session: session({}) }));
   const abort = vi.spyOn(vnaBenchApi, "abort");
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/ВАЦ не выполнил шаг. Нажмите «Повторить»/)).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("ВАЦ не выполнил шаг. Нажмите «Повторить»");
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number)));
   expect(abort).not.toHaveBeenCalled();

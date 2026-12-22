@@ -74,6 +74,9 @@ it("only the stop is left: it is the button of the banner, with what it does as 
   const alert = await screen.findByRole("alert");
   expect(within(alert).getAllByRole("button").map((button) => button.textContent)).toEqual([STOP, "Закрыть без восстановления"]);
   expect(alert).not.toHaveTextContent("Подробности");
+  // Большая кнопка ниже не зовёт к тому, в чём сервер откажет.
+  expect(screen.getByRole("region", { name: "Действие" })).toHaveTextContent("Сначала прервите сеанс — кнопка вверху окна");
+  for (const button of within(screen.getByRole("region", { name: "Действие" })).getAllByRole("button")) expect(button).toBeDisabled();
   fireEvent.click(within(alert).getByRole("button", { name: STOP }));
   const window_ = await screen.findByRole("dialog", { name: "Прервать сеанс?" });
   expect(window_).not.toHaveTextContent("Калибровка");

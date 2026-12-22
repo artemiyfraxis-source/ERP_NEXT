@@ -598,10 +598,11 @@ def _refusal(row, run, all_runs):
     if all_runs and all_runs[-1]["run_id"] == run["run_id"]:
         if row.error and row.error.startswith("Пару нельзя разделить"):   # vna_pair_split.SplitRefusal (T6)
             return dict(code=PAIR_SPLIT_REFUSAL, message=row.error)
-        if bench.failed_command(row) is not None:
-            return None   # its command failed: the session says so once, with «Повторить» (`_failure`)
-        if not row.error and any(s.get("left") for _, s in _run_steps(row, run["run_id"])):
-            return dict(code="refused", message="Замер не снят: ВАЦ не выполнил шаг — измерьте ещё раз")
+        steps = _run_steps(row, run["run_id"])
+        if bench.failed_command(row) is not None or (not row.error and steps and steps[-1][1].get("left")):
+            # Its command failed. Why and what to press the session says once (`_failure`); a refused item is measured anew
+            # (`benchMainAction` of the screen: without a refusal it would ask for the next connection of a series).
+            return dict(code="refused", message="Замер не снят: ВАЦ не выполнил шаг")
         return dict(code=bench.refusal_code(row.error), message=row.error) if row.error else None
     return dict(code="stopped", message="Прервано — начат следующий объект или проверка")
 

@@ -265,6 +265,22 @@ def test_a_failed_screen_blocks_nothing(env, error, action):  # noqa: F811
     assert "abort" not in [op for op, _ in commands(env)]
 
 
+def test_the_item_left_behind_stays_refused_and_is_measured_anew(env):  # noqa: F811
+    """«Измерить» of a СИ met a hung S2VNA; the operator looked at another one first and came back."""
+    view = calibrate(env)
+    fail(env, "apply_screen", HUNG, times=1)
+    measure(env, view)
+    env["stub"].drive()
+    view = preview(env, state(env), dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["session"]["items"][0]["refusal"]["code"] == "refused"
+    measure(env, view)
+    env["stub"].drive()
+    items = state(env)["session"]["items"]
+    assert [i["verdict"] and i["verdict"]["code"] for i in items] == [None, "pass"] and items[0]["refusal"]["code"] == "stopped"
+
+
 def test_a_screen_s2vna_refuses_does_not_stop_the_measurement(env):  # noqa: F811
     """A known refusal (S2VNA did not take a limit line): ERP judges the raw sweep, which needs the traces only — the
     item goes on with a plain screen, the adapters still taken off on the instrument."""
@@ -300,6 +316,8 @@ def test_an_unknown_state_of_the_instrument_refuses_the_sweep_in_words(env):  # 
     env["stub"].drive()
     view = state(env)
     assert commands(env, "capture") == [] and view["session"]["can_retry"] and view["calibration"]["valid"]
+    # The screen measures a refused item anew; without a refusal it would ask for «the next connection».
+    assert view["session"]["items"][0]["refusal"] == dict(code="refused", message="Замер не снят: ВАЦ не выполнил шаг")
     assert "Неизвестно" in view["session"]["failure"]["text"] and "поправка на переходы" in view["session"]["failure"]["text"]
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()

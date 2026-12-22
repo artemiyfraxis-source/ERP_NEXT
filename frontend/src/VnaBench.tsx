@@ -1134,7 +1134,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";
   const chainPending = target?.kind === "adhoc" && (target.chain1 != null || target.chain2 != null) && !plan?.chain?.manual;
-  const gateReason = blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
+  // Осталась только остановка (полоса вверху): сервер откажет любому действию — кнопка говорит это сама.
+  const stopOnly = session?.state === "recovery_required" && !session.command && !session.can_retry;
+  const gateReason = stopOnly ? "Сначала прервите сеанс — кнопка вверху окна" : blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
     : state.device.agent_online && state.device.vna_online !== false && state.device.warmup_min !== null && state.device.warmup_min < 40
     ? `Дождитесь прогрева: ещё ${formatNumber(40 - state.device.warmup_min)} мин` : "Проверьте связь с ВАЦ и готовность прибора" : busy ? "Дождитесь завершения текущего действия"
     : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов"
