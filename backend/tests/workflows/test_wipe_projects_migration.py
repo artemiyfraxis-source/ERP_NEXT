@@ -91,6 +91,9 @@ def database(tmp_path, monkeypatch):
         connection.execute(text("ALTER TABLE production_operations ADD COLUMN etk_ops JSON"))
         # 0121: ссылка на папку проекта.
         connection.execute(text("ALTER TABLE techcard_kitsets ADD COLUMN folder_url VARCHAR(1024)"))
+        # 0271: штамп выдачи карты и ревизии — их читает сегодняшний код.
+        for name in ("techcard_projects", "techcard_revisions"):
+            connection.execute(text(f"ALTER TABLE {name} ADD COLUMN issued_local DATETIME"))
         # 0122: место хранения ГП и план отгрузки в карточке проекта.
         connection.execute(text("ALTER TABLE finished_goods ADD COLUMN location VARCHAR(255) NOT NULL DEFAULT ''"))
         # 0232: передано в КБ из запаса без заказа.
