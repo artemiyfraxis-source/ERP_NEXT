@@ -364,22 +364,44 @@ def _decide_box(client, inspection_id, disposition):
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize("disposition", [None, "Доработка", "Списание"])
-def test_board_and_project_card_show_the_same_reject_count_for_a_batch_kb(production_api, disposition):  # noqa: F811
-    """Ревью #1554, п. 4: «Брак» карточки проекта (`project_now.read_defects`) и доски (ждёт решения + решён) по одному КБ —
-    одно число, решён брак коробки или нет."""
+def _decide_box_directly(inspection_id, disposition):
+    from app.modules.production.quality import DecideQcRejectionCommand, decide_qc_rejection
+    from app.modules.production.traceability import DefectDisposition
+    from tests.factories import Actor
+
+    decide_qc_rejection(DecideQcRejectionCommand(
+        inspection_id=UUID(inspection_id), disposition=DefectDisposition(disposition), act_reference="Акт 21.12-2",
+        actor=Actor(name="Мастер", department="Производство"), now=NOW), app.state.production_uow_factory())
+
+
+@pytest.mark.parametrize(("disposition", "rejected", "rework", "scrapped", "done"), [
+    (None, 1, 0, 0, False),
+    ("Доработка", 0, 1, 0, False),               # 0269: на доработке — не списано, КБ не готов
+    ("Списание", 0, 0, 1, True),
+    ("Использовать как есть", 0, 0, 1, True),    # до шага T2 — как раньше: решённое выбыло из тиража
+])
+def test_board_and_project_card_show_the_same_reject_count_for_a_batch_kb(production_api, disposition, rejected,  # noqa: F811
+                                                                         rework, scrapped, done):
+    """Ревью #1554, п. 4: «Брак» карточки проекта (`project_now.read_defects`) и доски (ждёт решения + выбыл) по одному
+    КБ — одно число; оба читают журнал брака коробки (0269, `qc_pieces.box_reject_counts`). Штуки на доработке — не брак
+    карточки и не списание доски."""
     from app.workflows.project_now import read_defects
 
     client, _ = production_api
     task = _task(client, "712К.2", "КБ1", quantity=4, vswr="none")
     inspection = _reject_box(client, task, 3, 1)
-    if disposition:
+    if disposition == "Использовать как есть":   # правило класса дефекта СТО — не предмет этого теста
+        _decide_box_directly(inspection, disposition)
+    elif disposition:
         _decide_box(client, inspection, disposition)
     kb = _kb(_project(_board(client), "712К.2"), "КБ1")
     with app.state.production_uow_factory() as uow:
         tasks = [uow.production.get(UUID(task["id"]))]
     card = read_defects(app.state.production_uow_factory, tasks)
-    assert kb["counts"]["rejected"] + kb["counts"]["scrapped"] == sum(card.values()) == 1
+    counts = kb["counts"]
+    assert (counts["rejected"], counts["rework"], counts["scrapped"], counts["accepted"]) == (rejected, rework, scrapped, 3)
+    assert counts["rejected"] + counts["scrapped"] == sum(card.values()) == rejected + scrapped
+    assert kb["done"] is done
 
 
 def test_a_pending_shop_defect_keeps_the_project_on_the_board_without_changing_the_kb_counts(production_api):  # noqa: F811

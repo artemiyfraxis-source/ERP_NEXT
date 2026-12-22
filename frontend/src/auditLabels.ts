@@ -127,6 +127,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.handed_over": "Передано дальше",
   "production.qc_accepted": "Принято ОТК",
   "production.qc_rejection_decided": "Решение по браку ОТК",
+  "production.qc_rework_rest_scrapped": "Остаток доработки брака коробки ОТК списан",
   "production.defect_decided": "Решение по браку",
   "production.instrument_registered": "Средство измерения добавлено",
   "production.instrument_serial_assigned": "Присвоен собственный номер СИ",

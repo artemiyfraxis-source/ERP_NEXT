@@ -21,6 +21,7 @@ from app.modules.production.api import shipped_task_ids
 from app.modules.production.baseline import MOSCOW, moment
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
+from app.modules.production.qc_pieces import BoxRejectCounts, box_reject_counts
 from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
@@ -69,13 +70,21 @@ def counts_from_states(states: Sequence[str], quantity: int) -> dict[str, int]:
     return counts
 
 
-def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, rejected: int) -> dict[str, int]:
-    """КБ партией: коробки ждут приёмки (штуки), приняты, брак ждёт решения, брак решён (списан)."""
+def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, rejected: int,
+                     rework: int = 0) -> dict[str, int]:
+    """КБ партией: коробки ждут приёмки (штуки), приняты, брак ждёт решения, брак выбыл (списан), брак на доработке
+    (решение «Доработка» — не выбыл: КБ с ним не готов)."""
     counts = empty_counts()
-    counts.update(waiting=waiting, accepted=accepted, scrapped=scrapped, rejected=rejected)
-    counts["items"] = max(int(quantity), waiting + accepted + scrapped + rejected)
-    counts["idle"] = counts["items"] - waiting - accepted - scrapped - rejected
+    counts.update(waiting=waiting, accepted=accepted, scrapped=scrapped, rejected=rejected, rework=rework)
+    counts["items"] = max(int(quantity), waiting + accepted + scrapped + rejected + rework)
+    counts["idle"] = counts["items"] - waiting - accepted - scrapped - rejected - rework
     return counts
+
+
+# Состояние изделия брака коробки (`qc_pieces.piece_state`) → счётчик КБ. «Сдано после доработки» (шаг T2) лежит в
+# коробке R и считается ею, как любое сданное изделие, — здесь его нет.
+PIECE_COUNT_KEY = {"pending": "rejected", "rework": "rework", "use_as_is": "scrapped", "scrapped": "scrapped",
+                   "conceded": "accepted"}
 
 
 def is_done(counts: Mapping[str, int]) -> bool:
@@ -214,6 +223,7 @@ class _Loaded:
     recent: list[BoxInspectionRecord] = field(default_factory=list)
     members: dict[str, list[UUID]] = field(default_factory=dict)
     shop: dict[UUID, int] = field(default_factory=dict)
+    rejects: dict[UUID, BoxRejectCounts] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -229,11 +239,11 @@ class BoardRules:
 
 def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UUID, Any],
                    per_task: Mapping[UUID, tuple], boxes: Sequence[Any], shipped: set[UUID],
-                   board_reviews: Sequence[QcReview], pending_rejected: Mapping[UUID, int],
-                   rules: BoardRules) -> dict[str, Any]:
+                   board_reviews: Sequence[QcReview], rules: BoardRules) -> dict[str, Any]:
     """`projects`, `today`, `batch_history` доски. `tasks`/`per_task`/`shipped` — уже прочитанное доской (без повторных
     запросов); недостающее дочитывается одним проходом: приёмки коробок (2 запроса), остальные задания проектов
-    (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос).
+    (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос),
+    брак коробок поштучно (`qc_pieces.box_reject_counts`, 1 запрос на 500 заданий).
     Проекты отбираются до свёртки: в доске остаются проекты, где есть задание доски или приёмка коробки за окно `since`;
     сестёр читаем только им (`keep_project` потом убирает из них те, где ОТК нечего делать)."""
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
@@ -262,6 +272,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                                         list(uow.qc_reviews.for_task(task_id)), {})
         for start in range(0, len(used), _CHUNK):
             loaded.inspections += uow.qc.box_inspections(task_ids=used[start:start + _CHUNK])
+        loaded.rejects = box_reject_counts(uow, used)
         for item in uow.plan_projects.list():
             key = normalize_project_number(item.project)
             loaded.customers[key] = str(item.customer or "").strip()
@@ -280,13 +291,14 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
             progress = rules.vswr_progress(document, serials, {}, otk)
             batch = not rules.items_mode(document, serials, bool(reviews))
             handed = _latest(box.closed_at or box.created_at for box in task_boxes)
+            rejects = loaded.rejects.get(task_id) or BoxRejectCounts()
             if batch:
                 done = inspections_by_task.get(task_id, [])
                 accepted = sum(item.accepted for item in done)
-                rejected = sum(item.rejected for item in done)
-                pending = min(pending_rejected.get(task_id, 0), rejected)
                 waiting = 0 if task_id in loaded.shipped else sum(int(box.available) for box in task_boxes)
-                counts = counts_for_batch(task.quantity, waiting, accepted, rejected - pending, pending)
+                # Брак коробок — по журналу (0269): ждёт решения, на доработке (КБ не готов), выбыл.
+                counts = counts_for_batch(task.quantity, waiting, accepted, rejects.written_off, rejects.pending,
+                                          rework=rejects.rework)
                 if task_id in loaded.shipped:  # склад отгрузил КБ мимо ОТК: нереализованные штуки приняты, не «не сдано»
                     counts["accepted"] += counts["idle"]
                     counts["idle"] = 0
@@ -297,7 +309,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 queued = {serial.id for serial in (*queue.reviewed, *queue.waiting)} if task_id not in loaded.shipped else set()
                 states = []
                 for serial in sorted(serials, key=lambda item: item.position):
-                    state = serial_state(serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
+                    # Брак коробки (0269) — по журналу: у изделия, забракованного коробкой, решения по изделию нет.
+                    state = PIECE_COUNT_KEY.get(rejects.states.get(serial.id, "")) or serial_state(
+                        serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
                     if state == "idle" and task_id in loaded.shipped:
                         state = "accepted"  # склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего
                     states.append(state)

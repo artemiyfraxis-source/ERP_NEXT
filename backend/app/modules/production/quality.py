@@ -75,7 +75,8 @@ class QcRepository(Protocol):
     def inspected_box_ids(self) -> set[UUID]: ...
     def decision_for(self, inspection_id: UUID) -> QcDecision | None: ...
     def add(self, inspection: QcInspection) -> None: ...
-    def add_decision(self, decision: QcDecision) -> None: ...
+    def add_decision(self, decision: QcDecision) -> None: ...  # «Списание» закрывает строки журнала брака (0269)
+    def add_rejected_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID]) -> None: ...
 
 
 class QualityUnitOfWork(Protocol):
@@ -589,6 +590,12 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     )
     uow.boxes.save(updated_box)
     uow.qc.add(inspection)
+    # Журнал брака коробки (0269, `qc_pieces.py`): строка на каждое забракованное изделие — та же транзакция, что его
+    # «Брак»; решение «Списание» закроет строки (`add_decision`), «Доработка» оставит открытыми.
+    rejected_ids = [item.id for item in serials if item.status is SerialStatus.DEFECT]
+    if len(rejected_ids) != command.rejected:
+        raise ProductionValidationError("Число забракованных изделий не сходится с браком коробки")
+    uow.qc.add_rejected_pieces(inspection.id, rejected_ids)
     _audit(box.id, "production.qc_accepted", command.actor, command.now, {
         "number": box.number, "status": [box.status.value, updated_box.status.value],
         "accepted": command.accepted, "rejected": command.rejected,
@@ -603,6 +610,9 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
 
 
 def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWork) -> QcDecision:
+    """Решение по браку коробки. «Списание» — штуки выбывают (строки журнала брака закрываются `scrapped`);
+    «Доработка» — штуки у монтажника, КБ не готов, пока их не вернут (шаг T2) или не спишут остатком
+    (`qc_pieces.scrap_box_rework_rest`); «Использовать как есть» — до шага T2 только записывается."""
     with uow:
         inspection = uow.qc.get(command.inspection_id)
         if inspection is None:

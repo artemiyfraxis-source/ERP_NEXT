@@ -100,12 +100,14 @@ it("offers «Использовать как есть» only where the STO class
   expect(asIs.nextElementSibling).toHaveTextContent("Использовать как есть");
   expect(within(option as HTMLElement).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
   expect(within(option as HTMLElement).getByText("Основание").closest("details")).not.toHaveAttribute("open");
-  // Пояснения брака коробки — то, что программа делает сегодня (координатор 22.12): без обещаний повторной сдачи.
+  // Пояснения брака коробки — то, что программа делает сегодня (координатор 22.12; журнал брака коробки 0269):
+  // «Доработка» не выбывает из тиража — КБ ждёт, пока доработку не спишут; повторная сдача — следующим шагом.
   expect(screen.getByText(BOX_HINTS["Доработка"])).toBeInTheDocument();
-  expect(BOX_HINTS["Доработка"]).toMatch(/пока не ведётся: такие штуки считаются выбывшими из тиража КБ$/);
+  expect(BOX_HINTS["Доработка"]).toBe("штуки возвращаются монтажнику; КБ не закрывается, пока доработка не списана — повторная сдача в ОТК по коробке появится следующим шагом");
+  expect(screen.queryByText(/выбывшими из тиража/)).not.toBeInTheDocument();
   expect(screen.getByText(BOX_HINTS["Списание"])).toBeInTheDocument();
+  expect(BOX_HINTS["Списание"]).toBe("штуки списаны и выбывают из тиража КБ");
   expect(BOX_HINTS["Использовать как есть"]).toBe("решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно");
-  expect(screen.queryByText(/не закрыт, пока/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
   fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
   fireEvent.click(screen.getByRole("button", { name: "Принять решение" }));

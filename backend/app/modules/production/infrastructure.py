@@ -46,6 +46,7 @@ from .genealogy import (
 )
 from .archive_numbers import ArchiveItem, stored_number_candidates
 from .traceability import factory_project
+from .qc_pieces import PieceOutcome, RejectedPiece
 from .traceability import (
     BoxStatus,
     ConsumptionEdge,
@@ -964,12 +965,56 @@ class ProductionVswrFileRow(Base):
 
 class ProductionQcDecisionRow(Base):
     __tablename__ = "production_qc_decisions"
+    __table_args__ = (
+        # 0269: решение по браку коробки — одно из трёх слов `DefectDisposition` (тот же список, что в миграции).
+        CheckConstraint("disposition IN ({})".format(", ".join(f"'{item.value}'" for item in DefectDisposition)),
+                        name="ck_production_qc_decision_disposition"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     inspection_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_qc_inspections.id", ondelete="RESTRICT"), nullable=False, unique=True)
     disposition: Mapped[str] = mapped_column(String(64), nullable=False)
     decided_by: Mapped[str] = mapped_column(String(255), nullable=False)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     act_reference: Mapped[str] = mapped_column(Text(), nullable=False)
+
+
+# 0269: журнал забракованных при приёмке коробки изделий (`qc_pieces.py`) — строка на изделие брака коробки, пока его
+# судьба не решена до конца. Те же правила, что в миграции.
+QC_REJECTED_PIECE_OUTCOMES = tuple(item.value for item in PieceOutcome)
+QC_REJECTED_PIECE_CHECKS = {
+    "ck_production_qc_rejected_piece_outcome": "outcome IS NULL OR outcome IN ({})".format(
+        ", ".join(f"'{value}'" for value in QC_REJECTED_PIECE_OUTCOMES)),
+    "ck_production_qc_rejected_piece_closed": "(outcome IS NULL) = (closed_at IS NULL)",
+    "ck_production_qc_rejected_piece_closed_by": (
+        "(outcome IS NULL AND closed_by IS NULL) OR "
+        "(outcome IS NOT NULL AND closed_by IS NOT NULL AND length(trim(closed_by)) > 0)"),
+    "ck_production_qc_rejected_piece_rework_box": (
+        "outcome IS NULL OR outcome NOT IN ('accepted', 'rejected_again') OR rework_box_id IS NOT NULL"),
+    "ck_production_qc_rejected_piece_released": "rework_box_id IS NULL OR released_at IS NOT NULL",
+}
+
+
+class ProductionQcRejectedPieceRow(Base):
+    """Изделие брака коробки ОТК: открыто (`outcome` NULL) — ждёт решения, на доработке или сдано снова (коробка R);
+    закрыто — списано, принято после доработки, допущено «как есть» или снова забраковано (новая строка той проверки).
+    Открытая строка у изделия одна (частичный UNIQUE)."""
+    __tablename__ = "production_qc_rejected_pieces"
+    __table_args__ = (
+        Index("ux_production_qc_rejected_piece_open", "serial_id", unique=True,
+              sqlite_where=text("outcome IS NULL"), postgresql_where=text("outcome IS NULL")),
+        Index("ix_production_qc_rejected_piece_serial", "serial_id"),
+        *(CheckConstraint(rule, name=name) for name, rule in QC_REJECTED_PIECE_CHECKS.items()),
+    )
+    inspection_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("production_qc_inspections.id", ondelete="RESTRICT"), primary_key=True)
+    serial_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("production_serials.id", ondelete="RESTRICT"), primary_key=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rework_box_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("production_boxes.id", ondelete="RESTRICT"), nullable=True, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 def _sql_values(values) -> str:
@@ -3214,11 +3259,94 @@ class SqlAlchemyQcRepository:
         ) for instrument_id in inspection.instrument_ids)
 
     def add_decision(self, decision: QcDecision) -> None:
+        """Решение по браку коробки. «Списание» закрывает открытые строки журнала брака (0269) этой проверки исходом
+        `scrapped` здесь же — у любого, кто пишет решение (окно решения, коробка, решённая по изделиям)."""
         self.session.add(ProductionQcDecisionRow(
             id=decision.id, inspection_id=decision.inspection_id,
             disposition=decision.disposition.value, decided_by=decision.decided_by,
             decided_at=decision.decided_at, act_reference=decision.act_reference,
         ))
+        if decision.disposition is DefectDisposition.SCRAP:
+            self.session.flush()
+            self.session.execute(update(ProductionQcRejectedPieceRow).where(
+                ProductionQcRejectedPieceRow.inspection_id == decision.inspection_id,
+                ProductionQcRejectedPieceRow.outcome.is_(None),
+            ).values(outcome=PieceOutcome.SCRAPPED.value, closed_at=decision.decided_at,
+                     closed_by=decision.decided_by[:255]))
+
+    def amend_decision_act(self, decision_id: UUID, before: str, after: str) -> bool:
+        """Основание решения дописывается («Списать остаток доработки»), если его не изменили с момента чтения."""
+        result = self.session.execute(update(ProductionQcDecisionRow).where(
+            ProductionQcDecisionRow.id == decision_id, ProductionQcDecisionRow.act_reference == before,
+        ).values(act_reference=after))
+        return result.rowcount == 1
+
+    # --- журнал брака коробки (0269, `qc_pieces.py`) ---
+
+    def add_rejected_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID]) -> None:
+        self.session.add_all(ProductionQcRejectedPieceRow(inspection_id=inspection_id, serial_id=serial_id)
+                             for serial_id in serial_ids)
+
+    def _pieces(self, condition) -> list[RejectedPiece]:
+        rows =self.session.execute(
+            select(ProductionQcRejectedPieceRow, ProductionBoxRow.task_id, ProductionQcDecisionRow.disposition)
+            .join(ProductionQcInspectionRow, ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
+            .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+            .outerjoin(ProductionQcDecisionRow,
+                       ProductionQcDecisionRow.inspection_id == ProductionQcRejectedPieceRow.inspection_id)
+            .where(condition)
+            .order_by(ProductionQcRejectedPieceRow.inspection_id, ProductionQcRejectedPieceRow.serial_id)
+            .execution_options(populate_existing=True))
+        return [RejectedPiece(
+            inspection_id=row.inspection_id, serial_id=row.serial_id, task_id=task_id,
+            disposition=DefectDisposition(disposition) if disposition else None,
+            outcome=PieceOutcome(row.outcome) if row.outcome else None, released_at=row.released_at,
+            rework_box_id=row.rework_box_id, closed_at=row.closed_at, closed_by=row.closed_by,
+        ) for row, task_id, disposition in rows]
+
+    def rejected_pieces(self, task_ids: Sequence[UUID]) -> list[RejectedPiece]:
+        """Строки журнала брака коробок заданий — один запрос на 500 заданий."""
+        ids = list(task_ids)
+        found: list[RejectedPiece] = []
+        for start in range(0, len(ids), 500):
+            found += self._pieces(ProductionBoxRow.task_id.in_(ids[start:start + 500]))
+        return found
+
+    def rejected_pieces_of(self, inspection_id: UUID) -> list[RejectedPiece]:
+        return self._pieces(ProductionQcRejectedPieceRow.inspection_id == inspection_id)
+
+    def close_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], outcome: PieceOutcome,
+                     closed_at: datetime, closed_by: str) -> int:
+        """Закрыть открытые строки брака, ещё не сданные после доработки; сколько закрыто (меньше — их уже изменили)."""
+        self.session.flush()
+        result = self.session.execute(update(ProductionQcRejectedPieceRow).where(
+            ProductionQcRejectedPieceRow.inspection_id == inspection_id,
+            ProductionQcRejectedPieceRow.serial_id.in_(list(serial_ids)),
+            ProductionQcRejectedPieceRow.outcome.is_(None),
+            ProductionQcRejectedPieceRow.rework_box_id.is_(None),
+        ).values(outcome=PieceOutcome(outcome).value, closed_at=closed_at, closed_by=closed_by))
+        return result.rowcount
+
+    def undecided_rejections(self) -> list[tuple[QcInspection, ProductionBox]]:
+        """Брак коробок без решения с их коробками — два запроса на всю доску (а не три на каждый брак)."""
+        rows = list(self.session.execute(
+            select(ProductionQcInspectionRow, ProductionBoxRow)
+            .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+            .outerjoin(ProductionQcDecisionRow, ProductionQcDecisionRow.inspection_id == ProductionQcInspectionRow.id)
+            .where(ProductionQcInspectionRow.rejected > 0, ProductionQcDecisionRow.id.is_(None))
+            .order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc())))
+        instruments: dict[UUID, list[UUID]] = {}
+        if rows:
+            for inspection_id, instrument_id in self.session.execute(
+                    select(ProductionQcInstrumentRow.inspection_id, ProductionQcInstrumentRow.instrument_id).where(
+                        ProductionQcInstrumentRow.inspection_id.in_([row.id for row, _box in rows]))):
+                instruments.setdefault(inspection_id, []).append(instrument_id)
+        return [(QcInspection(
+            id=row.id, box_id=row.box_id, inspector_id=row.inspector_id, inspected_at=row.inspected_at,
+            accepted=row.accepted, rejected=row.rejected, defect_number=row.defect_number,
+            defect_character=row.defect_character, defect_description=row.defect_description,
+            instrument_ids=tuple(instruments.get(row.id, ())),
+        ), SqlAlchemyBoxRepository._domain(box)) for row, box in rows]
 
 
 class SqlAlchemyQcReviewRepository:
@@ -3282,22 +3410,28 @@ class SqlAlchemyQcReviewRepository:
         return [self._domain(row) for row in rows]
 
     def rejected_by_task(self, task_ids) -> dict[UUID, int]:
-        """Изделия заданий, чья последняя проверка ОТК — «Брак» (колонка «Брак» карточки проекта), одним запросом."""
+        """Изделия заданий, чья последняя проверка ОТК — «Брак» (колонка «Брак» карточки проекта), одним запросом: брак
+        ждёт решения или списан. Не брак: решено «Доработка» (изделие на доработке) и «как есть» (принято); списанное,
+        уже принятое коробкой ОТК, считает журнал брака коробки (0269, `qc_pieces.box_reject_counts`) — здесь его нет,
+        чтобы не считать дважды."""
         ids = list(task_ids)
         if not ids:
             return {}
+        journaled = select(ProductionQcRejectedPieceRow.serial_id).where(
+            ProductionQcRejectedPieceRow.serial_id == ProductionQcReviewRow.serial_id).exists()
         rows = self.session.execute(select(
             ProductionSerialRow.task_id, ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt,
-            ProductionQcReviewRow.state,
+            ProductionQcReviewRow.state, ProductionQcReviewRow.disposition, journaled,
         ).join(ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id)
             .where(ProductionSerialRow.task_id.in_(ids)))
-        latest: dict[UUID, tuple[UUID, int, str]] = {}
-        for task_id, serial_id, attempt, state in rows:
+        latest: dict[UUID, tuple[UUID, int, str, str | None, bool]] = {}
+        for task_id, serial_id, attempt, state, disposition, in_journal in rows:
             if serial_id not in latest or attempt > latest[serial_id][1]:
-                latest[serial_id] = (task_id, attempt, state)
+                latest[serial_id] = (task_id, attempt, state, disposition, bool(in_journal))
         result: dict[UUID, int] = {}
-        for task_id, _attempt, state in latest.values():
-            if state == ReviewState.REJECTED.value:
+        for task_id, _attempt, state, disposition, in_journal in latest.values():
+            if state == ReviewState.REJECTED.value and (
+                    disposition is None or (disposition == DefectDisposition.SCRAP.value and not in_journal)):
                 result[task_id] = result.get(task_id, 0) + 1
         return result
 

@@ -402,6 +402,10 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     # 0263: a task that is not «Выполнено» has no shortfall; a seeded output is a plain hand-in, not a rework return.
     ("production_tasks", "finished_short"): 0,
     ("production_outputs", "rework_of_defect_id"): None,
+    # 0269: a seeded box inspection has no reject (its box holds no «Брак» item — the journal backfill refuses a reject
+    # count without its items), and a decision says one of the three `DefectDisposition` words.
+    ("production_qc_inspections", "rejected"): 0,
+    ("production_qc_decisions", "disposition"): "Списание",
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",

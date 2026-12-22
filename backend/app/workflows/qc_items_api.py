@@ -53,6 +53,7 @@ from app.modules.production.qc_items import (
     vswr_withheld,
     vswr_witnesses,
 )
+from app.modules.production.qc_pieces import ScrapBoxReworkRestCommand, scrap_box_rework_rest
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.vna_profiles import stand_note_of
@@ -552,8 +553,11 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                  list(uow.qc_reviews.for_task(task_id)),
                                  uow.vswr.latest_verdicts([serial.id for serial in serials]))
         defects = [item for item in uow.defects.list() if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
-        rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
-        rejection_boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
+        # Брак коробок без решения — два запроса на доску (не три на каждый брак истории); штуки брака КБ считает
+        # журнал (`qc_pieces.box_reject_counts` в `board_projects`).
+        undecided = uow.qc.undecided_rejections()
+        rejections = [inspection for inspection, _box in undecided]
+        rejection_boxes = {inspection.box_id: box for inspection, box in undecided}
         # QUALITY-12: кто зафиксировал брак коробки — контролёр приёмки коробки (пользователь ERP).
         inspector_ids = list({item.inspector_id for item in rejections if item.inspector_id})
         inspectors = ({row.id: row.name for row in uow.session.scalars(
@@ -652,10 +656,6 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                      "box": (box.code or box.number) if box else ""}})
     order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
     groups.sort(key=lambda group: (order[group["column"]], group["handed_at"] or "", group["key"]))
-    pending_rejected: dict[UUID, int] = defaultdict(int)
-    for rejection in rejections:
-        if rejection_boxes.get(rejection.box_id):
-            pending_rejected[rejection_boxes[rejection.box_id].task_id] += rejection.rejected
     # Годный замер, но автоприёмки не было (ЭТК не прочитана, `otk_passport_print.after_pass`): изделие ещё не принято —
     # на доске «автоприёмка не выполнена», человек принимает вручную.
     waiting = {UUID(item["serial_id"]): (item, UUID(group["task"]["id"])) for group in groups for item in group["items"]
@@ -668,7 +668,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
             "accepted_days": ACCEPTED_DAYS,
             **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
-                             board_reviews=board_reviews, pending_rejected=pending_rejected,
+                             board_reviews=board_reviews,
                              rules=BoardRules(etk_of, item_state, board_items_mode, vswr_progress, board_control))}
 
 
@@ -1049,6 +1049,24 @@ def qc_task_accept_batch(task_id: UUID, payload: AcceptBatchInput,
         raise HTTPException(status_code=409, detail=str(error)) from error
     passport = print_batch_when_complete(task, principal.actor, now, factory, techcards, refs, warehouse)
     return {"accepted": len(accepted), "serial_ids": [str(item) for item in accepted], "passport": passport}
+
+
+class ScrapReworkRestInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pieces: int = Field(ge=1)   # сколько штук на доработке видел человек (изменилось — 409)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/qc/rejections/{inspection_id}/scrap-rework-rest")
+def qc_scrap_box_rework_rest(inspection_id: UUID, payload: ScrapReworkRestInput,
+                             principal: Annotated[Principal, Depends(production_edit_principal)], now: Now,
+                             factory: Factory) -> dict:
+    """«Списать остаток доработки» брака коробки ОТК с решением «Доработка» (`qc_pieces.scrap_box_rework_rest`): право —
+    как у решения по браку коробки (правка производства). → {inspection_id, scrapped}."""
+    scrapped = _execution(lambda: scrap_box_rework_rest(ScrapBoxReworkRestCommand(
+        inspection_id=inspection_id, pieces=payload.pieces, reason=payload.reason, actor=principal.actor, now=now,
+    ), factory()))
+    return {"inspection_id": str(inspection_id), "scrapped": scrapped}
 
 
 # --- Доработка у монтажника («Мои задания») ---------------------------------------------------------------------------
