@@ -95,6 +95,10 @@ PARTIAL_ISSUE_FROM = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFI
 RESIZE_FROM = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE})
 
 
+# Statuses «Маркировка» lines leave a kit in (`without_waiting`): nothing is handed out yet.
+DROP_WAITING_FROM = RESIZE_FROM | {FulfillmentStatus.READY}
+
+
 def item_line_key(article: str, name: str) -> tuple[str, str]:
     """A position of a kit request: article + name, trimmed, case-insensitive (the screen's «article|name» key)."""
     return str(article or "").strip().casefold(), str(name or "").strip().casefold()
@@ -1418,6 +1422,42 @@ class FulfillmentRequest:
             status = FulfillmentStatus.UNDERFILLED
         updated = replace(self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
         return updated._with_notes(manual)
+
+    def without_waiting(self, line_ids: Sequence[UUID]) -> FulfillmentRequest:
+        """The named WAITING lines leave the kit (a printer's consumable that should never have been asked for). A line
+        with a lot, a reserve, «есть, но не заведено» or an issued quantity is refused, and so is the last line. The
+        status stays as it is, even when every line left is picked: the storekeeper closes the kit."""
+        wanted = set(line_ids)
+        if not wanted:
+            return self
+        if self.status not in DROP_WAITING_FROM:
+            raise FulfillmentValidationError(f"Заявку {self.number} «{self.state_word}» не меняют.")
+        if wanted - {line.id for line in self.lines if line.waiting}:
+            raise FulfillmentValidationError(f"В заявке {self.number} убирают только ждущие позиции.")
+        rest = tuple(line for line in self.lines if line.id not in wanted)
+        if not rest:
+            raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
+        return replace(self, lines=rest, shortfall_note=None, version=self.version + 1)
+
+    def with_waiting(
+        self, lines: Sequence[tuple[int, FulfillmentLine]], *, removed_at: FulfillmentStatus, note: str | None = None,
+    ) -> FulfillmentRequest:
+        """The undo of `without_waiting`: the same waiting lines at their places. Only while the kit is still being picked
+        or stands where it stood at the removal (`removed_at`): a kit completed since does not get an open line back."""
+        if self.status not in {FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED} and not (
+            self.status is removed_at and self.status in DROP_WAITING_FROM
+        ):
+            raise FulfillmentValidationError(
+                f"Заявка {self.number} теперь «{self.state_word}» — ждущие позиции в неё не возвращают."
+            )
+        if any(not line.waiting for _place, line in lines) or {line.id for _place, line in lines} & {
+            line.id for line in self.lines
+        }:
+            raise FulfillmentValidationError(f"Позиции заявки {self.number} уже на месте или не ждущие.")
+        merged = list(self.lines)
+        for place, line in sorted(lines, key=lambda item: item[0]):
+            merged.insert(place, line)
+        return replace(self, lines=tuple(merged), shortfall_note=note, version=self.version + 1)
 
     def _with_notes(self, notes: Sequence[str]) -> FulfillmentRequest:
         """НЕДОБОР with `notes` added (each once); the request itself when every note is already there."""

@@ -359,3 +359,29 @@ def test_a_mark_is_supplied_only_for_the_kb_where_its_grn_is_bound(factory):  # 
     # Without a ГРН anywhere the mark is no position at all, whatever the old kit holds.
     plain = replace(card, assemblies=tuple(replace(item, components=(part, mark)) for item in card.assemblies))
     assert [item.article for item in project_supply(plain, None, None, factory)[0]] == ["43025-0400"]
+
+
+def test_a_cover_without_grn_taken_by_another_kbs_kit_does_not_cover_the_mark(factory, monkeypatch):  # noqa: F811
+    """КБ1 (ГРН) needs 40; the 40 procurement found «на складе, без ГРН» went to the old kit of КБ2 — КБ1 is short."""
+    from app.workflows import project_kitset as flow
+
+    mark = component(MARK, "Др", "4")
+    part = component("43025-0400", "Разъём", "2")
+    card = replace(kitset("708К.", 2), assemblies=tuple(
+        KitAssembly(index=index, name="Жгут", run=Decimal("10"), components=(part, row))
+        for index, row in (("КБ1", replace(mark, lot=KitLot(None, "ЦАР", "FRX.26.0000001"))), ("КБ2", mark))
+    ))
+    cover = SupplyStock(MARK, MARK, Decimal("40"), unit="шт")
+    monkeypatch.setattr(flow, "supply_off_book", lambda *_args: [(uuid4(), cover)])
+
+    def supplied():
+        return next(item for item in flow.project_supply(card, None, None, factory)[0] if item.article == MARK)
+
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    assert (supplied().off_book, supplied().short) == (Decimal("40"), Decimal("0"))  # nobody took it yet
+    old = next(request for request in requests(factory) if "КБ2" in request.purpose)
+    with factory() as uow:
+        uow.fulfillment.add(replace(old, version=old.version + 1, lines=(*old.lines, mark_line("40").mark_off_book())))
+        uow.commit()
+    line = supplied()
+    assert (line.need, line.kitted, line.off_book, line.short) == (Decimal("40"), Decimal("0"), Decimal("0"), Decimal("40"))
