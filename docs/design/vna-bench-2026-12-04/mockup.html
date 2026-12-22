@@ -165,7 +165,7 @@ const head = (menu) => `<div class="head">
   <button class="secondary">Закрыть</button></div>`;
 
 const what = (locked) => `<div class="what">
-  <form class="scan" onsubmit="return false"><input placeholder="Скан: СИ.035, FRX.831К.КБ2.3, N8B140…" ${locked ? "disabled" : ""}><button class="secondary">Найти</button></form>
+  <form class="scan" onsubmit="return false"><input placeholder="Скан: СИ.035, FRX.831К.КБ2.3, N0A009…" ${locked ? "disabled" : ""}><button class="secondary">Найти</button></form>
   <div class="obj"><div class="t">${DUT.num} · ${DUT.name} <span class="muted" style="font-weight:600">${DUT.model}</span></div>
     <div class="n">Зав. № <b>${DUT.serial}</b> · норма <b>КСВН ≤ 1,298, 1–4 000 МГц</b> (IEC 61169-8, табл. 9) · <button class="link">выбрать без скана</button></div></div></div>`;
 
