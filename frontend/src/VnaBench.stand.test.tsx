@@ -150,8 +150,8 @@ it("after a pass with nothing left in the task: «Готово — выбрат�
   expect(await within(result).findByRole("button", { name: /^(Готово — выбрать другое|К карточке ОТК)$/ })).toHaveClass("primary");
 });
 
-it("after a fail «Перемерить» is primary and first; an unrecorded final result says «Не записано»", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("fail", { recorded_at: null, recorded_to: null })] }) }));
+it("after a fail «Перемерить» is primary and first; a КБ result says «Записано …» from the server, never «Не записано»", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("fail")] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview([1, 2]));
   render(<VnaBench canEdit />);
@@ -162,7 +162,69 @@ it("after a fail «Перемерить» is primary and first; an unrecorded fi
   const next = await within(result).findByRole("button", { name: "Измерить следующее: FRX.990К.КБ2.4" });
   expect(next).toHaveClass("secondary");
   expect(again.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(within(result).getByText(/^Не записано: /)).toBeInTheDocument();
+  expect(within(result).getByText(/^✓ Записано: изделие FRX\.990К\.КБ2\.3/)).toBeInTheDocument();
+  expect(within(result).queryByText(/Не записано/)).not.toBeInTheDocument();
+});
+
+it("«Измерить следующее» only selects the next item: its plan is requested, no measure command is sent", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("pass")] }) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const measure = vi.spyOn(vnaBenchApi, "measure");
+  const connection = vi.spyOn(vnaBenchApi, "nextConnection");
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview([1, 2, 3]));
+  render(<VnaBench canEdit />);
+  const result = await screen.findByRole("region", { name: "Замер" });
+  fireEvent.click(await within(result).findByRole("button", { name: "Измерить следующее: FRX.990К.КБ2.4" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ kind: "assembly", task_id: "t1", position: 4 })));
+  expect(measure).not.toHaveBeenCalled();
+  expect(connection).not.toHaveBeenCalled();
+  expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();   // the operator connects the next item, then measures
+});
+
+const own: VnaBenchTarget = { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-C316P", cable: "RG316", length_mm: 500, name: "Сборка RG316, 500 мм", factory_number: "С-17" };
+
+it("an own assembly result never claims «Не записано»: it says it is in the VNA journal; «Следующая сборка» opens clean fields with the cursor", async () => {
+  const result = finished("fail", { target: own, recorded_at: null, recorded_to: null,
+    connections: [{ no: 1, status: "failed", max_vswr: 1.62, max_mhz: 4870, measured_at: "2026-12-21T12:34:00+03:00" }] });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [result] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [], cable_types: [] });
+  const measure = vi.spyOn(vnaBenchApi, "measure");
+  render(<VnaBench canEdit />);
+  const shown = await screen.findByRole("region", { name: "Замер" });
+  expect(within(shown).getByText(/^✓ Сохранено в журнале замеров ВАЦ, 21\.12 \d\d:34$/)).toBeInTheDocument();
+  expect(within(shown).queryByText(/Не записано/)).not.toBeInTheDocument();
+  fireEvent.click(within(shown).getByRole("button", { name: "Следующая сборка — выберите" }));
+  // the previous assembly is no longer the target: its result is gone, the fields are open and empty, the cursor in the first one
+  await waitFor(() => expect(screen.queryByText("НЕ ГОДЕН")).not.toBeInTheDocument());
+  const type = await screen.findByRole("button", { name: /^Тип кабеля/ });
+  await waitFor(() => expect(type).toHaveFocus());
+  expect(screen.getByLabelText("Длина, мм")).toHaveValue("");
+  expect(screen.getByLabelText("Заводской №")).toHaveValue("");
+  expect(screen.queryByRole("button", { name: "Перемерить" })).not.toBeInTheDocument();
+  expect(measure).not.toHaveBeenCalled();
+});
+
+it("«Прервать» stays in the action row while a measurement runs, even after the operator scanned the next item", async () => {
+  const running = { ...finished("pass"), verdict: null, recorded_at: null, recorded_to: null,
+    connections: [{ no: 1, status: "running" as const, max_vswr: null, max_mhz: null, measured_at: null }] };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [running],
+    command: { label: "замер изделия", state: "running", since: "2026-12-21T12:33:00+03:00" } }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview([1, 2]));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [{ ...kb, position: 4, serial: "FRX.990К.КБ2.4" }] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByRole("button", { name: "Прервать" })).toBeEnabled();
+  await pick("FRX.990К.КБ2.4");
+  await waitFor(() => expect(within(screen.getByRole("group", { name: "Цепочка подключения" })).getByRole("heading", { name: /FRX\.990К\.КБ2\.4/ })).toBeInTheDocument());
+  const action = screen.getByRole("region", { name: "Действие" });
+  expect(within(action).getByRole("button", { name: "Прервать" })).toBeEnabled();
+  expect(action).toHaveTextContent("Идёт замер FRX.990К.КБ2.3");
+  expect(within(action).queryByRole("button", { name: "Измерить" })).not.toBeInTheDocument();
+  const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state());
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  fireEvent.click(within(action).getByRole("button", { name: "Прервать" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3));
 });
 
 it("a refusal naming a link: red on that link with its cause, «заменить» there, candidates as rows with «поставить»; the cause is said once", async () => {
@@ -237,4 +299,20 @@ it("keeps the tabs «Из ОТК / Своя сборка / СИ» in one place i
   expect(screen.getByRole("region", { name: "Действие" })).toContainElement(screen.getByRole("button", { name: "Прервать" }));
   expect(document.querySelector(".vna-bench-command")).toBeNull();
   expect(document.querySelector(".vna-strip")).toHaveTextContent("Идёт замер FRX.990К.КБ2.3");
+});
+
+it("a viewer sees the faulty link but no pointer at a replacement table he does not have", async () => {
+  const si: VnaBenchTarget = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход", serial_number: "N1",
+    left: [{ instrument_id: "f27", reversed: false }] };
+  const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "Переход", text: "SMA", reversed: false, measured: true });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, refusal: { code: "adapter_band", message: "Переход СИ.027 годен только до 4 ГГц" },
+    fixture_suggestion: { left: [{ instrument_id: "f27", reversed: false }], right: [], choices: { left: [choice("f27", "СИ.027"), choice("f41", "СИ.041")], right: [] } } } as VnaBenchPlan);
+  render(<VnaBench canEdit={false} />);
+  await pick("СИ.035");
+  await waitFor(() => expect(document.querySelector("[data-fault]")).not.toBeNull());
+  expect(screen.queryByText(/подходящие ниже/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Замена СИ.027" })).not.toBeInTheDocument();
+  expect(document.querySelector(".vna-strip")).toHaveTextContent("Только просмотр");
 });

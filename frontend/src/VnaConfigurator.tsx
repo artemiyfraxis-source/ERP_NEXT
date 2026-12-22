@@ -60,7 +60,7 @@ export function targetLine(target: VnaBenchTarget, plan: VnaBenchPlan | null): s
 }
 
 export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId, query, looking, scan, kitLabel, refresh,
-  onPick, onPorts, onOverview, adhocNumber = "", onAdhocNumber }: {
+  onPick, onPorts, onOverview, adhocNumber = "", onAdhocNumber, focusKey = 0 }: {
   mode: ConfigMode | null; onMode: (mode: ConfigMode) => void; target: VnaBenchTarget | null; plan: VnaBenchPlan | null;
   /** Идёт замер выбранного: строку не меняют. */
   locked: boolean; sessionId: string | null; query: string; looking: boolean;
@@ -72,6 +72,8 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   onOverview: (overview: VswrTaskOverview | null) => void;
   /** Своя сборка: заводской № следующего замера (как набран; пусто — без номера). */
   adhocNumber?: string; onAdhocNumber?: (text: string) => void;
+  /** Растёт при «Следующая сборка — выберите»: поля своей сборки получают курсор в первом поле. */
+  focusKey?: number;
 }) {
   const [editing, setEditing] = useState(false);
   const key = target ? benchTargetKey(target) : "";
@@ -108,8 +110,8 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
               </label>}
               {!locked && <button type="button" className="secondary small vna-config-change" onClick={() => setEditing(true)}>Изменить сборку</button>}
             </div>
-            : <AdhocRow target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
-              number={adhocNumber} onNumber={onAdhocNumber} />)
+            : <AdhocRow key={focusKey} target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
+              number={adhocNumber} onNumber={onAdhocNumber} focus={focusKey > 0} />)
             : siChosen && target?.kind === "instrument" ? <div className="vna-config-profile">
               <span className="vna-config-line">{targetLine(target, plan)}</span>
               {plan?.norm_source && !plan.refusal && <span className="vna-config-src">норма: {plan.norm_source}</span>}
@@ -227,11 +229,14 @@ const cableTypeOf = (choices: AdhocChoices, cable: string) => (choices.cable_typ
 
 /** «Своя сборка»: кабель (тип → изготовитель), разъёмы А и Б (серия → артикул), длина — и норма по комплектующим ниже.
  *  Сборка выбрана, как только норма посчитана: отдельной кнопки нет. */
-export function AdhocRow({ target, locked, onPick, number = "", onNumber }: {
+export function AdhocRow({ target, locked, onPick, number = "", onNumber, focus = false }: {
   target: Extract<VnaBenchTarget, { kind: "adhoc" }> | null; locked: boolean; onPick: (target: VnaBenchTarget | null) => void;
   /** «Заводской №» по выбору человека (владелец 17.12.2026): необязательный, текст как набран; уходит с «Измерить». */
   number?: string; onNumber?: (text: string) => void;
+  /** Новая сборка («Следующая сборка — выберите»): курсор — в первом поле, как только поля готовы. */
+  focus?: boolean;
 }) {
+  const row = useRef<HTMLDivElement>(null);
   const [choices, setChoices] = useState<AdhocChoices | null>(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState(() => ({ a: target?.connector_a ?? "", b: target?.connector_b ?? "", cable: target?.cable ?? "",
@@ -278,10 +283,11 @@ export function AdhocRow({ target, locked, onPick, number = "", onNumber }: {
     // onPick is the parent's handler; the norm decides.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [norm, missing, locked]);
+  useEffect(() => { if (focus && choices) row.current?.querySelector<HTMLElement>("button, input, select")?.focus(); }, [focus, choices]);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!choices) return <p className="empty" role="status">Загрузка разъёмов и кабелей…</p>;
   return <>
-    <div className="vna-config-row vna-config-adhoc">
+    <div ref={row} className="vna-config-row vna-config-adhoc">
       <div className="vna-config-field" role="group" aria-label="Кабель"><span className="vna-config-label">Кабель</span>
         <CablePicker choices={choices} cable={draft.cable} disabled={locked} onCable={(cable) => edit({ cable })} />
       </div>

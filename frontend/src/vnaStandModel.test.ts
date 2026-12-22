@@ -147,9 +147,11 @@ it("puts the reason of the blocked action in the line; a refusal names the state
   expect(status({ target: kb, plan: {} as VnaBenchPlan, reason: "Подтвердите очистку разъёмов" })).toEqual({ tone: "warn", text: "Подтвердите очистку разъёмов" });
   const refused = { refusal: { code: "x", message: "переход СИ.027 годен только до 4 ГГц" } } as unknown as VnaBenchPlan;
   expect(status({ target: kb, plan: refused })).toEqual({ tone: "danger", text: "Замер невозможен" });
-  const onLink = { kind: "block" as const, cause: "годен только до 4 ГГц", linkKey: "k", number: "СИ.027", side: "left" as const };
+  const onLink = { kind: "block" as const, cause: "годен только до 4 ГГц", faults: [{ key: "k", number: "СИ.027", side: "left" as const, cause: "годен только до 4 ГГц" }] };
   expect(status({ target: kb, plan: refused, block: onLink })).toEqual({ tone: "danger", text: "Замер невозможен: переход СИ.027 не годится" });
   expect(status({ target: kb, plan: refused, block: onLink }).text).not.toContain("4 ГГц");   // the cause is said once — on the link
+  const two = { ...onLink, faults: [...onLink.faults, { key: "m", number: "СИ.046", side: "right" as const, cause: "нет файла" }] };
+  expect(status({ target: kb, plan: refused, block: two }).text).toBe("Замер невозможен: переходы СИ.027, СИ.046 не годятся");
   // a slot not filled yet is amber, not red
   const missing = { kind: "incomplete" as const, cause: "На порту 2 нет перехода", side: "right" as const };
   expect(status({ target: kb, plan: refused, block: missing })).toEqual({ tone: "warn", text: "Не хватает перехода на порту 2" });

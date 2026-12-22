@@ -40,16 +40,20 @@ export interface StandChain {
 }
 
 /** Отказ плана, привязанный к схеме. `incomplete` — на порту не хватает перехода (жёлтое: место ещё не заполнено);
- *  `block` — настоящая помеха (красное): звено `linkKey` не годится или (без звена) причина у кнопки. */
-export interface StandBlock { kind: "incomplete" | "block"; cause: string; linkKey?: string; number?: string; side?: "left" | "right" }
+ *  `block` — настоящая помеха (красное): звенья `faults` не годятся (у каждого — своя причина) или (без звеньев) причина у кнопки. */
+export interface StandFault { key: string; number: string; side: "left" | "right"; cause: string }
+export interface StandBlock { kind: "incomplete" | "block"; cause: string; faults?: StandFault[]; side?: "left" | "right";
+  /** Части отказа, которые не назвали ни одно звено схемы: их говорит строка у кнопки. */
+  rest?: string }
 
 /** Ссылка на реестр СИ — когда заменить звено нечем. */
 export const REGISTRY_HREF = "?section=references&tab=ob_measuring";
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Отказ плана → место на схеме. Сервер называет звено номером («Переход СИ.027 годен только до 4 ГГц…»): звено с этим
- *  номером и есть неисправное, а причина на нём — без повтора его же номера. «no_adapter» — место ещё не заполнено. */
+/** Отказ плана → место на схеме. Сервер называет звено номером («Переход СИ.027 годен только до 4 ГГц…»), несколько звеньев —
+ *  через «; » (`adapter_uncharacterized`): каждое названное звено красное со своей частью причины, без повтора своего номера.
+ *  «no_adapter» — место ещё не заполнено. */
 export function standBlock(plan: VnaBenchPlan | null, left: StandLink[], right: StandLink[]): StandBlock | null {
   const refusal = plan?.refusal;
   if (!refusal || refusal.code === "other_calibration") return null;
@@ -58,10 +62,19 @@ export function standBlock(plan: VnaBenchPlan | null, left: StandLink[], right: 
     const side = !left.length && right.length ? "left" : !right.length && left.length ? "right" : undefined;
     return { kind: "incomplete", cause, ...(side ? { side } : {}) };
   }
-  const link = [...left, ...right].find((entry) => entry.number && new RegExp(`(^|[^\\p{L}\\d.])${escapeRe(entry.number)}(?![\\d])`, "u").test(cause));
-  if (!link) return { kind: "block", cause };
-  const own = cause.replace(new RegExp(`^(?:Переход\\s+|Оснастка\\s+)?${escapeRe(link.number)}\\s*[:—-]?\\s*`, "u"), "").trim();
-  return { kind: "block", cause: own || cause, linkKey: link.key, number: link.number, side: link.side };
+  const links = [...left, ...right].filter((entry) => entry.number);
+  const faults: StandFault[] = [];
+  const rest: string[] = [];
+  for (const part of cause.split(/;\s+/).map((text) => text.trim()).filter(Boolean)) {
+    const link = links.find((entry) => new RegExp(`(^|[^\\p{L}\\d.])${escapeRe(entry.number)}(?![\\d])`, "u").test(part));
+    if (!link) { rest.push(part); continue; }
+    const own = part.replace(new RegExp(`^(?:Переход\\s+|Оснастка\\s+)?${escapeRe(link.number)}\\s*[:—-]?\\s*`, "u"), "").trim() || part;
+    const known = faults.find((fault) => fault.key === link.key);
+    if (known) known.cause = `${known.cause}; ${own}`;
+    else faults.push({ key: link.key, number: link.number, side: link.side, cause: own });
+  }
+  if (!faults.length) return { kind: "block", cause };
+  return { kind: "block", cause, faults, ...(rest.length ? { rest: rest.join("; ") } : {}) };
 }
 
 /** Артикул, зав. № и ГРН одной строкой: «зав. № N8B139 · ГРН FRX.26.000123»; пустое не показывается. */
@@ -171,7 +184,10 @@ export function buildStandChain(input: StandInput): StandChain {
       return { ...box, replace, ...(!replace && !locked ? { note: "другого подходящего нет" } : {}) }; });
   };
   const block = target ? standBlock(plan, withReplace("left"), withReplace("right")) : null;
-  const marked = (side: "left" | "right") => withReplace(side).map((link) => block?.linkKey === link.key ? { ...link, fault: block.cause } : link);
+  const marked = (side: "left" | "right") => withReplace(side).map((link) => {
+    const fault = block?.faults?.find((entry) => entry.key === link.key);
+    return fault ? { ...link, fault: fault.cause } : link;
+  });
   const left = marked("left"), right = marked("right");
   const item: StandItem | null = target ? {
     title: input.itemTitle, kind: target.kind,
@@ -256,7 +272,9 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
     // Строка называет состояние; причина — один раз: на звене схемы или у кнопки «Измерить».
     const block = input.block;
     if (block?.kind === "incomplete") return { tone: "warn", text: block.side ? `Не хватает перехода на порту ${block.side === "left" ? 1 : 2}` : "Не хватает перехода" };
-    return { tone: "danger", text: block?.number ? `Замер невозможен: переход ${block.number} не годится` : "Замер невозможен" };
+    const numbers = (block?.faults ?? []).map((fault) => fault.number);
+    return { tone: "danger", text: numbers.length > 1 ? `Замер невозможен: переходы ${numbers.join(", ")} не годятся`
+      : numbers.length ? `Замер невозможен: переход ${numbers[0]} не годится` : "Замер невозможен" };
   }
   const verdict = item?.verdict;
   if (verdict?.final) {

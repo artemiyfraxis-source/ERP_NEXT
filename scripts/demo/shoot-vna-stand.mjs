@@ -93,8 +93,7 @@ const scenes = {
   three: { state: { session: session() }, scan: kb, plan: { ...planKb, adapters: [adapterA1, adapterA2, { ...adapterA2, instrument_id: "a4", number: "СИ.044", serial_number: "S044", grn: "FRX.26.000044" },
     { ...adapterB2, instrument_id: "b4", number: "СИ.045", serial_number: "S045", grn: "FRX.26.000045" }, adapterB2, adapterB1] } },
   si: { state: { session: session() }, scan: si035, plan: planSi },
-  own: { state: { session: session({ items: [{ ...item({ target: adhoc, plan: planAdhoc, connections: [done], trace, verdict: { ...passV, norm_vswr: 1.3 },
-    recorded_at: at("14:34"), recorded_to: "своя сборка № С-17" }), id: "i2" }] }) }, scan: null, plan: planAdhoc },
+  own: { state: { session: session({ items: [{ ...item({ target: adhoc, plan: planAdhoc, connections: [done], trace, verdict: { ...passV, norm_vswr: 1.3 } }), id: "i2" }] }) }, scan: null, plan: planAdhoc },   // own assembly: no recorded_at (server `_adhoc`)
 };
 
 const serial = (position, latest) => ({ position, serial_id: `5a0d1c00-0000-4000-8000-00000000000${position}`, serial_number: `ПЗ-0412-000${position}`,
