@@ -753,7 +753,24 @@ def test_a_rollback_after_a_reference_change_says_the_document_will_differ(shop,
     patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
     change_template(shop, "INS_TUT")
     text, code = roll_back(shop, tmp_path / "old.jsonl")
-    assert code == 0 and "не точно таким, каким был: справочники или правила с тех пор изменились" in text
+    assert code == 0 and "не точно таким, каким был: с тех пор менялись справочники, правила или сама карта" in text
+
+
+def test_a_hand_edit_made_since_the_write_stays_through_the_rollback(shop, tmp_path):
+    issue(shop)
+    old = tmp_path / "old.jsonl"
+    patch(shop, "press", ONE, tool.Writing("правила", old))
+    edit(shop, 8)  # another operation: the recipe is still the one written
+    text, code = roll_back(shop, old, writing=tool.Writing("назад"))
+    back = stored(shop)
+    assert code == 0 and "не точно таким, каким был" in text and codes(back)[4] == "PRS_TERMINAL_auto" and back.inputs == harness()
+    assert back.document["operations"][7]["card"]["steps"][0]["text"] == "Правка технолога"
+
+    patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "again.jsonl"))
+    edit(shop, 5)  # the operation whose card goes back: the edit has nowhere to go
+    before = dump(shop)
+    text, code = roll_back(shop, tmp_path / "again.jsonl", writing=tool.Writing("назад"))
+    assert code == 1 and "! прежний рецепт не собирается: " in text and dump(shop) == before
 
 
 def test_the_rollback_takes_one_card_of_the_file_and_names_a_deleted_one(shop, tmp_path):
@@ -767,7 +784,7 @@ def test_the_rollback_takes_one_card_of_the_file_and_names_a_deleted_one(shop, t
     text, code = roll_back(shop, old, tool.Scope.of([], ["100К./КБ2"]), tool.Writing("назад"))
     assert code == 0 and "карт в файле 3, выбрано 1" in text and "── 100К. КБ8 · карты больше нет" in text
     assert [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [2, 3]
-    with pytest.raises(tool.RebuildRefused, match="Выданной ЭТК нет: 100К. КБ9"):
+    with pytest.raises(tool.RebuildRefused, match="В файле отката нет: 100К. КБ9"):
         roll_back(shop, old, tool.Scope.of([], ["100К. КБ9"]))
 
 

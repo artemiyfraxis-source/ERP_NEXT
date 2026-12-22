@@ -1063,7 +1063,7 @@ def plan_rollback(shop: Shop, card: ProjectTechcard, entry: Mapping[str, Any]) -
         return replace(plan, holds=(f"прежний рецепт не собирается: {error}",))
     whole = _digest(comparable_document(built.document)) == entry.get("document")
     note = ("документ станет точно таким, каким был" if whole else
-            "документ соберётся по прежнему рецепту, но не точно таким, каким был: справочники или правила с тех пор изменились")
+            "документ соберётся по прежнему рецепту, но не точно таким, каким был: с тех пор менялись справочники, правила или сама карта")
     return replace(plan, verdict=CHANGE, recipe=recipe, built=built, after=sheet(built.document or {}),
                    other=_other(card.document, built.document), notes=(note, *plan.notes))
 
@@ -1164,14 +1164,14 @@ class Scope:
             named[project_key(project), item.upper()] = text
         return Scope({project_key(text): text for text in projects}, named)
 
-    def pick(self, cards: Iterable[ProjectTechcard]) -> list[ProjectTechcard]:
+    def pick(self, cards: Iterable[ProjectTechcard], absent: str = "Выданной ЭТК нет") -> list[ProjectTechcard]:
         """The issued cards of the scope. A project or a card asked for and not found is a refusal, not silence."""
         issued = {card.id: card for card in cards if card.status is TechcardStatus.ISSUED and isinstance(card.document, dict)}
         names = {_named(card) for card in issued.values()}
         missing = [*(text for project, text in self.projects.items() if project not in {name[0] for name in names}),
                    *(text for card, text in self.cards.items() if card not in names)]
         if missing:
-            raise RebuildRefused(f"Выданной ЭТК нет: {', '.join(missing)}")
+            raise RebuildRefused(f"{absent}: {', '.join(missing)}")
         everything = not self.projects and not self.cards
         chosen = [card for card in issued.values()
                   if everything or _named(card)[0] in self.projects or _named(card) in self.cards]
@@ -1300,7 +1300,7 @@ def run_rollback(shop: Shop, entries: Sequence[Mapping[str, Any]], scope: Scope,
     of_card = {str(entry["card_id"]): entry for entry in entries}
     with shop.techcards() as uow:
         cards = [card for card in uow.techcards.list() if str(card.id) in of_card]
-    chosen = scope.pick(cards)
+    chosen = scope.pick(cards, "В файле отката нет")
     say(f"== rollback: карт в файле {len(of_card)}, выбрано {len(chosen)}")
     for gone in sorted(of_card.keys() - {str(card.id) for card in cards}):
         say(f"── {of_card[gone].get('project')} {of_card[gone].get('item_index')} · карты больше нет")
