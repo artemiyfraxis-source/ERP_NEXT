@@ -45,7 +45,7 @@
 .board-window .board-table .link-button { padding: 0; font-size: 13px; }
 .board-window .board-table .link-button + .link-button { margin-left: 14px; }
 /* Редкое действие у каждой строки: видно, но не спорит с ГРН и главными кнопками. */
-.board-window .board-table .item-fix-open { color: var(--muted-foreground); }
+.board-window .board-table .item-fix-open { color: var(--muted-foreground); white-space: nowrap; }
 .board-window .board-table .item-fix-open:is(:hover, :focus-visible) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 @media (min-width: 1600px) {
   .item-fix-body.is-wide { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
@@ -53,6 +53,8 @@
   .item-fix-body.is-wide > .item-fix-places { grid-column: 2; grid-row: 1 / span 2; }
 }
 @media (max-width: 1100px) {
+  /* Планшет: длинное наименование переносится, чтобы действие в конце строки не уходило за край. */
+  .board-window .board-table td:is(.bt-name, :has(> .item-fix-open)) { white-space: normal; }
   .item-fix-form, .item-fix-form.with-act { grid-template-columns: minmax(0, 1fr) 150px; }
   .item-fix-form .item-fix-reason, .item-fix-form .item-fix-act { grid-column: 1 / -1; }
 }
