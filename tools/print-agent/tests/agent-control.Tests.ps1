@@ -532,6 +532,20 @@ Describe 'Управление ВАЦ: типовые команды и COM' {
         { Invoke-ControlTest begin_calibration $script:beginArgs } | Should Throw 'мера SOLT C0'
         ($script:ioLog -contains 'call SENSe(1).CORRection.COLLect.CLEar') | Should Be $false
     }
+    It 'ответ «SHOR» на тип меры КЗ (РЭ ч. 2, с. 1805) — та же мера и тот же отпечаток определения, что «SHORT»' {
+        [void](Invoke-ControlTest prepare); [void](Invoke-ControlTest apply_profile @{ profile = $script:profile }); Set-ControlManualKit
+        $type = 'SENSe(1).CORRection.COLLect.CKIT.STAN(2).TYPE'
+        $digests = @(foreach ($answer in @('SHORT','SHOR')) {
+            $script:ioValues[$type] = $answer
+            Get-VnaDigest (ConvertTo-VnaCanonical (Get-S2ManualDefinition $script:controlApp.SCPI $script:kit $script:profile)) })
+        $digests[1] | Should Be $digests[0]
+        foreach ($other in @('OPEN','SLID','')) {
+            $script:ioValues[$type] = $other
+            { Get-S2ManualDefinition $script:controlApp.SCPI $script:kit $script:profile } | Should Throw 'мера SOLT TYPE'
+        }
+        $script:ioValues[$type] = 'SHOR'
+        (Invoke-ControlTest begin_calibration $script:beginArgs).definition_hash | Should Be $digests[0]
+    }
     It 'реальный COM адаптер обходит методы с индексами 3 и 4' {
         # Bypass the mock only for this in-memory object; no COM class is instantiated.
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $here '..\agent.ps1'),[ref]$null,[ref]$null)
