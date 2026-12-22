@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { PIECE_WORDS, ReworkWindow, reworkRowOfPieces, rowActions, type ReworkRow, type ReworkWindowKind } from "./QcRework";
-import { productionApi, type ProductionBox, type ProductionOperation, type ProjectTechcard } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { ReworkWindow, reworkRowOfCard, rowActions, type ReworkRow, type ReworkWindowKind } from "./QcRework";
+import { ApiError, productionApi, type ProductionBox, type ProductionOperation, type ProjectTechcard } from "./api";
 import { parseDefects } from "./etkOperation";
 import { etkOpRuns } from "./etkRoute";
 import { qualityApi, type QcReworkItem } from "./qualityApi";
@@ -43,67 +43,88 @@ export function requirementsOf(card: ProjectTechcard, positions: number[]): Requ
   }).filter((item) => item.controls.length || item.defects.length);
 }
 
-/** Доработка от ОТК (план ОТК v2 §2.4): изделия задания «На доработке» — строкой в карточке финальной операции; после
- *  «Сдать после доработки» изделие снова ждёт ОТК (новая попытка, все проверки заново). Не финальная операция — пусто.
- *  Брак коробки (`box_rework`, шаг T3 22.12) — таблицей ниже: строка на Б-номер, сдают номерами в коробку. */
-export function ReworkRows({ taskId, operationId }: { taskId: string; operationId: string }) {
+/** «На доработке» вверху «Моих заданий» (координатор 22.12): всё, что монтажник должен после доработки, — строка на
+ *  позицию, действие в ячейке. Изделие сдают по одному («Сдать после доработки», новая попытка ОТК); брак коробки —
+ *  номерами в окне, как на доске ОТК. Одно чтение на экран; нечего сдавать — блока нет. `refresh` — очередь перечитана. */
+export function MyRework({ refresh, readOnly = false }: { refresh: unknown; readOnly?: boolean }) {
   const [items, setItems] = useState<QcReworkItem[]>([]);
+  const [boxes, setBoxes] = useState<ReworkRow[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [boxes, setBoxes] = useState<ReworkRow[]>([]);
-  const [boxError, setBoxError] = useState("");
-  const [opened, setOpened] = useState<{ kind: ReworkWindowKind; entry: ReworkRow } | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [handed, setHanded] = useState("");
+  const [opened, setOpened] = useState<{ kind: ReworkWindowKind; entry: ReworkRow } | null>(null);
+  const seq = useRef(0);   // ответ более старого запроса не перетирает свежий (очередь перечитывается раз в минуту)
   const load = async () => {
+    const mine = ++seq.current;
     try {
-      const result = await qualityApi.rework(taskId, operationId);
+      const result = await qualityApi.rework();
+      if (mine !== seq.current) return;
       setItems(result.items);
-      // Сколько на доработке и сколько уже ждёт ОТК — из изделий брака (обычно один брак на задание).
-      const rejects = result.box_rework ?? [];
-      const read = await Promise.all(rejects.map((entry) => qualityApi.rejectionPieces(entry.inspection_id).then((data) => reworkRowOfPieces(data, entry.reason))));
-      setBoxes(read.filter((entry) => entry.open));
-      setBoxError("");
+      setBoxes((result.box_rework ?? []).map(reworkRowOfCard).filter((entry) => entry.open));
+      setLoadError("");
     } catch (reason) {
-      setItems([]);
-      setBoxError(reason instanceof Error ? reason.message : "Доработка от ОТК не загрузилась");
+      if (mine !== seq.current) return;
+      // 422 — сервер до выпуска: без номера задания он ещё не отвечает; 403 — «Задания» не открыты. Показывать нечего.
+      if (reason instanceof ApiError && (reason.status === 422 || reason.status === 403)) { setItems([]); setBoxes([]); return; }
+      setLoadError(reason instanceof Error ? reason.message : "Доработка от ОТК не загрузилась");
     }
   };
-  useEffect(() => { void load(); }, [taskId, operationId]);
-  if (!items.length && !boxes.length && !handed && !boxError) return null;
+  useEffect(() => { void load(); }, [refresh]);
+  useEffect(() => () => { seq.current += 1; }, []);
+  if (!items.length && !boxes.length && !handed && !loadError) return null;
   async function done(item: QcReworkItem) {
     setBusy(item.serial_id);
     setError("");
-    try { await qualityApi.reworkDone(item.serial_id); await load(); }
+    setHanded("");
+    try { await qualityApi.reworkDone(item.serial_id); setHanded(`Изделие ${item.number} сдано после доработки — ждёт ОТК`); await load(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Не сдано"); }
     finally { setBusy(""); }
   }
-  return <div className="pf-rework" role="group" aria-label="Доработка от ОТК">
-    {items.map((item) => <div key={item.serial_id} className="pf-rework-row">
-      <span><b>Доработка {item.short}</b> — {item.reason || "причину спросите у ОТК"}</span>
-      <button type="button" className="secondary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
-        onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>
-    </div>)}
-    {error && <small className="pf-hint" role="alert">{error}</small>}
-    {boxError && <small className="tone-danger" role="alert">{boxError}</small>}
-    {handed && <p className="success-banner" role="status">{handed}</p>}
-    {boxes.length > 0 && <div className="qcr-picks"><table aria-label="Доработка брака коробок">
-      <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th><th className="num">{PIECE_WORDS.rework}</th><th className="num">{PIECE_WORDS.rechecking}</th></tr></thead>
-      <tbody>{boxes.map((entry) => {
-        const can = rowActions(entry, { canHandIn: true, canDecide: false });
-        const number = entry.row.defect_number || "—";
-        const open = (kind: ReworkWindowKind) => { setHanded(""); setOpened({ kind, entry }); };
-        return <tr key={entry.row.id} aria-label={`Брак ${number}`}>
-          <td className="tabular"><b>{number}</b></td><td>{entry.project || "—"}</td><td>{entry.kb || "—"}</td>
-          <td className="num"><span className="qcr-cell">{can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}
-            <b className="tabular">{entry.counts.rework}</b></span></td>
-          <td className="num"><span className="qcr-cell">{can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}
-            <b className="tabular">{entry.counts.rechecking}</b></span></td>
-        </tr>;
-      })}</tbody>
-    </table></div>}
+  const owed = items.length + boxes.reduce((sum, entry) => sum + entry.counts.rework, 0);
+  const waiting = boxes.reduce((sum, entry) => sum + entry.counts.rechecking, 0);
+  const withItems = items.length > 0;
+  const withRejects = boxes.length > 0;
+  // На телефоне строка — карточка: подпись колонки берётся из `data-label`.
+  const cell = (name: string, value: string, className = "") =>
+    <td data-label={name} className={`${className}${value ? "" : " rw-none"}`}>{value || <span className="muted">—</span>}</td>;
+  return <section className="mo-rework" aria-label="Доработка от ОТК">
+    {(withItems || withRejects) && <h2>{owed ? "На доработке" : "После доработки — ждёт ОТК"} · <b>{owed || waiting} шт</b></h2>}
+    {loadError && <div className="error-banner" role="alert">{loadError}</div>}
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {handed && <div className="success-banner" role="status">{handed}</div>}
+    {(withItems || withRejects) && <table aria-label="Доработка от ОТК">
+      <thead><tr><th>Проект</th><th>КБ</th>{withRejects && <th>Брак</th>}{withItems && <th>Изделие</th>}<th className="rw-why">Что доработать</th>
+        <th className="num">На доработке, шт</th>{withRejects && <th className="num">Ждёт ОТК, шт</th>}</tr></thead>
+      <tbody>
+        {boxes.map((entry) => {
+          const can = rowActions(entry, { canHandIn: !readOnly, canDecide: false });
+          const number = entry.row.defect_number || "—";
+          const open = (kind: ReworkWindowKind) => { setHanded(""); setError(""); setOpened({ kind, entry }); };
+          return <tr key={entry.row.id} aria-label={`Брак ${number}`}>
+            {cell("Проект", entry.project)}{cell("КБ", entry.kb)}{cell("Брак", number, "rw-no")}{withItems && cell("Изделие", "", "rw-no")}
+            {cell("Что доработать", entry.row.defect_description, "rw-why")}
+            <td data-label="На доработке, шт" className={`num${entry.counts.rework ? "" : " rw-zero"}`}><span className="rw-cell">
+              {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}
+              <b>{entry.counts.rework}</b></span></td>
+            <td data-label="Ждёт ОТК, шт" className={`num${entry.counts.rechecking ? "" : " rw-zero"}`}><span className="rw-cell">
+              {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}
+              <b>{entry.counts.rechecking}</b></span></td>
+          </tr>;
+        })}
+        {items.map((item) => <tr key={item.serial_id} aria-label={`Изделие ${item.number}`}>
+          {cell("Проект", item.project ?? "")}{cell("КБ", item.item_index?.split(".").pop() ?? "")}{withRejects && cell("Брак", "", "rw-no")}{cell("Изделие", item.number, "rw-no")}
+          {cell("Что доработать", item.reason || "причину спросите у ОТК", "rw-why")}
+          <td data-label="На доработке, шт" className="num"><span className="rw-cell">
+            {!readOnly && <button type="button" className="primary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
+              onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>}<b>1</b></span></td>
+          {withRejects && <td data-label="Ждёт ОТК, шт" className="num rw-zero"><span className="rw-cell"><b>0</b></span></td>}
+        </tr>)}
+      </tbody>
+    </table>}
     {opened && <ReworkWindow kind={opened.kind} entry={boxes.find((entry) => entry.row.id === opened.entry.row.id) ?? opened.entry} close={() => setOpened(null)}
       finish={(message) => { setOpened(null); setHanded(message); void load(); }} refreshed={load} />}
-  </div>;
+  </section>;
 }
 
 /** Блоки карточки монтажника по ПФ: что получить от предыдущей задачи и требования к операциям ПФ (свёрнуты). */
@@ -131,7 +152,6 @@ export function PfCardBlocks({ taskId, operation, onBehalfOf = "", showInputs }:
     return () => { live = false; };
   }, [asked, taskId, operation.id, operation.etk_ops]);
   return <div className="pf-block">
-    {operation.final && <ReworkRows taskId={taskId} operationId={operation.id} />}
     {showInputs && <div className="pf-boxes"><b>Получить от предыдущей задачи:</b>{" "}
       {error ? <span className="pf-hint">{error}</span>
         : boxes === null ? <span className="pf-hint">Загрузка…</span>

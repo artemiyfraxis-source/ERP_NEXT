@@ -161,7 +161,6 @@
 .qcr-picks td { height: 32px; padding: 0 8px; border-top: 1px solid var(--sheet-line); }
 .qcr-picks :is(th, td).num { text-align: right; }
 .qcr-picks :is(th, td).chk { width: 32px; }
-.qcr-picks .qcr-cell { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 2px 0; }
 .qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
 .qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcr-picks input[type=checkbox] { width: auto; margin: 0; }
@@ -188,9 +187,32 @@
 }
 @media (pointer: coarse) { .qcr-picks td { height: 44px; } }
 
-/* «Мои задания»: доработка от ОТК в карточке финальной операции. */
-.pf-rework { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; }
-.pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+/* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок. */
+.mo-rework { min-width: 0; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.mo-rework > h2 { margin: 0; padding: 8px 12px; font-size: 16px; font-weight: 600; background: var(--warn-soft); border-bottom: 1px solid var(--warn-border); }
+.mo-rework > h2 b { color: var(--tone-warn); font-variant-numeric: tabular-nums; }
+.mo-rework table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mo-rework th { padding: 6px 12px; font-size: 12px; font-weight: 500; text-align: left; color: var(--table-head-fg); background: var(--table-head); border-bottom: 1px solid var(--border); }
+.mo-rework td { height: 44px; padding: 4px 12px; white-space: normal; border-bottom: 1px solid var(--border); }
+.mo-rework tbody tr:last-child td { border-bottom: 0; }
+.mo-rework :is(th, td).num { text-align: right; white-space: nowrap; }
+.mo-rework .rw-no { font-weight: 600; white-space: nowrap; }
+.mo-rework .rw-why { width: 30%; overflow-wrap: anywhere; }
+.mo-rework .rw-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.mo-rework .rw-cell b { min-width: 2ch; }
+@media (max-width: 1100px) { .mo-rework :is(th, td) { padding-left: 8px; padding-right: 8px; } .mo-rework .rw-why { width: 20%; } }
+@media (max-width: 760px) {
+  .mo-rework thead { display: none; }
+  .mo-rework :is(table, tbody, tr, td) { display: block; width: auto; }
+  .mo-rework tbody tr { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .mo-rework tbody tr:last-child { border-bottom: 0; }
+  .mo-rework td, .mo-rework td.num, .mo-rework .rw-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: auto; height: auto; padding: 4px 0; border: 0; text-align: left; white-space: normal; }
+  .mo-rework td::before { content: attr(data-label); color: var(--muted-foreground); font-size: 13px; }
+  .mo-rework td.rw-none, .mo-rework td.rw-zero { display: none; }
+  .mo-rework .rw-cell { flex: 1 1 100%; justify-content: space-between; flex-direction: row-reverse; }
+  .mo-rework .rw-cell button { flex: 1; min-height: 44px; }
+}
+@media (pointer: coarse) { .mo-rework button { min-height: 44px; } }
 
 /* Карточка задания: изделия плиткой, ВАЦ под задание, выбранное изделие. */
 .qc-task { display: flex; flex-direction: column; gap: 12px; }

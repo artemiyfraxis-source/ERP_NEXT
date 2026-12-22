@@ -215,7 +215,7 @@ export interface QcScanItem {
 
 export interface QcVnaSessionInfo { id: string; mine: boolean; task_id: string | null; for_task: boolean; characterization: boolean }
 
-export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
+export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number; task_id?: string; project?: string; item_index?: string }
 
 /** «Принять партию» (07.12.2026): все сданные в ОТК изделия КБ с зав. номерами, кроме отсеянных (дефект, место, решение). */
 export interface QcBatchAcceptItem {
@@ -281,8 +281,13 @@ export interface QcRejectionPieces {
   decision: QcRejectionDecision | null; version: string; counts: QcRejectionPieceCounts; pieces: QcRejectionPiece[];
 }
 
-/** Брак коробки в «Моих заданиях» (`GET /qc/rework`, шаг T2): его штуки сдают номерами в коробку, не по одной. */
-export interface QcBoxRework { inspection_id: string; defect_number: string | null; reason: string; version: string; items: Array<{ serial_id: string; short: string; number: string }> }
+/** Брак коробки в «Моих заданиях» (`GET /qc/rework`): его штуки сдают номерами в коробку, не по одной. Состояния, решение и
+ *  коробки R — те же ключи, что в `GET /qc/rejections`; старый сервер шлёт только номера на доработке. */
+export interface QcBoxRework {
+  inspection_id: string; defect_number: string | null; reason: string; version: string; items: Array<{ serial_id: string; short: string; number: string }>;
+  pieces?: QcRejectionPieceCounts; rework_boxes?: QcRejectionRow["rework_boxes"]; decision?: QcRejectionDecision | null;
+  task_id?: string; project?: string; item_index?: string; by_items?: boolean;
+}
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
@@ -318,8 +323,8 @@ export const qualityApi = {
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
     api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
       json({ version, disposition, act_reference: actReference })),
-  rework: (taskId: string, operationId: string) =>
-    api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
+  /** Всё, что спрашивающий должен после доработки по своим заданиям, — одним чтением на «Мои задания» (шаг T2). */
+  rework: () => api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>("/api/production/qc/rework"),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
   /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
   rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),

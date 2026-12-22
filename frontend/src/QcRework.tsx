@@ -4,7 +4,7 @@ import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { boxUseAsIsRefusal } from "./QcRejectWindow";
-import { qualityApi, type QcDisposition, type QcPieceState, type QcProject, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
+import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
 import "./qcDecision.css";
 
 /* «Доработка» доски ОТК (план «ОТК: возврат доработки по коробке», шаг T3, 22.12.2026): брак коробки после решения —
@@ -242,16 +242,16 @@ function usePieces(id: string, needed: boolean) {
   return { data, loadError, reload: () => setN((value) => value + 1) };
 }
 
-/** Строка брака из чтения изделий — для «Моих заданий»: списка браков монтажнику не дают, а `…/pieces` читается правом
- *  «Задания». Штуки считаются по самим изделиям; проверенная ОТК коробка изделий «ждёт ОТК» не держит. */
-export function reworkRowOfPieces(data: QcRejectionPieces, reason = ""): ReworkRow {
-  const counts = Object.fromEntries(STATES.map((state) => [state, data.pieces.filter((piece) => piece.state === state).length])) as PieceCounts;
+/** Строка брака из ответа «Моих заданий». Ключей состояний нет (старый сервер) — на доработке столько, сколько номеров. */
+export function reworkRowOfCard(entry: QcBoxRework): ReworkRow {
   const row: QcRejectionRow = {
-    id: data.inspection_id, box_id: "", box_number: null, box_code: data.box, item: data.task.item, inspected_at: "", rejected: data.rejected,
-    defect_number: data.defect_number, defect_character: "", defect_description: reason, status: "", version: data.version, pieces: counts,
-    decision: data.decision, task_id: data.task.id, project: data.task.project,
+    id: entry.inspection_id, box_id: "", box_number: null, box_code: null, item: "", inspected_at: "", rejected: 0,
+    defect_number: entry.defect_number, defect_character: "", defect_description: entry.reason, status: "", version: entry.version,
+    pieces: entry.pieces ?? { rework: entry.items.length }, decision: entry.decision ?? null, task_id: entry.task_id, project: entry.project,
+    item_index: entry.item_index, by_items: entry.by_items, rework_boxes: entry.rework_boxes,
   };
-  return { row, counts, project: data.task.project, kb: kbOf(data.task.item), batch: null, open: counts.rework + counts.rechecking > 0 };
+  const counts = pieceCounts(row);
+  return { row, counts, project: entry.project ?? "", kb: kbOf(entry.item_index ?? ""), batch: null, open: counts.rework + counts.rechecking > 0 };
 }
 
 /** Окно действия по браку коробки — одно и то же на доске ОТК и в «Моих заданиях»; внутри другого окна встаёт на его место. */

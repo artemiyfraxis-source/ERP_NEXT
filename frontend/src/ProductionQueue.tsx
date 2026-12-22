@@ -5,7 +5,7 @@ import { Fragment, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee } from "./navigation";
 import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
-import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
+import { MyRework, PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useNarrow } from "./EtkSheetShell";
@@ -443,7 +443,11 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const openGroup = groupOpen ? cuttingGroups.find((group) => group.id === groupOpen) : undefined;
   const nowGroup = nowEntry?.group;
   const finishedCount = finishedEntries.length;
+  // Доработка — вверху и сразу видна: её задание обычно уже в свёрнутом «Выполнено». Сервер отвечает за спросившего, поэтому
+  // в очереди другого сотрудника блока нет (а «Смотреть как сотрудник» спрашивает от его имени). Очередь ещё не пришла
+  // (`tasks` пуст) — не спрашиваем: иначе при открытии экрана чтений было бы два.
   return <div className="my-queue">
+    {tasks.length > 0 && !onBehalfOf && (!readOnly || Boolean(principal.viewing)) && <MyRework refresh={tasks} readOnly={readOnly} />}
     {nowEntry?.task && renderNow(jobOf(nowEntry.task), nowEntry.title)}
     {nowGroup && renderGroup(nowGroup, true)}
     {nextEntries.length > 0 && <section className="mo-next" aria-label="Дальше">
