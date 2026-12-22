@@ -216,9 +216,9 @@ it("shows connector housing pin layout on an installation operation", async () =
 
   openLinked(withHousing);
   render(<TechcardsPage principal={engineer} />);
-  // «Полный по СТО»: рисунок — над таблицей хода (макет TC-MOCK 02), тот же блок, что у «У станка»; «Эскиз» ниже — для своей картинки.
+  // «Полный по СТО»: рисунок — в блоке «Эскиз» (пятый по СТО, erp-screens §6), тот же блок, что у «У станка», рядом своя картинка.
   await screen.findByText("Загрузить картинку эскиза");
-  const sketch = document.querySelector(".etk-full-top") as HTMLElement;
+  const sketch = [...document.querySelectorAll(".etk-full-top")].find((node) => node.querySelector("svg")) as HTMLElement;
   // Торец серии с номерами контактов и легенда «конт. — провод» — SVG, одна и та же разметка на экране и в печати.
   expect(sketch.querySelector("svg")?.textContent).toContain("красный");
   expect(sketch.querySelector("svg")?.textContent).toContain("→ 1");
@@ -588,7 +588,8 @@ it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the gene
   await screen.findByText("Собрать");
   // Лист выданной ЭТК — без второй полосы вкладок; «Пересобрать» — в нижней полосе.
   expect(screen.queryByRole("tab", { name: "Пересборка" })).toBeNull();
-  expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Ред\. 1 от /);
+  // «Пересобрать» — слева, перед ревизией, не рядом с кнопками печати (ETK-MACHINE).
+  expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Пересобрать\s*Ред\. 1 от /);
 
   // RD9: «Пересобрать» открывает генератор в теле окна (вкладка «Пересборка»), лист — соседней вкладкой.
   fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));

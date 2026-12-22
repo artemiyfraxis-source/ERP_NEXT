@@ -14,8 +14,8 @@ import { formatQty } from "./format";
 import { buildPrintDocumentHtml } from "./print";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import wireFixture from "./fixtures/ds1071OpenEndKb2.json";
+// Библиотека ERP — та, что копирует сборка образа (Dockerfile, стадия web); поставочная `techcard-library.json` — её предок.
 import libraryErp from "../../backend/data/techcard-library-erp.json";
-import libraryBase from "../../backend/data/techcard-library.json";
 
 /* Лист ЭТК у станка (ETK-MACHINE, 22.12.2026): одна буква конца «А» / «Б» во всех видах, числа операции в шапке,
    непринятые предупреждения строкой, «Пересобрать» не рядом с печатью. Выданные документы не меняются. */
@@ -79,7 +79,7 @@ describe("буква конца в тексте системы (etkEndText)", ()
     expect(etkEndText(text)).toBe(text);
   });
 
-  it("тексты библиотеки шаблонов: меняется только буква стороны, остальное — символ в символ", () => {
+  it("тексты библиотеки шаблонов ERP: меняется только буква стороны, остальное — символ в символ", () => {
     const changed: string[] = [];
     const walk = (value: unknown): void => {
       if (typeof value === "string") {
@@ -94,7 +94,6 @@ describe("буква конца в тексте системы (etkEndText)", ()
       else if (value && typeof value === "object") Object.values(value).forEach(walk);
     };
     walk(libraryErp);
-    walk(libraryBase);
     // В библиотеке есть и «стороны В» (U+0412), и латинские «Зачистка A:» / «Зачистка B:» — обе приводятся.
     expect(changed).toEqual(expect.arrayContaining(["Зачистка B:", "Сторона В: 2–3 мм"]));
   });

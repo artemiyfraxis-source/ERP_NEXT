@@ -379,7 +379,7 @@ function StepRow({ step, index, text = (value) => value }: { step: EtkStep; inde
   return <tr className={control ? (etkIsMeasured(step) ? "ctl" : "chk") : undefined}>
     <td className="num">{index + 1}</td>
     <td className="etk-step-kind">{control ? <span className="etk-step-mark">Контроль</span> : kind && kind !== "Операция" ? kind.toLocaleLowerCase("ru-RU") : "операция"}</td>
-    <td className="etk-step-text">{text(step.text)}</td>
+    <td className="etk-step-text">{text(step.text || "")}</td>
     <td className={`etk-step-tol${warn ? " tone-danger" : ""}`}>{tolerance ? <dl aria-label="Допуск">{lines(tolerance).map((line, index) => <div key={index}>
       {line.label && <dt>{line.label}</dt>}<dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
     </div>)}</dl> : <span className="etk-step-none">—</span>}</td>
