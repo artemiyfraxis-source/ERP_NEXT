@@ -68,7 +68,7 @@ from app.modules.references import technology as technology_rules, wire_marks as
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
-from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
+from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_GAPS_KEY, NORM_UPDATES_KEY
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
@@ -1211,13 +1211,13 @@ def enrich_terminal_norms(
     else the AWG of exactly its section, said in the section label) — 13.12.2026.
 
     What is judged is the crimp, not the wire (22.12.2026): the wires that share a contact (`double` with `perTerm`,
-    `doublePins`) are one section, the sum of theirs (`_crimps`). `gaps` of a norm — why a crimp has none, for the card's
-    warning: [{section, reason: no_row | out_of_range | no_value | no_section | section_from_name, wires}], the last one
-    with `proposed`: the core section the cable's name states, for its row in the base — never for a norm. No gap — no key.
-    It stands beside `bySection`, whose rows the ETK copies into the operation's fields: a card that only learns the reason
-    gets no revision. An operation without `opKey` (an older card) has none: such a card knows its operations by the whole
-    recipe, this norm included (`project_cards.operation_aliases`) — one more key and the next revision stops at «нужна
-    проверка технолога».
+    `doublePins`) are one section, the sum of theirs (`_crimps`). `gaps` (`NORM_GAPS_KEY`) — why a crimp has no norm, for
+    the card's warning: [{section, reason: no_row | out_of_range | no_value | no_section | section_from_name, wires}], the
+    last one with `proposed`: the core section the cable's name states, for its row in the base — never for a norm. No gap —
+    no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
+    comparison leaves it out: a card that only learns the reason gets no revision. An operation without `opKey` (an older
+    card) has none: such a card knows its operations by the whole recipe, this norm included (`project_cards.
+    operation_aliases`) — one more key and the next revision stops at «нужна проверка технолога».
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
@@ -1407,7 +1407,7 @@ def _enrich_side(
             }
             for item in resolution.by_section
         ],
-        **({"gaps": gaps} if gaps and operation.get("opKey") else {}),
+        **({NORM_GAPS_KEY: gaps} if gaps and operation.get("opKey") else {}),
     }
 
 

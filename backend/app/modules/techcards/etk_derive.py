@@ -349,6 +349,9 @@ NORM_UPDATES_KEY = "operationNormsFromReference"
 # norm never goes back to the stored one (review of #1536). The generator's comparison ignores it.
 ACCEPTED_NORMS_KEY = "operationNormsAccepted"
 NORM_WHY = "изменена в справочнике операций"
+# Why a crimp has no norm (`techcard_build.enrich_terminal_norms`): a note inside `terminalNorm` / `terminalNormB` for the
+# card's warning. The generator's comparison ignores it — the norm itself is compared.
+NORM_GAPS_KEY = "gaps"
 _TIME_PARTS = (("setup_seconds", "tPrep", "подготовка"), ("operation_seconds", "tOp", "на шт."),
                ("machine_seconds", "tMachine", "машинное"))
 
@@ -837,6 +840,10 @@ def comparable_document(document: Mapping[str, Any] | None) -> dict[str, Any]:
         config.pop(FORM_STATE_KEY, None)
         config.pop(NORM_UPDATES_KEY, None)  # a refresh's note of reference norms: the norms themselves are compared
         config.pop(ACCEPTED_NORMS_KEY, None)
+        for op in config.get("ops") or []:
+            for name in ("terminalNorm", "terminalNormB"):
+                if isinstance(op, dict) and isinstance(op.get(name), dict):
+                    op[name].pop(NORM_GAPS_KEY, None)  # why a norm is missing: the norm itself is compared
     accepted = [{"key": normalized_key(item["key"]), "reason": item["reason"]} for item in accepted_warnings(document)]
     result.pop(ACCEPTED_KEY, None)
     if accepted:
