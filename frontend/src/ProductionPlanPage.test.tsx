@@ -401,62 +401,32 @@ function mockLoad(tasks: unknown[], operators: unknown[], absences: unknown[] = 
   });
 }
 
-describe("«Календарь цеха» не пришёл", () => {
-  // Смена после перевода календаря: полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
-  const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
-  const answers = (calendar: () => Response | Promise<Response>) => mockFetch(async (input, init) => {
-    const path = String(input);
-    if (path === "/api/production/calendar") return calendar();
-    if (path === "/api/production/tasks") return json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
-    if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
-    if (path === "/api/production/plan/events" && init?.method === "POST") return json({ event: plan.rows[0].events[0] }, 201);
-    return json(plan);
-  });
-  const good = () => json({ holidays: [], absences: [], shift });
-  const people = () => screen.findByRole("region", { name: "Загрузка по людям" });
-  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00")); });
-  afterEach(() => vi.useRealTimers());
-
-  it("ни разу: сетки говорят об этом, а не рисуют смену по умолчанию; «Повторить» считает по смене цеха", async () => {
-    let ok = false;
-    answers(() => ok ? good() : json({ detail: "сбой" }, 500));
+it("смена календаря — шкала людей, а повторный отказ оставляет прежний календарь и говорит об этом", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-22T10:00:00+02:00"));
+  try {
+    // Полный день 07:00–15:30 — 7/7; по смене по умолчанию он читался бы неполным.
+    const shift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+    let reads = 0, people = 0;
+    mockFetch(async (input) => {
+      const path = String(input);
+      if (path === "/api/production/calendar") return ++reads === 1 ? json({ holidays: [], absences: [], shift }) : json({ detail: "сбой" }, 500);
+      if (path === "/api/production/tasks") return ++people === 1 ? json({ detail: "сбой" }, 500)
+        : json({ tasks: [loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-23T07:00:00", "2026-09-23T15:30:00")], null)], next_cursor: null });
+      if (path === "/api/production/operators") return json({ operators: [{ id: "a", name: "Алексеева А.", site: "ЦАР" }] });
+      return json(plan);
+    });
     render(<ProductionPlanPage principal={principal} />);
-    const banner = (await screen.findByText(/Календарь цеха не загружен — загрузку/)).closest("[role=alert]") as HTMLElement;
-    const load = await people(), machines = screen.getByRole("region", { name: "Загрузка станков" });
-    expect(within(load).getByText("Календарь цеха не загружен")).toBeInTheDocument();
-    expect(within(machines).getByText("Календарь цеха не загружен")).toBeInTheDocument();
-    expect(load.querySelector(".pl-table")).toBeNull();
-    ok = true;
-    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
-    await waitFor(() => expect(load.querySelector(".pl-table")).not.toBeNull());
-    expect(load.textContent).toContain("7/7");
-    expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
-  });
-
-  it("пока календарь в пути, сетка ждёт, а не считает по смене по умолчанию", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    answers(async () => { await gate; return good(); });
-    render(<ProductionPlanPage principal={principal} />);
-    await screen.findByText("708К.4");
-    const load = await people();
-    expect(load.querySelector(".pl-table")).toBeNull();
-    expect(within(load).getByText("Загрузка…")).toBeInTheDocument();
-    release();
+    const load = await screen.findByRole("region", { name: "Загрузка по людям" });
+    // «Повторить» в блоке людей перечитывает и календарь: в этот раз он не отвечает.
+    fireEvent.click(await within(load).findByRole("button", { name: "Повторить" }));
+    expect(await within(load).findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
     await waitFor(() => expect(load.textContent).toContain("7/7"));
-  });
-
-  it("обрыв при перечитывании: остаётся прежний календарь, и об этом сказано", async () => {
-    let reads = 0;
-    answers(() => ++reads === 1 ? good() : json({ detail: "сбой" }, 500));
-    render(<ProductionPlanPage principal={principal} />);
-    const load = await people();
-    await waitFor(() => expect(load.textContent).toContain("7/7"));
-    fireEvent.click(await screen.findByLabelText("Комплект проверен · 708К.4"));  // запись перечитывает лист и календарь
-    expect(await screen.findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    const machines = screen.getByRole("region", { name: "Загрузка станков" });
+    expect(within(machines).getByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(within(machines).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
     expect(reads).toBe(2);
-    expect(load.textContent).toContain("7/7");
-  });
+  } finally { vi.useRealTimers(); }
 });
 
 it("shows people load as hours per shift: tone by load, late marker, absence, free people compact, unassigned", async () => {
@@ -833,7 +803,7 @@ it("a failed load shows only the error and «Повторить», and the retry
   expect(await screen.findByText(/Базовый план не зафиксирован/)).toBeInTheDocument();
 });
 
-const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+03:00", who: "Мастер",
+const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+02:00", who: "Мастер",
   kind: "Отметка плана", blocker: "", text: "", deadline: null, item_index: "", field, value });
 
 it("a write followed by a failed re-read shows the written value, marked «не перечитано», and says so (critique P2)", async () => {
@@ -899,6 +869,7 @@ const shopAnswer = (url: string) => url === "/api/production/calendar" ? json(on
   : url === "/api/production/tasks" ? json({ tasks: [] })
     : url === "/api/production/operators" ? json({ operators: [{ id: "u7", name: "Отпускник", site: "ЦАР" }] }) : null;
 const CALENDAR_WARNING = "Календарь не загружен — отсутствия и праздники не показаны";
+const SHIFT_UNKNOWN = "Календарь не загружен — смена, отсутствия и праздники неизвестны";
 
 it.each(["Загрузка по людям", "Загрузка станков"])("«Повторить» in «%s» after a total failure brings back the calendar too (critique P2)", async (name) => {
   let down = true;
@@ -922,11 +893,19 @@ it("a calendar that failed alone is named where absences and holidays are drawn,
   });
   render(<ProductionPlanPage principal={principal} />);
   const blocks = ["Загрузка цеха", "Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
-  for (const block of blocks) expect(await within(block).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  // The sheet holds dates only: drawn, with the warning. Hours need the shift: no grid on a default one.
+  expect(await within(blocks[0]).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  expect(blocks[0].querySelector(".zg-table")).not.toBeNull();
+  for (const block of blocks.slice(1)) {
+    expect(await within(block).findByText(SHIFT_UNKNOWN)).toBeInTheDocument();
+    expect(within(block).queryByRole("button", { name: "неделя →" })).toBeNull();
+    expect(block.querySelector("table")).toBeNull();
+  }
   down = false;
   fireEvent.click(within(blocks[1]).getByRole("button", { name: "Повторить" }));
   expect((await within(blocks[1]).findAllByText("отпуск")).length).toBeGreaterThan(0);
-  for (const block of blocks) expect(within(block).queryByText(CALENDAR_WARNING)).toBeNull();
+  for (const block of blocks) expect(within(block).queryByText(/^Календарь не загружен/)).toBeNull();
+  for (const block of blocks.slice(1)) expect(within(block).getByRole("button", { name: "неделя →" })).toBeInTheDocument();
 });
 
 it("does not draw the people grid before the calendar answers: nobody on leave looks free (critique P2)", async () => {

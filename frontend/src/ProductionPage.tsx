@@ -13,7 +13,8 @@ import { TaskDetail, ownSite } from "./ProductionTaskCard";
 import { NO_NOTICE, splitNotice, writeTaskParam, type PageNotice } from "./taskCardApi";
 import { PageNoticeView } from "./TaskCardWindows";
 import { OperatorExecution, ShownBox } from "./ProductionWorkForms";
-import { CalendarNotice, NO_CALENDAR, readShopCalendar, type ShopCalendar } from "./shopCalendar";
+import { LoadFailure } from "./PlanLoadStates";
+import { CALENDAR_STALE, NO_CALENDAR, readShopCalendar, type ShopCalendar } from "./shopCalendar";
 export { clock, workedSeconds } from "./productionTime";
 export { isDoneCard, ownPieces, spanText, cardNorm, handedText } from "./ProductionQueue";
 export { etkRevisionNotice, goodPrefill } from "./ProductionWorkForms";
@@ -246,7 +247,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {/* Планшет: без «Повторить» после обрыва красная полоса висела бы на пустой странице до следующей минуты. */}
     {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
     {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
-    {!mine && calendarFailed && (selectedTask || view === "plan") && <CalendarNotice calendar={calendar} without="назначать и переносить работу пока нельзя" retry={() => void reload()} />}
+    {!mine && calendarFailed && (selectedTask || view === "plan") && <LoadFailure
+      text={calendar ? CALENDAR_STALE : "Календарь цеха не загружен — назначать и переносить работу пока нельзя"} onRetry={() => void reload()} />}
     <PageNoticeView notice={notice} close={() => setNotice(NO_NOTICE)} />
     {mine && canOverview && staffState === "failed" && <div className="error-banner load-error" role="alert"><span>Не удалось загрузить список сотрудников</span><button type="button" className="secondary" onClick={loadStaff}>Повторить</button></div>}
     {mine && viewAs && staffState !== "" && <div className={`view-strip${acting ? " acting" : ""}`} role="status">

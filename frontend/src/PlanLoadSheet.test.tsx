@@ -701,7 +701,7 @@ it("one click on a mark cell writes nothing: it opens «Да / Нет / Отме
 
 it("a manual mark says who and when and «Убрать отметку» restores the ERP fact (critique P1)", async () => {
   const onMark = vi.fn(async () => {});
-  const events = [markEvent("kit_present", "да", "Петров П.", "2026-11-01T14:30:00+03:00"), markEvent("kit_present", "авто", "Сидоров С.", "2026-10-01T10:00:00+03:00")];
+  const events = [markEvent("kit_present", "да", "Петров П.", "2026-11-01T14:30:00+01:00"), markEvent("kit_present", "авто", "Сидоров С.", "2026-10-01T10:00:00+02:00")];
   render(<PlanLoadSheet {...props} onMark={onMark} rows={[flagRow({ kit_present: { value: "да", auto: "нет", manual: true } }, events)]} />);
   await settle();
   expect(cellOf("kit_present").title).toMatch(/^Отмечено вручную — Петров П\., .*01\.11.*Расчёт ERP: нет$/);
