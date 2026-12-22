@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  ApiError,
   failureText,
   kitsetsApi,
   type KitsetAssembly,
@@ -157,12 +158,12 @@ function kdPullSummary(result: KdPullResult): string {
 }
 
 const DELETE_TEXT = "Проект уйдёт целиком: состав и спецификация, сам проект в реестре ERP, его журнал в плане "
-  + "(блокеры, дедлайны, отметки), выданные техкарты с их ревизиями, КД и строки склада готовой продукции. С ним уйдёт всё, по чему ещё не было движения: запросы на "
+  + "(блокеры, дедлайны, отметки), черновики техкарт и строки склада готовой продукции. С ним уйдёт всё, по чему ещё не было движения: запросы на "
   + "комплектацию без выдачи (резерв вернётся на склад), производственные задания без отмеченной работы, заявки, "
-  + "ещё не взятые в закупку. Восстановить можно повторной загрузкой из расчёта — кроме правок количеств, брака, "
-  + "наименований и привязок ГРН: они пропадут. Останется то, по чему движение уже было: выдача со склада, собранный "
-  + "комплект, работа в цеху или задание, отданное в ЖУК, заявка в закупке, приход или отгрузка готовой продукции. "
-  + "После удаления будет видно, что осталось и почему.";
+  + "ещё не взятые в закупку. Восстановить можно повторной загрузкой из расчёта — кроме черновиков техкарт, правок количеств, "
+  + "брака, наименований и привязок ГРН: они пропадут. Останутся файлы КД (вернутся, если завести проект снова) и то, по "
+  + "чему движение уже было: выдача со склада, собранный комплект, работа в цеху или задание, отданное в ЖУК, заявка в "
+  + "закупке, приход или отгрузка готовой продукции. После удаления будет видно, что осталось и почему.";
 
 type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
@@ -233,6 +234,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [warning, setWarning] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Окно «удалить нельзя»: причина — в окне, а не в подсказке (на планшете наведения нет).
+  const [heldOpen, setHeldOpen] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderFinding, setFolderFinding] = useState(false);
   const [pullingKd, setPullingKd] = useState(false);
@@ -302,6 +305,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       const result = await kitsetsApi.remove(project);
       back({ text: `Проект «${project}» удалён. ${deleteSummary(result.res)}`, tone: result.res.reserve_error ? "warn" : "ok" });
     } catch (reason) {
+      // Отказ (ЭТК выдали, пока карточка была открыта): текст сервера показывает окно, карточка перечитывается — в меню уже причина.
+      if (reason instanceof ApiError && reason.status === 409) void load();
       if (!gone(reason)) throw reason;
       back({ text: `Проекта «${project}» в ERP уже нет — список обновлён.`, tone: "ok" });
     }
@@ -373,7 +378,10 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     ...(canEdit && primary?.label !== "Отправить на комплектацию" && kitLeft ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
     ...(managesShipping && primary?.label !== "Заявка на отгрузку" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
     ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
-    ...(canEdit ? [{ label: "Удалить проект…", run: () => setDeleting(true), danger: true }] : []),
+    // Удаление — только там, где пройдёт: сервер заранее говорит, что держит проект. Старый ответ без этих полей — как раньше, решает сервер.
+    ...(!canEdit ? [] : card.delete_holds?.length
+      ? [{ label: `Удалить нельзя — держит: ${card.delete_holds.join(", ")}`, run: () => setHeldOpen(true), muted: true }]
+      : [{ label: "Удалить проект…", run: () => setDeleting(true), danger: true }]),
   ];
 
   /* Шапка (макет manager 02): «← Проекты», номер, этап с отметками, справа «Ещё ▾» и одна главная кнопка; под ней строка
@@ -407,6 +415,10 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       void reloadAll();
     }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
+    {heldOpen && <ProjectWindow title={`Проект ${card.project} удалить нельзя`} label={`Проект ${card.project} удалить нельзя`}
+      close={() => setHeldOpen(false)} onSubmit={() => setHeldOpen(false)}>
+      <p className="pw-refusal">{card.delete_refusal}</p>
+    </ProjectWindow>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
     <div className="seg-tabs" role="tablist">
@@ -454,11 +466,12 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   </section>;
 }
 
-/** Пункт «Ещё ▾»: действие или ссылка (открывается в новой вкладке); `danger` — последним, красным. */
-type MoreItem = { label: string; run?: () => void; href?: string; disabled?: boolean; danger?: boolean };
+/** Пункт «Ещё ▾»: действие или ссылка (открывается в новой вкладке); `danger` — последним, красным; `muted` — не действие, а
+ *  причина, почему его нет: серым, по щелчку — окно с полным текстом. */
+type MoreItem = { label: string; run?: () => void; href?: string; disabled?: boolean; danger?: boolean; muted?: boolean };
 
 /** «Ещё ▾» карточки проекта: всё, что не главная кнопка, — печать, расчёт, папка, КД, заявки и последним, красным,
- *  «Удалить проект…». Пункт показан только если действие доступно. */
+ *  «Удалить проект…». Пункт показан только если действие доступно; у проекта с выданными ЭТК на месте удаления — что его держит. */
 function CardMoreMenu({ project, items }: { project: string; items: MoreItem[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -481,7 +494,7 @@ function CardMoreMenu({ project, items }: { project: string; items: MoreItem[] }
       {items.map((item) => item.href
         ? <a key={item.label} role="menuitem" href={item.href} target="_blank" rel="noopener" onClick={() => setOpen(false)}>{item.label}</a>
         : <button key={item.label} type="button" role="menuitem" className={item.danger ? "kit-more-danger" : undefined} disabled={item.disabled}
-          onClick={() => { setOpen(false); item.run?.(); }}>{item.label}</button>)}
+          onClick={() => { setOpen(false); item.run?.(); }}>{item.muted ? <span className="muted">{item.label}</span> : item.label}</button>)}
     </div>}
   </div>;
 }
@@ -526,25 +539,31 @@ export function FolderDialog({ project, current, onSaved, onClose }: {
 }
 
 /** Подтверждение удаления проекта: что уйдёт и что останется (DELETE_TEXT), красная кнопка с номером проекта; фокус —
- *  на «Отмена», Enter по ошибке ничего не удаляет. */
+ *  на «Отмена», Enter по ошибке ничего не удаляет. Отказ сервера (409) — его текстом как есть, кнопки удаления больше нет. */
 function DeleteProjectDialog({ project, remove, onClose }: { project: string; remove: () => Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState(false);
   async function submit() {
     if (busy) return;
     setBusy(true); setError("");
     try { await remove(); }
-    catch (reason) { setError(message(reason, "Не удалось удалить проект")); setBusy(false); }
+    catch (reason) {
+      setRefused(reason instanceof ApiError && reason.status === 409);
+      setError(message(reason, "Не удалось удалить проект")); setBusy(false);
+    }
   }
+  const label = refused ? `Проект ${project} не удалён` : `Удалить проект ${project}`;
   return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.stopPropagation(); onClose(); } }}
     onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div className="move-dialog panel kit-delete-dialog" role="dialog" aria-modal="true" aria-label={`Удалить проект ${project}`}>
-      <h2>Удалить проект {project}?</h2>
-      <p className="page-sub">{DELETE_TEXT}</p>
+    <div className="move-dialog panel kit-delete-dialog" role="dialog" aria-modal="true" aria-label={label}>
+      <h2>{refused ? label : `${label}?`}</h2>
+      {!refused && <p className="page-sub">{DELETE_TEXT}</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="move-actions page-actions">
-        <button type="button" className="danger" disabled={busy} onClick={() => void submit()}>{busy ? "Удаляю…" : `Удалить проект ${project}`}</button>
-        <button type="button" className="secondary" autoFocus disabled={busy} onClick={onClose}>Отмена</button>
+        {!refused && <button type="button" className="danger" disabled={busy} onClick={() => void submit()}>{busy ? "Удаляю…" : `Удалить проект ${project}`}</button>}
+        {/* key: после отказа красной кнопки нет — фокус встаёт на новую «Закрыть», Esc продолжает работать. */}
+        <button key={refused ? "close" : "cancel"} type="button" className="secondary" autoFocus disabled={busy} onClick={onClose}>{refused ? "Закрыть" : "Отмена"}</button>
       </div>
     </div>
   </div>, document.body);
