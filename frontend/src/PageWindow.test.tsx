@@ -310,6 +310,62 @@ describe("PageWindow: ловушка Tab — лениво и по всем ви�
   });
 });
 
+/** Код и Enter с этими паузами между клавишами, мс; `false` — действие Enter по умолчанию (нажать кнопку) отменено. */
+function scan(target: () => Element, code: string, gap: number, enterAfter = gap) {
+  let now = 1_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  for (const key of code) { now += gap; fireEvent.keyDown(target(), { key }); }
+  now += enterAfter;
+  const free = fireEvent.keyDown(target(), { key: "Enter" });
+  clock.mockRestore();
+  return free;
+}
+const REFUSED = "Скан не принят — ответьте на вопрос и отсканируйте ещё раз.";
+
+describe("PageWindow confirm: скан — не ответ на вопрос", () => {
+  const question = (close: () => void, size: "confirm" | "s" = "confirm", field = false) => <PageWindow label="Удалить столбец" size={size} close={close} initialFocus="[data-cancel]">
+    <button type="button" data-cancel="">Отмена</button><button type="button">Удалить</button>{field && <input aria-label="Причина" />}
+  </PageWindow>;
+  const button = (name: string) => () => screen.getByRole("button", { name });
+
+  it.each([["«Отмена» в фокусе", button("Отмена")], ["кнопка действия в фокусе", button("Удалить")], ["фокус вне кнопок", () => document.body]])("%s: ничего не нажато, вопрос говорит «скан не принят»", (_name, target) => {
+    const close = vi.fn();
+    render(question(close));
+    expect(scan(target, "PPM.26.000009", 8)).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent(REFUSED);
+    expect(close).not.toHaveBeenCalled();
+    expect(scan(target, "ЗЗЬю26ю000010", 30, 400)).toBe(false);  // русская раскладка, Enter радиосканера отстал
+  });
+
+  it("человек отвечает как всегда: Enter и пробел без набора, буква и Enter спустя паузу, Tab, Esc", () => {
+    const close = vi.fn();
+    render(question(close));
+    const cancel = button("Отмена");
+    for (const key of ["Enter", " ", "Tab"]) expect(fireEvent.keyDown(cancel(), { key })).toBe(true);
+    expect(scan(cancel, "а", 200, 1200)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    scan(cancel, "PPM.26.000009", 8);
+    expect(fireEvent.keyDown(cancel(), { key: "Enter" })).toBe(true);  // и сразу после непринятого скана
+    fireEvent.keyDown(cancel(), { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("поле внутри вопроса печатает, обычное окно сканы не трогает, вопрос под другим окном — тоже", () => {
+    const view = render(question(vi.fn(), "confirm", true));
+    const field = () => screen.getByLabelText("Причина");
+    expect(fireEvent.keyDown(field(), { key: "б" })).toBe(true);
+    expect(scan(field, "брак", 60)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+    const plain = render(question(vi.fn(), "s"));
+    expect(scan(button("Отмена"), "PPM.26.000009", 8)).toBe(true);
+    plain.unmount();
+    render(<>{question(vi.fn())}<PageWindow label="Верхнее" close={vi.fn()}><button type="button">Сканируйте</button></PageWindow></>);
+    expect(scan(button("Сканируйте"), "PPM.26.000009", 8)).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("PageWindow dirty: «Закрыть без сохранения?»", () => {
   const form = (close: () => void, dirty?: boolean) => <PageWindow label="Поставка" close={close} dirty={dirty} dismissable>
     <button type="button" className="td-x" aria-label="Закрыть окно" onClick={close}>×</button>
@@ -340,6 +396,19 @@ describe("PageWindow dirty: «Закрыть без сохранения?»", ()
     leave();
     fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("скан, пока открыт вопрос: «Остаться» не нажата, окно и вопрос стоят, сказано почему; новый вопрос — без прежних слов", () => {
+    const close = vi.fn();
+    render(form(close, true));
+    const leave = () => fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    leave();
+    expect(scan(() => screen.getByRole("button", { name: "Остаться" }), "PPM.26.000009", 8)).toBe(false);
+    expect(question()).toHaveTextContent(REFUSED);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    leave();
+    expect(question()).not.toHaveTextContent("Скан не принят");
   });
 
   it.each(ways)("%s без dirty закрывает сразу, как раньше", (_name, leave) => {

@@ -78,6 +78,42 @@ export function sizeOfWidth(width: number | string | undefined): PageWindowSize 
 /** Кнопки, которые закрывают окно и бросают введённое: их щелчок у окна с `dirty` сначала спрашивает. */
 const WINDOW_CLOSE = ".td-x, [data-window-close]";
 
+/** Клавиши одного скана идут подряд; дольше этой паузы (мс) — уже не он. Сканер шлёт код за десятки миллисекунд, но Enter у
+ *  радиосканера отстаёт, поэтому с запасом: принять скан за ответ — потерять коробку или подтвердить удаление, принять за
+ *  скан случайную букву и Enter — нажать Enter ещё раз. */
+const SCAN_PAUSE_MS = 1000;
+const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable=false])";
+
+/** Скан, пока открыт вопрос: сканер печатает код и Enter, а Enter нажимал кнопку в фокусе — «Отмена», «Остаться» или само
+ *  действие, и коробка пропадала молча. Набранное подряд и Enter (Tab) следом — скан: кнопку не нажимает, вопрос стоит.
+ *  Возвращает, был ли такой скан. Enter, пробел и Esc сами по себе работают как всегда; поле внутри вопроса (причина,
+ *  количество) печатает как всегда. Слушает только верхнее окно: сканы окна под вопросом сюда не относятся. */
+function useScanGuard(active: boolean, overlay: { current: HTMLElement | null }): boolean {
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    let typed = 0; let last = 0;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || topmostOverlay() !== overlay.current) return;
+      if (event.target instanceof Element && event.target.closest(EDITABLE)) { typed = 0; return; }
+      const now = Date.now();
+      if (now - last > SCAN_PAUSE_MS) typed = 0;
+      if (event.key.length === 1) {
+        if (event.key === " " && !typed) return;  // пробел на кнопке — нажатие человека
+        typed += 1; last = now;
+        event.preventDefault();
+      } else if ((event.key === "Enter" || event.key === "Tab") && typed) {
+        typed = 0;
+        event.preventDefault(); event.stopPropagation();
+        setRefused(true);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);  // раньше ловушки Tab окон (они на document)
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active]);
+  return refused;
+}
+
 /** Окно поверх страницы (владелец 14.10: «тут все должно окнами открываться»): панель страницы внутри, Esc закрывает.
  *  `dismissable` — закрывать и щелчком мимо окна; у форм с правкой выключено, чтобы промах не стёр набранное.
  *  `replace` — окно действия (стандарт окон 09.12.2026, §3 «окно поверх окна — только подтверждение»): пока оно открыто,
@@ -88,7 +124,8 @@ const WINDOW_CLOSE = ".td-x, [data-window-close]";
  *  без сохранения?». × окна — кнопка `.td-x`; другая кнопка, которая бросает введённое («Отмена», «Закрыть»), спрашивает
  *  так же с атрибутом `data-window-close`. Щелчок по ним окно перехватывает, согласие вызывает `close`. Своего вопроса у
  *  экрана тогда быть не должно. Без `dirty` окно закрывается сразу. Уход мимо окна — «Назад» браузера, закрытие вкладки,
- *  размонтирование экраном — `dirty` не ловит: это `useUnsavedGuard` (EditSection.tsx). */
+ *  размонтирование экраном — `dirty` не ловит: это `useUnsavedGuard` (EditSection.tsx).
+ *  Вопрос (`size="confirm"`, в том числе `useConfirm`) сканом не отвечается — см. `useScanGuard`. */
 export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, dirty = false, initialFocus, children }: {
   label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean; dirty?: boolean;
   /** Селектор поля, на которое встаёт фокус при открытии — только с мышью и клавиатурой (`pointer: fine`): на планшете
@@ -170,6 +207,8 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     event.preventDefault();
     (scanTabbable(win, null, event.shiftKey) ?? win).focus();
   };
+  const kind = size ?? sizeOfWidth(width);
+  const scanRefused = useScanGuard(kind === "confirm", overlay);
   const [asking, setAsking] = useState(false);
   const leave = () => { if (dirty) setAsking(true); else close(); };
   const closeRef = useRef(leave);
@@ -201,7 +240,8 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
       if (overlay.current && foreignLayerOver(overlay.current)) return;
       event.stopPropagation(); leave();
     }}>
-    <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={size ?? sizeOfWidth(width)}>
+    <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={kind}>
+      {scanRefused && <p className="warning-inline" role="alert" style={{ margin: "18px 18px 0" }}>Скан не принят — ответьте на вопрос и отсканируйте ещё раз.</p>}
       <EnclosingWindow.Provider value={stack}>{children}
         {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">
           <h2>Закрыть без сохранения?</h2>
