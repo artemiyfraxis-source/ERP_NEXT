@@ -85,7 +85,7 @@ gh run cancel <id>                                                              
 чтение для учётки CI; рабочий и временный каталоги ограниченного размера), затем `scripts/ci/prepare-runner.sh` от
 учётки CI, затем `scripts/ci/fence-check.sh` — проверка ограждения. Порядок и аргументы — в шапках скриптов.
 
-Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
+Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на свободный порт loopback из 20000–29999 (адрес job берёт из
 `job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
 `actions/checkout`; у каждого исполнителя свои временный каталог, пакеты pip и кеши.
 

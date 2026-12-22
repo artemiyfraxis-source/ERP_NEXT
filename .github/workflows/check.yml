@@ -37,8 +37,10 @@ concurrency:
 # `split` — both pools, divided once and for all in the `runs-on` lines below: ours take 9 jobs (backend 3, 4, 7, 8, 9,
 # frontend 1, frontend-build, migrations-pg, check), so one gate fits our ten runners in a single wave; GitHub takes the
 # backend shards that measured longest (1, 2, 5, 6, 10), frontend 2, 3 and restore-drill.
-# PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
-# one own runner host, so a fixed host port would collide.
+# PostgreSQL service containers publish 5432 on a free loopback port of 20000-29999 (job.services.postgres.ports):
+# several jobs share one own runner host, so a fixed host port would collide. The range lies below the system's
+# ephemeral ports (32768+): a port Docker picks there itself may already belong to an outgoing connection of the host,
+# which rootless Docker cannot see — «address already in use», a red job without a test failure (22.12.2026).
 
 jobs:
   # All jobs run side by side; `check` below needs every one of them and is the one status to read before a merge.
@@ -171,7 +173,7 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: erp
         ports:
-          - 127.0.0.1::5432
+          - 127.0.0.1:20000-29999:5432
         options: >-
           --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d erp"
@@ -278,7 +280,7 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: postgres
         ports:
-          - 127.0.0.1::5432
+          - 127.0.0.1:20000-29999:5432
         options: >-
           --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d postgres"
