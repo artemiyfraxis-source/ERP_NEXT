@@ -24,7 +24,7 @@ import json
 from typing import Any
 
 from .etk_builder import (
-    COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors,
+    COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors, written_by_builder,
 )
 from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases
 from .operation_cards import OperationCardTemplate
@@ -444,7 +444,8 @@ def template_record(
     element — a line of the safety text and of the defects, a step, its tolerance, each column of a tooling line — what the
     builder SHOWS for this card is compared with the template's OWN text:
     - shown word for word — an edit of it goes into the template, and so does the removal of a line all of which is;
-    - filled or reworded by the builder, or a line of its own — left alone, the template keeps its text (and what this card
+    - filled or reworded by the builder, left to it by a mark of the template (`etk_builder.BUILDER_MARKS`) even where this
+      card had no value for it, or a line of its own — left alone, the template keeps its text (and what this card
       never showed stays in it); edited, removed or moved — ValueError, nothing is saved. A line with such an element that
       no line of the edit is recognised as is refused too: a rewritten line and a removed one look the same.
     So no value of one product reaches the cards of the others. The template's name stays.
@@ -480,11 +481,12 @@ def template_record(
         pairs = _paired(as_lines(sent), as_lines(shown))
 
         def filled_of(line: Mapping[str, Any]) -> list[str]:
-            """The fields of a shown line that are not the template's own word for word; of the builder's own line — all it says."""
+            """The fields of a shown line that are not the template's own word for word, or that the template leaves to the builder
+            whatever this card shows there; of the builder's own line — all it says."""
             place = line.get(TEMPLATE_LINE)
             if place in (None, PICKED_LINE):
                 return [key for key in fields if key not in ("kind", "section") and _plain(line.get(key))]
-            return [key for key in fields if not verbatim(own[place][key], line.get(key))]
+            return [key for key in fields if not verbatim(own[place][key], line.get(key)) or written_by_builder(own[place], key)]
 
         lines: list[tuple[int | None, dict[str, Any]]] = []
         for index, line in enumerate(sent):

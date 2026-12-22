@@ -1297,7 +1297,7 @@ def _as_shown(text: Any, letters: str) -> str:
 
 
 def test_no_edit_of_any_card_writes_anything_else_into_its_template():
-    from app.modules.techcards.etk_builder import TEMPLATE_LINE
+    from app.modules.techcards.etk_builder import TEMPLATE_LINE, written_by_builder
     from collections import Counter
     seen: dict[str, set[str]] = {"steps": set(), "tooling": set()}
     kept: Counter[str] = Counter()
@@ -1326,7 +1326,7 @@ def test_no_edit_of_any_card_writes_anything_else_into_its_template():
                 for name in ("text", "tolerance") if part == "steps" else _COLUMNS:
                     typed = deepcopy(shown)
                     typed[part][index][name] = f"{_as_shown(line.get(name), '')} Правка технолога.".strip()
-                    if _as_shown(own[part][place][name], letters) == _as_shown(line.get(name), ""):
+                    if _as_shown(own[part][place][name], letters) == _as_shown(line.get(name), "") and not written_by_builder(own[part][place], name):
                         kept["word for word"] += 1
                         got = stored(typed)[part]
                         assert [item for number, item in enumerate(got) if number != place] == [
@@ -1346,7 +1346,7 @@ def test_no_edit_of_any_card_writes_anything_else_into_its_template():
                 rewritten[part][index:index + 1] = [{**line, **blank, name: word} for name, word in (
                     ("text" if part == "steps" else "name", "Ъ"), ("text" if part == "steps" else "name", "Щ"))]
                 names = ("kind", "text", "tolerance") if part == "steps" else ("section", *_COLUMNS)
-                if any(_as_shown(own[part][place][name], letters) != _as_shown(line.get(name), "") for name in names):
+                if any(_as_shown(own[part][place][name], letters) != _as_shown(line.get(name), "") or written_by_builder(own[part][place], name) for name in names):
                     kept["filled lines"] += 1
                     for card in (removed, rewritten):
                         with pytest.raises(ValueError, match="заполняется значениями этого изделия"):
@@ -1728,7 +1728,7 @@ def test_words_the_builder_would_rewrite_are_refused_by_the_refill():
     writes itself has no place in the template."""
     card = _saved_card(CONFIG, CARDS)
     _refused(card, CARDS, "HEAT_TTK_short", lambda op: op["card"]["steps"][2].update(text="Нагреть по ДИ трубки."), "^Шаг 3: карта, заполненная")
-    _refused(card, CARDS, "HEAT_TTK_short", lambda op: op["card"]["steps"][0].update(tolerance="±1 мм"), "^Шаг 1: карта, заполненная")
+    _refused(card, CARDS, "HEAT_TTK_short", lambda op: op["card"]["steps"][0].update(tolerance="±1 мм"), "^Допуск шага 1 заполняется")
 
 
 def test_a_line_moved_to_another_section_carries_nothing_of_this_product():
@@ -1933,8 +1933,10 @@ def _key_of(card: dict[str, Any]) -> str:
     return f"{operation['code']}::{operation['connector']}::{operation['side']}"
 
 
-def _return(client: Any, card: dict[str, Any], *, version: int | None = None) -> Any:
-    return client.post(f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}", json={"version": version or card["version"]})
+def _return(client: Any, card: dict[str, Any], *, version: int | None = None, seen: str | None = None) -> Any:
+    url = f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}"
+    shown = client.get(url)
+    return client.post(url, json={"version": version or card["version"], "seen": seen or (shown.json()["seen"] if shown.status_code == 200 else "-")})
 
 
 def _stored(sessions: Any, card: dict[str, Any]) -> Any:
@@ -1984,6 +1986,10 @@ def test_a_locked_hand_edit_says_so_and_goes_back_to_its_template(letters_api, s
     assert revision["reason"].startswith("Возвращена к шаблону: операция ") and revision["diff"]["changes"] == changes
     assert _template_steps(letters_api)[0] == "Зачистить конец В, новый шаблон"
     assert _return(letters_api, body).status_code == 422  # nothing is left to return
+    # The answer was lost and the same return comes again: it is done, not refused — and only for this very version.
+    again = _return(letters_api, read)
+    assert again.status_code == 200 and (again.json()["version"], again.json()["revision"]) == (body["version"], body["revision"])
+    assert _return(letters_api, read, version=read["version"] - 1).status_code == 422
     assert _try_steps(letters_api, body, "Зачистить конец В, дальше", to_template=True).status_code == 200
 
 
@@ -2070,3 +2076,167 @@ def test_a_hand_edit_the_builder_cannot_fill_says_so_before_the_tick(letters_api
     assert read["template_refusals"][_key_of(card)].startswith("Сборщик не заполняет карту этой операции")
     refused = _try_steps(letters_api, read, "Зачистить конец В, ещё", to_template=True)
     assert refused.status_code == 422 and refused.json()["detail"].startswith("Сборщик не заполняет карту этой операции")
+
+
+# ── Round 8: a mark the card shows as it stands, everything the return changes, repeats ──
+
+def _library_operation(code: str, change: Any) -> tuple[Any, list[Any]]:
+    """(an issued «Ручная сборка» of one operation «из библиотеки», its templates); `change` — of the template."""
+    from tests.techcards.test_etk_golden import CARDS as LIBRARY
+    cards = [change(item) if item.code == code else item for item in LIBRARY]
+    template = next(item for item in cards if item.code == code)
+    config = {"mode": "manual", "projectNo": "П", "assemblyIndex": "КБ1", "assemblyName": "Ж", "partQty": 10, "ops": [
+        {"type": "libraryOp", "templateId": template.source_id, "opNum": code, "label": template.name, "qty": 1, "tPrep": "60", "tOp": "5"}]}
+    return _saved_card(config, cards), cards
+
+
+def _builder_marks() -> list[str]:
+    from app.modules.techcards.etk_builder import BUILDER_MARKS
+    return list(BUILDER_MARKS)
+
+
+@pytest.mark.parametrize("mark", _builder_marks())
+@pytest.mark.parametrize("field", ["text", "tolerance"])
+def test_a_mark_shown_as_it_stands_is_the_builders_place(mark, field):
+    """«Ручная сборка» has no pitch, pairs or material to fill the marks with: the card shows «‹шаг›». A value typed over it
+    is this twist's — in the template it would stand on every twist."""
+    def with_mark(item: Any) -> Any:
+        return replace(item, steps=(replace(item.steps[0], text="Скрутить провода.", tolerance=""), replace(item.steps[1], **{"text": "Проверить.", "tolerance": "", field: f"не более {mark}"}), *item.steps[2:]))
+    card, cards = _library_operation("TWIST", with_mark)
+    step = card.document["operations"][0]["card"]["steps"][1]
+    said = "^Допуск шага 2 заполняется" if field == "tolerance" else "^Шаг 2 заполняется"
+    _refused(card, cards, "TWIST", lambda op: op["card"]["steps"][1].update({field: "не более 30 мм"}), said)
+    _refused(card, cards, "TWIST", lambda op: op["card"]["steps"].pop(1), "^(Шаг|Допуск шага) 2 заполняется")
+    edit = _tick(card, cards, "TWIST", lambda op: op["card"]["steps"][0].update(text="Скрутить провода ровно."))
+    assert edit.steps[0].text == "Скрутить провода ровно." and mark in getattr(edit.steps[1], field), step
+
+
+@pytest.mark.parametrize(("text", "tolerance"), [
+    ("‹температура усадки материала›", ""), ("Включить термофен, дождаться выхода на заданный температурный режим.", "150 °C")])
+def test_the_material_requirement_step_takes_no_template_edit(text, tolerance):
+    """The step a shrink requirement takes the place of — by its mark or as the known legacy default."""
+    card, cards = _library_operation("HEAT_TTK_short", lambda item: replace(item, steps=(replace(item.steps[0], text=text, tolerance=tolerance), *item.steps[1:])))
+    assert card.document["operations"][0]["type"] == "libraryOp"
+    for change in (lambda op: op["card"]["steps"][0].update(text="Температура усадки материала: 120 °C."),
+                   lambda op: op["card"]["steps"][0].update(tolerance="120 °C"), lambda op: op["card"]["steps"].pop(0)):
+        _refused(card, cards, "HEAT_TTK_short", change, "^(Шаг|Допуск шага) 1 заполняется значениями этого изделия")
+    assert _tick(card, cards, "HEAT_TTK_short", lambda op: op["card"].update(safety=op["card"]["safety"] + "\nОчки надеть.")).steps[0].text == text
+
+
+def _returned_fields(change: Any) -> list[tuple[str, str]]:
+    """What the window lists when the hand-edited operation is `change`d against the one the builder gives."""
+    from app.modules.techcards.application import _return_changes
+    fresh = next(op for op in build_etk(deepcopy(CONFIG), CARDS)["operations"] if op.get("opKey") == "cutWire")
+    stored = deepcopy(fresh)
+    assert _return_changes(stored, fresh) == []
+    stored["edited"] = {"at": "22.12.2026 10:00", "by": "Т"}
+    assert _return_changes(stored, fresh) == []
+    change(stored)
+    return [(item["field"], item["old"]) for item in _return_changes(stored, fresh) if item["label"] and item["operation_key"] == operation_key(fresh)]
+
+
+def test_the_return_lists_everything_that_changes():
+    def machine(op: dict[str, Any]) -> None:
+        next(tool for tool in op["card"]["tooling"] if tool["section"] == "Оборудование")["equipment_model_id"] = "другой"
+
+    def each(op: dict[str, Any]) -> None:
+        op["times"]["operation_seconds"] = "777"
+    assert _returned_fields(lambda op: op["card"].update(name="Прежнее имя")) == [("Название операции", "Прежнее имя")]
+    assert _returned_fields(lambda op: op.update(title="Прежний заголовок")) == [("Название операции", "Прежний заголовок")]
+    [(field, old)] = _returned_fields(machine)
+    assert field == "Станок" and "другой" in old
+    [(field, old)] = _returned_fields(each)
+    assert field == "Норма времени" and "12 мин 57 с" in old, old
+    for name, value, said in (("coreA", "9,5", ("Жила, у коаксиала — диэлектрик (сторона А), мм", "9,5")), ("braidB", "9", ("Оплётка (сторона В), мм", "9")),
+                              ("a", False, ("Разделка (сторона А)", "нет")), ("program", "7", None)):
+        listed = _returned_fields(lambda op: op["fields"]["strip"].update({name: value}))
+        assert listed == [said] if said else [field.startswith("Параметры операции") for field, _ in listed] == [True], (name, listed)
+    assert [field for field, _ in _returned_fields(lambda op: op["fields"]["strip"].update(lenA="99"))] == ["Зачистка начала (сторона А), мм"]
+    assert [field for field, _ in _returned_fields(lambda op: op.update(unknown_part="1"))] == ["Данные сборщика"]
+
+
+def test_a_renamed_template_is_named_by_the_window_and_the_revision(letters_api):
+    from tests.techcards.test_new_operation_api import _seed
+    from tests.techcards.test_operation_card_api import put_card
+    _seed(letters_api, [_strip_template()])
+    card = _issued(letters_api, "P-401")
+    kept = _try_steps(letters_api, card, "Зачистить конец В по месту").json()
+    record = letters_api.get("/api/techcards/templates/cut-wire").json()["document"]
+    shown = letters_api.get(f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}").json()
+    renamed = put_card(letters_api, "/api/techcards/templates/cut-wire", {name: record[name] for name in ("safety", "defects", "steps", "tooling")} | {"name": "Резка по-новому"})
+    assert renamed.status_code == 200, renamed.text
+    # Confirmed over what the window showed before the template changed: refused, nothing written.
+    stale = _return(letters_api, kept, seen=shown["seen"])
+    assert stale.status_code == 422 and "посмотрите ещё раз" in stale.text
+    assert letters_api.get(f"/api/techcards/projects/{card['id']}").json()["revision"] == kept["revision"]
+    now = letters_api.get(f"/api/techcards/projects/{card['id']}/template-return/{_key_of(card)}").json()
+    assert "Название операции" in [item["field"] for item in now["changes"]]
+    back = _return(letters_api, kept, seen=now["seen"])
+    assert back.status_code == 200 and back.json()["document"]["operations"][0]["card"]["name"] == "Резка по-новому"
+    assert letters_api.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"][-1]["diff"]["changes"] == now["changes"]
+
+
+def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, sessions):
+    """The text reads as the template, the time is of an older build: the tick (a retry after a lost answer, too) keeps the
+    hand edit — what else changes is named only by the window."""
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    kept = _try_steps(letters_api, _issued(letters_api, "P-401"), "Зачистить конец В, как решили").json()
+    stored = _stored(sessions, kept)
+    document = deepcopy(stored.document)
+    document["operations"][0]["times"]["operation_seconds"] = "777"
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.techcards.save(replace(stored, document=document))
+        uow.commit()
+    for _ in range(2):
+        saved = _try_steps(letters_api, kept, "Зачистить конец В, как решили", to_template=True)
+        assert saved.status_code == 200, saved.text
+        assert (saved.json()["version"], saved.json()["manual_operation_keys"]) == (kept["version"], kept["manual_operation_keys"])
+    assert _stored(sessions, kept).document["operations"][0]["times"]["operation_seconds"] == "777"
+    # The same whole: the tick returns it, and the same request again answers with that revision.
+    document["operations"][0]["times"] = deepcopy(stored.document["operations"][0]["times"])
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.techcards.save(replace(_stored(sessions, kept), document=document))
+        uow.commit()
+    back = [_try_steps(letters_api, kept, "Зачистить конец В, как решили", to_template=True) for _ in range(2)]
+    assert [answer.status_code for answer in back] == [200, 200], back[-1].text
+    assert {answer.json()["revision"] for answer in back} == {kept["revision"] + 1} and back[-1].json()["manual_operation_keys"] == []
+    assert _try_steps(letters_api, kept, "Зачистить конец В, другое", to_template=True).status_code == 422
+
+
+@pytest.mark.parametrize("way", ["return", "tick", "edit"])
+def test_the_letter_warning_goes_with_the_hand_edit(way):
+    from datetime import datetime
+    from app.modules.techcards.application import _without_settled_warnings
+    plain = _saved_card({**CONFIG, **AB}, CARDS)
+    operation = plain.document["operations"][0]
+    operation.update(edited={"at": "22.12.2026 10:00", "by": "Т"})
+    text = f"Операция {operation['position']} ({operation['code']}): в тексте ручной правки осталась буква конца «В»"
+    operation["card"]["safety"] = "Торец В проверить."
+    key = operation_key(operation)
+    before = replace(plain, manual_operation_keys=(key,), document={**plain.document, "warnings": ["Другое", text]})
+    after = deepcopy(operation)
+    if way == "edit":
+        after["card"]["safety"] = "Торец Б проверить."
+    else:
+        after.pop("edited")
+    updated = before.edit_operation(key, after, datetime(2026, 12, 22, 9, 0), live=way != "edit")
+    assert _without_settled_warnings(before, updated, key).document["warnings"] == ["Другое"]
+    same = before.edit_operation(key, operation, datetime(2026, 12, 22, 9, 0))
+    assert _without_settled_warnings(before, same, key) is same  # it still says «В»
+
+
+def test_a_td_issue_keeps_no_hint_of_the_edit_screen(letters_api, sessions):
+    from app.main import app
+    from app.modules.techcards.api import EtkCards
+    from app.modules.techcards.td_issues_api import _snapshot_of
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    first, second = _issued(letters_api, "P-401"), _issued(letters_api, "P-402")
+    _try_steps(letters_api, second, "Зачистить конец В по месту")
+    assert _try_steps(letters_api, first, "Зачистить конец В, новый шаблон", to_template=True).status_code == 200
+    card = _stored(sessions, second)
+    etk = EtkCards(app.state.techcards_uow_factory, None, None)
+    assert "template_refusals" in etk.one(card)
+    assert "template_refusals" not in _snapshot_of(app.state.techcards_uow_factory, etk, {})(card.id)

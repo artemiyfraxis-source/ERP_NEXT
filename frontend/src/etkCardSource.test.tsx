@@ -144,7 +144,7 @@ it("a hand edit the template cannot take: the reason stands in place of the tick
 
 it("«Вернуть операцию к шаблону» names the text that goes and writes only after the confirmation", async () => {
   const fetch = mockReturn((method) => method === "POST" ? reply({ ...card("template"), version: 4, revision: 2 })
-    : reply({ changes: [{ operation_key: KEY, label: "Операция 1", field: "Шаг 1", old: "Отрезать по месту", new: "Отрезать провод" }] }));
+    : reply({ seen: "abc", changes: [{ operation_key: KEY, label: "Операция 1", field: "Шаг 1", old: "Отрезать по месту", new: "Отрезать провод" }] }));
   const changed = vi.fn();
   render(<EtkSheet card={card("edited")} principal={editor} onChange={changed} />);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
@@ -162,8 +162,23 @@ it("«Вернуть операцию к шаблону» names the text that go
   await waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ version: 4 })));
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
   expect(String(post?.[0])).toContain(`/api/techcards/projects/t/template-return/${encodeURIComponent(KEY)}`);
-  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ version: 3 });
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ version: 3, seen: "abc" });
   expect(await screen.findByText("Операция возвращена к шаблону · ревизия 2")).toBeInTheDocument();
+});
+
+it("the template changed under the open window: the refusal stays and the list is read again", async () => {
+  let read = 0;
+  mockReturn((method) => method === "POST" ? reply({ detail: "Шаблон операции изменился — посмотрите ещё раз" }, 422)
+    : reply({ seen: `s${++read}`, changes: [{ operation_key: KEY, label: "", field: "Шаг 1", old: "Было", new: `Станет ${read}` }] }));
+  const changed = vi.fn();
+  render(<EtkSheet card={card("edited")} principal={editor} onChange={changed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  const ask = await screen.findByRole("dialog", { name: "Вернуть операцию к шаблону" });
+  await within(ask).findByText("Станет 1");
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  expect(await within(ask).findByText("Станет 2")).toBeInTheDocument();
+  expect(within(ask).getByRole("alert")).toHaveTextContent("посмотрите ещё раз");
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it("of a long text only the lines that differ are listed", () => {

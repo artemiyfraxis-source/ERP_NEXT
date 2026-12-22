@@ -429,6 +429,14 @@ def _times_differ(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
     return any(left[key] != right[key] for key in left.keys() & right.keys())
 
 
+def header_time_diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The header time of an operation where `document_diff` is silent on purpose (rows per batch the same, no norm brought in)."""
+    left, right = _time_text(old), _time_text(new)
+    if left == right or _rows(old.get("time")) != _rows(new.get("time")):
+        return []
+    return [{"operation_key": _key(new) or "", "label": _label(new), "field": TIME_FIELD, "old": left, "new": right}]
+
+
 def _step_list(card: object) -> list[str]:
     steps = card.get("steps") if isinstance(card, Mapping) else None
     return [_text(step.get("text")) + (f" ({_text(step['tolerance'])})" if _text(step.get("tolerance")) else "")

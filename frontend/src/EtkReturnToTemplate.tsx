@@ -30,41 +30,43 @@ export function EtkReturnToTemplate({ card, operationKey, title, onStart, onRetu
   onStart?: () => void; onReturned: (updated: ProjectTechcard) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [changes, setChanges] = useState<RevisionChange[] | null>(null);
+  const [preview, setPreview] = useState<{ changes: RevisionChange[]; seen: string } | null>(null);
+  // Отказ на подтверждении («шаблон изменился…») — список перечитан, текст отказа остаётся над ним.
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setChanges(null); setError("");
+    setPreview(null);
     techcardsApi.operationReturnPreview(card.id, operationKey)
-      .then((answer) => { if (live) setChanges(revisionChanges(answer.changes).map(changedLinesOnly)); })
+      .then((answer) => { if (live) setPreview({ changes: revisionChanges(answer.changes).map(changedLinesOnly), seen: answer.seen }); })
       .catch((reason) => { if (live) setError(failureText(reason, "Что изменится — не прочитано")); });
     return () => { live = false; };
-  }, [open, card.id, card.version, operationKey]);
+  }, [open, attempt, card.id, card.version, operationKey]);
 
   async function confirm() {
-    if (busy) return;
+    if (busy || !preview) return;
     setBusy(true); setError("");
     try {
-      const updated = await techcardsApi.returnOperation(card.id, card.version, operationKey);
+      const updated = await techcardsApi.returnOperation(card.id, card.version, operationKey, preview.seen);
       setOpen(false);
       onReturned(updated);
-    } catch (reason) { setError(failureText(reason, "Операция не возвращена к шаблону")); } finally { setBusy(false); }
+    } catch (reason) { setError(failureText(reason, "Операция не возвращена к шаблону")); setAttempt((count) => count + 1); } finally { setBusy(false); }
   }
 
   return <>
-    <button type="button" className="secondary small danger-text" onClick={() => { onStart?.(); setOpen(true); }}>Вернуть операцию к шаблону</button>
+    <button type="button" className="secondary small danger-text" onClick={() => { onStart?.(); setError(""); setOpen(true); }}>Вернуть операцию к шаблону</button>
     {open && <PageWindow label="Вернуть операцию к шаблону" size="m" close={() => { if (!busy) setOpen(false); }}>
       <div className="panel tc-ask etk-return">
         <h2>Вернуть операцию к шаблону?</h2>
         <p>Ручная правка {title} в этой ЭТК пропадёт: карта заполнится по шаблону, выйдет ревизия {card.revision + 1}. Прежний текст останется в журнале ревизий.</p>
-        {error ? <div className="error-banner" role="alert">{error}</div>
-          : changes === null ? <p className="empty" role="status">Загрузка…</p>
-          : !changes.length ? <p role="status">Карта читается так же, как по шаблону, — текст не изменится.</p>
-          : <div className="etk-changes" role="region" aria-label="Что изменится" tabIndex={0}><EtkChangesTable items={changes} next="Станет" /></div>}
+        {error && <div className="error-banner" role="alert">{error}</div>}
+        {preview === null ? (!error && <p className="empty" role="status">Загрузка…</p>)
+          : !preview.changes.length ? <p role="status">Операция уже такая же, как по шаблону: снимется только отметка о ручной правке.</p>
+          : <div className="etk-changes" role="region" aria-label="Что изменится" tabIndex={0}><EtkChangesTable items={preview.changes} next="Станет" /></div>}
         <div className="tc-ask-foot">
-          <button type="button" className="secondary danger-text tc-ask-drop" disabled={busy || changes === null} onClick={() => void confirm()}>
+          <button type="button" className="secondary danger-text tc-ask-drop" disabled={busy || preview === null} onClick={() => void confirm()}>
             {busy ? "Возвращаю…" : "Вернуть операцию к шаблону"}</button>
           <button type="button" className="secondary" autoFocus disabled={busy} onClick={() => setOpen(false)}>Отмена</button>
         </div>
