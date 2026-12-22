@@ -2505,6 +2505,13 @@ class SqlAlchemyDefectRepository:
         ).order_by(ProductionDefectRow.created_at, ProductionDefectRow.number))
         return [self._domain(row) for row in rows]
 
+    def pending_by_task(self) -> dict[UUID, int]:
+        """Брак цеха, ждущий решения (кроме заменённых исправлением), — штук по заданиям; один запрос по статусу."""
+        rows = self.session.execute(select(ProductionDefectRow.task_id, func.sum(ProductionDefectRow.quantity)).where(
+            ProductionDefectRow.status == DefectStatus.PENDING.value, ProductionDefectRow.replaced_by_output_id.is_(None),
+        ).group_by(ProductionDefectRow.task_id))
+        return {task_id: int(total or 0) for task_id, total in rows}
+
     def chain_heads(self, task_ids: Sequence[UUID]) -> dict[UUID, UUID]:
         """Каждая запись брака заданий → действующая (не заменённая) запись её цепочки (`defect_chains`); у цепочки без
         действующей записи (исправили до нуля брака) ключей нет. Доработанное по заменённой записи — за действующую."""

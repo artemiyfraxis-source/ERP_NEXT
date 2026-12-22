@@ -75,7 +75,7 @@
 - [СИ applicability](si-applicability-limit.md) — 1.30 never the owner's; assembly rule Γ1+Γ2
 - [СИ concessions](si-owner-concessions.md) — СИ.034 to 12 GHz; later status unknown
 - [Shrink default КВТ](shrink-default-kvt.md) — ETK tube without maker → КВТ same type/size
-- [Owner time](owner-time-berlin.md) — Berlin time only, never MSK
+- [Owner time](owner-time-berlin.md) — Berlin is the one time of the ERP, server and shop PCs; never MSK
 - [Equipment names](equipment-naming.md) — Research article; no seller ranges, no shop slang
 - [ERP devbox](erp-devbox.md) — Future home of ERP_NEXT; SSH, own stand
 - [One value per column](one-value-per-column.md) — Row per position with action; no stacked cells, no expanders

@@ -327,9 +327,10 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   useEffect(() => { if (!showSites) setSite(""); }, [showSites]);
   const activeSite = showSites ? site : "";
   const atSite = (row: MachineRow) => !activeSite || (row.kind === "machine" && row.site === activeSite);
-  /** «Только подключённые» — на связи сейчас (координатор 21.11.2026), а не «есть агент»: станок — связь «На связи»;
-   *  принтер и прибор — ещё и сам виден агенту («Принтер виден», «Подключён»). */
-  const connected = (row: MachineRow) => row.link.code === "ok" && (row.kind === "machine" || row.state.tone === "ok");
+  /** «Только подключённые» скрывает только то, что не на связи: нет агента, агент молчит, агент не видит принтер/прибор
+   *  («… не найден»). Подключённое остаётся в любом состоянии — «Ошибка печати», занято, нет бумаги: именно тогда его и ищут.
+   *  Станок и ОБ.019/ОБ.099 — связь «На связи»; принтер, прибор, ВНА — связь «На связи» и агент их видит. */
+  const connected = (row: MachineRow) => row.link.code === "ok" && !/не найден/i.test(row.state.text);
   const connectedCount = found.filter((row) => atSite(row) && connected(row)).length;
   const siteCount = (which: Site) => found.filter((row) => (!which || (row.kind === "machine" && row.site === which)) && (!onlyConnected || connected(row))).length;
   const shown = view !== "equipment" ? [] : found.filter((row) => atSite(row) && (!onlyConnected || connected(row))).sort(byNumber);
