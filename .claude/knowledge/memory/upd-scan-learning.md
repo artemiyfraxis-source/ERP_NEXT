@@ -1,6 +1,6 @@
 ---
 name: upd-scan-learning
-description: Owner 23.10 — paper УПД recognition must keep learning from what Алексей scans and corrects; review his scans vs accepted lots regularly
+description: Owner 23.10 — paper УПД recognition must keep learning from what the storekeeper scans and corrects; review his scans vs accepted lots regularly
 metadata:
   node_type: memory
   type: project
@@ -8,7 +8,7 @@ metadata:
   modified: 2026-10-26T14:37:19.658Z
 ---
 
-Owner 23.10.2026: «пока работаем так … пусть учится … тебе нужно будет смотреть на то что сканирует алексей». Алексей (storekeeper) scans paper УПД in «Поставка» (Pantum, tesseract, no paid OCR). When Витя's purchasing flow is live quantities matter less, but recognition should still improve.
+Owner 23.10.2026: «пока работаем так … пусть учится … тебе нужно будет смотреть на то что сканирует [кладовщик]». The storekeeper scans paper УПД in «Поставка» (Pantum, tesseract, no paid OCR). When Витя's purchasing flow is live quantities matter less, but recognition should still improve.
 
 **Why:** OCR line parsing (article from the name, pack × rolls) is heuristic; real УПД from new suppliers will break it.
 **How to apply:**

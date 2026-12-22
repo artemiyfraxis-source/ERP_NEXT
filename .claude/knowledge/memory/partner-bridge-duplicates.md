@@ -8,7 +8,7 @@ metadata:
 The partner bridge (`app.workflows.partner_projects`, prod `PARTNER_PROJECTS_MODE=full`) creates every open partner project
 we lack, paid or not; the feed has no `deadline` field (checked 07.12.2026), so created projects have no ДЛ. A card we
 loaded under a mistyped number is not matched and gets a duplicate: 07.12 our 831К. (calc titled «830К. Расчет», number
-typed wrong on 18.11) vs partner 830К — duplicate created 04.12, Vasily marked it «Отгружено» by hand.
+typed wrong on 18.11) vs partner 830К — duplicate created 04.12, a manager marked it «Отгружено» by hand.
 
 Fix applied 07.12 (owner chose rename): stop api+worker, own pg_dump to `/opt/erp/backups/fix830-20261207/`,
 `delete_kitset` of the duplicate (API path) → clear the partner link's `our_project_key/adopted_at/last_applied_version`

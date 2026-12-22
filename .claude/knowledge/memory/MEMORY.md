@@ -5,7 +5,7 @@
 - [Owner goals](owner-goals-1005.md) — Order-to-issue flow; receiving on hold
 - [Live data](live-data-protocol.md) — Rehearsal mechanics, #1160 downgrade exemption
 - [Retention](records-retention.md) — Documents 3/5 years; backups 7 daily
-- [Vasily's code](vasily-code-permission.md) — Porting allowed with attribution
+- [Ported code](ported-code-permission.md) — Porting allowed with attribution
 - [Screens](erp-screens-rules.md) — Required skills and screenshot workflow
 - [Edit windows](edit-in-windows.md) — Cards/forms use modal PageWindow
 - [Server](erp-server.md) — Shop host, backups; addresses in brain erp-next-infra
@@ -77,7 +77,6 @@
 - [Shrink default КВТ](shrink-default-kvt.md) — ETK tube without maker → КВТ same type/size
 - [Owner time](owner-time-berlin.md) — Berlin is the one time of the ERP, server and shop PCs; never MSK
 - [Equipment names](equipment-naming.md) — Research article; no seller ranges, no shop slang
-- [ERP devbox](erp-devbox.md) — Future home of ERP_NEXT; SSH, own stand
 - [One value per column](one-value-per-column.md) — Row per position with action; no stacked cells, no expanders
 - [Queue every request](owner-tasks-into-queue.md) — Plan-file asks and leftovers go to TASKS at once
 - [Print progress](check-print-progress-myself.md) — SSH to the PC queue; don't ask

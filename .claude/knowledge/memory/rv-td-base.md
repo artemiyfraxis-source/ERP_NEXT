@@ -9,7 +9,7 @@ metadata:
 ---
 
 Owner asked (20.10.2026) for a maximal-rules base of tech documents (ТД) for ГОСТ РВ customers, acting as technologist + normcontrol; ERP code changes come later.
-Doc: https://claude.ai/code/artifact/ed9b7e73-a452-49c3-8774-f9a88bea27e7 — tab 1 «База ТД под ГОСТ РВ» (12 sections), tab 2 «СТО: типовые дефекты» (236 defects from preview.db operation templates, classes per ГОСТ 15467).
+The working document and owner-side decisions: brain [[erp-next-rv-goz]].
 
 Verified facts that are easy to get wrong:
 - ГОСТ 3.1102-2011 is void in RF since 01.01.2026 → ГОСТ Р 3.102-2024 (literas); ГОСТ 2.503-2013 → ГОСТ Р 2.503-2023 (since 01.03.2024); ГОСТ 3.1001 → ГОСТ Р 3.001-2023.
@@ -18,10 +18,9 @@ Verified facts that are easy to get wrong:
 - ГОСТ 3.1118 МК has no row Р (only ОК by 3.1407); ГОСТ 3.1703 does not cover электромонтаж.
 - Crimp: ГОСТ Р 72182.2-2025 (from 01.06.2026).
 
-Working decisions (rev 1, change via the doc's change sheet): temporary org code «ФРАК»; Разработал — технолог, Проверил — директор производства, Утвердил — генеральный директор, Н.контр. by order; (20.10: no ОТК service yet → no RV set released until an independent controller exists; superseded — an ОТК exists by 04.12).
 04.12 state: СТО ФРАК-001 is ред. 4; the coax defects were split out into СТО-003 (data migration 0237_std_figures_sto003_codes, #1117); СТО-002 is the VNA methodology. Check the integration status in the repo before editing `sto-frak-001-2026.json`.
 
-Implemented 20–21.10.2026 in PRs #614, #622 (KD designation, profession/grade from БД.ОП, workshop/site, background auto-issue, backfill `python -m app.modules.techcards.td_backfill [--apply]`), #624 (internal-code check = БД.ОП op families only); prod: 26 issued cards all active 21.10. Original PR #614 (branch rv-td-print-1020, migration 0129_td_issues): backend `techcards/td_issues*.py`, `td_sto.py` (op code → СТО section, combined codes get all sections), data `backend/data/sto-frak-001-2026.json`; frontend `TdIssuesPanel.tsx` (block in ETK), `tdPrintSheets.ts` / `stoPrint.ts` / `routeSheetPrint.ts`, contract `tdTypes.ts`. Showcase: https://claude.ai/artifact/HGZfFCdHf7TPnNTfGJPjiM. Gotchas found on real ETK: template names carry «CODE | name» (print strips it, normcontrol must too); wires from БД.ПРОВ have empty `name`, the grade is in `art`.
+Implemented 20–21.10.2026 in PRs #614, #622 (KD designation, profession/grade from БД.ОП, workshop/site, background auto-issue, backfill `python -m app.modules.techcards.td_backfill [--apply]`), #624 (internal-code check = БД.ОП op families only); prod: 26 issued cards all active 21.10. Original PR #614 (branch rv-td-print-1020, migration 0129_td_issues): backend `techcards/td_issues*.py`, `td_sto.py` (op code → СТО section, combined codes get all sections), data `backend/data/sto-frak-001-2026.json`; frontend `TdIssuesPanel.tsx` (block in ETK), `tdPrintSheets.ts` / `stoPrint.ts` / `routeSheetPrint.ts`, contract `tdTypes.ts`. Gotchas found on real ETK: template names carry «CODE | name» (print strips it, normcontrol must too); wires from БД.ПРОВ have empty `name`, the grade is in `art`.
 
 22.10.2026 (PR #643, released): СТО ред. 2 (320 rows, `basis` per row, `norms` per section) and TD print with standard + clause
 (МК/ОК «Технические требования — по ГОСТ …, п. …», ВТД lists only standards actually cited). 112 operation templates audited by
@@ -34,4 +33,4 @@ multicore cable crimped in one cycle; GX, D-Sub, СНП are soldered only; foldi
 Template write = apply_templates.py by code (all A/B sides) → one ETK refresh → one auto revision per card.
 
 **Why:** colleague said current printed ETK «на РВ не прокатит»; typical defects must move to an STO and be referenced.
-**How to apply:** ETK print work (queue 1 in section 12: STO reference instead of inline defects, ГОСТ designation/litera/signatures, RV revisions = draft ИИ not ETK_AUTO_REVISION) builds on this doc. See [[etk-auto-revisions]], [[module-techcards]].
+**How to apply:** ETK print work (queue 1 in section 12: STO reference instead of inline defects, ГОСТ designation/litera/signatures, RV revisions = draft ИИ not ETK_AUTO_REVISION) builds on that document. See [[etk-auto-revisions]], [[module-techcards]].

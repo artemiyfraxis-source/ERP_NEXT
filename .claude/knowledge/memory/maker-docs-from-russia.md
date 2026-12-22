@@ -20,9 +20,8 @@ What works:
   + `urls.txt` (`name<TAB>url`); push → the runner (US Azure) curls each URL → artifact `docs-<sha>` (`gh run download`).
   From the runner web.archive.org has no 429, mouser/jae answer 200; te.com/amphenolrf direct still 403 (Akamai blocks
   datacenters), molex.com hangs. Never merge those branches.
-- StealthSurf: the PC's VPN server is in Moscow (37.18.14.201) — that's why geo-blocks hit; the StealthSurf MCP answers
-  401 on every tool call (rechecked 17.10 evening; token needs reissuing by the owner) — with it, a foreign
-  location/routing rule would fix direct access. Provider detail: brain note `stealthsurf-provider`.
+- StealthSurf: the PC's VPN exit is inside Russia, hence the geo blocks. Exit server, token state and routing: brain
+  note `stealthsurf-provider`; a foreign location or routing rule there fixes direct access.
 
 Doesn't work: r.jina.ai (451), Google Translate proxy, device.report, alldatasheet.
 

@@ -1,6 +1,6 @@
 ---
 name: otk-pc-local-account
-description: "ОТК/VNA PC DESKTOP-PTA57QF runs under a local account (02.12.2026); SSH key-only; Canon iR C3326 is the ОТК passport printer; names/IP in brain erp-next-infra"
+description: "ОТК/VNA PC runs under a local account (02.12.2026); SSH key-only; Canon iR C3326 is the ОТК passport printer; names/IP in brain erp-next-infra"
 metadata:
   node_type: memory
   type: project
@@ -8,7 +8,7 @@ metadata:
   modified: 2026-12-02T13:06:34.282Z
 ---
 
-Since 02.12.2026 the ОТК / VNA-bench PC (DESKTOP-PTA57QF) runs under a local administrator account with autologon
+Since 02.12.2026 the ОТК / VNA-bench PC runs under a local administrator account with autologon
 (account name, IP and password location: brain [[erp-next-infra]]). The owner's Microsoft account was removed at his
 request; its leftover files are in that user's Documents.
 

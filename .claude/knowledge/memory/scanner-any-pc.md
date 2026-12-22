@@ -9,7 +9,7 @@ metadata:
 ---
 
 Owner 28.10.2026: «везде это должно быть… универсальность, если вдруг ПК сменять». Every «Сканировать» (Поставка /
-Внести позиции, Приёмка, Ульяна's shipment УПД, future ones) is one shared component: the job goes to the agent of the PC
+Внести позиции, Приёмка, the project manager's shipment УПД, future ones) is one shared component: the job goes to the agent of the PC
 the browser runs on (agent reports PC name + LAN IP + detected WIA scanner; else a remembered scanner choice); no agent →
 an install guide (one-line command with a one-time token, «Проверить»), not an error. The agent auto-starts with
 Windows, self-updates, finds scanners in the background.

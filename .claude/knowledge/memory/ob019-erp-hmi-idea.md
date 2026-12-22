@@ -23,7 +23,7 @@ metadata:
   confirmation; physical e-stop stays primary) → counts back to the cutting task. Register map doc: PR from branch ob019-map-1118.
 
 - Owner flow (18.11): it goes through the existing «Наладка оборудования» section (EquipmentSetupPage / recipe versions).
-  The operator (Слава) first checks the machine state, then corrects; ERP must collect his corrections and learn the setup
+  The operator first checks the machine state, then corrects; ERP must collect his corrections and learn the setup
   («по началу будет криво»): start values = last verified recipe for machine + cable geometry, else ETK nominal; live PLC
   values next to proposal; each correction journaled; «Сохранить версию» stores actual machine values as a recipe version;
   persistent offsets vs ETK become per-machine corrections. Corrections must go through ERP, not PXS_HMI.
