@@ -19,7 +19,7 @@ from app.modules.identity.level_migration import GATES, OLD_SECTIONS, passes_aft
 from app.modules.equipment_setup import api as equipment_setup_api
 from app.modules.production import api as production_api
 from app.modules.references.add_rights import references_add_principal
-from app.modules.references.api import _map_rights
+from app.modules.references.api import _map_rights, references_archive_principal
 from app.modules.shipping import api as shipping_api
 from app.modules.techcards import api as techcards_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
@@ -78,6 +78,8 @@ DEPENDENCIES = {
     # Права наладчика (0238, 20.11.2026): «Справочник» rows added / edited without renames (`erpref` or `erprefadd` on
     # edit), the ETK strip sizes (`techcards` or `etksizes` on edit), «Наладка оборудования» (`eqsetup`).
     "references_add": references_add_principal,
+    # «В архив» / «Вернуть из архива» записи базы (22.12.2026): «Справочник» на правку, как правка; токен API не проходит.
+    "references_archive": references_archive_principal,
     "etk_sizes": techcards_api.etk_sizes_principal,
     # Коды операций в архиве (OPS-PICK, 21.12.2026): пометку «операция в архиве» видит каждый, кто читает ЭТК, — «Техкарты
     # проектов», «Задания» (ЭТК своего задания), карточка станка (Производство, ОТК, Склад). Только коды.

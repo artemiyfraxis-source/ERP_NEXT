@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from .events import AuditEvent
 from .identity import Actor
@@ -75,6 +75,14 @@ class ImportReport(BaseModel):
     updated: list[ImportUpdate] = Field(default_factory=list)
     unchanged: int = 0
     refused: list[ImportRefusal] = Field(default_factory=list)
+    archived_rows: list[str] = Field(default_factory=list)  # rows in the archive written along with the file's (a target's)
+
+    @model_serializer(mode="wrap")
+    def _said_only_when_there_are_some(self, handler):
+        data = handler(self)
+        if not self.archived_rows:
+            data.pop("archived_rows", None)
+        return data
 
 
 # ── Errors ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -253,8 +261,17 @@ def run_import(
         if counts[row.key] > 1:
             report.refused.append(ImportRefusal(key=row.key, reason=DUPLICATE_REASON))
     parsed = [(number, row) for number, row in parsed if counts[row.key] == 1]
+
+    def changed(row: _Row, values: Mapping[str, Any]) -> dict[str, tuple[Any, Any]]:
+        return {name: (values.get(name), value) for name, value in row.fields.items()
+                if value is not None and name not in table.key_fields and value != _empty(values.get(name))}
+
     try:
         current_rows = target.existing([row.key for _number, row in parsed])
+        if (begin := getattr(target, "begin", None)) is not None:  # a target that locks takes all its rows before the first write
+            begin({row.key: list(changes) for _number, row in parsed
+                   if (current := current_rows.get(row.key)) is not None and (changes := changed(row, current))},
+                  {row.key: row.fields for _number, row in parsed if current_rows.get(row.key) is None})
         changed_keys: list[str] = []
         for _number, row in parsed:
             current = current_rows.get(row.key)
@@ -269,10 +286,7 @@ def run_import(
                     report.created.append(row.key)
                     changed_keys.append(row.key)
                     continue
-                changes = {
-                    name: (values.get(name), value) for name, value in row.fields.items()
-                    if value is not None and name not in table.key_fields and value != _empty(values.get(name))
-                }
+                changes = changed(row, values)
                 if not changes:
                     report.unchanged += 1
                     continue

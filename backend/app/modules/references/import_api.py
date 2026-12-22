@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.shared import bulk_import
 from app.shared.bulk_import import MAX_IMPORT_ROWS, ImportRefused, ImportRequest
@@ -31,6 +31,7 @@ from app.shared.http_auth import Principal, references_edit_principal, reference
 from .api import references_uow_factory
 from .application import UnitOfWork
 from .domain import ReferenceValidationError
+from .infrastructure import BUSY_REASON, lock_busy
 from .importers import IMPORT_TABLES, MAP_TABLES, import_hookups, import_rows, import_schema, unknown_table
 from .roundtrip import MAP_ROUNDTRIP_TABLES, ROUNDTRIP_TABLES, RoundtripError, export_file, import_file, table_fields
 from .xlsx_file import MAX_FILE_BYTES
@@ -98,6 +99,10 @@ def import_table(
         raise HTTPException(status_code=422, detail=str(error)) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Справочник изменён конкурентно — повторите загрузку") from error
+    except DBAPIError as error:  # a row of the load is held by another command (`hold`)
+        if lock_busy(error):
+            raise HTTPException(status_code=409, detail=BUSY_REASON) from error
+        raise
 
 
 # --- «Скачать для правки» / «Загрузить исправленную» (roundtrip.py) ---
@@ -127,6 +132,10 @@ def _run_roundtrip(operation):
         raise HTTPException(status_code=422, detail=str(error)) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Справочник изменён конкурентно — загрузите файл ещё раз") from error
+    except DBAPIError as error:  # a row of the load is held by another command (`hold`)
+        if lock_busy(error):
+            raise HTTPException(status_code=409, detail=BUSY_REASON) from error
+        raise
 
 
 @router.get("/{table}/file/fields")
