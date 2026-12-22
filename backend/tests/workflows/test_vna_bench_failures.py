@@ -998,6 +998,46 @@ def test_what_would_take_the_item_off_does_so_even_refused(env, first, refused):
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
 
 
+@pytest.mark.parametrize("then", ["accepted", "another item", "a view, then the end", "calibration"])
+@pytest.mark.parametrize("pressed", ["item", "calibration"])
+def test_what_was_connected_and_refused_has_worn_the_cables_once(env, pressed, then):  # noqa: F811
+    """«Измерить» for СИ.009 (measured already, no reason given) or a calibration from an old page: refused, but the СИ and the ACM were on
+    the cables. Pressed again and accepted — the same connection; never — the ends of the cables are counted without it."""
+    calibrate(env)
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    for target in (other, dut(env)):
+        measure(env, state(env), target)
+        env["stub"].drive()
+    cables = [env["ids"]["cable1"], env["ids"]["cable2"]]
+    start = [matings(env, cable) for cable in cables]
+    for _ in range(2):
+        if pressed == "item":
+            measure(env, state(env), other, expect=409, reason=" ")
+        else:
+            post(env, session_path(state(env), "/steps/calibration"), {"version": 1}, 409)
+    assert [matings(env, cable) for cable in cables] == start   # nobody has decided anything yet
+    view = state(env)
+    version = {"version": view["session"]["version"]}
+    recalibrated = then == "calibration" or then == "accepted" and pressed == "calibration"
+    if recalibrated:
+        post(env, session_path(view, "/steps/calibration"), version)
+    elif then == "accepted":
+        measure(env, view, other)
+    elif then == "another item":
+        measure(env, view)
+    else:
+        screen = env["admin"].get(URL + "/screens").json()["screens"][0]["id"]
+        post(env, session_path(view, "/screen"), {**version, "screen_id": screen})
+        env["stub"].drive()
+        assert [matings(env, cable) for cable in cables] == start   # a view takes nothing off
+        view = state(env)
+        post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    same = then == "accepted" or then == "calibration" and pressed == "calibration"
+    once_more = 0 if then == "a view, then the end" else 1   # what came instead has its own connection
+    assert [matings(env, cable) - before for cable, before in zip(cables, start)] == [(0 if same else 1) + once_more] * 2
+
+
 @pytest.mark.parametrize("number", [None, "FRX.M.1"])
 def test_an_own_assembly_without_a_number_is_another_one_at_every_press(env, monkeypatch, number):  # noqa: F811
     """A batch of like assemblies: the sweep of the first is lost, the second is screwed on. Only «Повторить» or a number says it is the

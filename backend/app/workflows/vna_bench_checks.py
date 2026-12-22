@@ -1,0 +1,317 @@
+"""The VNA's own checks on the bench (СТО ФРАК-002-2026, разд. 14): weekly by the control adapter, monthly by the measures
+of 6650F27; the bend check only as old sessions hold it. A check is a run of the session (`vna_bench_api`, which this module
+imports): one connection a press, one verdict in the journal (form В.1)."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Literal
+from uuid import UUID, uuid5
+
+from fastapi import APIRouter
+from pydantic import Field
+from sqlalchemy import select
+
+from app.modules.production import vna_bench as bench
+from app.modules.production.domain import ProductionValidationError
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.rf_infrastructure import RfRepository
+from app.modules.production.vna_bench_protocol import screen_hash
+from app.modules.production.vna_checks import (control_standard, flex, journal_number, kit_standard as judge_kit_standard,
+                                               KitTolerance, LOAD_LIMIT, load_vswr)
+from app.modules.production.vna_dsp import read_touchstone, resample, select_band, summary, TRACES, TwoPort
+from app.modules.production.vna_screens import item_limits, number_text, screen as bench_screen
+from app.modules.warehouse import vna_jobs
+from .vna_bench_api import (_act, _add, _Press, _card, _check_grid, _command_for, _commands, _file_data, _gates, _journal, _one,
+                            _open_series, _profile, _refusal, _run_screen, _run_steps, _runs, _screen, _version, CHECK_NAMES,
+                            CHECKS, PREFIX, Refusal, Version)
+from .vna_measurement_api import Factory, Now, Person
+
+router = APIRouter(tags=["production"])
+
+FLEX_PHASES = (("load_p1", "LOAD на кабеле порта 1, кабель изгибается", "port1"),
+               ("load_p2", "LOAD на кабеле порта 2, кабель изгибается", "port2"),
+               ("thru_memory", "Перемычка, кабели в рабочем положении — графики запоминаются", "thru"),
+               ("thru_flex", "Перемычка, кабели изогнуты", "thru_bent"))
+FLEX_DROPPED = "Шевеление кабелей отменено владельцем (26.11.2026): после калибровки АКМ оно не нужно"
+
+
+class CheckInput(Version):
+    kind: Literal["flex", "weekly", "monthly"]
+    instrument_id: UUID | None = None                                # СИ.009 / the 6650F27 card; default — the only one
+    label: str = Field(default=bench.KIT_LABEL, min_length=1, max_length=64)
+    selection: dict[str, str] = Field(default_factory=dict, max_length=7)   # OPEN_1 … THRU → label of the standard
+
+
+def _phases(uow, row, run, commands):
+    kind = run["kind"]
+    if kind == "flex":
+        return [dict(key=k, label=label, target=t, standard=None, port=None, connection_no=None, connections_total=None)
+                for k, label, t in FLEX_PHASES]
+    if kind == "control_standard":
+        return [dict(key="si009", label=f"Контрольная мера {run['number']}", target="dut", standard=None, port=None,
+                     connection_no=None, connections_total=None)]
+    read = next((c for i, s in _run_steps(row, run["run_id"]) if s["op"] == "read_kit"
+                 for c in [_command_for(commands, i)] if c is not None and c.status == "done"), None)
+    if read is None:
+        return []
+    phases = []
+    for standard, port, definition in bench.kit_choice(read.result["standards"], run.get("selection") or {}):
+        for number in range(1, bench.REPEATS + 1):
+            phases.append(dict(key=f"{standard.lower()}_p{port}" if port else "thru",
+                               label=f"{definition.get('label') or standard} ({standard}), "
+                                     + (f"порт {port}" if port else "перемычка"),
+                               target=f"port{port}" if port else "thru", standard=standard, port=port, definition=definition,
+                               connection_no=number, connections_total=bench.REPEATS))
+    return phases
+
+
+def _series_rows(row, run, rows, phases):
+    """The rows that count: a whole check (bend, monthly) is made under one calibration — an unfinished check whose
+    calibration was replaced starts again from its first phase, so its journal row covers every standard."""
+    return _open_series(rows, row.calibration_check_id, any(r.result.get("check_id") for r in rows))
+
+
+def _phase_done(rows, phase):
+    for it in rows:
+        if it.target == phase["target"] and (phase["standard"] is None or it.standard == phase["standard"]) and (
+                phase["connection_no"] is None or it.connection_no == phase["connection_no"]):
+            return it
+    return None
+
+
+def _check_view(uow, row, run, all_runs, items, commands):
+    rows = [it for it in items if str(it.run_id) == run["run_id"]]
+    busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
+               and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
+    try:
+        phases = _phases(uow, row, run, commands)
+    except ProductionValidationError:
+        phases = []
+    finals = [it for it in rows if it.result.get("check_id")]
+    rows = rows if finals else _series_rows(row, run, rows, phases)
+    view, current = [], True
+    for phase in phases:
+        done = _phase_done(rows, phase)
+        if done is not None:
+            status = "failed" if done.verdict == "fail" else "passed"
+            text = done.result.get("result_text")
+        else:
+            status, text = ("running" if busy else "pending") if current else "pending", None
+            current = False
+        view.append(dict(key=phase["key"], label=phase["label"], status=status, connection_no=phase["connection_no"],
+                         connections_total=phase["connections_total"], result_text=text))
+    finished = bool(finals)
+    # The check's verdict is its journal row's (every standard / phase), never the last phase's own.
+    status = (("passed" if finals[-1].result["check_passed"] else "failed") if finished
+              else ("running" if busy else "pending"))
+    refusal = None
+    if not finished and not busy:
+        refusal = _refusal(row, run, all_runs)
+        if refusal:
+            status = "refused"
+    started = next((c.created_at for c in commands if c.expected_step >= run["first_step"]), row.updated_at)
+    return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
+                result_text=finals[-1].result.get("result_text") if finished else None, refusal=refusal,
+                started_at=started, finished_at=finals[-1].created_at if finished else None)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/checks")
+def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: Now, factory: Factory):
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if payload.kind == "flex":
+            raise Refusal("invalid", FLEX_DROPPED, 422)
+        kind = CHECKS[payload.kind]
+        _gates(uow, row, now, kind)
+        profile = _profile(row)
+        if row.snapshot["profile_kind"] != "adapter":
+            raise Refusal("other_calibration", "Проверки мерами — на сетке «ОТК — переход»; откройте сеанс без КБ")
+        if kind == "control_standard":
+            if payload.instrument_id is not None:
+                card_id = payload.instrument_id
+            else:
+                card_id = _one(uow, list(uow.session.scalars(select(ProductionInstrumentFileRow.instrument_id).where(
+                    ProductionInstrumentFileRow.is_reference.is_(True)))), "Контрольная мера с эталонной кривой")
+            card, rf = _card(uow, card_id)
+            file = uow.session.scalar(select(ProductionInstrumentFileRow).where(
+                ProductionInstrumentFileRow.instrument_id == card.id, ProductionInstrumentFileRow.is_reference.is_(True)))
+            if file is None:
+                raise Refusal("no_reference", "У контрольной меры нет эталонной кривой — отметьте файл в карточке СИ")
+            reference = read_touchstone(file.content, file.file_name)
+            _check_grid(reference, profile, reference.frequencies[-1], "Эталонная кривая", hold=False)
+            meta = bench.run("control_standard", instrument_id=str(card.id), number=card.inventory_number,
+                             reference_id=str(file.id), reference=file.file_name,
+                             reference_sha256=hashlib.sha256(file.content).hexdigest())
+            screen = bench_screen(_screen(uow, "adapter"), item=item_limits(
+                card.inventory_number, card.name, rf, stop_hz=reference.frequencies[-1]))
+            steps = bench.item_steps(profile, screen, None, meta)
+        else:
+            rf = RfRepository(uow.session)
+            if payload.instrument_id is not None:
+                card_id = payload.instrument_id
+            else:
+                kits = [r.id for r in uow.session.scalars(select(ProductionInstrumentRow))
+                        if rf.get(r.id).role == "solt_kit" and rf.get(r.id).kit_definition == "6650F27-full"]
+                card_id = _one(uow, kits, "Набор мер 6650F27")
+            card, card_rf = _card(uow, card_id)
+            # Only the full 6650F27 has the passport description the monthly check judges against; an activated
+            # SMA-MF06 is also «Набор SOLT» but its standards are the ERP's own measured curves.
+            if (card_rf.role, card_rf.kit_definition) != ("solt_kit", "6650F27-full"):
+                raise Refusal("station_setup", "Ежемесячная проверка — набором мер 6650F27 (роль «Набор SOLT», "
+                                               "состав «6650F27» в карточке)")
+            vna_jobs.control_station(uow.session, row.instrument_serial, now, machine_id=row.machine_id, ops={"read_kit"})
+            meta = bench.run("kit_standards", instrument_id=str(card.id), number=card.inventory_number, label=payload.label,
+                             selection=payload.selection)
+            steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
+            steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
+        repository.append(row, steps, now, error="")
+    return _act(factory, session_id, principal, now, action, disconnects=True)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/checks/{check_id}/next")
+def check_next(session_id: UUID, check_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
+    """The operator connected what the current phase says: sweep it (the bend check memorizes the straight thru)."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] in CHECK_NAMES), None)
+        if run is None:
+            raise KeyError("Проверка сеанса не найдена")
+        _gates(uow, row, now, run["kind"])
+        commands = _commands(uow, row)
+        rows = repository.items(row.id, check_id)
+        try:
+            phases = _phases(uow, row, run, commands)
+        except ProductionValidationError as error:
+            raise Refusal("kit_choice", str(error)) from error
+        if any(it.result.get("check_id") for it in rows):
+            raise Refusal("stale", "Проверка уже завершена")
+        counted = _series_rows(row, run, rows, phases)
+        restarted = bool(rows) and not counted
+        pending = [p for p in phases if _phase_done(counted, p) is None]
+        if not phases or not pending:
+            raise Refusal("stale", "Проверка не ожидает подключения")
+        phase, profile, meta = pending[0], _profile(row), {k: v for k, v in run.items() if k != "first_step"}
+        hash_ = screen_hash(_run_screen(row, check_id))
+        # One group per standard and calibration: a recalibrated series gets a new group from connection 1.
+        group = str(uuid5(UUID(check_id), f"{phase['target']}:{phase['standard']}:{row.calibration_check_id}"))
+        item = bench.connection(meta, phase["target"], phase["connection_no"] or 1, group,
+                                **({"standard": phase["standard"], "port": phase["port"], "definition": phase["definition"]}
+                                   if run["kind"] == "kit_standards" else {}))
+        if restarted:
+            phase = {**phase, "label": "Калибровка сменилась — проверка начата заново с первой фазы (одна калибровка "
+                                       "на проверку). " + phase["label"]}
+        if run["kind"] == "flex" and phase["key"] == "thru_memory":
+            bend = bench.fit_screen(bench_screen(_screen(uow, "flex")), profile)
+            hash_ = screen_hash(bend)
+            memorized = [n for n, t in enumerate(bend.traces, start=1) if t.memory]
+            steps = [bench.screen_step(bend, meta), bench.capture_step(profile, hash_, phase["label"], item, human=False)]
+            if memorized:   # a stored flex screen always has one (ScreenDef); an older one without — no memory step
+                steps.append(bench.step("store_memory", dict(screen_hash=hash_, traces=memorized), item=meta))
+        else:
+            steps = [bench.capture_step(profile, hash_, phase["label"], item, human=False)]
+            if hash_ != bench.shown_screen_hash(row.steps):
+                # The operator put another view on S2VNA meanwhile: a check sweeps on its own screen (memory, lines).
+                steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
+        steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
+        repository.append(row, steps, now, error="")
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
+                press=_Press(f"check {check_id}"))
+
+
+def _flex(uow, repository, row, command, artifact, item, data, now):
+    target, temperatures = item["target"], command.result["temperatures"]
+    if target in ("port1", "port2"):
+        value = load_vswr(data, 1 if target == "port1" else 2)
+        _add(repository, row, command, artifact.id, item, "pass" if value <= LOAD_LIMIT else "fail",
+                            dict(vswr=journal_number(value), limit=LOAD_LIMIT, temperatures=temperatures,
+                                 result_text=f"КСВН {number_text(value, 4)} ≤ 1,06"), now)
+        return {}
+    if target == "thru":
+        loss = summary(data).loss_db
+        _add(repository, row, command, artifact.id, item, None, dict(
+            temperatures=temperatures, result_text=f"перемычка запомнена: потери до {number_text(loss, 3)} дБ"), now)
+        return {}
+    done = {i.target: i for i in repository.items(row.id, item["run_id"])
+            if i.result.get("calibration", {}).get("check_id") == str(row.calibration_check_id)}
+    before_artifact = repository.artifact(done["thru"].command_id)
+    bend = flex(read_touchstone(bytes(before_artifact.content), before_artifact.file_name), data)
+    record_row = _journal(uow, repository, row, command, "flex", dict(
+        s21_dev_db=bend.s21_dev_db, vswr_dev=bend.vswr_dev, load_p1_vswr=done["port1"].result["vswr"],
+        load_p2_vswr=done["port2"].result["vswr"]), temperatures, now)
+    text = f"S21 {number_text(record_row.s21_dev_db, 3)} дБ ≤ 0,05; КСВН ±{number_text(record_row.vswr_dev, 4)}"
+    _add(repository, row, command, artifact.id, item, "pass" if record_row.passed else "fail",
+                        dict(s21_dev_db=record_row.s21_dev_db, vswr_dev=record_row.vswr_dev, check_id=str(record_row.id), check_passed=record_row.passed,
+                             temperatures=temperatures, result_text=text), now)
+    return {} if record_row.passed else dict(error="Проверка на изгиб не пройдена — замените кабель (СТО п. 10.6)")
+
+
+def _control(uow, repository, row, command, artifact, item, data, now):
+    """Разд. 14, weekly: the control standard against its reference curve, deviation within U."""
+    reference = _file_data(uow, item["reference_id"], item["reference_sha256"], "эталонной кривой")
+    measured = select_band(data, reference.frequencies[-1])
+    # Compared only where the reference was measured; on another grid it is resampled phase-safe (12.5.3, изм. 1).
+    start = reference.frequencies[0] - max(1.0, reference.frequencies[0] * 1e-9)
+    keep = [i for i, f in enumerate(measured.frequencies) if f >= start]
+    measured = TwoPort.from_traces([measured.frequencies[i] for i in keep],
+                                   {name: [measured.trace(name)[i] for i in keep] for name in TRACES})
+    check = control_standard(measured, resample(reference, measured.frequencies, "Эталонная кривая").data)
+    temperatures = command.result["temperatures"]
+    record_row = _journal(uow, repository, row, command, "control_standard", dict(
+        standard_inventory=item["number"], reference=item["reference"][:300], vswr_dev=check.vswr_dev,
+        vswr_limit=check.vswr_limit, s21_dev_db=check.s21_dev_db, s21_limit_db=check.s21_limit_db), temperatures, now)
+    text = (f"КСВН {number_text(record_row.vswr_dev, 4)} при U {number_text(record_row.vswr_limit, 4)}; "
+            f"S21 {number_text(record_row.s21_dev_db, 3)} дБ при U {number_text(record_row.s21_limit_db, 2)} дБ")
+    _add(repository, row, command, artifact.id, item, "pass" if record_row.passed else "fail",
+                        dict(check_id=str(record_row.id), check_passed=record_row.passed, temperatures=temperatures, result_text=text), now)
+    return {} if record_row.passed else dict(
+        error="Контрольная мера вне U — замеры остановить, проверить калибровку и кабели (СТО разд. 14)")
+
+
+def _kit_text(kind: str, check) -> str:
+    """One connection of a standard in words: «|Г| 0,012 ≤ 0,035 — годен»."""
+    symbol, unit = {"LOAD": ("|Г|", ""), "THRU": ("ΔS21", " дБ")}.get(kind, ("Δ отражения", " дБ"))
+    verdict = "годен" if check.deviation <= check.limit + 1e-12 else "не годен"
+    if check.ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
+        return f"{symbol} {number_text(check.deviation, 3)}{unit} — {verdict}"
+    return f"{symbol} {number_text(check.deviation, 3)} ≤ {number_text(check.limit, 3)}{unit} — {verdict}"
+
+
+def _kit(uow, repository, row, command, artifact, item, data, now):
+    """Разд. 14, monthly (МП п. 10.6, метод 4): each standard in three connections; the worst one decides."""
+    temperatures = command.result["temperatures"]
+    standard = bench.kit_standard(item["definition"])
+    single = judge_kit_standard(standard, item["port"], [data], KitTolerance())
+    connection_text = _kit_text(item["standard"], single)
+    if item["connection_no"] < bench.REPEATS:
+        _add(repository, row, command, artifact.id, item, None, dict(temperatures=temperatures,
+                                                                     result_text=connection_text), now)
+        return {}
+    group = [i for i in repository.items(row.id, item["run_id"]) if i.group_id == UUID(item["group_id"])]
+    sweeps = []
+    for previous in group:
+        stored = repository.artifact(previous.command_id)
+        sweeps.append(read_touchstone(bytes(stored.content), stored.file_name))
+    sweeps.append(data)
+    check = judge_kit_standard(standard, item["port"], sweeps, KitTolerance())
+    ratio = journal_number(check.ratio)
+    label = item["definition"].get("label") or item["standard"]
+    judged = [i for i in repository.items(row.id, item["run_id"]) if i.connection_no == bench.REPEATS
+              and i.result.get("calibration", {}).get("check_id") == str(row.calibration_check_id)]
+    result = dict(ratio=ratio, deviation=journal_number(check.deviation), limit=journal_number(check.limit), label=label,
+                  temperatures=temperatures,
+                  result_text=f"{connection_text}; по трём подключениям {number_text(ratio, 2)} допуска")
+    if item["standard"] != "THRU":
+        _add(repository, row, command, artifact.id, item, "pass" if ratio <= 1 else "fail", result, now)
+        return {}
+    ratios = [(i.result["label"], i.target, i.result["ratio"]) for i in judged] + [(label, "thru", ratio)]
+    note = "Доля допуска √(U²+δ²) по мерам: " + "; ".join(
+        f"{name}{' п.' + target[-1] if target != 'thru' else ''} {number_text(value, 2)}" for name, target, value in ratios)
+    record_row = _journal(uow, repository, row, command, "kit_standards",
+                          dict(standard_inventory=item["number"], kit_ratio=max(v for _, _, v in ratios)),
+                          temperatures, now, note=note)
+    _add(repository, row, command, artifact.id, item, "pass" if ratio <= 1 else "fail",
+                        {**result, "check_id": str(record_row.id), "check_passed": record_row.passed,
+                         "result_text": f"худшая доля допуска {number_text(record_row.kit_ratio, 2)} (≤ 1 — годен)"}, now)
+    return {} if record_row.passed else dict(error="Меры набора вне допуска — замеры остановить до выяснения причины "
+                                                   "(СТО разд. 14)")

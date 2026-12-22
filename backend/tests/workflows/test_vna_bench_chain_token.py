@@ -83,10 +83,12 @@ def press(env, target, token=None, expect=200, reason=REMEASURE):  # noqa: F811
 
 
 def stored(env):  # noqa: F811
-    """Everything a capture could have written: the session row, the ledger, the items, the journal."""
+    """Everything a capture could have written: the session row, the ledger, the items, the journal. Not the note that what was refused
+    had been on the cables (`refused_connection`): it is the one thing a refused press leaves."""
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow))
-        return (row.version, row.state, copy.deepcopy(row.steps), copy.deepcopy(row.snapshot),
+        snapshot = {k: v for k, v in row.snapshot.items() if k != api.REFUSED_CONNECTION}
+        return (row.version, row.state, copy.deepcopy(row.steps), copy.deepcopy(snapshot),
                 *(session.scalar(select(func.count()).select_from(table))
                   for table in (InstrumentMatingRow, VnaBenchItemRow, AuditEventRow)))
 
@@ -489,6 +491,25 @@ def test_a_kb_on_the_instrument_grid_is_repeated_through_the_same_adapter_or_not
     press(env, target)
     env["stub"].drive()
     assert through(env) == ["СИ.050", "СИ.055", "СИ.051", "СИ.056"]
+
+
+def test_an_assembly_refused_for_its_adapter_was_connected_through_it(bench):  # noqa: F811
+    """«Замените переход на порту»: the assembly comes off with the used-up adapter. The same assembly accepted next is another
+    connection — unlike a refusal about the request itself (an old page), after which it stays."""
+    y, second, cable = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055"), bench["ids"]["cable1"]
+    worn_to(bench, y, 499)
+    before = shown(bench, TARGET)["chain_token"]
+    press(bench, TARGET, before)
+    bench["stub"].drive()
+    start = matings(bench, cable)
+    other = {**TARGET, "length_mm": 151}   # the next assembly, screwed to the adapter that is on the port
+    for _ in range(2):
+        assert press(bench, other, before, expect=409)["detail"]["code"] == "chain_changed"
+    assert matings(bench, cable) == start
+    press(bench, other, shown(bench, other)["chain_token"])
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(bench, second) == 2
+    assert matings(bench, cable) == start + 2
 
 
 def test_a_session_where_nothing_was_used_up_keeps_its_steps_as_they_were(bench):  # noqa: F811

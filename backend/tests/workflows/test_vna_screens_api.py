@@ -227,12 +227,12 @@ def test_a_repeat_connection_sweeps_on_the_view_and_a_check_restores_its_own_scr
 
 def test_a_flex_screen_without_memory_skips_the_memory_step(env, monkeypatch):
     from app.modules.production.vna_screens import definition
-    from app.workflows import vna_bench_api
+    from app.workflows import vna_bench_checks
     stored = definition("flex")
     # Only a screen stored before the memory rule (or written past the API) can lack memory: the check still runs.
     bare = stored.model_construct(**{**dict(stored), "traces": [t.model_copy(update={"memory": False}) for t in stored.traces]})
-    original = vna_bench_api._screen
-    monkeypatch.setattr(vna_bench_api, "_screen", lambda uow, purpose: bare if purpose == "flex" else original(uow, purpose))
+    original = vna_bench_checks._screen
+    monkeypatch.setattr(vna_bench_checks, "_screen", lambda uow, purpose: bare if purpose == "flex" else original(uow, purpose))
     calibrate(env)
     start_old_flex(env)
     check = state(env)["session"]["checks"][0]
