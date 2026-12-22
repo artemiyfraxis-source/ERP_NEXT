@@ -16,7 +16,7 @@ from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.main import app
-from app.workflows import vna_stand_api as stand_api
+from app.workflows import vna_bench_api as api, vna_stand_api as stand_api
 from app.workflows.vna_stand import Face
 from app.workflows.vna_bench_api import _assembly_matings
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
@@ -24,8 +24,10 @@ from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import S2_INSTRUMENT, capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and fixtures shared with the bench tests
     ADHOC_ROWS,
+    _legacy_border_adhoc,
     calibrate,
     calibrate_from_waiting,
+    connect_next,
     env,
     measure,
     port,
@@ -36,7 +38,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _run_adapters,
                                                      _second_adapter, _stand_card)
 from tests.workflows.test_vna_bench_manual_chain import TARGET, bench  # noqa: F401 — the «своя сборка» stand
-from tests.workflows.test_vna_fixture_chain import card, network, profile_points
+from tests.workflows.test_vna_fixture_chain import card, mating_totals, network, profile_points
 
 
 def declare(env, port_no, ids, expect=200, view=None, **extra):
@@ -412,6 +414,33 @@ def test_assembly_matings_count_every_joint_of_a_chain_once_at_the_first_connect
     assert sorted(ends) == sorted({(f"L{k}", end) for k in range(count) for end in "AB"})
     again = _assembly_matings(row, {"connection_no": 2}, cable)
     assert again == [_entry(f"L{count - 1}", "B"), _entry(f"R{count - 1}", "B" if count - 1 == 1 else "A")]
+
+
+def test_the_ends_of_a_declared_symmetric_link_are_counted_as_it_stands():
+    """`stand` — what only the declaration knows (`declared_orientation`); a link it does not name keeps the end of its plan."""
+    link = lambda i, side: dict(side=side, order=0, instrument_id=i, reversed=False)  # noqa: E731
+    row = SimpleNamespace(snapshot={"cables": [dict(instrument_id="c1", end="B"), dict(instrument_id="c2", end="B")]})
+    adapters = [link("L", "left"), link("R", "right")]
+    for item in (dict(kind="assembly", assembly=dict(adapters=adapters)), dict(kind="adhoc", adhoc=dict(adapters=adapters))):
+        ends = lambda stand: {e["instrument_id"]: e["end"] for e in api._capture_entries(  # noqa: E731
+            row, {**item, "connection_no": 2}, stand)[1] if e["instrument_id"] in "LR"}   # the ends toward the item
+        assert ends(None) == ends({}) == {"L": "B", "R": "A"} and ends({"L": True}) == {"L": "A", "R": "A"}
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_ledger_takes_the_orientation_of_a_symmetric_link_from_the_stand(bench, turned):  # noqa: F811
+    """SMA вилка – вилка: mating cannot tell which end is on the cable and the plan of an own assembly always says «as measured» —
+    the stand knows (#1598). The end toward the item is mated at every connection, the end on the cable with the first."""
+    link = _sma_mm(bench, "ВО.055")
+    view = state(bench)
+    post(bench, session_path(view, "/stand"), {"version": view["session"]["version"], "port": 1, "links": [
+        {"instrument_id": str(link), "reversed": turned, "source": "picked"}]})
+    measure(bench, state(bench), TARGET)
+    bench["stub"].drive()
+    _legacy_border_adhoc(bench)   # a series of the old rule: the second connection of the same item
+    connect_next(bench, state(bench)["session"]["items"][0])
+    toward, cable = ("A", "B") if turned else ("B", "A")
+    assert mating_totals(bench, {"ВО.055": link}) == {("ВО.055", toward): 2, ("ВО.055", cable): 1}
 
 
 def test_a_cleared_stand_is_not_carried_and_an_older_one_never_comes_back(env):
