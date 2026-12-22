@@ -167,7 +167,8 @@ export const targetTitle = (target: VnaBenchTarget) => target.kind === "instrume
   ? `${target.number} · ${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`
   : target.kind === "adhoc" ? adhocName(target) : `${unitName(target)} · ${target.name}`;
 
-type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<void>;
+/** false — занято другим действием: это не отправлено. */
+type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>;
 /** Окна поверх рабочего места: экраны прибора, проверки ВАЦ, методика и справка — из «···», не на главном пути. */
 type Panel = "screens" | "checks" | "method" | "info" | null;
 
@@ -555,7 +556,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     return act("retry", () => vnaBenchApi.retry(open.id, open.version, said, last ? seenPlans.current.get(seenKey(open.id, last)) ?? null : null));
   };
   const act: Act = async (key, operation) => {
-    if (operationPending.current) return;
+    if (operationPending.current) return false;
     operationPending.current = true;
     stateGeneration.current += 1;
     stateRequest.current = null;
@@ -570,6 +571,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       operationPending.current = false;
       setBusy("");
     }
+    return true;
   };
   /** «Показать на ВАЦ»: отказ возвращается строкой — его показывает тот, кто вызвал (окно экрана, строка вида). */
   const showScreen = async (screenId: string): Promise<string> => {
@@ -915,7 +917,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   onPlan?: (target: VnaBenchTarget, plan: VnaBenchPlan) => void;
   freshReadings: boolean;
   session: VnaBenchSession | null; calibrationValid: boolean; canEdit: boolean; busy: boolean; blockedStart: boolean; act: Act;
-  open: (input?: VnaBenchSessionInput) => Promise<void>;
+  open: (input?: VnaBenchSessionInput) => Promise<unknown>;
   /** «Вид на ВАЦ» в строке действия: три кнопки; assembly — экран сборки вместо экрана перехода. */
   view?: (assembly: boolean) => ReactNode;
 }) {
@@ -932,6 +934,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const targetNow = useRef(target);
   const setTarget = (next: VnaBenchTarget | null) => { targetNow.current = next; showTarget(next); };
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
+  // Прочитанный план, экран которого на ВАЦ ещё не отправлен: прибор был занят.
+  const [planned, setPlanned] = useState<{ target: VnaBenchTarget } | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
   // Набор убрали со схемы, а его сеанс открыт: окно снова ждёт изделие, сеанс и калибровка на месте.
@@ -1005,7 +1009,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
   async function loadPlan(next: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
     const live = after?.session ?? session;
-    setPlanError("");
+    setPlanError(""); setPlanned(null);
     const request = ++planRequest.current;   // и для набора: поздний план прежнего изделия ему не достанется
     if (next.kind === "instrument" && next.kit) { setPlan(null); return null; }   // a kit has no adapter plan
     if (!sessionId) return null;
@@ -1032,9 +1036,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         }
       }
       setPlan(result); setPlanSession(sessionId); onPlan?.(next, result);
-      // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
-      if (!result.refusal && ready && canEdit && !busy && live && live.owned !== false)
-        void act("preview", () => vnaBenchApi.preview(live.id, live.version, next));
+      // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы. Сервер узнаёт из
+      // этого и что теперь на кабелях (прежнее изделие с них снято), поэтому запрос уходит и с отказом плана; прибор занят — когда
+      // освободится. По одному на прочитанный план: ответ план не перечитывает (#1626).
+      const later = () => { if (request === planRequest.current) setPlanned({ target: next }); };
+      if (ready && canEdit && !busy && live && live.owned !== false) void act("preview", () => vnaBenchApi.preview(live.id, live.version, next)).then((sent) => { if (!sent) later(); });
+      else later();
       return result;
     } catch (reason) {
       if (request === planRequest.current) setPlanError(failureText(reason, "Не удалось составить план замера"));
@@ -1052,7 +1059,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (next) next = pairLinks(next, state);
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
-    if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); setPlanError(""); return; }
+    if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); setPlanned(null); setPlanError(""); return; }
     if (next.kind !== "adhoc") setChoosing(false);
     setTarget(next); setChoice(next.kind === "instrument" && next.kit ? "si" : modeOf(next));
     if (autoOpen && !session && canEdit && !busy && !blockedStart) await open(sessionInput(next));
@@ -1060,6 +1067,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }
 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
+  useEffect(() => {
+    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false) return;
+    setPlanned(null);
+    void act("preview", () => vnaBenchApi.preview(session.id, session.version, planned.target));
+  }, [planned, planSession, ready, canEdit, busy, session]);
   // Паре сервер переходы не подбирает: после смены сеанса она меряется через то, что стоит сейчас.
   useEffect(() => {
     if (!target) return;
@@ -1096,7 +1108,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   async function lookup(text: string, linked = false) {
     if (!text || looking) return;
     planRequest.current += 1; setPlanError("");
-    setLooking(true); setError(""); setCandidates(null); setTarget(null); setPlan(null); setMissing(linked ? text : "");
+    setLooking(true); setError(""); setCandidates(null); setTarget(null); setPlan(null); setPlanned(null); setMissing(linked ? text : "");
     try {
       const result = await vnaBenchApi.resolve(text);
       setCandidates(result.candidates);
@@ -1393,7 +1405,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     setChoice(mode);
     if (target && modeOf(target) !== mode) {
       planRequest.current += 1;
-      setTarget(null); setPlan(null); setCandidates(null); setError(""); setMissing("");
+      setTarget(null); setPlan(null); setPlanned(null); setCandidates(null); setError(""); setMissing("");
     }
   }
   /** «Следующая сборка — выберите»: прежняя сборка больше не объект замера (иначе следующая запишется её перемером), поля
@@ -1986,7 +1998,7 @@ const PASSPORT_JOB: Record<AdhocPrintJob["status"], string> = {
 /** «Паспорт» своей сборки (владелец 17.12.2026): «Посмотреть» — лист «ПРОСМОТР», ничего не закрепляет; «Выдать и
  *  напечатать» — выдача, после неё заводской № не изменить; выданный — «Напечатать ещё раз». */
 function AdhocPassportWindow({ sessionId, item, close, refresh }: {
-  sessionId: string; item: VnaBenchItem; close: () => void; refresh: () => Promise<void>;
+  sessionId: string; item: VnaBenchItem; close: () => void; refresh: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -2048,7 +2060,7 @@ function AdhocPassportWindow({ sessionId, item, close, refresh }: {
 
 /** «Заводской №» своей сборки в поле итога (владелец 17.12.2026): указать или исправить в окне — до выдачи паспорта;
  *  тот же номер у другого замера — предупреждение с тем замером (перемер той же сборки — обычное дело). */
-function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<void> }) {
+function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState("");
   const number = item.target.kind === "adhoc" ? item.target.factory_number ?? null : null;
@@ -2091,7 +2103,7 @@ const savedAt = (item: VnaBenchItem): string => {
   return moment ? `, ${formatMoment(moment)}` : "";
 };
 
-function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<void> }) {
+function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<unknown> }) {
   const [printing, setPrinting] = useState(false);
   const [printed, setPrinted] = useState("");
   const [printError, setPrintError] = useState("");

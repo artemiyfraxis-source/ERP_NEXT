@@ -281,3 +281,58 @@ it("an answer of the server before 22.12.2026 is still shown, and its abort gets
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Прервать сеанс" }));
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 41, false));
 });
+
+/* Проверка #1623: сервер узнаёт, что на кабелях теперь другое, из экрана выбранного (`/preview`), — потерянное после этого считается
+   снятым. Прибор был занят или план отказан — запрос всё равно уходит, когда прибор освободится. */
+it("another object chosen while the sweep is running: once it is lost, the server learns what is on the cables", async () => {
+  planned();
+  const command = { label: "развёртка", state: "running" as const, since: FROM };
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
+    expect(preview).not.toHaveBeenCalled();   // прибор занят
+    now = lost(si("СИ.035"), "СИ.035");
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+    await vi.advanceTimersByTimeAsync(3000);
+  } finally { vi.useRealTimers(); }
+  expect(preview).toHaveBeenCalledTimes(1);   // по разу на прочитанный план
+});
+
+it("another object whose plan is refused is on the cables all the same", async () => {
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...PLAN, refusal: { code: "no_norm", message: "Нормы КСВН нет" } });
+  const failed = lost(si("СИ.035"), "СИ.035");
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => failed);
+  show(failed);
+  await choose(si("СИ.009"));
+  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", 41, expect.objectContaining({ instrument_id: "СИ.009" })));
+});
+
+it("one preview for one read plan: its answer does not read the plan again; an item left before the VNA was free sends none", async () => {
+  const plan = planned();
+  const command = { label: "развёртка", state: "running" as const, since: FROM };
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  let version = 41;
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => (now = state({ state: "ready", version: ++version, failure: null, error: null, can_retry: false })));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.009" })));
+    await choose(si("СИ.010"));   // changed his mind while the VNA was busy
+    await waitFor(() => expect(plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "СИ.010" })));
+    now = state({ state: "ready", version: 41, failure: null, error: null, can_retry: false });
+    await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
+    const read = plan.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(plan).toHaveBeenCalledTimes(read);
+  } finally { vi.useRealTimers(); }
+  expect(preview.mock.calls.map((call) => (call[2] as { instrument_id: string }).instrument_id)).toEqual(["СИ.010"]);
+});
