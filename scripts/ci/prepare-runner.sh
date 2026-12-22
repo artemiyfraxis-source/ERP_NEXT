@@ -13,7 +13,9 @@
 #               (psql, pg_dump, pg_restore … taken out of the postgres:16 image with their libraries).
 #   hooks/      job-started hook: wipes this runner's TMPDIR and Python user site, removes stale containers.
 #   per runner  .env / .path: PATH with bin/ first, LANG and TZ as on hosted runners, own TMPDIR, pip into an own user site (the tool-cache
-#               Python is read-only — jobs never install into each other's interpreter), ERP_TEST_WORKERS for pytest.
+#               Python is read-only — jobs never install into each other's interpreter), own pip and npm caches
+#               (setup-python/setup-node restore their cache by unpacking over the directory: a shared one was
+#               read half-written by a parallel job), ERP_TEST_WORKERS for pytest.
 #   systemd     erp-ci-prune.timer: weekly docker/cache/log prune (hooks/prune.sh weekly);
 #               erp-ci-proxy.service: connect-proxy.py on 127.0.0.1:18431 — the provider loses whole TCP connections to
 #               the Azure ranges of GitHub Actions, a runner request then hangs 100 s and a job may be cancelled before a
@@ -26,7 +28,8 @@ SRC=$(cd "$(dirname "$0")" && pwd)
 PROXY_PORT=18431
 # Job temp files (pytest tmp_path SQLite databases, vitest, pip builds) on tmpfs: the disk is the shared bottleneck.
 TMP_ROOT=${ERP_CI_TMP:-/tmp/erp-ci-$(id -un)}
-PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-4}
+# 16 threads for six runners: about 3 busy processes per job (4 per job made heavy vitest screens time out).
+PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-3}
 PY_VERSION=3.12.16
 PY_BUILD=20261215
 PY_SHA256=bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
@@ -126,8 +129,7 @@ bound() {  # dir max_mb — remove the whole cache when it outgrew its bound (it
   [ -d "$1" ] || return 0
   [ "$(du -sm "$1" | cut -f1)" -gt "$2" ] && rm -rf "$1"
 }
-bound "$HOME/.cache/pip" 4096
-bound "$HOME/.npm/_cacache" 4096
+for cache in "$HOME"/ci/cache/runner-*/pip "$HOME"/ci/cache/runner-*/npm; do bound "$cache" 1024; done
 find "$HOME"/runner-*/_diag -type f -mtime +14 -delete 2>/dev/null
 find "$HOME"/runner-*/_work/_actions -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null
 exit 0
@@ -153,9 +155,9 @@ for runner in "$HOME"/runner-*; do
   [ -f "$runner/.runner" ] || continue
   name=$(basename "$runner")
   log "$name"
-  mkdir -p "$runner/_work" "$TMP_ROOT/$name" "$CI/pyuser/$name"
+  mkdir -p "$runner/_work" "$TMP_ROOT/$name" "$CI/pyuser/$name" "$CI/cache/$name/pip" "$CI/cache/$name/npm"
   if [ ! -L "$runner/_work/_tool" ]; then rm -rf "$runner/_work/_tool"; ln -s "$CI/toolcache" "$runner/_work/_tool"; fi
-  keys='^(PATH|LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|ACTIONS_RUNNER_HOOK_JOB_STARTED|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY)='
+  keys='^(PATH|LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|PIP_CACHE_DIR|npm_config_cache|ACTIONS_RUNNER_HOOK_JOB_STARTED|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY)='
   path=$CI/bin:$CI/pyuser/$name/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   { [ -f "$runner/.env" ] && grep -vE "$keys" "$runner/.env" || true
     echo "PATH=$path"   # jobs take PATH from here (.path is only written at configure time)
@@ -165,6 +167,8 @@ for runner in "$HOME"/runner-*; do
     echo "PIP_USER=1"
     echo "PYTHONUSERBASE=$CI/pyuser/$name"
     echo "ERP_TEST_WORKERS=$PYTEST_WORKERS"
+    echo "PIP_CACHE_DIR=$CI/cache/$name/pip"
+    echo "npm_config_cache=$CI/cache/$name/npm"
     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$CI/hooks/job-started.sh"
     for var in https_proxy http_proxy HTTPS_PROXY HTTP_PROXY; do echo "$var=http://127.0.0.1:$PROXY_PORT"; done
     echo "no_proxy=localhost,127.0.0.1,::1"
