@@ -95,10 +95,13 @@ def test_with_an_active_twin_the_window_names_the_issued_etk_that_moves_and_only
     assert revisions[-1].reason.startswith("обновлено по справочнику: ")
     assert "0,9" in _depths(revisions[-1].document)
 
+    # the return: the row takes the article's cells (0,9) — shown before, and with them the card stays as it is now
     back = reissue_preview(shelve, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
-    assert [item["card_id"] for item in back["cards"]] == [str(card.id)]  # the return is symmetric
+    assert back["brought"] == [{"field": DEPTH, "old": "0,5", "new": "0,9"}]
+    assert back["cards"] == [] and (back["checked"], back["more"]) == (back["total"], 0)
     _set(base, shelve, False)
     assert [item.reason for item in _pending(base)] == ["reference"]
+    assert run_refresh(base, now=T2).count("revised", "conflict") == 0
 
 
 def test_without_a_twin_the_window_names_no_etk(base):
@@ -106,4 +109,25 @@ def test_without_a_twin_the_window_names_no_etk(base):
     _settle(base)
     connector = _connector(base)
     preview = reissue_preview(connector.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
-    assert preview == {"cards": [], "twin": ""}
+    assert (preview["cards"], preview["twin"], preview["more"], preview["brought"]) == ([], "", 0, [])
+
+
+def test_the_check_of_the_issued_etk_stops_at_its_budget_and_says_what_it_did_not_check(base, monkeypatch):
+    from dataclasses import replace
+    from uuid import uuid4
+    from app.workflows import etk_refresh
+    _store(base, _derive(base))
+    _settle(base)
+    rows = _connectors(base)
+    original = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        uow.tech_operations.save(replace(original, id=uuid4(), fields={**original.fields, DEPTH: "0,9"}, mirror_key=""))
+        uow.commit()
+
+    def slow(*_args, **_kwargs):
+        raise AssertionError("past the budget no card is evaluated")
+    monkeypatch.setattr(etk_refresh, "evaluate", slow)
+    monkeypatch.setenv("ETK_AUTO_REVISION", "0")
+    found = reissue_preview(original.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2, budget=0)
+    assert (found["total"], found["checked"], found["more"], found["cards"]) == (1, 0, 1, [])  # never «0 cards» as done
+    assert found["auto"] is False

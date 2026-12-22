@@ -819,11 +819,15 @@ class SqlAlchemyTechOperationRepository:
         return None if row is None else self._domain(row)
 
     def hold(self, record_id) -> None:
-        """«В архив» and the writers of one record serialise on its registry row until the transaction ends (PostgreSQL
-        `FOR UPDATE` of that one row; SQLite has one writer): the second one reads the archive state the first committed.
-        Only reference writers of this very record take it — no stock, ETK or production path."""
+        """«В архив» and the writers of one record serialise on its registry row until the transaction ends; the second
+        one reads the archive state the first committed. PostgreSQL `FOR NO KEY UPDATE` (`key_share=True`): it conflicts
+        with another holder and with the row's delete (a mirror reload takes `FOR UPDATE`), but not with `FOR KEY SHARE` —
+        the lock a foreign-key check of an unrelated insert takes (a stock link, a journal row pointing at the record), so
+        those never wait on it; the archive state is not a key, so nothing else needs to be excluded. SQLite has one
+        writer. Only reference writers of this very record take it — no stock, ETK or production path."""
         if self.session.get_bind().dialect.name == "postgresql":
-            self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id).with_for_update())
+            self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id)
+                                 .with_for_update(key_share=True))
 
     def tabs_of(self, record_ids) -> dict:
         """Record id → its base, one query (the registry); ids outside the registry are left out."""
@@ -1016,6 +1020,10 @@ class SqlAlchemyTechOperationRepository:
         records = tuple(record for record in records if record.tab != TechOperationTab.MEASURING
                         and not (record.tab in EQUIPMENT_TABS and equipment_tab(record.fields) == TechOperationTab.MEASURING))
         keep_tabs = (*keep_tabs, TechOperationTab.MEASURING)
+        if self.session.get_bind().dialect.name == "postgresql":
+            # the registry rows first, in id order — the order every writer of a record takes (`hold`, then its table row):
+            # a reload that deletes rows never waits on a writer that waits on it
+            self.session.execute(select(ReferenceRecordRow.id).order_by(ReferenceRecordRow.id).with_for_update())
         rows = [*self.session.scalars(select(TechOperationRecordRow).where(
                     TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))),
                 *self.session.scalars(select(EquipmentRecordRow)),
@@ -1031,8 +1039,11 @@ class SqlAlchemyTechOperationRepository:
                          if row.id in archived_rows and row.mirror_key}
         # One mirror row may generate several wire colours. A source tombstone blocks regeneration,
         # but existing siblings must survive even if they have never been edited in ERP.
+        # Every row of an archived row's mirror key stays as it is (one mirror row gives every colour of a wire, and the
+        # mirror cannot tell which colour is archived): the key is the ERP's now — not re-created, not deleted.
         protected = {row.id for row in rows if TechOperationTab(row.tab) in keep_tabs or
                      (preserve_erp_edits and row.edited_in_erp) or row.id in archived_rows or
+                     (family_root(TechOperationTab(row.tab)), row.mirror_key) in archived_keys or
                      (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
         protected_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
                           if row.id in protected and row.mirror_key}

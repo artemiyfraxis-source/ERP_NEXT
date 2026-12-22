@@ -144,27 +144,57 @@ def _writers(sessions, record_id):
     }
 
 
-@pytest.mark.parametrize("writer", ["правка", "перенос", "привязка склада"])
+class _Paused(SqlAlchemyReferencesUnitOfWork):
+    """The real unit of work, stopped before its commit (its locks held) until the test lets it go."""
+
+    def __init__(self, sessions, reached, release):
+        super().__init__(sessions)
+        self.reached, self.release = reached, release
+
+    def commit(self):
+        self.reached.set()
+        assert self.release.wait(30)
+        super().commit()
+
+
+def _run(target, outcome):
+    import threading
+    thread = threading.Thread(target=lambda: outcome.append(_attempt(target)))
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize("writer", ["правка", "перенос", "привязка склада", "строка загрузки"])
 def test_a_writer_that_meets_an_archive_in_progress_waits_and_is_refused(sessions, writer):
     import threading
     from app.modules.references.application import ARCHIVED_EDIT_REASON
     from app.modules.references.domain import ReferenceValidationError
-    record = _terminal(sessions, f"RACE-{writer}")
-    run = _writers(sessions, record.id)[writer]
-    archiving = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()  # «В архив» of the record, not committed yet
-    archiving.tech_operations.hold(record.id)
-    key = str(record.id)
-    archiving.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, "дубль", 0))
+    from app.modules.references.importers import ARCHIVED_REASON, import_rows
+    from app.shared.bulk_import import ImportRowIn
+    article = f"RACE-{writer}"
+    record = _terminal(sessions, article)
+    writers = _writers(sessions, record.id)
+    writers["строка загрузки"] = lambda: import_rows("ter", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"terArticle": article, "terSeries": "XH"})], ACTOR, NOW, dry_run=False)
+    reached, release = threading.Event(), threading.Event()
+    archived: list[object] = []
+    archiving = _run(lambda: set_record_archived(  # the real «В архив», stopped before its commit
+        RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+        _Paused(sessions, reached, release)), archived)
+    assert reached.wait(15)
     outcome: list[object] = []
-    thread = threading.Thread(target=lambda: outcome.append(_attempt(run)))
-    thread.start()
-    thread.join(1.5)
-    assert thread.is_alive()  # the writer waits for the archive's row — it did not read the record before it
-    archiving.commit()
-    archiving.__exit__(None, None, None)
-    thread.join(15)
+    writing = _run(writers[writer], outcome)
+    writing.join(1.5)
+    assert writing.is_alive()  # the writer waits for the archive's row — it did not write the record before it
+    release.set()
+    archiving.join(15)
+    writing.join(15)
+    assert isinstance(archived[0], dict) and archived[0]["archived"] is True
     [result] = outcome
-    assert isinstance(result, ReferenceValidationError) and str(result) == ARCHIVED_EDIT_REASON
+    if writer == "строка загрузки":
+        assert [item.reason for item in result.refused] == [ARCHIVED_REASON] and not result.updated
+    else:
+        assert isinstance(result, ReferenceValidationError) and str(result) == ARCHIVED_EDIT_REASON
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         stored = uow.tech_operations.get(record.id)
         assert stored.tab == TechOperationTab.TERMINAL and stored.fields["terSeries"] == "Micro-Fit"
@@ -173,26 +203,47 @@ def test_a_writer_that_meets_an_archive_in_progress_waits_and_is_refused(session
 
 def test_an_archive_that_meets_an_edit_in_progress_comes_after_it(sessions):
     import threading
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
     record = _terminal(sessions, "RACE-AFTER")
-    editing = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()  # an edit of the record, not committed yet
-    editing.tech_operations.hold(record.id)
-    stored = editing.tech_operations.get(record.id)
-    from dataclasses import replace
-    editing.tech_operations.save(replace(stored, fields={**stored.fields, "terSeries": "XH"}, edited_in_erp=True))
+    reached, release = threading.Event(), threading.Event()
+    edited: list[object] = []
+    editing = _run(lambda: edit_record(  # the real edit, stopped before its commit
+        EditRecordCommand(record_id=record.id, edits=(FieldEdit("terSeries", "Micro-Fit", "XH"),), actor=ACTOR, now=NOW),
+        _Paused(sessions, reached, release)), edited)
+    assert reached.wait(15)
     outcome: list[object] = []
     command = RecordArchiveCommand(record_id=record.id, reason="дубль", actor=ACTOR, now=NOW, archive=True)
-    thread = threading.Thread(target=lambda: outcome.append(_attempt(
-        lambda: set_record_archived(command, SqlAlchemyReferencesUnitOfWork(sessions)))))
-    thread.start()
-    thread.join(1.5)
-    assert thread.is_alive()
-    editing.commit()
-    editing.__exit__(None, None, None)
-    thread.join(15)
+    archiving = _run(lambda: set_record_archived(command, SqlAlchemyReferencesUnitOfWork(sessions)), outcome)
+    archiving.join(1.5)
+    assert archiving.is_alive()
+    release.set()
+    editing.join(15)
+    archiving.join(15)
+    assert not isinstance(edited[0], Exception), edited[0]
     assert isinstance(outcome[0], dict) and outcome[0]["archived"] is True  # edited, then archived: never the other way
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         assert uow.tech_operations.get(record.id).fields["terSeries"] == "XH"
         assert archived_record_reasons(uow) == {record.id: "дубль"}
+
+
+def test_the_hold_is_no_key_update_a_foreign_key_check_does_not_wait_on_it(sessions):
+    """`FOR NO KEY UPDATE`: the lock a foreign-key check of an unrelated insert takes on the record (`FOR KEY SHARE` — a
+    stock link, a journal row pointing at it) is granted at once; a second holder is not."""
+    from sqlalchemy.exc import OperationalError
+    from app.modules.references.infrastructure import ReferenceRecordRow
+    from sqlalchemy import select
+    record = _terminal(sessions, "RACE-FK")
+    holder = SqlAlchemyReferencesUnitOfWork(sessions).__enter__()
+    try:
+        holder.tech_operations.hold(record.id)
+        with sessions() as other:
+            assert other.scalar(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record.id)
+                                .with_for_update(read=True, key_share=True, nowait=True)) == record.id
+        with sessions() as other, pytest.raises(OperationalError):
+            other.scalar(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record.id)
+                         .with_for_update(key_share=True, nowait=True))
+    finally:
+        holder.__exit__(None, None, None)
 
 
 def _attempt(run):

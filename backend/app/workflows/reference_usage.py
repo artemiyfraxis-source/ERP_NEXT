@@ -50,7 +50,7 @@ from app.modules.techcards.harness_infrastructure import HarnessComponentTemplat
 from app.modules.techcards.infrastructure import ProjectTechcardRow
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.warehouse.infrastructure import StockLotRow, SupplierItemRuleRow
-from app.workflows.search_api import _PLAIN_TABS
+from app.workflows.search_api import DB_TAB_PLACES
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +146,7 @@ READERS: list[tuple[str, str, Any, Any, list[tuple[Any, str]], Any]] = [
 ]
 
 # The tab titles «Глобальный поиск» already names the bases by (one source), plus the bases it does not list.
-TAB_TITLES = {tab: label for tab, (_screen, label, _key) in _PLAIN_TABS.items()} | {
+TAB_TITLES = {tab: label for tab, (_screen, label, _key) in DB_TAB_PLACES.items()} | {
     "mat": "Расходники", "kab_coax": "Ø коаксиальных кабелей", "kab_awg": "Ø проводов по AWG"}
 
 

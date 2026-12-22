@@ -2754,9 +2754,15 @@ export interface WireDiaResult {
 }
 
 export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
-export type RecordUsage = { places: string[]; total: number; complete: boolean;
-  /** Выданные ЭТК, которые получат новую редакцию (у записи есть действующий двойник того же ключа); `reissue_twin` — его артикул. */
-  reissue?: Array<{ card_id: string; project: string; item: string; product: string }>; reissue_twin?: string; reissue_failed?: boolean };
+export type RecordUsage = { places: string[]; total: number; complete: boolean };
+/** Что «В архив» / «Вернуть из архива» меняет в выданных ЭТК (до действия): какие получат новую редакцию (`cards`), сколько
+ *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`), какие ячейки возврат
+ *  обновит (`brought`), включено ли автоматическое обновление ЭТК (`auto`). */
+export type RecordReissue = {
+  cards: Array<{ card_id: string; project: string; item: string; product: string }>;
+  total: number; checked: number; more: number; twin: string; auto: boolean;
+  brought: Array<{ field: string; old: string; new: string }>;
+};
 
 export interface TechOperationResult {
   metadata: null | {
@@ -5539,6 +5545,8 @@ export const referencesApi = {
     method: "POST", body: JSON.stringify({ reason }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
+  /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
+  recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>
     api<{ inventory: string; row: string }>(`/api/references/tech-operations/equipment-number?${new URLSearchParams({ type })}`),
   deleteEquipment: (id: string) => api<{ id: string }>(`/api/references/equipment/${id}`, { method: "DELETE" }),

@@ -42,6 +42,7 @@ import logging
 import os
 import sys
 import threading
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -603,25 +604,39 @@ def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision |
             details={"revision": revision.revision, "reason": revision.reason, "changes": len(result.changes)}))
 
 
+REISSUE_BUDGET_S = 8.0  # the «В архив» window's check of the issued ETKs; past it the rest is said as not checked
+
+
 def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], techcards_factory: Callable[[], Any], *,
-                    now: datetime | None = None) -> dict[str, Any]:
-    """«В архив» / «Вернуть из архива» window (L15b): the issued ETKs that the refresh would give a new revision when this
-    record goes to the archive (or comes back) — {cards: [{card_id, project, item, product}], twin: the key text}.
-    Only a record with an active twin of the same key changes what the build resolves (`resolvable_records`); without
-    one — no card. The cards are the issued ones whose document or inputs name the record's key (`reference_usage`),
-    each evaluated by the refresh itself (`evaluate`, nothing written) with the archive as it is and as it would be: a
-    card is listed when only the second gives a revision (a change waiting for another reason is not this one's)."""
-    from app.modules.references.application import active_twins, archived_record_reasons
+                    now: datetime | None = None, budget: float | None = None) -> dict[str, Any]:
+    """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
+
+    The build reads the record differently after the action only when an active twin of the same key exists
+    (`resolvable_records`) or — a return — when the record takes the mark's / article's cells from an active row
+    (`bring_up_to_date_plan`, listed in `brought`). Then every issued card naming the record's key (`reference_usage`)
+    is evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
+    card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
+    cards were evaluated, `more` were not (the window never says «none» for them). `auto` — automatic revisions are on
+    (ETK_AUTO_REVISION=1): the listed cards get their revision by themselves; off — the refresh request waits for a manual
+    run (`python -m app.workflows.etk_refresh`)."""
+    from app.modules.references.application import active_twins, archived_record_reasons, bring_up_to_date_plan
     from app.workflows.reference_usage import key_text, names_record, record_keys
+    deadline = monotonic() + (REISSUE_BUDGET_S if budget is None else budget)
     with references_factory() as uow:
         record = uow.tech_operations.get(record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")
         shelved = set(archived_record_reasons(uow))
+        returning = record_id in shelved
         twins = active_twins(record, uow, shelved - {record_id})
-    if not twins:
-        return {"cards": [], "twin": ""}
-    after = shelved - {record_id} if record_id in shelved else shelved | {record_id}
+        plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
+    result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
+                              "auto": auto_revision_enabled(),
+                              "brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
+    if not twins and not plan:
+        return result  # nothing a card reads changes
+    after = shelved - {record_id} if returning else shelved | {record_id}
+    replaced = {record_id: {**record.fields, **{edit.field: edit.value for edit in plan}}} if plan else None
     ids, names = record_keys(record)
     with techcards_factory() as uow:
         metadata = uow.operation_cards.metadata()
@@ -629,8 +644,9 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
         cards = [card for card in uow.techcards.list() if card.status is TechcardStatus.ISSUED and card.inputs
                  and card.document is not None and names_record((card.document, card.inputs), ids, names)]
         sketches = {card.id: tuple(uow.techcards.sketches(card.id)) for card in cards}
+    result["total"] = len(cards)
     if metadata is None or not cards:
-        return {"cards": [], "twin": key_text(twins[0])}
+        return result
     now = now or moscow_now()
 
     def context(refs: Refs) -> Context:
@@ -638,15 +654,19 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
                        snapshot=dict(refs.snapshot) if refs.snapshot is not None else None,
                        builder=etk_derive.builder_hash(), reason=REASON_REFERENCE, now=now)
 
-    as_is, as_after = context(load_refs(references_factory)), context(load_refs(references_factory, archived=after))
-    found = []
+    as_is = context(load_refs(references_factory))
+    as_after = context(load_refs(references_factory, archived=after, replaced=replaced))
     for card in cards:
+        if monotonic() > deadline:
+            break
         before = evaluate(card, as_is, saved_sketches=sketches[card.id])[2]
-        result = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
-        if result.status == "revised" and (before.status != "revised" or before.changes != result.changes):
-            found.append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
-                          "product": card.product_name})
-    return {"cards": found, "twin": key_text(twins[0])}
+        changed = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
+        result["checked"] += 1
+        if changed.status == "revised" and (before.status != "revised" or before.changes != changed.changes):
+            result["cards"].append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
+                                    "product": card.product_name})
+    result["more"] = result["total"] - result["checked"]
+    return result
 
 
 def refresh_tick(sessions: sessionmaker[Session]) -> int:

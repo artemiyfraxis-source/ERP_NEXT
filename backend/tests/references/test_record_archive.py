@@ -154,6 +154,7 @@ def test_only_the_reference_editor_archives(references_api):  # noqa: F811
         assert _archive(client, record).status_code == 403
         assert _archive(client, record, back=True).status_code == 403
         assert client.get(f"{URL}/{record['id']}/usage").status_code == 403
+        assert client.get(f"{URL}/{record['id']}/reissue").status_code == 403
 
 
 def test_one_article_one_row_an_archived_record_comes_back_instead_of_a_second_one(references_api):  # noqa: F811
@@ -439,3 +440,84 @@ def test_the_excel_download_and_load_leave_an_archived_record_out(references_api
     rows = read_xlsx(base64.b64decode(exported.json()["content_base64"]))[0].rows
     ids = {str(row[0]) for row in rows[1:]}
     assert kept["id"] in ids and shelved["id"] not in ids
+
+
+def _mirror_base():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.modules.references.load_mirror import load_mirror
+    from app.shared.persistence import create_schema
+    from tests.workflows.test_etk_refresh import MIRROR
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    load_mirror(MIRROR, SqlAlchemyReferencesUnitOfWork(sessions), dry_run=False, now=NOW)
+    return engine, sessions, lambda: load_mirror(MIRROR, SqlAlchemyReferencesUnitOfWork(sessions), dry_run=False, now=NOW)
+
+
+def _rows_of(sessions, tab, keep) -> dict:
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return {item.id: item for item in uow.tech_operations.list(tab=tab, query="", limit=100_000) if keep(item)}
+
+
+@pytest.mark.parametrize("base", ["prov", "coax"])
+def test_a_reload_keeps_every_row_of_an_archived_rows_mirror_key_or_article(base):
+    from collections import Counter
+    from app.modules.references.application import RecordArchiveCommand, archived_record_reasons, set_record_archived
+    from app.modules.references.domain import TechOperationTab
+    engine, sessions, reload = _mirror_base()
+    if base == "prov":  # several colours of one hook-up wire come from one mirror row (one mirror key)
+        tab = TechOperationTab.WIRE
+        everything = _rows_of(sessions, tab, lambda item: bool(item.mirror_key))
+        key = next(key for key, count in Counter(item.mirror_key for item in everything.values()).items() if count >= 2)
+        group = {record_id: item for record_id, item in everything.items() if item.mirror_key == key}
+    else:  # several connector × cable rows of one БД.КОАКС article
+        tab = TechOperationTab.COAX
+        everything = _rows_of(sessions, tab, lambda item: True)
+        article = next(name for name, count in Counter(str(item.fields.get("coaxArticle") or "").casefold()
+                                                       for item in everything.values()).items() if name and count >= 2)
+        group = {record_id: item for record_id, item in everything.items()
+                 if str(item.fields.get("coaxArticle") or "").casefold() == article}
+    shelved = next(iter(group))
+    set_record_archived(RecordArchiveCommand(record_id=shelved, reason="дубль", actor=ACTOR, now=NOW, archive=True),
+                        SqlAlchemyReferencesUnitOfWork(sessions))
+
+    reload()
+
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert set(archived_record_reasons(uow)) == {shelved}
+    archived_key = group[shelved].mirror_key
+    if base == "prov":  # the colours of the key are the ERP's now: the same rows, byte-identical, none deleted or added
+        after = _rows_of(sessions, tab, lambda item: item.mirror_key == archived_key)
+        assert {record_id: item.fields for record_id, item in after.items()} == {record_id: item.fields for record_id, item in group.items()}
+    else:  # the article's other rows reload as every unedited row of the base does (a new id) — none is lost
+        after = _rows_of(sessions, tab, lambda item: str(item.fields.get("coaxArticle") or "").casefold() == article)
+        assert after[shelved].fields == group[shelved].fields  # the archived row itself: kept, same id
+        assert sorted(sorted(item.fields.items()) for item in after.values()) == sorted(sorted(item.fields.items()) for item in group.values())
+        assert [item.id for item in after.values() if item.mirror_key == archived_key] == [shelved]  # no active duplicate
+    engine.dispose()
+
+
+def test_an_edit_holds_the_rows_of_its_mark_in_id_order(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references.infrastructure import SqlAlchemyTechOperationRepository
+    client = references_api
+    rows = [_create(client, "prov", {"Марка": "ПВАМ 4,44", "Цвет": colour, "Масса, г/м": "1"})
+            for colour in ("красный", "синий", "белый")]
+    held: list[str] = []
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "hold", lambda self, record_id: held.append(str(record_id)))
+    for row in rows[::-1]:
+        held.clear()
+        edit = client.patch(f"{URL}/{row['id']}", json={"edits": [{"field": "Масса, г/м", "old": row["fields"]["Масса, г/м"], "value": "2"}]})
+        assert edit.status_code == 200, edit.text
+        assert held == sorted({item["id"] for item in rows})  # every colour, whichever is edited, in one order
+        for item in rows:
+            item["fields"]["Масса, г/м"] = "2"
+
+
+def test_the_check_of_the_issued_etk_is_its_own_request_and_says_when_it_cannot(references_api):  # noqa: F811
+    client = references_api  # no ETK base wired here
+    record = _create(client, "ter", {"terArticle": "ARC-RI-1", "Производитель": "Тест", "terSeries": "XH"})
+    assert set(client.get(f"{URL}/{record['id']}/usage").json()) == {"places", "total", "complete"}
+    refused = client.get(f"{URL}/{record['id']}/reissue")
+    assert refused.status_code == 503 and "ЭТК" in refused.json()["detail"]

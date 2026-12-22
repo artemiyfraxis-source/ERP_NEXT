@@ -1251,26 +1251,32 @@ def unarchive_record(
 @router.get("/tech-operations/{record_id}/usage")
 def record_usage(
     record_id: UUID,
+    _principal: Annotated[Principal, Depends(references_archive_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«Где используется» — information for the «В архив» window, never a gate: the first places by name, how many in
+    all, and whether the search finished (`complete`; a search over ~2 s or a failure says so — archiving is safe
+    either way). Read-only, no lock. Asked apart from `/reissue`, so it never waits on it."""
+    from app.workflows.reference_usage import record_usage as find_usage
+    return _run_edit(lambda: find_usage(record_id, uow_factory))
+
+
+@router.get("/tech-operations/{record_id}/reissue")
+def record_reissue(
+    record_id: UUID,
     request: Request,
     _principal: Annotated[Principal, Depends(references_archive_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
-    """«Где используется» — information for the «В архив» / «Вернуть из архива» window, never a gate: the first places
-    by name, how many in all, and whether the search finished (`complete`; a search over ~2 s or a failure says so —
-    archiving is safe either way). Read-only, no lock. `reissue` — the issued ETKs that get a new revision when the
-    record goes to / comes back from the archive (only with an active twin of the same key: `etk_refresh.reissue_preview`,
-    the refresh's own evaluation of those cards); `reissue_failed` — not computed."""
+    """What «В архив» / «Вернуть из архива» changes in the issued ETKs, said before the action: the cards that get a new
+    revision (`cards`; `checked` of `total` evaluated within the time budget, `more` not), the active twin they move to,
+    the cells a return brings up to date (`brought`: field, old, new) and whether revisions are automatic (`auto`) —
+    `etk_refresh.reissue_preview`. No ETK base wired — 503."""
     from app.workflows.etk_refresh import reissue_preview
-    from app.workflows.reference_usage import record_usage as find_usage
-    found = _run_edit(lambda: find_usage(record_id, uow_factory))
     techcards = getattr(request.app.state, "techcards_uow_factory", None)
-    try:
-        preview = reissue_preview(record_id, uow_factory, techcards) if callable(techcards) else None
-    except Exception:  # information only: said on screen, the action stays possible
-        _log.exception("«В архив»: выданные ЭТК для записи %s не посчитаны", record_id)
-        preview = None
-    return {**found, "reissue": (preview or {}).get("cards", []), "reissue_twin": (preview or {}).get("twin", ""),
-            "reissue_failed": preview is None}
+    if not callable(techcards):
+        raise HTTPException(status_code=503, detail="Техкарты не подключены — выданные ЭТК не проверены")
+    return _run_edit(lambda: reissue_preview(record_id, uow_factory, techcards))
 
 
 @router.get("/tech-operations/crimp-codes")

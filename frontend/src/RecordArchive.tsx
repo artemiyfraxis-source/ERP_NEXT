@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { failureText, referencesApi, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
+import { failureText, referencesApi, type RecordReissue, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
 import { countLabel, plural } from "./format";
@@ -69,18 +69,31 @@ function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: bool
 
 const REISSUE_SHOWN = 10;
 
-/** Выданные ЭТК, которые получат новую редакцию: у записи есть действующий двойник с тем же ключом, и сборка ЭТК перейдёт
-    на него (в архив) или обратно (из архива). Нет таких ЭТК — null: тогда обещание «находят её как раньше» верно. */
-function reissueText(usage: RecordUsage | null, back: boolean, name: string): string | null {
-  const cards = usage?.reissue ?? [];
-  if (!cards.length) return null;
-  const shown = cards.slice(0, REISSUE_SHOWN).map((card) => `${card.project} ${card.item}`.trim()).join(", ");
-  const more = cards.length > REISSUE_SHOWN ? ` и ещё ${cards.length - REISSUE_SHOWN}` : "";
-  const target = back ? `возвращаемую запись ${name}` : `действующую запись ${usage?.reissue_twin || name}`;
+/** Что действие меняет в выданных ЭТК — по проверке сервера (`/reissue`), до подтверждения. null — ничего не меняет
+    (обещание «находят её как раньше» верно). Автообновление выключено — редакцию выпустят при обновлении ЭТК вручную. */
+function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue | null; failed: boolean; back: boolean; name: string }) {
+  if (failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>;
+  if (!reissue) return <p className="empty" role="status">Проверяю выданные ЭТК…</p>;
+  const { cards, brought } = reissue;
   const n = cards.length;
-  return `${countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} ${plural(n, ["перейдёт", "перейдут", "перейдут"])} на ${target} `
-    + `и ${plural(n, ["получит", "получат", "получат"])} новую редакцию: ${shown}${more}.`;
+  const shown = cards.slice(0, REISSUE_SHOWN).map((card) => `${card.project} ${card.item}`.trim()).join(", ");
+  const rest = n > REISSUE_SHOWN ? ` и ещё ${n - REISSUE_SHOWN}` : "";
+  const when = reissue.auto ? "автоматически" : "при обновлении ЭТК вручную (автоматическое обновление выключено)";
+  const what = back
+    ? `${plural(n, ["получит", "получат", "получат"])} новую редакцию по возвращаемой записи ${name} ${when}`
+    : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin || name} и ${plural(n, ["получит", "получат", "получат"])} новую редакцию ${when}`;
+  return <div className="ra-usage" role="status">
+    {brought.length > 0 && <>
+      <p className="oa-summary is-used">Возврат перепишет общие ячейки записи по действующей строке той же марки / артикула (у них значения одни):</p>
+      <ul className="ra-places">{brought.map((cell) => <li key={cell.field}>{cell.field}: {cell.old || "—"} → {cell.new || "—"}</li>)}</ul>
+    </>}
+    {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {shown}{rest}.</p>}
+    {reissue.more > 0 && <p className="oa-summary is-used">Проверено {reissue.checked} из {countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"])}, называющих запись; остальные могут получить новую редакцию.</p>}
+  </div>;
 }
+
+/** Действие ничего не меняет в выданных ЭТК — проверено целиком, ЭТК для пересборки нет, ячейки не переписываются. */
+const reissueQuiet = (reissue: RecordReissue | null) => Boolean(reissue && !reissue.cards.length && !reissue.more && !reissue.brought.length);
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
 export function RecordArchiveWindow({ target, onDone, close }: {
@@ -91,6 +104,8 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const back = Boolean(target.archived);
   const [usage, setUsage] = useState<RecordUsage | null>(null);
   const [usageFailed, setUsageFailed] = useState(false);
+  const [reissue, setReissue] = useState<RecordReissue | null>(null);
+  const [reissueFailed, setReissueFailed] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -101,6 +116,9 @@ export function RecordArchiveWindow({ target, onDone, close }: {
       setUsage(found);
       setUsageFailed(!found.complete && !found.total);
     }, () => { if (live) setUsageFailed(true); });
+    // separately: the places come first and never wait for the check of the issued ETKs
+    referencesApi.recordReissue(target.id).then((found) => { if (live) setReissue(found); },
+      () => { if (live) setReissueFailed(true); });
     return () => { live = false; };
   }, [target.id]);
 
@@ -121,7 +139,6 @@ export function RecordArchiveWindow({ target, onDone, close }: {
 
   const title = back ? "Вернуть из архива" : "В архив";
   const facts = target.archived;
-  const reissue = reissueText(usage, back, target.name);
   return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea">
     <form className="panel oa-window" onSubmit={(event) => void submit(event)} aria-label={`${title}: ${target.name}`}>
       <WindowHead title={`${title}: ${target.name}`} close={() => { if (!busy) close(); }} />
@@ -132,13 +149,12 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
         : <UsageBlock usage={usage} failed={usageFailed} />}
-      {reissue && <p className="oa-summary is-used" role="status">{reissue}</p>}
+      {!reissueQuiet(reissue) && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
       <p className="muted">{back
         ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
-        : reissue
-          ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."
-          : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."}</p>
-      {usage?.reissue_failed && <p className="muted">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>}
+        : reissueQuiet(reissue)
+          ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
+          : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
       <label className="oa-reason">Причина<textarea aria-label="Причина" required maxLength={500} value={reason}
         placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
         onChange={(event) => setReason(event.target.value)} /></label>

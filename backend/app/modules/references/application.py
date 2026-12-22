@@ -457,16 +457,39 @@ def _editable(record_id: UUID, uow: UnitOfWork, *, primary: bool = True) -> Tech
     (`hold`: «В архив» of it waits or is waited for) and an archived one is refused. A row an edit propagates to
     (`primary=False`: another colour of the mark, another row of the article) is neither held nor checked — the caller
     already left the archived ones out."""
-    if primary and (hold := getattr(uow.tech_operations, "hold", None)) is not None:
-        hold(record_id)
     record = uow.tech_operations.get(record_id)
     if record is None:
         raise LookupError("Запись справочника не найдена")
     if record.tab not in EDITABLE_TABS:
         raise ReferenceValidationError("База только для просмотра")
-    if primary:
+    if primary and record.tab in ARCHIVABLE_TABS:
+        hold_group(record, uow)
+        record = uow.tech_operations.get(record_id) or record  # as the last holder committed it
         refuse_archived(record, uow, fresh=True)
     return record
+
+
+def _group_ids(record: TechOperationRecord, uow) -> set[UUID]:
+    """The record and the rows an edit of it writes too: the other colours of a монтажный mark, the other rows of a
+    БД.КОАКС article."""
+    ids = {record.id}
+    if record.cable_kind == CableKind.WIRE.value:
+        ids |= {other.id for other in wire_siblings(record, uow)}
+    elif record.tab == TechOperationTab.COAX and _coax_article(record.fields):
+        article = _coax_article(record.fields)
+        ids |= {other.id for other in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=100_000)
+                if _coax_article(other.fields) == article}
+    return ids
+
+
+def hold_group(record: TechOperationRecord, uow) -> None:
+    """Hold (`hold`) the record and every row its edit writes, in id order: two edits of two colours of one mark (or two
+    rows of one article) take the same rows in the same order and never wait on each other in a circle."""
+    hold = getattr(uow.tech_operations, "hold", None)
+    if hold is None:
+        return
+    for record_id in sorted(_group_ids(record, uow), key=str):
+        hold(record_id)
 
 
 @contextlib.contextmanager
@@ -1017,6 +1040,9 @@ def set_covering_group(command: SetCoveringGroupCommand, uow: UnitOfWork) -> Tec
             raise LookupError("Запись справочника не найдена")
         if record.tab not in MATERIAL_TABS:
             raise ReferenceValidationError("Раздел оболочек есть только у материалов")
+        if (hold := getattr(uow.tech_operations, "hold", None)) is not None:
+            hold(record.id)
+            record = uow.tech_operations.get(record.id) or record
         refuse_archived(record, uow, fresh=True)
         fields = {**record.fields, OVERRIDE_FIELD: group}
         updated = replace(record, fields=fields, edited_in_erp=True)
@@ -1191,10 +1217,11 @@ def active_twins(record: TechOperationRecord, uow, archived) -> list[TechOperati
             if other.id != record.id and other.id not in archived and _resolution_keys(other) & keys]
 
 
-def _bring_up_to_date(record: TechOperationRecord, uow, archived, now: datetime) -> list[str]:
-    """«Вернуть из архива»: the record takes the mark's / the article's cells from an active row of the same mark (a wire
-    colour) or article (a БД.КОАКС connector × cable row) — they were not written into it while it was archived.
-    Returns the names of the cells brought up to date."""
+def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[FieldEdit, ...]:
+    """«Вернуть из архива»: the cells the record takes from an active row of the same mark (a wire colour) or article (a
+    БД.КОАКС connector × cable row) — the mark's / the article's cells were not written into it while it was archived,
+    and the rows of one mark / one article say the same (owner 19–20.10.2026: «у одного артикула не могут быть разные
+    значения»). The window shows them (`/reissue`) before the return writes them; nothing written here."""
     if record.cable_kind == CableKind.WIRE.value:
         source = next((other for other in wire_siblings(record, uow) if other.id not in archived), None)
         own = WIRE_ROW_OWN
@@ -1206,9 +1233,13 @@ def _bring_up_to_date(record: TechOperationRecord, uow, archived, now: datetime)
     else:
         source, own = None, frozenset()
     if source is None:
-        return []
-    follow = tuple(FieldEdit(name, record.fields.get(name, ""), value) for name, value in source.fields.items()
-                   if name not in own and record.fields.get(name, "") != value)
+        return ()
+    return tuple(FieldEdit(name, record.fields.get(name, ""), value) for name, value in source.fields.items()
+                 if name not in own and record.fields.get(name, "") != value)
+
+
+def _bring_up_to_date(record: TechOperationRecord, uow, archived, now: datetime) -> list[str]:
+    follow = bring_up_to_date_plan(record, uow, archived)
     if follow:
         _edit_in(record.id, follow, now, uow, siblings=False, primary=False)
     return [edit.field for edit in follow]
@@ -1921,6 +1952,8 @@ def save_hookup_in(command: SaveHookupCommand, uow: UnitOfWork,
     record = uow.tech_operations.get(command.record_id)
     if record is None or record.tab not in CABLE_TABS:
         raise LookupError("Провод не найден в БД.ПРОВ")
+    hold_group(record, uow)  # the structure is written into every colour of the mark
+    record = uow.tech_operations.get(record.id) or record
     refuse_archived(record, uow, fresh=True)
     mark = cable_mark(record)
     current = uow.cable_structure.hookup(normalized_cable_key(mark))

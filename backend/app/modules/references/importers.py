@@ -61,7 +61,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _check_wire_row, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
-    archived_record_reasons, row_savepoint,
+    archived_record_reasons, hold_group, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -1250,6 +1250,12 @@ class _TechTarget(_Target):
 
     def _update(self, key, changes):
         record = self.matched[key]
+        # «В архив» of this record during the load: held like every writer (rows of the mark / article in id order), the
+        # archive read now — a record archived meanwhile is refused, not overwritten
+        hold_group(record, self.uow)
+        if (own := getattr(self.uow.references, "archived_reason", None)) is not None and own(record.id) is not None:
+            raise RowRefused(ARCHIVED_REASON)
+        record = self.uow.tech_operations.get(record.id) or record
         if self.table.cables:
             if KIND_FIELD in changes:
                 current = CABLE_KIND_LABELS[CableKind(record.cable_kind)]
