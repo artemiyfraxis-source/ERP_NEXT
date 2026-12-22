@@ -2,6 +2,7 @@
 over to the next session of the same VNA, `/state.stand.links`; КБ, СИ and «своя сборка» prefer the mounted links that
 still fit. PARITY: with the declared links equal to an engine's own pick the plan (adapters, order, texts) is identical."""
 
+import hashlib
 from dataclasses import replace
 from types import SimpleNamespace
 from datetime import timedelta
@@ -738,12 +739,13 @@ def test_a_kb_line_says_when_the_plan_does_not_take_the_declared_chain(env, monk
 
 def test_a_kb_line_says_a_chain_of_the_plan_is_not_replaced(env, monkeypatch):
     target, planned, ff, mm = _kb_outcome(env, monkeypatch)
-    with env["sessions"]() as session:   # a plan with two adapters on side А
+    with env["sessions"]() as session:   # a plan with two adapters on side А, each with its own file (the line asks the engine)
         row = session.scalar(select(VnaSessionRow))
         assembly = dict(row.snapshot["assembly"])
         first = dict(assembly["adapters"][0])
-        assembly["adapters"] = [dict(first, instrument_id=str(ff), inventory_number="СИ.071", order=0),
-                                dict(first, order=1)]
+        content = session.scalar(select(ProductionInstrumentFileRow.content).where(ProductionInstrumentFileRow.instrument_id == ff))
+        assembly["adapters"] = [dict(first, instrument_id=str(ff), inventory_number="СИ.071", order=0,
+                                     sha256=hashlib.sha256(content).hexdigest()), dict(first, order=1)]
         row.snapshot, row.version = {**row.snapshot, "assembly": assembly}, row.version + 1
         session.commit()
     view = declare(env, 1, [ff, mm])
