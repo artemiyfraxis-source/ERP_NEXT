@@ -55,10 +55,12 @@ from app.modules.production.qc_items import (
 )
 from app.modules.production.qc_pieces import (
     ITEMS_MODE_REFUSAL,
+    PIECE_WORDS,
+    CancelHandInCommand,
     HandInBoxReworkCommand,
     ReplaceBoxDecisionCommand,
     ScrapBoxReworkRestCommand,
-    count_pieces,
+    cancel_box_rework_hand_in,
     hand_in_box_rework,
     piece_word,
     pieces_version,
@@ -1111,7 +1113,9 @@ def qc_rejection_pieces(inspection_id: UUID, _principal: Annotated[Principal, De
         pieces = list(uow.qc.rejected_pieces_of(inspection.id))
         serials = {serial.id: serial for serial in uow.serials.list_for_task(task.id)}
         boxes = {box_id: uow.boxes.get(box_id) for box_id in {piece.rework_box_id for piece in pieces} if box_id}
-    counts = next(iter(count_pieces(pieces).values()), None)
+    counts = dict.fromkeys(PIECE_WORDS, 0)   # те же ключи и тот же счёт по строкам, что у списка GET /qc/rejections
+    for piece in pieces:
+        counts[piece_word(piece)] += 1
     rows = []
     for piece in pieces:
         serial = serials.get(piece.serial_id)
@@ -1128,9 +1132,7 @@ def qc_rejection_pieces(inspection_id: UUID, _principal: Annotated[Principal, De
     return {"inspection_id": str(inspection.id), "defect_number": inspection.defect_number,
             "box": box.code or box.number, "task": _task_result(task), "rejected": inspection.rejected,
             "decision": _decision_result(decision), "version": pieces_version(decision, pieces),
-            "counts": {state: getattr(counts, state, 0) if counts is not None else 0
-                       for state in ("pending", "rework", "rechecking", "use_as_is", "scrapped", "conceded")},
-            "pieces": rows}
+            "counts": counts, "pieces": rows}
 
 
 class BoxReworkHandInInput(BaseModel):
@@ -1171,6 +1173,32 @@ def qc_box_rework_hand_in(inspection_id: UUID, payload: BoxReworkHandInInput,
         raise HTTPException(status_code=403, detail=str(error)) from error
     return {"box": _box_result(result.box), "serial_ids": [str(item) for item in result.serial_ids],
             "handed": len(result.serial_ids), "rest": result.rest, "version": result.version}
+
+
+class CancelHandInInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)                                   # версия коробки R (`rework_boxes[].version`)
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/qc/rework-boxes/{box_id}/cancel")
+def qc_cancel_box_rework_hand_in(box_id: UUID, payload: CancelHandInInput,
+                                 principal: Annotated[Principal, Depends(production_view_work_principal)], now: Now,
+                                 factory: Factory) -> dict:
+    """«Отменить сдачу после доработки» по браку коробки (`qc_pieces.cancel_box_rework_hand_in`): коробка R, которую
+    ОТК ещё не принимал, удаляется, её штуки снова на доработке. Тот, кто сдал (участник задания); мастер
+    («Ресурсное планирование» на правку) и администратор — за любого. Outbox нет. → {inspection_id, box_id,
+    serial_ids, pieces, version}."""
+    privileged = principal.full_access or section_allowed(principal, ("production",), "edit")
+    try:
+        result = _execution(lambda: cancel_box_rework_hand_in(CancelHandInCommand(
+            box_id=box_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+            privileged=privileged), factory()))
+    except NotTaskMember as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return {"inspection_id": str(result.inspection_id), "box_id": str(box_id),
+            "serial_ids": [str(item) for item in result.serial_ids], "pieces": len(result.serial_ids),
+            "version": result.version}
 
 
 class ReplaceBoxDecisionInput(BaseModel):

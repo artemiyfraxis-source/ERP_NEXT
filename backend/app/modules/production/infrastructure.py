@@ -46,7 +46,7 @@ from .genealogy import (
 )
 from .archive_numbers import ArchiveItem, stored_number_candidates
 from .traceability import factory_project
-from .qc_pieces import PieceOutcome, RejectedPiece
+from .qc_pieces import BoxJournal, PieceOutcome, RejectedPiece, box_journal
 from .traceability import (
     BoxStatus,
     ConsumptionEdge,
@@ -3407,13 +3407,48 @@ class SqlAlchemyQcRepository:
     def rejected_pieces_of(self, inspection_id: UUID) -> list[RejectedPiece]:
         return self._pieces(ProductionQcRejectedPieceRow.inspection_id == inspection_id)
 
-    def rejected_pieces_for(self, inspection_ids: Sequence[UUID]) -> list[RejectedPiece]:
-        """Строки журнала нескольких браков коробок — один запрос на 500 (версии в списке браков)."""
+    def rejection_facts(self, inspection_ids: Sequence[UUID]) -> dict[UUID, dict]:
+        """Список браков коробок (`GET /qc/rejections`) — одним запросом на 500 браков: задание (проект, изделие) по
+        коробке проверки, строки журнала (`RejectedPiece` без решения — его читает список) и коробки R строк с флагом
+        «принята ОТК». → проверка → {task_id, project, item, pieces, boxes: {коробка: (номер, код, версия, принята)}}."""
         ids = list(inspection_ids)
-        found: list[RejectedPiece] = []
+        rework = aliased(ProductionBoxRow)
+        inspected = select(ProductionQcInspectionRow.id).where(
+            ProductionQcInspectionRow.box_id == rework.id).exists().correlate(rework)
+        found: dict[UUID, dict] = {}
         for start in range(0, len(ids), 500):
-            found += self._pieces(ProductionQcRejectedPieceRow.inspection_id.in_(ids[start:start + 500]))
+            rows = self.session.execute(
+                select(ProductionQcInspectionRow.id, ProductionBoxRow.task_id, ProductionTaskRow.project,
+                       ProductionTaskRow.item, ProductionQcRejectedPieceRow, rework.number, rework.code, rework.version,
+                       inspected)
+                .select_from(ProductionQcInspectionRow)
+                .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+                .join(ProductionTaskRow, ProductionTaskRow.id == ProductionBoxRow.task_id)
+                .outerjoin(ProductionQcRejectedPieceRow,
+                           ProductionQcRejectedPieceRow.inspection_id == ProductionQcInspectionRow.id)
+                .outerjoin(rework, rework.id == ProductionQcRejectedPieceRow.rework_box_id)
+                .where(ProductionQcInspectionRow.id.in_(ids[start:start + 500]))
+                .execution_options(populate_existing=True))
+            for inspection_id, task_id, project, item, piece, number, code, version, accepted in rows:
+                fact = found.setdefault(inspection_id, {"task_id": task_id, "project": project, "item": item,
+                                                        "pieces": [], "boxes": {}})
+                if piece is None:
+                    continue
+                fact["pieces"].append(RejectedPiece(
+                    inspection_id=inspection_id, serial_id=piece.serial_id, task_id=task_id, disposition=None,
+                    outcome=PieceOutcome(piece.outcome) if piece.outcome else None, released_at=piece.released_at,
+                    rework_box_id=piece.rework_box_id, closed_at=piece.closed_at, closed_by=piece.closed_by))
+                if piece.rework_box_id is not None and piece.outcome != PieceOutcome.CONCEDED.value:
+                    fact["boxes"][piece.rework_box_id] = (number, code, version, bool(accepted))
         return found
+
+    def box_journal(self) -> BoxJournal:
+        """Коробки журнала брака коробки для счёта штук по коробкам (`qc_pieces.BoxJournal`) — одним запросом."""
+        return box_journal(self.session.execute(
+            select(ProductionQcRejectedPieceRow.serial_id, ProductionQcInspectionRow.box_id,
+                   ProductionQcRejectedPieceRow.rework_box_id, ProductionQcRejectedPieceRow.outcome)
+            .join(ProductionQcInspectionRow,
+                  ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)).all())
 
     def pieces_in_rework_box(self, box_id: UUID) -> list[RejectedPiece]:
         """Изделия, сданные после доработки в коробку R и ещё не решённые её приёмкой (шаг T2)."""
@@ -3462,14 +3497,23 @@ class SqlAlchemyQcRepository:
             row.rework_box_id == box_id, row.serial_id.in_(list(serial_ids)), row.outcome.is_(None),
             outcome=PieceOutcome(outcome).value, closed_at=closed_at, closed_by=closed_by)
 
-    def reclose_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], before: PieceOutcome,
-                       after: PieceOutcome, closed_at: datetime, closed_by: str) -> int:
-        """Закрытая строка — другим исходом (исправление «Списание» → «как есть»), если её исход ещё `before`."""
+    def concede_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], box_id: UUID, conceded_at: datetime,
+                       closed_by: str) -> int:
+        """«Как есть»: строки брака без коробки R (ждут решения, на доработке или списаны) — `conceded` с коробкой C
+        (`rework_box_id`; `released_at` — когда изделие ушло из коробки B, если раньше не выдавалось в доработку)."""
         row = ProductionQcRejectedPieceRow
         return self._change_pieces(
-            row.inspection_id == inspection_id, row.serial_id.in_(list(serial_ids)),
-            row.outcome == PieceOutcome(before).value,
-            outcome=PieceOutcome(after).value, closed_at=closed_at, closed_by=closed_by)
+            row.inspection_id == inspection_id, row.serial_id.in_(list(serial_ids)), row.rework_box_id.is_(None),
+            or_(row.outcome.is_(None), row.outcome == PieceOutcome.SCRAPPED.value),
+            outcome=PieceOutcome.CONCEDED.value, rework_box_id=box_id,
+            released_at=func.coalesce(row.released_at, conceded_at), closed_at=conceded_at, closed_by=closed_by)
+
+    def clear_rework_box(self, box_id: UUID, serial_ids: Sequence[UUID]) -> int:
+        """«Отменить сдачу после доработки»: открытые строки коробки R — снова на доработке (без коробки)."""
+        row = ProductionQcRejectedPieceRow
+        return self._change_pieces(
+            row.rework_box_id == box_id, row.serial_id.in_(list(serial_ids)), row.outcome.is_(None),
+            rework_box_id=None)
 
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool:
         """«Исправить решение»: одно решение на брак (UNIQUE) — то же строкой, новым словом и актом, если его не
