@@ -433,6 +433,26 @@ def test_a_waiting_edit_is_told_the_record_is_busy_and_a_dry_run_holds_nothing(s
     assert len(whole) == 2, whole  # the base is read once before the rows are taken and once after, not per row
 
 
+def test_a_new_colour_takes_the_rows_of_its_mark_before_its_own_identity(sessions):
+    from sqlalchemy import event
+    from app.modules.references.application import NewHookup, SaveGaugeCommand, save_gauge
+    gauge = save_gauge(SaveGaugeCommand(gauge_id=None, awg="20", section_mm2="0,5", conductor_d_mm="", actor=ACTOR, now=NOW),
+                       SqlAlchemyReferencesUnitOfWork(sessions))
+    _wires(sessions, "красный")
+    order: list[str] = []
+    engine = sessions.kw["bind"]
+    listen = lambda _c, _cur, statement, *_rest: order.append(  # noqa: E731
+        "rows" if "FOR NO KEY UPDATE" in statement else "identity" if "pg_advisory_xact_lock" in statement else "")
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={"Марка": "ПВАМ 3,33", "Цвет": "синий"},
+                      hookup=NewHookup(series="ПВАМ", gauge_id=gauge.id, insulation="", outer_d_mm="1,7", voltage_v="380",
+                                       temp_min_c="", temp_max_c="", old=None)), SqlAlchemyReferencesUnitOfWork(sessions))
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert [item for item in order if item][:2] == ["rows", "identity"]
+
+
 def _attempt(run):
     try:
         return run()

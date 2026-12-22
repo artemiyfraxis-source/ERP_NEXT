@@ -204,7 +204,7 @@ export function ArchiveChip({ count, active, onToggle }: { count: number; active
 /** Чем базы называют запись: ключ и столбцы, по которым её узнают в самом списке (заголовок листа или ключ схемы). */
 const COLUMNS_OF: Partial<Record<TechOperationTab, Array<[title: string, ...fields: string[]]>>> = {
   ter: [["Артикул", "terArticle"], ["Производитель", "terManufacturer", "Производитель"], ["Наименование", "terComponent", "Product Name"], ["Серия", "terSeries", "Series"]],
-  coax: [["Артикул", "coaxArticle", "Артикул"], ["Наименование", "Наименование"], ["Кабель", "coaxWire", "Провод"]],
+  coax: [["Артикул", "coaxArticle", "Артикул"], ["Тип", "coaxType", "Тип/Серия"], ["Кабель", "coaxWire", "Провод"]],
   mat: [["Наименование", "Наименование"], ["Артикул", "Артикул"], ["Производитель", "Производитель"]],
   prov: [["Марка", "Марка"], ["Цвет", "Цвет"]],
 };

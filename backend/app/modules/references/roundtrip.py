@@ -149,10 +149,11 @@ class _TechTable:
             tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab, query="", limit=100_000))
         return [record for record in self.every if record.id not in archived]
 
-    def begin(self, uow: UnitOfWork, ids: Sequence[str]) -> None:
-        """Before the first write: the rows the file changes and those they follow to, in one statement. The cells are
+    def begin(self, uow: UnitOfWork, ids: Sequence[str], marks: Sequence[str]) -> None:
+        """Before the first write: the rows the file changes, those they follow to and the colours of the marks (`marks`)
+        it adds a wire of, in one statement. The cells are
         compared with the file's download when each row is written (`_edit_in`, the edit's `old`)."""
-        hold_load(uow, self.every, [UUID(item) for item in ids])
+        hold_load(uow, self.every, [UUID(item) for item in ids], marks if self.tab == TechOperationTab.WIRE else ())
 
     def kind_ids(self, uow: UnitOfWork, kind: str) -> set[str] | None:
         """The ids of one list of the tab («Оболочки» of БД.МАТ), read in `uow` (not open)."""
@@ -723,7 +724,9 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
             table.begin(uow, [item.id for value, row in zip(ids, main.rows[1:]) if value not in repeated
                               and (item := by_id.get(value)) is not None and 0 <= version_column < len(row)
                               and _cell_text(row[version_column]) == item.version
-                              and changed(item, {name: row[index] if index < len(row) else None for index, name in mapping.items()})])
+                              and changed(item, {name: row[index] if index < len(row) else None for index, name in mapping.items()})],
+                        [_cell_text(row[index]) for value, row in zip(ids, main.rows[1:]) if not value
+                         for index, name in mapping.items() if name == "Марка" and index < len(row)])
         for number, row in enumerate(main.rows[1:], start=2):
             cells = {name: row[index] if index < len(row) else None for index, name in mapping.items()}
             record_id = _cell_text(row[id_column]) if id_column < len(row) else ""

@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field as dc_field, replace
 from datetime import datetime
-from typing import Iterator, Mapping, Protocol, Sequence
+from typing import Iterable, Iterator, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
@@ -500,15 +500,17 @@ def hold_group(record: TechOperationRecord, uow) -> None:
     hold_records(uow, {record.id, *(other.id for other in others if _group_key(other) == key)})
 
 
-def hold_load(uow, records: Sequence[TechOperationRecord], record_ids) -> None:
+def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: Iterable[str] = ()) -> None:
     """A load, before its first write: every row it will write — the changed rows (`record_ids`) and those they follow to —
     in ONE statement, over the rows of the base it has already read (`records`, the archived among them). The marks /
-    articles found are kept for the load (`load_groups`), so a row does not read the whole base again for its siblings."""
+    articles found are kept for the load (`load_groups`), so a row does not read the whole base again for its siblings.
+    `marks` — the marks of the монтажные wires the load adds: a new colour writes the mark's structure into the others."""
     wanted = set(record_ids)
-    if not wanted:
-        return
     groups: dict[tuple[str, str], set[UUID]] = {
         key: set() for record in records if record.id in wanted and (key := _group_key(record)) is not None}
+    groups.update({("wire", key): set() for mark in marks if (key := cable_key(mark))})
+    if not wanted and not groups:
+        return
     for record in records:
         if (key := _group_key(record)) in groups:
             groups[key].add(record.id)
@@ -1524,6 +1526,12 @@ def create_record(command: CreateRecordCommand, uow: UnitOfWork) -> TechOperatio
     as «уже есть»."""
     fields = _clean_new_fields(command.tab, command.fields)
     with uow:
+        if command.hookup is not None and getattr(uow.tech_operations, "locks", False):
+            # the structure is written into every colour of the mark: their rows first, then the lock of the new row's
+            # identity — the order an edit and a load take them
+            key = ("wire", cable_key(fields.get(MARK_FIELD)))
+            hold_records(uow, [other.id for other in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000)
+                               if _group_key(other) == key])
         record = _create_in(command.tab, fields, uow, command.cable_kind, command.ter_kind)
         _check_material_group(record.tab, record.fields)  # the tab the row was routed to (a shrink tube leaves «mat»)
         _audit("references.tech_record_created", command.actor, command.now, {
