@@ -57,7 +57,6 @@ import sys
 from typing import Any
 import uuid
 
-from sqlalchemy.exc import PendingRollbackError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.references.domain import MATERIAL_TABS, TERMINAL_TABS, archive_key
@@ -1293,9 +1292,8 @@ def _write(shop: Shop, plan: Plan, writing: Writing) -> ProjectTechcard:
 
 
 def _refusal(error: Exception) -> str:
-    """Why a card was not written. A card somebody saved between the read and the write is a stale row for the database — or,
-    once the ТД kit step has swallowed that error (`td_auto.on_revision` never raises), a transaction already rolled back."""
-    if isinstance(error, StaleDataError) or (isinstance(error, PendingRollbackError) and "0 were matched" in str(error)):
+    """Why a card was not written; one somebody saved between the read and the write is a stale row for the database."""
+    if isinstance(error, StaleDataError):
         return "карту изменили одновременно с этой записью"
     return str(error) or type(error).__name__
 
