@@ -31,8 +31,8 @@ from .operation_cards import (
 from .etk_builder import EQUIPMENT_ID, NOT_ACCEPTABLE, TEMPLATE_LINE, _route_ops, build_etk
 from .etk_wording import END_LETTERS_KEY, card_end_phrases, end_letters, end_letters_of
 from .etk_derive import (
-    ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, document_diff, equipment_changes, header_time_diff, issued_document_changes,
-    newly_accepted, normalized_key, open_warnings, title_diff, with_accepted,
+    ACCEPTED_KEY, ACCEPTED_LABEL, ORIGIN_SERVER, accepted_warnings, document_diff, equipment_changes, header_time_diff,
+    issued_document_changes, newly_accepted, normalized_key, open_warnings, server_warning_keys, title_diff, with_accepted,
 )
 from .etk_fills import lost_fill
 from .etk_live import (
@@ -138,6 +138,15 @@ class AutoBuildProjectTechcardCommand(ChangeProjectTechcardCommand):
     # May this person write a revision of an issued card (the issue right, «Техкарты проектов» on edit)? A draft build
     # stays under the generator right.
     may_revise: bool = True
+    # The next three only for the rebuild command of issued cards (workflows/techcards_rebuild), which checks every card
+    # itself; no request schema has them. None — the build and its journal are as without them.
+    # What the revision changes, in the shape of `build_changes`: its «Что изменилось». The reason stays the command's.
+    changes: tuple[Mapping[str, str], ...] | None = None
+    # «Принято как есть» of the revision a rollback returns to, as saved: why, who and when (`_with_restored`).
+    restored_warnings: tuple[Mapping[str, Any], ...] | None = None
+    # The last check, in the transaction of the build right before the card is saved: what it locks stays locked until the
+    # commit, and when it raises nothing is written.
+    before_save: Callable[[UnitOfWork], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -497,6 +506,17 @@ def stamped_accepted(entries: Sequence[Mapping[str, Any]] | None, previous: Mapp
     return list(stamped.values())
 
 
+def _with_restored(document: dict[str, Any], restored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The built document with `restored_warnings` as they were saved — never stamped anew, never dropped: one whose
+    warning this document does not have of its own, or that somebody has accepted since, refuses the build."""
+    kept = document.get(ACCEPTED_KEY) or []
+    free = server_warning_keys(document) - {normalized_key(item.get("key")) for item in kept}
+    lost = [key for item in restored if (key := normalized_key(item.get("key"))) not in free or item.get("origin") != ORIGIN_SERVER]
+    if lost:
+        raise TechcardValidationError(f"Принятое предупреждение не вернуть таким, каким было: {'; '.join(lost)}")
+    return with_accepted(document, [*kept, *restored])
+
+
 def _auto_built(
     command: AutoBuildProjectTechcardCommand, uow: UnitOfWork, current: ProjectTechcard,
 ) -> tuple[ProjectTechcard, dict[str, Any]]:
@@ -512,6 +532,8 @@ def _auto_built(
         raise TechcardValidationError(str(error)) from error
     # Only acceptances whose warning this build still has (or the screen still shows) are kept.
     document = with_accepted(document, _stamped_accepted(command, current.document))
+    if command.restored_warnings:
+        document = _with_restored(document, command.restored_warnings)
     updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
     _validate_saved_sketches(uow, updated)
     return _with_size_check(uow, current.document, updated), document
@@ -594,11 +616,13 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
             if not changes:
                 return current  # nothing to issue: the issued revision stays, nothing is written
             _refuse_open_warnings(updated.document)
+        if command.before_save is not None:
+            command.before_save(uow)
         uow.techcards.save(updated)
         revised = updated.revision > current.revision
         if revised:
             reason = f"{command.reason}: {_changed_what(changes)}" if changes else command.reason
-            _record_revision(uow, updated, _revision(updated, reason, command.actor, command.now, changes=changes,
+            _record_revision(uow, updated, _revision(updated, reason, command.actor, command.now, changes=changes or command.changes,
                                                      accepted=newly_accepted(current.document, updated.document)))
         # The generator's reason is a revision's reason: a draft save does not carry it.
         with_reason = command.reason != "Автопересборка" and (revised or not command.only_if_changed)

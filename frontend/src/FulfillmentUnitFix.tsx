@@ -56,9 +56,10 @@ export function CorrectUnitWindow({ request, line, project, close, done }: {
     }
   }
 
-  return <PageWindow label={`Исправить единицу позиции · ${line.name || line.article}`} close={close} width={640}>
+  return <PageWindow label={`Исправить единицу позиции · ${line.name || line.article}`} close={close} size="m" dirty={Boolean(unit.trim() || quantity.trim() || reason.trim())}>
     <form className="panel unit-fix" onSubmit={(event) => void submit(event)}>
-      <header className="page-head"><h2>Исправить единицу позиции</h2></header>
+      <header className="page-head"><h2>Исправить единицу позиции</h2>
+        <button type="button" className="fb-window-x" data-window-close="" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p><strong>{line.name || line.article}</strong> · {request.number} · сейчас <strong>{line.requirement} {line.unit}</strong></p>
       {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
       <div className="form-grid">
@@ -69,7 +70,7 @@ export function CorrectUnitWindow({ request, line, project, close, done }: {
       <p className="warning-inline">В спецификации проекта единица остаётся прежней («{line.unit}») — она берётся из расчёта.
         При смене тиража количество этой позиции ERP не пересчитает — его меняете вы.{project ? <>{" "}Проект: <a href={`?section=projects&project=${encodeURIComponent(project)}`}>{project}</a>.</> : null}</p>
       <div className="fulfillment-actions">
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
         <button type="submit" className="primary" disabled={busy}>Исправить единицу</button>
       </div>
     </form>
