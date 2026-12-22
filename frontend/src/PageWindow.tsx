@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 /* Esc. Окно закрывается по Esc и тогда, когда фокус упал в никуда (поле на месте исчезло): документ слушаем только
@@ -75,16 +75,24 @@ export function sizeOfWidth(width: number | string | undefined): PageWindowSize 
   return width <= 520 ? "s" : width <= 760 ? "m" : width < 1200 ? "l" : "table";
 }
 
+/** Кнопки, которые закрывают окно и бросают введённое: их щелчок у окна с `dirty` сначала спрашивает. */
+const WINDOW_CLOSE = ".td-x, [data-window-close]";
+
 /** Окно поверх страницы (владелец 14.10: «тут все должно окнами открываться»): панель страницы внутри, Esc закрывает.
  *  `dismissable` — закрывать и щелчком мимо окна; у форм с правкой выключено, чтобы промах не стёр набранное.
  *  `replace` — окно действия (стандарт окон 09.12.2026, §3 «окно поверх окна — только подтверждение»): пока оно открыто,
  *  окно, внутри которого его открыли, спрятано (не размонтировано — выбор, набранное и прокрутка целы); закрылось — нижнее
  *  окно снова на месте, фокус на кнопке, которая открыла действие. `hidden` — то же снаружи: окно спрятано, пока на его
- *  месте окно, открытое соседом (страница держит оба). Подтверждение `replace` не ставит — оно над окном. */
-export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, initialFocus, children }: {
-  label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean;
+ *  месте окно, открытое соседом (страница держит оба). Подтверждение `replace` не ставит — оно над окном.
+ *  `dirty` — в окне есть введённое и не сохранённое: Esc, × и щелчок мимо окна (`dismissable`) сначала спрашивают «Закрыть
+ *  без сохранения?». × окна — кнопка `.td-x`; другая кнопка, которая бросает введённое («Отмена», «Закрыть»), спрашивает
+ *  так же с атрибутом `data-window-close`. Щелчок по ним окно перехватывает, согласие вызывает `close`. Своего вопроса у
+ *  экрана тогда быть не должно. Без `dirty` окно закрывается сразу. */
+export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, dirty = false, initialFocus, children }: {
+  label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean; dirty?: boolean;
   /** Селектор поля, на которое встаёт фокус при открытии — только с мышью и клавиатурой (`pointer: fine`): на планшете
-   *  фокус в поле открыл бы экранную клавиатуру поверх окна. Нет такого поля — фокус на самом окне, как без селектора. */
+   *  фокус в поле открыл бы экранную клавиатуру поверх окна (кнопке это не грозит — на неё и на планшете). Нет такого
+   *  поля — фокус на самом окне, как без селектора. */
   initialFocus?: string;
   children: ReactNode;
 }) {
@@ -137,8 +145,8 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const release = replace && enclosing ? enclosing.hold() : undefined;
     const fine = typeof window.matchMedia === "function" && window.matchMedia("(pointer: fine)").matches;
-    const field = initialFocus && fine ? box.current?.querySelector<HTMLElement>(initialFocus) : null;
-    (field ?? box.current)?.focus();
+    const field = initialFocus ? box.current?.querySelector<HTMLElement>(initialFocus) : null;
+    (field && (fine || field instanceof HTMLButtonElement) ? field : box.current)?.focus();
     return () => { release?.(); if (opener?.isConnected) opener.focus(); };
   }, []);
   /* Tab не уводит из модального окна: с последнего элемента — на первый, с первого назад (Shift+Tab) — на последний;
@@ -161,8 +169,10 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     event.preventDefault();
     (scanTabbable(win, null, event.shiftKey) ?? win).focus();
   };
-  const closeRef = useRef(close);
-  closeRef.current = close;
+  const [asking, setAsking] = useState(false);
+  const leave = () => { if (dirty) setAsking(true); else close(); };
+  const closeRef = useRef(leave);
+  closeRef.current = leave;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Tab" && !event.defaultPrevented && !event.isComposing) { trapTab(event); return; }
@@ -176,13 +186,28 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, []);
-  return createPortal(<div ref={overlay} data-page-window="" className="dialog-overlay" onMouseDown={(event) => { if (dismissable && event.target === event.currentTarget) close(); }}
+  return createPortal(<div ref={overlay} data-page-window="" className="dialog-overlay" onMouseDown={(event) => { if (dismissable && event.target === event.currentTarget) leave(); }}
+    onClickCapture={dirty ? (event) => {
+      // щелчки окна, открытого из этого, тоже приходят сюда (портал) — у него свой ×
+      const button = (event.target as Element).closest?.(WINDOW_CLOSE);
+      if (!button || button.closest("[data-page-window]") !== overlay.current) return;
+      event.preventDefault(); event.stopPropagation(); leave();
+    } : undefined}
     onKeyDown={(event) => {
       if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
       if (overlay.current && foreignLayerOver(overlay.current)) return;
-      event.stopPropagation(); close();
+      event.stopPropagation(); leave();
     }}>
     <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={size ?? sizeOfWidth(width)}>
-      <EnclosingWindow.Provider value={stack}>{children}</EnclosingWindow.Provider></div>
+      <EnclosingWindow.Provider value={stack}>{children}
+        {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel">
+          <h2>Закрыть без сохранения?</h2>
+          <p>Введённое пропадёт.</p>
+          <div className="form-actions">
+            <button type="button" className="secondary danger" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
+            <button type="button" className="primary" data-stay="" onClick={() => setAsking(false)}>Остаться</button>
+          </div>
+        </div></PageWindow>}
+      </EnclosingWindow.Provider></div>
   </div>, document.body);
 }

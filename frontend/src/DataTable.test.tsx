@@ -314,7 +314,65 @@ describe("column sizing and number cells", () => {
     expect(wrap.style.getPropertyValue("--cell-max")).toBe("420px");
   });
 
-  it("lets a grow column take the spare width instead of the filler", () => {
+  /** A laid-out page for `measureGrow`: the box is `room` wide, while measuring (`dt-measure`) the table and each heading take
+      `total` / `heads` px; `cut` — a cell text that the cell itself cuts with «…» (scrollWidth over clientWidth). */
+  function layout(room: number, total: number, heads: Record<string, number>, cut?: { selector: string; by: number }) {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("table-wrap") ? room : cut && this.matches(cut.selector) ? 100 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return cut && this.matches(cut.selector) ? 100 + cut.by : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const measuring = Boolean(this.closest(".dt-measure"));
+      const width = !measuring ? 0 : this instanceof HTMLTableElement ? total : heads[this.dataset.col ?? ""] ?? 0;
+      return { width, height: 0, top: 0, left: 0, right: width, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+  }
+  const growing = sized.map((column) => (column.key === "name" ? { ...column, grow: true } : column));
+  const nameHead = (container: HTMLElement) => container.querySelector("thead th.grow") as HTMLElement;
+
+  it("stops a grow column at its longest text on a wide screen: the rest goes to the filler at the end", () => {
+    layout(2500, 900, { name: 410 });
+    const { container } = render(<DataTable rows={lines} columns={growing} rowKey={(line) => line.id} />);
+    expect(nameHead(container).style.width).toBe("434px"); // 410 + a margin of 24
+    expect(container.querySelector("table")).toHaveClass("dt-capped");
+    expect(container.querySelector("table")).not.toHaveClass("dt-measure");
+    for (const row of container.querySelectorAll("thead tr, tbody tr")) expect(row.lastElementChild).toHaveClass("dt-fill");
+  });
+
+  it("a short text keeps the column short", () => {
+    layout(2500, 560, { name: 70 });
+    const { container } = render(<DataTable rows={lines} columns={growing} rowKey={(line) => line.id} />);
+    expect(nameHead(container).style.width).toBe("94px");
+  });
+
+  it("a text longer than the screen: no cap and no filler, the column wraps in what is left (1366 without a scrollbar)", () => {
+    layout(1056, 1700, { name: 1200 });
+    const { container } = render(<DataTable rows={lines} columns={growing} rowKey={(line) => line.id} />);
+    expect(nameHead(container).style.width).toBe("");
+    expect(container.querySelector(".dt-fill")).toBeNull();
+    expect(container.querySelector("table")).not.toHaveClass("dt-capped");
+  });
+
+  it("counts a text the cell cuts with «…» whole", () => {
+    layout(2500, 900, { name: 180 }, { selector: ".cut", by: 260 });
+    const columns = growing.map((column) => column.key === "name"
+      ? { ...column, wrap: false, render: (line: Line) => <span className="cut" style={{ overflowX: "hidden", maxWidth: "none" }}>{line.name}</span> } : column);
+    const { container } = render(<DataTable rows={lines} columns={columns} rowKey={(line) => line.id} />);
+    expect(nameHead(container).style.width).toBe("464px"); // 180 + 260 + 24
+  });
+
+  it("an empty table keeps its columns over the full width, the group header spans the filler of a capped one", () => {
+    layout(2500, 900, { name: 410 });
+    const { container, rerender } = render(<DataTable rows={[]} columns={growing} rowKey={(line) => line.id} />);
+    expect(container.querySelector(".dt-fill")).toBeNull();
+    expect(container.querySelector("td.empty")).toHaveAttribute("colspan", "4");
+    rerender(<DataTable rows={lines} columns={growing} rowKey={(line) => line.id} groupBy={() => "Все"} />);
+    expect(container.querySelector("tr.group-row td")).toHaveAttribute("colspan", "5");
+  });
+
+  it("lets a grow column take the spare width instead of the filler while there is none to spare", () => {
     const columns = sized.map((column) => (column.key === "name" ? { ...column, grow: true, minWidth: 300 } : column));
     const { container } = render(<DataTable rows={lines} columns={columns} rowKey={(line) => line.id} />);
     expect(container.querySelector(".dt-fill")).toBeNull();

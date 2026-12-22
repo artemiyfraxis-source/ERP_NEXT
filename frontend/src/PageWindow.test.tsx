@@ -309,3 +309,66 @@ describe("PageWindow: ловушка Tab — лениво и по всем ви�
     expect(after(<div contentEditable="false" />)).toBe(false);
   });
 });
+
+describe("PageWindow dirty: «Закрыть без сохранения?»", () => {
+  const form = (close: () => void, dirty?: boolean) => <PageWindow label="Поставка" close={close} dirty={dirty} dismissable>
+    <button type="button" className="td-x" aria-label="Закрыть окно" onClick={close}>×</button>
+    <button type="button" data-window-close="" onClick={close}>Отмена</button>
+    <button type="button">Провести</button>
+    <input aria-label="Факт" />
+  </PageWindow>;
+  const overlay = () => screen.getByRole("dialog", { name: "Поставка" }).parentElement!;
+  const question = () => screen.queryByRole("dialog", { name: "Закрыть без сохранения?" });
+  const ways: Array<[string, () => void]> = [
+    ["Esc в поле", () => fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" })],
+    ["Esc с <body>", () => { (document.activeElement as HTMLElement | null)?.blur(); fireEvent.keyDown(document.body, { key: "Escape" }); }],
+    ["×", () => fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }))],
+    ["«Отмена» с data-window-close", () => fireEvent.click(screen.getByRole("button", { name: "Отмена" }))],
+    ["щелчок мимо окна", () => fireEvent.mouseDown(overlay())],
+  ];
+
+  it.each(ways)("%s: спрашивает, «Остаться» оставляет окно, согласие закрывает один раз", (_name, leave) => {
+    const close = vi.fn();
+    render(form(close, true));
+    leave();
+    expect(close).not.toHaveBeenCalled();
+    expect(question()).toHaveTextContent("Введённое пропадёт.");
+    expect(screen.getByRole("button", { name: "Остаться" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    expect(question()).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    leave();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(ways)("%s без dirty закрывает сразу, как раньше", (_name, leave) => {
+    const close = vi.fn();
+    render(form(close));
+    leave();
+    expect(question()).toBeNull();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("Esc на вопросе — остаться; набранное и другие кнопки целы", () => {
+    const close = vi.fn();
+    render(form(close, true));
+    fireEvent.change(screen.getByLabelText("Факт"), { target: { value: "40" } });
+    fireEvent.click(screen.getByRole("button", { name: "Провести" }));
+    expect(question()).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(question()).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Факт")).toHaveValue("40");
+  });
+
+  it("× окна, открытого из этого, спрашивает только своё окно", () => {
+    const lower = vi.fn(); const upper = vi.fn();
+    render(<PageWindow label="Нижнее" close={lower} dirty><PageWindow label="Верхнее" close={upper}>
+      <button type="button" className="td-x" aria-label="Закрыть верхнее" onClick={upper}>×</button></PageWindow></PageWindow>);
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть верхнее" }));
+    expect(upper).toHaveBeenCalledTimes(1);
+    expect(question()).toBeNull();
+  });
+});

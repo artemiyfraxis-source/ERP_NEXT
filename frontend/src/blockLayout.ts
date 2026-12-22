@@ -174,6 +174,28 @@ export function levelWidths(natural: Map<string, number>, whole: Set<string>, ta
   return { widths, wide };
 }
 
+/** The room a `grow` column keeps after its longest text (px). */
+export const GROW_MARGIN = 24;
+
+export interface GrowColumn {
+  key: string;
+  /** The column's width at its longest text, one line (measured on the page). */
+  natural: number;
+  /** Dragged by the user: exactly his width, no margin. */
+  dragged?: boolean;
+}
+
+/** The widths of the `grow` columns of an ordinary table on a screen with room to spare: each stops at its longest text
+    plus `GROW_MARGIN`, what is left goes to the empty last column. `total` — the table with every column at its longest
+    text, `room` — the visible width. null — no spare width: the column takes what remains and wraps, as without a cap, so a
+    cap never makes a table wider than its box. */
+export function growCaps(total: number, room: number, columns: GrowColumn[]): Record<string, number> | null {
+  if (!columns.length || room <= 0 || total <= 0) return null;
+  const margin = (column: GrowColumn) => (column.dragged ? 0 : GROW_MARGIN);
+  if (Math.ceil(total + columns.reduce((sum, column) => sum + margin(column), 0)) >= room) return null;
+  return Object.fromEntries(columns.map((column) => [column.key, Math.ceil(column.natural) + margin(column)]));
+}
+
 /** The width of each text column's longest text (not the typical one, no cap): what a column takes when the list has room. */
 export function fullWidths(columns: LevelColumn[], measure: Measure): Map<string, number> {
   const result = new Map<string, number>();
