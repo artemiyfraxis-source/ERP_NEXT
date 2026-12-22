@@ -5,7 +5,7 @@ import {
   ApiError, failureText, receivingApi,
   type DeliveryDeviation, type DeliveryLinePayload, type ReceivingLine, type UpdProposal, type WarehouseReceiptScan,
 } from "./api";
-import { formatDate, formatNumber } from "./format";
+import { NBSP, formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
 import { LineQuality, PrefilledQuantity, ReceivingFrame, quantityDiff } from "./ReceivingDeliveryFields";
 import { StatusChip } from "./StatusChip";
@@ -44,19 +44,19 @@ function readBase64(file: File): Promise<string> {
 
 /** SUPPLYMAP «Документ УПД/М-15 (файл)»: the scan goes to the ERP storage, its link fills the field.
  *  A link to a document kept elsewhere can still be typed by hand. */
-export function DocumentField({ lineId, kind, label, value, required, disabled, hint, onChange }: {
+export function DocumentField({ lineId, kind, label, value, required, disabled, onChange }: {
   lineId: string;
   kind: "upd" | "quality";
   label: string;
   value: string;
   required?: boolean;
   disabled: boolean;
-  hint?: string;
   onChange: (value: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const picker = useRef<HTMLInputElement>(null);
 
   async function upload(file: File) {
     setBusy(true);
@@ -78,16 +78,14 @@ export function DocumentField({ lineId, kind, label, value, required, disabled, 
   return (
     <div className="document-field">
       <label>{label}{required ? " *" : ""}
-        <input type="text" inputMode="url" placeholder="Файл или ссылка" required={required} value={value} onChange={(event) => { setNote(""); onChange(event.target.value); }} />
+        <input type="text" inputMode="url" placeholder="Файл или ссылка" required={required} disabled={disabled} value={value} onChange={(event) => { setNote(""); onChange(event.target.value); }} />
       </label>
       <div className="document-actions">
-        <label className="secondary file-button" title="PDF или фото">{busy ? "Загружаем…" : "Файл…"}
-          <input type="file" accept=".pdf,.jpg,.jpeg,.png" hidden aria-label={`Файл: ${label}`} disabled={disabled || busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} />
-        </label>
+        <button type="button" className="secondary" title="PDF или фото" disabled={disabled || busy} onClick={() => picker.current?.click()}>{busy ? "Загружаем…" : "Файл…"}</button>
+        <input ref={picker} type="file" accept=".pdf,.jpg,.jpeg,.png" hidden aria-label={`Файл: ${label}`} disabled={disabled || busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} />
         {value.trim() && <a href={value.trim()} target="_blank" rel="noreferrer">открыть</a>}
         {note && <small className="hint">{note}</small>}
       </div>
-      {!value.trim() && hint && <small className="hint">{hint}</small>}
       {error && <small className="danger-text" role="alert">{error}</small>}
     </div>
   );
@@ -175,7 +173,7 @@ export function deliveryCheck(row: Pick<DeliveryRow, "line" | "document" | "fact
   const [document, fact] = [documentOf(row as DeliveryRow), factOf(row as DeliveryRow)];
   const short = quantityDiff(row.line.ordered_quantity, document) ?? 0;
   const missing = quantityDiff(document, fact) ?? 0;
-  const amount = (value: number) => `${formatNumber(Math.abs(value))} ${row.line.unit}`;
+  const amount = (value: number) => `${formatNumber(Math.abs(value))}${NBSP}${row.line.unit}`;
   const parts = [
     short > 0 ? `недовоз ${amount(short)} → дозавоз` : short < 0 ? `сверх заказа ${amount(short)}` : "",
     missing > 0 ? `недостача ${amount(missing)}` : missing < 0 ? `излишек ${amount(missing)}` : "",
@@ -374,24 +372,25 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
             {onWarehouse && <button type="button" className="link-button" disabled={busy} onClick={() => onWarehouse(other.warehouse)}>Открыть поставку на {other.warehouse}</button>}
           </p>
         ))}
-        <div className="rcv-common">
+        {done && rows.length > chosen.length && <p className="page-sub">Не пришло: {pluralLines(rows.length - chosen.length)} — в «Ожидаются» до следующей поставки.</p>}
+        {!done && <div className="rcv-common">
           {upd ? <label>Поставщик по УПД<input value={recognised?.supplier || "не распознан"} readOnly /></label>
             : <DocumentField lineId={group.lines[0].id} kind="upd" label="Документ УПД" value={url} disabled={lockedForm} onChange={(value) => { setEdited(true); setUrl(value); }} />}
           <label>УПД №<input value={number} placeholder={upd ? undefined : "можно позже, по ЭДО"} disabled={lockedForm} onChange={(event) => { setEdited(true); setNumber(event.target.value); }} /></label>
           <label>Дата УПД<input type="date" value={date} disabled={lockedForm} onChange={(event) => { setEdited(true); setDate(event.target.value); }} /></label>
-          <label>Категория для всех<select data-common-category="" value={common.grn_category ?? ""} disabled={lockedForm} aria-invalid={tried && uncategorised.length > 1 && !common.grn_category ? true : undefined}
+          <label>Категория для всех<select data-common-category="" aria-label="Категория для всех" value={common.grn_category ?? ""} disabled={lockedForm} aria-invalid={tried && uncategorised.length > 1 && !common.grn_category ? true : undefined}
             onChange={(event) => editCommon({ grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: common.expiry_required })}>
             <option value="">Выберите категорию ГРН</option><CategoryOptions />
           </select></label>
-          <label>Место для всех<input placeholder="1F4" title={placeHint.busy ? BUSY_TITLE : undefined} value={commonPlace} disabled={lockedForm} onChange={(event) => { setEdited(true); setCommonPlace(event.target.value); }} /></label>
-        </div>
+          <label>Место для всех<input placeholder="1F4" autoComplete="off" spellCheck={false} title={placeHint.busy ? BUSY_TITLE : undefined} value={commonPlace} disabled={lockedForm} onChange={(event) => { setEdited(true); setCommonPlace(event.target.value); }} /></label>
+        </div>}
         {/* После проведения место уже занято этой же поставкой — подсказка «здесь лежит другая позиция» ложная. */}
         {!done && <PlaceHint {...placeHint} place={commonPlace} onPick={(value) => { setEdited(true); setCommonPlace(value); }} />}
         {!done && needsFields(common.grn_category) && <div className="rcv-common-grn" role="group" aria-label="Поля категории для всех"><GrnFields hideCategory value={common} disabled={busy} onChange={editCommon} /></div>}
         <table className={upd ? "rcv-table with-upd" : "rcv-table"}>
           <thead><tr><th /><th>Наименование</th><th>Заказ</th><th className="num">Ждём</th>{upd && <th>Нашли</th>}<th className="num">По УПД</th><th className="num">Факт</th><th>Сверка</th><th>Категория</th><th>Место</th><th>Отклонение</th>{done && <th>ГРН</th>}</tr></thead>
           <tbody>
-            {rows.map((row) => {
+            {(done ? chosen : rows).map((row) => {
               const title = itemTitle(row.line);
               const id = row.line.id;
               const result = results?.get(id);
@@ -429,11 +428,11 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                       <td className="cat" data-label="Категория">
                         <select data-category={id} aria-label={`Категория ГРН: ${title}`} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
                           onChange={(event) => edit(id, { grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: row.expiry_required ?? false })}>
-                          <option value="">{common.grn_category ? `как для всех · ${common.grn_category}` : "выберите"}</option><CategoryOptions />
+                          <option value="">{common.grn_category ? `${common.grn_category} · как для всех` : "выберите"}</option><CategoryOptions />
                         </select>
                         {!needsFields(row.grn_category) && <button type="button" className="secondary small rcv-more" aria-label={`Проект и срок годности: ${title}`} title={grn.grn_category ? "Проект, срок годности" : "Сначала выберите категорию"} aria-expanded={fields} disabled={locked || !grn.grn_category} onClick={() => toggleFields(id)}>⋯</button>}
                       </td>
-                      <td data-label="Место"><input className="place" placeholder={commonPlace || "1F4"} aria-label={`Место: ${title}`} value={row.place} disabled={locked} onChange={(event) => edit(id, { place: event.target.value })} /></td>
+                      <td data-label="Место"><input className="place" autoComplete="off" spellCheck={false} placeholder={commonPlace || "1F4"} aria-label={`Место: ${title}`} value={row.place} disabled={locked} onChange={(event) => edit(id, { place: event.target.value })} /></td>
                     </>}
                     <td className="deviation" data-label="Отклонение">{done ? DEVIATIONS.find((item) => item.value === row.deviation)?.label : <>
                       <select aria-label={`Отклонение: ${title}`} value={row.deviation} disabled={locked} onChange={(event) => {

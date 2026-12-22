@@ -105,7 +105,7 @@ it("submits the incoming control without a УПД — it can come later by ЭД�
   await openRow();
   const upd = await screen.findByLabelText("Документ УПД/М-15") as HTMLInputElement;
   expect(upd.required).toBe(false);
-  expect(screen.getByText("УПД по ЭДО можно внести позже — «Внести УПД» в списке.")).toBeTruthy();
+  expect(screen.getByLabelText("№ УПД/М-15")).toHaveAttribute("placeholder", "можно позже, по ЭДО");
   expect(screen.queryByText(/уйдёт в «Ожидание»/)).toBeNull();
   chooseCategories();
   fireEvent.click(screen.getByRole("button", { name: /^(Принять \d|Провести контроль)/ }));
@@ -995,6 +995,7 @@ it("R1: an accepted delivery closes without a question", async () => {
   chooseCategories();
   fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
   await within(dialog).findByText("CSM-01");
+  expect(within(dialog).queryByLabelText("УПД №")).toBeNull(); // проведённую поставку здесь больше не правят
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
@@ -1069,7 +1070,7 @@ it("R9: a shortage stands inside the verdict, not beside a green «ГОДЕН»"
     acts: [{ kind: "complaint", title: "Акт рекламации", number: "РК-20261222-01", date: "2026-12-22" }] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [short], next_cursor: null }));
   render(<ReceivingPage />);
-  expect(await screen.findByText("Годен, недостача 2 шт, есть замечания")).toHaveAttribute("data-tone", "warning");
+  expect(await screen.findByText("Годен, недостача 2 шт, без документа качества")).toHaveAttribute("data-tone", "warning");
   expect(screen.queryByText("ГОДЕН ✓")).toBeNull();
   await openRow();
   const dialog = await screen.findByRole("dialog", { name: "Строка приёмки SM-20260921-01" });

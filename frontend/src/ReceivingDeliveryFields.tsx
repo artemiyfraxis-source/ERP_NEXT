@@ -64,6 +64,9 @@ const AMOUNTS = [
   { when: "Недовоз", word: "недовоз", of: (line: ReceivingLine) => quantityDiff(line.ordered_quantity, line.document_quantity) },
 ];
 
+/** Замечания, с которыми строка всё равно годна, — коротко, для чипа. */
+const REMARKS: [string, string][] = [["Отсутствие / несоответствие документа по качеству", "без документа качества"], ["Отсутствие / несоответствие УПД", "без УПД"]];
+
 /** Несоответствия количества словами с числом: «недостача 2 м»; остальные — как есть (`rest`). */
 export function lineIssues(line: ReceivingLine): { amounts: string[]; rest: string[] } {
   const amounts: string[] = [];
@@ -85,7 +88,7 @@ export function LineQuality({ line, quietLegacy = false }: { line: ReceivingLine
   if (line.quality_state !== "RELEASED" || expired || !line.nonconformities.length) return <QualityChip passport={line} quietLegacy={quietLegacy} />;
   const { amounts, rest } = lineIssues(line);
   return <StatusChip tone="warning" title={[...line.nonconformities, line.quality_basis].filter(Boolean).join(" · ")}>
-    Годен, {[...amounts, ...(rest.length ? ["есть замечания"] : [])].join(", ")}
+    Годен, {[...amounts, ...new Set(rest.map((item) => REMARKS.find(([start]) => item.startsWith(start))?.[1] ?? "есть замечания"))].join(", ")}
   </StatusChip>;
 }
 

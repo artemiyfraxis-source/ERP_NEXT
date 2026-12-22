@@ -86,7 +86,10 @@ const EMPTY_TEXT: Record<string, string> = {
 };
 /** Сгруппировано по заказу — поставщик и № заказа уже в заголовке группы: колонки спрятаны, но есть в «Колонках» и в Excel. */
 const IN_GROUP_LINE = new Set(["supplier", "order"]);
-const TO_STOCK_COLUMNS = new Set(["name", "grn", "fact", "warehouse", "document", "quality_state", "location"]);
+/** Колонки раскладки и их порядок; остальные — в «Колонках». */
+const TO_STOCK_COLUMNS = ["name", "grn", "fact", "warehouse", "location", "document", "quality_state"];
+
+const placeOrder = (key: string) => TO_STOCK_COLUMNS.includes(key) ? TO_STOCK_COLUMNS.indexOf(key) : TO_STOCK_COLUMNS.length;
 
 /** Вид очереди по заказам хранится под своим ключом: первый раз — прежняя настройка человека без колонок заголовка группы. */
 function orderViewKey() {
@@ -206,6 +209,7 @@ function PlaceCell({ line, drafts, onPlace }: {
   const [state, setState] = useState<"" | "busy" | "done">("");
   const [error, setError] = useState("");
   const hint = usePlaceHint(line.warehouse, text);
+  const free = hint.hint?.next ? `${hint.hint.shelf}${hint.hint.next}` : "";
   const type = (value: string) => { setText(value); setError(""); drafts.set(line.id, value); };
   async function run(field: HTMLInputElement | null) {
     const place = text.trim();
@@ -221,14 +225,18 @@ function PlaceCell({ line, drafts, onPlace }: {
   const title = itemTitle(line);
   return <div onClick={(event) => event.stopPropagation()}>
     <div className="rcv-row-place">
-      <input data-place={line.id} placeholder="1F4" aria-label={`Место: ${title}, ${line.legacy_id}`} aria-invalid={error ? true : undefined} title={hint.busy ? BUSY_TITLE : undefined}
+      <input data-place={line.id} autoComplete="off" spellCheck={false} placeholder="1F4" aria-label={`Место: ${title}, ${line.legacy_id}`} aria-invalid={error ? true : undefined} title={hint.busy ? BUSY_TITLE : undefined}
         value={text} disabled={state !== ""} onChange={(event) => type(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void run(event.currentTarget); } }} />
       <button type="button" className={text.trim() ? "primary small" : "secondary small"} disabled={!text.trim() || state !== ""} aria-label={`Разложить: ${title}, ${line.legacy_id}`}
         onClick={(event) => void run(event.currentTarget.parentElement?.querySelector("input") ?? null)}>{state === "busy" ? "Кладём…" : state === "done" ? "На месте" : "Разложить"}</button>
     </div>
     {error ? <div className="rcv-row-hint rcv-bad" role="alert">{error}</div>
-      : !state && text.trim() && <div className="rcv-row-hint"><PlaceHint {...hint} place={text} onPick={type} /></div>}
+      : !state && text.trim() && (hint.missing ? <div className="rcv-row-hint rcv-warn" role="status">{hint.missing}</div>
+        : hint.hint && <div className="rcv-row-hint" role="status">
+          {hint.busy && <span className="rcv-warn" title={BUSY_TITLE}>место занято · </span>}
+          {free && free !== text.trim().toUpperCase() ? <>свободно <button type="button" className="link-button" title={`Подставить ${free}`} onClick={() => type(free)}>{free}</button></> : !hint.busy && "место свободно"}
+        </div>)}
   </div>;
 }
 
@@ -295,8 +303,8 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   const byOrder = group === "order";
   const placeDrafts = useRef(new Map<string, string>()).current;
   const placeRowRef = useRef<(line: ReceivingLine, location: string) => Promise<void>>(async () => undefined);
-  const columns = useMemo(() => COLUMNS.map((column): DataColumn<ReceivingLine> => {
-    const hidden = toStock ? !TO_STOCK_COLUMNS.has(column.key) || undefined : column.hidden;
+  const columns = useMemo(() => (toStock ? [...COLUMNS].sort((a, b) => placeOrder(a.key) - placeOrder(b.key)) : COLUMNS).map((column): DataColumn<ReceivingLine> => {
+    const hidden = toStock ? !TO_STOCK_COLUMNS.includes(column.key) || undefined : column.hidden;
     if (byOrder && IN_GROUP_LINE.has(column.key)) return { ...column, hidden: true, export: true };
     if (column.key === "fact" && toStock) return { ...column, hidden, render: (line) => line.fact_quantity ? `${formatNumber(line.fact_quantity)} ${line.unit}` : "" };
     if (column.key === "location" && toStock && !readOnly) return { ...column, hidden, width: 190, render: (line) => cardActions(line, false).placeable
@@ -505,7 +513,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   return (
     <section className="page">
       <header className="page-head">
-        <h1>Приёмка</h1><span className="page-count">{lines.length}</span>
+        <h1>Приёмка</h1>{loaded && <span className="page-count">{lines.length}</span>}
         <div className="page-actions">
           {!readOnly && <button className="primary" disabled={Boolean(busy)} onClick={() => { setNotice(""); setUpdRows(null); setDelivery(null); setByUpd({ group: null }); }}>Принять по УПД</button>}
           {!readOnly && <button className="secondary" disabled={Boolean(busy)} onClick={() => setReturning(true)}>Возврат поставщику</button>}
@@ -850,8 +858,8 @@ function ReceivingCard({
             )}
             <h3 className="rcv-sec">Документы</h3>
             <div className="rcv-fields">
-              <DocumentField lineId={line.id} kind="upd" label="Документ УПД/М-15" value={shippingDocument} disabled={disabled} hint="УПД по ЭДО можно внести позже — «Внести УПД» в списке." onChange={(value) => { touch(); setShippingDocument(value); }} />
-              <label>№ УПД/М-15<input value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} /></label>
+              <DocumentField lineId={line.id} kind="upd" label="Документ УПД/М-15" value={shippingDocument} disabled={disabled} onChange={(value) => { touch(); setShippingDocument(value); }} />
+              <label>№ УПД/М-15<input placeholder="можно позже, по ЭДО" value={documentNumber} onChange={(event) => setDocumentNumber(event.target.value)} /></label>
               <label>Дата УПД/М-15<input type="date" required={historical} value={documentDate} onChange={(event) => setDocumentDate(event.target.value)} /></label>
               <DocumentField lineId={line.id} kind="quality" label="Документ качества" value={qualityDocument} required={line.quality_document_required} disabled={disabled} onChange={(value) => { touch(); setQualityDocument(value); }} />
             </div>
@@ -886,7 +894,7 @@ function ReceivingCard({
           <form id={formId} onChange={touch} onSubmit={(event) => { event.preventDefault(); void onPlace(line, location).catch(() => undefined); }}>
             <h3 className="rcv-sec">Место на складе {line.warehouse}</h3>
             <div className="rcv-place">
-              <input required placeholder="1F4" aria-label="Место на складе" title={placeHint.busy ? BUSY_TITLE : undefined} value={location} onChange={(event) => setLocation(event.target.value)} />
+              <input required autoComplete="off" spellCheck={false} placeholder="1F4" aria-label="Место на складе" title={placeHint.busy ? BUSY_TITLE : undefined} value={location} onChange={(event) => setLocation(event.target.value)} />
               <PlaceHint {...placeHint} place={location} onPick={(value) => { touch(); setLocation(value); }} />
             </div>
           </form>
