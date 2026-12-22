@@ -342,6 +342,28 @@ describe("PageWindow dirty: «Закрыть без сохранения?»", ()
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  // Ревью #1618: сканер печатает код и Enter — Enter нажимал «Остаться», коробка пропадала молча.
+  it.each([["на кнопке «Остаться»", () => screen.getByRole("button", { name: "Остаться" })], ["вне кнопок", () => document.body]])("скан, пока открыт вопрос (фокус %s): вопрос стоит и говорит «скан не принят», окно не закрыто", (_name, at) => {
+    const close = vi.fn();
+    render(form(close, true));
+    fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    const target = at();
+    for (const key of ["P", "Shift", "P", "M", ".", "2", "6"]) fireEvent.keyDown(target, { key });
+    expect(question()).not.toHaveTextContent("Скан не принят");
+    // Непринятый Enter не нажимает кнопку: `false` — действие по умолчанию (щелчок) отменено.
+    expect(fireEvent.keyDown(target, { key: "Enter" })).toBe(false);
+    expect(question()).toHaveTextContent("Скан не принят — закройте вопрос и отсканируйте ещё раз.");
+    expect(close).not.toHaveBeenCalled();
+    // Человек: Enter и пробел сами по себе нажимают кнопку, как раньше.
+    const stay = screen.getByRole("button", { name: "Остаться" });
+    expect(fireEvent.keyDown(stay, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(stay, { key: " " })).toBe(true);
+    fireEvent.click(stay);
+    expect(question()).toBeNull();
+    fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
+    expect(question()).not.toHaveTextContent("Скан не принят");  // новый вопрос — без прежнего сообщения
+  });
+
   it.each(ways)("%s без dirty закрывает сразу, как раньше", (_name, leave) => {
     const close = vi.fn();
     render(form(close));
