@@ -987,6 +987,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             return next((c for c in candidates if c["instrument_id"] == str(wanted)), None), True
         # One adapter cannot sit on both ports: port 2 picks among the others first.
         used = {c["instrument_id"] for c in chain}
+        # T4b: a link the stand has on the other port is not taken here either (as `_fixture_suggestion`).
+        used |= {i for side, ids in (declared or {}).items() if side != port_side for i in ids}
         free = [c for c in candidates if c["instrument_id"] not in used] or candidates
         return (next((c for c in free if c["file_id"] and not c["problem"]), None)
                 or next((c for c in free if c["file_id"]), free[0])), False
@@ -3493,7 +3495,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 plan = {**plan, "pair_choices": choices, "pair_series": _sma_and_foreign(rf)[1][0]}
             return plan, meta
         assembly = row.snapshot.get("assembly")
-        if assembly:
+        if assembly and target.task_id is not None and str(target.task_id) == assembly.get("task_id"):
             known.update(vswr=assembly.get("vswr_max"), source=assembly.get("norm_source"))
         elif kb_plan is not None:
             source_norm = (kb_plan.get("profile") or {}).get("norm") or {}
@@ -3747,6 +3749,18 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
             return {**card_, "fixture_suggestion": suggestion} if suggestion is not None else card_
 
 
+def _item_top(item, item_rf, row, target: Target) -> float:
+    """The СИ's own top, as its plan judges it (`bench.fmax_hz`), for the stand links of the suggestion (review #1548 r2:
+    not the grid's 18 ГГц); 0 — not stated: the frequency is not judged."""
+    if item_rf is None:
+        return 0.0
+    try:
+        return bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in item_rf.interfaces)),
+                             norm_for(item.name, item.doc_designation or "", item_rf), _profile(row), target.fmax_ghz)
+    except (ProductionValidationError, VnaDataError, ValueError):
+        return 0.0
+
+
 def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -> dict | None:
     """Read-only (owner 04.12.2026): the stand adapters a СИ may sit on, per side, between the calibration plane (the
     cable end or the permanent port adapter) and the item's face — measured ones first — and the planner's pick
@@ -3774,7 +3788,7 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
     mounted = (stand_api.reaching(uow, row, [stand_api.face_of(p) if p else None for p in (
                    item_rf.interfaces if item_rf is not None and len(item_rf.interfaces) == 2 else (None, None))],
                                   today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
-                                  top_hz=_profile(row).stop_hz)
+                                  top_hz=_item_top(item, item_rf, row, target))
                if any(stand_api.selectable_links(row.snapshot).values()) else {})
     for index, side in enumerate(("left", "right")):
         cables = row.snapshot.get("cables") or ()

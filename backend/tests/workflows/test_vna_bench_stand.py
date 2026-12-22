@@ -226,20 +226,21 @@ def test_a_declared_link_that_will_not_be_used_is_accepted_and_says_why(bench): 
         session.commit()
     adapters = bench["adapters"]
     automatic = plan(bench, TARGET)
+    # No item in `/state`: the frequency is judged softly (the plan judges it at the item's own top).
     for ids, words in (([adapters["X"]], "ВО.047: файла снятия нет"),
-                       ([adapters["B"]], "ВО.070: годен до 3 ГГц"),
-                       ([adapters["Y"], second], "ВО.058: не стыкуется с ВО.050"),
+                       ([adapters["B"]], "ВО.070: файла снятия нет"),
+                       ([adapters["Y"], second], "ВО.058: не стыкуется с ВО.050 (SMA вилка)"),
                        ([worn], "ВО.056: ресурс исчерпан: 5 из 5"),
                        ([old], "ВО.057: контроль просрочен")):
         view = declare(bench, 1, ids)
         line = unused(view, 1)
-        assert line, (words, view["stand"]["links"][0]["links"])
-        assert line.startswith("стенд не используется для замера: ") and words in line, (words, line)
-        assert line.endswith(", программа подберёт сама")
+        assert line.startswith(f"стенд не используется для замера: {words}"), (words, line)
+        assert line.endswith(", программа подберёт сама") and "годен до" not in line
         if words.startswith("ВО.056"):
             shown = view["stand"]["links"][0]["links"][0]
             assert (shown["resource_used"], shown["resource_limit"], shown["f_max_ghz"]) == (5, 5, 26.5)
-        assert plan(bench, TARGET)["adapters"][0]["number"] != "ВО.070"
+        # The plan does not take the link: the program's own pick (for [ВО.050, ВО.058] ВО.050 is kept — the same).
+        assert plan(bench, TARGET) == automatic, words
 
 
 def test_a_written_off_or_empty_adapter_is_never_proposed_and_the_refusal_says_so(bench):  # noqa: F811
@@ -502,3 +503,115 @@ def test_a_poll_with_a_declared_stand_costs_two_statements_once_built(env, monke
     cached = statements()
     monkeypatch.setattr(vna_bench_api.stand_api, "stand_state", lambda *args: {})
     assert 0 < cached - statements() <= 2
+
+
+# ---- review #1548 round 2 ------------------------------------------------------------------------------------------
+
+def _ports(env, **ports):
+    view = state(env)
+    return post(env, session_path(view, "/ports"), {"version": view["session"]["version"], **ports})
+
+
+def test_ports_null_empties_the_port_and_a_longer_chain_is_never_cut_short(env, monkeypatch):
+    ids = _sma_stand(env, monkeypatch)
+    declare(env, 1, [ids["СИ.051"], ids["СИ.041"]])
+    view = _ports(env, port1=str(ids["СИ.041"]))   # already on the port: the chain is confirmed as it is
+    assert links(view, 1) == ["СИ.051", "СИ.041"]
+    view = _ports(env, port1=str(ids["СИ.040"]))   # another one: it takes the LAST link's place, СИ.051 stays
+    assert links(view, 1) == ["СИ.051", "СИ.040"] and all(c["confirmed"] for c in view["stand"]["links"][0]["links"])
+    view = _ports(env, port1=None, port2=None)   # the old screen cleared the picker: the port is now empty
+    assert links(view, 1) == [] and links(view, 2) == [] and view["stand"]["stored"]
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    assert [(a["end"], a["number"]) for a in plan(env, target)["adapters"]] == [
+        ("A", "СИ.050"), ("A", "СИ.040"), ("B", "СИ.051"), ("B", "СИ.041")]
+
+
+def test_port_1_does_not_take_a_link_the_stand_has_on_port_2(env, monkeypatch):
+    ids = _sma_stand(env, monkeypatch)
+    declare(env, 2, [ids["СИ.050"], ids["СИ.040"]])   # what port 1 would pick by itself
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    assert [(a["end"], a["number"]) for a in plan(env, target)["adapters"]] == [
+        ("A", "СИ.051"), ("A", "СИ.041"), ("B", "СИ.050"), ("B", "СИ.040")]
+
+
+def test_a_mating_posted_on_the_card_shows_on_the_next_poll(bench):  # noqa: F811
+    from app.modules.production.mating_infrastructure import InstrumentMatingRow
+    worn = _sma_mm(bench, "ВО.056", mating_resource=10)
+    view = declare(bench, 1, [worn])
+    assert view["stand"]["links"][0]["links"][0]["resource_used"] in (0, None) and unused(view, 1) is None
+    with bench["sessions"]() as session:   # as `POST /instruments/{id}/matings`: no version moves
+        session.add(InstrumentMatingRow(id=uuid4(), instrument_id=worn, side="A", seq=1, delta=10, total_after=10,
+                                        kind="initial", note="тест", source=None, actor="тест",
+                                        created_at=bench["clock"].now))
+        session.commit()
+    view = state(bench)
+    assert view["stand"]["links"][0]["links"][0]["resource_used"] == 10
+    assert "ВО.056: ресурс исчерпан: 10 из 10" in unused(view, 1)
+
+
+def test_an_unreadable_file_says_so_in_russian_and_is_never_cached(bench, monkeypatch):  # noqa: F811
+    declare(bench, 1, [bench["adapters"]["Y"]])
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("boom: internal detail")
+    original = stand_api.adapter_file_problem
+    monkeypatch.setattr(stand_api, "adapter_file_problem", broken)
+    with bench["sessions"]() as session:   # a new key, as a new file would make
+        row = session.scalar(select(VnaSessionRow).where(VnaSessionRow.state == "ready"))
+        row.version += 1
+        session.commit()
+    view = state(bench)
+    assert view["stand"]["problem"] == "Файлы снятия переходов не прочитаны — статус файла и контроля неизвестен"
+    assert unused(view, 1) == "стенд не используется для замера: файлы снятия не прочитаны, программа подберёт сама"
+    assert "boom" not in str(view["stand"]) and view["stand"]["links"][0]["links"][0]["status"] is None
+    monkeypatch.setattr(stand_api, "adapter_file_problem", original)
+    view = state(bench)   # the same key: the broken view was not kept
+    assert view["stand"]["problem"] is None and unused(view, 1) is None
+
+
+def test_a_permanent_port_adapter_is_refused_and_never_carried_over(env):
+    one, _two = _port_adapters(env)
+    calibrate(env)
+    refused = declare(env, 1, [one], expect=422)["detail"]
+    assert "стоит на порту постоянно" in refused["message"] and refused["problems"][0]["instrument_id"] == str(one)
+    adapter = card(env, "СИ.061", (port(), port()))
+    declare(env, 1, [adapter])
+    with env["sessions"]() as session:
+        carried = stand_api.carried_stand(session, UUID(S2_INSTRUMENT), {str(adapter)}, env["clock"].now)
+    assert carried["ports"] == {"1": [], "2": []}   # it is now a permanent adapter: dropped, not carried
+
+
+def test_the_plane_is_the_cable_end_that_does_not_mate_the_vna(env):
+    """Parity run 22.12.2026: C50SMNM.2 is listed «SMA вилка – N вилка» and the snapshot keeps the default end «B» (the
+    N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too."""
+    with env["sessions"]() as session:
+        registry = RfRepository(session)
+        registry.save(env["ids"]["cable1"], replace(registry.get(env["ids"]["cable1"]), interfaces=(port(), port("N"))))
+        session.commit()
+    calibrate(env)
+    ff = card(env, "СИ.008", (port(male=False), port(male=False)), data=network(profile_points(env), 1.0))
+    view = declare(env, 1, [ff])
+    assert unused(view, 1) is None, unused(view, 1)
+    with app.state.production_uow_factory() as uow:
+        row = uow.session.scalar(select(VnaSessionRow))
+        assert row.snapshot["cables"][0]["end"] == "B"
+        assert stand_api.planes(uow, row.snapshot, row.instrument_id)[0][0] == Face("3.5mm", "вилка", "штырь")
+
+
+def test_a_refusal_for_another_task_carries_no_norm_of_the_session_kb(env, monkeypatch):
+    task_id, _adapter_id, _other = _kb_with_cable_faces(env, monkeypatch)
+    _kb_session(env, task_id)
+    own = plan(env, dict(kind="assembly", task_id=str(task_id), position=1))
+    assert own["norm_vswr"]
+    foreign = plan(env, dict(kind="assembly", task_id=str(uuid4()), position=1))
+    assert foreign["refusal"]["code"] == "other_calibration" and foreign["norm_vswr"] is None
+
+
+def test_refusal_problems_keep_one_refusal_whole_and_skip_numbers_in_brackets(bench):  # noqa: F811
+    message = ("В реестре нет перехода 3,5 мм розетка – розетка для порта 1 (СИ.006 → сторона А, SMA-C174P); "
+               "Переход ВО.047: годен до 3 ГГц; в цепочке дважды; Сторона Б (SMA-C316F) не стыкуется с ВО.050")
+    with app.state.production_uow_factory() as uow:
+        problems = stand_api.refusal_problems(uow, None, "no_adapter", message)
+    assert [(p["instrument_id"], p["port"]) for p in problems] == [
+        (None, 1), (bench["adapters"]["X"], None), (bench["adapters"]["Y"], 2)]
+    assert problems[1]["text"] == "Переход ВО.047: годен до 3 ГГц; в цепочке дважды"

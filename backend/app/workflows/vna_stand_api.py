@@ -21,19 +21,22 @@ declared links equal to the engine's own pick the chain is the same (the parity 
 
 from __future__ import annotations
 
+import logging
 import re
+import threading
 from dataclasses import asdict
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
-from app.modules.production.mating_infrastructure import MatingRepository
+from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
+from app.modules.production.mating_infrastructure import InstrumentMatingRow, MatingRepository
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
@@ -65,14 +68,21 @@ class StandRefused(ValueError):
 
 _NUMBER = re.compile(r"(?<![\w.])[A-ZА-ЯЁ]{1,4}\.\d{2,4}(?![\w])")
 _PORT = re.compile(r"(?:порт[ауе]?|порту|портом)\s+([12])", re.IGNORECASE)
-_SIDE = re.compile(r"сторон[аыуе]\s+([АБ])")
+_SIDE = re.compile(r"сторон[аыуе]\s+([АБ])", re.IGNORECASE)
+_BRACKETS = re.compile(r"\([^()]*\)")
 
 
 def refusal_problems(uow, row, code: str, message: str, plan: dict | None = None) -> list[dict]:
     """A plan refusal one reason at a time (the text split by «; »), each with the adapter it names (by inventory number
     in the registry, `instrument_id`; None — it names none, e.g. «нет перехода» for an empty port) and the port: said in
     the text («порта 1», «сторона Б»), else where the plan or the stand has that adapter. The text stays as it is."""
-    parts = [part.strip() for part in str(message or "").split("; ") if part.strip()]
+    parts: list[str] = []
+    for piece in (one.strip() for one in str(message or "").split("; ")):
+        # One refusal may hold «; » itself: a piece that does not start a sentence goes back to the previous one.
+        if parts and piece and not piece[0].isupper():
+            parts[-1] = f"{parts[-1]}; {piece}"
+        elif piece:
+            parts.append(piece)
     numbers = {n for part in parts for n in _NUMBER.findall(part)}
     cards = {c.inventory_number: str(c.id) for c in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.inventory_number.in_(numbers)))} if numbers else {}
@@ -84,12 +94,13 @@ def refusal_problems(uow, row, code: str, message: str, plan: dict | None = None
             where.setdefault(one.instrument_id, port)
     out = []
     for part in parts:
-        named = [cards[n] for n in _NUMBER.findall(part) if n in cards]
+        # A number in brackets is context (the permanent adapter of the port, the plane), never the culprit.
+        named = [cards[n] for n in _NUMBER.findall(_BRACKETS.sub(" ", part)) if n in cards]
         port = _PORT.search(part)
         side = _SIDE.search(part)
         instrument_id = next((i for i in named if i in where), named[0] if named else None)
         out.append(dict(instrument_id=instrument_id,
-                        port=int(port.group(1)) if port else ({"А": 1, "Б": 2}[side.group(1)] if side
+                        port=int(port.group(1)) if port else ({"А": 1, "Б": 2}[side.group(1).upper()] if side
                                                               else where.get(instrument_id)),
                         code=code, text=part))
     return out
@@ -279,10 +290,16 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
     return out
 
 
-def planes(uow, snapshot: dict) -> list[tuple[Face | None, str]]:
-    """Per port (1, 2): the calibration plane face — the permanent port adapter's outer end, else the cable's end (as
-    `vna_bench_api._adapter_chain`) — and its inventory number; (None, …) when the registry does not describe it."""
+def planes(uow, snapshot: dict, vna_id=None) -> list[tuple[Face | None, str]]:
+    """Per port (1, 2): the calibration plane face — the permanent port adapter's outer end, else the cable's free end —
+    and its inventory number; (None, …) when the registry does not describe it.
+
+    The free end of a cable is the one that does NOT mate the VNA port (`vna_id`'s interface of that port), as the КБ
+    planner orients it. The snapshot's `end` is only the fallback: `open_session` writes «B» by default, and for a cable
+    card listed «SMA вилка – N вилка» (C50SMNM.2) «B» is the N end on the VNA — the parity run on a production copy
+    (22.12.2026) showed the stand judging from it while the bench engine had measured through the SMA end."""
     registry = RfRepository(uow.session)
+    vna_ports = registry.get(UUID(str(vna_id))).interfaces if vna_id else ()
     out = []
     for index, cable in enumerate(((snapshot or {}).get("cables") or ())[:2]):
         adapter = cable.get("port_adapter")
@@ -292,6 +309,10 @@ def planes(uow, snapshot: dict) -> list[tuple[Face | None, str]]:
             continue
         interfaces = registry.get(UUID(cable["instrument_id"])).interfaces
         position = 0 if cable.get("end") == "A" else 1
+        if len(interfaces) == 2 and len(vna_ports) > index:
+            on_vna = [mates(face_of(vna_ports[index]), face_of(one)) for one in interfaces]
+            if on_vna.count(True) == 1:
+                position = 1 - on_vna.index(True)
         out.append((face_of(interfaces[position]) if len(interfaces) > position else None,
                     cable.get("inventory_number") or f"кабель порта {index + 1}"))
     while len(out) < 2:
@@ -300,11 +321,12 @@ def planes(uow, snapshot: dict) -> list[tuple[Face | None, str]]:
 
 
 def _context(row, now: datetime | None) -> tuple[date, float, str]:
-    """(today in Moscow, the top of the band the links must hold, the VNA model): a КБ session — its band; else the grid."""
+    """(today in Moscow, the top of the band the links must hold, the VNA model): a КБ session — its band; else 0 — no
+    item chosen yet, its own top decides (review #1548: the grid's 18 ГГц would refuse a 12 ГГц link a 6 ГГц item uses),
+    so `/state` judges the frequency softly and the plan judges it at the item's top."""
     today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
     assembly = (row.snapshot or {}).get("assembly")
-    top = (float(assembly["band_mhz"][1]) * 1e6 if assembly and assembly.get("band_mhz")
-           else float((row.snapshot or {}).get("profile", {}).get("stop_hz") or 0.0))
+    top = float(assembly["band_mhz"][1]) * 1e6 if assembly and assembly.get("band_mhz") else 0.0
     return today, top, (row.snapshot or {}).get("vna_model") or bench.VNA_MODEL
 
 
@@ -328,7 +350,7 @@ def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float
     adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
                        model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
     out = {}
-    for port, (plane, name) in enumerate(planes(uow, row.snapshot), start=1):
+    for port, (plane, name) in enumerate(planes(uow, row.snapshot, row.instrument_id), start=1):
         item = items[port - 1] if len(items) >= port else None
         if not declared[port] or plane is None or item is None:
             continue
@@ -390,7 +412,7 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
     mating from the plane, or its file. None — the declared links are used (or there are none)."""
     stored = stored_links(row.snapshot)
     lines: dict[int, str | None] = {}
-    for port, (plane, name) in enumerate(planes(uow, row.snapshot), start=1):
+    for port, (plane, name) in enumerate(planes(uow, row.snapshot, row.instrument_id), start=1):
         links = stored[port]
         if not links:
             lines[port] = None
@@ -424,7 +446,7 @@ def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
     for port, side in ((1, "left"), (2, "right")):
         chain = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
         if not chain:
-            plane = planes(uow, row.snapshot)[port - 1][0]
+            plane = planes(uow, row.snapshot, row.instrument_id)[port - 1][0]
             out.append(mate_of(plane) if plane is not None else None)
             continue
         interfaces = registry.get(UUID(chain[-1]["instrument_id"])).interfaces
@@ -499,19 +521,36 @@ def _when(moment: datetime | None) -> str | None:
 
 _STATE_CACHE: dict[tuple, dict] = {}
 _STATE_CACHE_SIZE = 32
+_STATE_LOCK = threading.Lock()
+LOG = logging.getLogger(__name__)
 
 
 def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
     """What `stand_state` depends on (review #1548: the screen polls every 2 s): the session and its version (every
-    command and declaration bumps it — matings of the bench too), the day, the band top, and per declared card its row
-    version, its RF row version and its newest characterization file."""
+    command and declaration bumps it — matings of the bench too), the day, the band top, and per declared card and per
+    card the plane is read from (cables, permanent adapters, the VNA) its row version, RF row version, a fingerprint of
+    its mating ledger (manual entries and corrections are posted without any version, review #1548 r2) and of its
+    concessions; plus each declared card's newest characterization file. Two statements."""
     if not ids:   # nothing declared: no statement at all
         return (str(row.id), row.version, today, top)
     uuids = [UUID(i) for i in dict.fromkeys(ids)]
-    cards = tuple(sorted((str(i), v, rf) for i, v, rf in uow.session.execute(
-        select(ProductionInstrumentRow.id, ProductionInstrumentRow.version, RfDetailsRow.version)
+    snapshot = row.snapshot or {}
+    around = {UUID(str(row.instrument_id))} | {UUID(c["instrument_id"]) for c in snapshot.get("cables") or ()} | {
+        UUID(c["port_adapter"]["instrument_id"]) for c in snapshot.get("cables") or () if c.get("port_adapter")}
+    mating = (select(InstrumentMatingRow.instrument_id.label("key"), func.count().label("n"),
+                     func.sum(InstrumentMatingRow.delta).label("total"), func.max(InstrumentMatingRow.created_at).label("last"))
+              .group_by(InstrumentMatingRow.instrument_id).subquery())
+    concession = (select(InstrumentConcessionRow.instrument_id.label("key"), func.count().label("n"),
+                         func.max(InstrumentConcessionRow.granted_at).label("granted"),
+                         func.max(InstrumentConcessionRow.withdrawn_at).label("withdrawn"))
+                  .group_by(InstrumentConcessionRow.instrument_id).subquery())
+    cards = tuple(sorted(tuple(str(v) for v in one) for one in uow.session.execute(
+        select(ProductionInstrumentRow.id, ProductionInstrumentRow.version, RfDetailsRow.version, mating.c.n,
+               mating.c.total, mating.c.last, concession.c.n, concession.c.granted, concession.c.withdrawn)
         .outerjoin(RfDetailsRow, RfDetailsRow.instrument_id == ProductionInstrumentRow.id)
-        .where(ProductionInstrumentRow.id.in_(uuids)))))
+        .outerjoin(mating, mating.c.key == ProductionInstrumentRow.id)
+        .outerjoin(concession, concession.c.key == ProductionInstrumentRow.id)
+        .where(ProductionInstrumentRow.id.in_(set(uuids) | around)))))
     files = tuple(sorted((str(i), str(f)) for i, f in RfRepository(uow.session).latest_characterization_file_ids(uuids)))
     return (str(row.id), row.version, today, top, cards, files)
 
@@ -534,11 +573,17 @@ def stand_state(uow, row, now: datetime) -> dict:
     today, top, model = _context(row, now)
     ids = [one.instrument_id for links in stand["ports"].values() for one in links]
     key = _state_key(uow, row, ids, today, top)
-    if key not in _STATE_CACHE:
-        while len(_STATE_CACHE) >= _STATE_CACHE_SIZE:
-            _STATE_CACHE.pop(next(iter(_STATE_CACHE)))
-        _STATE_CACHE[key] = _stand_view(uow, row, stand, ids, today, top, model)
-    return _STATE_CACHE[key]
+    with _STATE_LOCK:
+        cached = _STATE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    view = _stand_view(uow, row, stand, ids, today, top, model)
+    if view["problem"] is None:   # a view that could not read its files is never kept
+        with _STATE_LOCK:
+            while len(_STATE_CACHE) >= _STATE_CACHE_SIZE:
+                _STATE_CACHE.pop(next(iter(_STATE_CACHE), None), None)
+            _STATE_CACHE[key] = view
+    return view
 
 
 def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, model: str) -> dict:
@@ -546,17 +591,17 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
 
     problem = None
     try:
-        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top, model=model)
-    except Exception as error:   # noqa: BLE001 — the 2 s poll never breaks; the screen says what was not read
+        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model)
+    except Exception:   # noqa: BLE001 — the 2 s poll never breaks; the screen says what was not read, the log says why
+        LOG.exception("ВАЦ: файлы снятия переходов стенда сеанса %s не прочитаны", row.id)
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), files=False)
-        problem = f"Файлы снятия переходов не прочитаны — статус файла и контроля неизвестен: {error}"
+        problem = "Файлы снятия переходов не прочитаны — статус файла и контроля неизвестен"
     sides = [PortSide(port=p, plane=None, item=None, declared=stand["ports"][p]) for p in (1, 2)]
     problems: dict[tuple[int, int], list[str]] = {}
     for refusal in validate_declared(sides, list(adapters.values())):
         if refusal.index is not None:
             problems.setdefault((refusal.port, refusal.index), []).append(refusal.reason)
-    lines = (port_lines(uow, row, adapters, today=today, top_hz=top) if stand["stored"] and top
-             else {1: None, 2: None})
+    lines = port_lines(uow, row, adapters, today=today, top_hz=top) if stand["stored"] else {1: None, 2: None}
     if problem:
         lines = {port: NOT_USED_LINE.format("файлы снятия не прочитаны") if stand["ports"][port] else None
                  for port in (1, 2)}
@@ -575,7 +620,7 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
                               reversed=link.reversed, source=link.source, set_at=_when(link.set_at),
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
                               status=(asdict(link_status(adapter, top, today))
-                                      if adapter is not None and top and problem is None else None),
+                                      if adapter is not None and problem is None else None),
                               # The window's card line «до 12 ГГц · ресурс 288 из 500 · контроль до …» (#1548).
                               f_max_ghz=adapter.f_max_ghz if adapter is not None else None,
                               resource_used=adapter.resource_used if adapter is not None else None,
@@ -590,9 +635,11 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
 
 
 def from_ports(row, ports: dict, now: datetime) -> dict | None:
-    """`/ports` after a stand exists (review #1548): each given port becomes a confirmed declaration of that one link
-    (it keeps «стоит с» when it already stood there first), so the operator's command always has an effect. None — the
-    session has no stand of its own (the old `ports` path)."""
+    """`/ports` in a session with a stand of its own (review #1548 r2; the screen always sends both ports): a port given
+    as null is now EMPTY; a value already standing on that port (anywhere in its chain) confirms the chain as it is; any
+    other value takes the place of the port's LAST link — the links nearer the port stay, a longer chain is never cut
+    short. Every link of a port `/ports` touched is confirmed. None — the session has no stand of its own (the old
+    `ports` path)."""
     try:
         stand = read_stand(row.snapshot)
     except StandReadError:
@@ -602,11 +649,17 @@ def from_ports(row, ports: dict, now: datetime) -> dict | None:
     result = dict(stand["ports"])
     for port in (1, 2):
         value = ports.get(f"port{port}")
+        links = list(result.get(port) or ())
         if value is None:
+            result[port] = ()
             continue
-        old = next(iter(result.get(port) or ()), None)
-        set_at = old.set_at if old is not None and old.instrument_id == str(value) and old.set_at else now
-        result[port] = (Link(instrument_id=str(value), set_at=set_at, source="picked", confirmed=True),)
+        if str(value) not in {one.instrument_id for one in links}:
+            last = links.pop() if links else None
+            links.append(Link(instrument_id=str(value), set_at=now, source="picked", confirmed=True,
+                              reversed=False if last is None else last.reversed))
+        result[port] = tuple(Link(instrument_id=one.instrument_id, reversed=one.reversed, set_at=one.set_at or now,
+                                  source="picked" if one.source == CARRIED else one.source, confirmed=True)
+                             for one in links)
     return stand_json(stand["mode"], result, now, carried_from=stand.get("carried_from"))
 
 
