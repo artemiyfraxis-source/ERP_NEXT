@@ -32,6 +32,7 @@ PURE_FILES = frozenset(
         "app.modules.production.worklog",
         "app.modules.techcards.grapher_import",
         "app.modules.references.technology",
+        "app.modules.shipping.item_correction",
     }
 )
 

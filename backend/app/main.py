@@ -84,6 +84,7 @@ from .modules.purchasing import api_rfq as purchasing_rfq_api
 from .modules.purchasing import api_settings as purchasing_settings_api
 from .modules.purchasing import api_suppliers as purchasing_suppliers_api
 from .workflows import finished_goods_api
+from .workflows import goods_item_correction_api
 from .workflows import production_intake_api
 from .workflows import coax_passports_api, coax_public_passport, coax_vswr_api, instrument_concessions_api, instrument_from_stock, instrument_labels, misreceipt_to_finished, instrument_public_passport, marking_labels, rf_kit_standards_api
 from .workflows import factory_numbers_api, marking_outside_api
@@ -248,6 +249,7 @@ for _purchasing in (purchasing_settings_api, purchasing_suppliers_api, purchasin
                purchasing_orders_api, purchasing_buy_api):
     app.include_router(_purchasing.router)
 app.include_router(finished_goods_api.router)
+app.include_router(goods_item_correction_api.router)
 app.include_router(production_intake_api.router)
 app.include_router(coax_vswr_api.router)
 app.include_router(coax_passports_api.router)
