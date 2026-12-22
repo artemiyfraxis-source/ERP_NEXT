@@ -257,7 +257,10 @@ function Sync-VnaPendingChecks {
                 $rejected = Join-Path $Directory 'rejected'
                 [void][IO.Directory]::CreateDirectory($rejected)
                 Move-Item -LiteralPath $file.FullName -Destination (Join-Path $rejected $file.Name) -Force -ErrorAction Stop
-                Write-Host "ERP не принял проверку $($pending.check.source): $($_.Exception.Message). Запись отложена в $rejected — проверьте зав. № в карточке ВАЦ." -ForegroundColor Red
+                # A weekly or monthly record left by an earlier version: the ERP takes these only from its own bench.
+                $advice = if ([string]$pending.check.kind -in @('control_standard', 'kit_standards')) { 'выполните эту проверку на рабочем месте ВАЦ в ERP' }
+                          else { 'проверьте зав. № в карточке ВАЦ' }
+                Write-Host "ERP не принял проверку $($pending.check.source): $($_.Exception.Message). Запись отложена в $rejected — $advice." -ForegroundColor Red
                 $result.Rejected++
             } else {
                 $result.Left++
