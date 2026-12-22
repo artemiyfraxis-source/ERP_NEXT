@@ -31,13 +31,14 @@ EVERYBODY TOGETHER closes nothing: at 30 wrong attempts in 10 minutes, and at 40
 are told (of the first once in 6 hours, however long it goes on); in the first case the limit of an address drops to 3 for
 new browsers until the window ends.
 
-MANY AT ONCE: attempts at one account take turns (`hold`), and an API process works on a few sign-ins at a time
-(`sign_in_slot`). An attempt that finds no room is told to repeat in a few seconds: nothing was checked or counted."""
+MANY AT ONCE: attempts at one account take turns (`hold`), and an API process works on a few sign-ins at a time, the next
+ones wait a moment (`sign_in_place`; known browsers have places of their own). An attempt that finds no room is told to
+repeat in a few seconds: nothing was checked or counted."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from ipaddress import ip_address, ip_network
@@ -77,23 +78,42 @@ class SignInBusy(RuntimeError):
         super().__init__("Сейчас слишком много попыток входа. Повторите через несколько секунд.")
 
 
-# Sign-ins one API process works on at a time. Each takes 19 MB for Argon2, a processor for tens of milliseconds and, for
-# a moment, a database connection (a process has 15): however many are sent together, the rest of the ERP goes on.
-SIGN_INS_AT_ONCE = 4
-_SLOTS = BoundedSemaphore(SIGN_INS_AT_ONCE)
+PLACE_WAIT = 3.0  # seconds; a sign-in takes about a tenth of one
 
 
-@contextmanager
-def sign_in_slot() -> Iterator[None]:
-    """One of them, for the whole sign-in (used as a decorator). It does not wait: a waiting request would hold a thread
-    the others need."""
-    slots = _SLOTS
-    if not slots.acquire(blocking=False):
-        raise SignInBusy
-    try:
-        yield
-    finally:
-        slots.release()
+class Places:
+    """Sign-ins one API process works on at a time, and how many more may wait for that. One at work takes 19 MB for Argon2,
+    a processor for tens of milliseconds and, for a moment, a database connection (a process has 15); one that waits
+    holds a thread (of 40). However many are sent together, the rest of the ERP goes on."""
+
+    def __init__(self, at_work: int, waiting: int):
+        self._work = BoundedSemaphore(at_work)
+        self._room = BoundedSemaphore(at_work + waiting)
+
+    @contextmanager
+    def one(self) -> Iterator[None]:
+        """A place for the whole sign-in: at once, or within PLACE_WAIT if there is still room to wait."""
+        if not self._room.acquire(blocking=False):
+            raise SignInBusy
+        try:
+            if not self._work.acquire(timeout=PLACE_WAIT):
+                raise SignInBusy
+            try:
+                yield
+            finally:
+                self._work.release()
+        finally:
+            self._room.release()
+
+
+# Apart, so that people on their own devices never stand behind strangers. The first has room for a shift that starts at
+# fifteen terminals at once.
+KNOWN_BROWSERS = Places(at_work=3, waiting=12)
+NEW_BROWSERS = Places(at_work=2, waiting=6)
+
+
+def sign_in_place(known: bool) -> AbstractContextManager[None]:
+    return (KNOWN_BROWSERS if known else NEW_BROWSERS).one()
 
 
 SYSTEM_ACTOR = Actor(id=UUID(int=0), name="Identity", department="Система")
@@ -408,6 +428,7 @@ def _tell_account_closed(uow: UnitOfWork, attempt: Attempt, series: int, closed_
 class AccountLock:
     what: str  # Limit.name
     until: datetime
+    sign_in: bool  # the sign-in; False — only a secret asked again of someone signed in: a signature, an approval
     new_devices: bool  # closed for unknown browsers only: where the employee has signed in before, they still can
 
 
@@ -427,7 +448,7 @@ def login_locks(now: datetime, uow: UnitOfWork) -> LoginLocks:
     now = as_utc(now)
     with uow:
         counters = uow.identity.staff_throttles()
-    accounts: dict[str, dict[tuple[str, bool], datetime]] = {}
+    accounts: dict[str, dict[tuple[str, bool], AccountLock]] = {}
     for key, counter in counters.items():
         prefix, _, account = key.partition(":")
         limit = LIMITS.get(prefix)
@@ -435,15 +456,15 @@ def login_locks(now: datetime, uow: UnitOfWork) -> LoginLocks:
         if until is None or until <= now:
             continue
         login, known_browser, _ = account.partition(IN_BROWSER)
-        lock = (limit.name, limit in (PASSWORD, PIN) and not known_browser)
+        sign_in = limit in (PASSWORD, PIN)
+        lock = AccountLock(limit.name, until, sign_in=sign_in, new_devices=sign_in and not known_browser)
         closed = accounts.setdefault(login, {})
-        closed[lock] = max(until, closed.get(lock, until))
+        same = closed.get((lock.what, lock.new_devices))
+        if same is None or same.until < until:
+            closed[lock.what, lock.new_devices] = lock
     client_limit = _client_limit(counters, now)
     return LoginLocks(
-        accounts={
-            login: [AccountLock(what, until, new) for (what, new), until in sorted(closed.items(), key=lambda item: item[1])]
-            for login, closed in accounts.items()
-        },
+        accounts={login: sorted(closed.values(), key=lambda lock: lock.until) for login, closed in accounts.items()},
         devices=sum(
             1 for key, counter in counters.items()
             if key.startswith(ADDRESS) and counter.since + THROTTLE_WINDOW > now and counter.failures >= client_limit

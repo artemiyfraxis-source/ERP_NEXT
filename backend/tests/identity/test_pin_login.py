@@ -369,6 +369,20 @@ def test_the_admin_mode_does_not_reach_a_superadministrators_password_and_pin(pi
     assert _signed_in("admin").put(f"/api/auth/staff/{ADMIN_ID}", json={**card, "pin": "918273"}).status_code == 200
 
 
+@pytest.mark.parametrize("secret", [{"password": "victor-password-2"}, {"pin": "918273"}])
+def test_an_own_new_secret_given_in_the_directory_keeps_the_admin_mode_until_its_time(pin_api, secret):
+    """«Сотрудники» is open by that mode: without it the screen would close on the person in the middle of the work."""
+    _, clock = pin_api
+    victor = _signed_in("victor")
+    assert victor.post("/api/auth/admin-mode", json={"on": True}).json()["admin_mode"] is True
+    card = {"name": "Victor", "department": "Цех", "role": "pm", "site": "", "active": True}
+    saved = victor.put(f"/api/auth/staff/{VICTOR_ID}", json={**card, **secret})
+    assert saved.status_code == 200, saved.text
+    assert victor.get("/api/auth/me").json()["admin_mode"] is True and victor.get("/api/auth/staff").status_code == 200
+    clock["now"] = NOW + timedelta(hours=6, minutes=1)
+    assert victor.get("/api/auth/me").json()["admin_mode"] is False
+
+
 def test_an_own_password_change_starts_a_fresh_session_without_the_admin_mode(pin_api):
     """Walk 08.12 (ADMIN-07): the session that changed the password goes on under a new cookie, but «Режим админа» is
     not carried over — `/me` says it is off at once, so the screen does not show a mode the server no longer grants."""

@@ -37,7 +37,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base
 from app.shared.persistence import SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 from app.shared.clock import as_utc
 
@@ -600,6 +600,7 @@ class SqlAlchemyIdentityRepository:
                 expires_at=session.expires_at,
                 absolute_expires_at=session.absolute_expires_at,
                 revoked_at=session.revoked_at,
+                admin_mode_until=session.admin_mode_until,
             )
         )
 
@@ -763,6 +764,25 @@ class SqlAlchemyIdentityRepository:
                 (IdentitySessionRow.absolute_expires_at <= before) | (IdentitySessionRow.revoked_at <= before)
             )
         )
+
+    def end_pin_sessions(self, user_id: UUID, ended_at) -> int:
+        """A session has no mark of how it was opened; the journal has: the sign-in of the same employee at the same moment,
+        with `method` when it was not the password. The device stays known: nobody has learned a secret of theirs."""
+        by_password = select(AuditEventRow.id).where(
+            AuditEventRow.aggregate_id == IdentitySessionRow.user_id,
+            AuditEventRow.event_type == "identity.login_succeeded",
+            AuditEventRow.occurred_at == IdentitySessionRow.created_at,
+            AuditEventRow.details["method"].as_string().is_(None),
+        ).exists()
+        return self.session.execute(
+            update(IdentitySessionRow)
+            .where(
+                IdentitySessionRow.user_id == user_id, IdentitySessionRow.revoked_at.is_(None),
+                IdentitySessionRow.expires_at > ended_at, ~by_password,
+            )
+            .values(revoked_at=ended_at)
+            .execution_options(synchronize_session=False)
+        ).rowcount
 
     def deactivate_user(self, user_id: UUID) -> IdentityUser | None:
         row = self.session.get(IdentityUserRow, user_id, with_for_update=True)

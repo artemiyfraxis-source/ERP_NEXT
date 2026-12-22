@@ -12,11 +12,11 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
@@ -27,7 +27,8 @@ from app.modules.identity import application as sign_in
 from app.modules.identity import infrastructure as identity_store
 from app.modules.identity import login_limits
 from app.modules.identity.application import (
-    LOGIN_FAIL_LIMIT, UNKNOWN_CLIENT, AuthenticationError, AuthenticationRateLimited, login, login_with_pin,
+    LOGIN_FAIL_LIMIT, UNKNOWN_CLIENT, AuthenticationError, AuthenticationRateLimited, login, login_with_pin, release_login_locks,
+    resolve_session,
 )
 from app.modules.identity.domain import IdentityUser, hash_password, hash_pin
 from app.modules.identity.login_limits import PIN, SignInBusy, hold, sign_in_attempt
@@ -37,9 +38,11 @@ from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import DONE, ScanJob, ScanJobRow, stored_result
 from app.shared import device_logs
 from app.shared.advisory_lock import advisory_lock, lock_key
+from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base, OutboxMessageRow
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
+PLACES = {"new": login_limits.NEW_BROWSERS, "known": login_limits.KNOWN_BROWSERS}  # as production has them
 TABLES = [WarehouseReceiptFileRow.__table__, ScanAgentRow.__table__, ScanJobRow.__table__]  # jobs point at their agent
 
 
@@ -176,8 +179,8 @@ SIGN_IN_TABLES = [
 @pytest.fixture
 def doors(two_processes, monkeypatch):
     """The sign-in of two API processes over one database: a unit-of-work factory of each. All attempts of a burst are let
-    in: these tests are about the turns they take, not about how many one process works on."""
-    monkeypatch.setattr(login_limits, "_SLOTS", threading.BoundedSemaphore(50))
+    in: these tests are about the turns they take, not about how many one process works on (`PLACES`)."""
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", login_limits.Places(at_work=50, waiting=0))
     first, _ = two_processes
     Base.metadata.create_all(first, tables=SIGN_IN_TABLES)
     with sessionmaker(bind=first)() as session:
@@ -312,7 +315,7 @@ def test_an_attempt_does_not_wait_for_its_turn_forever_and_the_rest_of_the_erp_d
 def test_a_burst_of_sign_ins_leaves_the_process_its_connections(two_processes, doors, monkeypatch):
     """Fifty at once, each at an account of its own, so they do not wait for each other's turn."""
     _postgres_only(two_processes)
-    monkeypatch.setattr(login_limits, "_SLOTS", threading.BoundedSemaphore(login_limits.SIGN_INS_AT_ONCE))
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", PLACES["new"])
     pool, taken, real = two_processes[0].pool, [], sign_in.record_miss
 
     def slowly(*args, **kwargs) -> None:
@@ -324,7 +327,89 @@ def test_a_burst_of_sign_ins_leaves_the_process_its_connections(two_processes, d
     refused = _at_once(50, lambda index: login(
         f"nobody{index}", "wrong-password", NOW, doors[0](), client_key=UNKNOWN_CLIENT))
     assert set(refused) == {AuthenticationError, SignInBusy} and refused.count(AuthenticationError) == len(taken)
-    assert max(taken) <= login_limits.SIGN_INS_AT_ONCE and pool.checkedout() == 0
+    assert len(taken) >= 8 and max(taken) <= 2 and pool.checkedout() == 0  # two at work, six more waited for them
+
+
+def test_a_shift_starts_at_ten_terminals_at_once_while_strangers_try(two_processes, doors, monkeypatch):
+    """All of them come to one process. Whoever is on a device people have signed in on gets in."""
+    _postgres_only(two_processes)
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", PLACES["new"])
+    monkeypatch.setattr(login_limits, "KNOWN_BROWSERS", PLACES["known"])
+    crew, password, pin = [uuid4() for _ in range(10)], hash_password("any-password"), hash_pin(FITTER_PIN)
+    with sessionmaker(bind=two_processes[0])() as session:
+        for index, user_id in enumerate(crew):
+            identity_store.provision_user(session, IdentityUser(
+                id=user_id, login=f"crew{index}", email=f"crew{index}@example.test", name=f"Монтажник {index}", department="Цех",
+                role="staff", site=None, active=True, access_level="operator",
+            ), password, pin_hash=pin)
+        session.commit()
+    terminals = [
+        login_with_pin(str(user_id), FITTER_PIN, NOW, doors[0](), client_key=UNKNOWN_CLIENT).secrets.browser for user_id in crew
+    ]
+
+    def one(index: int) -> None:
+        if index < len(crew):
+            login_with_pin(str(crew[index]), FITTER_PIN, NOW + timedelta(hours=9), doors[0](), client_key=UNKNOWN_CLIENT,
+                           browser=terminals[index])
+        else:
+            login(f"nobody{index}", "wrong-password", NOW + timedelta(hours=9), doors[0](), client_key=UNKNOWN_CLIENT)
+
+    refused = _at_once(40, one)
+    assert refused[:10] == [None] * 10
+    assert set(refused[10:]) == {AuthenticationError, SignInBusy}
+
+
+def test_lifting_every_lock_during_an_attempt_does_not_wait_in_a_circle_with_it(two_processes, doors, monkeypatch):
+    """The attempt has written one overall counter and has the other to write; the administrator is dropping both."""
+    _postgres_only(two_processes)
+    with pytest.raises(AuthenticationError):
+        login_with_pin(str(FITTER), WRONG_PIN, NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    with pytest.raises(AuthenticationError):  # writes only the first again: it now lies behind the second in the table
+        login("fitter", "wrong-password", NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+    # The administrator's statements read the table as it lies, not by its key: so they do with production's collation.
+    two_processes[1].dispose()
+
+    @event.listens_for(two_processes[1], "connect")
+    def no_index(connection, _record) -> None:
+        connection.execute("SET enable_indexscan = off")
+        connection.execute("SET enable_bitmapscan = off")
+        connection.commit()
+
+    store, written = identity_store.SqlAlchemyIdentityRepository, threading.Event()
+    real = store.add_failure
+
+    def add_failure(self, key, *args, **kwargs) -> int:
+        count = real(self, key, *args, **kwargs)
+        if key == login_limits.GLOBAL_KEY:
+            written.set()
+            time.sleep(0.5)  # the administrator's turn to come up against it
+        return count
+
+    monkeypatch.setattr(store, "add_failure", add_failure)
+
+    def one(index: int) -> None:
+        if index == 0:  # nobody's: its own counter is new, so the administrator does not stop at that one
+            login_with_pin(str(uuid4()), WRONG_PIN, NOW, doors[0](), client_key=UNKNOWN_CLIENT)
+        else:
+            assert written.wait(20)
+            release_login_locks(Actor(id=uuid4(), name="Администратор", department="ИТ"), NOW, doors[1]())
+
+    assert _at_once(2, one) == [AuthenticationError, None]
+    with sessionmaker(bind=two_processes[0])() as session:
+        left = list(session.scalars(select(identity_store.IdentityLoginThrottleRow.key)))
+    assert not [key for key in left if not key.startswith("nobody:")]
+
+
+def test_what_was_opened_by_pin_is_told_by_the_journal(doors):
+    later = NOW + timedelta(microseconds=1)
+    by_pin = login_with_pin(str(FITTER), FITTER_PIN, NOW, doors[0](), client_key="t").session_token
+    by_password = login("fitter", "fitter-password", later, doors[1](), client_key="t").session_token
+    for ended in (1, 0):  # the second time there is nothing to end
+        with doors[1]() as uow:
+            assert uow.identity.end_pin_sessions(FITTER, later) == ended
+            uow.commit()
+        assert resolve_session(by_pin, later, doors[0]()) is None
+        assert resolve_session(by_password, later, doors[0]()) is not None
 
 
 def test_a_password_change_waits_for_a_sign_in_being_settled_and_ends_its_session(two_processes, doors, monkeypatch):

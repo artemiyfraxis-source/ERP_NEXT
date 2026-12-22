@@ -58,7 +58,7 @@ from .login_limits import (  # noqa: F401 — the names other modules take from 
     release_user_login_lock,
     series_over,
     sign_in_attempt,
-    sign_in_slot,
+    sign_in_place,
     signed_in_attempt,
 )
 
@@ -135,6 +135,9 @@ class IdentityRepository(Protocol):
     def update_session(self, session: IdentitySession) -> bool: ...
     def revoke_session(self, token_hash: str, revoked_at: datetime) -> bool: ...
     def drop_ended_sessions(self, before: datetime) -> None: ...
+    def end_pin_sessions(self, user_id: UUID, ended_at: datetime) -> int:
+        """Ends the open sessions of this employee but those opened by a password; returns how many."""
+        ...
     # Counters of wrong attempts (login_limits.py)
     def throttles(self, keys: tuple[str, ...]) -> dict[str, Throttle]: ...
     def staff_throttles(self) -> dict[str, Throttle]:
@@ -302,7 +305,8 @@ def _session_admin_mode(session: IdentitySession, user: IdentityUser, now: datet
 # A sign-in is two short transactions with the check of the secret between them: Argon2 takes tens of milliseconds, and
 # while it runs neither a database connection nor the account's counter is held. The first refuses a closed account
 # before any work; the second takes the account's turn, looks again — of many attempts sent at once only those within the
-# limit count, a right one among the rest included — and settles the attempt. A process does a few of them at a time.
+# limit count, a right one among the rest included — and settles the attempt. A process works on a few of them at a time
+# (`sign_in_place`), so before all that comes one look at the browser: known ones have places of their own.
 
 BAD_LOGIN = "Неверный логин или пароль. Проверьте раскладку и Caps Lock. Забыли пароль — обратитесь к администратору."
 PIN_BAD = (
@@ -315,13 +319,12 @@ def _new_secrets() -> SessionSecrets:
     return SessionSecrets(*(secrets.token_urlsafe(32) for _ in range(3)))
 
 
-def _attempt(
-    uow: UnitOfWork, limit: Limit, typed: str, user: IdentityUser | None, browser: str, client_key: str, now: datetime,
-) -> Attempt:
-    last = None
-    if browser:
-        last = uow.identity.last_in_browser(browser_session_id(browser), now, now - SECURITY_STATE_RETENTION)
-    return sign_in_attempt(limit, typed, user, last, client_key=client_key)
+def _last_here(uow: UnitOfWork, browser: str, now: datetime) -> UUID | None:
+    """Who signed in on this browser last; None — the ERP does not know it."""
+    if not browser:
+        return None
+    with uow:
+        return uow.identity.last_in_browser(browser_session_id(browser), now, now - SECURITY_STATE_RETENTION)
 
 
 def _account_now(uow: UnitOfWork, user_id: UUID, checked: str, limit: Limit) -> IdentityUser | None:
@@ -384,7 +387,6 @@ def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, now: da
     return LoginResult(secrets=kept, principal=principal)
 
 
-@sign_in_slot()
 def login(
     login: str,
     password: str,
@@ -397,16 +399,17 @@ def login(
     """`browser` — the value this browser keeps from an earlier sign-in (SessionSecrets.browser), "" — it has none."""
     now = as_utc(now)
     typed = normalize_login(login)
-    with uow:
-        record = uow.identity.credentials_for_login(typed)
-        user = record[0] if record is not None and record[0].active else None
-        attempt = _attempt(uow, PASSWORD, typed, user, browser, client_key, now)
-        refuse_closed(uow, attempt, now)
-    encoded = record[1] if user is not None else DUMMY_PASSWORD_HASH
-    return _settle(uow, attempt, verify_password(password, encoded), encoded, now, refusal=BAD_LOGIN)
+    last = _last_here(uow, browser, now)
+    with sign_in_place(known=last is not None):
+        with uow:
+            record = uow.identity.credentials_for_login(typed)
+            user = record[0] if record is not None and record[0].active else None
+            attempt = sign_in_attempt(PASSWORD, typed, user, last, client_key=client_key)
+            refuse_closed(uow, attempt, now)
+        encoded = record[1] if user is not None else DUMMY_PASSWORD_HASH
+        return _settle(uow, attempt, verify_password(password, encoded), encoded, now, refusal=BAD_LOGIN)
 
 
-@sign_in_slot()
 def login_with_pin(
     who: str,
     pin: str,
@@ -424,20 +427,33 @@ def login_with_pin(
         raise PinRefused(PIN_FORMAT)
     now = as_utc(now)
     who = str(who or "").strip()
+    last = _last_here(uow, browser, now)
+    with sign_in_place(known=last is not None):
+        with uow:
+            record = uow.identity.pin_record(who)
+            user = record.user if record is not None and record.user.active else None
+            attempt = sign_in_attempt(PIN, who.casefold(), user, last, client_key=client_key)
+            refuse_closed(uow, attempt, now)
+        encoded, reason = DUMMY_PASSWORD_HASH, ""
+        if user is not None:
+            if not signs_in_by_pin(user):
+                reason = "администраторы входят только по паролю"
+            elif not record.pin_hash:
+                reason = "PIN не назначен"
+            else:
+                encoded = record.pin_hash
+        return _settle(uow, attempt, verify_password(pin, encoded), encoded, now, refusal=PIN_BAD, reason=reason)
+
+
+def end_pin_sessions_of_administrators(uow: UnitOfWork, now: datetime) -> int:
+    """A PIN does not sign administrators in (`signs_in_by_pin`), and their sessions opened by one before that was the rule
+    end too (issue_logins.py, after every update). Finds nothing — writes nothing."""
+    now = as_utc(now)
     with uow:
-        record = uow.identity.pin_record(who)
-        user = record.user if record is not None and record.user.active else None
-        attempt = _attempt(uow, PIN, who.casefold(), user, browser, client_key, now)
-        refuse_closed(uow, attempt, now)
-    encoded, reason = DUMMY_PASSWORD_HASH, ""
-    if user is not None:
-        if not signs_in_by_pin(user):
-            reason = "администраторы входят только по паролю"
-        elif not record.pin_hash:
-            reason = "PIN не назначен"
-        else:
-            encoded = record.pin_hash
-    return _settle(uow, attempt, verify_password(pin, encoded), encoded, now, refusal=PIN_BAD, reason=reason)
+        administrators = [user for user in uow.identity.all_users() if not signs_in_by_pin(user)]
+        ended = sum(uow.identity.end_pin_sessions(user.id, now) for user in administrators)
+        uow.commit()
+    return ended
 
 
 def login_staff(uow: UnitOfWork) -> list[IdentityUser]:
@@ -762,15 +778,18 @@ class PasswordChanged:
 BAD_CURRENT_PASSWORD = "Текущий пароль указан неверно."
 
 
-def renew_session(uow: UnitOfWork, session: IdentitySession, now: datetime) -> SessionSecrets:
+def renew_session(
+    uow: UnitOfWork, session: IdentitySession, now: datetime, *, keep_admin_mode: bool = False,
+) -> SessionSecrets:
     """The browser whose employee has just got a new password or PIN by their own hand goes on in a fresh session — the
     same deadlines, new secrets — so they are not thrown out of the screen they are on, and a copy of the old cookie is
-    dead. No elevated state: «Режим админа» and «Смотреть как сотрудник» are not carried over (the screen re-reads `/me`
-    and shows them off)."""
+    dead. «Смотреть как сотрудник» is not carried over; «Режим админа» only for a screen that opens by it (`keep_admin_mode`,
+    until the same moment) — elsewhere the screen re-reads `/me` and shows it off."""
     kept = _new_secrets()
     uow.identity.add_session(replace(
         session, id=browser_session_id(kept.browser), token_hash=secret_hash(kept.session),
-        csrf_hash=secret_hash(kept.csrf), last_seen_at=now, revoked_at=None, admin_mode_until=None,
+        csrf_hash=secret_hash(kept.csrf), last_seen_at=now, revoked_at=None,
+        admin_mode_until=session.admin_mode_until if keep_admin_mode else None,
         view_as_user_id=None, view_as_until=None,
     ))
     return kept

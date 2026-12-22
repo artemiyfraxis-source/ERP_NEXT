@@ -1,17 +1,30 @@
 """Short logins and passwords for everybody (owner 01.10.2026: «давай на логины перейдём… список логинов и паролей»)."""
 
 import csv
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.identity.application import login, resolve_session
-from app.modules.identity.domain import IdentityUser, hash_password
-from app.modules.identity.infrastructure import SqlAlchemyIdentityUnitOfWork, provision_user
+from app.modules.identity.application import (
+    LOGIN_FAIL_LIMIT,
+    AuthenticationError,
+    AuthenticationRateLimited,
+    login,
+    login_with_pin,
+    resolve_session,
+)
+from app.modules.identity.domain import ADMIN_MODE_EMAIL, IdentityUser, hash_password, hash_pin
+from app.modules.identity.infrastructure import (
+    IdentityLoginThrottleRow,
+    IdentitySessionRow,
+    IdentityUserRow,
+    SqlAlchemyIdentityUnitOfWork,
+    provision_user,
+)
 from app.modules.identity.issue_logins import issue, short_login, translit
 from app.shared.persistence import create_schema
 
@@ -150,3 +163,71 @@ def test_the_command_saves_the_switch_off_even_without_new_logins(sessions, tmp_
     assert out.read_text(encoding="utf-8") == "old list"
     with pytest.raises(Exception):
         login("preview", "Preview-2026!", NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")
+
+
+def test_a_new_password_is_not_closed_by_what_was_tried_on_the_old_one(sessions):
+    add(sessions, "Безменов Никита", "bezmenov.nikita@fraxis.local")
+
+    def tried(who: str) -> None:
+        for _ in range(LOGIN_FAIL_LIMIT):
+            with pytest.raises(AuthenticationError):
+                login(who, "wrong-password", NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")
+        with pytest.raises(AuthenticationRateLimited):
+            login(who, "wrong-password", NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")
+
+    for who, reset in (("bezmenov.nikita@fraxis.local", False), ("bezmenov", True)):  # the first list, then --reset
+        tried(who)
+        with sessions() as session:
+            [row] = issue(session, reset=reset)
+            session.commit()
+        assert login("bezmenov", row["Пароль"], NOW, SqlAlchemyIdentityUnitOfWork(sessions), client_key="t")
+        with sessions() as session:  # nothing is left behind under the old login either
+            assert not [key for key in session.scalars(select(IdentityLoginThrottleRow.key)) if "bezmenov" in key]
+
+
+def test_the_run_after_an_update_ends_what_administrators_opened_by_pin_once(sessions, tmp_path, monkeypatch):
+    """Sessions of the version before: a PIN opened them for administrators too. The rest go on, whoever's they are."""
+    from app.modules.identity import issue_logins
+
+    engine = sessions.kw["bind"]
+    monkeypatch.setattr(issue_logins, "build_engine", lambda url: engine)
+    monkeypatch.setattr(engine, "dispose", lambda: None)
+    monkeypatch.setenv("ERP_DATABASE_URL", "sqlite://")
+    out = tmp_path / "logins.csv"
+    out.write_text("old list", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["issue_logins", "--out", str(out)])
+    now = datetime.now(UTC)
+    opened: dict[tuple[str, str], str] = {}
+    for name, email, level in (
+        ("boss", "boss@example.test", "superadmin"), ("mode", ADMIN_MODE_EMAIL, "operator"),
+        ("fitter", "fitter@example.test", "operator"),
+    ):
+        user = IdentityUser(id=uuid4(), login=name, email=f"{name}@before.test", name=name, department="Цех", role="staff",
+                            site=None, active=True, access_level="operator")
+        with sessions() as session:
+            provision_user(session, user, hash_password(f"{name}-password"), pin_hash=hash_pin("739164"))
+            session.commit()
+        for how, moment in (("pin", now - timedelta(days=3)), ("password", now - timedelta(days=2))):
+            uow = SqlAlchemyIdentityUnitOfWork(sessions)
+            result = login_with_pin(str(user.id), "739164", moment, uow, client_key="t") if how == "pin" \
+                else login(name, f"{name}-password", moment, uow, client_key="t")
+            opened[name, how] = result.session_token
+        with sessions() as session:  # an administrator all along: only now, or the PIN would not have been let in
+            row = session.get(IdentityUserRow, user.id)
+            row.email, row.access_level = email, level
+            session.commit()
+
+    def alive() -> set[tuple[str, str]]:
+        return {key for key, token in opened.items()
+                if resolve_session(token, now, SqlAlchemyIdentityUnitOfWork(sessions)) is not None}
+
+    assert alive() == set(opened)
+    issue_logins.main()
+    left = alive()
+    assert left == set(opened) - {("boss", "pin"), ("mode", "pin")}
+    with sessions() as session:
+        before = {row.id: row.revoked_at for row in session.scalars(select(IdentitySessionRow))}
+    issue_logins.main()
+    with sessions() as session:
+        assert {row.id: row.revoked_at for row in session.scalars(select(IdentitySessionRow))} == before
+    assert alive() == left and out.read_text(encoding="utf-8") == "old list"

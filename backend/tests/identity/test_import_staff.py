@@ -10,7 +10,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.identity.application import login_with_pin, resolve_session
+from app.modules.identity.application import (
+    LOGIN_FAIL_LIMIT,
+    AuthenticationError,
+    AuthenticationRateLimited,
+    login_with_pin,
+    resolve_session,
+)
 from app.modules.identity.domain import IdentityUser, hash_password, hash_pin, new_pin, normalize_login
 from app.modules.identity.import_staff import (
     ADDITIONAL_STAFF,
@@ -114,6 +120,19 @@ def test_reset_pins_reissues_for_existing(source, sessions):
     petr = next(row for row in rows if row.name == "Петров Пётр")
     assert resolve_session(signed_in.session_token, NOW, _uow(sessions)()) is None  # a new PIN ends the open sessions
     assert login_with_pin(who, petr.pin, NOW, _uow(sessions)(), client_key="k2").principal.email == "petr@example.test"
+
+
+def test_a_reissued_pin_is_not_closed_by_what_was_tried_on_the_old_one(source, sessions):
+    import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=False)
+    who = str(staff_id("petr@example.test"))
+    for _ in range(LOGIN_FAIL_LIMIT):
+        with pytest.raises(AuthenticationError):
+            login_with_pin(who, "105382", NOW, _uow(sessions)(), client_key="k")
+    with pytest.raises(AuthenticationRateLimited):
+        login_with_pin(who, "105382", NOW, _uow(sessions)(), client_key="k")
+    rows = import_staff(read_source(source), _uow(sessions)(), NOW, apply=True, reset_pins=True)
+    petr = next(row for row in rows if row.name == "Петров Пётр")
+    assert login_with_pin(who, petr.pin, NOW, _uow(sessions)(), client_key="k")
 
 
 def test_role_map_covers_current_supplymap_roles():

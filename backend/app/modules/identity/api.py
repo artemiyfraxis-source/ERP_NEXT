@@ -665,12 +665,15 @@ _STAFF_ERRORS = (KeyError, StaffForbidden, StaffConflict, IdentityValidationErro
 
 
 def _lock_state(locks: list[AccountLock]) -> dict:
-    """What of the employee's sign-in is closed after wrong attempts and until when, in UTC ISO (login_limits.py):
-    `new_devices` — only where nobody has signed in before. `login_locked_until` — the last of them; null — nothing is."""
+    """What of the employee's is closed after wrong attempts and until when, in UTC ISO (login_limits.py): `sign_in` — the
+    sign-in, not only a secret asked again of someone signed in; `new_devices` — only where nobody has signed in before.
+    `login_locked_until` — the last of the sign-in's; null — it is open."""
+    sign_in = [lock.until for lock in locks if lock.sign_in]
     return {
-        "login_locked_until": max(lock.until for lock in locks).isoformat() if locks else None,
+        "login_locked_until": max(sign_in).isoformat() if sign_in else None,
         "login_locks": [
-            {"what": lock.what, "until": lock.until.isoformat(), "new_devices": lock.new_devices} for lock in locks
+            {"what": lock.what, "until": lock.until.isoformat(), "sign_in": lock.sign_in, "new_devices": lock.new_devices}
+            for lock in locks
         ],
     }
 

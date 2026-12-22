@@ -47,6 +47,7 @@ from .domain import (
     normalize_site,
 )
 from .level_migration import shop_worker_rule, site_master_rule
+from .login_limits import CONFIRMATION, PIN, account_keys
 
 # ID-4/ID-8: the ERP id of an imported employee is fixed by e-mail, so the import is idempotent.
 STAFF_ID_NAMESPACE = "fraxis-erp:identity:staff:"
@@ -265,8 +266,10 @@ def import_staff(
             elif reset_pins:
                 pin = new_pin()
                 if apply:
+                    # As any other new PIN: nothing opened by the old one is good, nothing tried on it counts.
                     uow.identity.set_pin(current.id, hash_pin(pin))
-                    uow.identity.revoke_user_sessions(current.id, now)  # as any other new PIN
+                    uow.identity.release_throttles(account_keys(current, PIN, CONFIRMATION))
+                    uow.identity.revoke_user_sessions(current.id, now)
                 rows.append(ImportedRow(name=current.name, login=current.login, role=current.role, pin=pin,
                                         action="PIN перевыдан", access_level=current.access_level))
             elif current.name != name or current.department != department or current.site != site:

@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from threading import BoundedSemaphore
-from uuid import UUID
+from threading import Thread
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,11 +35,13 @@ from app.modules.identity.infrastructure import (
 )
 from app.modules.identity.login_limits import (
     CLIENT_FAIL_LIMIT,
+    GLOBAL_ALERT_THRESHOLD,
+    GUARDED_CLIENT_FAIL_LIMIT,
     LOCKOUT_AT,
     LOGIN_FAIL_LIMIT,
     PIN_DAY_ALERT,
-    SIGN_INS_AT_ONCE,
     UNKNOWN_CLIENT,
+    Places,
     client_key,
     span,
 )
@@ -239,7 +241,7 @@ def test_an_administrator_lifts_the_lockout(shop):
     [petrov] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "petrov"]
     until = (shop.now + timedelta(days=1)).isoformat()
     assert petrov["login_locked_until"] == until
-    assert petrov["login_locks"] == [{"what": "PIN", "until": until, "new_devices": True}]
+    assert petrov["login_locks"] == [{"what": "PIN", "until": until, "sign_in": True, "new_devices": True}]
     assert boss.post(f"/api/auth/staff/{PETROV}/login-lock/release").json() == {
         "released": 1, "login_locked_until": None, "login_locks": [],
     }
@@ -337,7 +339,7 @@ def test_a_known_device_is_limited_by_the_same_table(shop):
         shop.wait(minutes=minutes) if minutes < 24 * 60 else None
     boss = shop.signed_in()
     [row] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "smirnova"]
-    assert [(lock["what"], lock["new_devices"]) for lock in row["login_locks"]] == [("PIN", False)]
+    assert [(lock["what"], lock["sign_in"], lock["new_devices"]) for lock in row["login_locks"]] == [("PIN", True, False)]
     # Per browser and account: her own devices and the others on this one are not touched.
     assert shop.pin(shop.browser(), SMIRNOVA).status_code == 200
     assert shop.pin(tsd, PETROV).status_code == 200
@@ -434,6 +436,33 @@ def test_an_address_of_one_client_still_closes_alone(shop, address):
     assert shop.password(clumsy, "petrov").status_code == 200
 
 
+def test_wrong_pins_count_for_the_address_too(shop):
+    clumsy = shop.browser("192.168.1.20")
+    for _ in range(CLIENT_FAIL_LIMIT):
+        assert shop.pin(clumsy, uuid4(), WRONG_PIN).status_code == 401
+    for refused in (shop.pin(clumsy, PETROV), shop.password(clumsy, "petrov")):
+        assert refused.status_code == 429 and refused.json()["detail"].startswith("С этого адреса")
+    assert shop.pin(shop.browser("192.168.1.21"), PETROV).status_code == 200
+
+
+def test_the_lowered_limit_of_an_address_is_for_new_browsers_only(shop):
+    """The shop shares an address: strangers' mistakes made from it stop neither its own devices nor those signed in."""
+    address = "192.168.1.20"
+    tsd, petrov = shop.used_by(SMIRNOVA, shop.browser(address)), shop.signed_in("petrov", shop.browser(address))
+    for index in range(GLOBAL_ALERT_THRESHOLD - GUARDED_CLIENT_FAIL_LIMIT):
+        shop.password(shop.browser(), f"elsewhere{index}", "wrong-password")
+    for index in range(GUARDED_CLIENT_FAIL_LIMIT):
+        assert shop.password(shop.browser(address), f"nobody{index}", "wrong-password").status_code == 401
+    assert shop.pin(shop.browser(address), PETROV).status_code == 429
+    assert shop.pin(tsd, PETROV).status_code == 200
+    own = {"current": PASSWORDS["petrov"], "pin": "204816"}
+    assert petrov.post("/api/auth/approval-pin", json=own).status_code == 200
+    # Theirs is the usual limit, not none.
+    for index in range(CLIENT_FAIL_LIMIT - GUARDED_CLIENT_FAIL_LIMIT):
+        shop.password(tsd, f"other{index}", "wrong-password")
+    assert shop.pin(tsd, SMIRNOVA).status_code == 429
+
+
 @pytest.mark.parametrize("host", [
     None, "", "testclient", "unknown", "127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "fe80::1", "172.16.0.1", "172.18.0.1",
     "172.31.255.254", "::ffff:172.18.0.1", "fd00:dead::1",
@@ -508,6 +537,23 @@ def test_locked_employees_are_people_not_counters_and_not_unknown_logins(shop):
     assert {(lock.what, lock.new_devices) for lock in locks.accounts["petrov"]} == {("пароль", True), ("PIN", True)}
 
 
+def test_what_is_closed_beside_the_sign_in_is_told_apart(shop):
+    petrov = shop.signed_in("petrov")
+    for _ in range(LOGIN_FAIL_LIMIT):
+        petrov.post("/api/auth/password", json={"current": "wrong-password", "new": "another-password"})
+    boss = shop.signed_in()
+
+    def row() -> dict:
+        return next(user for user in boss.get("/api/auth/staff").json()["users"] if user["login"] == "petrov")
+
+    [lock] = row()["login_locks"]
+    assert (lock["what"], lock["sign_in"], lock["new_devices"]) == ("подтверждение паролем или PIN", False, False)
+    assert row()["login_locked_until"] is None and shop.pin(shop.browser(), PETROV).status_code == 200
+    shop.close_pin(PETROV)
+    assert [lock["sign_in"] for lock in row()["login_locks"]] == [False, True]
+    assert row()["login_locked_until"] == (shop.now + timedelta(minutes=1)).isoformat()
+
+
 # ── Many attempts at once, a secret changed meanwhile ──────────────────────────────────────────────────────────
 
 
@@ -539,8 +585,10 @@ def test_a_right_pin_among_attempts_sent_at_once_does_not_pass_the_limit(shop, m
 @pytest.mark.parametrize("busy", ["the process", "the account"])
 def test_an_attempt_among_too_many_is_asked_to_repeat_and_is_not_counted(shop, monkeypatch, busy):
     if busy == "the process":
-        monkeypatch.setattr(login_limits, "_SLOTS", BoundedSemaphore(1))
-        login_limits._SLOTS.acquire()
+        monkeypatch.setattr(login_limits, "NEW_BROWSERS", Places(at_work=1, waiting=0))
+        monkeypatch.setattr(login_limits, "KNOWN_BROWSERS", None)  # not theirs to take
+        taken = login_limits.sign_in_place(known=False)
+        taken.__enter__()  # and stays so to the end of the test
     else:
         def its_turn_does_not_come(_repository, _keys) -> None:
             raise login_limits.SignInBusy
@@ -554,10 +602,11 @@ def test_an_attempt_among_too_many_is_asked_to_repeat_and_is_not_counted(shop, m
 
 def test_a_process_works_on_a_few_sign_ins_at_once_and_takes_new_ones_when_they_end(shop, monkeypatch):
     """While each is being checked one more comes, so they pile up."""
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", Places(at_work=3, waiting=0))
     real, said, piled = application.verify_password, [], []
 
     def check(secret: str, encoded: str) -> bool:
-        if len(piled) < SIGN_INS_AT_ONCE:  # the last of these finds no place
+        if len(piled) < 3:  # the last of these finds no place
             piled.append(secret)
             said.append(shop.password(shop.browser(), f"nobody{len(piled)}", "wrong-password").status_code)
         return real(secret, encoded)
@@ -566,18 +615,56 @@ def test_a_process_works_on_a_few_sign_ins_at_once_and_takes_new_ones_when_they_
     # Right, wrong and refused, every one gives its place back: the second pile is like the first.
     for attempt in (lambda: shop.password(shop.browser(), "petrov"), lambda: shop.pin(shop.browser(), PETROV)):
         assert attempt().status_code == 200
-        assert said == [503] + [401] * (SIGN_INS_AT_ONCE - 1)
+        assert said == [503, 401, 401]
         said.clear()
         piled.clear()
 
 
-@pytest.mark.parametrize("change", ["pin", "level", "off"])
-def test_a_sign_in_that_overlaps_the_administrators_change_does_not_open(shop, monkeypatch, change):
+def test_an_attempt_waits_a_moment_for_a_place(shop, monkeypatch):
+    places = Places(at_work=1, waiting=1)
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", places)
+    answers = []
+    waiting = Thread(target=lambda: answers.append(shop.pin(shop.browser(), PETROV).status_code))
+    with places.one():
+        waiting.start()
+        waiting.join(0.3)
+        assert waiting.is_alive() and answers == []
+        # There is no room for a second one to wait: it is told at once.
+        assert shop.pin(shop.browser(), SMIRNOVA).status_code == 503
+    waiting.join(20)
+    assert answers == [200]
+    monkeypatch.setattr(login_limits, "PLACE_WAIT", 0.05)
+    with places.one():
+        assert shop.pin(shop.browser(), SMIRNOVA).status_code == 503
+    assert shop.pin(shop.browser(), SMIRNOVA).status_code == 200
+
+
+def test_a_known_device_does_not_stand_behind_strangers(shop, monkeypatch):
+    """Strangers have taken all they can, those who wait included."""
+    tsd, counter = shop.used_by(PETROV), shop.used_by(SMIRNOVA)
+    monkeypatch.setattr(login_limits, "NEW_BROWSERS", Places(at_work=1, waiting=0))
+    with login_limits.sign_in_place(known=False):
+        assert shop.pin(shop.browser(), SMIRNOVA).status_code == 503
+        assert shop.pin(tsd, SMIRNOVA).status_code == shop.password(counter, "petrov").status_code == 200
+        # An invented value is a stranger's, and a real one is good for as long as the device is known.
+        stranger = shop.browser()
+        stranger.cookies.set("erp_browser", "x" * 43)
+        assert shop.pin(stranger, SMIRNOVA).status_code == 503
+        shop.wait(days=31)
+        assert shop.pin(tsd, SMIRNOVA).status_code == 503
+
+
+@pytest.mark.parametrize(("secret", "change"), [
+    ("pin", "pin"), ("pin", "level"), ("pin", "off"), ("password", "password"), ("password", "off"),
+])
+def test_a_sign_in_that_overlaps_the_administrators_change_does_not_open(shop, monkeypatch, secret, change):
     def administrator() -> None:
         with shop.uow() as uow:
             user = uow.identity.user_for_update(PETROV)
             if change == "pin":
                 uow.identity.set_pin(PETROV, hash_pin("918273"))
+            elif change == "password":
+                uow.identity.set_password(PETROV, hash_password("a-new-password"))
             else:
                 uow.identity.update_user(application.replace(user, **(
                     {"access_level": "superadmin"} if change == "level" else {"active": False}
@@ -586,8 +673,11 @@ def test_a_sign_in_that_overlaps_the_administrators_change_does_not_open(shop, m
             uow.commit()
 
     _during_the_check(monkeypatch, administrator)
-    with pytest.raises(AuthenticationError, match="Неверный сотрудник или PIN"):
-        login_with_pin(str(PETROV), PINS[PETROV], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
+    with pytest.raises(AuthenticationError, match="Неверный сотрудник или PIN|Неверный логин или пароль"):
+        if secret == "pin":
+            login_with_pin(str(PETROV), PINS[PETROV], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
+        else:
+            login("petrov", PASSWORDS["petrov"], shop.now, shop.uow(), client_key=UNKNOWN_CLIENT)
     with shop.sessions() as session:
         assert session.scalar(select(func.count()).select_from(IdentitySessionRow)) == 0
 

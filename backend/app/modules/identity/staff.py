@@ -429,7 +429,9 @@ def update_employee(
         if new_secret or (current.active and not updated.active):
             uow.identity.revoke_user_sessions(user_id, now)
             if session is not None and session.user_id == user_id and updated.active:
-                secrets = renew_session(uow, session, now)
+                secrets = renew_session(uow, session, now, keep_admin_mode=True)  # «Сотрудники» may be open by it
+        elif not signs_in_by_pin(updated):  # raised to a level a PIN does not open: what it opened before ends
+            uow.identity.end_pin_sessions(user_id, now)
         details = {"login": current.login, "changes": json.dumps(changes, ensure_ascii=False)}
         if password_hash is not None:
             details["password"] = "сменён"
