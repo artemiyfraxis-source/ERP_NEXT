@@ -257,6 +257,48 @@ it("on the ТСД: the employee is found by surname, signs in by PIN and is reme
   expect(screen.getByRole("button", { name: "Другой сотрудник" })).toBeInTheDocument();
 });
 
+it("the PIN screen says administrators sign in by login and password and leads there; a refusal says what to do", async () => {
+  const refusal = "Слишком много неверных PIN. Попробуйте через 5 мин или войдите по логину и паролю. Снять блокировку раньше может администратор.";
+  stage({
+    "GET /api/devices/entry": () => json({ tsd: true }),
+    "GET /api/auth/login-staff": () => json({ staff: [{ id: storekeeper.user.id, name: "Петров Иван" }] }),
+    "POST /api/auth/pin-login": () => json({ detail: refusal }, 429),
+    "POST /api/auth/login": (call) => (call.body as { login: string }).login === "admin" ? json(storekeeper) : json({ detail: "нет" }, 401),
+  });
+  const login = vi.fn();
+  render(<TsdEntry onLogin={login} />);
+  expect(await screen.findByText(/Сами администраторы входят по логину и паролю\./)).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Петров Иван" }));
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "135790" } });
+  fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+  expect(login).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Войти по логину и паролю" }));
+  fireEvent.change(screen.getByLabelText("Логин"), { target: { value: "admin" } });
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "secret-password" } });
+  fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+  await waitFor(() => expect(login).toHaveBeenCalledWith(storekeeper));
+});
+
+it("an ended session on the ТСД offers the login and password too: an administrator has no PIN sign-in", async () => {
+  window.history.replaceState({}, "", "/?section=tsd");
+  let ended = false;
+  stage({
+    "GET /api/auth/me": () => (ended ? json({ detail: "Требуется вход в ERP" }, 401) : json(storekeeper)),
+    "GET /api/auth/login-staff": () => json({ staff: [{ id: "u-2", name: "Сидоров Пётр" }] }),
+    "GET /api/site-version": () => json({ version: "test" }),
+    [scanOf("FRX.26.0000001")]: () => json({ detail: "Требуется вход в ERP" }, 401),
+  });
+  render(<App />);
+  await screen.findByLabelText("ГРН или место");
+  ended = true;
+  scan("FRX.26.0000001");
+  expect(await screen.findByText("Сессия истекла — войдите снова")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Войти по логину и паролю" }));
+  expect(screen.getByLabelText("Логин")).toBeInTheDocument();
+  expect(screen.getByLabelText("Пароль")).toBeInTheDocument();
+});
+
 it("the ТСД address of the whole app: PIN sign-in, then the ТСД screen", async () => {
   window.history.replaceState({}, "", "/?section=tsd");
   let signedIn = false;

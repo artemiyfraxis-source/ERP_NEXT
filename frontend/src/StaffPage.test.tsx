@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StaffPage } from "./StaffPage";
 import type { StaffDirectory } from "./api";
+import { formatServerClock, formatServerMoment } from "./serverTime";
 
 const BLANK = { personnel_number: "", job_title: "", qualification: "", job_since: null, manager_id: null };
 const NO_FLAGS = { shop_worker: false, site_master: false };
@@ -156,7 +157,7 @@ it("sets a new PIN from the employee form (portalStaffSave pin)", async () => {
   await waitFor(() => expect(updates).toEqual([
     { name: "Закупкин", department: "Снабжение", access_level: "tech_lead", site: "ЦАР", active: true, password: null, pin: "7654321", ...BLANK },
   ]));
-  expect(await screen.findByText("Сохранено: Закупкин, PIN назначен")).toBeInTheDocument();
+  expect(await screen.findByText("Сохранено: Закупкин, PIN назначен, прежние входы закрыты")).toBeInTheDocument();
 });
 
 it("«Разрешительный ПИН» in the form: only set / not set with the date, and the administrator only resets it", async () => {
@@ -551,7 +552,7 @@ it("shows the PIN state and a sign-in lock, and the administrator lifts the lock
   const buyerRow = within(list).getByText("Закупкин").closest("tr") as HTMLElement;
   expect(within(buyerRow).getByText("не задан")).toBeInTheDocument();
   const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  expect(within(list).getAllByText(`заблокирован до ${time}`).length).toBeGreaterThan(0);
+  expect(within(buyerRow).getByText(`до ${time}`).closest(".status-chip")).toHaveTextContent(`закрытдо ${time}`);
   // An unlocked employee has no such item.
   fireEvent.click(screen.getByRole("button", { name: "Действия: Админов" }));
   expect(screen.queryByRole("menuitem", { name: "Снять блокировку входа" })).toBeNull();
@@ -560,7 +561,75 @@ it("shows the PIN state and a sign-in lock, and the administrator lifts the lock
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Снять блокировку входа сотрудника Закупкин?"));
   expect(await screen.findByText("Блокировка входа снята: Закупкин")).toBeInTheDocument();
   expect(released).toEqual(["/api/auth/staff/u2/login-lock/release"]);
-  expect(within(list).queryByText(/заблокирован до/)).toBeNull();
+  expect(within(buyerRow).getByText("активен")).toBeInTheDocument();
+});
+
+it("tells a sign-in closed for new devices from a locked one, and dates a lock that lasts till tomorrow", async () => {
+  const soon = new Date(Date.now() + 4 * 60_000).toISOString();
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+  const locked: StaffDirectory = { ...DIRECTORY, users: [
+    { ...DIRECTORY.users[0], pin_sign_in: false, login_locked_until: soon, login_locks: [{ what: "пароль", until: soon, new_devices: false }] },
+    { ...DIRECTORY.users[1], pin_sign_in: true, login_locked_until: tomorrow, login_locks: [
+      { what: "пароль", until: soon, new_devices: true }, { what: "PIN", until: tomorrow, new_devices: true },
+    ] },
+  ] };
+  serve(locked, (path) => path === "/api/auth/staff/u2/login-lock/release" ? json({ released: 2 }) : undefined);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<StaffPage />);
+  const list = await screen.findByRole("region", { name: "Сотрудники" });
+  const clock = (iso: string) => formatServerClock(iso);
+  const boss = within(within(list).getByText("Админов").closest("tr") as HTMLElement);
+  expect(boss.getByText(`до ${clock(soon)}`).closest(".status-chip")).toHaveAttribute("data-tone", "danger");
+  const pin = boss.getByText("не нужен"); // a PIN does not sign an administrator in
+  expect(pin).toHaveAttribute("data-tone", "neutral");
+  expect(pin).toHaveAttribute("title", "Администраторы входят только по логину и паролю");
+  const buyer = within(within(list).getByText("Закупкин").closest("tr") as HTMLElement);
+  const chip = buyer.getByText(`для новых до ${formatServerMoment(tomorrow)}`).closest(".status-chip");
+  expect(chip).toHaveAttribute("data-tone", "warning");
+  const what = `PIN — до ${formatServerMoment(tomorrow)} (на новых устройствах); пароль — до ${clock(soon)} (на новых устройствах)`;
+  expect(chip).toHaveAttribute("title", expect.stringContaining(what));
+  await rowAction("Снять блокировку входа", "Закупкин");
+  expect(confirm).toHaveBeenCalledWith(`Снять блокировку входа сотрудника Закупкин? Закрыто после неверных попыток: ${what}.`);
+  expect(await buyer.findByText("активен")).toBeInTheDocument();
+});
+
+it("in «Режим админа» the password and PIN of a superadministrator are closed", async () => {
+  serve(DIRECTORY);
+  render(<StaffPage />);
+  await rowAction("Править", "Админов");
+  expect(screen.getByLabelText("Новый пароль")).toBeDisabled();
+  expect(screen.getByLabelText("Новый PIN")).toBeDisabled();
+  // The field itself says why: a tooltip is not there on a touch screen.
+  expect(screen.getByLabelText("Новый пароль")).toHaveAttribute("placeholder", "меняет только суперадминистратор");
+  expect(screen.getByLabelText("Новый PIN")).toHaveAttribute("placeholder", "меняет только суперадминистратор");
+  cleanup();
+  vi.restoreAllMocks();
+  serve(DIRECTORY, () => undefined, ME_SUPERADMIN);
+  render(<StaffPage />);
+  await rowAction("Править", "Админов");
+  await waitFor(() => expect(screen.getByLabelText("Новый пароль")).toBeEnabled());
+  expect(screen.getByLabelText("Новый PIN")).toBeEnabled();
+});
+
+it("a superadministrator is created without a PIN: the banner and the copy name only the password", async () => {
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => { copied.push(text); } } });
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") {
+      return json({ user: { ...DIRECTORY.users[0], id: "u3", login: "direktorov", name: "Директоров", pin_set: false, pin_sign_in: false }, pin: "", generated_password: "Qx7mK2pLw9Zt" }, 201);
+    }
+  }, ME_SUPERADMIN);
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Сотрудник" }));
+  fireEvent.change(screen.getByLabelText("ФИО"), { target: { value: "Директоров" } });
+  expect(screen.getByLabelText("PIN")).toHaveAttribute("placeholder", "6–8 цифр, пусто — сгенерируем и покажем");
+  fireEvent.change(screen.getByLabelText("Уровень доступа"), { target: { value: "superadmin" } });
+  expect(screen.getByLabelText("PIN")).toHaveAttribute("placeholder", "не нужен: вход только по паролю");
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+  expect(await screen.findByText("Сотрудник Директоров заведён, вход — direktorov, пароль — Qx7mK2pLw9Zt (запишите, больше не покажем)")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Скопировать" }));
+  await waitFor(() => expect(copied).toEqual(["Логин: direktorov\nПароль: Qx7mK2pLw9Zt"]));
+  vi.unstubAllGlobals();
 });
 
 it("offers «Снять все блокировки входа» while devices are locked", async () => {

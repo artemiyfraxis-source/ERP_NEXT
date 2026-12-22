@@ -68,13 +68,6 @@ export interface PersonOption {
   department: string;
 }
 
-/** portalRevealPin_: the new PIN of a newcomer, shown once. */
-export interface PinReveal {
-  reveal: true;
-  name: string;
-  pin: string;
-}
-
 export interface RequestSchema {
   required: string[];
   purposes: string[];
@@ -3644,9 +3637,8 @@ export const identityApi = {
   loginStaff: () => api<{ staff: LoginStaff[] }>("/api/auth/login-staff"),
   /** Active employees with departments for pickers of signed-in screens. */
   people: () => api<{ staff: PersonOption[] }>("/api/auth/people"),
-  /** An empty PIN asks for «узнать PIN» (first sign-in); the answer is then a PinReveal, not a session. */
   pinLogin: (who: string, pin: string) =>
-    announced(api<Principal | PinReveal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true })),
+    announced(api<Principal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true })),
   adminMode: (on: boolean) =>
     announced(api<Principal>("/api/auth/admin-mode", { method: "POST", body: JSON.stringify({ on }), safe: true })),
   logout: () => announced(api<void>("/api/auth/logout", { method: "POST", safe: true })),
@@ -3740,11 +3732,15 @@ export interface Employee extends PersonnelFields {
   site_master: boolean;
   /** portalStaffGet `pinSet`: a PIN is assigned (the PIN itself never comes back). */
   pin_set?: boolean;
+  /** false — вход только по логину и паролю (администраторы): PIN этой учётке ERP не открывает. */
+  pin_sign_in?: boolean;
   /** «Разрешительный ПИН»: задан ли и когда; задаёт сам сотрудник, администратор только сбрасывает. */
   approval_pin_set?: boolean;
   approval_pin_set_at?: string | null;
-  /** Вход закрыт после 10 неверных попыток — до этого момента (ISO, UTC); null — не заблокирован. */
+  /** Вход закрыт после неверных попыток — до этого момента (ISO, UTC); null — не заблокирован. */
   login_locked_until?: string | null;
+  /** Что именно закрыто («PIN», «пароль», …) и до какого момента; `new_devices` — только там, где ещё никто не входил. */
+  login_locks?: Array<{ what: string; until: string; new_devices: boolean }>;
 }
 
 /** Уровень доступа; `full` — суперадминистратор и администратор: всегда полный доступ, матрица их не меняет. */

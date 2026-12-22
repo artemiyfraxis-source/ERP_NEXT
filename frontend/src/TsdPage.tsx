@@ -437,12 +437,13 @@ export function TsdEntry({ onLogin }: { onLogin: (principal: Principal) => void 
   }, []);
   if (mode === "checking") return <div className="screen-center muted">Загружаем ERP…</div>;
   if (mode === "password") return <LoginPage onLogin={onLogin} />;
-  return <TsdLogin onLogin={onLogin} onPassword={() => setMode("password")} />;
+  return <TsdLogin onLogin={onLogin} />;
 }
 
-export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }: {
+/** PIN of an employee, or the login and password: administrators have no PIN sign-in, so both are here wherever the ТСД
+ *  asks who it is — on opening and over the screen when the session has ended. */
+export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
   onLogin: (principal: Principal) => void;
-  onPassword?: () => void;
   title?: string;
 }) {
   const [staff, setStaff] = useState<LoginStaff[] | null>(null);
@@ -451,7 +452,7 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [revealed, setRevealed] = useState("");
+  const [byPassword, setByPassword] = useState(false);
   const pinField = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -481,7 +482,6 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
     setPerson(next);
     setPin("");
     setError("");
-    setRevealed("");
   }
 
   async function submit(event: FormEvent) {
@@ -491,12 +491,6 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
     setError("");
     try {
       const answer = await identityApi.pinLogin(person.id, pin);
-      if ("reveal" in answer) {
-        // First sign-in with the «узнать PIN» mode on: shown once, put into the field.
-        setRevealed(answer.pin);
-        setPin(answer.pin);
-        return;
-      }
       remember(person);
       onLogin(answer);
     } catch (reason) {
@@ -507,10 +501,11 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
     }
   }
 
+  if (byPassword) return <LoginPage onLogin={onLogin} />;
   return <main className="tsd-gate">
     <form className="tsd-gate-card" onSubmit={(event) => void submit(event)}>
       <h1>{title}</h1>
-      <p className="muted">Вход по PIN сотрудника. PIN выдаёт администратор: «Сотрудники» → PIN.</p>
+      <p className="muted">Вход по PIN сотрудника. PIN выдаёт администратор: «Сотрудники» → PIN. Сами администраторы входят по логину и паролю.</p>
       {!person ? <>
         <input
           className="tsd-field"
@@ -545,11 +540,10 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
           value={pin}
           onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
         />
-        {revealed && <div className="tsd-ok" role="status">Ваш PIN: <b className="mono">{revealed}</b> — запишите его, он больше не покажется.</div>}
         <button type="submit" className="tsd-btn tsd-go" disabled={busy || pin.length < 6}>{busy ? "Проверяю…" : "Войти"}</button>
       </>}
       {error && <div className="tsd-error" role="alert">{error}</div>}
-      {onPassword && <button type="button" className="tsd-help-link" onClick={onPassword}>Войти по логину и паролю</button>}
+      <button type="button" className="tsd-help-link" onClick={() => setByPassword(true)}>Войти по логину и паролю</button>
     </form>
   </main>;
 }
