@@ -1,5 +1,5 @@
 """«Исправить позицию» на PostgreSQL: тот же случай 22.12.2026 с ключами, которые проверяются при COMMIT (как на сервере),
-и две сессии сразу — два исправления одного акта, исправление против отката отгрузки и против правки коробов; миграция
+и две сессии сразу — два исправления одного акта, исправление против отката отгрузки (кто первый — в обе стороны) и против правки коробов; миграция
 0272 вверх и вниз. Своя схема в loopback-базе erp_stock_test (CI, migrations-pg); без ERP_TEST_POSTGRES_URL пропускается."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
@@ -27,7 +28,7 @@ from app.modules.shipping.application import (
 )
 from app.modules.shipping.domain import ShipmentStatus, ShippingValidationError
 from app.modules.shipping.infrastructure import (
-    FinishedGoodMoveRow, FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow,
+    FinishedGoodMoveRow, FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.shared.persistence import create_schema
 from app.workflows import goods_item_correction
@@ -157,18 +158,103 @@ def test_one_click_sent_twice_is_one_correction(case):
     _consistent(shop)
 
 
+def _after_another(first, second, reached: threading.Event, release: threading.Event) -> list[object]:
+    """Первое действие держит свою транзакцию (`reached`), второе начинается и ждёт его замок, затем первое записывает:
+    результат или исключение каждого — кто первый, решает тест, а не случай."""
+    results: list[object] = [None, None]
+
+    def go(index, action):
+        try:
+            results[index] = action()
+        except Exception as error:  # noqa: BLE001 — исход проверяет тест
+            results[index] = error
+
+    one, two = (threading.Thread(target=go, args=(index, action)) for index, action in enumerate((first, second)))
+    one.start()
+    assert reached.wait(20)
+    two.start()
+    two.join(1.5)
+    assert two.is_alive(), results  # ждёт, а не пишет поверх
+    release.set()
+    one.join(60), two.join(60)
+    assert not one.is_alive() and not two.is_alive()
+    return results
+
+
+def _corrected(shop, shipment_id, status: ShipmentStatus) -> None:
+    """Исправление записано один раз; уехало ли — по статусу отправки."""
+    gone = status is ShipmentStatus.CLOSED
+    assert shop.shipment(shipment_id).status is status
+    assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((60, 60, 60 if gone else 0), (2, 2, 2 if gone else 0))
+    assert {item: line[:2] for item, line in shop.lines(shipment_id, "КБ5", "КБ7").items()} == {"КБ5": (60, 60), "КБ7": (2, 2)}
+    assert [shop.boxes(shipment_id)[place].get("КБ5") for place in (5, 6, 7, 8)] == [15, 15, 14, 14]
+    with shop.sessions() as session:
+        assert len(session.scalars(select(FinishedGoodsItemCorrectionRow)).all()) == 1
+    _consistent(shop)
+
+
+def test_a_correction_first_refuses_the_shipping_rollback_that_waited(case, monkeypatch):
+    """Исправление уже держит КБ и отправку, откат «Отгружено» начат по прежней версии: ждёт и получает отказ. Записано
+    только исправление, отправка осталась закрытой."""
+    shop, shipment = case.shop, case.shipment
+    reached, release = threading.Event(), threading.Event()
+    real = goods_item_correction.discrepancies
+
+    def held(*args):
+        if not reached.is_set():
+            reached.set()
+            release.wait(20)
+        return real(*args)
+
+    monkeypatch.setattr(goods_item_correction, "discrepancies", held)
+    fix = shop.command(case.wrong, "КБ5", 58, key="fix")
+    back = RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "не уехала", True)
+    done, refused = _after_another(lambda: correct(fix, shop.sessions, apply=True), lambda: rollback_shipped(back, shop.factory()),
+                                   reached, release)
+    assert type(done).__name__ == "CorrectionResult" and isinstance(refused, (ConcurrentShippingUpdate, StaleDataError)), (done, refused)
+    _corrected(shop, shipment.id, ShipmentStatus.CLOSED)
+
+
+def test_a_shipping_rollback_first_is_what_the_correction_then_sees(case):
+    """Откат «Отгружено» первый: исправление ждёт его строки КБ, перечитывает отправку — она уже «Упакована» — и исправляет
+    её такой. Записано и то и другое."""
+    shop, shipment = case.shop, case.shipment
+    reached, release = threading.Event(), threading.Event()
+
+    class Held(SqlAlchemyShippingUnitOfWork):
+        def commit(self):
+            self.session.flush()
+            reached.set()
+            release.wait(20)
+            super().commit()
+
+    fix = shop.command(case.wrong, "КБ5", 58, key="fix")
+    back = RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "не уехала", True)
+    rolled, done = _after_another(lambda: rollback_shipped(back, Held(shop.sessions)), lambda: correct(fix, shop.sessions, apply=True),
+                                  reached, release)
+    assert rolled.status is ShipmentStatus.PACKED and type(done).__name__ == "CorrectionResult", (rolled, done)
+    assert [change.before.status for change in done.shipments] == [ShipmentStatus.PACKED]
+    _corrected(shop, shipment.id, ShipmentStatus.PACKED)
+
+
 def test_a_correction_and_a_shipping_rollback_at_once_never_mix(case):
-    """Откат «Отгружено» берёт только версию отправки, без замка проекта: кто второй — видит уже изменённое или отказ."""
+    """Оба сразу, порядок — как выйдет: исходов ровно столько, сколько здесь перечислено, и каждый — целый. Взаимную
+    блокировку PostgreSQL снимает сам (40P01): одна сторона получает её как «повторите», вторая записана."""
     shop, shipment = case.shop, case.shipment
     fix = shop.command(case.wrong, "КБ5", 58, key="fix")
     back = RollbackShippedCommand(shipment.id, shipment.version, HEAD, shop.tick(), "не уехала", True)
-    results = _together(lambda: correct(fix, shop.sessions, apply=True), lambda: rollback_shipped(back, shop.factory()))
-    assert any(not isinstance(item, Exception) for item in results), results
-    gone = shop.shipment(shipment.id).status is ShipmentStatus.CLOSED
-    fixed = not isinstance(results[0], Exception)
-    left = 58 if fixed else 0
-    assert shop.counters("КБ5") == (2 + left, 2 + left, 2 + left if gone else 0)
-    assert shop.counters("КБ7") == (60 - left, 60 - left, 60 - left if gone else 0)
+    fixed, rolled = _together(lambda: correct(fix, shop.sessions, apply=True), lambda: rollback_shipped(back, shop.factory()))
+    deadlock = [item for item in (fixed, rolled) if isinstance(item, OperationalError)]
+    assert all(item.orig.sqlstate == "40P01" for item in deadlock) and len(deadlock) <= 1, (fixed, rolled)
+    if not isinstance(fixed, Exception):
+        assert not isinstance(rolled, Exception) or isinstance(rolled, (ConcurrentShippingUpdate, StaleDataError, OperationalError)), rolled
+        _corrected(shop, shipment.id, ShipmentStatus.CLOSED if isinstance(rolled, Exception) else ShipmentStatus.PACKED)
+        return
+    # Исправление отступает только перед взаимной блокировкой: откат записан один, исправления нет совсем.
+    assert deadlock == [fixed] and rolled.status is ShipmentStatus.PACKED, (fixed, rolled)
+    assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((2, 2, 0), (60, 60, 0))
+    with shop.sessions() as session:
+        assert session.scalars(select(FinishedGoodsItemCorrectionRow)).all() == []
     _consistent(shop)
 
 

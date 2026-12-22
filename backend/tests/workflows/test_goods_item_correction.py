@@ -5,18 +5,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, delete, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.main  # noqa: F401 — вся схема
-from app.db_integrity import goods_lines, goods_report
+from app.db_integrity import _rolled_back, goods_lines, goods_report
+from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
     ProductionArchiveItemRow, ProductionFinishedGoodsReceiptRow, ProductionSerialRow,
 )
@@ -24,7 +25,7 @@ from app.modules.shipping.application import (
     GOODS_SHIPPED_OUT_TOPIC, RollbackAcceptanceCommand, RollbackShippedCommand, ShipmentCommand, ShippingConflict, cancel_shipment,
     rollback_acceptance, rollback_shipped,
 )
-from app.modules.shipping.domain import MoveKind, ShipmentStatus
+from app.modules.shipping.domain import AcceptanceAct, MoveKind, ShipmentStatus, roll_back_acts
 from app.modules.shipping.infrastructure import (
     FinishedGoodMoveRow, FinishedGoodRow, FinishedGoodsItemCorrectionRow, FinishedGoodsItemCorrectionShipmentRow,
     PackPermissionRow, ShipmentLineRow,
@@ -36,6 +37,7 @@ from app.workflows.finished_goods_label import act_label_data
 from app.workflows.goods_item_correction import (
     CorrectionConflict, CorrectionRefused, CorrectionStale, Share, window,
 )
+from app.workflows.shipped_tasks import backfill
 from tests.workflows.item_correction_case import HEAD, PROJECT, REASON, STOREKEEPER, Shop, real_case
 
 
@@ -76,6 +78,27 @@ def _events(sessions, *kinds: str) -> list[tuple[str, object, dict]]:
     with sessions() as session:
         return [(row.event_type, row.aggregate_id, row.details) for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.event_type.in_(kinds)).order_by(AuditEventRow.occurred_at, AuditEventRow.event_type))]
+
+
+def _roll_back(shop, grn: str) -> int:
+    return int(rollback_acceptance(RollbackAcceptanceCommand(
+        grn=grn, reason="лишнее", allowed=True, idempotency_key=f"back-{grn}", actor=HEAD, now=shop.tick()), shop.factory()).quantity)
+
+
+def _shipped_out_messages(shop, item: str) -> list[dict]:
+    with shop.sessions() as session:
+        return [row.payload for row in session.scalars(select(OutboxMessageRow).where(
+            OutboxMessageRow.topic == GOODS_SHIPPED_OUT_TOPIC).order_by(OutboxMessageRow.created_at)) if row.payload["item_index"] == item]
+
+
+def _archive(shop, item: str, count: int) -> None:
+    """Архивные заводские номера на изделия КБ (отгружены раньше, чем в ERP появились номера)."""
+    good = shop.get(item)
+    with shop.sessions.begin() as session:
+        session.add_all([ProductionArchiveItemRow(
+            id=uuid4(), finished_good_id=good.id, project=PROJECT, item_index=item, product_designation=item, item_serial=serial,
+            factory_number=f"FRX.{PROJECT}.{item}.{serial}", status="Отгружено", reason="Отгружено до заводских номеров",
+            created_at=shop.clock) for serial in range(1, count + 1)])
 
 
 # ── Тот самый случай ────────────────────────────────────────────────────────────────────────────────────────────
@@ -183,6 +206,22 @@ def test_undo_returns_every_row_exactly_and_only_once(case):
     assert _everything(shop.sessions) == everything
 
 
+def test_a_repeated_undo_answers_with_the_undo_itself(case):
+    """Повтор той же отмены ничего не пишет и показывает отмену — с исправленного на прежнее, а не само исправление."""
+    shop = case.shop
+    done = shop.correct(case.wrong, "КБ5", 58)
+    first = shop.undo(done)
+    everything = _everything(shop.sessions)
+    again = shop.undo(done)
+    assert (again.replayed, again.undo, again.undone, again.reason) == (True, True, True, first.reason)
+    for kb in ("source", "target"):
+        shown, wanted = getattr(again, kb), getattr(first, kb)
+        assert [(int(good.accepted), int(good.shipped), int(good.sent)) for good in (shown.before, shown.after)] == [
+            (int(good.accepted), int(good.shipped), int(good.sent)) for good in (wanted.before, wanted.after)]
+    assert int(again.source.before.accepted) == 2 and int(again.source.after.accepted) == 60
+    assert _everything(shop.sessions) == everything
+
+
 def test_apply_undo_apply_ends_in_the_wanted_state(case):
     """Порядок репетиции на копии базы: проверка → запись → отмена → запись."""
     shop = case.shop
@@ -247,6 +286,26 @@ def test_the_date_a_kb_left_the_plant_stays_the_shipments_date(case):
         after = _goods_by_kb(session)
     for key, entry in shipped.items():
         assert after[key]["shipped"] == entry["shipped"], key
+
+
+def test_a_kb_that_never_shipped_itself_takes_the_date_and_the_moment_of_the_shipment(case):
+    """Верная КБ в этой отправке не уезжала ни разу: дата отгрузки в реестре и закрытие её заданий — по отправке, не по
+    дню исправления, и тогда, когда сообщение очереди потерялось (`shipped_tasks --apply`)."""
+    from app.workflows.production_registry_api import _goods_by_kb
+
+    shop = case.shop
+    shop.register("КБ20", 58)
+    job = shop.launch("КБ20", "ПЗ-0120", 58)
+    shop.clock += timedelta(days=5)
+    shop.correct(case.wrong, "КБ20", 58)
+    with shop.sessions() as session:
+        left = {entry["row"].item_index: entry["shipped"] for entry in _goods_by_kb(session).values()}
+    assert left["КБ20"] == left["КБ1"] and left["КБ20"].date() == case.shipment.shipped_at
+    with shop.sessions.begin() as session:
+        session.execute(delete(OutboxMessageRow).where(OutboxMessageRow.topic == GOODS_SHIPPED_OUT_TOPIC))
+    [row] = [row for row in backfill(shop.production, shop.tick(), apply=True) if row.number == "ПЗ-0120"]
+    assert (row.closes, row.at, row.shipment, row.by) == (True, left["КБ20"], case.shipment.number, HEAD.name)
+    assert shop.task(job).status is ProductionStatus.DONE
 
 
 # ── Сколько и где ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -355,12 +414,47 @@ def test_an_open_shipment_can_be_shipped_or_cancelled_after_the_correction(shop)
     shop.correct(act.grn, "КБ5", 58)
     assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((60, 60, 0), (2, 2, 0), {"КБ5": 60, "КБ7": 2})
     # Отмена отправки отдаёт поднятые ею лимиты — уже по верным КБ.
-    current = shop.shipment(shipment.id)
-    cancel_shipment(ShipmentCommand(current.id, current.version, STOREKEEPER, shop.tick()), shop.factory())
+    shop.cancel(shipment)
     assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((60, 0, 0), (2, 0, 0), {"КБ5": 0, "КБ7": 0})
     again = shop.pack(("КБ5", 60), ("КБ7", 2))
     assert shop.ship(again).status is ShipmentStatus.CLOSED
     assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((60, 60, 60), (2, 2, 2)) and shop.broken() == {}
+
+
+def test_cancelling_after_an_undo_returns_each_limit_to_its_own_kb(shop):
+    """Поднятое отправкой при отмене исправления переходит обратно: отмена отправки отдаёт его той КБ, чьё оно было."""
+    shop.accept(("КБ5", 2), ("КБ7", 58))
+    shipment = shop.pack(("КБ5", 2), ("КБ7", 58))
+    shop.undo(shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58))
+    assert shop.limits() == {"КБ5": 2, "КБ7": 58}
+    shop.cancel(shipment)
+    assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((2, 0, 0), (58, 0, 0), {"КБ5": 0, "КБ7": 0})
+    assert shop.broken() == {}
+
+
+def test_a_permission_given_by_a_person_outlives_the_cancelled_shipment(shop):
+    """Упаковать 60 КБ7 разрешил человек, отправка лимита не поднимала. Штуки оказались КБ5 — разрешение перешло с ними, и
+    отмена отправки его не отбирает: их можно упаковать снова."""
+    shop.accept(("КБ5", 2), ("КБ7", 60))
+    shop.allow({"КБ5": 2, "КБ7": 60})
+    shipment = shop.pack(("КБ5", 2), ("КБ7", 60))
+    shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    assert shop.limits() == {"КБ5": 60, "КБ7": 2}
+    shop.cancel(shipment)
+    assert (shop.counters("КБ5"), shop.counters("КБ7"), shop.limits()) == ((60, 0, 0), (2, 0, 0), {"КБ5": 60, "КБ7": 2})
+
+
+def test_a_limit_the_correction_itself_raised_goes_with_the_shipment(shop):
+    """У прежней КБ строки лимита нет (упаковано до лимитов): верной его подняло исправление под эту отправку — отмена
+    отправки его и отдаёт."""
+    shop.accept(("КБ5", 2), ("КБ7", 60))
+    shipment = shop.pack(("КБ5", 2), ("КБ7", 60))
+    with shop.sessions.begin() as session:
+        session.execute(delete(PackPermissionRow).where(PackPermissionRow.item_index == "КБ7"))
+    shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 58)
+    assert shop.limits() == {"КБ5": 60}
+    shop.cancel(shipment)
+    assert (shop.counters("КБ5"), shop.limits()) == ((60, 0, 0), {"КБ5": 0})
 
 
 def test_pieces_in_two_shipments_and_on_the_shelf_move_together(shop):
@@ -387,47 +481,89 @@ def test_an_older_receipt_is_corrected_while_newer_ones_stay(shop):
     done = shop.correct(first.grn, "КБ5", 20)
     assert [(act.grn, int(act.net)) for act in shop.acts("КБ7")] == [(first.grn, 0), (second.grn, 30)]
     assert shop.get("КБ7").received_at == second.received_at
-    rolled = rollback_acceptance(RollbackAcceptanceCommand(
-        grn=second.grn, reason="лишнее", allowed=True, idempotency_key="r", actor=HEAD, now=shop.tick()), shop.factory())
-    assert int(rolled.quantity) == 30 and [int(act.net) for act in shop.acts("КБ7")] == [0, 0] and shop.broken() == {}
+    assert _roll_back(shop, second.grn) == 30 and [int(act.net) for act in shop.acts("КБ7")] == [0, 0] and shop.broken() == {}
     shop.undo(done)
     assert [int(act.net) for act in shop.acts("КБ7")] == [20, 0] and shop.broken() == {}
+
+
+def test_a_rollback_after_the_newest_receipt_was_corrected_takes_the_older_one(shop):
+    """Исправлен самый новый акт: в нём штук уже нет, и откат приёмки снимает с предыдущего — не уводит новый в минус."""
+    shop.accept(("КБ7", 20)), shop.tick(days=1), shop.accept(("КБ7", 30))
+    first, second = shop.acts("КБ7")
+    shop.correct(second.grn, "КБ5", 30)
+    assert _roll_back(shop, first.grn) == 20
+    assert [(int(act.net), int(act.rolled_back), int(act.reassigned)) for act in shop.acts("КБ7")] == [(0, 20, 0), (0, 0, 30)]
+    assert [int(act.net) for act in shop.acts("КБ5")] == [30] and shop.broken() == {}
+
+
+def test_both_copies_of_the_rollback_rule_agree(shop):
+    """Правило «откат снимает с самого нового акта» живёт дважды: в домене и в `db_integrity` (он не тянет код приложения)."""
+    day = datetime(2026, 12, 1, 9)
+    good, older, newer = uuid4(), uuid4(), uuid4()
+    stored = [(older, day, Decimal(20)), (newer, day + timedelta(days=1), Decimal(30))]
+    acts = tuple(AcceptanceAct(id=act, finished_good_id=good, move_id=uuid4(), grn=str(quantity), quantity=quantity, received_at=when.date(),
+                               location="", actor="Кладовщик", created_at=when) for act, when, quantity in stored)
+    for rollbacks, corrected, wanted in (
+        ([(day + timedelta(days=3), Decimal(20))], [(day + timedelta(days=2), newer, Decimal(30))], [20, 30]),
+        ([(day + timedelta(days=3), Decimal(20))], [], [0, 20]),
+        ([(day + timedelta(days=3), Decimal(20))], [(day + timedelta(days=4), newer, Decimal(10))], [0, 30]),
+        ([(day + timedelta(days=5), Decimal(35))],
+         [(day + timedelta(days=2), newer, Decimal(30)), (day + timedelta(days=4), newer, Decimal(-30))], [5, 30]),
+    ):
+        copy = _rolled_back(stored, rollbacks, corrected)
+        rule = roll_back_acts(acts, tuple(rollbacks), tuple(corrected))
+        assert [int(copy[older]), int(copy[newer])] == [int(act.rolled_back + act.reassigned) for act in rule] == wanted
 
 
 # ── Задания цеха и очередь ──────────────────────────────────────────────────────────────────────────────────────
 
 
 def test_a_kb_that_left_whole_closes_its_running_tasks_and_the_preview_says_so(case):
-    from app.modules.production.domain import ProductionOperation, ProductionStatus, ProductionTask
-    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
-    from app.workflows.shipped_tasks import dispatch_next_goods_shipped_out
-
     shop = case.shop
-    task = ProductionTask.create(
-        number="ПЗ-0101", source_idempotency_key="t", source_fingerprint="t", project=PROJECT, item="КБ5", name="Жгут", quantity=60,
-        fulfillment_request_id=None, deadline=None, launched_by="Мастер", created_at=shop.clock - timedelta(days=9), operations=(
-            ProductionOperation(id=uuid4(), position=1, code="OP-01", stage="Сборка", description="", seconds_per_unit=Decimal(60),
-                                setup_seconds=Decimal(0), norm_seconds=60),))
-    units = lambda: SqlAlchemyProductionUnitOfWork(shop.sessions)  # noqa: E731
-    with units() as uow:
-        uow.production.add(task)
-        uow.commit()
+    task = shop.launch("КБ5", "ПЗ-0101")
     shown = shop.correct(case.wrong, "КБ5", 58, apply=False)
     assert "КБ5 уехала целиком — закроет задания цеха по КБ5: 1 (ПЗ-0101); отмена исправления их не откроет" in shown.warnings
     done = shop.correct(case.wrong, "КБ5", 58)
-    with shop.sessions() as session:
-        [message] = [row for row in session.scalars(select(OutboxMessageRow).where(OutboxMessageRow.topic == GOODS_SHIPPED_OUT_TOPIC))
-                     if row.payload["item_index"] == "КБ5"]
-    assert message.payload["shipment_id"] == str(case.shipment.id)
-    assert message.payload["shipped_at"].startswith(case.shipment.shipped_at.isoformat())  # дата отгрузки, не исправления
-    while dispatch_next_goods_shipped_out(shop.tick(), units):
-        pass
-    with units() as uow:
-        assert uow.production.get(task.id).status is ProductionStatus.DONE
+    [message], [gone] = _shipped_out_messages(shop, "КБ5"), _shipped_out_messages(shop, "КБ7")
+    assert message["shipment_id"] == str(case.shipment.id)
+    assert message["shipped_at"] == gone["shipped_at"]  # момент отгрузки этой отправки, не исправления
+    shop.work_queue()
+    assert shop.task(task).status is ProductionStatus.DONE
     back = shop.undo(done)
-    assert "Задания цеха по КБ5, закрытые отгрузкой, отмена не открывает: ПЗ-0101" in back.warnings
-    with units() as uow:
-        assert uow.production.get(task.id).status is ProductionStatus.DONE
+    assert "Задания цеха по КБ5, закрытые отгрузкой, остаются «Выполнено»: ПЗ-0101 — проверьте, верните в работу" in back.warnings
+    shop.work_queue()
+    assert shop.task(task).status is ProductionStatus.DONE
+
+
+def test_jobs_the_wrong_shipment_closed_are_named_and_an_undo_closes_them_again(database):
+    """КБ7 от ошибочной отгрузки «уехала целиком», и её задание закрылось. Исправление его не открывает — называет номер:
+    иначе «Из производства» снова предложит принять эти 58 шт. Задание вернули в работу, а исправление отменили — КБ7 снова
+    уехала целиком, и очередь закрывает его, как при отгрузке; запущенное после отгрузки — нет."""
+    case = real_case(*database, ship=False)
+    shop = case.shop
+    old = shop.launch("КБ7", "ПЗ-0107")
+    shipment = shop.ship(case.shipment)
+    shop.work_queue()
+    assert shop.task(old).status is ProductionStatus.DONE
+    words = "Задания цеха по КБ7, закрытые отгрузкой, остаются «Выполнено»: ПЗ-0107 — проверьте, верните в работу"
+    assert words in shop.correct(case.wrong, "КБ5", 58, apply=False).warnings
+    done = shop.correct(case.wrong, "КБ5", 58)
+    assert words in done.warnings
+    shop.work_queue()
+    assert shop.task(old).status is ProductionStatus.DONE
+    # Задание никто не возвращал — закрывать отмене нечего.
+    assert not [line for line in shop.undo(done, apply=False).warnings if "снова уехала" in line]
+    shop.reopen(old)
+    fresh = shop.launch("КБ7", "ПЗ-0108", 58, days_ago=0)
+    assert "КБ7 снова уехала целиком — закроет задания цеха по КБ7: 1 (ПЗ-0107)" in shop.undo(done, apply=False).warnings
+    assert len(_shipped_out_messages(shop, "КБ7")) == 1  # проверка сообщений не оставляет
+    shop.undo(done)
+    first, second = _shipped_out_messages(shop, "КБ7")
+    # Момент — отгрузки, а не отмены: «Выполнено» встаёт той же датой и тем же временем, что в первый раз.
+    assert second["shipment_id"] == first["shipment_id"] == str(shipment.id) and second["shipped_at"] == first["shipped_at"]
+    shop.work_queue()
+    assert (shop.task(old).status, shop.task(fresh).status) == (ProductionStatus.DONE, ProductionStatus.RUNNING)
+    assert shop.task(old).finished_at.date() == shipment.shipped_at and shop.broken() == {}
 
 
 # ── Отказы ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -460,7 +596,8 @@ def _raw(shop, command, to, quantity):
 
 
 @pytest.mark.parametrize(("bound", "words"), [
-    ("box", "сдача коробки цеха"), ("serial", "с заводскими номерами КБ7 — 1"), ("archive", "архивные заводские номера выданы на 1"),
+    ("box", "сдача коробки цеха"), ("serial", "с заводскими номерами КБ7 — 1"),
+    ("archive", "на 1 шт выданы архивные заводские номера, они остаются у своей КБ — исправить нельзя"),
 ])
 def test_pieces_bound_to_their_kb_in_production_are_refused(shop, bound, words):
     """Сдача коробки, номер изделия и архивный номер привязывают штуки к КБ: одной готовой продукцией их не исправить."""
@@ -487,6 +624,23 @@ def test_pieces_bound_to_their_kb_in_production_are_refused(shop, bound, words):
     with pytest.raises(CorrectionRefused, match=words):
         shop.correct(act.grn, "КБ5", 1)
     assert words in window(act.grn, shop.sessions).blocked and _everything(shop.sessions) == everything
+
+
+def test_archive_numbers_limit_the_quantity_and_do_not_close_the_receipt(shop):
+    """Номера остаются у своей КБ, и столько же изделий должно остаться на ней принятыми; остальные штуки акта — исправить
+    можно: окно говорит, сколько и почему не все."""
+    shop.accept(("КБ7", 60))
+    [act] = shop.acts("КБ7")
+    _archive(shop, "КБ7", 2)
+    words = "КБ7: на 2 шт выданы архивные заводские номера, они остаются у своей КБ — исправить можно не больше 58 шт"
+    seen = window(act.grn, shop.sessions)
+    assert (seen.blocked, int(seen.act.net), int(seen.available), seen.available_note) == ("", 60, 58, words)
+    with pytest.raises(CorrectionRefused, match=words):
+        shop.correct(act.grn, "КБ5", 59)
+    shop.correct(act.grn, "КБ5", 58)
+    assert (shop.counters("КБ5"), shop.counters("КБ7")) == ((58, 0, 0), (2, 0, 0)) and shop.broken() == {}
+    rest = window(act.grn, shop.sessions)  # осталось ровно под номера
+    assert (int(rest.available), rest.available_note) == (0, "") and rest.blocked.endswith("исправить нельзя")
 
 
 def test_an_act_of_a_warehouse_conversion_is_refused(shop):
@@ -593,6 +747,23 @@ def test_undo_survives_an_edit_that_did_not_touch_the_pieces(shop):
     after = shop.rows()
     assert after["shipment_lines"] == before["shipment_lines"] and after["finished_goods"] == before["finished_goods"]
     assert shop.shipment(shipment.id).note == "звонить заранее" and shop.broken() == {}
+
+
+@pytest.mark.parametrize("days", [0, 2])
+def test_undo_leaves_the_right_kb_under_its_own_later_receipt(shop, days):
+    """До исправления КБ5 не принимали: её ГРН и дата — от исправления. Потом её приняли обычной приёмкой. Отмена снимает
+    только исправленное: КБ5 живёт под своей приёмкой, а не без ГРН."""
+    shop.accept(("КБ7", 10))
+    done = shop.correct(shop.acts("КБ7")[0].grn, "КБ5", 10)
+    assert shop.get("КБ5").grn == done.target_grn
+    shop.tick(days=days, minutes=1)
+    shop.accept(("КБ5", 3))
+    own = shop.acts("КБ5")[-1]
+    shop.undo(done)
+    good = shop.get("КБ5")
+    assert (int(good.accepted), good.grn, good.grn_id, good.received_at) == (3, own.grn, own.grn_id, own.received_at)
+    assert (good.quality_state, good.quality_basis) == (own.quality_state, own.quality_basis)
+    assert [int(act.net) for act in shop.acts("КБ5")] == [0, 3] and shop.broken() == {}
 
 
 def test_undo_keeps_a_limit_somebody_changed_later(shop):

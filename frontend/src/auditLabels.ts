@@ -779,15 +779,17 @@ function changeText(value: unknown, modeWords: Record<string, string> = MODE_WOR
 
 const person = (value: unknown) => shown(value);
 
-/** «Исправить позицию» (0272) фразой: «КБ7 → КБ5, 58 · короба: 5 — 15, 6 — 15 · новый ГРН: … · причина: …». */
+/** «Исправить позицию» (0272) фразой: «КБ7 → КБ5, 58 · короба: 5 — 15, 6 — 15 · новый ГРН: … · причина: …»; у отмены —
+ *  какой ГРН вернулся. */
 const ITEM_CORRECTION_EVENTS = new Set(["shipping.item_corrected", "shipping.item_correction_undone",
   "shipping.shipment_item_corrected", "shipping.shipment_item_correction_undone"]);
-function itemCorrection(details: Record<string, unknown>): string[] {
+function itemCorrection(details: Record<string, unknown>, undone: boolean): string[] {
   const pairs = (value: unknown) => Array.isArray(value) ? value.filter(Array.isArray).map(([what, quantity]) => `${shown(what)} — ${shown(quantity)}`).join(", ") : "";
   const boxes = pairs(details.boxes), shipments = pairs(details.shipments), removed = shown(details.removed_line);
   return [details.project && `проект: ${shown(details.project)}`, `${shown(details.from)} → ${shown(details.to)}, ${shown(details.quantity)}`,
     shipments && `отправки: ${shipments}`, boxes && `короба: ${boxes}`, removed && `ушла строка: ${removed}`,
-    details.to_grn && `новый ГРН: ${shown(details.to_grn)} (был ${shown(details.from_grn)})`, details.reason && `причина: ${shown(details.reason)}`]
+    details.to_grn && (undone ? `ГРН снова: ${shown(details.from_grn)} (акт ${shown(details.to_grn)} снят)`
+      : `новый ГРН: ${shown(details.to_grn)} (был ${shown(details.from_grn)})`), details.reason && `причина: ${shown(details.reason)}`]
     .filter(Boolean) as string[];
 }
 
@@ -816,7 +818,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
-  if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details);
+  if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
 }

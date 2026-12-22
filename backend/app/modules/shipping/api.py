@@ -853,9 +853,10 @@ def shipments(
             # Repository applies shipment-day ordering before the bounded journal selection.
             rows = uow.shipments.list(limit)
         notes = uow.corrections.notes_of_shipments([item.id for item in rows])
-    # `corrections` — только в списке: ответы команд отправки его не несут, экран оставляет прежнее.
-    return {"shipments": [{**_shipment_result(item), "corrections": [correction_note(note) for note in notes.get(item.id, ())]}
-                          for item in rows]}
+    # `corrections` — только в списке и только у исправленных: ответы команд отправки его не несут, экран оставляет прежнее.
+    return {"shipments": [
+        {**_shipment_result(item), **({"corrections": [correction_note(note) for note in notes[item.id]]} if item.id in notes else {})}
+        for item in rows]}
 
 
 @router.post("/shipments")

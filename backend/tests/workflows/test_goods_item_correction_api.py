@@ -9,7 +9,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
@@ -18,6 +20,7 @@ from app.modules.production.plan import PlanProjectSnapshot
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
+from app.workflows import goods_item_correction_api
 from tests.workflows.item_correction_case import HEAD, PROJECT, REASON, STOREKEEPER, real_case
 
 URL = "/api/shipping/item-corrections"
@@ -90,6 +93,7 @@ def test_window_preview_and_write_of_the_case(shown):
     client, case = shown
     seen = client.get(URL, params={"grn": f" {case.wrong} "}).json()
     assert (seen["act"]["grn"], seen["act"]["quantity"], seen["source"]["item_index"], seen["blocked"]) == (case.wrong, "58", "КБ7", "")
+    assert (seen["act"]["available"], seen["available_note"]) == ("58", "")
     assert {item["item_index"] for item in seen["targets"]} == {f"КБ{number}" for number in range(1, 17)} - {"КБ7"}
     assert [(place["title"], place["place"], place["quantity"], place["of_act"], place["status"]) for place in seen["places"]] == [
         ("PL900К.2-1", 1, "2", "58", "Закрыта"), ("PL900К.2-1", 5, "15", "58", "Закрыта"), ("PL900К.2-1", 6, "15", "58", "Закрыта"),
@@ -124,7 +128,8 @@ def test_window_preview_and_write_of_the_case(shown):
 def test_every_screen_shows_the_corrected_shipment(shown):
     client, case = shown
     before = _shipment(client, case)
-    assert before["corrections"] == []
+    assert "corrections" not in before  # не исправляли — ответ тот же, что до 0272
+    first_act = case.shop.acts("КБ7")[0].grn
     done = _apply(client, case).json()
 
     # Окно отправки и «Данные отправок» (список отправок): статус и документы те же, строки, ГРН и короба — верные.
@@ -166,8 +171,36 @@ def test_every_screen_shows_the_corrected_shipment(shown):
     intake = {row["item_index"]: row for row in client.get("/api/shipping/intake").json()["rows"]}
     assert "КБ5" not in intake
     assert (intake["КБ7"]["accepted"], intake["КБ7"]["packed"], intake["КБ7"]["sent"], intake["КБ7"]["needed"]) == ("2", "2", "2", "60")
+    [left] = intake["КБ7"]["acts"]  # исправленного целиком акта в приёмке нет, у оставшегося — всё как до 0272
+    assert left["grn"] == first_act and "corrections" not in left
     moves = client.get("/api/shipping/finished-goods/project", params={"project": PROJECT}).json()["moves"]
     assert {move["kind_label"] for move in moves if move["kind"] == "reassign"} == {"Исправление позиции"}
+
+
+def test_the_intake_shows_a_correction_on_the_shelf_at_both_receipts(shown):
+    """Штуки ещё на складе — отправки с записью нет: исправление видно у актов приёмки обеих КБ, а после отмены — у
+    прежнего."""
+    client, case = shown
+    case.shop.accept(("КБ1", 10))
+    act = case.shop.acts("КБ1")[-1].grn
+    body = {"grn": act, "to_good_id": _good_id(client, "КБ2"), "quantity": "4"}
+    preview = client.post(f"{URL}/preview", json=body).json()
+    done = client.post(URL, headers={"Idempotency-Key": "k"}, json={
+        **body, "reason": "на полке другая", "token": preview["token"], "places": preview["places"]}).json()
+    assert (preview["on_stock"], preview["shipments"]) == ("4", [])
+
+    def notes() -> dict[str, tuple[str, list]]:
+        return {row["grn"]: (row["quantity"], [(note["from"], note["to"], note["quantity"], note["undone_at"] is None)
+                                               for note in row.get("corrections", [])])
+                for item in client.get("/api/shipping/intake").json()["rows"] if item["item_index"] in ("КБ1", "КБ2")
+                for row in item["acts"]}
+
+    shown_now = notes()
+    assert shown_now[act] == ("6", [("КБ1", "КБ2", "4", True)])
+    assert shown_now[done["target_act"]["grn"]] == ("4", [("КБ1", "КБ2", "4", True)])
+    assert client.post(f"{URL}/{done['id']}/undo", json={"version": 1, "reason": "та и была"}).status_code == 200
+    after = notes()
+    assert after[act] == ("10", [("КБ1", "КБ2", "4", False)]) and done["target_act"]["grn"] not in after
 
 
 def test_a_command_response_without_corrections_does_not_carry_an_empty_list(shown):
@@ -221,6 +254,48 @@ def test_refusals_carry_words_and_the_right_status(shown):
     assert old.status_code == 409 and old.json()["code"] == "stale"
     assert client.post(URL, json={**_body(client, case), "reason": REASON, "token": "t"}).status_code == 422  # без ключа повтора
     assert case.shop.counters("КБ5") == (2, 2, 2)
+
+
+class _Refused(Exception):
+    """Отказ драйвера PostgreSQL с кодом."""
+
+    def __init__(self, sqlstate: str):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+STALE = "Данные изменились: обновите окно"
+
+
+@pytest.mark.parametrize(("failure", "words"), [
+    (IntegrityError("INSERT", {}, Exception("unique")), STALE), (StaleDataError("0 строк вместо одной"), STALE),
+    (OperationalError("UPDATE", {}, _Refused("40P01")), goods_item_correction_api.RETRY_LATER),
+    (OperationalError("UPDATE", {}, _Refused("40001")), goods_item_correction_api.RETRY_LATER),
+], ids=["unique", "version", "deadlock", "serialization"])
+def test_a_lost_race_asks_to_look_again_and_repeat(shown, monkeypatch, failure, words):
+    """Вторую из двух операций сразу база остановила сама: 409 с `code: "stale"` — окно перечитает данные и повторит."""
+    client, case = shown
+
+    def lost(*_args, **_options):
+        raise failure
+
+    body = {**_body(client, case), "reason": REASON, "token": "t"}
+    monkeypatch.setattr(goods_item_correction_api, "correct", lost)
+    monkeypatch.setattr(goods_item_correction_api, "undo", lost)
+    for answer in (client.post(f"{URL}/preview", json=_body(client, case)), client.post(URL, headers={"Idempotency-Key": "k"}, json=body),
+                   client.post(f"{URL}/{uuid4()}/undo", json={"version": 1, "reason": "r"})):
+        assert (answer.status_code, answer.json()) == (409, {"detail": words, "code": "stale"})
+
+
+def test_another_database_failure_is_not_called_a_race(shown, monkeypatch):
+    client, case = shown
+
+    def broken(*_args, **_options):
+        raise OperationalError("SELECT", {}, _Refused("57P01"))
+
+    monkeypatch.setattr(goods_item_correction_api, "correct", broken)
+    with pytest.raises(OperationalError):
+        client.post(f"{URL}/preview", json=_body(client, case))
 
 
 def test_correction_time_does_not_move_the_shipping_date(shown):

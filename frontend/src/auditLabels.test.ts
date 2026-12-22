@@ -212,6 +212,11 @@ it("reads an item correction as a sentence: which КБ, how many, where and why"
   expect(auditDetails({ ...shipment, boxes: [], removed_line: undefined, shipments: [["PL900К.2-1", "58"]], goods: ["a", "b"], on_stock: "0" }, "shipping.item_corrected"))
     .toBe("проект: 900К.2 · КБ7 → КБ5, 58 · отправки: PL900К.2-1 — 58 · новый ГРН: FRX.26.000018 (был FRX.26.000009) · причина: приняли КБ5 как КБ7");
   expect(auditModule("shipping.item_correction_undone")).toBe("Отгрузка");
+  // Отмена: какой ГРН вернулся, а не «новый ГРН» ещё раз.
+  for (const event of ["shipping.item_correction_undone", "shipping.shipment_item_correction_undone"]) {
+    expect(auditDetails({ ...shipment, boxes: [], removed_line: undefined, reason: "выбрали не ту КБ" }, event))
+      .toBe("проект: 900К.2 · КБ7 → КБ5, 58 · ГРН снова: FRX.26.000009 (акт FRX.26.000018 снят) · причина: выбрали не ту КБ");
+  }
 });
 
 it("reads the reference value correction from a maintenance script", () => {

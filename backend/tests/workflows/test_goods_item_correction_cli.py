@@ -4,16 +4,23 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 import app.main  # noqa: F401 — вся схема
+from app import db_integrity
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.shipping.infrastructure import FinishedGoodsItemCorrectionRow
+from app.modules.shipping.infrastructure import (
+    FinishedGoodRow, FinishedGoodsItemCorrectionRow, FinishedGoodsItemCorrectionShipmentRow, ShipmentLineLotRow, ShipmentLineRow,
+)
 from app.shared.persistence import create_schema
+from app.workflows import goods_item_correction_cli
 from app.workflows.goods_item_correction_cli import main
 from tests.workflows.item_correction_case import PROJECT, real_case
 
@@ -63,12 +70,13 @@ def test_dry_run_apply_undo_apply_as_the_rehearsal_runs_it(case, capsys):
         "  короб 7: КБ10 4, КБ7 14 → КБ10 4, КБ5 14", "  короб 8: КБ7 14, КБ10 6 → КБ5 14, КБ10 6",
         "Разрешено упаковать: КБ7 60 → 2; КБ5 2 → 60", "Журнал готовой продукции, ходов: 6",
         "  КБ7: Отгружено → Упаковано, 58 — КБ7 → КБ5, 58 шт: приняли КБ5 как КБ7",
-        "Журнал системы: shipping.item_corrected, shipping.shipment_item_corrected",
+        "Журнал действий: позиция исправлена; позиция исправлена в отправке",
         "  УПД — вложенный файл, не меняется: проверьте его",
     ):
         assert line in out, line
     assert "  строка КБ7: заказано 60 → 2; набрано 60 → 2; ГРН " in out and "  строка КБ5: заказано 2 → 60; набрано 2 → 60; ГРН " in out
     assert "короб 1:" not in out and "может быть другим" in out and "Сверка: " in out
+    assert "shipping." not in out  # слова, а не коды событий
 
     code, out, _ = _run(capsys, *BASE, "--apply", "--actor", ACTOR)
     assert code == 0 and out.startswith("Записано.")
@@ -106,6 +114,76 @@ def test_named_boxes(case, capsys):
     assert code == 2 and "нет штук акта" in err
 
 
+def test_a_repeated_command_with_named_boxes_says_it_is_already_done(case, capsys):
+    """После записи в этих коробах КБ7 уже нет: повтор отвечает записанным, а не «такого короба нет»."""
+    args = (*BASE, "--boxes", "5=15,6=15,7=14,8=14", "--shipment", "PL900К.2-1", "--apply", "--actor", ACTOR)
+    assert _run(capsys, *args)[0] == 0
+    after = case.shop.rows()
+    code, out, err = _run(capsys, *args)
+    assert (code, err) == (0, "") and out.startswith("Уже записано раньше — повтор ничего не изменил.")
+    assert "принято 60 → 2" in out and case.shop.rows() == after and len(_corrections(case)) == 1
+
+
+def test_undoing_another_correction_does_not_let_a_repeat_write_twice(case, capsys):
+    """Два исправления одного акта; второе отменили. Повтор первой команды — всё ещё повтор: те же 20 шт второй раз не
+    уйдут."""
+    def command(target: str, quantity: str) -> tuple[str, ...]:
+        return ("--project", PROJECT, "--from", "КБ7", "--to", target, "--quantity", quantity, "--receipt-date", "2026-12-15",
+                "--reason", "приняли не ту", "--apply", "--actor", ACTOR)
+
+    assert _run(capsys, *command("КБ5", "20"))[0] == 0 and _run(capsys, *command("КБ6", "10"))[0] == 0
+    [first, second] = _corrections(case)
+    assert _run(capsys, "--undo", str(second.id), "--reason", "не КБ6", "--apply", "--actor", ACTOR)[0] == 0
+    code, out, _ = _run(capsys, *command("КБ5", "20"))
+    assert code == 0 and out.startswith("Уже записано раньше") and str(first.id) in out
+    assert case.shop.counters("КБ5") == (22, 22, 22) and len(_corrections(case)) == 2
+    # Отменённая команда исправляет заново — новым исправлением, и её повтор снова повтор.
+    assert _run(capsys, *command("КБ6", "10"))[1].startswith("Записано.")
+    assert _run(capsys, *command("КБ6", "10"))[1].startswith("Уже записано раньше")
+    assert case.shop.counters("КБ6") == (20, 20, 20) and len(_corrections(case)) == 3 and case.shop.broken() == {}
+
+
+def test_the_integrity_command_names_every_finished_goods_finding(case, capsys, monkeypatch):
+    """`python -m app.db_integrity goods`: 0 — сходится, 1 — расхождения словами, 2 — нет базы. Каждую проверку портим
+    одной строкой мимо команд приложения."""
+    def goods() -> tuple[int, str]:
+        code = db_integrity.main(["goods", "--database-url", str(case.shop.engine.url)])
+        return code, capsys.readouterr().out
+
+    assert _run(capsys, *BASE, "--apply", "--actor", ACTOR)[0] == 0
+    code, out = goods()
+    assert code == 0 and out.startswith("Готовая продукция сходится")
+    [act] = case.shop.acts("КБ2")
+    [correction] = _corrections(case)
+    with case.shop.sessions.begin() as session:
+        session.scalar(select(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ1")).sent = Decimal(9)
+        session.scalar(select(ShipmentLineLotRow).where(ShipmentLineLotRow.act_id == act.id)).quantity = Decimal(11)
+        session.get(FinishedGoodsItemCorrectionRow, correction.id).quantity = Decimal(57)
+        session.scalar(select(ShipmentLineRow).where(ShipmentLineRow.item_index == "КБ3")).picked = Decimal(9)
+    code, out = goods()
+    assert code == 1 and out.splitlines() == [
+        f"{PROJECT} КБ3: «упаковано» 10 (из них до ERP 0), а в отправках набрано 9.",
+        f"{PROJECT} КБ1: «отгружено» 9 (из них до ERP 0), а в уехавших отправках 10.",
+        f"{PROJECT} КБ3: «отгружено» 10 (из них до ERP 0), а в уехавших отправках 9.",
+        f"{PROJECT} КБ2: из акта {act.grn} отправки взяли 11, а в нём 10.",
+        *sorted((f"{PROJECT} КБ5: по исправлениям позиции 57, а в журнале ГП 58.",
+                 f"{PROJECT} КБ7: по исправлениям позиции -57, а в журнале ГП -58."), key=lambda line: _good_id(case, line)),
+        f"{PROJECT} КБ7: исправлено 57, а по отправкам 58."]
+    counts = db_integrity.take_snapshot(case.shop.engine)["counts"]
+    assert {key: counts[key] for key in ("goods_packed_mismatch", "goods_sent_mismatch", "goods_acts_over_taken",
+                                         "item_corrections_moves_mismatch", "item_corrections_shipments_over")} == {
+        "goods_packed_mismatch": 1, "goods_sent_mismatch": 2, "goods_acts_over_taken": 1, "item_corrections_moves_mismatch": 2,
+        "item_corrections_shipments_over": 1}
+    with case.shop.sessions() as session:
+        assert session.scalar(select(FinishedGoodsItemCorrectionShipmentRow)).quantity == 58
+    monkeypatch.delenv("ERP_DATABASE_URL")
+    assert db_integrity.main(["goods"]) == 2
+
+
+def _good_id(case, line: str) -> str:
+    return str(case.shop.get(line.split()[1].rstrip(":")).id)
+
+
 @pytest.mark.parametrize(("args", "words"), [
     ((*BASE,), "Укажите одно из двух"),
     ((*BASE, "--dry-run", "--apply"), "Укажите одно из двух"),
@@ -124,6 +202,33 @@ def test_unclear_parameters_stop_before_anything(case, capsys, args, words):
     before = case.shop.rows()
     code, out, err = _run(capsys, *args)
     assert code == 2 and words in err and out == "" and case.shop.rows() == before
+
+
+class _Refused(Exception):
+    def __init__(self, sqlstate: str):
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+@pytest.mark.parametrize("failure", [
+    IntegrityError("INSERT", {}, Exception("unique")), StaleDataError("0 строк вместо одной"), OperationalError("UPDATE", {}, _Refused("40P01")),
+], ids=["unique", "version", "deadlock"])
+def test_a_lost_race_is_a_refusal_in_words_not_a_traceback(case, capsys, monkeypatch, failure):
+    def lost(*_args, **_options):
+        raise failure
+
+    monkeypatch.setattr(goods_item_correction_cli, "correct", lost)
+    code, out, err = _run(capsys, *BASE, "--apply", "--actor", ACTOR)
+    assert (code, out) == (1, "") and err.strip().endswith("Ничего не записано — повторите команду.") and "sqlalche" not in err
+
+
+def test_another_database_failure_stays_visible(case, monkeypatch):
+    def broken(*_args, **_options):
+        raise OperationalError("SELECT", {}, _Refused("57P01"))
+
+    monkeypatch.setattr(goods_item_correction_cli, "correct", broken)
+    with pytest.raises(OperationalError):
+        main([*BASE, "--dry-run"])
 
 
 def test_two_receipts_of_one_day_ask_for_the_grn(case, capsys):

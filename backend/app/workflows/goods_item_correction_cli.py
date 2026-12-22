@@ -10,7 +10,7 @@
 показывает обе КБ, строки и короба отправок до и после, лимиты, ходы журнала ГП и события — и ничего не пишет.
 Приёмку находят по `--receipt-date` или по её ГРН (`--grn`). Короба — с последнего к первому или названные:
 `--boxes 5=15,6=15,7=14,8=14` (отправка одна или `--shipment PL…`). Повтор `--apply` с теми же числами второй раз не
-пишет; после отмены та же команда исправляет заново.
+пишет; отменили именно это исправление — та же команда исправляет заново (новым актом и новым ГРН).
 
 Выход: 0 — сделано или проверка прошла, 1 — отказ словами (ничего не записано), 2 — неверные параметры."""
 
@@ -25,7 +25,9 @@ from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.shipping.application import ConcurrentShippingUpdate, ShippingConflict
@@ -33,7 +35,8 @@ from app.modules.shipping.domain import (
     GOODS_STATE_LABELS, AcceptanceAct, FinishedGood, Shipment, ShippingValidationError,
 )
 from app.modules.shipping.infrastructure import (
-    FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow, SqlAlchemyFinishedGoodsRepository,
+    SHIPMENT_CORRECTED, SHIPMENT_CORRECTION_UNDONE, FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow,
+    SqlAlchemyFinishedGoodsRepository,
 )
 from app.modules.shipping.item_correction import plain, shipment_title
 from app.shared.clock import moscow_now
@@ -41,10 +44,16 @@ from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
 
 from .goods_item_correction import (
-    CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, good_by_index, undo, window,
+    EVENT, UNDO_EVENT, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, correction_id,
+    good_by_index, lost_race, recorded, undo, window,
 )
 
 CHECKER = Actor(id=UUID(int=0), name="Проверка без записи", department="ERP")
+# События команды — словами журнала действий.
+EVENT_TITLES = {
+    EVENT: "позиция исправлена", UNDO_EVENT: "исправление позиции отменено",
+    SHIPMENT_CORRECTED: "позиция исправлена в отправке", SHIPMENT_CORRECTION_UNDONE: "исправление отменено в отправке",
+}
 
 
 class Usage(ValueError):
@@ -176,7 +185,7 @@ def report(result: CorrectionResult) -> str:
         out += ["", f"Журнал готовой продукции, ходов: {len(result.moves)}"]
         out += [f"  {move.item_index}: {GOODS_STATE_LABELS[move.from_state]} → {GOODS_STATE_LABELS[move.to_state]}, "
                 f"{plain(move.quantity)} — {move.reason}" for move in result.moves]
-        out.append("Журнал системы: " + ", ".join(result.events))
+        out.append("Журнал действий: " + "; ".join(EVENT_TITLES[event] for event in result.events))
     if result.warnings:
         out += ["", "Обратите внимание:", *(f"  {line}" for line in result.warnings)]
     if not result.replayed:
@@ -208,12 +217,17 @@ def history(session: Session, project: str) -> str:
 # ── Запуск ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def _key(session: Session, act: AcceptanceAct, target: FinishedGood, quantity: Decimal, reason: str, boxes: dict[int, Decimal]) -> str:
-    """Ключ повтора команды: та же команда второй раз — то же исправление, после его отмены — новое."""
-    undone = session.scalar(select(func.count()).select_from(FinishedGoodsItemCorrectionRow).where(
-        FinishedGoodsItemCorrectionRow.from_act_id == act.id, FinishedGoodsItemCorrectionRow.undone_at.is_not(None)))
+def _key(session: Session, act: AcceptanceAct, target: FinishedGood, quantity: Decimal, reason: str, boxes: dict[int, Decimal],
+         shipment: str) -> str:
+    """Ключ повтора команды: та же команда второй раз — то же исправление; отменили именно его — новое. Отмена другого
+    исправления этого акта ключ не меняет: повтор не исправит те же штуки второй раз."""
     places = ",".join(f"{place}={plain(amount)}" for place, amount in sorted(boxes.items()))
-    return f"cli|{act.id}|{target.id}|{plain(quantity)}|{reason}|{places}|{undone}"
+    command = f"cli|{act.id}|{target.id}|{plain(quantity)}|{reason}|{shipment.strip().casefold()}|{places}"
+    attempt = 0
+    while (row := session.get(FinishedGoodsItemCorrectionRow, correction_id(f"{command}|{attempt}"))) is not None \
+            and row.undone_at is not None:
+        attempt += 1
+    return f"{command}|{attempt}"
 
 
 def run(args: argparse.Namespace, sessions: Callable[[], Session]) -> str:
@@ -250,9 +264,13 @@ def run(args: argparse.Namespace, sessions: Callable[[], Session]) -> str:
                     raise Usage(f"{args.project}: {item} нет в готовой продукции")
             act = receipt(session, source, args.receipt_date, (args.grn or "").strip())
             quantity, boxes = _number(args.quantity), boxes_of(args.boxes or "")
-            key = _key(session, act, target, quantity, " ".join(args.reason.split()), boxes)
+            key = _key(session, act, target, quantity, " ".join(args.reason.split()), boxes, args.shipment or "")
     if args.undo:
         return report(undo(UndoCommand(UUID(args.undo), version, args.reason, actor, now), sessions, apply=args.apply))
+    # Повтор записанной команды — ответ из записи: её короба прежней КБ уже не держат, искать их нельзя.
+    done = recorded(correction_id(key), sessions) if args.apply else None
+    if done is not None:
+        return report(done)
     places = places_of(window(act.grn, sessions), boxes, args.shipment or "")
     return report(correct(CorrectCommand(
         grn=act.grn, to_good_id=target.id, quantity=quantity, reason=args.reason, actor=actor, now=now,
@@ -300,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except (ShippingValidationError, ShippingConflict, ConcurrentShippingUpdate) as error:
         print(f"Отказ: {error}. Ничего не записано.", file=sys.stderr)
+        return 1
+    except (DBAPIError, StaleDataError) as error:
+        if not lost_race(error):
+            raise
+        print("Отказ: эти КБ или отправку в тот же момент меняла другая операция. Ничего не записано — повторите команду.", file=sys.stderr)
         return 1
     finally:
         engine.dispose()

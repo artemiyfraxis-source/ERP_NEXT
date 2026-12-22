@@ -253,7 +253,11 @@ def _plan(uow) -> tuple[list[BackfillRow], dict[UUID, tuple[ProductionTask, Good
             rows.append(_with(row, reason="в журнале ГП нет отгрузки, после которой КБ уехала целиком"))
             continue
         shipment = shipments.get(move.shipment_id) if move.shipment_id else None
-        at = shipped_moment(shipment.shipped_at if shipment else None, move.occurred_at)
+        # Исправление позиции (0272) приносит КБ уже уехавшие штуки: момент — отгрузки той отправки, а не исправления.
+        recorded = move.occurred_at if move.kind is not MoveKind.REASSIGN else max(
+            (item.occurred_at for item in moves_of[project] if item.kind is MoveKind.SHIP and item.shipment_id == move.shipment_id),
+            default=move.occurred_at, key=as_utc)
+        at = shipped_moment(shipment.shipped_at if shipment else None, recorded)
         row = _with(row, at=at, by=move.actor, shipment=shipment.number if shipment else "до ERP")
         if as_utc(task.created_at) > as_utc(at):
             rows.append(_with(row, reason="задание запущено уже после отгрузки КБ"))

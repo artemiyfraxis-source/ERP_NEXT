@@ -1329,9 +1329,11 @@ class SqlAlchemyItemCorrectionRepository:
         self.session.flush()
 
     def lock_shipments(self, shipment_ids) -> None:
-        """Строки отправок под блокировкой записи до конца транзакции (по порядку id), перечитанные из базы."""
-        self.session.scalars(select(ShipmentRow).where(ShipmentRow.id.in_(list(shipment_ids))).order_by(ShipmentRow.id)
-                             .with_for_update().execution_options(populate_existing=True)).all()
+        """Строки отправок под блокировкой записи до конца транзакции (по порядку id), перечитанные из базы. До замка
+        отправку читали, только чтобы узнать, что запирать: сверяется версия, прочитанная под замком, — по ней и решают."""
+        for row in self.session.scalars(select(ShipmentRow).where(ShipmentRow.id.in_(list(shipment_ids))).order_by(ShipmentRow.id)
+                                        .with_for_update().execution_options(populate_existing=True)).all():
+            note_written_version(self.session, row)
 
     def _lines(self, shipment_id: UUID, good_ids) -> list[ShipmentLineRow]:
         return list(self.session.scalars(select(ShipmentLineRow).where(

@@ -9,15 +9,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db_integrity import take_snapshot
+from app.modules.production.domain import ProductionOperation, ProductionTask
+from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.application import (
-    LayOutCommand, ProjectShipCommand, ProjectShipLine, SetProjectAddresseeCommand, ShipmentCommand, UpdateDocumentsCommand,
-    lay_out_shipment, mark_shipped, set_project_addressee, ship_project, update_documents,
+    LayOutCommand, PackPermissionChange, ProjectShipCommand, ProjectShipLine, SetPackPermissionsCommand,
+    SetProjectAddresseeCommand, ShipmentCommand, UpdateDocumentsCommand, cancel_shipment, lay_out_shipment, mark_shipped,
+    set_pack_permissions, set_project_addressee, ship_project, update_documents,
 )
 from app.modules.shipping.domain import AcceptanceAct, FinishedGood, Shipment, UpdType
 from app.modules.shipping.infrastructure import (
@@ -27,7 +30,9 @@ from app.modules.shipping.infrastructure import (
 from app.workflows.finished_goods import (
     AcceptBatchCommand, AcceptLine, SqlAlchemyFinishedGoodsFlowUnitOfWork, accept_batch,
 )
+from app.shared.project_number import normalize_project_number
 from app.workflows.goods_item_correction import CorrectCommand, UndoCommand, correct, undo
+from app.workflows.shipped_tasks import dispatch_next_goods_shipped_out
 from tests.factories import Actor
 
 PROJECT = "900К.2"
@@ -86,6 +91,15 @@ class Shop:
             lines=tuple(AcceptLine(project, item, Decimal(quantity), confirm_beyond_tasks=True) for item, quantity in lines),
         ), self.flow)
 
+    def allow(self, limits: dict[str, object], *, project: str = PROJECT) -> None:
+        """Разрешение упаковать, которое дал человек, — не поднятое отправкой."""
+        key = normalize_project_number(project)
+        with self.factory() as uow:
+            versions = {item: found.version if (found := uow.pack_permissions.get(key, item)) else 0 for item in limits}
+        set_pack_permissions(SetPackPermissionsCommand(project, tuple(
+            PackPermissionChange(item, Decimal(quantity), versions[item]) for item, quantity in limits.items()),
+            STOREKEEPER, self.tick()), self.factory(), lambda _uow, _project: set(limits))
+
     def pack(self, *lines: tuple[str, object], into: Shipment | None = None, project: str = PROJECT) -> Shipment:
         with self.factory() as uow:
             card = uow.addressees.get(project)
@@ -111,6 +125,41 @@ class Shop:
             upd_number=number, upd_date=self.clock.date(), upd_url="https://edo.example.test/upd" if close else "",
             track_number=""), self.factory())
         return mark_shipped(ShipmentCommand(ready.id, ready.version, STOREKEEPER, self.tick()), self.factory()).shipment
+
+    def cancel(self, shipment: Shipment) -> None:
+        current = self.shipment(shipment.id)
+        cancel_shipment(ShipmentCommand(current.id, current.version, STOREKEEPER, self.tick()), self.factory())
+
+    # ── Задания цеха ──
+    def production(self) -> SqlAlchemyProductionUnitOfWork:
+        return SqlAlchemyProductionUnitOfWork(self.sessions)
+
+    def launch(self, item: str, number: str, quantity: int = 60, *, days_ago: int = 9) -> UUID:
+        """«Запущено» задание на КБ, запущенное `days_ago` дней назад."""
+        task = ProductionTask.create(
+            number=number, source_idempotency_key=number, source_fingerprint=number, project=PROJECT, item=item, name="Жгут",
+            quantity=quantity, fulfillment_request_id=None, deadline=None, launched_by="Мастер",
+            created_at=self.clock - timedelta(days=days_ago), operations=(ProductionOperation(
+                id=uuid4(), position=1, code="OP-01", stage="Сборка", description="", seconds_per_unit=Decimal(60),
+                setup_seconds=Decimal(0), norm_seconds=60),))
+        with self.production() as uow:
+            uow.production.add(task)
+            uow.commit()
+        return task.id
+
+    def task(self, task_id: UUID) -> ProductionTask:
+        with self.production() as uow:
+            return uow.production.get(task_id)
+
+    def reopen(self, task_id: UUID) -> None:
+        with self.production() as uow:
+            uow.production.add(uow.production.get(task_id).reopen())
+            uow.commit()
+
+    def work_queue(self) -> None:
+        """Обработчик очереди: «КБ уехала целиком» закрывает её задания."""
+        while dispatch_next_goods_shipped_out(self.tick(), self.production):
+            pass
 
     # ── Чтение ──
     def get(self, item: str, project: str = PROJECT) -> FinishedGood:

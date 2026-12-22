@@ -28,7 +28,7 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, require_full_access
 
 from .goods_item_correction import (
-    REASON_LIMIT, Change, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, undo, window,
+    REASON_LIMIT, Change, CorrectCommand, CorrectionResult, CorrectionWindow, Share, UndoCommand, correct, lost_race, undo, window,
 )
 
 router = APIRouter(prefix="/api/shipping/item-corrections", tags=["shipping"])
@@ -36,7 +36,6 @@ correction_principal = require_full_access("Исправить позицию м
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
 STALE_CODE = "stale"
 RETRY_LATER = "Эти КБ или отправку сейчас меняет другая операция — повторите действие"
-RETRY_SQLSTATES = {"40P01", "40001"}  # deadlock_detected, serialization_failure
 
 
 class PlacePayload(BaseModel):
@@ -94,7 +93,7 @@ def _answer(operation: Callable[[], dict]):
     except (IntegrityError, StaleDataError):
         return _stale("Данные изменились: обновите окно")
     except DBAPIError as error:
-        if (getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)) in RETRY_SQLSTATES:
+        if lost_race(error):
             return _stale(RETRY_LATER)
         raise
     except KeyError as error:
@@ -112,8 +111,10 @@ def _good(good: FinishedGood) -> dict:
 def _window(seen: CorrectionWindow) -> dict:
     act = seen.act
     return {
-        "act": {"grn": act.grn, "quantity": _number(act.net), "received_at": act.received_at.isoformat(), "actor": act.actor,
-                "location": act.location},
+        # `available` — сколько штук акта можно исправить; меньше `quantity` — `available_note` говорит почему.
+        "act": {"grn": act.grn, "quantity": _number(act.net), "available": _number(seen.available),
+                "received_at": act.received_at.isoformat(), "actor": act.actor, "location": act.location},
+        "available_note": seen.available_note,
         "source": _good(seen.source), "targets": [_good(good) for good in seen.targets],
         "places": [{
             "title": place.title, "status": place.status, "shipment_id": str(place.shipment_id) if place.shipment_id else None,

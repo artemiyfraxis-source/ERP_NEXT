@@ -18,6 +18,9 @@ N штук одного акта приёмки ГП переходят на д�
   ходы «исправление». Стало хуже хоть одно — не записывается ничего.
 * **Отмена** (`undo`) возвращает прежние строки теми же записями из снимка (`snapshot`), растёт только `version`;
   журнал, аудит и новый акт остаются историей. Штуки с тех пор ушли дальше — отказ: тогда исправляют обратно.
+* **Задания цеха.** КБ, которая от команды «уехала целиком» (верная — от исправления, прежняя — от отмены), закрывает
+  свои «Запущено» задания тем же сообщением очереди, что и отгрузка. КБ, которая перестала быть уехавшей, свои закрытые
+  отгрузкой задания не открывает — команда называет их номера: вернуть в работу решает человек.
 
 Отказ словами: штуки со сдачей коробки цеха или заводским номером на этом акте, акт перевода ошибочного прихода,
 другая единица, КБ другого проекта с тем же номером в отправке с коробами. «Больше заказа» — предупреждение, не запрет."""
@@ -33,7 +36,9 @@ from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
@@ -73,6 +78,7 @@ REASON_LIMIT = 1000
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
 UPD_NOTE = "УПД — вложенный файл, не меняется: проверьте его"
+RETRY_SQLSTATES = {"40P01", "40001"}  # deadlock_detected, serialization_failure
 
 
 class CorrectionConflict(ShippingConflict):
@@ -86,6 +92,16 @@ class CorrectionStale(ConcurrentShippingUpdate):
 
 class CorrectionBroken(CorrectionConflict):
     """Сверка после записи не сошлась — транзакция откачена целиком."""
+
+
+def lost_race(error: Exception) -> bool:
+    """Две операции сразу, и эту остановила сама база: уникальность, версия строки или взаимная блокировка. Ничего не
+    записано, повтор поможет."""
+    if isinstance(error, (IntegrityError, StaleDataError)):
+        return True
+    origin = getattr(error, "orig", None)
+    return isinstance(error, DBAPIError) and (
+        getattr(origin, "sqlstate", None) or getattr(origin, "pgcode", None)) in RETRY_SQLSTATES
 
 
 class _UnitOfWork:
@@ -246,6 +262,19 @@ def undo(command: UndoCommand, sessions: Callable[[], Session], *, apply: bool) 
 # ── Чем штуки акта привязаны к своей КБ ─────────────────────────────────────────────────────────────────────────
 
 
+def archive_limit(session: Session, source: FinishedGood, act: AcceptanceAct) -> tuple[int, Decimal]:
+    """Архивных заводских номеров КБ и сколько штук акта можно записать на другую: номера остаются у своей КБ, и столько
+    же изделий должно остаться на ней принятыми."""
+    archived = session.scalar(select(func.count()).select_from(ProductionArchiveItemRow).where(
+        ProductionArchiveItemRow.finished_good_id == source.id)) or 0
+    return archived, max(min(act.net, source.accepted - archived), ZERO)
+
+
+def _archive_words(source: FinishedGood, archived: int, most: Decimal) -> str:
+    return (f"{source.item_index}: на {archived} {source.unit} выданы архивные заводские номера, они остаются у своей КБ — "
+            + (f"исправить можно не больше {plain(most)} {source.unit}" if most > 0 else "исправить нельзя"))
+
+
 def bound_reason(session: Session, uow: _UnitOfWork, source: FinishedGood, act: AcceptanceAct, leaving: Decimal) -> str:
     """Почему штуки акта нельзя записать на другую КБ, словами; "" — можно."""
     if uow.goods.misreceipt_of_act(act.id) is not None:
@@ -260,13 +289,8 @@ def bound_reason(session: Session, uow: _UnitOfWork, source: FinishedGood, act: 
         ProductionSerialRow.finished_goods_grn == act.grn))
     if serials:
         return f"{act.grn}: изделий с заводскими номерами {source.item_index} — {serials}, номер другой КБ не переносится"
-    archived = session.scalar(select(func.count()).select_from(ProductionArchiveItemRow).where(
-        ProductionArchiveItemRow.finished_good_id == source.id))
-    left = source.accepted - leaving
-    if archived and archived > left:
-        return (f"{source.item_index}: архивные заводские номера выданы на {archived} изделий, а после исправления останется "
-                f"{plain(left)} — номера другой КБ не переносятся")
-    return ""
+    archived, most = archive_limit(session, source, act)
+    return _archive_words(source, archived, most) if archived and leaving > most else ""
 
 
 def _tasks(session: Session, good: FinishedGood, condition) -> list[tuple[str, datetime]]:
@@ -527,9 +551,9 @@ def _correct(session: Session, command: CorrectCommand, operation_id: UUID, appl
     ), [(share.shipment_id, share.quantity) for share in allocation.shipments])
     events = _write_events(uow, operation_id, command.actor, command.now, reason, source, target, act.grn, new_act.grn,
                            allocation, changes, _raised(uow, project_key, source, target, allocation, limits), undo=False)
-    warnings, closing = _warnings(session, uow, source, source_after, target, target_after, allocation, changes, command.now)
-    if closing is not None:
-        publish_shipped_out(target_after, closing, command.actor, command.now, uow)
+    warnings, left = _warnings(session, uow, source, source_after, target, target_after, allocation, changes, command.now)
+    if left is not None:
+        publish_shipped_out(target_after, left.shipment, command.actor, command.now, uow, at=left.at)
     standing = _verify(uow, baseline, (Change(source, source_after), Change(target, target_after)), changes)
     return CorrectionResult(
         id=operation_id, version=1, applied=apply, undo=False, project=source.project, quantity=quantity, unit=source.unit,
@@ -620,15 +644,18 @@ def _raised(
     limits: dict[UUID, PackPermission | None],
 ) -> dict[UUID, list[list[str]]]:
     """Насколько каждая отправка подняла лимиты упаковки — переходит вместе со штуками [[проект, КБ, ± штук]]: иначе
-    отмена этой отправки отдала бы чужое (`shipping.application._return_raised`)."""
+    отмена этой отправки отдала бы чужое (`shipping.application._return_raised`). Разрешение, которое на эти штуки дал
+    человек, отправка не поднимала — после её отмены оно остаётся у верной КБ. У прежней КБ лимита не было — верной его
+    подняло само исправление под эту отправку, и отмена отправки его отдаёт."""
     found = {}
     for share in allocation.shipments:
         raised = sum((Decimal(amount) for project, item, amount in uow.shipments.pack_raises(share.shipment_id)
                       if project == project_key and item == source.item_index), ZERO)
         given = min(share.quantity, max(raised, ZERO))
+        came = given if limits[source.id] is not None else share.quantity
         found[share.shipment_id] = [
             *([[project_key, source.item_index, plain(-given)]] if given > 0 else []),
-            *([[project_key, target.item_index, plain(share.quantity)]] if limits[target.id] is not None else []),
+            *([[project_key, target.item_index, plain(came)]] if came > 0 and limits[target.id] is not None else []),
         ]
     return found
 
@@ -676,10 +703,44 @@ def _line_facts(shipment: Shipment, source: FinishedGood, target: FinishedGood) 
             if line.finished_good_id in (source.id, target.id)]
 
 
+@dataclass(frozen=True)
+class _Departure:
+    """КБ от этой команды «уехала целиком» (до неё — нет): последняя её отправка, когда та уехала и «Запущено» задания,
+    которые закроет очередь (`workflows/shipped_tasks.py`)."""
+
+    shipment: Shipment
+    at: datetime
+    tasks: tuple[str, ...]
+
+
+def _departure(
+    session: Session, before: FinishedGood, after: FinishedGood, allocation: Allocation, changes: Sequence[Change], now: datetime,
+) -> _Departure | None:
+    gone = [change.after for change, share in zip(changes, allocation.shipments) if share.gone]
+    if before.shipped_out or not after.shipped_out or not gone:
+        return None
+    last = max(gone, key=lambda item: (item.shipped_at or item.created_at.date(), str(item.id)))
+    # Уехала она тогда, когда её отгрузили, а не сейчас: задание, запущенное после отгрузки, остаётся в работе.
+    recorded = session.scalar(select(func.max(FinishedGoodMoveRow.occurred_at)).where(
+        FinishedGoodMoveRow.shipment_id == last.id, FinishedGoodMoveRow.kind == MoveKind.SHIP.value))
+    at = shipped_moment(last.shipped_at, recorded or now)
+    return _Departure(last, at, running_tasks(session, after, at))
+
+
+def _left_done(session: Session, before: FinishedGood, after: FinishedGood) -> list[str]:
+    """КБ перестала быть уехавшей целиком, а её задания, закрытые отгрузкой, остались «Выполнено»: их тираж по-прежнему
+    считается сданным, и «Из производства» снова предложит принять эти штуки. Вернуть в работу решает человек."""
+    if not before.shipped_out or after.shipped_out:
+        return []
+    closed = [number for number, _ in _tasks(session, before, ProductionTaskRow.finish_basis == "shipment")]
+    return [f"Задания цеха по {before.item_index}, закрытые отгрузкой, остаются «Выполнено»: {', '.join(closed)} — "
+            "проверьте, верните в работу"] if closed else []
+
+
 def _warnings(
     session: Session, uow: _UnitOfWork, source: FinishedGood, source_after: FinishedGood, target: FinishedGood,
     target_after: FinishedGood, allocation: Allocation, changes: Sequence[Change], now: datetime,
-) -> tuple[tuple[str, ...], Shipment | None]:
+) -> tuple[tuple[str, ...], _Departure | None]:
     """Что человек должен знать до записи — и отправка, после которой верная КБ уехала целиком (её задания цеха закроет
     очередь, как при любой отгрузке)."""
     found = []
@@ -689,14 +750,12 @@ def _warnings(
     if source_after.accepted < source_after.ordered <= source.accepted:
         found.append(f"{source.item_index}: принято останется {plain(source_after.accepted)} из "
                      f"{plain(source_after.ordered)} — КБ снова ждёт приёмки")
-    closing: Shipment | None = None
-    if target_after.shipped_out and not target.shipped_out and allocation.gone > 0:
-        gone = [change.after for change, share in zip(changes, allocation.shipments) if share.gone]
-        closing = max(gone, key=lambda item: (item.shipped_at or item.created_at.date(), str(item.id)))
-        tasks = running_tasks(session, target, shipped_moment(closing.shipped_at, now))
+    found += _left_done(session, source, source_after)
+    left = _departure(session, target, target_after, allocation, changes, now)
+    if left is not None:
         found.append(
-            f"{target.item_index} уехала целиком — закроет задания цеха по {target.item_index}: {len(tasks)} "
-            f"({', '.join(tasks)}); отмена исправления их не откроет" if tasks
+            f"{target.item_index} уехала целиком — закроет задания цеха по {target.item_index}: {len(left.tasks)} "
+            f"({', '.join(left.tasks)}); отмена исправления их не откроет" if left.tasks
             else f"{target.item_index} уехала целиком; запущенных заданий цеха по ней нет")
     printed = [change.after for change in changes if change.after.has_documents]
     if printed:
@@ -704,7 +763,7 @@ def _warnings(
                      "новая печать — уже с исправленным")
     if any(change.after.upd_number.strip() or change.after.upd_url.strip() for change in changes):
         found.append(UPD_NOTE)
-    return tuple(found), closing
+    return tuple(found), left
 
 
 def _replayed(uow: _UnitOfWork, done: FinishedGoodsItemCorrectionRow, command: CorrectCommand) -> CorrectionResult:
@@ -755,14 +814,20 @@ def _undo(session: Session, command: UndoCommand, apply: bool) -> CorrectionResu
     row = uow.corrections.get(command.correction_id, lock=True)
     if row.undone_at is not None:
         if row.undo_reason == reason and row.undone_by_id == command.actor.id:
-            return replace(_recorded(uow, row), undo=True, replayed=True)
+            done = _recorded(uow, row)
+            return replace(done, undo=True, replayed=True, reason=reason, source=Change(done.source.after, done.source.before),
+                           target=Change(done.target.after, done.target.before))
         raise CorrectionConflict("Исправление уже отменено")
     if row.version != command.expected_version:
         raise CorrectionStale("Исправление изменилось — обновите окно")
     source, target = uow.goods.get(source_id), uow.goods.get(target_id)
-    acts = {act.id: act for items in uow.goods.acts(good_ids).values() for act in items}
+    of_goods = uow.goods.acts(good_ids)
+    acts = {act.id: act for items in of_goods.values() for act in items}
     old_act, new_act = acts[row.from_act_id], acts[row.to_act_id]
     _still_there(uow, row, target, new_act, allocation)
+    # Приёмки верной КБ после исправления: без него её ГРН, дату и место поставили бы они.
+    since = [act for act in of_goods.get(target_id, ()) if act.id != new_act.id and act.net > 0
+             and as_utc(act.created_at) >= as_utc(row.created_at)]
 
     baseline = discrepancies(uow, good_ids, shipment_ids)
     before = {shipment_id: uow.shipments.get(shipment_id) for shipment_id in shipment_ids}
@@ -773,7 +838,7 @@ def _undo(session: Session, command: UndoCommand, apply: bool) -> CorrectionResu
         row.id, source=source, target=target, project_key=project_key, allocation=allocation, actor=command.actor.name,
         actor_id=command.actor.id, now=command.now, reason=label, undo=True)
     source_after = _former(uow, source, snapshot["goods"][str(source_id)], moved_counters(source, allocation, 1))
-    target_after = _former(uow, target, snapshot["goods"][str(target_id)], moved_counters(target, allocation, -1))
+    target_after = _former(uow, target, snapshot["goods"][str(target_id)], moved_counters(target, allocation, -1), since)
     uow.goods.reassign(source_after, moves)
     uow.goods.reassign(target_after, moves)
     session.flush()
@@ -796,12 +861,15 @@ def _undo(session: Session, command: UndoCommand, apply: bool) -> CorrectionResu
         for shipment_id in shipment_ids}
     events = _write_events(uow, row.id, command.actor, command.now, reason, source, target, old_act.grn, new_act.grn,
                            allocation, changes, raised, undo=True)
+    warnings, left = _undo_warnings(session, source, source_after, target, target_after, allocation, changes, command.now)
+    if left is not None:
+        publish_shipped_out(source_after, left.shipment, command.actor, command.now, uow, at=left.at)
     result = CorrectionResult(
         id=row.id, version=row.version, applied=apply, undo=True, project=source.project, quantity=Decimal(row.quantity),
         unit=source.unit, reason=reason, source=Change(source, source_after), target=Change(target, target_after),
         source_grn=old_act.grn, source_act=(old_act.net, old_act.net + Decimal(row.quantity)), target_grn=new_act.grn,
         received_at=new_act.received_at, allocation=allocation, shipments=tuple(changes), limits=limit_changes, moves=moves,
-        events=events, warnings=_undo_warnings(session, target, target_after, changes), undone=True)
+        events=events, warnings=warnings, undone=True)
     standing = _verify(uow, baseline, (result.source, result.target), changes)
     return replace(result, standing=standing)
 
@@ -834,14 +902,22 @@ def _comparable(state: dict) -> dict:
     return {**state, "lines": [{key: value for key, value in line.items() if key != "position"} for line in state["lines"]]}
 
 
-def _former(uow: _UnitOfWork, current: FinishedGood, stored: dict, counted: FinishedGood) -> FinishedGood:
+def _former(uow: _UnitOfWork, current: FinishedGood, stored: dict, counted: FinishedGood,
+            since: Sequence[AcceptanceAct] = ()) -> FinishedGood:
     """КБ после отмены: счётчики — на исправленные штуки назад, остальные поля, которые меняло исправление и никто не
-    менял после него, — прежние."""
+    менял после него, — прежние. Если КБ с тех пор принимали (`since`), её ГРН, дата и место — такие, какими их оставили
+    бы эти приёмки без исправления."""
     before, after = uow.corrections.good_of(stored["before"]), uow.corrections.good_of(stored["after"])
     skip = {"accepted", "shipped", "sent", "version"}
     former = {item.name: getattr(before, item.name) for item in fields(FinishedGood)
               if item.name not in skip and getattr(before, item.name) != getattr(after, item.name)
               and getattr(current, item.name) == getattr(after, item.name)}
+    if since and "grn" in former:
+        former |= {"grn": since[0].grn, **{name: getattr(since[0], name) for name in GRN_FIELDS}}
+    if since and "received_at" in former:
+        former["received_at"] = max(filter(None, (former["received_at"], *(act.received_at for act in since))))
+    if since and "location" in former:
+        former["location"] = next((act.location for act in reversed(since) if act.location), former["location"])
     return replace(counted, **former)
 
 
@@ -874,19 +950,24 @@ def _return_limits(uow: _UnitOfWork, project_key: str, snapshot: dict, moved: De
     return tuple(changes)
 
 
-def _undo_warnings(session: Session, target: FinishedGood, target_after: FinishedGood, changes: Sequence[Change]) -> tuple[str, ...]:
-    found = []
-    if target.shipped_out and not target_after.shipped_out:
-        closed = [number for number, _ in _tasks(session, target, ProductionTaskRow.finish_basis == "shipment")]
-        if closed:
-            found.append(f"Задания цеха по {target.item_index}, закрытые отгрузкой, отмена не открывает: {', '.join(closed)}")
+def _undo_warnings(
+    session: Session, source: FinishedGood, source_after: FinishedGood, target: FinishedGood, target_after: FinishedGood,
+    allocation: Allocation, changes: Sequence[Change], now: datetime,
+) -> tuple[tuple[str, ...], _Departure | None]:
+    """То же для отмены: прежняя КБ снова «уехала целиком» — её задания, которые после исправления вернули в работу,
+    закроет очередь."""
+    found = _left_done(session, target, target_after)
+    left = _departure(session, source, source_after, allocation, changes, now)
+    if left is not None and left.tasks:
+        found.append(f"{source.item_index} снова уехала целиком — закроет задания цеха по {source.item_index}: {len(left.tasks)} "
+                     f"({', '.join(left.tasks)})")
     printed = [change.after for change in changes if change.after.has_documents]
     if printed:
         found.append(f"{', '.join(shipment_title(item) for item in printed)}: PL и DN, напечатанные после исправления, "
                      "снова устареют")
     if any(change.after.upd_number.strip() or change.after.upd_url.strip() for change in changes):
         found.append(UPD_NOTE)
-    return tuple(found)
+    return tuple(found), left
 
 
 # ── Что видит окно ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -914,6 +995,9 @@ class CorrectionWindow:
     places: tuple[ActPlace, ...]
     blocked: str = ""
     notes: tuple = field(default_factory=tuple)
+    # Сколько штук акта можно исправить; меньше, чем в нём осталось, — `available_note` говорит почему.
+    available: Decimal = ZERO
+    available_note: str = ""
 
 
 def window(grn: str, sessions: Callable[[], Session]) -> CorrectionWindow:
@@ -933,7 +1017,9 @@ def window(grn: str, sessions: Callable[[], Session]) -> CorrectionWindow:
             act = next(item for item in uow.goods.acts([source_id])[source_id] if item.grn == grn.strip())
             found = _Located(source, act, (), ZERO)
         source, act = found.source, found.act
-        blocked = blocked or bound_reason(session, uow, source, act, act.net)
+        archived, most = archive_limit(session, source, act)
+        # Закрыто, только когда не перейдёт ни одна штука: сколько именно — проверит команда.
+        blocked = blocked or bound_reason(session, uow, source, act, most or min(act.net, Decimal(1)))
         if not blocked and act.net <= 0:
             blocked = f"По акту {act.grn} штук не осталось: он уже откачен или исправлен целиком"
         places = [ActPlace("На складе", found.shelf)] if found.shelf > 0 else []
@@ -947,7 +1033,17 @@ def window(grn: str, sessions: Callable[[], Session]) -> CorrectionWindow:
                                            holding.quantity))
         targets = tuple(good for good in uow.goods.for_project(source.project) if good.id != source.id)
         notes = uow.corrections.notes_of_acts([act.id]).get(act.id, ())
-        return CorrectionWindow(act, source, targets, tuple(places), blocked, notes)
+        return CorrectionWindow(
+            act, source, targets, tuple(places), blocked, notes, available=ZERO if blocked else most,
+            available_note=_archive_words(source, archived, most) if not blocked and most < act.net else "")
+
+
+def recorded(correction_id: UUID, sessions: Callable[[], Session]) -> CorrectionResult | None:
+    """Уже записанное исправление, как его показал бы повтор команды; нет такого — None. Только чтение."""
+    with sessions() as session:
+        uow = _UnitOfWork(session)
+        row = uow.corrections.get(correction_id)
+        return None if row is None else replace(_recorded(uow, row), replayed=True)
 
 
 def good_by_index(session: Session, project: str, item_index: str) -> FinishedGood | None:
@@ -960,5 +1056,5 @@ def good_by_index(session: Session, project: str, item_index: str) -> FinishedGo
 __all__ = [
     "Change", "CorrectCommand", "CorrectionBroken", "CorrectionConflict", "CorrectionRefused", "CorrectionResult",
     "CorrectionStale", "CorrectionWindow", "Share", "UndoCommand", "correct", "correction_id", "discrepancies",
-    "good_by_index", "undo", "window",
+    "good_by_index", "lost_race", "recorded", "undo", "window",
 ]
