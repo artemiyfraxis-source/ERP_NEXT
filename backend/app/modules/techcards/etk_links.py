@@ -29,6 +29,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import re
 from typing import Any
 
+from .etk_wording import end_letters, end_letters_of, end_name
 from .project_cards import TechcardValidationError, operation_key
 
 SPLICE = "splice"
@@ -178,6 +179,8 @@ class _Links:
         if self.pinout:
             for end in _list(self.pinout.get("ends")):
                 key = _text(_map(end).get("end"))
+                if re.fullmatch(r"Б\d+", key):
+                    key = "В" + key[1:]  # an end KEY says «В» in every card: a name «Б1» written as one is the same end
                 if not key or key[0] not in _SIDE_OF_KEY:
                     continue
                 for wire in _list(_map(end).get("wires")):
@@ -365,7 +368,7 @@ class _Links:
             key, pin = at[0]
             if key in self.closed_ends:
                 return ""
-            return f"{self.ends.get(key, {}).get('label') or key}:{pin}"
+            return f"{end_name(key, self.ends.get(key, {}).get('label'))}:{pin}"
         joint = joints.get((pos, unit, other)) if not at else None
         if joint is None:
             return ""
@@ -462,6 +465,13 @@ def attach_links(document: Mapping[str, Any] | None, manual_keys: Iterable[str] 
     config = document.get("build_config")
     if not isinstance(config, Mapping) or config.get("mode") == "coax" or config.get("tab") in ("coax", "manual"):
         return document
+    with end_letters(end_letters_of(config)):
+        return _attached(document, config, manual_keys)
+
+
+def _attached(document: Mapping[str, Any], config: Mapping[str, Any], manual_keys: Iterable[str]) -> dict[str, Any]:
+    """`attach_links` under the card's end letters: a splice end «to» names a connector end without a designation «Б1» in a
+    card with `endLetters` (the end KEYS in the rows stay «А1» / «В1»)."""
     links = _Links(document, config, set(manual_keys))
     result: dict[str, Any] = dict(document)
     if config.get("topologyVersion") != 1:

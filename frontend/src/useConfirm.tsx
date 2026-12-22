@@ -15,7 +15,8 @@ export interface ConfirmQuestion {
 /** Вопрос перед необратимым шагом окном ERP вместо `window.confirm`:
  *  `const [confirm, confirmWindow] = useConfirm();` … `if (!await confirm({ title, text, action })) return;`;
  *  `confirmWindow` экран ставит у себя. `true` — только по кнопке действия. «Отмена» (на ней фокус), Esc, закрытие экрана
- *  (и вопрос после него), второй вопрос поверх открытого — `false`. */
+ *  (и вопрос после него), второй вопрос поверх открытого — `false`. Скан сканером не ответ: вопрос стоит и говорит об
+ *  этом (`PageWindow` вида `confirm`). */
 export function useConfirm(): [confirm: (question: ConfirmQuestion) => Promise<boolean>, window: ReactNode] {
   const [question, setQuestion] = useState<ConfirmQuestion | null>(null);
   const answer = useRef<((yes: boolean) => void) | null>(null);
