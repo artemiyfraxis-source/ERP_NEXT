@@ -61,7 +61,7 @@ from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRo
 from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION, REQUIRED_PIECES
 from app.modules.production.rf_kit_characterization_infrastructure import (RfKitRepository, RfKitStandardRow,
                                                                            RfStandardCharacterizationRow)
-from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
+from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
 from app.modules.production.resource_claims import ResourcesBusy
@@ -192,6 +192,8 @@ def _refusals():
         text = str(error)
         code = "stale" if "изменилась" in text else bench.refusal_code(text, "conflict")
         raise HTTPException(409, {"code": code, "message": text}) from error
+    except stand_api.StandRefused as error:   # #1548: the reasons one by one beside the text
+        raise HTTPException(422, {"code": "invalid", "message": str(error), "problems": error.problems}) from error
     except (ValueError, ProductionValidationError) as error:
         raise HTTPException(422, {"code": bench.refusal_code(str(error), "invalid"), "message": str(error)}) from error
 
@@ -1018,7 +1020,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             first = stage(index, cable_end, None, 0, strict_35=True)
             if not first:
                 if skipped:
-                    return chain, _not_offered_text(skipped), None
+                    return chain, _not_offered_text(skipped, index + 1), None
                 return chain, (f"В реестре нет перехода 3,5 мм розетка – розетка для порта {index + 1} "
                                f"({port_adapter['inventory_number']} → сторона {'А' if side == 'A' else 'Б'}, {article})"), None
             if choices is not None:
@@ -1035,7 +1037,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                 second = stage(index, far[picked["instrument_id"]], item, 1)
                 if not second:
                     if skipped:
-                        return chain, _not_offered_text(skipped), None
+                        return chain, _not_offered_text(skipped, index + 1), None
                     return chain, (f"В реестре нет простого SMA-перехода {_face_text(far[picked['instrument_id']])} – "
                                    f"{_face_text(item_plug)} для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
                 if choices is not None:
@@ -1061,7 +1063,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         candidates = stage(index, cable_end, item, 0)
         if not candidates:
             if skipped:
-                return chain, _not_offered_text(skipped), None
+                return chain, _not_offered_text(skipped, index + 1), None
             return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text(item_plug)} "
                            f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
         if choices is not None:
@@ -1108,13 +1110,14 @@ def _offered(card) -> bool:
     return str(getattr(status, "value", status)) != "Не используется" and (quantity is None or quantity >= 1)
 
 
-def _not_offered_text(cards) -> str:
+def _not_offered_text(cards, port: int | None = None) -> str:
     """The real reason when the only fitting adapters are left out (review #1548), not «В реестре нет перехода»."""
     def why(card):
         status = getattr(card, "status", None)
         return ("отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется"
                 else "его количество 0")
-    return "; ".join(f"Переход {card.inventory_number} подходит, но {why(card)}" for card in cards)
+    where = f" к порту {port}" if port else ""
+    return "; ".join(f"Переход {card.inventory_number} подходит{where}, но {why(card)}" for card in cards)
 
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
@@ -1483,6 +1486,8 @@ def _ports(target) -> dict:
 
 def _mounted(row) -> dict:
     """The stand adapters the operator set for the session (`/ports`) by side: every new item takes them by default."""
+    if stand_api.read_stand_stored(row.snapshot):
+        return {}   # #1548: a session with a stand of its own follows the stand only (`/ports` writes it there too)
     ports = row.snapshot.get("ports") or {}
     return {side: UUID(ports[key]) for side, key in (("left", "port1"), ("right", "port2")) if ports.get(key)}
 
@@ -1709,6 +1714,7 @@ def _state(uow, principal, now, vna=None, row=None):
         return _arinst_state(uow, principal, now, vna, row)
     commands = _commands(uow, row) if row else []
     session = None
+    bench_cables = _bench_cables(uow, row) if row is not None else None
     if row is not None:
         repository = VnaSessionRepository(uow.session)
         items = repository.items(row.id)
@@ -1724,7 +1730,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
-                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=_bench_cables(uow, row),
+                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
@@ -1734,7 +1740,8 @@ def _state(uow, principal, now, vna=None, row=None):
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
                 due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna),
-                stand=stand_api.stand_state(uow, row, now))
+                # T1's cable skeleton (`source`, `ports`) + T4b's mounted links (`links`, `mode`, `version`, …).
+                stand={**_stand(uow, vna, row, bench_cables), **stand_api.stand_state(uow, row, now)})
 
 
 def _vna_wait(uow, row, commands, now) -> str | None:
@@ -3342,10 +3349,12 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=traces, norm_vswr=norm_vswr,
                     norm_source=source, uncertainty=u, connection_hint=hint, refusal=None), fitted
 
+    known = {}   # #1548: the norm already known when a plan is refused — the window's top line keeps it
+
     def refused(code, message):
         return dict(screen_name="", band_mhz=[profile.start_hz / 1e6, profile.stop_hz / 1e6], points=profile.points,
-                    ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=[], norm_vswr=None,
-                    norm_source=None, uncertainty=None, connection_hint=None,
+                    ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=[],
+                    norm_vswr=known.get("vswr"), norm_source=known.get("source"), uncertainty=None, connection_hint=None,
                     refusal=dict(code=code, message=message)), None
 
     try:
@@ -3356,6 +3365,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             norm = desc["norm"]
             # Норма не определена (нет КСВ у разъёма и т. п.): замер разрешён без допуска, вердикт ставит контролёр (01.12.2026).
             limit = _adhoc_limit(norm)
+            known.update(vswr=limit, source=ADHOC_BASIS if limit is not None else None)
             top = min(norm["bandMhz"][1] * 1e6 if norm["bandMhz"][1] else profile.stop_hz, profile.stop_hz)
             if top <= profile.start_hz:
                 return refused("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»")
@@ -3440,6 +3450,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 if target.pair_with is None:
                     top = bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in rf.interfaces)), norm, profile,
                                         target.fmax_ghz)
+                    swr = item_limits(item.inventory_number, item.name, rf, stop_hz=top).swr
+                    known.update(vswr=max((max(line.start_value, line.stop_value) for line in swr), default=None),
+                                 source=getattr(norm, "reference", None) if norm else None)
                 else:
                     pair, ends, partner, partner_rf = _pair_target(uow, row, item, rf, target.pair_with, sides)
 
@@ -3480,6 +3493,12 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 plan = {**plan, "pair_choices": choices, "pair_series": _sma_and_foreign(rf)[1][0]}
             return plan, meta
         assembly = row.snapshot.get("assembly")
+        if assembly:
+            known.update(vswr=assembly.get("vswr_max"), source=assembly.get("norm_source"))
+        elif kb_plan is not None:
+            source_norm = (kb_plan.get("profile") or {}).get("norm") or {}
+            known.update(vswr=((kb_plan.get("profile") or {}).get("limit_line") or {}).get("vswr_max"),
+                         source=source_norm.get("source") or source_norm.get("label") or "норма ЭТК")
         if not assembly and kb_plan is not None:
             # Изм. 1 к ред. 2: a КБ in a session already calibrated on the СИ grid, when that grid serves it.
             try:
@@ -3720,6 +3739,9 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
         with factory() as uow:
             row = _owned(uow, session_id, principal)
             card_ = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)[0]
+            if card_.get("refusal"):   # #1548: the refusal one reason at a time, with the adapter and the port it names
+                card_["refusal"] = {**card_["refusal"], "problems": stand_api.refusal_problems(
+                    uow, row, card_["refusal"]["code"], card_["refusal"]["message"], card_)}
             suggestion = _fixture_suggestion(uow, row, payload.target, now)
             # Only in the response, never in the run: the stored plan of a measurement stays as it was.
             return {**card_, "fixture_suggestion": suggestion} if suggestion is not None else card_
@@ -3789,24 +3811,82 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
     return dict(left=chain["left"], right=chain["right"], choices=choices)
 
 
+def _stand_view(uow, registry, instrument_id, number=None, details=None):
+    """One stand block as the screen draws it: number, name, real faces, article, factory number and ГРН. `details`: the
+    card's RF data when the caller already holds it (the poll must not ask the registry again)."""
+    if not instrument_id:
+        return None
+    card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
+    if details is None:
+        details = (registry.get(card_.id) if card_ else None) or RfDetails()
+    faces = [_face(p) for p in details.interfaces]
+    return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
+                **_ident(card_),
+                text=" – ".join(_face_text(f) for f in faces if f[0]))
+
+
 def _bench_cables(uow, row) -> list[dict]:
     """The stand as the screen draws it (owner 04.12.2026): per port its cable and the permanent port adapter, with
     the registry faces; read-only."""
     registry = RfRepository(uow.session)
     out = []
     for index, cable in enumerate(row.snapshot.get("cables") or ()):
-        def view(instrument_id, number=None):
-            if not instrument_id:
-                return None
-            card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
-            faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
-            return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
-                        **_ident(card_),
-                        text=" – ".join(_face_text(f) for f in faces if f[0]))
         adapter = cable.get("port_adapter") or {}
-        out.append(dict(port=index + 1, cable=view(cable.get("instrument_id"), cable.get("inventory_number")),
-                        adapter=view(adapter.get("instrument_id"), adapter.get("inventory_number"))))
+        out.append(dict(port=index + 1, cable=_stand_view(uow, registry, cable.get("instrument_id"), cable.get("inventory_number")),
+                        adapter=_stand_view(uow, registry, adapter.get("instrument_id"), adapter.get("inventory_number"))))
     return out
+
+
+def _rf_of(uow, ids) -> dict:
+    """RF data of a few cards in two statements (`RfRepository.get` is two per card and the window polls every 2 s)."""
+    ids = list(ids)
+    if not ids:
+        return {}
+    ports = {}
+    for p in uow.session.scalars(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id.in_(ids)).order_by(RfInterfaceRow.position)):
+        ports.setdefault(p.instrument_id, []).append(RfInterface(**{key: getattr(p, key) for key in RfInterface.__dataclass_fields__}))
+    return {row.instrument_id: RfDetails(interfaces=tuple(ports.get(row.instrument_id, ())), **{
+        key: getattr(row, key) for key in RfDetails.__dataclass_fields__ if key != "interfaces"})
+        for row in uow.session.scalars(select(RfDetailsRow).where(RfDetailsRow.instrument_id.in_(ids)))}
+
+
+def _card_stand(uow, vna) -> dict:
+    """The stand a new session would open with, from the VNA card: the same choice as `_accessories(…, "test_cable")` and
+    `_find_port_adapters`, made from four statements instead of a dozen."""
+    children = list(uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.parent_id == vna.id)
+                                        .order_by(ProductionInstrumentRow.inventory_number)))
+    grandchildren = list(uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.parent_id.in_([c.id for c in children])).order_by(ProductionInstrumentRow.inventory_number))) if children else []
+    details = _rf_of(uow, [c.id for c in (*children, *grandchildren)])
+    role = lambda card_: details.get(card_.id, RfDetails()).role  # noqa: E731
+    cables = [c for c in children if role(c) == "test_cable"]
+    if len(cables) != 2:
+        return dict(source="card", ports=[])
+    cable_ids = {c.id for c in cables}
+    candidates = sorted((c for c in (*children, *grandchildren) if (c.parent_id == vna.id or c.parent_id in cable_ids) and c.id not in cable_ids
+                         and str(getattr(c.status, "value", c.status)) != "Не используется" and (c.quantity or 0) >= 1),
+                        key=lambda c: c.inventory_number)
+    chosen, problem = select_port_adapters([(c, c.inventory_number, details.get(c.id, RfDetails())) for c in candidates])
+    permanent = [None, None] if problem or not chosen else list(chosen)   # a half-set refuses the session: cables only
+    registry = RfRepository(uow.session)
+    return dict(source="card", ports=[
+        dict(port=index + 1, cables=[_stand_view(uow, registry, cable.id, details=details.get(cable.id, RfDetails()))],
+             permanent=[_stand_view(uow, registry, adapter.id, details=details.get(adapter.id, RfDetails()))] if adapter else [])
+        for index, (cable, adapter) in enumerate(zip(cables, permanent))])
+
+
+def _stand(uow, vna, row, bench_cables=None) -> dict:
+    """`state.stand` (VNA-T1): the cable skeleton of the stand — per port the cables and the permanent adapters that stay
+    inside the calibration. An open session: its snapshot («session», from the list `_state` already built); none: what the
+    VNA card holds, the very choice a new session would make («card»). Links (the changeable adapters) are not here: they
+    belong to the plan."""
+    if row is not None:
+        cables = bench_cables if bench_cables is not None else _bench_cables(uow, row)
+        return dict(source="session", ports=[dict(port=c["port"], cables=[c["cable"]] if c["cable"] else [],
+                                                  permanent=[c["adapter"]] if c["adapter"] else []) for c in cables])
+    if vna is None:
+        return dict(source="card", ports=[])
+    return _card_stand(uow, vna)
 
 
 def _gates(uow, row, now, kind):

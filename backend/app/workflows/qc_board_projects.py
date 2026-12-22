@@ -107,6 +107,7 @@ class KbFacts:
     batch: bool = False
     handed_at: datetime | None = None
     last_accepted_at: datetime | None = None
+    shop: int = 0   # брак цеха, ждущий решения, штук — отдельно от счётчиков КБ (Q11)
 
 
 def kb_label(item: str) -> str:
@@ -120,7 +121,8 @@ def kb_row(facts: KbFacts) -> dict[str, Any]:
             "name": task.name, "quantity": task.quantity, "handed_at": _iso(facts.handed_at), "control": facts.control,
             "escalated": facts.escalated, "vswr_mode": facts.vswr_mode,
             "vswr_norm": facts.vswr_norm if facts.vswr_mode != "none" else None, "batch": facts.batch,
-            "counts": dict(facts.counts), "last_accepted_at": _iso(facts.last_accepted_at), "done": is_done(facts.counts)}
+            "counts": dict(facts.counts), "shop": facts.shop, "last_accepted_at": _iso(facts.last_accepted_at),
+            "done": is_done(facts.counts)}
 
 
 def _natural(text: str) -> list[Any]:
@@ -140,8 +142,12 @@ def project_row(project: str, customer: str, deadline, kbs: list[dict[str, Any]]
     for row in kbs:
         add_counts(counts, row["counts"])
     handed = _latest(datetime.fromisoformat(row["handed_at"]) for row in kbs if row["handed_at"])
+    # Брак цеха, ждущий решения (Q11): отдельной строкой, в штуки КБ не входит (его единицы — штуки операции, не КБ),
+    # но проект с ним остаётся в «Проектах в ОТК», пока решения нет.
+    shop = sum(row.get("shop", 0) for row in kbs)
     return {"project": project, "key": normalize_project_number(project), "customer": customer, "deadline": deadline.isoformat() if deadline else None,
-            "last_handed_at": _iso(handed), "active": has_work(counts), "counts": counts, "kbs": sort_kbs(kbs)}
+            "last_handed_at": _iso(handed), "active": has_work(counts) or shop > 0, "counts": counts,
+            "shop": shop, "kbs": sort_kbs(kbs)}
 
 
 def sort_projects(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -207,6 +213,7 @@ class _Loaded:
     inspections: list[BoxInspectionRecord] = field(default_factory=list)
     recent: list[BoxInspectionRecord] = field(default_factory=list)
     members: dict[str, list[UUID]] = field(default_factory=dict)
+    shop: dict[UUID, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -232,7 +239,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
     with factory() as uow:
         loaded.recent = uow.qc.box_inspections(since=since)
-        missing = {item.task_id for item in loaded.recent} - set(loaded.tasks)
+        # Брак цеха, ждущий решения: проект остаётся на доске, пока решения нет (Q11).
+        loaded.shop = dict(uow.defects.pending_by_task())
+        missing = ({item.task_id for item in loaded.recent} | set(loaded.shop)) - set(loaded.tasks)
         loaded.tasks.update(uow.production.get_many(list(missing)))
         seed = set(loaded.tasks)
         wanted = {normalize_project_number(task.project) for task in loaded.tasks.values()}
@@ -296,10 +305,12 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
                 last = _latest(r.disposed_at or r.decided_at for r in finals)
                 handed = handed or _latest(r.opened_at for r in reviews)
+            shop = loaded.shop.get(task_id, 0)
             kbs.append(kb_row(KbFacts(
                 task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),
                 escalated=otk.escalated, vswr_mode=(progress or {}).get("mode") or "none",
-                vswr_norm=(progress or {}).get("norm_vswr_max"), batch=batch, handed_at=handed, last_accepted_at=last)))
+                vswr_norm=(progress or {}).get("norm_vswr_max"), batch=batch, handed_at=handed, last_accepted_at=last,
+                shop=shop)))
         first = loaded.tasks[ids[0]] if ids else None
         if first is None:
             continue

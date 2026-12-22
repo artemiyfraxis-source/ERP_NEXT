@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcRejectWindow } from "./QcRejectWindow";
-import { qualityApi, type QcBatchAcceptDefect, type QcItemCard } from "./qualityApi";
+import { BOX_HINTS, QcDecisionWindow, QcRejectWindow, SHOP_HINTS, useAsIsRefusal } from "./QcRejectWindow";
+import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcItemCard } from "./qualityApi";
 
 const planDefects: QcItemCard["defects"] = [
   { code: "5.8.1", section: "5.8", designation: "СТО ФРАК-003-2026", defect: "КСВН вне нормы", criterion: "КСВН выше нормы", class: "Критический" },
@@ -72,4 +72,50 @@ it("rework mode needs at least one defect with a place, shows no class and says 
   fireEvent.change(screen.getByLabelText(`Где дефект 1: ${NUMBER}`), { target: { value: "конец А" } });
   fireEvent.click(send);
   expect(submit).toHaveBeenCalledWith([{ code: "5.2.3", location: "конец А" }]);
+});
+
+const boxReject = (character: string): QcBoardGroup => ({ key: "inspection:r1", column: "rejected", kind: "box_reject", control: "", handed_at: null, items: [], vswr: null,
+  task: { id: "t1", number: "ПЗ-1", project: "614К.1", item: "614К.1.КБ1", name: "Жгут", quantity: 50 },
+  rejection: { id: "r1", defect_number: "Б-000001-8", rejected: 2, character, description: "конец А", inspector: "Иванова", box: "К-1" } });
+
+it("offers «Использовать как есть» only where the STO class allows it, with the reason when it does not", () => {
+  // Брак коробки: без кода СТО — нельзя; с кодом — класс решает сервер.
+  expect(useAsIsRefusal(boxReject("Царапина изоляции"))).toBe("Нельзя: нет кода дефекта СТО");
+  expect(useAsIsRefusal(boxReject("4.6.16 Трубка-маркер: вмятины"))).toBe("");
+  // Изделие: каждый дефект — с кодом и малозначительный.
+  const item = { defects: [{ code: "4.6.16", name: "Вмятины", class: "Малозначительный", location: "А" }] } as QcBoardItem;
+  expect(useAsIsRefusal(boxReject(""), item)).toBe("");
+  const heavy = { defects: [...item.defects!, { code: "5.8.1", name: "КСВН вне нормы", class: "Критический", location: "Б" }] } as QcBoardItem;
+  expect(useAsIsRefusal(boxReject(""), heavy)).toMatch(/5\.8\.1 КСВН вне нормы — критический/);
+  // Брак цеха — правила нет.
+  expect(useAsIsRefusal({ ...boxReject(""), kind: "defect", rejection: undefined })).toBe("");
+
+  const submit = vi.fn();
+  render(<QcDecisionWindow group={boxReject("Царапина")} busy={false} error="" close={vi.fn()} submit={submit} />);
+  const asIs = screen.getByRole("radio", { name: /Использовать как есть/ });
+  expect(asIs).toBeDisabled();
+  // Порядок в строке: радио, название, затем пояснение второй строкой; основание запрета — раскрытием.
+  const option = asIs.closest(".qcd-option")!;
+  expect([...option.querySelectorAll("input, b, small, details")].map((node) => node.tagName)).toEqual(["INPUT", "B", "SMALL", "DETAILS"]);
+  expect(asIs.nextElementSibling).toHaveTextContent("Использовать как есть");
+  expect(within(option as HTMLElement).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
+  expect(within(option as HTMLElement).getByText("Основание").closest("details")).not.toHaveAttribute("open");
+  // Пояснения брака коробки — то, что программа делает сегодня (координатор 22.12): без обещаний повторной сдачи.
+  expect(screen.getByText(BOX_HINTS["Доработка"])).toBeInTheDocument();
+  expect(BOX_HINTS["Доработка"]).toMatch(/пока не ведётся: такие штуки считаются выбывшими из тиража КБ$/);
+  expect(screen.getByText(BOX_HINTS["Списание"])).toBeInTheDocument();
+  expect(BOX_HINTS["Использовать как есть"]).toBe("решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно");
+  expect(screen.queryByText(/не закрыт, пока/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
+  fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять решение" }));
+  expect(submit).toHaveBeenCalledWith("Списание", "Акт 1");
+});
+
+it("explains a shop reject's decisions by what the shop can do with them", () => {
+  const shop: QcBoardGroup = { ...boxReject(""), key: "defect:d1", kind: "defect", rejection: undefined,
+    defect: { id: "d1", number: "Б-000003-4", version: 1, quantity: 1, character: "Царапина", description: "у разъёма", operator: "Смирнова" } };
+  render(<QcDecisionWindow group={shop} busy={false} error="" close={vi.fn()} submit={vi.fn()} />);
+  expect(screen.getByText(SHOP_HINTS["Доработка"])).toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: /Использовать как есть/ })).toBeEnabled();
 });

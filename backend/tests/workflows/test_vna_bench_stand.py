@@ -67,6 +67,10 @@ def test_a_declared_port_is_stored_with_its_status_and_refusals_are_in_words(env
     view = calibrate(env)
     assert view["stand"]["links"] == [dict(port=1, links=[], unused=None), dict(port=2, links=[], unused=None)]
     assert not view["stand"]["stored"]
+    refused = declare(env, 1, [unused, sma_ff], expect=422)["detail"]   # #1548: reasons one by one beside the text
+    assert [(p["instrument_id"], p["port"], p["code"]) for p in refused["problems"]] == [
+        (str(unused), 1, "stand_refused"), (str(sma_ff), 1, "stand_refused")]
+    assert refused["message"] == "; ".join(p["text"] for p in refused["problems"])
     for ids, words in (([unused], "СИ.151: снят с использования"),
                        ([sma_ff], "SMA розетка – розетка"),
                        ([env["ids"]["cable1"]], "не переход"),
@@ -84,6 +88,7 @@ def test_a_declared_port_is_stored_with_its_status_and_refusals_are_in_words(env
     assert shown["text"] == "3,5 мм розетка – 3,5 мм розетка" and shown["confirmed"] and shown["set_at"]
     assert shown["problem"] is None and not shown["carried_over"] and shown["source"] == "picked"
     assert shown["status"]["file_text"] == "поправка учтётся" and shown["status"]["frequency_ok"]
+    assert shown["f_max_ghz"] and shown["control_due"] and "resource_used" in shown and "resource_limit" in shown
     assert view["stand"]["version"] == view["session"]["version"]
     # The same adapter on the other port too is refused on the port being declared.
     assert "обоих портах" in declare(env, 2, [good], expect=422)["detail"]["message"]
@@ -231,6 +236,9 @@ def test_a_declared_link_that_will_not_be_used_is_accepted_and_says_why(bench): 
         assert line, (words, view["stand"]["links"][0]["links"])
         assert line.startswith("стенд не используется для замера: ") and words in line, (words, line)
         assert line.endswith(", программа подберёт сама")
+        if words.startswith("ВО.056"):
+            shown = view["stand"]["links"][0]["links"][0]
+            assert (shown["resource_used"], shown["resource_limit"], shown["f_max_ghz"]) == (5, 5, 26.5)
         assert plan(bench, TARGET)["adapters"][0]["number"] != "ВО.070"
 
 
@@ -248,8 +256,15 @@ def test_a_written_off_or_empty_adapter_is_never_proposed_and_the_refusal_says_s
             session.get(ProductionInstrumentRow, UUID(adapters[key])).status = "Не используется"
         session.commit()
     refusal = plan(bench, TARGET)["refusal"]["message"]
-    assert "Переход ВО.050 подходит, но отмечен «Не используется»" in refusal
-    assert "Переход ВО.060 подходит, но отмечен «Не используется»" in refusal and "В реестре нет" not in refusal
+    found = plan(bench, TARGET)
+    refusal = found["refusal"]["message"]
+    assert "Переход ВО.050 подходит к порту 1, но отмечен «Не используется»" in refusal
+    assert "Переход ВО.060 подходит к порту 1, но отмечен «Не используется»" in refusal and "В реестре нет" not in refusal
+    # #1548: the same reasons one by one, each with its adapter and port; the text stays as it is.
+    problems = {p["text"]: p for p in found["refusal"]["problems"]}
+    assert "; ".join(problems) == refusal
+    assert problems["Переход ВО.050 подходит к порту 1, но отмечен «Не используется»"] == dict(
+        instrument_id=adapters["Y"], port=1, code="no_adapter", text="Переход ВО.050 подходит к порту 1, но отмечен «Не используется»")
     # The registry forbids quantity 0 / empty (CHECK quantity >= 1); a plain record says it in words all the same.
     from app.workflows.vna_bench_api import _not_offered_text, _offered
     assert _offered(SimpleNamespace(status="Действует", quantity=None))
@@ -425,3 +440,65 @@ def test_a_cleared_stand_is_carried_as_empty_and_an_older_one_never_comes_back(e
     view = state(env)
     assert links(view, 2) == [] and view["stand"]["stored"] and view["stand"]["carried_from"]
     assert not view["stand"]["carried_over"]
+
+
+def test_snyat_is_a_stand_declaration_with_fewer_links_and_the_old_ports_never_come_back(bench):  # noqa: F811
+    """#1548 (d): «снять» = `POST …/stand {version, port, links: <the port's links without it>}` ([] — nothing on the
+    port); with a stand of its own the session no longer reads the old `ports`."""
+    other = _sma_mm(bench, "ВО.055")
+    automatic = plan(bench, TARGET)
+    declare(bench, 1, [other])
+    assert [a["number"] for a in plan(bench, TARGET)["adapters"]] == ["ВО.055"]
+    view = declare(bench, 1, [])
+    assert links(view, 1) == [] and view["stand"]["stored"]
+    with bench["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow).where(VnaSessionRow.state == "ready"))
+        row.snapshot = {**row.snapshot, "ports": {"port1": str(other)}}
+        session.commit()
+    assert plan(bench, TARGET) == automatic
+
+
+def test_an_empty_port_refusal_names_the_port_and_a_refused_plan_keeps_the_norm(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-female"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-female"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    _port_adapters(env)
+    ff = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    _stand_card(env, "СИ.050", "3,5 мм F-F", ff, thru_file=True)
+    _stand_card(env, "СИ.051", "3,5 мм F-F", ff, thru_file=True)
+    calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    refusal = plan(env, target)["refusal"]
+    assert refusal["code"] == "no_adapter"
+    assert refusal["problems"][0] == dict(instrument_id=None, port=1, code="no_adapter", text=refusal["message"])
+    # A СИ refused for its fixture (here it does not mate the plane) still carries its norm (the window's top line).
+    unmeasured = card(env, "СИ.060", (port(), port()))
+    refused = plan(env, dict(kind="instrument", instrument_id=str(env["ids"]["dut"]),
+                             right=[dict(instrument_id=str(unmeasured))]))
+    assert refused["refusal"] and refused["norm_vswr"] and refused["norm_source"]
+    assert refused["refusal"]["problems"][0]["instrument_id"] == str(unmeasured)
+
+
+def test_a_poll_with_a_declared_stand_costs_two_statements_once_built(env, monkeypatch):
+    from sqlalchemy import event
+
+    from app.workflows import vna_bench_api
+    calibrate(env)
+    adapter = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    declare(env, 2, [adapter])
+    engine = env["sessions"].kw["bind"]
+
+    def statements():
+        counted = []
+        listener = lambda conn, cursor, statement, *rest: counted.append(statement)  # noqa: E731
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            state(env)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        return len(counted)
+
+    statements()   # builds the view once
+    cached = statements()
+    monkeypatch.setattr(vna_bench_api.stand_api, "stand_state", lambda *args: {})
+    assert 0 < cached - statements() <= 2

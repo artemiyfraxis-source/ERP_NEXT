@@ -1,0 +1,9 @@
+/* Окно «Решение по браку» (обход 21.12, L03): строка «радио · название» слева, пояснение — второй строкой под ней. */
+.qc-reject .qcd-options { display: flex; flex-direction: column; gap: 8px; }
+.qcd-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.qc-reject .qcd-option .qcd-choice { display: flex; flex-direction: row; align-items: center; justify-content: flex-start;
+  gap: 8px; min-height: 32px; width: auto; cursor: pointer; }
+.qcd-option .qcd-choice input[type="radio"] { width: auto; flex: none; margin: 0; }
+.qcd-hint, .qcd-why { padding-left: 24px; font-size: 12px; line-height: 1.4; }
+.qcd-why summary { cursor: pointer; color: var(--muted-foreground); }
+@media (pointer: coarse) { .qc-reject .qcd-option .qcd-choice { min-height: 40px; } }

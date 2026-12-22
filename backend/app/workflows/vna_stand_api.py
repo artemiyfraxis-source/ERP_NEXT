@@ -21,6 +21,7 @@ declared links equal to the engine's own pick the chain is the same (the parity 
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from datetime import date, datetime
 from uuid import UUID
@@ -33,7 +34,7 @@ from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.mating_infrastructure import MatingRepository
-from app.modules.production.rf_infrastructure import RfRepository
+from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
 from app.modules.production.vna_port_adapters import outer_interface
@@ -51,6 +52,47 @@ CARRY_LOOKBACK = 10   # earlier sessions of the VNA looked at for the last stand
 
 class StandReadError(ValueError):
     """A stored `snapshot["stand"]` that cannot be read: the screen says so, the selection ignores it."""
+
+
+class StandRefused(ValueError):
+    """`POST …/stand` refused: the text (every reason joined by «; ») and `problems` — the same reasons one by one,
+    {instrument_id, port, code, text}, so the window marks the very link (#1548)."""
+
+    def __init__(self, text: str, problems: list[dict]):
+        super().__init__(text)
+        self.problems = problems
+
+
+_NUMBER = re.compile(r"(?<![\w.])[A-ZА-ЯЁ]{1,4}\.\d{2,4}(?![\w])")
+_PORT = re.compile(r"(?:порт[ауе]?|порту|портом)\s+([12])", re.IGNORECASE)
+_SIDE = re.compile(r"сторон[аыуе]\s+([АБ])")
+
+
+def refusal_problems(uow, row, code: str, message: str, plan: dict | None = None) -> list[dict]:
+    """A plan refusal one reason at a time (the text split by «; »), each with the adapter it names (by inventory number
+    in the registry, `instrument_id`; None — it names none, e.g. «нет перехода» for an empty port) and the port: said in
+    the text («порта 1», «сторона Б»), else where the plan or the stand has that adapter. The text stays as it is."""
+    parts = [part.strip() for part in str(message or "").split("; ") if part.strip()]
+    numbers = {n for part in parts for n in _NUMBER.findall(part)}
+    cards = {c.inventory_number: str(c.id) for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.inventory_number.in_(numbers)))} if numbers else {}
+    where = {}
+    for one in (plan or {}).get("adapters") or ():
+        where.setdefault(one.get("instrument_id"), 1 if one.get("end") == "A" else 2)
+    for port, links in stored_links(row.snapshot if row is not None else {}).items():
+        for one in links:
+            where.setdefault(one.instrument_id, port)
+    out = []
+    for part in parts:
+        named = [cards[n] for n in _NUMBER.findall(part) if n in cards]
+        port = _PORT.search(part)
+        side = _SIDE.search(part)
+        instrument_id = next((i for i in named if i in where), named[0] if named else None)
+        out.append(dict(instrument_id=instrument_id,
+                        port=int(port.group(1)) if port else ({"А": 1, "Б": 2}[side.group(1)] if side
+                                                              else where.get(instrument_id)),
+                        code=code, text=part))
+    return out
 
 
 # ---- reading and writing the snapshot -----------------------------------------------------------------------------
@@ -126,6 +168,15 @@ def stored_links(snapshot: dict) -> dict[int, tuple[Link, ...]]:
     except StandReadError:
         return {1: (), 2: ()}
     return stand["ports"] if stand["stored"] else {1: (), 2: ()}
+
+
+def read_stand_stored(snapshot: dict) -> bool:
+    """The session keeps a stand of its own (a readable one): then it alone says what is mounted — the old `ports` is
+    not read (`/ports` writes the stand too, `from_ports`), so «снять» (`POST …/stand` with fewer links) always holds."""
+    try:
+        return read_stand(snapshot)["stored"]
+    except StandReadError:
+        return False
 
 
 def unconfirmed(links) -> bool:
@@ -431,10 +482,12 @@ def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | No
         adapters = records(uow, [one.instrument_id for p in (1, 2) for one in ports.get(p, ())],
                            permanent=permanent_ids(row.snapshot), files=False)
         posted = {one.instrument_id for one in ports[port]}
-        reasons = [r.reason for r in validate_declared(sides, list(adapters.values()))
+        refused = [r for r in validate_declared(sides, list(adapters.values()))
                    if r.port == port or (r.instrument_id in posted)]
-        if reasons:
-            raise ValueError("; ".join(dict.fromkeys(reasons)))
+        if refused:
+            raise StandRefused("; ".join(dict.fromkeys(r.reason for r in refused)),
+                               [dict(instrument_id=r.instrument_id, port=r.port, code="stand_refused", text=r.reason)
+                                for r in refused])
     return stand_json(mode or current["mode"], ports, now, carried_from=current.get("carried_from"))
 
 
@@ -452,13 +505,15 @@ def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
     """What `stand_state` depends on (review #1548: the screen polls every 2 s): the session and its version (every
     command and declaration bumps it — matings of the bench too), the day, the band top, and per declared card its row
     version, its RF row version and its newest characterization file."""
+    if not ids:   # nothing declared: no statement at all
+        return (str(row.id), row.version, today, top)
     uuids = [UUID(i) for i in dict.fromkeys(ids)]
-    cards = tuple(sorted((str(i), v) for i, v in uow.session.execute(select(
-        ProductionInstrumentRow.id, ProductionInstrumentRow.version).where(ProductionInstrumentRow.id.in_(uuids)))))
-    registry = RfRepository(uow.session)
-    rf = tuple(sorted((str(i), d.version) for i, d in registry.list().items() if str(i) in set(ids))) if ids else ()
-    files = tuple(sorted((str(i), str(f)) for i, f in registry.latest_characterization_file_ids(uuids))) if ids else ()
-    return (str(row.id), row.version, today, top, cards, rf, files)
+    cards = tuple(sorted((str(i), v, rf) for i, v, rf in uow.session.execute(
+        select(ProductionInstrumentRow.id, ProductionInstrumentRow.version, RfDetailsRow.version)
+        .outerjoin(RfDetailsRow, RfDetailsRow.instrument_id == ProductionInstrumentRow.id)
+        .where(ProductionInstrumentRow.id.in_(uuids)))))
+    files = tuple(sorted((str(i), str(f)) for i, f in RfRepository(uow.session).latest_characterization_file_ids(uuids)))
+    return (str(row.id), row.version, today, top, cards, files)
 
 
 def stand_state(uow, row, now: datetime) -> dict:
@@ -466,11 +521,12 @@ def stand_state(uow, row, now: datetime) -> dict:
     each link's status (`vna_stand.link_status`: frequency, resource, control, file) and its registry refusal; per port
     `unused` — the plain line when the stand will not steer the measurement (`port_lines`); the mode, the session version
     the next `POST …/stand` must send, and whether links still wait for «из прошлого раза» to be confirmed. Cached per
-    `_state_key`."""
+    `_state_key`: a poll costs no statement without declared links and two with them (the key); the full view is built
+    again only when the key changes."""
     empty = dict(links=[dict(port=1, links=[], unused=None), dict(port=2, links=[], unused=None)], mode="two_port",
                  version=None, carried_over=False, carried_from=None, stored=False, problem=None)
     if row is None:
-        return empty
+        return {}   # no session: nothing is declared — `state.stand` is the window's cable skeleton alone
     try:
         stand = read_stand(row.snapshot)
     except StandReadError as error:
@@ -520,6 +576,12 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
                               status=(asdict(link_status(adapter, top, today))
                                       if adapter is not None and top and problem is None else None),
+                              # The window's card line «до 12 ГГц · ресурс 288 из 500 · контроль до …» (#1548).
+                              f_max_ghz=adapter.f_max_ghz if adapter is not None else None,
+                              resource_used=adapter.resource_used if adapter is not None else None,
+                              resource_limit=adapter.resource_limit if adapter is not None else None,
+                              control_due=(adapter.control_due.isoformat()
+                                           if adapter is not None and adapter.control_due else None),
                               problem="; ".join(problems.get((port, order), [])) or None))
         ports.append(dict(port=port, links=views, unused=lines.get(port)))
     return dict(links=ports, mode=stand["mode"], version=row.version,
@@ -550,5 +612,5 @@ def from_ports(row, ports: dict, now: datetime) -> dict | None:
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
            "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "planes", "reaching", "read_stand", "records",
-           "from_ports", "port_lines", "selectable_links", "stand_json", "stand_state", "stored_links",
+           "StandRefused", "from_ports", "read_stand_stored", "port_lines", "refusal_problems", "selectable_links", "stand_json", "stand_state", "stored_links",
            "unconfirmed"]

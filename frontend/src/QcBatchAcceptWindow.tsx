@@ -5,6 +5,7 @@ import { PageWindow } from "./PageWindow";
 import { scanKey } from "./VswrSection";
 import { clsTone, defectLabel, QcDefectPicker, type DefectDecision as Decision, type DefectRow } from "./QcDefectPicker";
 import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptResult } from "./qualityApi";
+import "./qcBatchAccept.css";
 
 interface Sifted { decision: Decision; defects: DefectRow[] }
 
@@ -74,12 +75,19 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   const reject = siftedItems.length - rework;
   const accept = items.length - siftedItems.length;
   const activeItem = items.find((item) => item.serial_id === active && sifted[item.serial_id]);
-  // Замер, которого ЭТК требует от изделия, не сделан: принять можно, но контролёр видит, у кого и какого (владелец 07.12.2026).
-  const unmeasured = items.filter((item) => !sifted[item.serial_id] && item.missing?.length);
+  // Без годного замера КСВН, которого требует ЭТК, не принять (сервер — 409, правило 08.12): такие изделия измерить или
+  // отсеять; окно говорит это заранее, а не после нажатия (обход 21.12 Q1).
+  const vswrRefused = items.filter((item) => !sifted[item.serial_id] && item.vswr_gap);
+  // Другой замер, которого ЭТК требует от изделия, не сделан: принять можно, но контролёр видит, у кого и какого (владелец 07.12.2026).
+  const unmeasured = items.filter((item) => !sifted[item.serial_id] && item.missing?.some((key) => key !== "vswr" || !item.vswr_gap));
   const missingLines = (card?.columns ?? []).map((column) => ({
     // Посреди фразы — строчными («прозвонка»), аббревиатура остаётся («КСВН»).
-    title: column.title === column.title.toUpperCase() ? column.title : column.title.toLocaleLowerCase("ru"), numbers: unmeasured.filter((item) => item.missing.includes(column.key)).map((item) => item.number),
+    title: column.title === column.title.toUpperCase() ? column.title : column.title.toLocaleLowerCase("ru"),
+    numbers: unmeasured.filter((item) => item.missing.includes(column.key) && !(column.key === "vswr" && item.vswr_gap)).map((item) => item.number),
   })).filter((line) => line.numbers.length);
+  const unmeasuredCount = new Set(missingLines.flatMap((line) => line.numbers)).size;
+  const vswrRefusal = vswrRefused.length
+    ? `Без годного замера КСВН принять нельзя: ${shortNumbers(vswrRefused.map((item) => item.number))} — измерьте или отсейте` : "";
   const autoSifted = items.filter((item) => item.blocked != null);
 
   function sift(serialId: string) {
@@ -114,7 +122,11 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   }
   // ЭТК задания не прочитана: принять нельзя ничего — только отсеять всё с дефектом (брак, доработка).
   if (!hint && card?.etk_unread && accept > 0) hint = card.etk_unread;
-  const canSubmit = !!card && !busy && !stale && items.length > 0 && !hint;
+  // Что можно принять на самом деле: без годного КСВН не принять (одна строка-предупреждение — баннер над списком).
+  const acceptable = accept - vswrRefused.length;
+  const canSubmit = !!card && !busy && !stale && items.length > 0 && !hint && !vswrRefused.length;
+  // Колонки дефекта пусты, пока ничего не отсеяно — показываем их, когда есть хоть одно отсеянное (правило: пустые колонки — мусор).
+  const showDefects = siftedItems.length > 0;
 
   async function submit() {
     if (!card || !canSubmit) return;
@@ -159,7 +171,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
         <div className="qca-body">
           <div className="qca-sum">
             <div className="qca-tile"><span className="l">Сдано в ОТК</span><b className="tabular">{items.length}</b></div>
-            <div className="qca-tile ok"><span className="l">Принять</span><b className="tabular">{accept}</b></div>
+            <div className={`qca-tile${acceptable > 0 ? " ok" : ""}`}><span className="l">Принять</span>
+              <b className="tabular">{vswrRefused.length ? `${acceptable} из ${accept}` : accept}</b></div>
             <div className={`qca-tile${rework ? " rw" : ""}`}><span className="l">На доработку</span><b className="tabular">{rework}</b></div>
             <div className={`qca-tile${reject ? " bad" : ""}`}><span className="l">Брак</span><b className="tabular">{reject}</b></div>
             <div className="qca-tile wide"><span className="l">Контроль ОТК по ЭТК</span><span className="t">{card.control_text || "—"}</span></div>
@@ -175,8 +188,9 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
               {card.not_handed > 0 && <> · ещё не сданы цехом: <b className="tabular">{card.not_handed}</b> шт.</>}</span>
           </div>
           {scanError && <p className="error-banner qca-msg" role="alert">{scanError}</p>}
+          {vswrRefusal && <p className="error-banner qca-msg" role="alert">{vswrRefusal}.</p>}
           {(missingLines.length > 0 || autoSifted.length > 0) && <div className="qca-warn" role="status">
-            {missingLines.length > 0 && <p>ЭТК требует замер изделия, замера нет у <b className="tabular">{unmeasured.length}</b> шт.:{" "}
+            {missingLines.length > 0 && <p>ЭТК требует замер изделия, замера нет у <b className="tabular">{unmeasuredCount}</b> шт.:{" "}
               {missingLines.map((line) => `${line.title} — ${shortNumbers(line.numbers)}`).join("; ")}. Принять можно — в паспорт идут только выполненные замеры.</p>}
             {autoSifted.length > 0 && <p>Отсеяно автоматически, принять нельзя: {autoSifted.map((item) => `${item.number} — ${item.blocked}`).join("; ")}.</p>}
           </div>}
@@ -190,10 +204,11 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
             <thead><tr>
               <th className="c-cb">Отсеять</th><th className="c-sn">Заводской №</th><th className="c-time">Сдано</th>
               {card.columns.map((column) => <th key={column.key} className="c-val">{column.title}</th>)}
-              <th>Дефект по СТО</th><th className="c-loc">Где и что именно</th><th className="c-cls">Класс</th><th className="c-dec">Решение</th>
+              {showDefects && <><th>Дефект по СТО</th><th className="c-loc">Где и что именно</th><th className="c-cls">Класс</th></>}
+              <th className={showDefects ? "c-dec" : undefined}>Решение</th>
             </tr></thead>
             <tbody>{items.length === 0
-              ? <tr className="qcb-empty"><td colSpan={7 + card.columns.length}>В ОТК пока ничего не сдано</td></tr>
+              ? <tr className="qcb-empty"><td colSpan={(showDefects ? 7 : 4) + card.columns.length}>В ОТК пока ничего не сдано</td></tr>
               : items.map((item) => {
                 const row = sifted[item.serial_id];
                 const first = row?.defects[0];
@@ -202,29 +217,33 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
                   tabIndex={row ? 0 : undefined} aria-label={row ? `Изделие ${item.number}` : undefined}
                   onClick={() => { if (row) { setActive(item.serial_id); } }}
                   onKeyDown={(event) => { if (row && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setActive(item.serial_id); } }}>
-                  <td><input type="checkbox" checked={!!row} disabled={item.blocked != null} title={item.blocked ?? undefined}
-                    aria-label={`Отсеять ${item.number}`} onClick={(event) => event.stopPropagation()}
-                    onChange={() => (row ? unsift(item.serial_id) : sift(item.serial_id))} /></td>
+                  {/* Вся ячейка — цель нажатия (на планшете ≥ 40 px), а не 16-пиксельная галочка. */}
+                  <td className="qca-cb-cell"><label className="qca-cb" onClick={(event) => event.stopPropagation()}>
+                    <input type="checkbox" checked={!!row} disabled={item.blocked != null} title={item.blocked ?? undefined}
+                      aria-label={`Отсеять ${item.number}`} onChange={() => (row ? unsift(item.serial_id) : sift(item.serial_id))} /></label></td>
                   <td className="serial">{item.number}</td>
                   <td className="tabular">{formatMoment(item.handed_at) || "—"}</td>
                   {card.columns.map((column) => {
                     const value = item.values[column.key];
                     const due = !value && !row && item.missing?.includes(column.key);
+                    const refused = due && column.key === "vswr" && item.vswr_gap;
                     return <td key={column.key} className={`tabular${value?.bad ? " tone-danger" : ""}`}>{value ? (value.bad ? <b>{value.text}</b> : value.text)
-                      : due ? <span className="tone-warn" title="ЭТК требует замер этого изделия">нет замера</span> : <span className="qcb-zero">—</span>}</td>;
+                      : due ? <span className="tone-warn" title={refused ? item.vswr_gap ?? undefined : "ЭТК требует замер этого изделия"}>нет замера</span>
+                        : <span className="qcb-zero">—</span>}</td>;
                   })}
-                  <td className="qca-def" title={first ? defectLabel(first) : undefined}>{first ? defectLabel(first) : ""}{rest > 0 && <b className="qca-more"> +{rest}</b>}</td>
+                  {showDefects && <><td className="qca-def" title={first ? defectLabel(first) : undefined}>{first ? defectLabel(first) : ""}{rest > 0 && <b className="qca-more"> +{rest}</b>}</td>
                   <td>{row && <label><span className="visually-hidden-text">{`Где и что именно: ${item.number}`}</span>
                     <input className={`qca-loc${first && first.location.trim() ? "" : " bad"}`} value={first?.location ?? ""} maxLength={500} disabled={!first}
                       placeholder={first ? "где и что именно" : "сначала выберите дефект"} onClick={(event) => event.stopPropagation()}
                       onChange={(event) => setLocation(item.serial_id, 0, event.target.value)} /></label>}</td>
-                  <td className={first?.cls ? `qca-cls ${clsTone(first.cls)}` : "qca-cls"}>{first?.cls || (row ? "—" : "")}</td>
+                  <td className={first?.cls ? `qca-cls ${clsTone(first.cls)}` : "qca-cls"}>{first?.cls || (row ? "—" : "")}</td></>}
                   <td>{row && <span className="qca-dec" role="group" aria-label={`Решение ${item.number}`}>
                     <button type="button" className={row.decision === "rework" ? "on-rw" : ""} aria-pressed={row.decision === "rework"}
                       onClick={(event) => { event.stopPropagation(); patch(item.serial_id, (value) => ({ ...value, decision: "rework" })); }}>Доработка</button>
                     <button type="button" className={row.decision === "reject" ? "on-bad" : ""} aria-pressed={row.decision === "reject"}
                       onClick={(event) => { event.stopPropagation(); patch(item.serial_id, (value) => ({ ...value, decision: "reject" })); }}>Брак</button>
-                  </span>}{!row && <span className="tone-ok">годен</span>}</td>
+                  </span>}{!row && (item.vswr_gap
+                    ? <span className="qcb-zero" title={item.vswr_gap}>—</span> : <span className="tone-ok">годен</span>)}</td>
                 </tr>;
               })}</tbody>
           </table></div>
@@ -237,7 +256,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
           <span className="sp" />
           <button type="button" className="secondary" onClick={close}>Отмена</button>
           <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>
-            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять ${items.length} шт` : `Принять ${accept} шт · доработка ${rework} · брак ${reject}`}</button>
+            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять ${acceptable} шт` : `Принять ${acceptable} шт · доработка ${rework} · брак ${reject}`}</button>
         </footer>
       </>}
     </div>

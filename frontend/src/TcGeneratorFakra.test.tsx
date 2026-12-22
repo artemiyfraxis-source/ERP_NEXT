@@ -75,7 +75,7 @@ function mount(savedCard = card, savedKit = kit) {
 const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
 const ready = () => screen.findByRole("tab", { name: "КОАКС", selected: true });
 
-it("binds finished/cut length, strip, marking and colour controls to the generated config", async () => {
+it("binds finished/cut length and strip controls to the generated config", async () => {
   const { latest } = mount(); await ready();
   expect(screen.getByRole("switch", { name: "Резка с разделкой" })).toBeChecked();
   expect(screen.getByLabelText("L по КД, мм")).toHaveValue("4800");
@@ -95,6 +95,11 @@ it("binds finished/cut length, strip, marking and colour controls to the generat
   expect(latest().coax.cableLength).toBe(4856.5);
   fireEvent.click(screen.getByRole("switch", { name: "Резка с разделкой" }));
   expect(latest().ops.some((op) => op.opKey === "coaxFakraCutStrip")).toBe(false);
+});
+
+// Split off the length test: ~35 full-form re-renders (~100 ms each) in one test hit the 15 s limit on a loaded CI runner.
+it("binds the coax marks table controls to the generated config", async () => {
+  const { latest } = mount(); await ready();
   change("Надпись метки 2", "Camera 15"); change("Место метки 2", "B"); change("Не ближе, мм, метка 2", "120");
   expect(latest().coax.marks[1]).toEqual({ text: "Camera 15", place: "B", minMm: 120 });
   fireEvent.click(screen.getByRole("button", { name: "Добавить метку" }));
@@ -106,6 +111,10 @@ it("binds finished/cut length, strip, marking and colour controls to the generat
   change("Материал меток", "tube");
   expect(latest().coax.markMaterial).toBe("tube");
   expect(screen.queryByRole("switch", { name: "Прозрачная ТУТ поверх этикеток" })).not.toBeInTheDocument();
+});
+
+it("binds the connector colour controls to the generated config", async () => {
+  const { latest } = mount(); await ready();
   change("Цвет", "PK");
   expect(latest().coax.connColor).toMatchObject({ color: "розовый", code: "PK", art: "" });
   change("Цветовая маркировка разъёмов", "laser");

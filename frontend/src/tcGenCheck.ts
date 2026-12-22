@@ -8,6 +8,7 @@
  */
 
 import { ETK_NOT_SET } from "./etkDraw";
+import { etkOperationTitle } from "./etkOpHead";
 import TERMINAL_NORM from "./terminalNormWarnings.json";
 
 /** Слова предупреждений сервера о норме терминала — общие с ЭТК-сборщиком (контрактный тест бэкенда читает этот JSON). */
@@ -47,11 +48,22 @@ export interface CheckItem {
   /** Предупреждение, которое причиной не снимается (сервер: «принятием не снимается», G4 — способ оплёток): выпуск закрыт,
    *  пока его не исправят; черновик сохраняется. */
   noAccept?: boolean;
+  /** Проверка только экрана генератора (провод вне диапазона контакта, операция без карточки, прочие предупреждения
+   *  формы): текст, которым она пишется в `document.warnings` собранной ЭТК — лист и `/issue` требуют то же решение
+   *  (обход 21.12, TC-01). */
+  stored?: string;
 }
 
 /** Метка сборщика ЭТК (etk_builder.NOT_ACCEPTABLE): такое предупреждение сервер не снимает принятием. */
 export const NOT_ACCEPTABLE = "принятием не снимается";
 export const isNotAcceptable = (text: string) => text.includes(NOT_ACCEPTABLE);
+
+/** Операция, которую генератор не кладёт в ЭТК — у неё нет карточки (обход 21.12): принять как есть нельзя, ЭТК потеряла бы
+ *  операцию целиком. Текст пишется в ЭТК как есть (`formWarnings`), с меткой «принятием не снимается» — сервер её не снимает. */
+export const OP_WITHOUT_CARD = "Операция без карточки";
+export const opWithoutCardWarning = (label: string) =>
+  `${OP_WITHOUT_CARD}: «${label}» не войдёт в ЭТК — заведите карточку операции (${NOT_ACCEPTABLE})`;
+const OP_WITHOUT_CARD_TEXT = new RegExp(`^${OP_WITHOUT_CARD}:\\s*(.+?)\\s*\\(${NOT_ACCEPTABLE}\\)\\s*$`);
 
 /** Принятое как есть: ключ строки → причина (пишется в снимок формы сборки). */
 export type Accepted = Record<string, string>;
@@ -91,9 +103,9 @@ function formWarning(text: string): CheckItem {
   if (terminal) {
     const side = terminal[1] === "A" ? "А" : terminal[1] === "B" ? "В" : terminal[1];
     return { id: checkId(text), level: "warn", title: "Провод не подходит к контакту", text: shown.replace(/терминала\s+[AB](\d*)\s/, (_all, n: string) => `терминала ${side}${n} `),
-      target: { kind: "field", label: `Терминал ${side}${terminal[2] || "1"}` }, fixLabel: "Сменить контакт…" };
+      target: { kind: "field", label: `Терминал ${side}${terminal[2] || "1"}` }, fixLabel: "Сменить контакт…", stored: checkId(text) };
   }
-  return { id: checkId(text), level: "warn", title: "Предупреждение формы", text: shown, target: { kind: "form" }, fixLabel: "К форме" };
+  return { id: checkId(text), level: "warn", title: "Предупреждение формы", text: shown, target: { kind: "form" }, fixLabel: "К форме", stored: checkId(text) };
 }
 
 /** Предупреждения собранной сервером ЭТК: «Операция 4 (Опрессовка …): не задана норма времени» → поле нормы. */
@@ -104,6 +116,19 @@ function serverWarning(text: string, labels: string[]): CheckItem {
   if (raw && /^[A-Za-z0-9_+.,\-]+$/.test(raw[2]) && labels[Number(raw[1]) - 1]) shown = `Операция ${raw[1]} (${labels[Number(raw[1]) - 1]}): ${raw[3]}`;
   const op = /^Операция\s+(\d+)\s+\((.+?)\):\s*(.+)$/.exec(shown);
   const label = op ? labels.find((item) => item === op[2] || op[2].includes(item) || item.includes(op[2])) : undefined;
+  const withoutCard = OP_WITHOUT_CARD_TEXT.exec(checkId(text));
+  if (withoutCard) {
+    return { id: checkId(text), level: "warn", noAccept: true, title: OP_WITHOUT_CARD, text: `${withoutCard[1]}. Принять как есть нельзя.`,
+      target: { kind: "form" }, fixLabel: "К форме" };
+  }
+  if (op && /нет карточки/.test(op[3])) {
+    // Операция без карточки в ЭТК (L07: у карт новой редакции сервер пишет «принятием не снимается») — шагов у монтажника нет.
+    const hard = isNotAcceptable(text);
+    const what = op[3].replace(/\s*—\s*заведите карточку операции\s*\(принятием не снимается\)\s*$/, "");
+    return { id: checkId(text), level: "warn", title: "Нет карточки операции", text: `Операция ${op[1]} «${op[2]}»: ${what}${hard ? " — заведите карточку операции. Принять как есть нельзя" : ""}.`,
+      ...(hard ? { noAccept: true } : {}),
+      ...(label ? { target: { kind: "card", label } as CheckTarget, fixLabel: "Выбрать карточку…" } : {}) };
+  }
   if (isNotAcceptable(text)) {
     // Способ присоединения оплёток (G4): выбирают у разъёма, принять как есть нельзя — сервер такую ЭТК не выпускает.
     return { id: checkId(text), level: "warn", noAccept: true, title: "Способ присоединения оплёток не задан",
@@ -112,10 +137,6 @@ function serverWarning(text: string, labels: string[]): CheckItem {
   if (op && /не задана норма времени/.test(op[3])) {
     return { id: checkId(text), level: "warn", title: "Нет нормы времени", text: `Операция ${op[1]} «${op[2]}» — в ЭТК время будет «не задано».`,
       ...(label ? { target: { kind: "time", label } as CheckTarget, fixLabel: "Задать время…" } : { where: "норма — в «Шаблонах техкарт» → «Операции»" }) };
-  }
-  if (op && /нет карточки/.test(op[3])) {
-    return { id: checkId(text), level: "warn", title: "Нет карточки операции", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
-      ...(label ? { target: { kind: "card", label } as CheckTarget, fixLabel: "Выбрать карточку…" } : {}) };
   }
   if (op && /не заполнен ход операции/.test(op[3])) {
     return { id: checkId(text), level: "warn", title: "Пустой ход операции", text: `Операция ${op[1]} «${op[2]}»: монтажник не увидит шагов.`,
@@ -190,9 +211,11 @@ export function collectChecks(input: CheckInput): CheckItem[] {
     text: `${line} — монтажник его не получит.`,
     ...(input.canRemoveKit ? { target: { kind: "kitRemove", art: kitArt(line) } as CheckTarget, fixLabel: "Убрать из состава" } : { where: "контакт — в поле «Терминал» разъёма, провод — в «Кабелях»" }),
   }));
+  // Операция без карточки выпадает из ЭТК целиком — принять как есть нельзя (обход 21.12); черновик сохраняется.
   (input.opsWithoutCard || []).forEach((op) => items.push({
-    id: checkId(`Без карточки: ${op.label}`), level: "warn", title: "Операция без карточки",
-    text: `${op.number} «${op.label}» не войдёт в ЭТК.`, target: { kind: "card", label: op.label }, fixLabel: "Выбрать карточку…",
+    id: checkId(`Без карточки: ${op.label}`), level: "warn", noAccept: true, title: OP_WITHOUT_CARD,
+    text: `${op.number} «${op.label}» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя.`,
+    target: { kind: "card", label: op.label }, fixLabel: "Выбрать карточку…", stored: checkId(opWithoutCardWarning(op.label)),
   }));
   if (input.savedManualTab) {
     items.push({ id: checkId(`Ручная сборка → ${input.savedManualTab}`), level: "warn", title: "ЭТК была ручной сборкой",
@@ -205,9 +228,11 @@ export function collectChecks(input: CheckInput): CheckItem[] {
   }
   if (input.preview) {
     const shownForm = new Set((input.warnings || []).map(clean));
+    // Проверки экрана, которые сборка записала в ЭТК (`stored`), — уже строки выше.
+    const storedForm = new Set(items.flatMap((item) => (item.stored ? [item.stored] : [])));
     for (const text of input.preview.warnings) {
       // «Состав КБ не вошёл…» сервер пишет только для принятого «без них»; строки состава уже выше.
-      if (/^Состав КБ не вошёл/.test(text) || shownForm.has(clean(text))) continue;
+      if (/^Состав КБ не вошёл/.test(text) || shownForm.has(clean(text)) || storedForm.has(checkId(text))) continue;
       const item = serverWarning(text, input.opLabels || []);
       if (!seen.has(item.id)) { seen.add(item.id); items.push(item); }
     }
@@ -225,8 +250,10 @@ export const blockingCount = (items: CheckItem[]) => items.filter((item) => item
 export const openCount = (items: CheckItem[], accepted: Accepted) =>
   items.filter((item) => item.level === "block" || item.noAccept || !accepted[item.id]).length;
 
-/** Принятое как есть, как его хранит ЭТК (`document.accepted_warnings`): кто и когда — ставит сервер. */
-export type AcceptedEntry = { key: string; text: string; reason: string };
+/** Принятое как есть, как его хранит ЭТК (`document.accepted_warnings`): кто и когда — ставит сервер. `form` — не
+ *  принятое, а проверка экрана генератора, которую сборка пишет в ЭТК (`key` — её текст, `reason` пустой): хозяин
+ *  генератора (`GeneratorPane`) кладёт такие в конфиг сборки (`formWarnings`), на сервер принятым они не уходят. */
+export type AcceptedEntry = { key: string; text: string; reason: string; form?: true };
 export type AcceptedStamp = { text: string; reason: string; by: string; at: string };
 
 /** Принятое из собранной ЭТК: ключ → причина и ключ → кто и когда — «Проверка» открывается с ним. */
@@ -273,7 +300,27 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
     }
     if (reason) out.set(key, { key, text: key, reason });
   }
-  return [...out.values()];
+  const form = new Map<string, AcceptedEntry>();
+  for (const item of items) {
+    if (item.level === "warn" && item.stored && !form.has(item.stored)) form.set(item.stored, { key: item.stored, text: `${item.title}. ${item.text}`, reason: "", form: true });
+  }
+  return [...out.values(), ...form.values()];
+}
+
+/** Конфиг сборки и принятое из списка генератора: проверки экрана (`form`) — в конфиг под `formWarnings` (сервер пишет их в
+ *  `document.warnings`, автоматическая пересборка берёт их из сохранённого ввода), принятое — отдельно. Без проверок экрана
+ *  конфиг не меняется. */
+export const FORM_WARNINGS_KEY = "formWarnings";
+/** Редакция слов листа (сервер `etk_builder.WORDING_KEY`): 1 — отступ трубки на ствол «0» читается «вплотную к разъёмам». Сборка
+ *  из генератора шлёт её всегда; у карт, собранных раньше, её нет — их слова не меняются. */
+export const ETK_WORDING_KEY = "etkWording";
+export const ETK_WORDING = 1;
+export const withEtkWording = (config: Record<string, unknown>) => ({ ...config, [ETK_WORDING_KEY]: ETK_WORDING });
+export function splitFormWarnings(config: Record<string, unknown>, entries?: AcceptedEntry[]): { config: Record<string, unknown>; accepted?: AcceptedEntry[] } {
+  if (!entries) return { config };
+  const form = entries.filter((entry) => entry.form).map((entry) => entry.key);
+  const accepted = entries.filter((entry) => !entry.form);
+  return { config: form.length ? { ...config, [FORM_WARNINGS_KEY]: form } : config, accepted };
 }
 
 /** Предупреждения сборки в записанной ЭТК, которые никто не исправил и не принял (`document.warnings` без
@@ -281,10 +328,10 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
 export function openDocumentWarnings(document: unknown): CheckItem[] {
   const doc = document && typeof document === "object" ? document as Record<string, unknown> : {};
   const { accepted } = acceptedFromDocument(doc);
-  // Операция — по-русски («PRS_TERMINAL_auto | Опрессовка терминалов (А)» → «Опрессовка терминалов (А)»), не кодом.
+  // Операция — тем же названием, что на листе («Опрессовка терминалов А1»), не кодом и не заголовком карточки (TC-18).
   const labels = (Array.isArray(doc.operations) ? doc.operations : []).map((op) => {
     const row = op && typeof op === "object" ? op as Record<string, unknown> : {};
-    return String(row.title ?? "").split(" | ").pop()!.trim();
+    return etkOperationTitle(row, doc);
   });
   const seen = new Set<string>();
   const items: CheckItem[] = [];
@@ -293,12 +340,23 @@ export function openDocumentWarnings(document: unknown): CheckItem[] {
     const key = checkId(text);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const item = serverWarning(text, labels);
+    // Проверка экрана генератора, записанная в ЭТК (провод вне диапазона контакта) — так же, как в «Проверке».
+    const item = /вне диапазона терминала/.test(text) ? formWarning(text) : serverWarning(text, labels);
     // Неснимаемое принятием — открыто, даже если в ЭТК записано «принято» (сервер его так же не снимает).
     if (accepted[key] && !item.noAccept) continue;
     items.push({ id: key, level: "warn", title: item.title, text: item.text, ...(item.noAccept ? { noAccept: true } : {}) });
   }
   return items;
+}
+
+/** «Выпуск закрыт: …» листа ЭТК — открытое предупреждение, которое причиной не снимается; нет такого — пусто. */
+export function issueStopText(items: CheckItem[]): string {
+  const stops = items.filter((item) => item.noAccept);
+  if (!stops.length) return "";
+  const BRAIDS = "Способ присоединения оплёток не задан";
+  const braids = stops.some((item) => item.title === BRAIDS);
+  const cards = stops.filter((item) => item.title !== BRAIDS).map((item) => item.text.replace(/\.\s*Принять как есть нельзя\.$/, ""));
+  return `Выпуск закрыт: ${[...cards, ...(braids ? ["не задан способ присоединения оплёток к контактам — выберите его в генераторе"] : [])].join("; ")}`;
 }
 
 /** Что изменится в выданной ЭТК (сервер, предпросмотр): [{label, field, old, new}]. */
