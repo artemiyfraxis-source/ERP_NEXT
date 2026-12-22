@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { MachineLoadGrid } from "./MachineLoad";
 import { MachineSpeedReport } from "./MachineSpeedReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 
@@ -10,6 +11,7 @@ afterEach(() => vi.restoreAllMocks());
 it.each([
   ["Норма и факт", () => <ProductionNormFact />, "/api/production/norm-fact"],
   ["Станки", () => <MachineSpeedReport />, "/api/production/machine-speed"],
+  ["Загрузка станков", () => <MachineLoadGrid holidays={[]} />, "/api/production/machine-load"],
 ])("«%s»: a failed load offers «Повторить», which reads again", async (_name, screenOf, path) => {
   const asked: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
