@@ -1378,7 +1378,7 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   if (flag) {
     const value = cell?.value === "да" ? "да" : "нет";
     const manualOnly = MANUAL_ONLY.has(field);
-    const from = cell?.manual ? "отмечено вручную" : cellSource(cell) === "mark" ? MARK_SOURCE_HINT : manualOnly ? "отметки нет"
+    const from = cell?.manual ? "отмечено вручную" : cellSource(cell) === "mark" ? MARK_SOURCE_HINT : manualOnly ? "ERP это не считает"
       : cell ? "расчёт ERP" : "расчёт не получен";
     return <>{head(flag.name)}
       <div>Сейчас <b>{value}</b> — {from}</div>
