@@ -158,8 +158,8 @@ export const ETK_REF_TOPOLOGY = {
 
 /* ── Виды ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
-/** Идентификаторы React (`useId`) зависят от порядка отрисовки в процессе — не часть вида листа. */
-const plain = (html: string) => html.replace(/«r[0-9a-z]+»|:r[0-9a-z]+:/g, "«r»");
+/** Идентификаторы React (`useId`; у React 19.3 — `_r_1_`) зависят от порядка отрисовки в процессе — не часть вида листа. */
+const plain = (html: string) => html.replace(/«r[0-9a-z]+»|:r[0-9a-z]+:|_r_[0-9a-z]+_/g, "«r»");
 
 function tdModel(doc: Row): TdPrintModel {
   const person = (name: string, title = "") => ({ name, title });

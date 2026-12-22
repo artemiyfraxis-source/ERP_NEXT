@@ -12,7 +12,7 @@ import "./etkHarness.css";
    (или его не прочитать) — плоская схема Э4 по данным ЭТК: разъёмы таблицами контактов, провода линиями своего цвета
    между контактами; без объёмных картинок разъёмов. */
 
-type End = { end?: unknown; conn?: unknown; label?: unknown; pin?: unknown };
+type End = { kind?: unknown; end?: unknown; conn?: unknown; label?: unknown; pin?: unknown };
 type Connection = { wire?: unknown; from?: End; to?: End };
 
 export type WireMapRow = { pin: string; wire: string; color: string; count?: number };
@@ -36,8 +36,9 @@ function fromConnections(list: Connection[], source?: unknown): WireMapModel | n
   const connector = (end: End, side: number) => {
     const id = text(end.end);
     if (!connectors.has(id)) {
-      // `id` — ключ генератора, по нему связываются концы; людям — имя буквой документа (etkEndKeyName).
-      connectors.set(id, { id, title: [etkEndKeyName(source, id), text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
+      // `id` — ключ генератора, по нему связываются концы; людям — имя буквой документа (etkEndKeyName);
+      // имя сростка по чертежу — как есть.
+      connectors.set(id, { id, title: [end.kind === "splice" ? id : etkEndKeyName(source, id), text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
       sides.set(id, side);
     }
     return connectors.get(id)!;

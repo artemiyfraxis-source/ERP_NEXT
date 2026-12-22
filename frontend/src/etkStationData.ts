@@ -7,7 +7,7 @@ import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatNumber, formatQty, unitLabel } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
-import { etkBothEnds, etkEndLetter } from "./etkEndLetter";
+import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
    экран (EtkOperationStation.tsx) и печать листа операции (etkPrintStation.ts) — правила в одном месте. */
@@ -99,7 +99,7 @@ const row = (what: string, value: string, where = ""): NumberRow => {
 
 /** Монтаж в колодку: колодка и сколько контактов — раскладку несут рисунок и таблица присоединений. */
 function insertNumbers(operation: Row): StationNumbers {
-  const connector = str(operation.connector).trim();
+  const connector = etkConnectorShown(operation, operation.connector).trim();
   const housing = str(operation.connector_article).trim() || (/^\d+$/.test(connector) ? "" : connector);
   const pins = etkPfPinRows([operation as EtkDocOperation]).length;
   return { rows: [row("Колодка", housing), ...(pins ? [row("Контактов", String(pins))] : [])], matrix: null };
@@ -267,7 +267,7 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   if (!(etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)))) return [];
   const rows: StationPinRow[] = etkPfPinRows([operation as EtkDocOperation]);
   if (!rows.length) return rows;
-  const connector = [etkConnectorText(operation) || str(operation.connector_article).trim(), str(operation.side).trim()].filter(Boolean).join(" · ");
+  const connector = [etkConnectorText(operation) || str(operation.connector_article).trim(), etkConnectorShown(operation, operation.side).trim()].filter(Boolean).join(" · ");
   const empty: StationPinRow[] = [];
   const free = etkEmptyCavities(operation.housing, rows.map((row) => row.pin));
   for (let at = 0; at < free.length;) {
@@ -361,7 +361,7 @@ export function etkPinLinkInfo(document: Row | null | undefined, operation: Row,
   return {
     ambiguous: Boolean(options.topology && article && etkTopologyAmbiguous(document, operation)),
     link: (row) => {
-      const target = toward(row.wire);
+      const target = etkNodeShown(document, toward(row.wire));
       return target ? `${article}:${row.pin} → ${target}` : "";
     },
   };
@@ -379,6 +379,13 @@ function topologyCandidates(document: Row | null | undefined, operation: Row): R
   const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
   if (!article) return [];
   return list(obj(obj(document).topology).nodes).filter((node) => str(node.conn).trim() === article && (!side || !str(node.side).trim() || str(node.side).trim() === side));
+}
+
+/** Узел схемы людям: тот же артикул на стороне B сборщик различает в `id` хвостом « (В)» — в документе с `endLetters` буквой
+ *  документа. Сам `id` не меняется: по нему идут рёбра. */
+function etkNodeShown(document: Row | null | undefined, id: string): string {
+  const node = list(obj(obj(document).topology).nodes).find((item) => str(item.id) === id);
+  return node && id === `${str(node.conn)} (В)` ? `${str(node.conn)} (${etkEndLetter(document, "B")})` : id;
 }
 
 /** У разъёма операции в схеме несколько узлов-кандидатов (одинаковые колодки): какой из них её — неизвестно. */

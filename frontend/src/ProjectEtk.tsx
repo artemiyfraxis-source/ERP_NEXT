@@ -57,6 +57,7 @@ import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkHeadMenu, EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
+import { etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
@@ -462,7 +463,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       <span className="operation-number">{number}</span>
       <div>
         {/* Название — то же, что «У станка» и строки «Проверки» (etkOperationTitle, TC-18); без документа карты — как было. */}
-        <h3>{document ? etkOperationTitle(raw, document) : <>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</>}</h3>
+        <h3>{document ? etkOperationTitle(raw, document) : <>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {etkConnectorShown(operation, operation.connector)}</span>}</>}</h3>
         <small><span title={showCode && opCode(operation) ? opCode(operation) : undefined}>операция {number} из {total}</span>
           {operation.edited && <b className="tr-edited"> · правлена {etkEditedAt(operation.edited.at)}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}
           {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает"> · {ARCHIVED_OPERATION_MARK}</b>}</small>
@@ -654,7 +655,7 @@ export function DefectsView({ text, code, number, alwaysOpen = false, table = fa
  *  название карточки и разъём, позиционный номер вместо разъёма («Резка — 1») не приклеивается. */
 export function operationName(operation: EtkOperation, document?: unknown): string {
   if (document && typeof document === "object") return etkOperationTitle(operation as Record<string, unknown>, document);
-  const connector = String(operation.connector ?? "").trim();
+  const connector = etkConnectorShown(operation, operation.connector).trim();
   return etkTitle(operation) + (connector && !/^\d+$/.test(connector) ? ` — ${connector}` : "");
 }
 
@@ -860,6 +861,10 @@ export function focusOperations(list: EtkOperation[], focus?: EtkFocus): number[
  *  ревизией «правка наладчика», технологу уходит уведомление. Остальное в ЭТК правит технолог. */
 const STRIP_SIZES = [["a", "lenA", "strip_front_mm", "Зачистка начала (сторона А), мм"], ["b", "lenB", "strip_back_mm", "Зачистка конца (сторона В), мм"]] as const;
 
+/** Подпись поля буквой документа: «Зачистка конца (сторона Б), мм» у карты с `endLetters`; прежние — как в STRIP_SIZES. */
+const stripLabel = (operation: EtkOperation, [side, , , label]: (typeof STRIP_SIZES)[number]) =>
+  side === "b" ? label.replace("(сторона В)", `(сторона ${etkEndLetter(operation, "B")})`) : label;
+
 const STRIP_CUTS = ["cutWire", "cutWireStrip"];  // workflows/ob019_setup.py WIRE_CUTS
 
 function stripSides(operation: EtkOperation) {
@@ -936,10 +941,12 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
     } catch (reason) { setError(failureText(reason, "Размеры не сохранены")); } finally { setBusy(false); }
   }
   // Отказ о поле («Зачистка начала (сторона А): …») — под этим полем; иначе строкой под кнопкой.
-  const errorSide = sides.find(([, , , label]) => error.startsWith(`${label.split(",")[0]}:`));
+  // Сервер зовёт сторону прежней буквой («сторона В») и у карты с «Б»: поле находят обе подписи.
+  const errorSide = sides.find((side) => [side[3], stripLabel(operation, side)].some((label) => error.startsWith(`${label.split(",")[0]}:`)));
   // In the operation header, next to the strip values it changes: two short inputs and one button.
   return <div className="etk-sizes" role="group" aria-label="Размеры зачистки" data-reports-dirty="">
-    {sides.map(([, , key, label]) => {
+    {sides.map((side) => {
+      const key = side[2], label = stripLabel(operation, side);
       const problem = limits[key] || (errorSide?.[2] === key ? error.slice(error.indexOf(":") + 1).trim() : "");
       return <label key={key}><small>{label}</small>
         <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => { setValues({ ...values, [key]: event.target.value }); setError(""); }}

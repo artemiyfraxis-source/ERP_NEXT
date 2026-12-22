@@ -8,7 +8,7 @@
 //     («…::op:insTermA1::A») — концы связей несут его строкой «А1» / «В12» (кириллица; латиница читается так же);
 //  3. только артикул колодки и сторона (старые документы) — однозначно, лишь когда в связях с этим артикулом один разъём;
 //     несколько — «не определён», и экран показывает концы каждого разъёма со своим именем, а не слитый список.
-import { etkEndKeyName, etkEndLetter } from "./etkEndLetter";
+import { etkConnectorShown, etkEndKeyName, etkEndLetter } from "./etkEndLetter";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -20,10 +20,10 @@ const SERVICE = /всего концов|провод\s+\d+,\s*жила\s+\d+/i;
 const HASH_TAIL = /\s*·\s*№\s*[0-9a-f]{8,}\s*$/i;
 
 /** Поле `connector` операции, когда это имя разъёма или места («X1», «разделка»): хвост «· № 5ca1…», перечень концов сборщика и
- *  голый номер — не имя (пусто). */
+ *  голый номер — не имя (пусто). Буква конца — документа операции (etkConnectorShown); ключ операции строят из самого поля. */
 export function etkConnectorText(operation: Row): string {
   const text = str(operation.connector).trim().replace(HASH_TAIL, "").trim();
-  return !text || /^\d+$/.test(text) || SERVICE.test(text) ? "" : text;
+  return !text || /^\d+$/.test(text) || SERVICE.test(text) ? "" : etkConnectorShown(operation, text);
 }
 
 /** Ключ конца генератора «А1» / «В12» из строки «А1», «A1», «b3»; не ключ (сторона «A», пусто, объект) — "". */

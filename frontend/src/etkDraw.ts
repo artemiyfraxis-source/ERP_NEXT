@@ -5,7 +5,7 @@
 import { coaxClampEtk, coaxMountEtk, coaxPartsEtk } from "./etkCoaxOpArt";
 import { coaxOpState, contactKind, contactName, wrapSvgText } from "./etkPfCoaxArt";
 import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
-import { etkEndKeyName, etkEndLetter, etkEndSide } from "./etkEndLetter";
+import { etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
 import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreColors";
@@ -1121,9 +1121,10 @@ function pinLegend(pins: number[], wireOf: (pin: number) => string, peers: Recor
 
 export const ETK_CONNECTION_COLUMNS = ["№", "Провод", "Откуда", "Конт.", "Куда", "Конт."];
 
-/** Конец связи в таблице соединений: ключ генератора («В1») — именем буквой документа `source` (etkEndKeyName). */
+/** Конец связи в таблице соединений: ключ генератора («В1») — именем буквой документа `source` (etkEndKeyName); имя сростка по
+ *  чертежу — как есть. */
 function connectionEnd(end: Row, source?: unknown): string {
-  return [[etkEndKeyName(source, str(end.end)), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
+  return [[end.kind === "splice" ? str(end.end) : etkEndKeyName(source, str(end.end)), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
 }
 
 /** Таблица соединений сборки (документ ЭТК `connections`, etk_builder._connections) строками — экран и печать. Экран на
@@ -1156,7 +1157,11 @@ export function etkPhysicalEndLabel(value: unknown, config: Row = {}): string {
       const pins = list(config.physicalConnections).flatMap((link) => [obj(link.from), obj(link.to)])
         .filter((at) => at.kind === "pin");
       const ordinal = [...new Set(pins.map((at) => at.epId))].indexOf(end.epId);
-      const designation = str(end.label) || etkEndKeyName(config, str(op?.epKey)) || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
+      // Имя по ключу («Б1») совпало с обозначением другого разъёма по чертежу — со стороной: иначе два разъёма читаются одним.
+      const key = str(op?.epKey), name = etkEndKeyName(config, key);
+      const taken = !str(end.label) && etkEndLettersAB(config) && pins.some((at) => at.epId !== end.epId && str(at.label).trim() === name);
+      const own = taken ? `${name} (сторона ${etkEndLetter(config, etkEndSide(key.charAt(0)) || "A")})` : name;
+      const designation = str(end.label) || own || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
       return ["Контакт разъёма", designation, str(end.conn)].filter(Boolean).join(" · ");
     }
     case "splice": return ["Сросток", str(end.label) || etkSpliceLabel(end.spliceId, config)].filter(Boolean).join(" · ");
@@ -1453,7 +1458,7 @@ export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
 export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
   // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
-  const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : str(source.connector);
+  const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : etkConnectorShown(source, source.connector);
   const operation = connector === str(source.connector) ? source : { ...source, connector };
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
   // Коаксиал под пайку и оплётки на контакты (G4): свои рисунки одного конца, не жгута.

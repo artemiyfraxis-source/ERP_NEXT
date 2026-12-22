@@ -8,14 +8,16 @@ import { wireMapModel } from "./EtkHarnessE4";
 import { EtkSheet } from "./ProjectEtk";
 import { etkTocGroups } from "./EtkSheetShell";
 import { etkConnectionRows, etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkDrawHousingOn, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
-import { etkBothEnds, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
+import { etkBothEnds, etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
 import { etkEndName, etkTwinArticles } from "./etkEndpoint";
+import { etkPfPinRows, navSub, type EtkDocOperation } from "./etkDocOps";
+import { etkOpLabel } from "./etkSheetModel";
 import { etkLinkScheme, etkLinkSchemeMarkup } from "./etkLinkScheme";
 import { coaxPfArt } from "./etkPfCoaxArt";
-import { etkPrintPages } from "./etkPrint";
+import { etkPrintPages, operationKeyOf } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkSheetModeKey } from "./etkSheetMode";
-import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkStationNumbers } from "./etkStationData";
+import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkPinLinks, etkStationNumbers } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import { buildTdKitHtml } from "./tdPrintSheets";
 import { ETK_REF_TOC_ROUTE, ETK_REF_TOPOLOGY, etkMainRenders, etkRefCard as card, etkRefMarkedSma, etkRefDocs, etkRefTdModel as tdModel, etkRefTocItems, etkRefTocTitle, freezeClock, thawClock } from "./test/etkMainRenders";
@@ -324,17 +326,35 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
     expect(etkLinkScheme(keyedDoc)?.connectors.map((item) => [item.id, item.key, item.name, item.designation])).toEqual([["connector-uuid", "В1", "Б1", "Б1"]]);
   });
 
-  it("весь лист, печати, схема связей, схема жгута и Э4 документа с ключом: ни одного имени «В<n>»; структура документа не меняется", async () => {
+  /** Копии с ключом, где есть чему ошибиться: в 713К.4 — усадка гильзы на стороне B (в фикстуре гильзы только на А1–А3), в физической
+   *  схеме — разъём стороны B без обозначения. В документы эталона main это не добавляют. */
+  function keyedDoc(name: string, doc: Row): Row {
+    const own = withLetters(doc);
+    if (name === "713К.4") {
+      const sleeve = ops(own).find((operation) => operation.opKey === "heatShrA1") as Row;
+      own.operations = [...ops(own), { ...structuredClone(sleeve), position: ops(own).length + 1, side: "B", opKey: "heatShrB1", connector: "поверх разъёма В1",
+        operation_key: String(sleeve.operation_key).replaceAll("А1", "В1").replaceAll("ShrA1", "ShrB1").replace(/::A$/, "::B") }];
+    }
+    if (name === "физическая схема") {
+      const config = own.build_config as Row;
+      (config.physicalConnections as Row[]).flatMap((link) => [link.from as Row, link.to as Row]).filter((end) => end.kind === "pin").forEach((end) => { end.label = ""; });
+      config.ops = [{ opKey: "insTermB1", epId: "connector-uuid", epKey: "В1", side: "B", type: "insTerm" }];
+    }
+    return own;
+  }
+
+  it("весь лист, печати, схема связей, схема жгута и Э4 документа с ключом: ни одного имени «В<n>», «Б<n>» — на месте; структура документа не меняется", async () => {
     freezeClock();
     try {
       for (const [name, doc] of Object.entries(etkRefDocs())) {
-        const own = withLetters(doc);
+        const own = keyedDoc(name, doc);
         const before = JSON.stringify(own);
         const shown = await etkMainRenders(own);
         expect(JSON.stringify(own), name).toBe(before);
         // Обозначение разъёма, которое генератор записал в снимок операции (`ep.label`), — данные: лист показывает его как есть. У
         // партии обжима без обозначений генератор сам пишет туда ключи («В1, В2», tcGenLogic) — буква там его; вычитается
         // только эта строка целиком, одиночное «В2» рядом тест ловит.
+        const named = new Set<string>();
         const labels = [...new Set((((own.build_config as Row).ops as Row[] | undefined) ?? []).map((op) => String((op.ep as Row | undefined)?.label ?? "")).filter((label) => KEY_NAME.test(label)))];
         const found = Object.entries(shown).flatMap(([view, text]) => {
           // В JSON видов — структурные ключи (`id`, `from`, `to` схемы Э4): они и должны остаться «В<n>».
@@ -346,12 +366,92 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
           // Подсказки и `aria-label` люди тоже читают (слышат).
           const spoken = [...host.querySelectorAll("[aria-label], [title]")].flatMap((node) => [node.getAttribute("aria-label"), node.getAttribute("title")]).filter(Boolean).join(" | ");
           const plainText = `${host.textContent ?? ""} | ${spoken}`.replace(/<[^>]+>/g, " ");
+          if (/(?<![\p{L}\d])Б\d+(?!\d)/u.test(plainText)) named.add(view.replace(/ \d+$/, ""));
           return [...labels.reduce((rest, label) => rest.replaceAll(label, ""), plainText).matchAll(/.{0,40}(?<![\p{L}\d])В\d+(?!\d).{0,20}/gu)].map((match) => `${view}: ${match[0]}`);
         });
         expect(found, name).toEqual([]);
+        // Проверка не пустая: имена концов на этих листах есть, и они — «Б<n>».
+        const expected = { "713К.4": ["connections", "print kit", "sheet", "station", "td kit", "wire map"], "одинаковые колодки": ["connections", "print kit", "sheet", "wire map"],
+          "физическая схема": ["connections", "print kit", "sheet", "td kit"] }[name] ?? [];
+        expect([...named], name).toEqual(expect.arrayContaining(expected));
+        if (name === "713К.4") {
+          expect(shown["print kit"]).toContain("поверх разъёма Б1");
+          const sleeve = ops(own).at(-1) as Row;
+          expect(operationKeyOf(sleeve)).toBe("HEAT_TTK_short::op:heatShrB1::B");
+          expect(operationKeyOf({ ...sleeve, operation_key: "" })).toBe("HEAT_TTK_short::поверх разъёма В1::B");
+        }
       }
     } finally { thawClock(); }
   }, 300_000);
+});
+
+describe("поле `connector` операции: ключ со старой «В», людям — буква документа", () => {
+  const keyed = (connector: string, more: Row = {}): Row => ({ connector, side: "B", ...more, endLetters: "АБ" });
+
+  it.each([
+    ["поверх разъёма В1", "поверх разъёма Б1"], ["поверх разъёма В", "поверх разъёма Б"], ["на месте разделки В (2)", "на месте разделки Б (2)"],
+    ["обжим А и В", "обжим А и Б"], ["обжим А и В SYM-001T (А) / T-DS1071 (В)", "обжим А и Б SYM-001T (А) / T-DS1071 (Б)"],
+    ["провод 1, жила 2, конец В; провод 3, жила 1, конец А", "провод 1, жила 2, конец Б; провод 3, жила 1, конец А"], ["B", "Б"],
+    // Названия, артикулы, обозначения по чертежу и сторона А — как есть.
+    ["поверх разъёма А1", "поверх разъёма А1"], ["Корпус (В)", "Корпус (В)"], ["В1", "В1"], ["X1 «В2»", "X1 «В2»"], ["под пайку С1, С2", "под пайку С1, С2"],
+    ["поверх разъёма Вилка", "поверх разъёма Вилка"], ["SYM (А) / T-DS (В)", "SYM (А) / T-DS (В)"],
+  ])("«%s» → «%s»; без ключа — как записано", (stored, shown) => {
+    expect(etkConnectorShown(keyed(stored), stored)).toBe(shown);
+    expect(etkConnectorShown({ connector: stored, side: "B" }, stored)).toBe(stored);
+  });
+
+  it("разъём, названный «B», на операции стороны А — имя, а не сторона", () => {
+    expect(etkConnectorShown(keyed("B", { side: "A" }), "B")).toBe("B");
+  });
+
+  it("строка маршрута, название среди одноимённых и таблица присоединений", () => {
+    const heat = (connector: string, side: string, position: number): Row => ({ position, type: "heatTut", code: "HEAT_TTK_short", connector, side, card: { name: "Усадка" }, fields: {}, endLetters: "АБ" });
+    expect(navSub(heat("поверх разъёма В1", "B", 1) as EtkDocOperation, false)).toBe("поверх разъёма Б1");
+    const heats = [heat("поверх разъёма А1", "A", 1), heat("поверх разъёма В1", "B", 2)];
+    expect(etkOpLabel(heats[1], heats)).toContain("поверх разъёма Б1");
+    expect(etkOpLabel(heats[1], heats)).not.toMatch(/В1/);
+    const pins = { type: "insTerm", side: "B", connector: "", connector_article: "Ф-6", fields: { wires: [{ name: "МГТФ 0,5", pins: [1] }] } };
+    expect(etkPfPinRows([pins as unknown as EtkDocOperation])[0].connector).toBe("Ф-6 · B");
+    expect(etkPfPinRows([{ ...pins, endLetters: "АБ" } as unknown as EtkDocOperation])[0].connector).toBe("Ф-6 · Б");
+  });
+
+  it("«Откуда → куда» по рёбрам схемы: второй узел того же артикула — «XHP-2 (Б)»; рёбра идут по прежнему `id`", () => {
+    const operation = { type: "insTerm", side: "A", connector_article: "XHP-2", fields: { wires: [{ name: "МГТФ 0,5", pins: [1] }] } };
+    const document = { operations: [operation], topology: { nodes: [{ id: "XHP-2", conn: "XHP-2", side: "A" }, { id: "XHP-2 (В)", conn: "XHP-2", side: "B" }], edges: [{ from: "XHP-2", to: "XHP-2 (В)", wires: ["МГТФ 0,5"] }] } };
+    const link = (doc: Row) => etkPinLinks(doc, operation, { topology: true })({ connector: "", pin: 1, wire: "МГТФ 0,5", color: "", section: "" });
+    expect(link(document)).toBe("XHP-2:1 → XHP-2 (В)");
+    expect(link({ ...document, endLetters: "АБ" })).toBe("XHP-2:1 → XHP-2 (Б)");
+  });
+});
+
+describe("имя по ключу и обозначение чертежа не путаются", () => {
+  const pin = (epId: string, side: string, idx: number, label: string) => ({ end: { idx, unit: 0, side }, kind: "pin", epId, pin: 1, conn: "XHP-4", label });
+  const doc = (label: string, letters: boolean): Row => ({ operations: [], build_config: { ...(letters ? { endLetters: "АБ" } : {}), tab: "complex", topologyVersion: 1, wires: [],
+    physicalConnections: [{ idx: 1, unit: 0, wire: "НВ4", from: pin("a", "A", 1, label), to: pin("b", "B", 1, "") }], ops: [{ epId: "b", epKey: "В1", side: "B", type: "insTerm" }] } });
+  const cells = (source: Row) => etkDocumentConnectionRows(source).flat().join(" | ");
+
+  it("разъём чертежа «Б1» и разъём без обозначения с ключом «В1»: второй — «Б1 (сторона Б)»", () => {
+    expect(cells(doc("Б1", true))).toContain("Контакт разъёма · Б1 · XHP-4");
+    expect(cells(doc("Б1", true))).toContain("Контакт разъёма · Б1 (сторона Б) · XHP-4");
+    expect(cells(doc("X1", true))).toContain("Контакт разъёма · Б1 · XHP-4");
+    expect(cells(doc("X1", true))).not.toContain("(сторона");
+    expect(cells(doc("Б1", false))).toContain("Контакт разъёма · В1 · XHP-4");
+    expect(cells(doc("В1", false))).not.toContain("(сторона");
+  });
+
+  it("обозначение «В1» без ключа операции остаётся «В1» и на схеме связей", () => {
+    const source = doc("В1", true);
+    ((source.build_config as Row).ops as Row[]).length = 0;
+    const connector = etkLinkScheme(source)?.connectors.find((item) => item.id === "a");
+    expect([connector?.key, connector?.name, connector?.designation]).toEqual(["В1", undefined, "В1"]);
+  });
+
+  it("сросток, названный на чертеже «В1», — «В1» в таблице соединений и на плоской схеме Э4", () => {
+    const connections = [{ wire: "НВ4", from: { end: "А1", conn: "XHP-2", pin: 1 }, to: { end: "В1", kind: "splice" } }, { wire: "НВ4", from: { end: "А1", conn: "XHP-2", pin: 2 }, to: { end: "В2", conn: "PHR-2", pin: 1 } }];
+    const source = { endLetters: "АБ" };
+    expect(etkConnectionRows(connections, source).map((row) => row[4])).toEqual(["В1", "Б2 · PHR-2"]);
+    expect((wireMapModel(connections, null, {}, source)?.columns ?? []).flat().map((item) => item.title).sort()).toEqual(["А1", "Б2", "В1"]);
+  });
 });
 
 describe("документ с endLetters «АБ» целиком: «программы разделки коакса» и «716К коаксиал»", () => {

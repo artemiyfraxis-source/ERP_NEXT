@@ -71,7 +71,7 @@ function shownAs(document: Obj, key: string): { name?: string } {
 }
 
 /** Разъёмы схемы по ключам: сторона А, затем В, по порядку; обозначение — по чертежу в «Сложной сборке», иначе XS. */
-function connectorsOf(document: Obj, config: Obj, ends: Array<{ key: string; conn: string }>): SchemeConnector[] {
+function connectorsOf(document: Obj, config: Obj, ends: Array<{ key: string; conn: string; splice?: boolean }>): SchemeConnector[] {
   const sorted = ends.filter((end) => sideOf(end.key)).sort((a, b) => (sideOf(a.key) === sideOf(b.key) ? ordinal(a.key) - ordinal(b.key) : sideOf(a.key) === "A" ? -1 : 1));
   const info = endInfo(config, document, sorted.map((end) => end.key));
   const complex = text(config.tab) === "complex";
@@ -81,7 +81,7 @@ function connectorsOf(document: Obj, config: Obj, ends: Array<{ key: string; con
     const housing = housingOf(document, end.conn, side);
     const xs = `XS${(side === "A" ? 0 : countA) + ordinal(end.key)}`;
     const own = info.get(end.key);
-    return { id: end.key, key: end.key, ...shownAs(document, end.key), side, conn: end.conn, pins: housing.n || pinCountFromArt(end.conn) || 0, series: housing.title,
+    return { id: end.key, key: end.key, ...(end.splice ? {} : shownAs(document, end.key)), side, conn: end.conn, pins: housing.n || pinCountFromArt(end.conn) || 0, series: housing.title,
       designation: (complex ? own?.label ?? "" : "") || xs, terminal: own?.terminal ?? "" };
   });
 }
@@ -170,7 +170,9 @@ function fromConnections(document: Obj, config: Obj): LinkScheme | null {
   if (!links.length) return null;
   const conns = new Map<string, string>();
   links.forEach((link) => [link.from, link.to].forEach((end) => { if (!conns.has(text(end.end))) conns.set(text(end.end), text(end.conn)); }));
-  const connectors = connectorsOf(document, config, [...conns].map(([key, conn]) => ({ key, conn })));
+  // Сросток, названный на чертеже «В1», — обозначение, а не ключ конца.
+  const splices = new Set(links.flatMap((link) => [link.from, link.to]).filter((end) => end.kind === "splice").map((end) => text(end.end)));
+  const connectors = connectorsOf(document, config, [...conns].map(([key, conn]) => ({ key, conn, splice: splices.has(key) })));
   const units = new Map<string, { wire: string; shield: boolean; at: Record<string, number | null> }>();
   links.forEach((link) => {
     const id = `${link.wire}|${text(link.from.end)}|${int(link.from.pin)}`;
@@ -196,7 +198,8 @@ function fromPhysical(document: Obj, config: Obj): EtkLinkScheme | null {
     const key = text(op?.epKey) || text(end.label) || `XS${index + 1}`;
     const side = text(op?.side) === "B" || (!op && text(obj(end.end).side) === "B") ? "B" : "A";
     const conn = text(end.conn), housing = housingOf(document, conn, side);
-    return { id, key, ...shownAs(document, key), side, conn, pins: Math.max(housing.n, ...ends.map((end) => int(end.pin))), series: housing.title,
+    // Имя — только у ключа генератора: без него `key` — обозначение по чертежу («В1» остаётся «В1»).
+    return { id, key, ...shownAs(document, text(op?.epKey)), side, conn, pins: Math.max(housing.n, ...ends.map((end) => int(end.pin))), series: housing.title,
       designation: text(end.label) || etkEndKeyName(document, key), terminal: text(op?.type) === "solderConn" ? "пайка" : text(ep.termArt) };
   });
   const spliceEnds = connections.flatMap((link) => [obj(link.from), obj(link.to)]).filter((end) => end.kind === "splice");

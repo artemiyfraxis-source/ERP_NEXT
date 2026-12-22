@@ -9,6 +9,7 @@ import { connectorFace, connectorFaceUnits, topFeature, wireColorKnown, type Top
 import { connectorTopView } from "./connectorTopView";
 import { twistedPairSvg } from "./twistArt";
 import { etkCutEnds, etkDrawHarness, etkDrawLabelPrint, etkFigure, etkMarkText, etkTubePieces, etkWireColor, type CutEndKind, type EtkHousing, type EtkTopologyData } from "./etkDraw";
+import { etkConnectorShown } from "./etkEndLetter";
 import { formatMinutes, type EtkPfGroup } from "./etkRoute";
 import type { WireBlankEnd } from "./harness/WireBlankCatalog";
 import { coreColor } from "./pinoutCheck";
@@ -306,7 +307,7 @@ export function pfBranch(operations: Row[], source: (operation: Row) => Row, con
       });
     }
   });
-  const connector = str(conn.connector).trim();
+  const connector = etkConnectorShown(conn, conn.connector).trim();
   if (!branch.name && connector && !/^\d+$/.test(connector)) branch.name = connector;
   const art = str(conn.connector_article) || str(branch.housing?.art);
   if (art && !branch.name.includes(art)) branch.name = [branch.name, art].filter(Boolean).join(" · ");

@@ -47,6 +47,23 @@ export function etkEndKeyName(source: unknown, value: unknown): string {
   return `${etkEndLetter(source, /^[AА]$/i.test(match[1]) ? "A" : "B")}${match[2]}`;
 }
 
+/** Поле `connector` операции (часть её ключа: сборщик держит в нём прежнюю «В») — как его показать людям. Только в документе с
+ *  `endLetters` и только в точных оборотах сборщика (`_typed_connector`, `_sleeve_suffix`, `_cut_terminal`, `_physical_connector`):
+ *  «поверх разъёма В1», «на месте разделки В (2)», «обжим А и В … (А) / … (В)», «провод 1, жила 1, конец В», голая сторона «B».
+ *  Названия разъёмов, артикулы и обозначения по чертежу — как есть. Для ключей (`operationKeyOf`) не применять. */
+export function etkConnectorShown(operation: unknown, value: unknown): string {
+  const text = value == null ? "" : String(value);
+  if (!etkEndLettersAB(operation)) return text;
+  const b = etkEndLetter(operation, "B"), bare = text.trim();
+  // Сторона вместо имени (`_typed_connector` без суффикса) — только когда это и есть сторона операции, а не разъём «B».
+  if ((bare === "A" || bare === "B") && bare === obj(operation).side) return etkEndLetter(operation, bare);
+  const both = /^\s*обжим А и В(?!\p{L})/u.test(text);
+  return text.replace(/^(\s*(?:поверх разъёма|на месте разделки) )В(?!\p{L})/u, `$1${b}`)
+    .replace(/^(\s*обжим А и )В(?!\p{L})/u, `$1${b}`)
+    .replace(both ? / \(А\) \/ (.+) \(В\)/u : /$^/, ` (А) / $1 (${b})`)
+    .replace(/(провод \d+, жила \d+, конец )В(?!\p{L})/gu, `$1${b}`);
+}
+
 /** Как читало подпись стороны место до `endLetters`: «A»/«А» и «B»/«В» без учёта регистра, «Б» — не сторона. */
 export const ETK_LEGACY_SIDE = { a: /^(?:A|А)$/i, b: /^(?:B|В)$/i };
 

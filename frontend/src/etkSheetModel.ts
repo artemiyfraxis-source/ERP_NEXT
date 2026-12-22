@@ -7,7 +7,7 @@ import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, e
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
-import { etkBothEnds, etkEndLetter } from "./etkEndLetter";
+import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { formatQty, plural, unitLabel } from "./format";
 
 type Row = Record<string, unknown>;
@@ -435,7 +435,7 @@ const PIN_LIST_LIMIT = 4;
 function insertDrafts(operation: Row): Draft[] {
   const rows = etkPfPinRows([operation as EtkDocOperation]);
   if (!rows.length) return [];
-  const connector = str(operation.connector).trim();
+  const connector = etkConnectorShown(operation, operation.connector).trim();
   const housing = str(operation.connector_article).trim() || (/^\d+$/.test(connector) ? "" : connector);
   const out: Draft[] = [{
     text: `Вставить ${rows.length} ${plural(rows.length, ["контакт", "контакта", "контактов"])} в ${housing ? `колодку ${housing}` : "колодку"} по таблице присоединений, до щелчка фиксатора`,
@@ -850,7 +850,7 @@ function labelSlots(operation: Row): Record<string, string> {
   } else {
     ends = [...new Set(etkCrimpEnds(fields).map((entry) => entry.art).filter(Boolean))].join(", ");
   }
-  const connector = str(operation.connector).trim();
+  const connector = etkConnectorShown(operation, operation.connector).trim();
   const place = cut ? "" : [/^\d+$/.test(connector) ? str(operation.connector_article).trim() : connector,
     operation.side === "A" || operation.side === "B" ? `сторона ${endName(operation, str(operation.side))}` : ""].filter(Boolean).join(", ");
   const marks = etkMarkRows(operation).map((mark) => str(mark.text).trim()).filter(Boolean);

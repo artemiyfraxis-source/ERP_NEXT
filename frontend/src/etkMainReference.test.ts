@@ -2,7 +2,10 @@
 // сверяется с test/etkMainReference.json, снятым на чистой копии origin/main.
 // Переснять эталон: скопировать этот файл и frontend/src/test/etkMainRenders.ts в чистую копию origin/main <sha>
 // (`git worktree add <папка> origin/main`), там `cd frontend && ETK_REF_WRITE=src/test/etkMainReference.json npx vitest run
-// src/etkMainReference.test.ts`, перенести json в ветку и закоммитить. С ветки эталон не снимать: он потеряет main.
+// src/etkMainReference.test.ts`, перенести json в ветку и закоммитить. С ветки эталон не снимать: он потеряет main, поэтому запись
+// отказывает, когда HEAD не лежит на origin/main или файлы репозитория правлены. Осознанное исключение — ETK_REF_REASON="почему":
+// причина пишется в json рядом с SHA.
+// Эталон временный: после репетиции букв концов на копии прода задача T5 заменит его обычным снимком.
 // @ts-ignore — типы node в проекте не подключены: хеш, запись эталона и SHA копии
 import { createHash } from "node:crypto";
 // @ts-ignore — см. выше
@@ -13,16 +16,31 @@ import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ETK_REF_NOW, etkMainPlainRenders, etkMainRenders, etkRefDocs, freezeClock, thawClock } from "./test/etkMainRenders";
 
-type Reference = { main: string; now: string; views: Record<string, Record<string, string>> };
+type Reference = { main: string; /** Почему снят не с main (ETK_REF_REASON). */ reason?: string; now: string; views: Record<string, Record<string, string>> };
 
 /** Сколько видов в эталоне: 8 документов и «оглавление и Э4». Лишний или пропавший вид — красный тест, а не тихий пропуск. */
 const VIEW_COUNT = 142;
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const WRITE = env.ETK_REF_WRITE;
+const git = (command: string): string => String(execSync(`git ${command}`, { stdio: ["ignore", "pipe", "pipe"] })).trim();
+/** SHA, с которого снимают эталон: коммит main без правок в файлах репозитория, кроме самих файлов эталона. */
+function referenceHead(): Pick<Reference, "main" | "reason"> {
+  const main = git("rev-parse HEAD"), reason = (env.ETK_REF_REASON ?? "").trim();
+  if (reason) return { main, reason };
+  try {
+    git("merge-base --is-ancestor HEAD origin/main");
+    git(`diff --quiet HEAD -- ":(top)" ${["src/etkMainReference.test.ts", "src/test/etkMainRenders.ts", "src/test/etkMainReference.json"].map((file) => `":(top,exclude)frontend/${file}"`).join(" ")}`);
+  } catch {
+    throw new Error(`Эталон снимают только с чистого коммита origin/main, а HEAD — ${main}. Иначе — ETK_REF_REASON="почему".`);
+  }
+  return { main };
+}
+const head = WRITE ? referenceHead() : { main: "" };
+
 // Через Vite, а не по пути: в jsdom `import.meta.url` — http-адрес. Файла нет (снимают эталон) — пустой объект.
 const stored = Object.values(import.meta.glob("./test/etkMainReference.json", { eager: true, import: "default" }))[0] as Reference | undefined;
-const reference: Reference = WRITE || !stored ? { main: "", now: ETK_REF_NOW, views: {} } : stored;
+const reference: Reference = WRITE || !stored ? { ...head, now: ETK_REF_NOW, views: {} } : stored;
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
@@ -40,9 +58,7 @@ beforeEach(freezeClock);
 afterEach(() => { cleanup(); thawClock(); });
 
 afterAll(() => {
-  if (!WRITE) return;
-  reference.main = String(execSync("git rev-parse HEAD")).trim();
-  writeFileSync(WRITE, `${JSON.stringify(reference, null, 1)}\n`);
+  if (WRITE) writeFileSync(WRITE, `${JSON.stringify(reference, null, 1)}\n`);
 });
 
 describe("документ без endLetters — как на main, байт в байт", () => {
