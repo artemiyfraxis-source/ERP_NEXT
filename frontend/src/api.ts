@@ -4654,7 +4654,7 @@ export const fulfillmentApi = {
     body: JSON.stringify(payload),
   }),
   calcPreview: (url: string, warehouse: string) =>
-    api<{ project: string; lines: FulfillmentCalcLine[] }>("/api/issues/calc-preview", {
+    api<{ project: string; lines: FulfillmentCalcLine[]; note?: string }>("/api/issues/calc-preview", {
       method: "POST",
       body: JSON.stringify({ url, warehouse }),
     }),

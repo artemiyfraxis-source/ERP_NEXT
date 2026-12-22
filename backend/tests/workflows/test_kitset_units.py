@@ -263,3 +263,64 @@ def test_generator_bom_carries_units_without_api_or_references():
     card = card_with(component("XS-8", "Др", "1.05"), component("ТТК 4/1", "ТТК", "0.06"))
     rows = generator_bom(card, card.assemblies[0], [])["components"]
     assert [(row["unit"], row["qty"]) for row in rows] == [("м", "1.05"), ("м", "0.06")]
+
+
+MARK = "Маркировка 2/1мм"
+
+
+def mark_line(quantity, unit="шт"):
+    return FulfillmentLine.create(article=MARK, name=MARK, unit=unit, requirement=Decimal(quantity))
+
+
+def recount(factory, card, *marks, run="20", lines=None):  # noqa: F811
+    """A kit request made before the rule (it lists `marks`), then the КБ's run changed: → the request after."""
+    from app.workflows.project_kitset import ChangeRunCommand, _resize_kit_request
+
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    (request,) = requests(factory)
+    with factory() as uow:
+        uow.fulfillment.add(replace(request, lines=(*(lines or request.lines), *marks), version=request.version + 1))
+        uow.commit()
+    changed = card.with_run("КБ1", run, who="Т", now=NOW)
+    command = ChangeRunCommand(
+        project=card.project, index="КБ1", run=run, expected_version=card.version, actor=ACTOR, now=NOW, reason="тираж",
+    )
+    result = _resize_kit_request(changed, changed.assembly("КБ1"), card.assembly("КБ1").run, command, factory, None)
+    (after,) = requests(factory)
+    return after, result
+
+
+def test_a_new_kit_has_no_printed_marks_and_is_the_kit_without_them(factory):  # noqa: F811
+    part = component("43025-0400", "Разъём", "2")
+    issue_from_kitset(card_with(part, component(MARK, "ТУТ", "4")), DEADLINE, ACTOR, NOW, factory)
+    (request,) = requests(factory)
+    assert [(line.article, line.requirement, line.unit) for line in request.lines] == [("43025-0400", Decimal("30"), "шт")]
+
+
+def test_a_recount_drops_waiting_marks_and_keeps_the_ones_the_storekeeper_covered(factory):  # noqa: F811
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    after, result = recount(factory, card, mark_line("40").mark_off_book(), mark_line("20"))
+    assert [(line.article, line.requirement, line.off_book) for line in after.lines] == [
+        ("43025-0400", Decimal("40"), False), (MARK, Decimal("40"), True),
+    ]
+    assert result["changed"] and result["items"] == {"43025-0400": "30 → 40", MARK: "60 → 40"}
+
+
+def test_a_recount_is_not_refused_by_covered_marks_in_two_units(factory):  # noqa: F811
+    card = card_with(component("43025-0400", "Разъём", "2"), component(MARK, "ТУТ", "4"))
+    after, result = recount(
+        factory, card, mark_line("40").mark_off_book(), mark_line("6", "м").mark_off_book(), mark_line("9", "м"), run="5",
+    )
+    assert [(line.article, line.requirement, line.unit) for line in after.lines] == [
+        ("43025-0400", Decimal("10"), "шт"), (MARK, Decimal("40"), "шт"), (MARK, Decimal("6"), "м"),
+    ]
+    assert result["note"] == ""
+
+
+def test_a_recount_still_refuses_to_cut_other_covered_positions(factory):  # noqa: F811
+    from app.modules.fulfillment.domain import FulfillmentValidationError
+
+    card = card_with(component("43025-0400", "Разъём", "2"))
+    part = FulfillmentLine.create(article="43025-0400", name="43025-0400", unit="шт", requirement=Decimal("30"))
+    with pytest.raises(FulfillmentValidationError, match="нужно убрать ещё 20"):
+        recount(factory, card, run="5", lines=(part.mark_off_book(),))

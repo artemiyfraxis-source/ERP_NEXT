@@ -710,3 +710,70 @@ def test_database_refuses_a_second_live_exclusion_of_one_kb(kitset_session):
         twin = replace(card, exclusions=(), version=card.version).excluded("КБ2", reason="Тоже", who="Т", now=LATER)
         with pytest.raises(IntegrityError):
             repository.save(replace(twin, version=card.version))
+
+
+PRINTED_MARKS = (
+    "Маркировка 2/1мм", "Маркировка 4/2мм", "Маркировка кабеля", 'Маркировка "CAN2 + Зав.номер" 6/3мм', "Маркировка",
+    "Маркировка соединителей", "Маркировка децимальный номер", "  маркировка 2/1мм", "МАРКИРОВКА КАБЕЛЯ",
+)
+
+
+@pytest.mark.parametrize("text", PRINTED_MARKS)
+def test_a_printed_mark_is_known_by_the_leading_word_of_the_article_or_the_name(text):
+    """Owner 22.12.2026, «Набор · 820К.»: «Маркировка 2/1мм — 6928 шт» stood in every kit."""
+    assert kitsets.is_printer_consumable(KitComponent(article=text, name=text))
+    assert kitsets.is_printer_consumable(KitComponent(article=text))
+    assert kitsets.is_printer_consumable(KitComponent(article="", name=text))
+    assert kitsets.is_printer_consumable(KitComponent(article="поз. 12", name=text))
+    assert kitsets.is_printer_consumable(KitComponent(article=text, name="Трубка белая 2/1мм"))
+
+
+@pytest.mark.parametrize("article,name", [
+    ("TMS-SCE-1K-1/4-2.0-4", "Бирка термоусаживаемая"),
+    ("TMS-SCE-1K-1/4-2.0-4", "Маркировка кабеля"),
+    ("Маркировка кабеля", "TMS-SCE-1K-1/4-2.0-4"),
+    ("0828734", "Маркировка клемм"),
+    ("Хлястик", "Хлястик"),
+    ("Маркировка хлястик", ""),
+    ("ТУТ 2/1", "ТУТ 2/1"),
+    ("ТУТ 2/1", "Трубка под маркировку"),
+    ("Бирка маркировочная", ""),
+    ("Маркировочная трубка 2/1мм", ""),
+    ("Лента монтажная 3M", ""),
+])
+def test_bought_tags_and_ordinary_material_are_not_printed_marks(article, name):
+    assert not kitsets.is_printer_consumable(KitComponent(article=article, name=name))
+
+
+def test_a_mark_with_a_bound_grn_is_real_stock_while_the_tape_is_skipped_as_before():
+    lot = KitLot(uuid4(), "ЦАР", "FRX.26.0000001")
+    assert not kitsets.is_printer_consumable(KitComponent(article="Маркировка 2/1мм", lot=lot))
+    assert kitsets.is_printer_consumable(KitComponent(article="Лента Vell VL-S641", type="Др", lot=lot))
+
+
+def _marked_kitset(*marks):
+    return manual_kitset(project="820К.1", customer="З", who="Т", now=NOW, assemblies=[{
+        "index": "КБ1", "name": "Жгут", "run": "10", "components": [
+            {"art": "GHR-04V-S", "type": "Разъём", "name": "Колодка", "per": "2"},
+            *({"art": text, "type": "ТУТ", "name": text, "per": "4"} for text in marks),
+        ],
+    }])
+
+
+def test_marks_stay_in_the_specification_and_leave_the_kit_and_the_supply():
+    plain, marked = _marked_kitset(), _marked_kitset("Маркировка 2/1мм", "Маркировка кабеля")
+    assert [row.article for row in marked.assemblies[0].components] == [
+        "GHR-04V-S", "Маркировка 2/1мм", "Маркировка кабеля",
+    ]
+    assert issue_tasks(marked, set()) == issue_tasks(plain, set())
+    rows = [SupplyRow("Маркировка 2/1мм", "Закупка", "В работе", open_quantity=Decimal("40"))]
+    assert supply_lines(marked, rows) == supply_lines(plain, rows)
+
+
+def test_a_kb_of_marks_only_has_nothing_to_pick_and_says_why():
+    kitset = _marked_kitset("Маркировка 2/1мм")
+    assembly = kitset.assemblies[0]
+    assert kitsets.nothing_to_pick(replace(assembly, components=assembly.components[1:])) == (
+        "набирать нечего: все позиции — расходник маркиратора"
+    )
+    assert kitsets.nothing_to_pick(assembly) == ""

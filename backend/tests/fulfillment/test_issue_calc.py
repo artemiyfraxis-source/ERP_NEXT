@@ -124,3 +124,29 @@ def test_preview_without_calc_reading_points_to_a_manual_request(fulfillment_api
 
         assert response.status_code == 503
         assert response.json()["detail"] == "Чтение расчёта сейчас недоступно — оформите заявку через «+ Заявка»"
+
+
+def test_preview_leaves_out_what_the_marking_printer_uses_up_and_says_so(fulfillment_api):  # noqa: F811
+    """Owner 22.12.2026: printed marks and the printer's tape are no kit material here either; a bought tag stays."""
+    client, _lot, _factory = fulfillment_api
+    rows = [
+        ["3", "Др", "Лента Vell VL-S641", "0,9", "", "", "", ""],
+        ["4", "ТУТ", "Маркировка 2/1мм", "6928", "", "", "", ""],
+        ["5", "Др", "TMS-SCE-1K-1/4-2.0-4", "10", "", "", "", ""],
+    ]
+
+    def preview(grid):
+        app.state.calc_spreadsheet_reader = FakeReader(CalcSpreadsheet(title="Расчёт 591К.3", zpk_grid=grid))
+        try:
+            response = client.post("/api/issues/calc-preview", json={"url": URL, "warehouse": "ЦАР"})
+        finally:
+            del app.state.calc_spreadsheet_reader
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    plain, marked = preview(GRID), preview([*GRID, *rows])
+
+    assert set(plain) == {"project", "lines"}  # nothing left out: the answer is what it was
+    assert marked["note"] == "расходник маркиратора — в заявку не идёт: 2 строки"
+    assert marked["lines"][:len(plain["lines"])] == plain["lines"]
+    assert [line["name"] for line in marked["lines"][len(plain["lines"]):]] == ["TMS-SCE-1K-1/4-2.0-4"]

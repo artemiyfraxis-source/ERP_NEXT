@@ -30,7 +30,8 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key, item_line_key
 from app.modules.techcards.kitsets import (
-    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape, issue_tasks,
+    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
+    issue_tasks,
 )
 from app.shared.identity import Actor
 
@@ -67,7 +68,7 @@ def row_wants(kitset: Kitset | None, reference_units: Mapping[str, str] | None =
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             # Customer material (partner `tolling`) is never ours to hold, even with a ГРН a person bound.
-            if component.tolling or is_printer_label_tape(component):
+            if component.tolling or is_printer_consumable(component):
                 continue
             key = row_key(assembly.index, component.article)
             if key[1] and key not in wants:
@@ -239,7 +240,8 @@ def _tasks(kitset: Kitset, reference_units: Mapping[str, str] | None) -> dict[st
 def _quantities_differ(request: Any, task: Any) -> bool:
     """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name). A
     position whose unit differs between the request and the composition (prod: ТВ-40 «шт» against «м») is not
-    compared — that is a unit question, not an old quantity."""
+    compared — that is a unit question, not an old quantity. A printed mark the composition no longer sends to the
+    kit (`is_printer_consumable`) is not an old quantity either: a request made before that rule still lists it."""
     have: dict[tuple[str, str], Decimal] = {}
     have_units: dict[tuple[str, str], set[str]] = {}
     for line in request.lines:
@@ -254,6 +256,8 @@ def _quantities_differ(request: Any, task: Any) -> bool:
         want_units[key] = item.unit
     for key in set(have) | set(want):
         if key in have and key in want and not all(same_unit(unit, want_units[key]) for unit in have_units[key]):
+            continue
+        if key not in want and is_printed_mark(*key):
             continue
         if have.get(key, Decimal("0")) != want.get(key, Decimal("0")):
             return True

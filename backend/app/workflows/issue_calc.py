@@ -19,7 +19,9 @@ from app.modules.fulfillment.application import (
     free_for_project,
     project_reserve_by_lot,
 )
+from app.modules.fulfillment.domain import plural
 from app.modules.requests.application import CalcSpreadsheetReader, extract_from_calc
+from app.modules.techcards.kitsets import KitComponent, is_printer_consumable
 from app.modules.warehouse.domain import WAREHOUSES, StockLot
 
 
@@ -142,7 +144,9 @@ def issue_calc_preview(
     reader: CalcSpreadsheetReader,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
 ) -> dict[str, Any]:
-    """Issue.gs issueCalcPreview: the calculation by link × the warehouse snapshot → {project, lines}."""
+    """Issue.gs issueCalcPreview: the calculation by link × the warehouse snapshot → {project, lines}.
+    What the marking printer uses up (`is_printer_consumable`: its tape, the printed marks) is left out; `note` says how
+    many rows that was — the key is there only when something was left out."""
     if warehouse not in WAREHOUSES:
         raise IssueCalcError(f"Неизвестный склад: {warehouse}")
     calc = extract_from_calc(url, reader)
@@ -152,8 +156,15 @@ def issue_calc_preview(
         lots = uow.warehouse.filtered(warehouse=warehouse, include_zero=False)
         held = project_reserve_by_lot(uow, lots, calc.project)
         stock = [lot for lot in lots if free_for_project(lot, held) > 0]
-    positions = [CalcPosition(item.name, calc_number(item.quantity), item.unit) for item in calc.items]
-    return {"project": calc.project, "lines": calc_match(positions, stock, held)}
+    items = [item for item in calc.items
+             if not is_printer_consumable(KitComponent(article=item.name, type=item.item_type))]
+    positions = [CalcPosition(item.name, calc_number(item.quantity), item.unit) for item in items]
+    left_out = len(calc.items) - len(items)
+    return {
+        "project": calc.project, "lines": calc_match(positions, stock, held),
+        **({"note": "расходник маркиратора — в заявку не идёт: " + plural(left_out, "строка", "строки", "строк")}
+           if left_out else {}),
+    }
 
 
 def calc_reader(state: Any) -> CalcSpreadsheetReader:

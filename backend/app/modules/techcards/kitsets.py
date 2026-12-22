@@ -909,7 +909,7 @@ def supply_lines(
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             key = _article_key(component.article)
-            if not key or component.tolling or is_printer_label_tape(component):
+            if not key or component.tolling or is_printer_consumable(component):
                 continue
             unit = component_unit(component, reference_units)
             line = lines.get(key)
@@ -1006,28 +1006,57 @@ def component_unit(component: KitComponent, reference_units: Mapping[str, str] |
     return unit_for_type(component.type, f"{component.article} {component.name}", reference_unit=reference)
 
 
-def is_printer_label_tape(component: KitComponent) -> bool:
+def _is_label_tape(component: KitComponent) -> bool:
     """Same rule as tcGenMarks.coaxMarkDefaults: printer labels, not ordinary mounting tapes."""
     text = f"{component.type} {component.article} {component.name}"
     return bool(re.search(r"лент", text, re.I) and re.search(r"vell|vl-s641|этикет|маркиров", text, re.I))
 
 
+# «Маркировка 2/1мм», «Маркировка "CAN2 + Зав.номер" 6/3мм», bare «Маркировка»: the row says what is printed.
+_MARK_LEAD = re.compile(r"\s*маркировка(?!\w)", re.I)
+# Bought tags, whatever the row is called: heat-shrink TMS-SCE sleeves and «хлястик».
+_BOUGHT_TAG = re.compile(r"tms-?sce|хлястик", re.I)
+# A maker's part number: one unbroken code of 5+ characters with a digit or a hyphen and a Latin letter, or with four
+# digits in a row («TMS-SCE-1/4», «0828734»); «2/1мм», «CAN2» and «поз. 12» are not.
+_MAKER_CODE = re.compile(r"(?<!\S)(?=\S*(?:\d{4}|[a-z]))(?=\S*[\d-])[a-z0-9][a-z0-9./_-]{4,}(?!\S)", re.I)
+
+
+def is_printed_mark(article: str, name: str) -> bool:
+    """A mark the shop prints itself (owner 22.12.2026, 820К.: «Маркировка 2/1мм — 6928 шт» in every kit): the article
+    or the name starts with the word «Маркировка». A bought tag is not one: TMS-SCE, «хлястик», or a maker's part
+    number in the other field (article «0828734», name «Маркировка клемм»)."""
+    fields = (str(article or ""), str(name or ""))
+    other = [text for text in fields if not _MARK_LEAD.match(text)]
+    return (
+        len(other) < len(fields)
+        and not any(_BOUGHT_TAG.search(text) for text in fields)
+        and not any(_MAKER_CODE.search(text) for text in other)
+    )
+
+
+def is_printer_consumable(component: KitComponent) -> bool:
+    """What the marking printer uses up — its tape and the marks printed on it — stays in the specification but is
+    never picked, reserved, supplied or bought by the composition. A mark row with a bound ГРН is real stock and goes
+    on as any row; the tape is skipped with a ГРН too, as before."""
+    return _is_label_tape(component) or (component.lot is None and is_printed_mark(component.article, component.name))
+
+
 _SKIP_WORDS = {
     "tolling": "давальческие",
-    "tape": "расходник маркиратора",
+    "printer": "расходник маркиратора",
     "zero": "с нулевой потребностью",
 }
 
 
 def _issue_skip_cause(component: KitComponent, assembly: KitAssembly) -> str | None:
     """Why a composition row never reaches a kit request (`issue_tasks`): customer-supplied material, the marking
-    printer's tape, a row without a name or with nothing to pick for the run. None — the row goes.
+    printer's tape and marks, a row without a name or with nothing to pick for the run. None — the row goes.
     No reference units needed: the batch is rounded to hundredths and, for piece units, then up, so it is zero for
     every unit or for none — the decision is the same with the unit of the component's type."""
     if component.tolling:
         return "tolling"
-    if is_printer_label_tape(component):
-        return "tape"
+    if is_printer_consumable(component):
+        return "printer"
     name = component.name.strip() or component.article.strip()
     if not name or component.batch(assembly.run) <= 0:
         return "zero"

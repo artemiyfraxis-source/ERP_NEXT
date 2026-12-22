@@ -396,3 +396,50 @@ def test_a_tolling_row_never_wants_a_reserve_even_with_a_bound_grn():
         updated_at=datetime(2026, 12, 4), updated_by="ERP партнёра", created_at=datetime(2026, 12, 4),
     )
     assert list(kitset_reserve.row_wants(kitset)) == [kitset_reserve.row_key("КБ1", "P")]
+
+
+def _marked_card(*components):
+    from app.modules.techcards.kitsets import KitAssembly, Kitset
+
+    return Kitset(
+        project="820К.1", customer="АО «Новый»", calc_source="", assemblies=(
+            KitAssembly("КБ1", "Жгут", Decimal("10"), tuple(components)),
+        ), updated_at=datetime(2026, 12, 22), updated_by="Т", created_at=datetime(2026, 12, 22),
+    )
+
+
+def test_a_printed_mark_wants_a_reserve_only_with_a_grn_bound_to_it():
+    from app.modules.techcards.kitsets import KitComponent, KitLot
+
+    wire = KitComponent("P", "Провод", per_unit=Decimal("2"))
+    mark = KitComponent("Маркировка 2/1мм", "ТУТ", per_unit=Decimal("4"))
+    bound = replace(mark, article="Маркировка кабеля", lot=KitLot(None, "ЦАР", "ГРН-1"))
+
+    wants = kitset_reserve.row_wants(_marked_card(wire, mark, bound))
+
+    assert list(wants) == [kitset_reserve.row_key("КБ1", "P"), kitset_reserve.row_key("КБ1", "Маркировка кабеля")]
+
+
+def test_marks_left_in_an_old_kit_request_do_not_call_it_outdated():
+    from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest
+    from app.modules.techcards.kitsets import KitComponent
+
+    card = _marked_card(
+        KitComponent("P", "Разъём", name="P", per_unit=Decimal("2")),
+        KitComponent("Маркировка 2/1мм", "ТУТ", name="Маркировка 2/1мм", per_unit=Decimal("4")),
+    )
+
+    def request(need: str, *marks: FulfillmentLine):
+        return FulfillmentRequest.create(
+            number="REQ.26.0000001", source_idempotency_key="k", source_fingerprint="f",
+            created_at=datetime(2026, 12, 22), requester="Т", purpose="820К.1 · КБ1 · Жгут", deadline=datetime(2026, 12, 30).date(),
+            lines=(FulfillmentLine.create(article="P", name="P", unit="шт", requirement=Decimal(need)), *marks),
+        )
+
+    mark = FulfillmentLine.create(article="Маркировка 2/1мм", name="Маркировка 2/1мм", unit="шт", requirement=Decimal("40"))
+    assert kitset_reserve.open_stale_kits(card, [request("20", mark)]) == []
+    assert kitset_reserve.open_stale_kits(card, [request("20", mark.mark_off_book())]) == []
+    # The banner still speaks for every other position.
+    assert [item["index"] for item in kitset_reserve.open_stale_kits(card, [request("30", mark)])] == ["КБ1"]
+    other = replace(mark, article="ТУТ 2/1", name="ТУТ 2/1")
+    assert [item["index"] for item in kitset_reserve.open_stale_kits(card, [request("20", other)])] == ["КБ1"]
