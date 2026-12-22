@@ -437,6 +437,18 @@ def test_a_side_the_connectors_decide_is_not_asked_for(env, port_no, pair):  # n
     assert not wrong["adapters"][0]["characterized"]
 
 
+def test_the_second_adapter_of_a_port_mates_the_first_one(env):  # noqa: F811
+    """вилка – вилка on the cable, then «вилка – розетка»: it takes the first one by its розетка, side 2; the cable itself would
+    take it by side 1."""
+    calibrate(env)
+    first, second = (card(env, number, faces) for number, faces in (
+        ("СИ.061", (port(), port())), ("СИ.062", (port(), port(male=False)))))
+    item = card(env, "СИ.199", (port(male=False), port()))
+    found = shown(env, dict(kind="instrument", instrument_id=str(item), left=[
+        dict(instrument_id=str(first)), dict(instrument_id=str(second))]))
+    assert found["refusal"] is None and sides(found) == [("СИ.061", False, 1, True), ("СИ.062", True, 2, False)]
+
+
 @pytest.mark.parametrize("then", ["retry", "again"])
 def test_a_lost_sweep_behind_a_one_way_adapter_is_recognised_without_its_side(env, then):  # noqa: F811
     target, adapter = behind_one_way(env, 1, False)
