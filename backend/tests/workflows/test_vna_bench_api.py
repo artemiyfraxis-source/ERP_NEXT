@@ -20,7 +20,7 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRow
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckAnnulmentRow, VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
@@ -957,6 +957,16 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         session.commit()
     assert measure(env, view, expect=409)["detail"]["code"] == "control_failed"
     assert state(env)["due"][0] == {**state(env)["due"][0], "kind": "weekly", "status": "failed"}
+    with env["sessions"]() as session:   # annulled (0270): the failed row stays in the journal and stops nothing any more
+        failed = session.scalar(select(VnaCheckRow).where(VnaCheckRow.source == "weekly-failed"))
+        session.add(VnaCheckAnnulmentRow(
+            check_id=failed.id, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=env["clock"].now,
+            annulled_by=session.scalars(select(VnaSessionRow.operator_id)).first(), annulled_by_name="Руководитель",
+            reason="переход был не затянут"))
+        session.commit()
+    view = state(env)
+    assert view["due"][0]["status"] == "due"
+    measure(env, view)
 
 
 def test_agent_without_protocol_2_ops_cannot_open_a_bench_session(env):

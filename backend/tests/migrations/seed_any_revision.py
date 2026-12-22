@@ -583,8 +583,9 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               # Each verdict is tied to its numbers by kind-specific CHECKs (0195_vna_check_journal).
               "production_vna_checks": 0,
               # An appointment needs two different cards (one VNA, one adapter) and its row of history, a curve a passed
-              # monthly check of the journal above (0270_vna_control_standard); empty is valid.
+              # monthly check and an annulment a failed one of the journal above (0270_vna_control_standard); empty is valid.
               "production_vna_control_standards": 0, "production_vna_control_uses": 0, "production_vna_reference_curves": 0,
+              "production_vna_check_annulments": 0,
               # A command's times follow its status and a machine command needs its command (0196 / 0197): the generic
               # filler sets every time and no command; empty is a valid queue.
               "production_machine_writes": 0,

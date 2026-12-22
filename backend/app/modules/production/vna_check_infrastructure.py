@@ -1,10 +1,11 @@
-"""Append-only VNA check journal (form В.1). No update or delete path exists; CHECKs tie each verdict to its numbers."""
+"""Append-only VNA check journal (form В.1). No update or delete path exists; CHECKs tie each verdict to its numbers. A failed
+check that was annulled stays as it was: the annulment is a row of its own (0270)."""
 
 from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, String, Text,
-                        Uuid, func, select)
+                        Uuid, false, func, select)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
@@ -12,7 +13,7 @@ from . import vna_control_infrastructure as control   # owns the table `referenc
 from .domain import ProductionValidationError
 from .infrastructure import SqlAlchemyInstrumentRepository
 from .vna_checks import due_items, KIND_LABELS
-from .vna_control_standard import kit_check_problem
+from .vna_control_standard import kit_check_problem, REASON_MAX
 
 # Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
 # through a new one.
@@ -48,6 +49,12 @@ VNA_CHECKS = {
                         "passed = (CASE WHEN kit_ratio <= 1 THEN TRUE ELSE FALSE END))",
     # 0270: weekly ⇔ the curve it was compared with. NOT VALID in PostgreSQL: older weekly rows stay without one.
     "ck_vna_check_reference": "(kind = 'control_standard') = (reference_id IS NOT NULL)",
+}
+# Frozen in 0270_vna_control_standard; change only through a new migration.
+ANNULMENT_CHECKS = {
+    # The constant half of the composite key to the journal: a weekly or a monthly check, and a failed one.
+    "ck_vna_check_annulments_check": "kind IN ('control_standard','kit_standards') AND check_passed = FALSE",
+    "ck_vna_check_annulments_annulled": "length(trim(annulled_by_name)) > 0 AND length(trim(reason)) > 0",
 }
 VALUE_FIELDS = ("confidence_passed", "confidence_tx_dev_db", "confidence_rx_dev_db", "load_p1_vswr", "load_p2_vswr",
                 "standard_inventory", "reference", "reference_id", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db",
@@ -99,6 +106,27 @@ class VnaCheckRow(Base):
     reference_id: Mapped[UUID | None] = mapped_column(Uuid)
 
 
+class VnaCheckAnnulmentRow(Base):
+    """A failed weekly or monthly check that no longer stops its VNA: who decided so, when and why. One row a check (the key), never
+    changed or deleted (0270: triggers). The table does not know who may decide — the command asks it (C4: a superadministrator)."""
+
+    __tablename__ = "production_vna_check_annulments"
+    __table_args__ = (
+        *(CheckConstraint(sql, name=name) for name, sql in ANNULMENT_CHECKS.items()),
+        ForeignKeyConstraint(["instrument_id", "check_id", "kind", "check_passed"],
+                             [f"production_vna_checks.{key}" for key in ("instrument_id", "id", "kind", "passed")],
+                             ondelete="RESTRICT", name="fk_vna_check_annulments_check"),
+    )
+    check_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    instrument_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    check_passed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    annulled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    annulled_by: Mapped[UUID] = mapped_column(Uuid, ForeignKey("identity_users.id", ondelete="RESTRICT"), nullable=False)
+    annulled_by_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(String(REASON_MAX), nullable=False)
+
+
 def record_result(row: VnaCheckRow) -> dict:
     return {"id": str(row.id), "kind": row.kind, "kind_label": KIND_LABELS[row.kind], "passed": row.passed,
             "performed_at": row.performed_at, "recorded_at": row.recorded_at, "source": row.source, "operator": row.operator,
@@ -146,11 +174,15 @@ class VnaCheckRepository:
         return self.session.scalar(select(VnaCheckRow.id).where(VnaCheckRow.instrument_id == instrument_id).limit(1)) is not None
 
     def due(self, instrument_id: UUID, now: datetime) -> list[dict]:
-        row = VnaCheckRow
+        """The weekly and the monthly check of the VNA now. The last one decides, and an annulled failure does not count: the check
+        before it speaks again — and stops the VNA if it failed too."""
+        row, annulled = VnaCheckRow, VnaCheckAnnulmentRow
+        counts = ~select(annulled.check_id).where(annulled.check_id == row.id).exists()
         latest = {}
         for kind in ("control_standard", "kit_standards"):
-            last = self.session.execute(select(row.performed_at, row.passed).where(row.instrument_id == instrument_id, row.kind == kind)
-                                        .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1)).first()
+            last = self.session.execute(select(row.performed_at, row.passed).where(
+                row.instrument_id == instrument_id, row.kind == kind, counts)
+                .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1)).first()
             if last is None:
                 continue
             last_pass = self.session.scalar(select(func.max(row.performed_at)).where(
@@ -159,7 +191,8 @@ class VnaCheckRepository:
         return due_items(latest, now)
 
     def reference_basis(self, instrument_id: UUID, now: datetime) -> tuple[VnaCheckRow | None, str]:
-        """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does)."""
+        """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does). An annulled failure counts
+        here as any other: it stops nothing any more, but the VNA is not proven by it."""
         row = VnaCheckRow
 
         def last(kind: str) -> VnaCheckRow | None:
