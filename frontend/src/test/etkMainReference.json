@@ -1,5 +1,5 @@
 {
- "main": "d34e8f16ad708b10667f6e6062befb91846d43e3",
+ "main": "361ad24975fc073573d10d3ac233f4f41a5f404d",
  "now": "2026-12-01T12:00:00Z",
  "views": {
   "713К.4": {
@@ -159,7 +159,8 @@
   },
   "оглавление и Э4": {
    "toc": "7d005678586c8ae1",
-   "wire map topology": "115860a4c0971b1e"
+   "wire map topology": "115860a4c0971b1e",
+   "pf art marks": "826f70108afafcc1"
   }
  }
 }

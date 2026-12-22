@@ -279,7 +279,7 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
     expect((wireMapModel(connections, null, {}, {})?.columns ?? []).flat().map((item) => item.title)).toEqual(["А1", "В1"]);
   });
 
-  it("весь лист, печати, схема жгута и Э4 документа с ключом: ни одного имени «В<n>», кроме текста сборщика; структура документа не меняется", async () => {
+  it("весь лист, печати, схема жгута и Э4 документа с ключом: ни одного имени «В<n>» вне схемы связей; структура документа не меняется", async () => {
     freezeClock();
     try {
       for (const [name, doc] of Object.entries(etkRefDocs())) {
@@ -287,8 +287,6 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
         const before = JSON.stringify(own);
         const shown = await etkMainRenders(own);
         expect(JSON.stringify(own), name).toBe(before);
-        // Названия операций и ПФ, шаги карт — текст сборщика и генератора (их задачи); здесь — то, что лист пишет сам.
-        const stored = new Set(ops(own).flatMap((operation) => [String(operation.title ?? ""), String((operation.card as Row | undefined)?.name ?? "")]).filter(Boolean));
         const found = Object.entries(shown).flatMap(([view, text]) => {
           // Схема связей (etkLinkScheme.tsx + PinoutLinks.tsx генератора) печатает ключ сама — вне файлов этой задачи, в отчёте.
           // В JSON видов — структурные ключи (`id`, `from`, `to` схемы Э4): они и должны остаться «В<n>».
@@ -299,7 +297,7 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
           host.querySelectorAll(".pin-links-svg, .etk-print-scheme, .etk-link-scheme, .etk-step-text, .etk-step-tol, style").forEach((node) => node.remove());
           const plainText = (host.textContent ?? "").replace(/<[^>]+>/g, " ");
           return [...plainText.matchAll(/.{0,40}(?<![\p{L}\d])В\d+(?!\d).{0,20}/gu)].map((match) => `${view}: ${match[0]}`);
-        }).filter((line) => ![...stored].some((title) => line.includes(title)));
+        });
         expect(found, name).toEqual([]);
       }
     } finally { thawClock(); }
