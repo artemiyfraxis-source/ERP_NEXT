@@ -28,8 +28,9 @@ SRC=$(cd "$(dirname "$0")" && pwd)
 PROXY_PORT=18431
 # Job temp files (pytest tmp_path SQLite databases, vitest, pip builds) on tmpfs: the disk is the shared bottleneck.
 TMP_ROOT=${ERP_CI_TMP:-/tmp/erp-ci-$(id -un)}
-# 16 threads for six runners: about 3 busy processes per job (4 per job made heavy vitest screens time out).
-PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-3}
+# pytest and vitest processes per job. Ten runners on a 20-thread slice: 2 each (with 6 runners on 16 threads, 4 each
+# made heavy vitest screens time out — «подбор формы остановлен по времени»).
+PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-2}
 PY_VERSION=3.12.16
 PY_BUILD=20261215
 PY_SHA256=bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
@@ -214,12 +215,18 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOS
+proxy_changed=0
+cmp -s "$SRC/connect-proxy.py" "$CI/connect-proxy.py" && cmp -s "$SRC/erp-ci-proxy.service" "$units/erp-ci-proxy.service" ||
+  proxy_changed=1
 install -m 644 "$SRC/connect-proxy.py" "$CI/connect-proxy.py"
 install -m 644 "$SRC/erp-ci-proxy.service" "$units/erp-ci-proxy.service"
 systemctl --user daemon-reload
 systemctl --user enable --now erp-ci-prune.timer >/dev/null
 systemctl --user enable erp-ci-proxy.service >/dev/null
-systemctl --user restart erp-ci-proxy.service   # picks up a changed connect-proxy.py; runners retry a cut connection
+# Restart only for a changed proxy: it cuts the open tunnels (runners retry; a job step mid-download may fail).
+if [ "$proxy_changed" = 1 ] || ! systemctl --user is-active --quiet erp-ci-proxy.service; then
+  systemctl --user restart erp-ci-proxy.service
+fi
 code=000
 for _ in 1 2 3 4 5; do
   code=$(curl -s -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$PROXY_PORT" https://github.com) && [ "$code" != 000 ] && break
@@ -232,6 +239,7 @@ if [ "$restart" = 1 ]; then
   for runner in "$HOME"/runner-*; do
     [ -f "$runner/.runner" ] || continue
     n=${runner##*-}
+    if [ -n "${ERP_CI_ONLY:-}" ] && ! [[ " $ERP_CI_ONLY " == *" $n "* ]]; then continue; fi   # e.g. ERP_CI_ONLY="7 8"
     if pgrep -f "$runner/bin/Runner\.Worker" >/dev/null; then
       log "runner-$n busy (a job is running) — run this again with --restart later"
       continue

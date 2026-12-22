@@ -18,7 +18,7 @@
 | `ERP_NEW_USER_PASSWORD` | пароль `app.identity_admin create-user` без вопроса (демо-стенд) | `scripts/demo/run-demo.ps1` |
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
-| `ERP_TEST_WORKERS` | число процессов pytest на шард (`auto` — все ядра); свои исполнители CI | ниже, «Проверка PR» |
+| `ERP_TEST_WORKERS` | процессов pytest на шард (`auto` — все ядра) и vitest на job; свои исполнители CI | ниже, «Проверка PR» |
 
 ## Проверка PR (CI)
 

@@ -101,10 +101,11 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
-      # Own runners share 16 threads between six jobs: 3 vitest workers there (vite.config.ts: 4 on a 4-vCPU hosted VM).
+      # Own runners share their threads between many jobs: vitest takes ERP_TEST_WORKERS from the runner's .env there
+      # (scripts/ci/prepare-runner.sh); on a 4-vCPU hosted VM vite.config.ts says 4.
       - name: Frontend tests (shard ${{ matrix.shard }}/3)
         working-directory: frontend
-        run: npx vitest run --shard=${{ matrix.shard }}/3 ${{ runner.environment == 'self-hosted' && '--maxWorkers=3' || '' }}
+        run: npx vitest run --shard=${{ matrix.shard }}/3 ${{ runner.environment == 'self-hosted' && '--maxWorkers="${ERP_TEST_WORKERS:-2}"' || '' }}
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
