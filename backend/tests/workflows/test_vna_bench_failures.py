@@ -300,7 +300,8 @@ def test_a_failed_screen_blocks_nothing(env, error, action):  # noqa: F811
 
 
 def test_the_item_left_behind_stays_refused_and_is_measured_anew(env):  # noqa: F811
-    """«Измерить» of a СИ met a hung S2VNA; the operator looked at another one first and came back."""
+    """«Измерить» of a СИ met a hung S2VNA; the operator looked at another one first and came back. Looking decides nothing (the
+    page asks for the screen by itself): the item is still on the cables, the step still offered."""
     view = calibrate(env)
     fail(env, "apply_screen", HUNG, times=1)
     measure(env, view)
@@ -308,7 +309,7 @@ def test_the_item_left_behind_stays_refused_and_is_measured_anew(env):  # noqa: 
     view = preview(env, state(env), dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
     env["stub"].drive()
     view = state(env)
-    assert view["session"]["state"] == "ready" and view["session"]["items"][0]["refusal"]["code"] == "refused"
+    assert view["session"]["can_retry"] is True and view["session"]["items"][0]["refusal"]["code"] == "refused"
     measure(env, view)
     env["stub"].drive()
     items = state(env)["session"]["items"]
@@ -533,12 +534,14 @@ def test_a_connection_left_behind_is_counted_whether_it_was_swept_or_not(env):  
 
 
 @pytest.mark.parametrize("then", ["again", "repeat", "stop", "close", "another item"])
-@pytest.mark.parametrize("failure", ["sweep unsent", "sweep hung"])
+@pytest.mark.parametrize("failure", ["reading unsent", "screen hung", "sweep unsent", "sweep hung"])
 def test_a_connection_of_an_item_is_counted_once(env, failure, then):  # noqa: F811
-    """Decision of 22.12.2026: one count per real mating. The strip offers «…или измерить это»: the same item is pressed again
-    without unscrewing it, or the step is repeated — one connection; stopped, closed or left for another item — still one."""
+    """Decision of 22.12.2026: one count per real mating. «Измерить» is pressed with the item screwed on, so it is connected
+    whichever step fails. The strip offers «…или измерить это»: the same item is pressed again without unscrewing it, or the
+    step is repeated — one connection; stopped, closed or left for another item — still one."""
     view = calibrate(env)
-    fail(env, "capture", *{"sweep unsent": (NOT_SENT, 3), "sweep hung": (HUNG, 1)}[failure])
+    fail(env, *{"reading unsent": ("device_status", NOT_SENT, 3), "screen hung": ("apply_screen", HUNG, 1),
+                "sweep unsent": ("capture", NOT_SENT, 3), "sweep hung": ("capture", HUNG, 1)}[failure])
     measure(env, view)
     env["stub"].drive()
     heal(env)
@@ -671,7 +674,51 @@ def test_a_sweep_stopped_by_the_operator_counts_its_connection_once(env):  # noq
     assert state(env)["session"] is None and matings(env, env["ids"]["cable1"]) == counted + 1
 
 
-def test_a_stop_before_the_sweep_began_counts_nothing(env):  # noqa: F811
+def test_a_reading_that_refuses_an_item_does_not_lose_its_connection(env):  # noqa: F811
+    """Another temperature: the sweep is dropped, a new calibration takes the item off the cables, it is screwed on again."""
+    view = calibrate(env)
+    env["stub"].temps = {"vna_c": [32.0, 32.5], "acm_c": None}
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert not view["calibration"]["valid"] and matings(env, env["ids"]["dut"]) == 2
+    env["stub"].temps = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+
+
+def test_a_step_of_the_calibration_that_fails_counts_no_connection(env):  # noqa: F811
+    """Nothing is connected in the flow yet: no sweep is ahead of the step."""
+    post(env, "/sessions")
+    env["stub"].drive()
+    fail(env, "begin_calibration", NOT_SENT, times=3)
+    view = state(env)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["cable1"]) == 0
+
+
+def test_the_screen_of_an_item_only_looked_at_counts_no_connection(env):  # noqa: F811
+    """Chosen, not measured: nobody has pressed «Измерить»."""
+    view = calibrate(env)
+    fail(env, "apply_screen", HUNG, times=1)
+    preview(env, view)
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    env["stub"].drive()
+    assert matings(env, env["ids"]["dut"]) == 0 and matings(env, env["ids"]["cable1"]) == 1   # the ACM of the calibration
+
+
+def test_a_stop_before_the_sweep_began_counts_the_connection(env):  # noqa: F811
     view = calibrate(env)
     measure(env, view)
     stub = env["stub"]
@@ -681,7 +728,7 @@ def test_a_stop_before_the_sweep_began_counts_nothing(env):  # noqa: F811
     view = state(env)   # the sweep is queued, the agent has not taken it
     post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
     stub.drive()
-    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 0
+    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 2
 
 
 # ---- stopping a calibrated session ----------------------------------------------------------------------------------------

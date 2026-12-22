@@ -2881,35 +2881,33 @@ class _Lost(NamedTuple):
 
 
 def _lost_connection(uow, row) -> _Lost | None:
-    """The connection the session stands on whose sweep failed, was lost or still runs; None — nothing was connected for the step.
+    """The connection the session stands on whose sweep has no accepted result yet; None — nothing is on the cables for this step.
 
-    An ordinary item is connected for its sweep: only a `capture` the agent took counts — the one the session stands on, also
-    while its re-issue is queued, or the one that waits behind the reading of a «Повторить». «Характеристика мер» decides the
-    matings at the click («Снять»: the piece is on the cable by then), whatever step of the run the session stands on.
-    The key is the click for a kit, the first sweep command for an item; a repeated sweep carries it (`connection` of its step)."""
+    «Измерить», «Снять» and «Дальше» are pressed with the object already screwed on (one count per real mating, 22.12.2026): the
+    connection stands from the click, whichever step before its sweep, or the sweep itself, fails. Not yet — while a step waits
+    for the operator to connect; never — for a calibration, a view, the opening of a session: no sweep of theirs is ahead.
+    The key is the click for a kit, the command the session stands on for an item; a repeated sweep carries it (`connection`)."""
     if row.purpose != "bench" or row.snapshot.get("source") == "arinst":
         return None
     ahead = row.steps[row.step:]
     sweep = next((s for s in ahead if s["op"] == "capture"), None)
     if sweep is None:
         return None
-    item, current = sweep.get("item") or {}, ahead[0]
-    before_repeat = (current.get("item") or {}).get("kind") == "retry_check"
-    command = _taken_sweep(uow, row) if current is sweep else None
-    swept = (current["item"].get("retry_op") == "capture" if before_repeat else
-             command is not None and failures.outcome((command.result or {}).get("error")) != failures.UNSENT)
-    if item.get("kind") == "kit_characterization":
-        return _Lost(sweep.get("connection") or item["run_id"], swept, item)
-    if command is None and not (before_repeat and swept):
-        return None
-    return _Lost(sweep.get("connection") or str(command.id), swept, item)
-
-
-def _taken_sweep(uow, row) -> VnaCommandRow | None:
-    """The newest command of the sweep the session stands on that the agent took: a queued re-issue has not happened yet."""
-    return uow.session.scalar(select(VnaCommandRow).where(
-        VnaCommandRow.session_id == row.id, VnaCommandRow.expected_step == row.step, VnaCommandRow.op == "capture",
-        VnaCommandRow.claimed_at.is_not(None)).order_by(VnaCommandRow.expected_version.desc()).limit(1))
+    current, item = ahead[0], sweep.get("item") or {}
+    about = current.get("item") or {}
+    before_repeat = about.get("kind") == "retry_check"
+    if sweep is not current and (sweep.get("human") or not before_repeat and about.get("run_id") != item.get("run_id")):
+        return None   # what that sweep needs is still to be connected (an old calibration with its LOAD ahead)
+    command = uow.session.scalar(select(VnaCommandRow).where(
+        VnaCommandRow.session_id == row.id, VnaCommandRow.expected_step == row.step, VnaCommandRow.op == current["op"])
+        .order_by(VnaCommandRow.expected_version.desc()).limit(1))   # of the very step: a stop sent since then is not it
+    if command is None:
+        return None   # waits for the operator
+    swept = about.get("retry_op") == "capture" if before_repeat else (
+        current is sweep and command.claimed_at is not None
+        and failures.outcome((command.result or {}).get("error")) != failures.UNSENT)
+    return _Lost(sweep.get("connection") or (item["run_id"] if item.get("kind") == "kit_characterization" else str(command.id)),
+                 swept, item)
 
 
 def _count_connection(uow, row, lost: _Lost, now) -> None:
