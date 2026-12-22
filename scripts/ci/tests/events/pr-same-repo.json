@@ -1,0 +1,24 @@
+{
+  "action": "synchronize",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "sender": {
+    "login": "alice",
+    "id": 1001
+  },
+  "pull_request": {
+    "number": 7,
+    "head": {
+      "ref": "lane-1",
+      "repo": {
+        "full_name": "example-org/app"
+      }
+    },
+    "base": {
+      "repo": {
+        "full_name": "example-org/app"
+      }
+    }
+  }
+}
