@@ -32,7 +32,7 @@ def test_the_card_skeleton_carries_the_permanent_adapters_with_real_series_and_i
     adapter = view["stand"]["ports"][0]["permanent"][0]
     assert adapter["article"] == "ADP1A-35M-35F" and adapter["serial_number"] == "TST-006" and adapter["grn"] == "FRX.26.006"
     assert adapter["text"] == "3,5 мм вилка – 3,5 мм розетка"   # the real series, never the mating key «SMA»
-    assert set(view["stand"]["ports"][0]) == {"port", "cables", "permanent"}
+    assert set(view["stand"]["ports"][0]) == {"port", "cables", "permanent", "port_adapter"}
 
 
 def test_an_unused_adapter_is_not_drawn(env):
@@ -43,7 +43,7 @@ def test_an_unused_adapter_is_not_drawn(env):
     # one adapter is left: a session would be refused, the skeleton shows the cables and offers no adapter at all
     view = state(env)
     assert _skeleton(view) == [(1, ["СИ.100"], []), (2, ["СИ.101"], [])]
-    assert "СИ.006" not in str(view["stand"])
+    assert [p["port_adapter"]["with"]["reason"] for p in view["stand"]["ports"]] == ["СИ.006 отмечен «Не используется»", ""]
 
 
 def test_with_a_session_the_stand_is_its_snapshot(env):

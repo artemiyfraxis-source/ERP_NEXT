@@ -159,13 +159,17 @@ class DeclaredRefusal:
 # ---- faces ------------------------------------------------------------------------------------------------------------
 
 def mating_key(series: str) -> str:
-    """The mating key of a series: 3,5 мм mates SMA (as `vna_bench_api._series_key`). Never printed."""
+    """The mating key of a series, one for the stand and the engines: SMA, 3,5 мм and 2,92 мм screw together, every other
+    series only with itself. Never printed."""
     key = " ".join(str(series or "").upper().split())
-    return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
+    plain = key.replace(",", ".").replace("ММ", "MM").replace(" ", "")   # «3,5 мм» of a person is «3.5mm» of the registry
+    return "SMA" if plain in ("3.5MM", "2.92MM") else key
 
 
 def series_text(series: str) -> str:
-    return "3,5 мм" if mating_key(series) == "SMA" and str(series).upper() != "SMA" else str(series)
+    """The series as a person reads it: «3,5 мм», «2,92 мм», «SMA» — never the mating key."""
+    plain = str(series or "").upper().replace(",", ".").replace("ММ", "MM").replace(" ", "")
+    return {"3.5MM": "3,5 мм", "2.92MM": "2,92 мм"}.get(plain, str(series))
 
 
 def face_text(face: Face) -> str:
