@@ -24,8 +24,8 @@ from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows import test_kit_characterization_bench as kit
 from tests.workflows.test_kit_characterization_bench import env as kit_env  # noqa: F401
-from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, env, env as bench_env, port, post,  # noqa: F401
-                                                session_path, state, straight)
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, env,  # noqa: F401
+                                                env as bench_env, port, post, session_path, state, straight)
 from tests.workflows.test_vna_bench_api_more import _kb_session, _real_plan_setup, _thru_file
 from tests.workflows.test_vna_bench_chain_token import press, shown
 from tests.workflows.test_vna_bench_stand import _declare_raw
@@ -77,7 +77,7 @@ def own_bench(env, monkeypatch, port_no):  # noqa: F811
     return card(env, "СИ.061", (port(), port()), data=lopsided(profile_points(env)))
 
 
-def kb_bench(env, monkeypatch):  # noqa: F811
+def kb_bench(env, monkeypatch, grid="own"):  # noqa: F811
     """The real planner: 3,5 мм розетка – розетка and SMA вилка – вилка on each port, all like-ended; the F–F are lopsided.
     → {number: card id}, the target."""
     task_id, _operation, _cards = _real_plan_setup(env, monkeypatch, [("СИ.054", 1), ("СИ.055", 1)])
@@ -87,12 +87,17 @@ def kb_bench(env, monkeypatch):  # noqa: F811
             session.add(ProductionInstrumentFileRow(
                 id=uuid4(), instrument_id=ids[number], kind="Прочее", uploaded_at=env["clock"].now + timedelta(minutes=1),
                 file_name=f"Замер ВАЦ S50180, АКМ, {env['clock'].now:%d.%m.%Y}, {number}.s2p",
-                content=content_of(lopsided([1e6 + 10e6 * i for i in range(1800)])),
+                content=content_of(lopsided([1e6 + 10e6 * i for i in range(1801)])),
                 uploaded_by=session.scalar(select(IdentityUserRow.id))))
         session.commit()
     for number in ("СИ.054", "СИ.055"):
         _thru_file(env, ids[number], number, 10e6, env["clock"].now)
-    _kb_session(env, task_id)
+    if grid == "own":
+        _kb_session(env, task_id)
+    else:   # a session of the instrument grid: the КБ is planned at every start
+        post(env, "/sessions", {"step_mhz": 4.5})
+        env["stub"].drive()
+        calibrate_from_waiting(env, state(env))
     return ids, dict(kind="assembly", task_id=str(task_id), position=1)
 
 
@@ -121,11 +126,12 @@ def test_a_chain_set_by_hand_is_corrected_from_the_declared_side(env, monkeypatc
     assert off(env, 6000) < 1e-3
 
 
+@pytest.mark.parametrize("grid", ["own", "instrument"])
 @SIDES
-def test_a_kb_is_corrected_from_the_declared_side(env, monkeypatch, port_no, turned):  # noqa: F811
+def test_a_kb_is_corrected_from_the_declared_side(env, monkeypatch, port_no, turned, grid):  # noqa: F811
     """The plan's own chain, two adapters on a port. The planner turns a like-ended one on port 2, so there it is the stand
     that says «as measured» that was corrected the wrong way."""
-    ids, target = kb_bench(env, monkeypatch)
+    ids, target = kb_bench(env, monkeypatch, grid)
     ff, simple = ids[("СИ.050", "СИ.051")[port_no - 1]], ids[("СИ.054", "СИ.055")[port_no - 1]]
     planned = shown(env, target)
     assert [(a["number"], a["reversed"], a["side_to_port"]) for a in planned["adapters"]] == [
