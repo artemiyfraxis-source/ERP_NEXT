@@ -6,6 +6,7 @@ they are created: «В работе» in «Заявки», one `procurement.requ
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -13,8 +14,15 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.procurement.application import dispatch_next_procurement_requested
 from app.modules.procurement.domain import ProcurementStatus
-from app.modules.requests.application import CalcSpreadsheet
-from app.modules.requests.domain import RequestStatus
+from app.modules.requests.application import (
+    CalcSpreadsheet,
+    CreateRequestsCommand,
+    WithdrawRequestCommand,
+    create_requests,
+    withdraw_request,
+)
+from app.modules.requests.domain import RequestDraft, RequestStatus
+from app.modules.requests.infrastructure import SqlAlchemyRequestRepository
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import OutboxMessageRow
 from app.workflows.project_kitset import KitsetRequestsCommand, create_kitset_requests
@@ -39,14 +47,14 @@ class FakeCalc:
         return CalcSpreadsheet(title="708К.4 Расчёт", zpk_grid=ZPK, project_cell="708К.4")
 
 
-def kitset_requests(db):  # noqa: F811
+def kitset_requests(db, reader=FakeCalc):  # noqa: F811
     return create_kitset_requests(
         KitsetRequestsCommand(
             project="708К.4", url="https://docs.google.com/spreadsheets/d/1calc/edit", purpose="Обеспечение производства",
             delivery_point=POINT, procurement_deadline=date(2026, 10, 20), actor=ENGINEER, now=NOW,
         ),
         db.requests,
-        FakeCalc,
+        reader,
     )
 
 
@@ -135,3 +143,92 @@ def test_order_missing_lands_unassigned_in_procurement_and_never_twice(kitset_ap
     after = client.post("/api/techcards/kitsets/708К.4/order-missing", json={}).json()
     assert after["created"] == []
     assert drain(app.state.procurement_uow_factory) == []
+
+
+def file_new(db, creation_key, *names):  # noqa: F811
+    """Requests of 708К.4 that are still «Новый» — the only ones their author can withdraw."""
+    drafts = tuple(
+        RequestDraft(
+            purpose="Обеспечение производства", delivery_point=POINT, name=name, item_type="Кабель",
+            quantity=Decimal("1"), unit="м", quality_document="Нет", procurement_deadline=date(2026, 10, 20),
+            planned_date=date(2026, 10, 20), project_reference="708К.4",
+        )
+        for name in names
+    )
+    return create_requests(CreateRequestsCommand(creation_key, drafts, ENGINEER, NOW), db.requests())
+
+
+def withdraw(db, *requests):  # noqa: F811
+    for request in requests:
+        withdraw_request(
+            WithdrawRequestCommand(request.id, request.version, ENGINEER, LATER, reason="ошиблись"), db.requests(),
+        )
+
+
+def statuses(db):  # noqa: F811
+    with db.requests() as uow:
+        return sorted(request.status.value for request in uow.requests.recent(100))
+
+
+def test_withdrawn_requests_do_not_count_as_the_project_having_requests(db):  # noqa: F811
+    withdraw(db, *file_new(db, "manual", "Трубка", "Стяжка"))
+
+    result = kitset_requests(db)
+
+    assert (result.created, result.existing) == (2, 0)
+    assert statuses(db) == ["В работе", "В работе", "Отменено", "Отменено"]
+
+
+def test_only_the_live_requests_of_the_project_are_counted(db):  # noqa: F811
+    gone, _kept = file_new(db, "manual", "Трубка", "Стяжка")
+    withdraw(db, gone)
+
+    result = kitset_requests(db)
+
+    assert (result.created, result.existing) == (0, 1)
+    assert statuses(db) == ["Новый", "Отменено"]
+
+
+@pytest.mark.parametrize("names", [("МГТФ 0,35", "DB-9M"), ("Трубка",)])
+def test_a_withdrawn_calc_batch_is_filed_anew_not_handed_back(db, names):  # noqa: F811
+    """A batch from before 06.10 waits «Новый» under the calc creation key and can be withdrawn."""
+    withdraw(db, *file_new(db, "kitset-requests:708К.4", *names))
+
+    result = kitset_requests(db)
+
+    assert (result.created, result.existing) == (2, 0)
+    assert statuses(db).count("В работе") == 2
+    assert len(outbox(db.sessions)) == 2
+    again = kitset_requests(db)
+    assert (again.created, again.existing) == (0, 2)
+    assert len(outbox(db.sessions)) == 2
+
+
+def test_a_double_click_after_a_withdrawn_batch_files_one_batch(db):  # noqa: F811
+    """The second click lands while the first still reads the calculation: both count nothing, the key holds them."""
+    withdraw(db, *file_new(db, "kitset-requests:708К.4", "Трубка"))
+    second = []
+
+    class ClickedTwice(FakeCalc):
+        def read_calc(self, spreadsheet_id):
+            if not second:
+                second.append(None)
+                second[0] = kitset_requests(db)
+            return super().read_calc(spreadsheet_id)
+
+    first = kitset_requests(db, ClickedTwice)
+
+    assert (second[0].created, first.created) == (2, 2)
+    assert statuses(db).count("В работе") == 2
+    assert len(outbox(db.sessions)) == 2
+
+
+def test_an_old_withdrawn_batch_is_seen_outside_the_newest_requests(db, monkeypatch):  # noqa: F811
+    """The key comes from the project's own requests: a batch pushed out of the newest-first feed still counts."""
+    withdraw(db, *file_new(db, "kitset-requests:708К.4", "Трубка"))
+    with monkeypatch.context() as patch:
+        patch.setattr(SqlAlchemyRequestRepository, "recent", lambda self, limit, search="": [])
+        result = kitset_requests(db)
+
+    assert (result.created, result.existing) == (2, 0)
+    assert statuses(db) == ["В работе", "В работе", "Отменено"]

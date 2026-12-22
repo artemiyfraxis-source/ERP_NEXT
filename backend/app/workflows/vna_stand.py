@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Iterable, Literal, Sequence
 
+from app.modules.production.matings import resource_text
+
 MAX_LINKS = 3           # removable links per port: 3,5 F–F + a simple SMA adapter + one spare (owner 03.12.2026)
 PRECISION = "3.5mm"     # the real series of a precision face (the permanent port adapters' outer end)
 NOT_USED = "Не используется"
@@ -215,13 +217,9 @@ def link_status(adapter: Adapter, top_hz: float, today: date) -> LinkStatus:
         frequency = f"годен до {_number(adapter.f_max_ghz)} ГГц, а норма до {_number(top_ghz)} ГГц"
     else:
         frequency_ok, frequency = True, f"годен до {_number(adapter.f_max_ghz)} ГГц"
-    if adapter.resource_limit is None:
-        left, resource = None, "ресурс не указан"
-    else:
-        used = adapter.resource_used or 0
-        left = max(0, adapter.resource_limit - used)
-        resource = (f"ресурс исчерпан: {used} из {adapter.resource_limit}" if left == 0
-                    else f"ресурс: осталось {left} из {adapter.resource_limit}")
+    # The engines refuse by the same rule and in the same words (`matings.resource_problem`): 0 left — never used.
+    left = None if adapter.resource_limit is None else max(0, adapter.resource_limit - (adapter.resource_used or 0))
+    resource = resource_text(adapter.resource_used, adapter.resource_limit)
     if adapter.control_due is not None and adapter.control_due < today:
         overdue, control = True, f"контроль просрочен с {_day(adapter.control_due + timedelta(days=1))}"
     elif adapter.control_reason:
