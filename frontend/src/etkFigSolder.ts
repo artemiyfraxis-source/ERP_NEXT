@@ -2,9 +2,9 @@
 // провода — его контакт (знак «+» / «−» из карточки колодки, когда она его задаёт, иначе номер), провод своим цветом в чашке,
 // длина лужения и трубки, что ждут на проводе; справа «Куда паять» — провод → контакт → полярность. Нет провода, контакта,
 // полярности (у разъёма, где она бывает), лужения — плашка «нет в карте» на своём месте, работа не блокируется.
-import { etkWireColor } from "./etkDraw";
+import { etkSolderWireContacts, etkWireColor } from "./etkDraw";
 import { etkConnectorText, etkEndName } from "./etkEndpoint";
-import { COPPER, FIG_W, METAL, chip, chipWidth, dimLine, f, figSvg, fitText, gapText, text, wireLine } from "./etkFigKit";
+import { COPPER, FIG_W, METAL, chip, chipWidth, dimLine, f, figSvg, fitText, gapText, text, textSize, wireLine } from "./etkFigKit";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -22,18 +22,19 @@ function polarityOf(housing: Row, pin: number): string {
   return SIGN.test(label) ? (label === "+" ? "+" : "−") : "";
 }
 
-/** Контакты пайки: строка на каждый контакт каждого провода (`fields.wires[].pins`; провод без контактов — одна строка без номера)
- *  и другой конец провода из `fields.links` («X1:1»). */
-export function etkSolderContacts(operation: Row): Array<{ name: string; pin: number; far: string }> {
+/** Контакты пайки: строка на каждый контакт каждого провода (etkSolderWireContacts — те же, что в строке «Распиновка»; провод без
+ *  контактов — одна строка без него) и другой конец провода из `fields.links` («X1:1»). `mark` — контакт, как он записан («1»,
+ *  «V»); `pin` — его номер, у контакта именем — 0. */
+export function etkSolderContacts(operation: Row): Array<{ name: string; pin: number; mark: string; far: string }> {
   if (str(operation.type) !== "solderConn") return [];
-  const fields = obj(operation.fields), links = list(fields.links);
-  return list(fields.wires).flatMap((wire) => {
+  const links = list(obj(operation.fields).links);
+  return etkSolderWireContacts(operation).flatMap(({ wire, contacts }) => {
     const name = str(wire.art || wire.name).trim();
     if (!name) return [];
-    const pins = Array.isArray(wire.pins) ? (wire.pins as unknown[]).map(Number).filter((pin) => pin > 0) : [];
-    return (pins.length ? pins : [0]).map((pin) => {
+    return (contacts.length ? contacts : [""]).map((mark) => {
+      const pin = /^\d+$/.test(mark) ? Number(mark) : 0;
       const far = pin ? [...new Set(links.filter((link) => Number(link.pin) === pin).map((link) => etkEndName(obj(link.peer), undefined, operation)).filter(Boolean))] : [];
-      return { name, pin, far: far.length === 1 ? far[0] : "" };
+      return { name, pin, mark, far: far.length === 1 ? far[0] : "" };
     });
   });
 }
@@ -76,9 +77,10 @@ export function etkFigSolder(operation: Row): string {
   s += `<line x1="610" y1="40" x2="610" y2="${top - 18 + h}" stroke="#e2e4ea"/>` + text(630, 56, "Куда паять", "m");
   wires.forEach((wire, i) => {
     const y = top + 24 + i * rowH, color = etkWireColor(wire.name), sign = wire.pin ? polarityOf(housing, wire.pin) : "";
-    s += text(44, y - 22, wire.pin ? `контакт ${wire.pin}` : "контакт", "m");
+    s += text(44, y - 22, wire.mark ? `контакт ${wire.mark}` : "контакт", "m");
     s += `<circle data-part="contact" cx="104" cy="${y}" r="17" fill="#fff" stroke="#333" stroke-width="2"/>` +
-      text(104, y + 7, sign || (wire.pin ? String(wire.pin) : "?"), "xl", "middle");
+      // Имя контакта длиннее двух знаков («GND») — мельче, чтобы не вылезало из кружка.
+      (!wire.pin && wire.mark.length > 2 ? textSize(104, y + 5, wire.mark, 12) : text(104, y + 7, sign || wire.mark || "?", "xl", "middle"));
     s += `<rect x="150" y="${y - 12}" width="86" height="24" rx="10" fill="${METAL}" stroke="#333" stroke-width="1.5"/>`;
     s += wireLine(200, y, 590, y, color, 14);
     if (tin) s += `<rect x="200" y="${y - 6}" width="40" height="12" fill="${COPPER}" stroke="#333"/>`;
@@ -87,7 +89,7 @@ export function etkFigSolder(operation: Row): string {
     // Справа: провод → контакт → полярность.
     const ry = top + 10 + i * rowH;
     s += wireLine(630, ry + 8, 664, ry + 8, color, 10) + fitText(674, ry + 13, wire.far ? `${wire.name} · от ${wire.far}` : wire.name, 270, "b");
-    const to = wire.pin ? `→ ${connector ? `${name}:${wire.pin}` : `контакт ${wire.pin}`}` : "";
+    const to = wire.mark ? `→ ${connector ? `${name}:${wire.mark}` : `контакт ${wire.mark}`}` : "";
     if (to) s += text(630, ry + 40, to, "b");
     else s += chip(630, ry + 36, gapText("контакт"));
     if (polar && wire.pin) {

@@ -6,6 +6,8 @@ import {
 } from "./etkDraw";
 import { withCoreColors } from "./etkCoreColors";
 import { etkPfArt } from "./etkPfArt";
+import { etkStationDocumentHtml } from "./etkPrintStation";
+import { etkHeadChips, etkStationNumbers } from "./etkStationData";
 import type { EtkHousing } from "./etkDraw";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages } from "./etkPrint";
@@ -839,6 +841,43 @@ describe("пайка на разъём без номеров контактов"
     expect(etkFigure(read(document))).not.toContain("no-pinout");
     const edited = named({}, { connector_article: "XT30U-M аналог", edited: { at: "2026-12-01" }, ...substituted });
     expect(recorded(edited)).toBeUndefined();
+  });
+
+  // Всё, что лист говорит о контактах: рисунок, строка «Чисел», чип шапки, печать листа и печать комплекта.
+  const said = (document: ReturnType<typeof named>) => {
+    const operation = { ...read(document), position: 1 };
+    const card = { id: "c1", version: 1, project: "999К.9", item_index: "КБ1", product_name: "Демо", status: "Выдана", revision: 1,
+      updated_at: "2026-12-01T10:00:00", document: { ...document, operations: [operation] } } as unknown as ProjectTechcard;
+    return { figure: etkFigure(operation), rows: etkStationNumbers(operation).rows.filter((row) => row.what === "Распиновка"),
+      chips: etkHeadChips(operation).flatMap((group) => group.chips).filter((chip) => chip.label.startsWith("распиновка")),
+      sheet: etkStationDocumentHtml("Листы", card), kit: JSON.stringify(etkPrintPages(card, [])),
+      td: etkFigure(document.operations[0], 0, {}, document) };
+  };
+
+  it("контакты только в настройках карты: рисунок, строка, чип и обе печати называют одни и те же", () => {
+    const { figure, rows, chips, sheet, kit, td } = said(named());
+    const listed = `V — ${red}; GND — ${black}`;
+    expect(rows.map((row) => [row.value, row.kind])).toEqual([[listed, "ok"]]);
+    expect(chips.map((chip) => [chip.value, chip.gap])).toEqual([[listed, false]]);
+    for (const drawn of [figure, td, sheet, kit.replaceAll("\\\"", "\"")]) {
+      expect(drawn).not.toContain("контакт — нет в карте");
+      expect(drawn).toContain(">контакт V<");
+      expect(drawn).toContain(">контакт GND<");
+    }
+    expect(figure).toContain(">→ XT30U:V<");
+    expect(sheet).toContain(listed);
+    expect(kit).toContain(`Распиновка: ${listed}`);
+  });
+
+  it("контакт записан не у всех: на рисунке у одного провода он назван, у другого — «нет в карте», как в строке и чипе", () => {
+    const { figure, rows, chips, td } = said(named({ wires: [entry(red, "V")] }));
+    expect(rows.map((row) => [row.where.endsWith(black), row.kind])).toEqual([[false, "ok"], [true, "gap"]]);
+    expect(chips.map((chip) => chip.gap)).toEqual([false, true]);
+    for (const drawn of [figure, td]) {
+      expect(drawn).toContain(">контакт V<");
+      expect(drawn.match(/контакт — нет в карте/g)).toHaveLength(1);
+      expect(drawn).toContain(`Нет контакта в карте у проводов: ${black}`);
+    }
   });
 
   it("контакт записан не у всех проводов — строка называет те, у которых его нет", () => {

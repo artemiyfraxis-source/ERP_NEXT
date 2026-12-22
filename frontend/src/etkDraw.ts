@@ -1065,6 +1065,28 @@ export type EtkSolderPinout = {
   all: boolean;
 };
 
+/** Контакты каждого провода пайки, как их знает лист: из самой операции, без них — из связей операции и из записанных в
+ *  документе (`fields.recordedPinout`, withCoreColors; `record` — взятая запись); нигде нет — пусто. Одна функция для строки
+ *  «Распиновка», чипа, печатей и рисунка «Пайка на разъём»: они не расходятся. */
+export function etkSolderWireContacts(operation: Row): Array<{ wire: Row; contacts: string[]; record?: EtkRecordedContact }> {
+  const fields = obj(operation.fields);
+  const links = list(fields.links).filter((link) => num(link.pin));
+  const records = list(fields.recordedPinout) as unknown as EtkRecordedContact[];
+  // Каждая запись — одному проводу: две строки одного названия с одной записью — вторая без контакта.
+  const take = <T extends { wire?: unknown }>(pool: T[], wire: Row) => {
+    const at = pool.findIndex((item) => !str(item.wire).trim() || etkSameWire(wire, item.wire));
+    return at < 0 ? undefined : pool.splice(at, 1)[0];
+  };
+  return list(fields.wires).map((wire) => {
+    const own = Array.isArray(wire.pins) ? (wire.pins as unknown[]).map(Number).filter((pin) => pin > 0) : [];
+    if (own.length) return { wire, contacts: own.map(String) };
+    const link = take(links, wire);
+    if (link) return { wire, contacts: [String(num(link.pin))] };
+    const record = take(records, wire);
+    return record ? { wire, contacts: [record.pins], record } : { wire, contacts: [] };
+  });
+}
+
 /** Пайка на разъём, где проводников (провод × жилы кабеля) больше одного, а в операции контакт назван не у каждого провода:
  *  записанные вне операции (`fields.recordedPinout`, withCoreColors; связи операции) и провода без контакта. Силовая пара (как
  *  `etk_builder._power_pair`: одна-две строки проводов сечением от 1 мм²) — полярность несёт цвет жил, номеров не ждут. Операции
@@ -1077,20 +1099,9 @@ export function etkSolderPinout(operation: Row): EtkSolderPinout | null {
   const units = wires.reduce((sum, w) => sum + (num(w.qty) || 1) * Math.max(1, num(w.cores)), 0);
   const powerPair = wires.length <= 2 && wires.every((w) => (nameSection(str(w.name || w.art)) ?? 0) >= 1);
   if (units <= 1 || powerPair) return null;
-  const links = list(fields.links).filter((link) => num(link.pin));
-  const records = list(fields.recordedPinout) as unknown as EtkRecordedContact[];
-  // Каждая запись — одному проводу: две строки одного названия с одной записью — вторая без контакта.
-  const take = <T extends { wire?: unknown }>(pool: T[], wire: Row) => {
-    const at = pool.findIndex((item) => !str(item.wire).trim() || etkSameWire(wire, item.wire));
-    return at < 0 ? undefined : pool.splice(at, 1)[0];
-  };
-  const recorded: string[] = [], missing: string[] = [];
-  wires.forEach((wire) => {
-    if ((Array.isArray(wire.pins) && wire.pins.length) || take(links, wire)) return;
-    const found = take(records, wire);
-    if (found) recorded.push(`${found.pins} — ${found.wire}`);
-    else missing.push(str(wire.name || wire.art).trim());
-  });
+  const resolved = etkSolderWireContacts(operation);
+  const recorded = resolved.flatMap(({ record }) => (record ? [`${record.pins} — ${record.wire}`] : []));
+  const missing = resolved.filter(({ contacts }) => !contacts.length).map(({ wire }) => str(wire.name || wire.art).trim());
   return recorded.length || missing.length ? { recorded: recorded.join("; "), missing, all: missing.length === wires.length } : null;
 }
 
@@ -1545,9 +1556,10 @@ export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
 /** Эскиз операции; у пайки на разъём, где контакта не хватает, — с красной строкой. `document` — когда операция дана из
  *  документа как есть (комплект ТД): жилы кабеля и записанные контакты дочитываются из него, как на экране; рисунок тот же. */
 export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}, document?: unknown): string {
-  const figure = etkDrawnFigure(source, batch, ctx);
-  if (str(source.type) !== "solderConn") return figure;
+  if (str(source.type) !== "solderConn") return etkDrawnFigure(source, batch, ctx);
   const read = document ? withCoreColors([source], document)[0] : source;
+  // Записанные в документе контакты рисунок берёт те же, что строка «Распиновка».
+  const figure = etkDrawnFigure(obj(read.fields).recordedPinout ? read : source, batch, ctx);
   const pinout = etkSolderPinout(read);
   return pinout?.missing.length ? withNoPinout(figure, read, pinout) : figure;
 }
