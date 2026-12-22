@@ -155,6 +155,10 @@ def test_the_owners_live_pair_of_22_12_a_plug_partner_on_a_plug_port(env):  # no
     assert [a["number"] for a in two["adapters"]] == ["СИ.010"] and "fixture_suggestion" not in found
     before = stored(env)
     assert press(env, pair, expect=409)["detail"] == dict(code="no_adapter", message=text) and stored(env) == before
+    # The item's own side: another partner would not help it, only an adapter on port 1.
+    bare = shown(env, {**pair, "left": None})["stand"]["ports"][0]
+    assert bare["reason"] == ("ВО.311 (SMA вилка) не стыкуется с портом 1 (СИ.006, 3,5 мм вилка) — поставьте переход 3,5 мм "
+                              "розетка – 3,5 мм розетка (СИ.008, СИ.010)")
     # Way out 1: the F–F on port 2.
     assert refusal(shown(env, {**pair, "right": [dict(instrument_id=str(second))]})) is None
     # Way out 2: the partner whose SMA is a розетка, on the very same stand.
@@ -229,13 +233,15 @@ def test_the_sma_side_is_never_sent_to_a_pair(env):  # noqa: F811
     """A pair is split at its joint of the other series; the SMA side needs an adapter that has been measured itself."""
     _port_adapters(env)
     calibrate(env)
-    _stand_card(env, "СИ.008", "Переход ADP1A-35F-35F", FF)   # no file
+    ff = _stand_card(env, "СИ.008", "Переход ADP1A-35F-35F", FF)   # no file
     item = adapter(env, "ВО.311", (port("SMA"), port("TNC")), NORMS["TNC"][0])
     tnc = adapter(env, "ВО.041", (port("SMA", male=False), port("TNC", male=False)), NORMS["TNC"][0], measured=True)
-    found = shown(env, dict(kind="instrument", instrument_id=item, right=[dict(instrument_id=tnc, reversed=True)]))
-    assert refusal(found) == ("no_adapter", "Сторона 1 изделия (SMA вилка) не стыкуется с портом 1 (СИ.006, 3,5 мм вилка) — "
-                              "подходит переход 3,5 мм розетка – 3,5 мм розетка (СИ.008), но файла замера у него нет: сначала "
-                              "померьте его")
+    target = dict(kind="instrument", instrument_id=item, right=[dict(instrument_id=tnc, reversed=True)])
+    side_1 = "Сторона 1 изделия (SMA вилка) не стыкуется с портом 1 (СИ.006, 3,5 мм вилка) — "
+    assert refusal(shown(env, target)) == ("no_adapter", side_1 + (
+        "подходит переход 3,5 мм розетка – 3,5 мм розетка (СИ.008), но файла замера у него нет: сначала померьте его"))
+    unused(env, str(ff))   # nothing closes it — and still no pair, though ВО.041 is a partner of the other side
+    assert refusal(shown(env, target)) == ("no_adapter", side_1 + "годного перехода нет: СИ.008 — отмечен «Не используется»")
 
 
 def test_a_wrong_adapter_on_the_side_keeps_its_own_refusal_and_the_stand_says_what_fits(env):  # noqa: F811

@@ -4372,10 +4372,12 @@ def _card_stand(uow, vna) -> dict:
     permanent = [None, None] if problem or not chosen else list(chosen)   # a half-set refuses the session: cables only
     places = port_adapter_places([(*one, _active_adapter(one[0])) for one in known])
     registry = RfRepository(uow.session)
+
+    def view(card_):
+        return _stand_view(uow, registry, card_.id, details=details.get(card_.id, RfDetails())) if card_ else None
     return dict(source="card", port_adapter_problem=problem, ports=[
-        dict(port=index + 1, cables=[_stand_view(uow, registry, cable.id, details=details.get(cable.id, RfDetails()))],
-             permanent=[_stand_view(uow, registry, adapter.id, details=details.get(adapter.id, RfDetails()))] if adapter else [],
-             port_adapter=_port_adapter_option(place))
+        dict(port=index + 1, cables=[view(cable)], permanent=[view(adapter)] if adapter else [],
+             port_adapter=_port_adapter_option(place, view(place)))
         for index, (cable, adapter, place) in enumerate(zip(cables, permanent, places))])
 
 
@@ -4383,21 +4385,35 @@ NO_PORT_ADAPTER = "у ВАЦ в реестре нет постоянного п�
 PORT_ADAPTER_FIXED = "сеанс уже открыт так — для другой настройки порта откройте новый сеанс и откалибруйте заново"
 
 
-def _port_adapter_option(card_) -> dict:
+def _port_adapter_card(instrument_id, view: dict | None) -> dict:
+    """The permanent adapter of a port as a stand link is read — number, name, article, factory number, ГРН, faces: the
+    window shows it even where it is not drawn (`permanent` is empty). No such card — null in every field."""
+    return dict(instrument_id=str(instrument_id) if view else None,
+                **(view or dict.fromkeys(("number", "name", *_IDENT, "text"))))
+
+
+def _port_adapter_option(card_, view: dict | None) -> dict:
     """`stand.ports[i].port_adapter` before a session: the permanent adapter that belongs to the port (`port_adapter_places`)
     and whether a session may be opened with it and without it (`POST /sessions` `without_port_adapter`)."""
     idle = "" if card_ is None else _not_offered_why(card_)
     why = NO_PORT_ADAPTER if card_ is None else f"{card_.inventory_number} {idle}" if idle else ""
-    return {"instrument_id": str(card_.id) if card_ else None, "number": card_.inventory_number if card_ else None,
+    return {**_port_adapter_card(card_ and card_.id, view),
             "with": dict(ok=not why, reason=why), "without": dict(ok=True, reason=""), "now": None}
 
 
-def _port_adapter_now(cable: dict) -> dict:
-    """The same of an open session: what the port was opened with (`now`), which the session never changes."""
-    held, shut = cable.get("port_adapter"), dict(ok=False, reason=PORT_ADAPTER_FIXED)
-    card_ = held or cable.get("port_adapter_off") or {}
-    return {"instrument_id": card_.get("instrument_id"), "number": card_.get("inventory_number"),
-            "with": shut, "without": shut, "now": "with" if held else "without"}
+def _port_adapter_now(uow, cables: list[dict], drawn: list[dict]) -> list[dict]:
+    """The same of an open session, port by port: what each was opened with (`now`), which the session never changes.
+    `drawn` — `_bench_cables`; only a taken-off adapter is read here."""
+    off = [one.get("port_adapter_off") or {} for one in cables]
+    details = _rf_of(uow, [UUID(one["instrument_id"]) for one in off if one.get("instrument_id")])
+    shut, out = dict(ok=False, reason=PORT_ADAPTER_FIXED), []
+    for cable, taken, view in zip(cables, off, drawn):
+        held, key = cable.get("port_adapter"), taken.get("instrument_id")
+        card_ = view["adapter"] if held else _stand_view(uow, None, key, taken.get("inventory_number"), details=details.get(
+            UUID(key), RfDetails()) if key else None)
+        out.append({**_port_adapter_card(held["instrument_id"] if held else key, card_),
+                    "with": shut, "without": shut, "now": "with" if held else "without"})
+    return out
 
 
 def _stand(uow, vna, row, bench_cables=None) -> dict:
@@ -4410,7 +4426,8 @@ def _stand(uow, vna, row, bench_cables=None) -> dict:
         cables = bench_cables if bench_cables is not None else _bench_cables(uow, row)
         return dict(source="session", port_adapter_problem=None, ports=[
             dict(port=c["port"], cables=[c["cable"]] if c["cable"] else [], permanent=[c["adapter"]] if c["adapter"] else [],
-                 port_adapter=_port_adapter_now(kept)) for c, kept in zip(cables, row.snapshot.get("cables") or ())])
+                 port_adapter=adapter)
+            for c, adapter in zip(cables, _port_adapter_now(uow, row.snapshot.get("cables") or [], cables))])
     if vna is None:
         return dict(source="card", ports=[])
     return _card_stand(uow, vna)

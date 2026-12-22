@@ -71,6 +71,7 @@ def test_the_choice_of_each_port_is_read_before_a_session(env):  # noqa: F811
     none = "у ВАЦ в реестре нет постоянного перехода порта"
     assert options(state(env)) == [(None, False, none, True, None)] * 2
     assert state(env)["stand"]["port_adapter_problem"] is None
+    assert all(p["port_adapter"][key] is None for p in state(env)["stand"]["ports"] for key in ("instrument_id", *IDENTITY))
     one, two = _port_adapters(env)
     view = state(env)
     assert options(view) == [("СИ.006", True, "", True, None), ("СИ.007", True, "", True, None)]
@@ -97,6 +98,34 @@ def test_a_single_adapter_may_stand_on_either_port(env):  # noqa: F811
     kept = snapshot(env)["cables"]
     assert "port_adapter" not in kept[0] and kept[0]["port_adapter_off"] == dict(instrument_id=None, inventory_number=None)
     assert kept[1]["port_adapter"]["inventory_number"] == "СИ.006" and "port_adapter_off" not in kept[1]
+
+
+IDENTITY = ("number", "name", "article", "serial_number", "grn", "text")
+
+
+def test_the_adapter_is_read_like_a_stand_link_even_where_it_is_not_drawn(env):  # noqa: F811
+    """One adapter in use, one taken off, one out of use: `permanent` is empty there, the window still names the card."""
+    one, two = _port_adapters(env)
+    with env["sessions"]() as session:
+        for key, digit in ((one, "6"), (two, "7")):
+            row = session.get(ProductionInstrumentRow, key)
+            row.article, row.serial_number, row.warehouse_grn = "ADP1A-35M-35F", f"TST-00{digit}", f"FRX.26.00{digit}"
+        session.commit()
+    six, seven = (dict(number=f"СИ.00{digit}", name="Переход ADP1A-35M-35F", article="ADP1A-35M-35F",
+                       serial_number=f"TST-00{digit}", grn=f"FRX.26.00{digit}", text="3,5 мм вилка – 3,5 мм розетка")
+                  for digit in "67")
+    read = lambda view: [{key: p["port_adapter"][key] for key in IDENTITY} for p in view["stand"]["ports"]]  # noqa: E731
+    view = state(env)
+    assert read(view) == [six, seven] == [p["permanent"][0] for p in view["stand"]["ports"]]
+    idle(env, one)
+    view = state(env)
+    assert read(view) == [six, seven] and [p["permanent"] for p in view["stand"]["ports"]] == [[], []]
+    with env["sessions"]() as session:
+        session.get(ProductionInstrumentRow, one).status = "Действует"
+        session.commit()
+    view = calibrated(env, (1,))
+    assert read(view) == [six, seven] and [len(p["permanent"]) for p in view["stand"]["ports"]] == [0, 1]
+    assert [p["port_adapter"]["instrument_id"] for p in view["stand"]["ports"]] == [str(one), str(two)]
 
 
 @pytest.mark.parametrize("without", CHOICES)
@@ -229,17 +258,19 @@ def test_an_own_assembly_takes_adapters_only_where_the_precision_end_is(env, mon
     assert state(env)["session"]["items"][-1]["verdict"] and counted(env, 2, without, "A")
 
 
-@pytest.mark.parametrize("grid", ["own", "instrument"])
+@pytest.mark.parametrize("grid, cable_end", [("own", "B"), ("instrument", "A")])
 @pytest.mark.parametrize("without", CHOICES)
-def test_a_kb_is_planned_for_the_configuration_of_the_session(env, monkeypatch, without, grid):  # noqa: F811
+def test_a_kb_is_planned_for_the_configuration_of_the_session(env, monkeypatch, without, grid, cable_end):  # noqa: F811
     """The real planner: in the КБ's own session and in one of the instrument grid. SMA розетка on both sides, the cables
-    end in a 3,5 мм вилка."""
+    end in a 3,5 мм вилка, listed as «N – 3,5 мм» and the other way round."""
     task_id, _operation, simple = _real_plan_setup(env, monkeypatch, [("СИ.054", 1), ("СИ.055", 1)])
     for number, key in simple.items():
         _thru_file(env, key, number, 10e6, env["clock"].now)
+    if cable_end == "A":
+        cables_of(env, port(), port("N"))
     body = dict(assembly=dict(task_id=str(task_id))) if grid == "own" else dict(step_mhz=4.5)
     calibrated(env, without, **body)
-    assert counted(env, 1, without, "B")
+    assert counted(env, 1, without, cable_end)
     target = dict(kind="assembly", task_id=str(task_id), position=1)
     found = shown(env, target)
     assert found["refusal"] is None, found["refusal"]
@@ -248,7 +279,7 @@ def test_a_kb_is_planned_for_the_configuration_of_the_session(env, monkeypatch, 
         0 if port_no in without else 2 for port_no in (1, 2)]
     press(env, target)
     env["stub"].drive()
-    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and counted(env, 2, without, "B")
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and counted(env, 2, without, cable_end)
 
 
 # ---- the taken-off adapter is an ordinary stand link ----------------------------------------------------------------------

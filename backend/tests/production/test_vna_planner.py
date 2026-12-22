@@ -591,12 +591,15 @@ def test_one_adapter_is_enough_when_the_other_port_goes_without():
 
 
 def test_a_one_port_reversal_starts_from_the_cable_of_a_port_without():
+    """An item that needs the F–F: the adapter comes after the calibration, though the kit could calibrate behind it."""
     vna, cable, permanent, kit, acm, ff35 = port_fixture()
-    load = asset("load", port("SMA", True), label="Нагрузка SMA 50 Ом")
-    result = plan(vna, (port("SMA", False),) * 2, replace(cable, quantity=1), *permanent, kit, acm, ff35, load, without=(1,))
+    load = asset("load", port("SMA", False), label="Нагрузка SMA 50 Ом")
+    result = plan(vna, (port("SMA", True),) * 2, replace(cable, quantity=1), *permanent, kit, acm, ff35, load, without=(1,))
     assert result["mode"] == "one_port_reversal"
-    first = result["orientations"][0]
-    assert first["measurement"]["port_adapter"] is None and first["calibration_plane"]["interface"] == CABLE_END
+    for orientation in result["orientations"]:
+        assert orientation["measurement"]["port_adapter"] is None
+        assert [s["label"] for s in orientation["measurement"]["after_calibration"]] == ["СИ.008/009"]
+        assert orientation["calibration_plane"]["interface"] == CABLE_END
 
 
 def test_a_port_without_takes_the_cable_its_adapter_was_bound_to():
