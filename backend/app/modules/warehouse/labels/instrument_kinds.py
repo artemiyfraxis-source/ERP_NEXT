@@ -39,6 +39,8 @@ def form_content(form: str, inventory_number: str, state: str, *, fit_for_use: b
                  model: str = "", serial: str = "", details: tuple[str, ...] = (), notes: tuple[str, ...] = (),
                  rows: tuple[LidRow, ...] = ()) -> LabelContent:
     """`details` — up to two lines beside the QR, `notes` — up to three full-width lines under it."""
+    if len(rows) > LID_ROWS:
+        raise ValueError(f"На лист состава помещается {LID_ROWS} мер, а в наборе {len(rows)}")
     values = {"inventory_number": inventory_number.strip(), "state_fit": state if fit_for_use else "",
               "state_unfit": "" if fit_for_use else state, "type_line": type_line, "model": model, "serial": serial,
               **{f"detail_{n}": text for n, text in enumerate(details, start=1)},

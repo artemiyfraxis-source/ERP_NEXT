@@ -44,7 +44,7 @@ from app.modules.warehouse.labels_application import (
     SAMPLES_RECENT, SampleSource, effective_label_settings, layout_in, register_sample_source, tspl_job,
 )
 from app.workflows.instrument_label_kinds import (
-    CARD, ROLE_FORMS, SHEET, forms_view, kit_pieces_in, label_form, own_content, tag_png, tag_texts,
+    CARD, KITS, ROLE_FORMS, SHEET, forms_view, kit_pieces_in, label_form, lid_problem, own_content, tag_png, tag_texts,
 )
 from app.shared.clock import MOSCOW, moscow_now
 from app.shared.events import AuditEvent
@@ -204,12 +204,28 @@ def name_once(item) -> tuple[str, str, str]:
     kind, model, rest = type_line(item.name) or item.instrument_type, item.doc_designation or article_of(item) or "", item.name
 
     def without(text: str, part: str) -> str:
+        """`part` leaves only as whole tokens between spaces, brackets or quotes (a comma ends a token only before a
+        space): neither «ШЦ-150» leaves «ШЦ-150-0,05» nor «05» leaves «0,05». Brackets, commas and dashes left with nothing beside them go too; signs («−20 °C») stay."""
         words = r"\s+".join(re.escape(word) for word in part.split())
-        cut = re.sub(rf"(?<!\w){words}(?!\w)", " ", text, count=1, flags=re.I) if words else text
-        return text if cut == text else " ".join(cut.split()).strip(" ,;·–—-")
+        cut = re.sub(rf"(?<![^\s(\[«\"]){words}(?![^\s)\]»\",;]|[,;]\S)", " ", text, count=1, flags=re.I) if words else text
+        if cut == text:
+            return text
+        cut = re.sub(r"[(\[«]\s*[)\]»]|\"\s*\"", " ", re.sub(r"(?<=[(\[«])[\s,;]+|[\s,;]+(?=[)\]»])", "", cut))
+        cut = re.sub(r"([,;])(?:\s*[,;])+", r"\1", cut)
+        tokens = cut.split()
+        while tokens and re.fullmatch(r"[,;·–—-]+", tokens[0]):
+            tokens.pop(0)
+        while tokens and re.fullmatch(r"[,;·–—-]+", tokens[-1]):
+            tokens.pop()
+        return re.sub(r"\s+([,;])", r"\1", " ".join(tokens)).strip(" ,;")
 
     model = without(model, kind)
-    return kind, model, without(without(rest, kind), model)
+    words, marks = kind.split(), model.casefold().split()
+    for shared in range(min(len(words), len(marks)), 0, -1):   # «Микрометр МК» + «МК 25-1»: the mark belongs to the model
+        if [word.casefold() for word in words[-shared:]] == marks[:shared]:
+            kind = " ".join(words[:-shared])
+            break
+    return kind, model, without(without(rest, model), kind)
 
 
 def _content(item, session=None, today=None):
@@ -284,10 +300,13 @@ def label_in(session, item, today=None, form: str = CARD):
     return layout_in(session, content, settings), settings
 
 
+def _mm(size: str) -> str:
+    return f"{size.replace('x', ' × ')} мм"
+
+
 def _one_roll(session, ids: list[UUID]) -> None:
-    """One batch — one roll: labels of different sizes would run across the gaps of the roll in the printer."""
-    if len(ids) < 2:
-        return
+    """A list prints on the roll in the printer: labels of different sizes, or of another size than the settings name,
+    would run across its gaps. The settings never saved — the roll is unknown, only mixed sizes are refused."""
     details, settings = RfRepository(session).list(), _settings(session)
     sizes: dict[str, list[UUID]] = {}
     for item_id in ids:
@@ -295,20 +314,27 @@ def _one_roll(session, ids: list[UUID]) -> None:
         sizes.setdefault(FORM_FORMATS[own] if own else format_key(settings.width_mm, settings.height_mm), []).append(item_id)
     if len(sizes) > 1:
         raise ValueError("В списке этикетки разных размеров (" + ", ".join(
-            f"{size.replace('x', ' × ')} мм — {len(found)}" for size, found in sorted(sizes.items()))
+            f"{_mm(size)} — {len(found)}" for size, found in sorted(sizes.items()))
             + "). Печатайте каждый размер отдельно: в принтере один рулон")
+    saved = SqlAlchemyLabelSettings(session).load()
+    size = next(iter(sizes))
+    if saved is not None and size != format_key(saved.width_mm, saved.height_mm):
+        raise ValueError(f"Этикетки в списке — {_mm(size)}, а в настройках печати рулон "
+                         f"{_mm(format_key(saved.width_mm, saved.height_mm))}. Поставьте нужный рулон и укажите его в настройках печати")
 
 
 class LabelAgentOffline(Exception):
     """The warehouse label agent has not been seen within AGENT_TIMEOUT: nothing is queued."""
 
 
-def enqueue_instrument_labels(sessions, ids: list[UUID], copies: int, actor, now: datetime, form: str = CARD) -> dict:
+def enqueue_instrument_labels(sessions, ids: list[UUID], copies: int, actor, now: datetime, form: str = CARD, *,
+                              bulk: bool = False) -> dict:
     # Validate before opening a transaction also for callers outside HTTP.
     InstrumentLabelsPayload(ids=ids, copies=copies)
     with sessions.begin() as session:
         try:
-            _one_roll(session, ids)
+            if bulk:
+                _one_roll(session, ids)
             return queue_instrument_labels_in(session, ids, copies, actor, now, form=form)
         except LabelAgentOffline as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -426,7 +452,21 @@ def print_instrument_labels(
     now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
 ) -> dict:
     return _rendered(lambda: enqueue_instrument_labels(
-        uow_factory().session_factory, payload.ids, payload.copies, principal.actor, now))
+        uow_factory().session_factory, payload.ids, payload.copies, principal.actor, now, bulk=True))
+
+
+@router.get("/label-sizes")
+def instrument_label_sizes(
+    _principal: Annotated[Principal, Depends(production_overview_principal)], uow_factory: ReadUowFactory,
+) -> dict:
+    """What a list needs to know before it is sent (`_one_roll` decides again): the roll of the settings (null — never
+    saved), the size of the shared label and the cards whose label has a size of its own."""
+    with uow_factory() as uow:
+        saved, shared = SqlAlchemyLabelSettings(uow.session).load(), _settings(uow.session)
+        view = lambda width, height: {"width_mm": width, "height_mm": height}  # noqa: E731
+        return {"roll": view(saved.width_mm, saved.height_mm) if saved else None, "shared": view(shared.width_mm, shared.height_mm),
+                "own": {str(item_id): view(*FORMATS[FORM_FORMATS[ROLE_FORMS[details.role]]])
+                        for item_id, details in RfRepository(uow.session).list().items() if details.role in ROLE_FORMS}}
 
 
 @router.post("/{instrument_id}/label")
@@ -453,14 +493,15 @@ def instrument_label_forms(
             if item is None:
                 raise KeyError("СИ не найдено")
             rf, saved = RfRepository(session).get(item.id), SqlAlchemyLabelSettings(session).load()
-            forms = forms_view(item, rf)
-            texts = tag_texts(item, rf, kit_pieces_in(session, item.id)) if any(row["form"] == SHEET for row in forms) else ()
+            pieces = kit_pieces_in(session, item.id)
+            forms = forms_view(rf, pieces)
+            texts = tag_texts(item, rf, pieces) if rf.kit_definition in KITS else ()
             try:
                 tags, problem = [{"text": text, "png_b64": base64.b64encode(tag_png(text)).decode()} for text in texts], ""
             except ValueError as error:   # a measure's number too long for the tag: the labels still print
                 tags, problem = [], str(error)
             return {"forms": forms, "roll": {"width_mm": saved.width_mm, "height_mm": saved.height_mm} if saved else None,
-                    "tags": tags, "tags_problem": problem}
+                    "tags": tags, "tags_problem": problem, "lid_problem": lid_problem(rf, pieces)}
     return _rendered(build)
 
 

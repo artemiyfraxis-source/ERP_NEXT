@@ -1912,7 +1912,12 @@ export interface InstrumentLabelForms {
   tags: { text: string; png_b64: string }[];
   /** Почему бирок нет, хотя состав набора известен. */
   tags_problem?: string;
+  /** Почему нет листа в крышку, хотя состав набора известен. */
+  lid_problem?: string;
 }
+export interface LabelSize { width_mm: number; height_mm: number }
+/** Размеры для печати списка: рулон из настроек (null — не настраивали), общая этикетка и приборы со своей. */
+export interface InstrumentLabelSizes { roll: LabelSize | null; shared: LabelSize; own: Record<string, LabelSize> }
 
 export interface ProductionInstrument {
   id: string;
@@ -5196,6 +5201,7 @@ export const productionApi = {
   instrumentLabelUrl: (id: string, stamp: number | string = 0, form: InstrumentLabelForm["form"] = "card") =>
     `/api/production/instruments/${encodeURIComponent(id)}/label.png?t=${stamp}${form === "card" ? "" : `&form=${form}`}`,
   instrumentLabelForms: (id: string) => api<InstrumentLabelForms>(`/api/production/instruments/${encodeURIComponent(id)}/label-forms`),
+  instrumentLabelSizes: () => api<InstrumentLabelSizes>("/api/production/instruments/label-sizes"),
   printInstrumentLabel: (id: string, copies: number, form: InstrumentLabelForm["form"] = "card") =>
     api<{ status: "queued"; job_ids: string[] }>(`/api/production/instruments/${encodeURIComponent(id)}/label`, {
       method: "POST", body: JSON.stringify({ copies, ...(form === "card" ? {} : { form }) }) }),

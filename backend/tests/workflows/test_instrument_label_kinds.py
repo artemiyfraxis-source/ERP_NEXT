@@ -1,7 +1,9 @@
 """The labels of the VNA, the АКМ, the kits of measures and their tags (owner 22.12.2026). Every value is invented."""
 
 import base64
+import hashlib
 import io
+import json
 import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -20,15 +22,17 @@ from app.modules.production.traceability import InstrumentCategory, InstrumentKi
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings, SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.label_templates import LabelTemplateRow
-from app.modules.warehouse.labels.instrument_kinds import ACM, FORM_FORMATS, KIT, LID, VNA, form_template
+from app.modules.warehouse.labels.defaults import default_template
+from app.modules.warehouse.labels.instrument_kinds import ACM, FORM_FORMATS, KIT, LID, VNA, LidRow, form_content, form_template
 from app.modules.warehouse.labels.layout import SANS_SEMIBOLD, font, text_width
 from app.modules.warehouse.labels.render import font_dots
 from app.modules.warehouse.labels.settings import LABEL_SIZES, PrintSettings
-from app.modules.warehouse.labels.template import FORMATS
-from app.modules.warehouse.labels_application import layout_in, render_builtin
+from app.modules.warehouse.labels.template import FORMATS, format_key
+from app.modules.warehouse.labels_application import render_builtin
 from app.modules.warehouse.marking_render import presets
 from app.workflows import instrument_label_kinds as kinds, instrument_labels
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_instrument_passport import measured_file
 from tests.production.test_instruments_api import EVIDENCE, _as, create
 from tests.workflows.test_instrument_labels import BASE, NOW, jobs_and_audit, setup
 
@@ -72,6 +76,8 @@ def kit(number="ВО.902", **values):
 
 UNVERIFIED = dict(kind=InstrumentKind.MEASURING, status=InstrumentStatus.UNVERIFIED, verification_number=None, verified_at=None,
                   verification_due=None)
+EXPIRED = dict(kind=InstrumentKind.MEASURING, verification_number="В-17", verified_at=datetime(2025, 12, 22),
+               verification_due=datetime(2026, 12, 21))
 
 
 # --- the state line -------------------------------------------------------------------------------------------------
@@ -98,12 +104,15 @@ def test_vna_state(card, today, text, fit, note):
     (acm(), date(2027, 10, 29), "ХАРАКТЕРИЗАЦИЯ ДО 29.10.2027", True, "Поверке не подлежит · средство калибровки СИ.900"),
     (acm(), date(2027, 10, 30), "ХАРАКТЕРИЗАЦИЯ ИСТЕКЛА 29.10.2027", False, "Поверке не подлежит · для калибровки не применять"),
     (acm(None), TODAY, "ХАРАКТЕРИЗАЦИЯ НЕ УКАЗАНА", False, "Поверке не подлежит · в карточке нет срока"),
-    (acm("до осени"), TODAY, "ХАРАКТЕРИЗАЦИЯ НЕ УКАЗАНА", False, "Поверке не подлежит · в карточке нет срока"),
+    (acm("до осени"), TODAY, "ХАРАКТЕРИЗАЦИЯ НЕ УКАЗАНА", False, "Поверке не подлежит · срок в карточке — не дата"),
     (acm(status=InstrumentStatus.INACTIVE), TODAY, "НЕ ДЛЯ ПРИЁМКИ", False, "Поверке не подлежит · не используется"),
     # Carded as a measuring instrument with a verification: the label neither repeats it nor denies the card.
     (acm(kind=InstrumentKind.MEASURING, verification_number="В-17", verified_at=datetime(2026, 8, 21),
          verification_due=datetime(2027, 8, 20)), TODAY, "ХАРАКТЕРИЗАЦИЯ ДО 29.10.2027", True, "Средство калибровки СИ.900"),
     (acm(**UNVERIFIED), TODAY, "НЕ ДЛЯ ПРИЁМКИ", False, "Поверка не подтверждена"),
+    # …and its verification has run out: the card forbids it, whatever the characterization says.
+    (acm(**EXPIRED), TODAY, "ПОВЕРКА ИСТЕКЛА 21.12.2026", False, "Для приёмки не применять"),
+    (acm(**{**EXPIRED, "verification_due": datetime(2026, 12, 22)}), TODAY, "ХАРАКТЕРИЗАЦИЯ ДО 29.10.2027", True, "Средство калибровки СИ.900"),
 ])
 def test_acm_state(card, today, text, fit, note):
     assert kinds.acm_state(card, today, "СИ.900") == kinds.State(text, fit, note)
@@ -122,6 +131,15 @@ def test_acm_state(card, today, text, fit, note):
      "Поверке не подлежит · нет данных о мерах"),
     (kit(status=InstrumentStatus.INACTIVE), K6650, kinds.KitPieces(), "НЕ ДЛЯ ПРИЁМКИ", False, "Поверке не подлежит · не используется"),
     (kit(**UNVERIFIED), K6650, kinds.KitPieces(), "НЕ ДЛЯ ПРИЁМКИ", False, "Поверка не подтверждена"),
+    (kit(**EXPIRED), K6650, kinds.KitPieces(), "ПОВЕРКА ИСТЕКЛА 21.12.2026", False, "Для приёмки не применять"),
+    (kit(**EXPIRED), SMA_DONE, PUBLISHED, "ПОВЕРКА ИСТЕКЛА 21.12.2026", False, "Для приёмки не применять"),
+    # A term that is not a date may have passed: never the plain «ХАРАКТЕРИЗОВАН <дата>».
+    *((kit(custom_fields={kinds.CHARACTERIZED_UNTIL: text}), rf, PUBLISHED, "ХАРАКТЕРИЗАЦИЯ НЕ УКАЗАНА", False,
+       "Поверке не подлежит · срок в карточке — не дата") for text in ("01.12.2025 г.", "2027-12-20", "?") for rf in (SMA_DONE, K6650)),
+    (kit(custom_fields={kinds.CHARACTERIZED_UNTIL: "  "}), SMA_DONE, PUBLISHED, "ХАРАКТЕРИЗОВАН 20.12.2026", True,
+     "Поверке не подлежит · СТО ФРАК-002, п. 12.6"),
+    (kit(custom_fields={kinds.CHARACTERIZED_UNTIL: "21.12.2026"}), K6650, kinds.KitPieces(), "ХАРАКТЕРИЗАЦИЯ ИСТЕКЛА 21.12.2026", False,
+     "Поверке не подлежит · для приёмки не применять"),
 ])
 def test_kit_state(card, rf, pieces, text, fit, note):
     assert kinds.kit_state(card, rf, pieces, TODAY) == kinds.State(text, fit, note)
@@ -143,7 +161,9 @@ def contents():
         "vna": vna(analyser()), "vna-expired": vna(analyser(), date(2028, 1, 1)), "vna-no-date": vna(analyser(verification_due=None)),
         "vna-off": vna(analyser(status=InstrumentStatus.INACTIVE)), "vna-attested": vna(analyser(category=InstrumentCategory.TEST)),
         "acm": module(acm()), "acm-expired": module(acm(), date(2028, 1, 1)), "acm-no-date": module(acm(None)),
-        "acm-unverified": module(acm(**UNVERIFIED)),
+        "acm-unverified": module(acm(**UNVERIFIED)), "acm-expired-card": module(acm(**EXPIRED)),
+        "kit-bad-term": kinds.kit_content(kit("ВО.903", custom_fields={kinds.CHARACTERIZED_UNTIL: "01.12.2025 г."}), SMA_DONE, PUBLISHED, TODAY, code=LINK),
+        "kit-expired-card": kinds.kit_content(kit(**EXPIRED), K6650, kinds.KitPieces(), TODAY, code=LINK),
         "kit-6650": kinds.kit_content(kit(), K6650, kinds.KitPieces(), TODAY, code=LINK),
         "kit-sma": kinds.kit_content(kit("ВО.903"), SMA, kinds.KitPieces(), TODAY, code=LINK),
         "kit-sma-done": kinds.kit_content(kit("ВО.903", custom_fields={kinds.CHARACTERIZED_UNTIL: "20.12.2027"}), SMA_DONE, PUBLISHED, TODAY, code=LINK),
@@ -238,6 +258,16 @@ def test_registered_measures_give_the_count_the_numbers_and_the_first_line_of_th
     assert kinds.tag_texts(card, SMA, own)[0].startswith("M-77\n")
 
 
+def test_a_kit_too_big_for_the_sheet_prints_no_sheet_instead_of_a_short_one():
+    ten = kinds.KitPieces(registered=tuple(kinds.Piece("LOAD", "male", None, 6, f"903-{n}") for n in range(1, 11)))
+    with pytest.raises(ValueError, match="В наборе 10 мер, а на лист 100 × 50 мм помещается 9"):
+        kinds.lid_content(kit("ВО.903"), SMA, ten, TODAY)
+    assert kinds.kit_content(kit("ВО.903"), SMA, ten, TODAY, code="").value("detail_2") == "10 мер"
+    assert [row["form"] for row in kinds.forms_view(SMA, ten)] == ["card"] and len(kinds.tag_texts(kit("ВО.903"), SMA, ten)) == 10
+    with pytest.raises(ValueError, match="помещается 9 мер, а в наборе 10"):
+        form_content(LID, "ВО.903", "", fit_for_use=True, rows=(LidRow("", "", ""),) * 10)
+
+
 def test_the_definition_names_the_measures_the_registry_demands():
     assert {piece[:3] for piece in kinds.KITS["SMA-MF06-loads"].pieces} == REQUIRED_PIECES
 
@@ -258,7 +288,7 @@ def test_tags_print_on_the_marking_roll_with_one_type_size():
 
 def test_a_kit_without_a_composition_has_no_sheet_and_no_tags():
     unknown = RfDetails(role="solt_kit")
-    assert [row["form"] for row in kinds.forms_view(kit(), unknown)] == ["card"]
+    assert [row["form"] for row in kinds.forms_view(unknown)] == ["card"]
     for call in (lambda: kinds.lid_content(kit(), unknown, kinds.KitPieces(), TODAY), lambda: kinds.tag_texts(kit(), unknown)):
         with pytest.raises(ValueError, match="Состав набора"):
             call()
@@ -327,10 +357,37 @@ def test_a_batch_of_different_sizes_is_refused_whole(production_api):
     assert client.post(f"{BASE}/labels", json={"ids": [adapter["id"], module["id"]]}).status_code == 200  # both 58 × 30
 
 
+def test_a_list_of_another_size_than_the_roll_is_refused_and_the_sizes_are_told_before(production_api):
+    client, _ = production_api
+    adapter, sessions = setup(client)
+    kits = [card(client, sessions, f"ВО.90{n}", "Набор мер 6650F27", K6650) for n in (2, 3)]
+    ids = [row["id"] for row in kits]
+    sizes = client.get(f"{BASE}/label-sizes").json()
+    assert sizes == {"roll": None, "shared": {"width_mm": 58, "height_mm": 30}, "own": {i: {"width_mm": 58, "height_mm": 40} for i in ids}}
+    assert client.post(f"{BASE}/labels", json={"ids": ids[:1]}).status_code == 200  # the roll was never set: unknown
+    with sessions.begin() as session:
+        SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=30), NOW, "ОТК")
+    before = len(jobs_and_audit(sessions)[0])
+    for chosen in (ids, ids[:1]):
+        refused = client.post(f"{BASE}/labels", json={"ids": chosen})
+        assert refused.status_code == 422
+        assert "Этикетки в списке — 58 × 40 мм, а в настройках печати рулон 58 × 30 мм" in refused.json()["detail"]
+    assert len(jobs_and_audit(sessions)[0]) == before
+    assert client.post(f"{BASE}/{ids[0]}/label", json={}).status_code == 200  # one card from its window: warned, not refused
+    assert client.post(f"{BASE}/labels", json={"ids": [adapter["id"]]}).status_code == 200
+    with sessions.begin() as session:
+        SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=40), NOW, "ОТК")
+    assert client.get(f"{BASE}/label-sizes").json()["roll"] == {"width_mm": 58, "height_mm": 40}
+    assert client.post(f"{BASE}/labels", json={"ids": ids}).status_code == 200
+    _as({})
+    assert client.get(f"{BASE}/label-sizes").status_code == 403
+
+
 def test_label_forms_describe_the_sizes_the_tags_and_the_roll(production_api):
     client, _ = production_api
     adapter, sessions = setup(client)
-    assert client.get(f"{BASE}/{adapter['id']}/label-forms").json() == {"forms": [], "roll": None, "tags": [], "tags_problem": ""}
+    assert client.get(f"{BASE}/{adapter['id']}/label-forms").json() == {
+        "forms": [], "roll": None, "tags": [], "tags_problem": "", "lid_problem": ""}
     kit_card = card(client, sessions, "ВО.903", "Набор мер SMA-MF06", SMA)
     with sessions.begin() as session:
         SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=30), NOW, "ОТК")
@@ -424,14 +481,26 @@ def tool(name, designation="", article="", type_="Штангенциркуль")
     (tool("Штангенциркуль ШЦ-150"), "Штангенциркуль", "ШЦ-150"),
     (tool("Штангенциркуль ШЦ-150 0–150 мм", "ШЦ-150"), "Штангенциркуль ШЦ-150", "0–150 мм"),
     (tool("Fluke 17B+ мультиметр", "17B+", type_="Мультиметр"), "Мультиметр 17B+", "Fluke"),
+    (tool("Осциллограф Rigol (DS1054Z)"), "Осциллограф DS1054Z", "Rigol"),  # no empty brackets
+    (tool("Весы «ВК-300», 300 г", "ВК-300"), "Весы ВК-300", "300 г"),
+    (tool("Камера КТ-1 −20…+60 °C", "КТ-1"), "Камера КТ-1", "−20…+60 °C"),  # the sign is not a separator
+    (tool("Микрометр МК 25-1, ГОСТ 6507", "МК 25-1"), "Микрометр МК 25-1", "ГОСТ 6507"),
 ])
 def test_the_shared_label_says_kind_and_name_once(card_, line, rest):
     content = instrument_labels._content(card_, None, TODAY)
     assert content.value("type_model_line") == line and content.value("connector_line") == rest
     for width, height in LABEL_SIZES:
         layout = render_builtin(content, PrintSettings(width_mm=width, height_mm=height))
-        assert not layout.overflow and not any("…" in text for text in layout.texts)
+        assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
         assert " ".join(layout.texts).count("Штангенциркуль" if "Штанген" in line else "Мультиметр") <= 1
+
+
+@pytest.mark.parametrize("name,designation,rest", [
+    ("Штангенциркуль ШЦ-150-0,05", "ШЦ-150", "ШЦ-150-0,05"), ("Камера КТ-1/2", "КТ-1", "КТ-1/2"), ("Прибор 1.5", "1", "1.5"),
+    ("Прибор А-1.5", "1.5", "А-1.5"), ("Прибор 2/А-1", "А-1", "2/А-1"), ("Прибор 0,05", "05", "0,05"), ("Прибор 0,05", "0", "0,05"),
+])
+def test_a_part_of_a_compound_mark_is_never_cut_out(name, designation, rest):
+    assert instrument_labels.name_once(tool(name, designation))[2] == rest
 
 
 def test_a_name_that_repeats_nothing_is_left_as_it_was():
@@ -439,13 +508,58 @@ def test_a_name_that_repeats_nothing_is_left_as_it_was():
     assert (content.value("type_model_line"), content.value("connector_line")) == ("Мультиметр", "Fluke 17B+")
 
 
-def test_other_cards_take_the_shared_path_unchanged(production_api):
+# Everything the renderer gets for the shared label — every value, the stamp, the QR text, the template, the size — as
+# computed on main at 887ec87fa, before the labels of 22.12.2026. The renderer itself is not touched by them. Not pixels: Pillow
+# lays text out by Raqm on Linux and without it on Windows. A pin changes only with a decision to change that label.
+SHARED_PINS = {
+    "adapter 58x30": "bdd20b4903e3a4ab6e616fe0800e0477",
+    "adapter 58x40": "e71d28ca305c3722e450aac67236000d",
+    "adapter 100x50": "555db5b2290b49d3e3e931b31c1efb2b",
+    "measured 58x30": "9a5267fc68df317fc950324cadee321c",
+    "measured 58x40": "008e29b11bfe773e95432a98f1f0bb7a",
+    "measured 100x50": "4bb5035ab71ef821ada72c71b1cbb70f",
+    "cable 58x30": "e83ebbe88db6762ab65902b4e35a3124",
+    "cable 58x40": "8f072b5512d14cc4d46bf45b2542824e",
+    "cable 100x50": "c3e96f3e9b674179e2c5d5cf8395f7a9",
+    "meter 58x30": "6fb473dc917a01577ec9e8e11bfa51bb",
+    "meter 58x40": "f605a7ef3286d9c0a361b895f3965ebf",
+    "meter 100x50": "1d3e950b8ac9816ae350d022e24ef868",
+}
+
+
+def fingerprint(content, settings):
+    label_format = format_key(settings.width_mm, settings.height_mm)
+    template = default_template(content.kind, label_format, "qr").model_dump(mode="json")
+    given = [content.kind, content.code, dict(content.values), content.stamp.show, content.stamp.word, template]
+    return label_format, hashlib.sha256(json.dumps(given, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def test_the_shared_label_of_every_other_kind_is_what_it_was(production_api, monkeypatch):
     from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
     client, _ = production_api
     adapter, sessions = setup(client)
-    with sessions() as session:
-        stored = SqlAlchemyInstrumentRepository(session).get(UUID(adapter["id"]))
-        settings = instrument_labels._settings(session)
-        layout, used = instrument_labels.label_in(session, stored)
-        assert used == settings
-        assert layout.image.tobytes() == layout_in(session, instrument_labels._content(stored, session), settings).image.tobytes()
+    accessory = dict(kind="Принадлежность", status="Действует")
+    cards = {
+        "adapter": adapter["id"],
+        "measured": create(client, "СИ.035", name="Переход коаксиальный S-322", serial_number="S-322.2", **accessory)["id"],
+        "cable": create(client, "СИ.036", name="Кабель N вилка – SMA вилка", serial_number="C.1", **accessory)["id"],
+        "meter": create(client, "СИ.037", name="Fluke 17B+", instrument_type="Мультиметр", serial_number="7", status="Действует", **EVIDENCE)["id"]}
+    with sessions.begin() as session:
+        RfRepository(session).save(UUID(cards["cable"]), RfDetails((port("N", True), port("SMA", True)), "test_cable"))
+        RfRepository(session).save(UUID(cards["measured"]), RfDetails((port("SMA"),) * 2, "adapter", norm_id="mil-55339-55"))
+    file = measured_file()
+    assert client.post(f"{BASE}/{cards['measured']}/files", json={"kind": "Прочее", "file_name": file.file_name,
+                       "content_base64": base64.b64encode(file.content).decode()}).status_code == 200
+    drawn = {}
+    monkeypatch.setattr(instrument_labels, "layout_in", lambda session, content, settings: fingerprint(content, settings))
+    for size in (None, *LABEL_SIZES):
+        if size:
+            with sessions.begin() as session:
+                SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=size[0], height_mm=size[1]), NOW, "ОТК")
+        with sessions() as session:
+            for name, item_id in cards.items():
+                (label_format, digest), _used = instrument_labels.label_in(
+                    session, SqlAlchemyInstrumentRepository(session).get(UUID(item_id)), TODAY)
+                assert label_format == (format_key(*size) if size else "58x30")
+                assert drawn.setdefault(f"{name} {label_format}", digest) == digest
+    assert drawn == SHARED_PINS
