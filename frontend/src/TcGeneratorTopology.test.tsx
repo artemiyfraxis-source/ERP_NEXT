@@ -57,8 +57,12 @@ it("opens legacy drafts without enabling topology and keeps editing and confirma
 
 it("edits a branch tube and a through splice tube with an explicit preload end and phase", async () => {
   const { config, tubes, segments } = await mount();
-  fireEvent.click(screen.getByRole("button", { name: "Добавить трубку" }));
-  expect(screen.getByLabelText("Длина трубки 1, мм")).toBeInTheDocument();
+  // Запросы — внутри блока трубок: `getByLabelText` по всему генератору (≈3500 элементов, ≈400 подписей) стоит в jsdom
+  // сотни миллисекунд после каждой правки и вместе с перерисовками уводил тест за 15 с на загруженной машине.
+  const section = within(screen.getByRole("region", { name: "Трубки по месту установки" }));
+  const change = (label: string, value: string) => fireEvent.change(section.getByLabelText(label), { target: { value } });
+  fireEvent.click(section.getByRole("button", { name: "Добавить трубку" }));
+  expect(section.getByLabelText("Длина трубки 1, мм")).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("длина и количество должны быть положительными");
   expect(config()).not.toHaveProperty("topologyVersion");
   change("Длина трубки 1, мм", "25");
@@ -73,12 +77,12 @@ it("edits a branch tube and a through splice tube with an explicit preload end a
   change("Порядок установки трубки 1", "afterJoin");
   expect(tubes()[0]).toMatchObject({ phase: "afterJoin" });
   expect(tubes()[0].preloadEnd).toBeUndefined();
-  expect(screen.queryByLabelText("Конец надевания трубки 1")).toBeNull();
+  expect(section.queryByLabelText("Конец надевания трубки 1")).toBeNull();
   change("Количество трубок 1", "1.5");
   expect(config()).not.toHaveProperty("topologyVersion");
   change("Количество трубок 1", "1");
   expect(tubes()[0].count).toBe(1);
-  fireEvent.click(screen.getByRole("button", { name: "Удалить трубку 1" }));
+  fireEvent.click(section.getByRole("button", { name: "Удалить трубку 1" }));
   expect(tubes()).toEqual([]);
 });
 
