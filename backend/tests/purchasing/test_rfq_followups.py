@@ -120,14 +120,14 @@ def test_another_buyers_requests_and_lines_are_not_on_my_page(rfq_api):  # noqa:
     assert _page(client)["calm"] is True
 
 
-def test_kaiten_invoices_count_their_moscow_day_and_twins_need_no_review(rfq_api):  # noqa: F811
+def test_kaiten_invoices_count_their_shop_day_and_twins_need_no_review(rfq_api):  # noqa: F811
     client, lines, sessions = rfq_api
     now = datetime(2026, 9, 10, 9, 0)
     with sessions() as session:
-        # 21:30 UTC on the 13th is 00:30 MSK on the 14th: that is the card's day.
+        # 22:30 UTC on the 13th is 00:30 shop time (Berlin, summer UTC+2) on the 14th: that is the card's day.
         session.add(InvoiceRow(
             id=uuid4(), source="kaiten", external_id="k1", title="Счёт № 12", status="to_pay",
-            card_created=datetime(2026, 9, 13, 21, 30), card_updated=now, seller_name="ООО Касса", total=1234500,
+            card_created=datetime(2026, 9, 13, 22, 30), card_updated=now, seller_name="ООО Касса", total=1234500,
             synced_at=now, lines=[],
         ))
         session.add(InvoiceRow(

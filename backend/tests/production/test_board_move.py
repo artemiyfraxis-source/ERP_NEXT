@@ -251,7 +251,7 @@ def make_crew(http, created: str, *people):
     task = current(http, created)
     response = http.post(
         f"/api/production/tasks/{created}/operations/{task['operations'][0]['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(item) for item in people], "requested_start": "2026-09-22T09:00:00+03:00"},
+        json={"version": task["version"], "operator_ids": [str(item) for item in people], "requested_start": "2026-09-22T09:00:00+02:00"},
     )
     assert response.status_code == 200, response.text
 

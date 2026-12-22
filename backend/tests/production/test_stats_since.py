@@ -5,7 +5,7 @@ from datetime import datetime
 
 from app.main import app
 from app.modules.production.norm_fact import STATS_SINCE
-from app.shared.clock import shop_now
+from app.shared.clock import SHOP_TZ, shop_now
 from tests.production.test_api import MASTER_ID, _as, production_api  # noqa: F401 — фикстура
 from tests.production.test_norm_fact import _as_operator
 from tests.production.test_work_time_log import _assigned_task
@@ -35,9 +35,9 @@ def _two_days(client, operator_id):
     _work(client, after, AFTER, minutes=40)
 
 
-def test_cutoff_constant_is_the_fourth_of_december_moscow():
+def test_cutoff_constant_is_the_fourth_of_december_shop_time():
     assert (STATS_SINCE.year, STATS_SINCE.month, STATS_SINCE.day, STATS_SINCE.hour) == (2026, 12, 4, 0)
-    assert STATS_SINCE.utcoffset().total_seconds() == 3 * 3600
+    assert STATS_SINCE.tzinfo is SHOP_TZ and STATS_SINCE.utcoffset().total_seconds() == 3600   # Берлин зимой UTC+1
 
 
 def test_norm_fact_counts_only_facts_since_the_cutoff(production_api):

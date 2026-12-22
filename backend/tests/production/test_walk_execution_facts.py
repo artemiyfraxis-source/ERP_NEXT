@@ -126,7 +126,7 @@ def test_made_pieces_entered_after_the_shift_keep_the_rest_of_a_future_share_in_
     operation = task["operations"][0]
     shared = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/share", json={
         "version": task["version"], "operator_id": str(operator_id), "quantity": None,
-        "requested_start": "2026-09-23T12:00:00+03:00",
+        "requested_start": "2026-09-23T12:00:00+02:00",
     })
     assert shared.status_code == 200, shared.text
     planned = _tasks(client)[task["id"]]["operations"][0]["shares"][0]

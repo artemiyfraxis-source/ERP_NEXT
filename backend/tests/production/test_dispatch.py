@@ -67,12 +67,12 @@ def test_long_operation_takes_the_rest_of_the_day_and_tails_into_the_next(produc
         ("INS", "Монтаж", 2016, 0),     # 5,6 ч чистых → 6 ч 24 мин на часах
     ]).json()["task"]
     other = launch_from_card(client, "long-other-v1", "708К.4", "КБ2", 10, [("RUN", "Прозвонка", 720, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T10:00:00+03:00")["task"]
-    other = share(client, other, 1, operator_id, "2026-09-23T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T10:00:00+02:00")["task"]
+    other = share(client, other, 1, operator_id, "2026-09-23T09:00:00+02:00")["task"]
     assert window(task, 1, operator_id) == ("2026-09-22T10:00", "2026-09-22T14:30")
 
     # Мастер нажал «9:00»: этап 2 не встаёт раньше своего этапа 1 — с 14:30 до конца дня, хвост на 23.09.
-    placed = share(client, task, 2, operator_id, "2026-09-22T09:00:00+03:00")
+    placed = share(client, task, 2, operator_id, "2026-09-22T09:00:00+02:00")
 
     assert placed["plan"]["start"][:16] == "2026-09-22T14:30"
     assert placed["plan"]["finish"][:16] == "2026-09-23T12:24"
@@ -93,8 +93,8 @@ def test_operation_is_split_between_installers_by_pieces(production_api):
         uow.commit()
     task = launch_from_card(client, "split-v1", "591K.3", "КБ1", 10, [("OP", "Обжим", 315, 0)]).json()["task"]
 
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00", quantity=6)["task"]
-    task = share(client, task, 1, SECOND, "2026-09-23T09:00:00+03:00", quantity=4)["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00", quantity=6)["task"]
+    task = share(client, task, 1, SECOND, "2026-09-23T09:00:00+02:00", quantity=4)["task"]
     operation = task["operations"][0]
 
     assert [(item["operator_id"], item["quantity"]) for item in operation["shares"]] == [(str(operator_id), 6), (str(SECOND), 4)]
@@ -104,7 +104,7 @@ def test_operation_is_split_between_installers_by_pieces(production_api):
     assert operation["planned_start"][:16] == "2026-09-22T09:00" and operation["planned_finish"][:16] == "2026-09-23T09:24"
 
     # Свободных штук нет: недостающие 4 штуки второму забираются у первого.
-    task = share(client, task, 1, SECOND, "2026-09-23T09:00:00+03:00", quantity=8)["task"]
+    task = share(client, task, 1, SECOND, "2026-09-23T09:00:00+02:00", quantity=8)["task"]
     assert [(item["operator_id"], item["quantity"]) for item in task["operations"][0]["shares"]] == [(str(operator_id), 2), (str(SECOND), 8)]
     assert window(task, 1, operator_id) == ("2026-09-22T09:00", "2026-09-22T09:12")
 
@@ -122,9 +122,9 @@ def test_plan_follows_the_installer_taking_and_finishing_work(production_api):
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     first = launch_from_card(client, "fact-a-v1", "591K.3", "КБ1", 10, [("", "Подготовка", 315, 0)]).json()["task"]
     second = launch_from_card(client, "fact-b-v1", "591K.3", "КБ2", 10, [("", "Подготовка", 315, 0)]).json()["task"]
-    first = share(client, first, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    first = share(client, first, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
     assert window(first, 1, operator_id) == ("2026-09-22T09:00", "2026-09-22T10:00")
-    share(client, second, 1, operator_id, "2026-09-22T10:00:00+03:00")
+    share(client, second, 1, operator_id, "2026-09-22T10:00:00+02:00")
     master = app.dependency_overrides[authenticated_principal]
     as_operator(operator_id)
 
@@ -151,7 +151,7 @@ def test_partial_output_moves_the_expected_finish(production_api):
     client, operator_id = production_api
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     task = launch_from_card(client, "partial-v1", "591K.3", "КБ1", 10, [("", "Подготовка", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
     master = app.dependency_overrides[authenticated_principal]
     as_operator(operator_id)
     started = client.post(f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
@@ -170,7 +170,7 @@ def test_started_share_is_not_moved_by_the_master(production_api):
     client, operator_id = production_api
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     task = launch_from_card(client, "started-v1", "591K.3", "КБ1", 10, [("", "Подготовка", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
     master = app.dependency_overrides[authenticated_principal]
     as_operator(operator_id)
     client.post(f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
@@ -179,7 +179,7 @@ def test_started_share_is_not_moved_by_the_master(production_api):
 
     refused = client.post(
         f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/share",
-        json={"version": task["version"], "operator_id": str(operator_id), "requested_start": "2026-09-23T09:00:00+03:00"},
+        json={"version": task["version"], "operator_id": str(operator_id), "requested_start": "2026-09-23T09:00:00+02:00"},
     )
 
     assert refused.status_code == 422, refused.text
@@ -254,9 +254,9 @@ def test_next_stage_of_the_same_assembly_follows_the_fact(production_api):
         uow.commit()
     task = launch_from_card(client, "chain-v1", "591K.3", "КБ1", 10, [("", "Резка", 315, 0), ("", "Монтаж", 315, 0)]).json()["task"]
     later = launch_from_card(client, "chain-later-v1", "591K.3", "КБ2", 10, [("", "Резка", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
-    task = share(client, task, 2, SECOND, "2026-09-22T10:00:00+03:00")["task"]
-    share(client, later, 1, operator_id, "2026-09-23T09:00:00+03:00")
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
+    task = share(client, task, 2, SECOND, "2026-09-22T10:00:00+02:00")["task"]
+    share(client, later, 1, operator_id, "2026-09-23T09:00:00+02:00")
     master = app.dependency_overrides[authenticated_principal]
     as_operator(operator_id)
     started = client.post(f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
@@ -301,8 +301,8 @@ def test_installer_who_took_the_work_keeps_his_pieces(production_api):
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     add_second()
     task = launch_from_card(client, "keep-v1", "591K.3", "КБ1", 10, [("OP", "Обжим", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00", quantity=6)["task"]
-    task = share(client, task, 1, SECOND, "2026-09-22T10:00:00+03:00", quantity=4)["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00", quantity=6)["task"]
+    task = share(client, task, 1, SECOND, "2026-09-22T10:00:00+02:00", quantity=4)["task"]
     master = app.dependency_overrides[authenticated_principal]
     as_operator(operator_id)
     started = client.post(f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
@@ -310,7 +310,7 @@ def test_installer_who_took_the_work_keeps_his_pieces(production_api):
     app.dependency_overrides[authenticated_principal] = master
     task = fresh(client, task["id"])
 
-    taken = post_share(client, task, SECOND, quantity=10, requested_start="2026-09-22T10:00:00+03:00")
+    taken = post_share(client, task, SECOND, quantity=10, requested_start="2026-09-22T10:00:00+02:00")
     removed = post_share(client, task, operator_id, remove=True)
 
     assert taken.status_code == 422 and "у начатых" in taken.json()["detail"]
@@ -338,13 +338,13 @@ def test_removing_from_a_crew_stretches_the_window_of_the_rest(production_api):
     other = launch_from_card(client, "crew-other-v1", "591K.3", "КБ2", 10, [("OP", "Обжим", 315, 0)]).json()["task"]
     crew = client.post(
         f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+03:00"},
+        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+02:00"},
     )
     assert crew.status_code == 200, crew.text
     task = crew.json()["task"]
     # Вдвоём: 10 × 630 с / 2 = 52,5 мин чистых → час на часах.
     assert window(task, 1, operator_id) == ("2026-09-22T09:00", "2026-09-22T10:00")
-    share(client, other, 1, operator_id, "2026-09-22T10:00:00+03:00")
+    share(client, other, 1, operator_id, "2026-09-22T10:00:00+02:00")
 
     removed = post_share(client, task, SECOND, remove=True)
 
@@ -360,14 +360,14 @@ def test_new_installer_joins_instead_of_replacing(production_api):
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     add_second()
     task = launch_from_card(client, "join-v1", "591K.3", "КБ1", 10, [("OP", "Обжим", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
 
     # Штуки не указаны — поровну с уже назначенным.
-    joined = share(client, task, 1, SECOND, "2026-09-22T09:00:00+03:00")
+    joined = share(client, task, 1, SECOND, "2026-09-22T09:00:00+02:00")
     assert [(item["operator_id"], item["quantity"]) for item in joined["task"]["operations"][0]["shares"]] == [(str(operator_id), 5), (str(SECOND), 5)]
 
     # Мастер явно дал второму всё — первый снят, и это сказано.
-    replaced = share(client, joined["task"], 1, SECOND, "2026-09-22T09:00:00+03:00", quantity=10)
+    replaced = share(client, joined["task"], 1, SECOND, "2026-09-22T09:00:00+02:00", quantity=10)
     assert [item["quantity"] for item in replaced["task"]["operations"][0]["shares"]] == [10]
     assert any(line.startswith("Снят(а) с операции: ") for line in replaced["warnings"])
 
@@ -381,7 +381,7 @@ def test_auto_plan_after_an_assigned_stage(production_api):
         {"operation_code": "OP-2", "allowed": True, "stars": 5, "coefficient": "1"},
     ]})
     task = launch_from_card(client, "auto-aware-v1", "708К.2", "КБ1", 10, [("OP-1", "Резка", 60, 0), ("OP-2", "Сборка", 120, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
 
     preview = client.post(f"/api/production/tasks/{task['id']}/schedule", json={"version": task["version"], "replan": False, "max_crew": 1})
 
@@ -395,7 +395,7 @@ def test_plan_failure_never_loses_the_output(production_api, monkeypatch):
     client, operator_id = production_api
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     task = launch_from_card(client, "safe-v1", "591K.3", "КБ1", 10, [("", "Подготовка", 315, 0)]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
+    task = share(client, task, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
     master = app.dependency_overrides[authenticated_principal]
     monkeypatch.setattr(application, "_record_fact", lambda *args, **kwargs: None)
     as_operator(operator_id)
@@ -423,8 +423,8 @@ def test_failed_replan_is_rolled_back_but_the_start_stays(production_api, monkey
     app.dependency_overrides[shop_now] = lambda: at(22, 9)
     first = launch_from_card(client, "rollback-a-v1", "591K.3", "КБ1", 10, [("", "Подготовка", 315, 0)]).json()["task"]
     second = launch_from_card(client, "rollback-b-v1", "591K.3", "КБ2", 10, [("", "Подготовка", 315, 0)]).json()["task"]
-    first = share(client, first, 1, operator_id, "2026-09-22T09:00:00+03:00")["task"]
-    share(client, second, 1, operator_id, "2026-09-22T10:00:00+03:00")
+    first = share(client, first, 1, operator_id, "2026-09-22T09:00:00+02:00")["task"]
+    share(client, second, 1, operator_id, "2026-09-22T10:00:00+02:00")
     master = app.dependency_overrides[authenticated_principal]
     original = application._save_moves
 

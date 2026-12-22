@@ -16,7 +16,7 @@ from app.shared.identity import Actor
 from .application import ConcurrentProductionUpdate, ProductionRepository
 from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
-from .instrument_validity import stored_day
+from .instrument_validity import due_day, stored_day
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
 from .traceability import (
     DefectDisposition,
@@ -259,13 +259,12 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         if not item.verification_number or not item.verification_number.strip() or item.verified_at is None or item.verification_due is None:
             raise ProductionValidationError(
                 f"Для действующего {item.category.value} обязательны номер и обе даты {_evidence(item)}")
-    # Даты поверки — календарные дни: хранятся полднем дня по времени цеха (instrument_validity.stored_day).
-    verified_at, due = stored_day(item.verified_at), stored_day(item.verification_due)
-    if verified_at is not None and due is not None:
-        if due < verified_at:
-            raise ProductionValidationError(f"Дата окончания {_evidence(item)} раньше даты {_evidence(item)}")
-    item = replace(item, verified_at=verified_at, verification_due=due,
-                   verification_number=item.verification_number.strip() if item.verification_number is not None else None)
+    # Даты поверки — календарные дни (instrument_validity): сравниваются днями, не моментами — старая запись хранит
+    # полночь прежнего пояса, новая — полдень цеха.
+    verified_at, due = item.verified_at, item.verification_due
+    if verified_at is not None and due is not None and due_day(due) < due_day(verified_at):
+        raise ProductionValidationError(f"Дата окончания {_evidence(item)} раньше даты {_evidence(item)}")
+    item = replace(item, verification_number=item.verification_number.strip() if item.verification_number is not None else None)
     seen = {item.id}
     parent_id = item.parent_id
     while parent_id is not None:
@@ -336,6 +335,7 @@ def register_instrument_in_transaction(command: RegisterInstrumentCommand, uow: 
     item = MeasurementInstrument(id=uuid4(), version=1, warehouse_writeoff_id=command.warehouse_writeoff_id, **{
         name: getattr(command, name) for name in INSTRUMENT_EDITABLE
     })
+    item = replace(item, **{key: stored_day(getattr(item, key)) for key in VERIFICATION_DATES})
     item = _validated_instrument(item, uow.instruments)
     uow.instruments.save(item)
     _audit(item.id, "production.instrument_registered", command.actor, command.now, {
@@ -355,6 +355,25 @@ def update_instrument(command: UpdateInstrumentCommand, uow: QualityUnitOfWork) 
         return item
 
 
+VERIFICATION_DATES = ("verified_at", "verification_due")
+
+
+def _date_changes(current: MeasurementInstrument, changes: dict) -> dict:
+    """Даты поверки в правке. Тот же календарный день, что хранится, — не правка: значение остаётся как записано (старое —
+    полночь прежнего пояса), сохранение карточки его не переписывает. Сменился день хотя бы одной — обе пишутся полднем
+    своего дня по времени цеха (instrument_validity.stored_day), чтобы в строке не жили две записи дат разного вида."""
+    def day(value):
+        return None if value is None else due_day(value)
+    changes = dict(changes)
+    moved = any(key in changes and day(changes[key]) != day(getattr(current, key)) for key in VERIFICATION_DATES)
+    for key in VERIFICATION_DATES:
+        if moved:
+            changes[key] = stored_day(changes.get(key, getattr(current, key)))
+        else:
+            changes.pop(key, None)
+    return changes
+
+
 def update_instrument_in_transaction(command: UpdateInstrumentCommand, uow: QualityUnitOfWork) -> MeasurementInstrument:
     """Use the caller's transaction; the workflow owns commit/rollback and authorization."""
     context = _instrument_audit_context(command)
@@ -371,7 +390,7 @@ def update_instrument_in_transaction(command: UpdateInstrumentCommand, uow: Qual
             for key in ("quantity", "kind", "warehouse_grn")):
         raise ProductionValidationError(
             "Количество, вид и ГРН принадлежности со склада меняются только возвратом на склад")
-    item = replace(current, **command.changes, version=current.version + 1)
+    item = replace(current, **_date_changes(current, command.changes), version=current.version + 1)
     if "category" not in command.changes and not category_fits(item.kind, item.category):
         item = replace(item, category=default_category(item.kind))  # вид сменили без категории — категория по виду
     if (current.status is InstrumentStatus.UNVERIFIED and "status" not in command.changes

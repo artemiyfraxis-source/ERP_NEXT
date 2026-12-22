@@ -203,7 +203,7 @@ def test_crew_member_start_anchors_only_his_share(production_api):
     task = launch_from_card(client, "crew-start-v1", "591K.3", "КБ1", 10, [("OP", "Обжим", 630, 0)]).json()["task"]
     crew = client.post(
         f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+03:00"},
+        json={"version": task["version"], "operator_ids": [str(operator_id), str(SECOND)], "requested_start": "2026-09-22T09:00:00+02:00"},
     )
     assert crew.status_code == 200, crew.text
     task = crew.json()["task"]
