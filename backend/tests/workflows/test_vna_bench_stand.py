@@ -229,14 +229,11 @@ def test_a_declared_link_that_will_not_be_used_is_accepted_and_says_why(bench): 
     # No item in `/state`: the frequency is judged softly (the plan judges it at the item's own top).
     for ids, words in (([adapters["X"]], "ВО.047: файла снятия нет"),
                        ([adapters["B"]], "ВО.070: файла снятия нет"),
-                       ([adapters["Y"], second], None),   # mating: judged only for a chosen item (r3)
+                       ([adapters["Y"], second], "ВО.058: не стыкуется с ВО.050 (SMA вилка)"),
                        ([worn], "ВО.056: ресурс исчерпан: 5 из 5"),
                        ([old], "ВО.057: контроль просрочен")):
         view = declare(bench, 1, ids)
         line = unused(view, 1)
-        if words is None:
-            assert line is None and plan(bench, TARGET) == automatic
-            continue
         assert line.startswith(f"стенд не используется для замера: {words}"), (words, line)
         assert line.endswith(", программа подберёт сама") and "годен до" not in line
         if words.startswith("ВО.056"):
@@ -426,25 +423,19 @@ def test_a_cleared_stand_is_carried_as_empty_and_an_older_one_never_comes_back(e
     _close(env)
     post(env, "/sessions")
     env["stub"].drive()
-    view = state(env)
-    assert links(view, 2) == [] and view["stand"]["stored"] and view["stand"]["carried_from"]
-    assert not view["stand"]["carried_over"]
+    view = state(env)   # review #1548 r4: nothing carried, and no older stand comes back
+    assert links(view, 2) == [] and not view["stand"]["stored"] and not view["stand"]["carried_over"]
 
 
-def test_snyat_is_a_stand_declaration_with_fewer_links_and_the_old_ports_never_come_back(bench):  # noqa: F811
+def test_snyat_is_a_stand_declaration_with_fewer_links(bench):  # noqa: F811
     """#1548 (d): «снять» = `POST …/stand {version, port, links: <the port's links without it>}` ([] — nothing on the
-    port); with a stand of its own the session no longer reads the old `ports`."""
+    port)."""
     other = _sma_mm(bench, "ВО.055")
     automatic = plan(bench, TARGET)
     declare(bench, 1, [other])
     assert [a["number"] for a in plan(bench, TARGET)["adapters"]] == ["ВО.055"]
     view = declare(bench, 1, [])
-    assert links(view, 1) == [] and view["stand"]["stored"]
-    with bench["sessions"]() as session:
-        row = session.scalar(select(VnaSessionRow).where(VnaSessionRow.state == "ready"))
-        row.snapshot = {**row.snapshot, "ports": {"port1": str(other)}}
-        session.commit()
-    assert plan(bench, TARGET) == automatic
+    assert links(view, 1) == [] and plan(bench, TARGET) == automatic
 
 
 def test_an_empty_port_refusal_names_the_port_and_a_refused_plan_keeps_the_norm(env, monkeypatch):
@@ -552,7 +543,7 @@ def test_a_permanent_port_adapter_is_refused_and_never_carried_over(env):
     declare(env, 1, [adapter])
     with env["sessions"]() as session:
         carried = stand_api.carried_stand(session, UUID(S2_INSTRUMENT), {str(adapter)}, env["clock"].now)
-    assert carried["ports"] == {"1": [], "2": []}   # it is now a permanent adapter: dropped, not carried
+    assert carried is None   # it is now a permanent adapter: dropped — and an emptied stand is not carried
 
 
 def test_the_kb_plane_is_the_free_cable_end_and_the_si_plane_is_the_snapshot_end(env):
@@ -615,34 +606,9 @@ def test_ports_is_refused_in_a_session_with_a_stand_and_touches_nothing(env, mon
         assert row.snapshot == before and row.version == view["session"]["version"]
 
 
-def test_ports_in_a_session_without_a_stand_is_main_and_creates_no_stand(env, monkeypatch):
-    ids = _sma_stand(env, monkeypatch)
-    view = state(env)
-    view = post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(ids["СИ.041"])})
-    assert view["session"]["ports"] == {"port1": str(ids["СИ.041"])} and not view["stand"]["stored"]
-    with env["sessions"]() as session:
-        assert "stand" not in session.scalar(select(VnaSessionRow)).snapshot
-
-
 def _declare_raw(env, port_no, links):
     view = state(env)
     return post(env, session_path(view, "/stand"), {"version": view["session"]["version"], "port": port_no, "links": links})
-
-
-def test_a_declared_orientation_of_a_symmetric_link_is_kept_end_to_end(env, monkeypatch):
-    """Parity rerun 22.12.2026: the planner stored ВО.004 (3,5 мм розетка – розетка) on port 2 as reversed=True; the
-    stand returned False. A symmetric link keeps the declared orientation: stored, shown and judged as declared."""
-    ids = _sma_stand(env, monkeypatch)
-    view = _declare_raw(env, 2, [dict(instrument_id=str(ids["СИ.051"]), reversed=True),
-                                 dict(instrument_id=str(ids["СИ.041"]), reversed=False)])
-    assert [c["reversed"] for c in view["stand"]["links"][1]["links"]] == [True, False]
-    with app.state.production_uow_factory() as uow:
-        row = uow.session.scalar(select(VnaSessionRow))
-        assert row.snapshot["stand"]["ports"]["2"][0]["reversed"] is True
-        results, _ = stand_api.combine(uow, row, [None, Face("SMA", "розетка")], today=env["clock"].now.date(),
-                                       top_hz=18e9, kind="adhoc")
-    assert [(one.number, one.reversed) for one in results[2].links if one.state == "kept"] == [
-        ("СИ.051", True), ("СИ.041", False)]
 
 
 def test_a_si_to_6_ghz_takes_the_mounted_12_ghz_link(env):
@@ -693,11 +659,8 @@ def test_the_cache_key_follows_the_plane_ledgers_and_concessions_and_ignores_the
     from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
     calibrate(env)
     adapter = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
-    unrelated = card(env, "СИ.069", (port(), port()))
     declare(env, 2, [adapter])
     key = _key(env)
-    _mate(env, unrelated)
-    assert _key(env) == key   # another card's ledger is not read
     _mate(env, env["ids"]["cable2"])
     assert _key(env) != key   # a cable of the plane
     key = _key(env)
@@ -734,3 +697,78 @@ def test_the_key_query_reads_the_ledgers_of_the_keyed_cards_only(env):
     key_sql = next(one for one in counted if "production_instrument_matings" in one)
     assert key_sql.count("production_instrument_matings.instrument_id IN") == 1
     assert key_sql.count("production_instrument_concessions.instrument_id IN") == 1
+
+
+# ---- review #1548 round 4 ------------------------------------------------------------------------------------------
+
+def test_an_emptied_stand_does_not_own_the_session(env, monkeypatch):
+    ids = _sma_stand(env, monkeypatch)
+    declare(env, 1, [ids["СИ.051"]])
+    view = state(env)
+    post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(ids["СИ.041"])},
+         expect=409)
+    declare(env, 1, [])
+    view = state(env)   # everything taken off: `/ports` and the old `ports` work as on main
+    view = post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(ids["СИ.041"])})
+    assert view["session"]["ports"] == {"port1": str(ids["СИ.041"])}
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    assert [a["number"] for a in plan(env, target)["adapters"] if a["end"] == "A"] == ["СИ.050", "СИ.041"]
+
+
+def test_a_si_suggestion_keeps_a_true_symmetric_orientation_and_orients_a_mixed_one_by_mating(env, monkeypatch):
+    """Review #1548 r4: «3,5 мм розетка – 3,5 мм розетка» keeps the declared orientation (the planner's ВО.004);
+    «3,5 мм розетка – SMA розетка» is oriented by mating whatever was declared — its precision end stays on the plane."""
+    _port_adapters(env)   # the plane: the outer 3,5 мм вилка of СИ.006 / СИ.007
+    calibrate(env)
+    points = profile_points(env)
+    sma_f = RfInterface("SMA", "розетка", "гнездо", 50, 18, True, "Паспорт")
+    true_ff = card(env, "СИ.063", (port(male=False), port(male=False)), data=network(points, 2.0))
+    mixed = _stand_card(env, "СИ.064", "Переход 3,5 мм розетка – SMA розетка",
+                        RfDetails((port(male=False), sma_f), "adapter", True, "Паспорт"), thru_file=True)
+    target = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))   # side А — 3,5 мм вилка
+    # The mixed card has no norm, so its file's applicability is not set; orientation is under test here, not the file.
+    monkeypatch.setattr(stand_api, "adapter_file_problem", lambda *_args, **_kwargs: "")
+    _declare_raw(env, 1, [dict(instrument_id=str(true_ff), reversed=True)])
+    assert plan(env, target)["fixture_suggestion"]["left"] == [dict(instrument_id=str(true_ff), reversed=True)]
+    _declare_raw(env, 1, [dict(instrument_id=str(mixed), reversed=True)])
+    assert plan(env, target)["fixture_suggestion"]["left"] == [dict(instrument_id=str(mixed), reversed=False)]
+
+
+def _kb_outcome(env, monkeypatch):
+    task_id, adapter_id, _other = _kb_with_cable_faces(env, monkeypatch)
+    _kb_session(env, task_id)
+    points = profile_points(env)
+    ff = card(env, "СИ.071", (port(male=False), port(male=False)), data=network(points, 2.0))
+    mm = card(env, "СИ.070", (port(), port()), data=network(points, 1.0))
+    return dict(kind="assembly", task_id=str(task_id), position=1), adapter_id, ff, mm
+
+
+def test_a_kb_line_says_when_the_plan_does_not_take_the_declared_chain(env, monkeypatch):
+    target, planned, ff, mm = _kb_outcome(env, monkeypatch)
+    automatic = plan(env, target)
+    view = declare(env, 2, [mm])   # the plan has no adapter on side Б
+    assert unused(view, 2) == ("стенд не используется для этого изделия: по плану на стороне Б переходов 0, объявлено 1, "
+                               "замер — через переходы плана")
+    assert plan(env, target) == automatic
+    declare(env, 2, [])
+    view = declare(env, 1, [ff])   # it fits the plane, but is not of СИ.020's kind
+    assert unused(view, 1) == ("стенд не используется для этого изделия: звено СИ.071 не того вида, что СИ.020 по плану, "
+                               "замер — через переходы плана")
+    assert plan(env, target) == automatic
+    view = declare(env, 1, [planned])
+    assert unused(view, 1) is None
+
+
+def test_a_kb_line_says_a_chain_of_the_plan_is_not_replaced(env, monkeypatch):
+    target, planned, ff, mm = _kb_outcome(env, monkeypatch)
+    with env["sessions"]() as session:   # a plan with two adapters on side А
+        row = session.scalar(select(VnaSessionRow))
+        assembly = dict(row.snapshot["assembly"])
+        first = dict(assembly["adapters"][0])
+        assembly["adapters"] = [dict(first, instrument_id=str(ff), inventory_number="СИ.071", order=0),
+                                dict(first, order=1)]
+        row.snapshot, row.version = {**row.snapshot, "assembly": assembly}, row.version + 1
+        session.commit()
+    view = declare(env, 1, [ff, mm])
+    assert unused(view, 1) == ("стенд не используется для этого изделия: по плану на стороне А цепочка СИ.071 → СИ.020, "
+                               "звенья цепочки из нескольких переходов не заменяются, замер — через переходы плана")

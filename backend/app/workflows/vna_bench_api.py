@@ -1489,7 +1489,7 @@ def _ports(target) -> dict:
 def _mounted(row) -> dict:
     """The stand adapters the operator set for the session (`/ports`) by side: every new item takes them by default."""
     if stand_api.read_stand_stored(row.snapshot):
-        return {}   # #1548: a session with a stand of its own follows the stand only (`/ports` writes it there too)
+        return {}   # #1548: a session with a (non-empty) stand of its own follows the stand only; `/ports` is refused there
     ports = row.snapshot.get("ports") or {}
     return {side: UUID(ports[key]) for side, key in (("left", "port1"), ("right", "port2")) if ports.get(key)}
 
@@ -2382,15 +2382,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                 raise Refusal("station_setup", "АКМ не найден в реестре или без серийного номера (роль «АКМ» в карточке)")
             if len(set(cable_ids)) != 2 or acm_id in cable_ids:
                 raise Refusal("station_setup", "Кабели портов 1 и 2 и АКМ — разные экземпляры")
-            permanent = _find_port_adapters(uow, vna_id, cable_ids)
-            cable_view = []
-            for cable_id, end, port_adapter in zip(cable_ids, ends, permanent):
-                card = uow.instruments.get(cable_id)
-                if card is None or rf.get(cable_id).role != "test_cable":
-                    raise Refusal("station_setup", "Кабель порта не найден в реестре с ролью «Тестовый кабель»")
-                # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
-                cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
-                                       **({"port_adapter": port_adapter} if port_adapter else {})))
+            permanent, cable_view = _session_cables(uow, vna_id, cable_ids, ends)
             if assembly and (mismatch := _port_adapter_mismatch(
                     dict(cables=cable_view), chains_for_check["measurement_connections"])):
                 raise Refusal("station_setup", mismatch)
@@ -2435,6 +2427,22 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             state = _state(uow, principal, now, row=row)
             uow.commit()
             return state
+
+
+def _session_cables(uow, vna_id, cable_ids, ends) -> tuple[list, list[dict]]:
+    """(the permanent port adapters, the snapshot's `cables`) exactly as `open_session` writes them; read-only — the
+    T4b rehearsal judges old records with today's session shape through it."""
+    rf = RfRepository(uow.session)
+    permanent = _find_port_adapters(uow, vna_id, cable_ids)
+    cable_view = []
+    for cable_id, end, port_adapter in zip(cable_ids, ends, permanent):
+        card = uow.instruments.get(cable_id)
+        if card is None or rf.get(cable_id).role != "test_cable":
+            raise Refusal("station_setup", "Кабель порта не найден в реестре с ролью «Тестовый кабель»")
+        # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
+        cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
+                               **({"port_adapter": port_adapter} if port_adapter else {})))
+    return permanent, cable_view
 
 
 def _adapter_note(adapter: dict) -> str:

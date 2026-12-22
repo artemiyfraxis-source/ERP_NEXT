@@ -185,9 +185,11 @@ def read_stand_stored(snapshot: dict) -> bool:
     """The session keeps a stand of its own (a readable one): then it alone says what is mounted — the old `ports` is
     not read (`/ports` is refused there, review #1548 r3), so «снять» (`POST …/stand` with fewer links) always holds."""
     try:
-        return read_stand(snapshot)["stored"]
+        stand = read_stand(snapshot)
     except StandReadError:
         return False
+    # Review #1548 r4: an EMPTY stand does not own the session — `/ports` and the old `ports` work there as on main.
+    return stand["stored"] and any(stand["ports"].values())
 
 
 def unconfirmed(links) -> bool:
@@ -208,8 +210,9 @@ def permanent_ids(snapshot: dict) -> set[str]:
 def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> dict | None:
     """The stand of a new session: the links of the latest earlier session of THIS VNA that kept a stand, each marked
     «из прошлого раза» (`carried-over`, not confirmed) with its own «стоит с»; a link that is now a permanent port adapter
-    is dropped. An earlier stand the operator cleared is carried as an explicit EMPTY stand (review #1548), so an older
-    one is never resurrected. Per VNA, whoever opened the earlier session. None — no earlier stand, or it is unreadable."""
+    is dropped. The newest earlier session WITH a stand decides: when the operator had cleared it, nothing is carried
+    (review #1548 r4: an empty stand would lock `/ports` out for every later session) and no older stand comes back.
+    Per VNA, whoever opened the earlier session. None — nothing to carry."""
     rows = session.scalars(select(VnaSessionRow).where(VnaSessionRow.instrument_id == vna_id,
                                                        VnaSessionRow.purpose == "bench")
                            .order_by(VnaSessionRow.created_at.desc()).limit(CARRY_LOOKBACK))
@@ -224,6 +227,8 @@ def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> 
                                   source=CARRIED, confirmed=False)
                              for one in links if one.instrument_id not in permanent)
                  for port, links in stand["ports"].items()}
+        if not any(ports.values()):
+            return None
         return stand_json(stand["mode"], ports, now, carried_from=str(row.id))
     return None
 
@@ -341,9 +346,10 @@ def _file_reason(adapter: Adapter) -> str:
 
 
 def _symmetric(adapter: Adapter) -> bool:
-    """Both ends alike (3,5 мм розетка – розетка): mating cannot tell its orientation — only the declaration can."""
-    return len(adapter.faces) == 2 and (mating_key(adapter.faces[0].series), adapter.faces[0].body) == (
-        mating_key(adapter.faces[1].series), adapter.faces[1].body)
+    """Both ends the very same face (series, body, centre — «3,5 мм розетка – 3,5 мм розетка»): mating cannot tell its
+    orientation, only the declaration can. «3,5 мм розетка – SMA розетка» is NOT symmetric (review #1548 r4: the mating
+    key equates them, the precision end must not land on the item by a declared flag)."""
+    return len(adapter.faces) == 2 and adapter.faces[0] == adapter.faces[1]
 
 
 def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, today: date,
@@ -436,8 +442,12 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
     the engine that will judge is unknown, so the line names nothing an engine could contradict (review #1548 r3)."""
     stored = stored_links(row.snapshot)
     lines: dict[int, str | None] = {}
-    kind = "assembly" if (row.snapshot or {}).get("assembly") else None
-    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id, kind or "adhoc"), start=1):
+    assembly = (row.snapshot or {}).get("assembly")
+    kind = "assembly" if assembly else None
+    by_kb = plane_for(uow, row.snapshot, row.instrument_id, "assembly")
+    by_end = plane_for(uow, row.snapshot, row.instrument_id, "adhoc")
+    for port in (1, 2):
+        plane, name = by_kb[port - 1]
         links = stored[port]
         if not links:
             lines[port] = None
@@ -445,7 +455,8 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
         if unconfirmed(links):
             lines[port] = NOT_USED_LINE.format("переходы из прошлого раза не подтверждены")
             continue
-        if kind is None:
+        if kind is None and by_kb[port - 1][0] != by_end[port - 1][0]:
+            # No item chosen and the КБ and СИ / своя сборка planes differ: nothing an engine could contradict.
             parts = _reasons_without_fit(row, links, adapters, top_hz, today, port)
             lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
             continue
@@ -463,8 +474,42 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
             reasons = list(one.reasons) + ([why] if adapter is not None and (why := _file_reason(adapter)) else [])
             if reasons:
                 parts.append(f"{one.number}: {'; '.join(reasons)}")
-        lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
+        if parts:
+            lines[port] = NOT_USED_LINE.format("; ".join(parts))
+        elif assembly:
+            why = _assembly_outcome(assembly, links, adapters, port)
+            lines[port] = NOT_USED_FOR_ITEM.format(why) if why else None
+        else:
+            lines[port] = None
     return lines
+
+
+NOT_USED_FOR_ITEM = "стенд не используется для этого изделия: {}, замер — через переходы плана"
+
+
+def _kind(adapter: Adapter | None):
+    """The kind of an adapter as `vna_bench_api._assembly_port_choices` compares it: both faces by mating key and body."""
+    return sorted((mating_key(f.series), f.body) for f in adapter.faces) if adapter is not None else None
+
+
+def _assembly_outcome(assembly: dict, links, adapters: dict[str, Adapter], port: int) -> str:
+    """Review #1548 r4: the КБ plan takes a declared chain only as `assembly_wanted` does — the very planned chain, or
+    ONE link of the same kind in place of the plan's one adapter. Otherwise why not, in words ('' — it is taken)."""
+    side, letter = ("left", "А") if port == 1 else ("right", "Б")
+    planned = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+    declared = [one.instrument_id for one in links]
+    if declared == [a["instrument_id"] for a in planned]:
+        return ""
+    if len(planned) != len(declared):
+        return f"по плану на стороне {letter} переходов {len(planned)}, объявлено {len(declared)}"
+    if len(planned) == 1:
+        mounted = adapters.get(declared[0])
+        if _kind(mounted) is not None and _kind(mounted) == _kind(adapters.get(planned[0]["instrument_id"])):
+            return ""
+        number = mounted.number if mounted is not None else declared[0]
+        return f"звено {number} не того вида, что {planned[0]['inventory_number']} по плану"
+    return (f"по плану на стороне {letter} цепочка {' → '.join(a['inventory_number'] for a in planned)}, звенья цепочки "
+            "из нескольких переходов не заменяются")
 
 
 def _reasons_without_fit(row, links, adapters: dict[str, Adapter], top_hz: float, today: date,
@@ -649,8 +694,11 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
     from .vna_bench_api import _face, _face_text, _ident   # the screen's own texts (avoids a circular import)
 
     problem = None
+    planned = [a["instrument_id"] for a in ((row.snapshot or {}).get("assembly") or {}).get("adapters") or ()]
     try:
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model)
+        adapters = {**records(uow, [i for i in planned if i not in adapters], permanent=permanent_ids(row.snapshot),
+                              files=False), **adapters}
     except Exception:   # noqa: BLE001 — the 2 s poll never breaks; the screen says what was not read, the log says why
         LOG.exception("ВАЦ: файлы снятия переходов стенда сеанса %s не прочитаны", row.id)
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), files=False)
