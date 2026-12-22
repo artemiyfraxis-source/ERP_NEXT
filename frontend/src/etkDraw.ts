@@ -1024,16 +1024,67 @@ export function etkDrawHousingOp(operation: Row): string {
       });
     }
   } else {
-    body += `<text x="40" y="${ly}" font-size="11" fill="#b3261e">Распиновки нет в карте — провода без контактов:</text>`;
-    ly += 18;
-    ws.slice(0, 12).forEach((w, i) => {
-      const cx = 40 + (i % 2) * 300, cy = ly + Math.floor(i / 2) * 17;
-      body += `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".6"/>` +
-        `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">${esc(`${str(w.art || w.name)} × ${str(w.qty || 1)}`)}</text>`;
-    });
-    ly += Math.ceil(Math.min(ws.length, 12) / 2) * 17;
+    const none = noPinoutList(ws, ly);
+    body += none.body;
+    ly = none.bottom;
   }
   return svg(W, ly + 4, body);
+}
+
+const NO_PINOUT = "Распиновки нет в карте — провода без контактов";
+
+/** Красная строка «Распиновки нет в карте» и под ней провода: цвет и «наименование × штук», не больше двенадцати. */
+function noPinoutList(ws: Row[], top: number): { body: string; bottom: number } {
+  let body = `<text x="40" y="${top}" font-size="11" fill="#b3261e">${NO_PINOUT}:</text>`;
+  ws.slice(0, 12).forEach((w, i) => {
+    const cx = 40 + (i % 2) * 300, cy = top + 18 + Math.floor(i / 2) * 17;
+    body += `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".6"/>` +
+      `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">${esc(`${str(w.art || w.name)} × ${str(w.qty || 1)}`)}</text>`;
+  });
+  return { body, bottom: top + 18 + Math.ceil(Math.min(ws.length, 12) / 2) * 17 };
+}
+
+/** Пайка, где гнёзд нет: наконечник и банан — контакт один, сросток — провода соединяются между собой. */
+const SOLDER_NO_CAVITIES = new Set(["SDR_НК", "SDR_BANANA", "SDR_W_W"]);
+
+/** Сечение провода, мм², из названия — как `etk_builder._wire_section`: число перед «мм», иначе первое отдельное число; имя с
+ *  AWG без «мм» — неизвестно. */
+function nameSection(name: string): number | null {
+  const found = name.match(/(\d+(?:[.,]\d+)?)\s*мм/)
+    ?? (/AWG/i.test(name) ? null : name.match(/(?<![\p{L}\p{N}_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\p{N}_,.])/u));
+  return found ? Number(found[1].replace(",", ".")) : null;
+}
+
+/** Пайка на разъём, где контакты не названы ни у одного провода, а проводников больше одного. Силовая пара (как
+ *  `etk_builder._power_pair`: одна-две строки проводов сечением от 1 мм²) — полярность несёт цвет жил, номеров не ждут.
+ *  Операции «× N» показывают пробелы контактов своей таблицей концов. */
+export function etkSolderNoPinout(operation: Row): boolean {
+  if (str(operation.type) !== "solderConn" || etkIsGroupOp(operation)) return false;
+  const housing = obj(operation.housing);
+  if (SOLDER_NO_CAVITIES.has(str(operation.code).trim()) || ["lug", "banana", "barrel"].includes(str(housing.kind)) || num(housing.n) === 1) return false;
+  const fields = obj(operation.fields), wires = list(fields.wires);
+  if (wires.some((w) => Array.isArray(w.pins) && w.pins.length) || list(fields.links).some((link) => num(link.pin))) return false;
+  const units = wires.reduce((sum, w) => sum + (num(w.qty) || 1) * Math.max(1, num(w.cores)), 0);
+  const powerPair = wires.length <= 2 && wires.every((w) => (nameSection(str(w.name || w.art)) ?? 0) >= 1);
+  return units > 1 && !powerPair;
+}
+
+/** Та же красная строка, что у монтажа в колодку: есть рисунок пайки — полосой над ним (лужение и трубки на нём остаются), нет
+ *  (проводов больше шести) — торец колодки, без колодки в справочнике — список проводов. */
+function withNoPinout(figure: string, operation: Row): string {
+  if (!figure) {
+    if (operation.housing) return etkDrawHousingOp(operation);
+    const none = noPinoutList(list(obj(operation.fields).wires), 16);
+    return svg(640, none.bottom + 4, none.body);
+  }
+  const box = figure.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
+  if (!box || figure.includes(NO_PINOUT)) return figure;
+  const width = Number(box[1]), band = Math.round(width / 20), size = Math.round(width / 50);
+  const open = figure.indexOf(">") + 1, close = figure.lastIndexOf("</svg>");
+  return figure.slice(0, open).replace(box[0], `viewBox="0 0 ${width} ${Number(box[2]) + band}"`) +
+    `<rect data-part="no-pinout" x="1" y="1" width="${width - 2}" height="${band - 8}" rx="6" fill="#fdecea" stroke="#b91c1c" stroke-width="1.5"/>` +
+    `<text x="${size}" y="${Math.round((band - 8) / 2 + size * 0.36)}" font-size="${size}" font-weight="700" fill="#a8231a">${NO_PINOUT}</text>` +
+    `<g transform="translate(0,${band})">${figure.slice(open, close)}</g></svg>`;
 }
 
 /** Распиновка: торец разъёма с пронумерованными контактами и легендой (etkDrawPinout_). */
@@ -1455,8 +1506,14 @@ export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
   return svg(W, y + (contacts ? 34 : 12), body);
 }
 
-/** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
+/** Эскиз операции; у пайки на разъём без номеров контактов — с красной строкой «Распиновки нет в карте». */
 export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
+  const figure = drawFigure(source, batch, ctx);
+  return etkSolderNoPinout(source) ? withNoPinout(figure, source) : figure;
+}
+
+/** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
+function drawFigure(source: Row, batch: number, ctx: FigContext): string {
   // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
   const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : etkConnectorShown(source, source.connector);
   const operation = connector === str(source.connector) ? source : { ...source, connector };
@@ -1472,7 +1529,7 @@ export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string 
     const ends = etkGroupEnds(operation), n = new Set(ends.map((row) => row.label)).size;
     if (etkGroupSingle(ends)) return str(operation.type) === "solderConn" ? etkFigGroupSolder(operation, ctx.config) : "";
     const one = etkGroupFirstEnd(operation);
-    return one ? etkTimesMark(etkFigure(one, batch, ctx), n) : "";
+    return one ? etkTimesMark(drawFigure(one, batch, ctx), n) : "";
   }
   // Пайка многих контактов без раскладки: рисунка нет (не один выдуманный контакт и не ряд квадратов) — куда какой провод несёт таблица.
   if (etkSolderListOnly(operation)) return "";

@@ -145,6 +145,36 @@ export function etkMergeEnds(a: NumberRow[], b: NumberRow[], source?: unknown): 
   return mergeEnds(keyed(a, "A"), keyed(b, "B"), source).map(bare);
 }
 
+const degrees = (value: number) => String(value).replace(".", ",");
+
+/** Температура усадки одной строкой без источника («90…120 °C»; источник — в «Оснастке»): числа нет или паспорт требует проверки —
+ *  пусто. */
+function shrinkRange(value: unknown): string {
+  const temperature = obj(value), low = temperature.lower_c, high = temperature.upper_c, own = temperature.characteristic_c;
+  const finite = (item: unknown): item is number => typeof item === "number" && Number.isFinite(item);
+  if (temperature.needs_review || (!finite(low) && !finite(high))) return "";
+  const range = finite(low) && finite(high) ? (low === high ? degrees(low) : `${degrees(low)}…${degrees(high)}`)
+    : finite(low) ? `не ниже ${degrees(low)}` : `не выше ${degrees(high as number)}`;
+  return `${range} °C${finite(own) ? ` (по характеристикам ${degrees(own)} °C)` : ""}`;
+}
+
+/** Усадка: какую трубку взять и на какой температуре греть — из требования, замороженного в операции (`shrinkRequirements`),
+ *  не из сегодняшнего справочника. Несколько трубок — температура на каждую, трубка в «Где». Требования в документе нет (прежние
+ *  карты, трубка ПВХ) — строк нет. */
+function shrinkRows(operation: Row): EndRow[] {
+  const fields = obj(operation.fields), requirements = list(fields.shrinkRequirements);
+  return requirements.flatMap((requirement) => {
+    const material = obj(requirement.material), tube = str(material.article).trim() || str(material.name).trim();
+    const candidates = list(requirement.candidates);
+    const found = (candidates.length ? candidates.map((item) => item.temperature) : [requirement.temperature]).map(shrinkRange);
+    const known = requirement.status === "missing" ? "" : [...new Set(found.filter(Boolean))].join("; ");
+    const check = requirement.status !== "resolved" || found.includes("") || Boolean(fields.shrinkReview);
+    const temperature = known && check ? `${known} — проверить` : known;
+    return requirements.length > 1 ? [shared(row("Температура усадки", temperature, tube))]
+      : [shared(row("Трубка", tube)), shared(row("Температура усадки", temperature))];
+  });
+}
+
 /** Числа этой операции — только то, что нужно для неё (координатор 11.12): резка — длины с допуском у каждой и диаметры;
  *  обжим — контакт, аппликатор, высота, отрыв, зачистка, сечение и диаметры; разделка и лужение — по концам; свивка — шаг
  *  и пары; монтаж в колодку — колодка и число контактов; маркировка — надпись, место, количество; прочие — что даёт
@@ -164,8 +194,11 @@ export function etkStationNumbers(operation: Row): StationNumbers {
 function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | null } {
   const kind = etkOpKind(operation), type = str(operation.type);
   const plainRows = ({ rows, matrix }: StationNumbers) => ({ rows: rows.map(shared), matrix });
+  // Усадка — и своей операцией, и меткой на термоусадке: трубка и температура строками после остальных чисел.
+  const shrink = shrinkRows(operation);
+  const withShrink = (own: { rows: EndRow[]; matrix: NumberMatrix | null }) => ({ rows: [...own.rows, ...shrink], matrix: own.matrix });
   if (kind === "insert") return plainRows(insertNumbers(operation));
-  if (kind === "mark") return plainRows(markNumbers(operation));
+  if (kind === "mark") return withShrink(plainRows(markNumbers(operation)));
   const cuts = kind === "cut" || /^(?:cut|coaxCut)/i.test(type);
   const wires = kind === "cut" || kind === "crimp" || !kind;
   const params = etkParams(operation);
@@ -211,7 +244,7 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
   }
   // Высоту обжима, которую карта не измеряет («…измерить невозможно») и числа которой нет, не показывают: это не пробел карты.
   const dropHeight = kind === "crimp" && !etkCardMeasures(operation, ETK_CHECK_HEIGHT);
-  return { rows: dropHeight ? out.filter((item) => !(item.what === "Высота обжима" && item.kind === "gap")) : out, matrix };
+  return withShrink({ rows: dropHeight ? out.filter((item) => !(item.what === "Высота обжима" && item.kind === "gap")) : out, matrix });
 }
 
 /** Время операции для заголовка: на штуку и подготовка из `times`, на партию — сумма расчётного времени.
@@ -489,11 +522,12 @@ const HEAD_LABELS: Record<string, string> = {
   "Аппликатор": "аппликатор", "Высота обжима": "высота обжима", "Отрыв": "отрыв", "Зачистка": "зачистка",
   "Зачистка жил": "зачистка жил", "Разделка оболочки": "разделка оболочки", "Оболочка (L3)": "оболочка L3",
   "Оплётка (L2)": "оплётка L2", "Диэлектрик (L1)": "диэлектрик L1", "Длина реза": "длина реза", "Разъём": "разъём",
-  "Шаг свивки": "шаг свивки",
+  "Шаг свивки": "шаг свивки", "Трубка": "трубка", "Температура усадки": "усадка",
 };
 /** Без этих величин операцию не сделать: нет в карте — чип опасности «… — нет в карте», а не пустое место. Таблица чисел
- *  выводит их только операциям, которые их требуют (обжим — высоту, отрыв, зачистку; резка — длину). */
-const HEAD_REQUIRED = new Set(["Высота обжима", "Отрыв", "Зачистка", "Зачистка жил", "Длина реза"]);
+ *  выводит их только операциям, которые их требуют (обжим — высоту, отрыв, зачистку; резка — длину; усадка — трубку и
+ *  температуру). */
+const HEAD_REQUIRED = new Set(["Высота обжима", "Отрыв", "Зачистка", "Зачистка жил", "Длина реза", "Трубка", "Температура усадки"]);
 const END_KEYS: Record<EndKey, Array<"A" | "B">> = { "": [], A: ["A"], B: ["B"], AB: ["A", "B"] };
 
 /** Сколько операция сдаёт на партию по «Результату» одной единицы: одна строка — «500», несколько равных — «3 провода × 500»;

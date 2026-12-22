@@ -740,3 +740,55 @@ describe("десятичный знак на рисунке резки", () => {
     expect(svg).not.toContain("3.2");
   });
 });
+
+describe("пайка на разъём без номеров контактов", () => {
+  const NOTICE = "Распиновки нет в карте — провода без контактов";
+  const wire = (name: string, extra: Record<string, unknown> = {}) => ({ name, art: name, qty: 1, ...extra });
+  const solder = (wires: unknown[], extra: Record<string, unknown> = {}) =>
+    ({ type: "solderConn", code: "SDR_XT30", connector: "XT30U", connector_article: "XT30U-M", fields: { wires }, ...extra });
+  const thin = [wire("ПВАМ 0,35 красный"), wire("ПВАМ 0,35 черный")];
+
+  it("рисунок пайки получает красную строку, а лужение и провода на нём остаются", () => {
+    const figure = etkFigure(solder(thin, { fields: { wires: thin, strip: { a: true, lenA: "3" } } }));
+    expect(figure).toContain('data-part="no-pinout"');
+    expect(figure).toContain(NOTICE);
+    expect(figure).toContain('data-fig="solder"');
+    expect(figure).toContain("лужение 3");
+    const [, width, height] = figure.match(/viewBox="0 0 (\d+) (\d+)"/)!.map(Number);
+    expect(figure).toContain(`<g transform="translate(0,${Math.round(width / 20)})">`);
+    expect(height).toBeGreaterThan(Math.round(width / 20));
+  });
+
+  it("проводов больше шести (рисунка пайки нет): торец колодки из справочника, без неё — список проводов", () => {
+    const many = Array.from({ length: 8 }, (_, at) => wire(`МГТФ 0,12 ${at + 1}`));
+    const listed = etkFigure(solder(many, { code: "SDR_PCB" }));
+    expect(listed).toContain(`${NOTICE}:`);
+    expect(listed).toContain("МГТФ 0,12 8 × 1");
+    const faced = etkFigure(solder(many, { housing }));
+    expect(faced).toContain(`${NOTICE}:`);
+    expect(faced).toContain("XHP-2");
+  });
+
+  it("один кабель из нескольких жил — несколько проводников", () => {
+    expect(etkFigure(solder([wire("КСПВ 2x0,5", { cores: 2 })]))).toContain(NOTICE);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["контакты названы", solder([wire("ПВАМ 0,35 красный", { pins: [1] }), wire("ПВАМ 0,35 черный", { pins: [2] })])],
+    ["контакты названы только в соединениях", solder(thin, { fields: { wires: thin, links: [{ pin: 1, peer: { conn: "X2" } }] } })],
+    ["один провод — контакт подразумевается", solder([wire("ПВАМ 0,35 красный")])],
+    ["силовая пара от 1 мм²", solder([wire("НВ4 1,5 красный"), wire("НВ4 1,5 черный")])],
+    ["наконечник", solder(thin, { code: "SDR_НК" })],
+    ["банан", solder(thin, { code: "SDR_BANANA" })],
+    ["сросток проводов", solder(thin, { code: "SDR_W_W" })],
+    ["колодка-наконечник справочника", solder(thin, { code: "", housing: { ...housing, kind: "lug", n: 1 } })],
+    ["операция × N — пробелы в её таблице концов", solder(thin, { fields: { wires: thin, groupEnds: [{ label: "X1", wire: "ПВАМ 0,35 красный", pin: "" }] } })],
+    ["не пайка на разъём", { ...solder(thin), type: "solder" }],
+  ])("строки нет: %s", (_name, operation) => {
+    expect(etkFigure(operation)).not.toContain("Распиновки нет");
+  });
+
+  it("жила с AWG без «мм²» силовой парой не считается — как в предупреждении сервера", () => {
+    expect(etkFigure(solder([wire("Силиконовый 12AWG красный"), wire("Силиконовый 12AWG черный")]))).toContain(NOTICE);
+  });
+});
