@@ -24,6 +24,7 @@ from app.modules.production.plan import (
     normalize_shop_statuses,
 )
 from app.modules.production.plan_sheet import STAGE_SHOP_STATUS, shop_status_auto
+from app.modules.production.qc_pieces import BoxJournal
 from app.workflows.production_plan import ProductionPlanRow, build_production_plan
 
 
@@ -93,11 +94,12 @@ def load_and_compare(state, today: date) -> list[StatusDrift]:
     procurement = read("procurement_uow_factory", lambda uow: tuple(uow.procurement.list(limit=10_000)))
     boxes = read("production_uow_factory", lambda uow: tuple(uow.boxes.list(limit=100_000)))
     inspected = read("production_uow_factory", lambda uow: frozenset(uow.qc.inspected_box_ids()), frozenset())
+    box_journal = read("production_uow_factory", lambda uow: uow.qc.box_journal(), BoxJournal())
     worked = read("production_uow_factory", lambda uow: frozenset(uow.production.worked([task.id for task in tasks])), frozenset())
     rows = build_production_plan(
         cards=cards, tasks=tasks, fulfillment=fulfillment, goods=goods, requests=requests,
         procurement=procurement, projects=projects, events=events, today=today, kitsets=kitsets,
-        boxes=boxes, inspected=inspected, worked=worked,
+        boxes=boxes, inspected=inspected, worked=worked, box_journal=box_journal,
     )
     return status_drift(rows, events)
 

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import {
@@ -19,6 +19,7 @@ import { ColorPicker, MakersInput } from "./WireFieldWidgets";
 import { MAKERS, STANDARD, makerSuggestions } from "./wireMakers";
 import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
+import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
 
 /* Structured cable reference (owner 10.10.2026: «наведи порядок в базах коаксиалов, монтажных проводов и сечений»):
    «Сечения AWG ↔ мм²» (one row per conductor size), «Монтажные провода» (series + conductor as a size row + insulation,
@@ -106,6 +107,8 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
   onError: (message: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState("");
+  const opened = gauges.find((gauge) => gauge.id === openId) ?? null;
   // Owner 25.10.2026: «размер, затем наименование» — the section as a number, no section — last, then AWG.
   const ordered = useMemo(() => [...gauges].sort((a, b) => compareNumbers(a.section_mm2, b.section_mm2) || compareNames(a.awg, b.awg)), [gauges]);
   const columns: DataColumn<WireGauge>[] = [
@@ -122,10 +125,14 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
     { key: "wires", title: "Монтажных проводов", numeric: true, value: (gauge) => gauge.wires, render: (gauge) => gauge.wires || <span className="muted">—</span> },
   ];
   return <>
-    {adding && <div className="panel db-edit">
-      <div className="manual-stock-head"><h2>Новое сечение</h2></div>
-      <GaugeEditor gauge={null} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} />
-    </div>}
+    {adding && <EditWindow label="Новое сечение" title="Новое сечение" size="s" close={() => setAdding(false)}>
+      {(control) => <GaugeEditor gauge={null} control={control}
+        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
+    </EditWindow>}
+    {opened && <EditWindow key={opened.id} label={`Сечение ${opened.label}`} title={`Сечение ${opened.label}`} size="s" close={() => setOpenId("")}>
+      {(control) => <GaugeEditor gauge={opened} control={control}
+        onSaved={async (message) => { setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
+    </EditWindow>}
     <DataTable
       label="Сечения AWG ↔ мм²"
       rows={ordered}
@@ -136,7 +143,7 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
       blocks
       sharedKey="gauges"
       exportName="Сечения AWG - мм2"
-      renderDetail={canEdit ? (gauge) => <GaugeEditor key={`${gauge.id}:${gaugeOption(gauge)}`} gauge={gauge} onSaved={onSaved} onError={onError} /> : undefined}
+      onRowClick={canEdit ? (gauge) => setOpenId(gauge.id) : undefined}
       rowLabel={(gauge) => gauge.label}
       presets={gauges.some((gauge) => gauge.conductor_d_mm === null) ? [{ label: "Без Ø жилы", test: (gauge) => gauge.conductor_d_mm === null }] : undefined}
       onEdited={() => onSaved("")}
@@ -148,14 +155,17 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
   </>;
 }
 
-function GaugeEditor({ gauge, onSaved, onError, onCancel }: {
+function GaugeEditor({ gauge, control, onSaved, onError, onCancel }: {
   gauge: WireGauge | null;
+  control?: EditWindowControl;
   onSaved: (message: string) => Promise<void> | void;
   onError: (message: string) => void;
   onCancel?: () => void;
 }) {
   const [draft, setDraft] = useState<GaugeDraft>(() => gaugeDraft(gauge));
   const [busy, setBusy] = useState(false);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(gaugeDraft(gauge));
+  useEffect(() => control?.setDirty(dirty), [control, dirty]);
   const field = (name: keyof GaugeDraft, label: string, decimal = false) => <label key={name}><small>{label}</small>
     <input aria-label={label} inputMode={decimal ? "decimal" : undefined} value={draft[name]} onChange={(event) => setDraft({ ...draft, [name]: event.target.value })} />
   </label>;
@@ -218,7 +228,9 @@ const COAX_ONLY = new Set(["Погонная ёмкость, пФ/м", "Ради
 const CORE_MATERIAL = "Материал жилы";
 const JACKET_MATERIAL = "Материал оболочки";
 
-export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, toolbar, removeColumn }: {
+const EMPTY = <span className="muted">—</span>;
+
+export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, toolbar, removeColumn, onArchive, chips }: {
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
@@ -228,8 +240,13 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   toolbar?: ReactNode;
   /** «Удалить столбец» своего столбца БД.ПРОВ (окно подтверждения — у страницы). */
   removeColumn?: (name: string) => (() => void) | undefined;
+  /** «В архив…» строки провода: окно — у страницы; нет обработчика — нет и кнопки. */
+  onArchive?: (target: ArchiveTarget) => void;
+  /** Чипы-отборы страницы после своих («Архив · N»). */
+  chips?: ReactNode;
 }) {
   const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState("");
   const gauges = useMemo(() => data.gauges ?? [], [data.gauges]);
   const byId = useMemo(() => new Map(gauges.map((gauge) => [gauge.id, gauge])), [gauges]);
   // Grouped by series, sizes in a series by section as a number (the server's order is by text: 10, 16, 2,5, 4).
@@ -311,17 +328,17 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       render: (row) => row.hookup ? row.hookup.series : <span className="tone-warn" title={row.hookup_problem || "Жила не выбрана из таблицы сечений"}>не разобран</span>,
     },
     { key: "awg", title: "AWG", numeric: true, value: (row) => gaugeOf(row)?.awg ?? "", edit: gaugeEdit("awg") },
-    { key: "section", title: "Сечение, мм²", numeric: true, value: (row) => gaugeOf(row)?.section_mm2 ?? "", render: (row) => num(gaugeOf(row)?.section_mm2), edit: gaugeEdit("section") },
+    { key: "section", title: "Сечение, мм²", numeric: true, value: (row) => gaugeOf(row)?.section_mm2 ?? "", render: (row) => num(gaugeOf(row)?.section_mm2) || EMPTY, edit: gaugeEdit("section") },
     // Ø жилы is the size row's (it changes with the size, or in «Сечения AWG ↔ мм²» for every wire of that size).
-    { key: "core", title: "Ø жилы, мм", numeric: true, computed: true, hint: "По сечению — правится в «Сечения AWG ↔ мм²»", value: (row) => gaugeOf(row)?.conductor_d_mm ?? "", render: (row) => num(gaugeOf(row)?.conductor_d_mm) },
-    { key: "strands", title: "Структура жилы", value: (row) => field(row, STRANDS), render: (row) => field(row, STRANDS) ? clip(field(row, STRANDS)) : <span className="muted">—</span>,
+    { key: "core", title: "Ø жилы, мм", numeric: true, computed: true, hint: "По сечению — правится в «Сечения AWG ↔ мм²»", value: (row) => gaugeOf(row)?.conductor_d_mm ?? "", render: (row) => num(gaugeOf(row)?.conductor_d_mm) || EMPTY },
+    { key: "strands", title: "Структура жилы", value: (row) => field(row, STRANDS), render: (row) => field(row, STRANDS) ? clip(field(row, STRANDS)) : EMPTY,
       edit: canEdit ? fieldCellEdit<CableRow>(STRANDS, (row) => row.record) : undefined },
-    { key: "outer", title: "Ø наружный, мм", numeric: true, value: (row) => row.hookup?.outer_d_mm ?? "", render: (row) => num(row.hookup?.outer_d_mm), edit: hookupEdit("outer_d_mm") },
-    { key: "voltage", title: "Напряжение, В", numeric: true, value: (row) => row.hookup?.voltage_v ?? "", render: (row) => row.hookup?.voltage_v ?? "", edit: hookupEdit("voltage_v") },
-    { key: "temp", title: "Температура, °C", value: (row) => row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "", render: (row) => row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "", edit: tempEdit },
+    { key: "outer", title: "Ø наружный, мм", numeric: true, value: (row) => row.hookup?.outer_d_mm ?? "", render: (row) => num(row.hookup?.outer_d_mm) || EMPTY, edit: hookupEdit("outer_d_mm") },
+    { key: "voltage", title: "Напряжение, В", numeric: true, value: (row) => row.hookup?.voltage_v ?? "", render: (row) => row.hookup?.voltage_v ?? EMPTY, edit: hookupEdit("voltage_v") },
+    { key: "temp", title: "Температура, °C", value: (row) => row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "", render: (row) => (row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "") || EMPTY, edit: tempEdit },
     ...kindCols.filter((name) => name !== MARK && name !== CORE_COLORS && name !== COLOR && name !== STRANDS && !MIRRORED.includes(name) && !COAX_ONLY.has(name)).map((name): DataColumn<CableRow> => ({
       key: name, title: name, value: (row) => field(row, name),
-      render: (row) => name === LINK ? supplierLink(row) : clip(field(row, name)),
+      render: (row) => (name === LINK ? supplierLink(row) : field(row, name) ? clip(field(row, name)) : null) ?? EMPTY,
       // «Тип провода» is free text as in the window; the list a wire is in — the «Вкладка» cell.
       edit: !canEdit ? undefined : own.includes(name) ? ownCellEdit<CableRow>(name, (row) => row.record) : fieldCellEdit<CableRow>(name, (row) => row.record),
       remove: own.includes(name) ? removeColumn?.(name) : undefined,
@@ -330,16 +347,22 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   // Group order (core → jacket → outer Ø, owner 23.10.2026) and the list's columns only (25.10.2026: nothing hidden;
   // «Вкладка» / «Почему здесь» are the row window's «Вкладка», not columns); a column the owner just added is shown.
   const columns = arrangeCableColumns("wire", base, (key) => own.includes(key) && !knownCableColumn(key));
-  const detail = (row: CableRow) => canEdit
-    ? <HookupEditor key={`${row.id}:${JSON.stringify(row.hookup ?? null)}:${JSON.stringify(row.record?.fields ?? {})}:${row.kind}`}
-      row={row} columns={rowCols} gauges={gauges} onSaved={onSaved} onError={onError} kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf} />
-    : <HookupCard row={row} gauge={gaugeOf(row)} columns={rowCols} />;
   const unparsed = rows.filter((row) => !row.hookup).length;
+  const opened = rows.find((row) => row.id === openId) ?? null;
   return <>
-    {adding && <div className="panel db-edit">
-      <div className="manual-stock-head"><h2>Новый монтажный провод</h2></div>
-      <HookupEditor row={null} columns={kindCols} gauges={gauges} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf} />
-    </div>}
+    {adding && <EditWindow label="Новый монтажный провод" title="Новый монтажный провод" close={() => setAdding(false)}>
+      {(control) => <HookupEditor row={null} columns={kindCols} gauges={gauges} control={control}
+        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel}
+        kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf} />}
+    </EditWindow>}
+    {opened && <EditWindow key={opened.id} label={`Провод ${opened.cable}`} title={opened.cable} close={() => setOpenId("")}>
+      {(control) => canEdit
+        ? <HookupEditor row={opened} columns={rowCols} gauges={gauges} control={control}
+          onSaved={async (message) => { if (message) setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel}
+          kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf}
+          onRemove={opened.record && onArchive ? () => onArchive({ id: opened.record!.id, name: opened.cable }) : undefined} />
+        : <HookupCard row={opened} gauge={gaugeOf(opened)} columns={rowCols} />}
+    </EditWindow>}
     <DataTable
       label="Монтажные провода"
       rows={rows}
@@ -356,7 +379,7 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       blocks
       pageSize={Infinity}
       exportName="Монтажные провода"
-      renderDetail={detail}
+      onRowClick={(row) => setOpenId(row.id)}
       presets={[
         ...(unparsed ? [{ label: "Не разобраны", test: (row: CableRow) => !row.hookup }] : []),
         { label: "Без Ø", test: (row: CableRow) => row.hookup?.outer_d_mm === null || row.hookup?.outer_d_mm === undefined },
@@ -367,6 +390,7 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       frame
       sortHint={CABLE_SORT_HINT.wire}
       columnTools={toolbar}
+      chips={chips}
       primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
@@ -396,7 +420,10 @@ const CELL_LABELS: Record<string, string> = {
 const SECTION_CELLS = [[MARK, TYPE, STRANDS], [CORE_MATERIAL, JACKET_MATERIAL], ["Масса, г/м"],
   ["Поставщик", "Цена посл., ₽/м без НДС", "Закупок", "Ссылка на datasheet", "Источник данных"]];
 
-function HookupEditor({ row, columns, gauges, onSaved, onError, onCancel, kindSelect, seriesColors, makerNames, hookupOf }: {
+function HookupEditor({ row, columns, gauges, control, onRemove, onSaved, onError, onCancel, kindSelect, seriesColors, makerNames, hookupOf }: {
+  control?: EditWindowControl;
+  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
+  onRemove?: () => void;
   seriesColors: (series: string) => string;
   /** The structure of a mark already in the list (another colour of it), null — none. */
   hookupOf?: (mark: string) => HookupWire | null;
@@ -417,6 +444,9 @@ function HookupEditor({ row, columns, gauges, onSaved, onError, onCancel, kindSe
   const [fields, setFields] = useState<Record<string, string>>(() => ownFields(row?.record ?? null));
   const [kind, setKind] = useState<CableKind>(row?.kind ?? "wire");
   const [busy, setBusy] = useState(false);
+  const [initial] = useState(() => JSON.stringify([original, ownFields(row?.record ?? null), row?.kind ?? "wire"]));
+  const dirty = JSON.stringify([wire, fields, kind]) !== initial;
+  useEffect(() => control?.setDirty(dirty), [control, dirty]);
   const sorted = useMemo(() => [...gauges].sort((a, b) => a.section_mm2 - b.section_mm2), [gauges]);
   const changedWire = !row?.hookup || (Object.keys(wire) as Array<keyof HookupPayload>).some((name) => wire[name].trim() !== original[name].trim());
 
@@ -513,6 +543,7 @@ function HookupEditor({ row, columns, gauges, onSaved, onError, onCancel, kindSe
       </label>)}</div>
     </details>}
     <div className="form-actions cable-actions">
+      {onRemove && <button type="button" className="link-button" disabled={busy} onClick={onRemove}>В архив…</button>}
       {row?.record && kindSelect(row, kind, setKind)}
       <button type="button" className="primary" disabled={busy || (kind === "wire" && (!wire.gauge_id || !wire.series.trim())) || (!row && !(fields[MARK] ?? "").trim())} onClick={() => void save()}>
         {row ? "Сохранить" : "Добавить провод"}

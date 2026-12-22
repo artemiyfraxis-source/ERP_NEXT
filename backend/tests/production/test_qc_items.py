@@ -277,7 +277,8 @@ def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_
     _as({"myops": "edit"}, name="Оператор")
     rework = client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={final['id']}").json()["items"]
     assert [item["reason"] for item in rework] == ["усадка ТУТ с пузырём"]
-    assert client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={uuid4()}").json() == {"items": []}
+    assert client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={uuid4()}").json() == {
+        "items": [], "box_rework": []}
     # Не участник задания нажать не может; мастер — может.
     refused = client.post(f"/api/production/my/serials/{serial_id}/rework-done")
     assert refused.status_code == 403 and "участник задания" in refused.json()["detail"]

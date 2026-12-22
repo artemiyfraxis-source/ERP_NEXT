@@ -141,9 +141,109 @@
 .qc-reject .qc-dispositions label { justify-content: flex-start; text-align: left; flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 
 
-/* «Мои задания»: доработка от ОТК в карточке финальной операции. */
-.pf-rework { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; }
-.pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+/* Доска, вкладка «Доработка» (шаг T3 22.12.2026): строка на брак коробки, действие — в ячейке своего счёта.
+   Таблица — по содержимому (как `.ship-lines-compact`): на 27" число и его действие рядом, остаток строки пуст. */
+.qcb-table.qcb-rework { width: fit-content; max-width: 100%; overflow-x: auto; }
+.qcb-table.qcb-rework table { width: max-content; max-width: 100%; }
+.qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 16px; }
+.qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
+.qcb-rework th.nw { white-space: nowrap; }
+.qcb-rework td.decision { white-space: normal; }
+.qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
+/* «2 шт [действие]»: число и единица — слева, на одном месте во всех строках, действие сразу за ними. */
+.qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
+.qcr-cell .qcr-n { flex: none; min-width: 40px; white-space: nowrap; }
+.qcr-cell button { flex: none; white-space: nowrap; }
+.qcb-rework td.decision .w { min-width: 66px; }
+.qcb-rework tr.quiet > td { color: var(--muted-foreground); }
+.qcb-rework .qcr-elsewhere { font-size: 12px; }
+@media (max-width: 640px) { .qcb-rework th:first-child, .qcb-rework td:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
+/* Окна доработки: список изделий с отметкой, скан, итог «сдаётся k из n». */
+.qcr-picks { border: 1px solid var(--border); border-radius: 8px; overflow: auto; }
+.qcr-picks table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.qcr-picks th { height: 30px; padding: 0 8px; text-align: left; font-size: 12px; font-weight: 600; color: var(--table-head-fg); background: var(--table-head); }
+.qcr-picks td { height: 32px; padding: 0 8px; border-top: 1px solid var(--sheet-line); }
+.qcr-picks th.num, .qcr-picks td.num { text-align: right; }
+.qcr-picks th.chk, .qcr-picks td.chk { width: 32px; }
+.qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
+.qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcr-picks input[type=checkbox] { width: auto; margin: 0; }
+/* Отметка изделий пальцем: нажимается вся строка, галочка — 24 px. */
+.qcr-tick th.chk, .qcr-tick td.chk { width: 44px; line-height: 0; }
+.qcr-tick input[type=checkbox] { width: 24px; height: 24px; min-height: 0; accent-color: var(--primary); cursor: pointer; }
+.qcr-tick td { height: 40px; }
+.qcr-tick tbody tr { cursor: pointer; touch-action: manipulation; }
+.qcr-tick tbody tr:hover > td { background: var(--sheet-selected); }
+.qcr-picks tbody tr.on > td { background: var(--sheet-dirty); }
+.qc-reject label.qcr-scan { flex-direction: row; align-items: center; gap: 8px; }
+.qcr-scan input { flex: 1; max-width: 420px; height: 32px; }
+.qcr-note { margin: 0; font-size: 13px; }
+.qcr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
+.qcr-foot .left { flex: 1 1 200px; min-width: 0; font-size: 13px; }   /* длинный итог переносится сам, кнопки остаются вместе справа */
+.qcr-what { margin: 0; font-size: 14px; }
+.qcr-what-sub, .qcr-fact { margin: 0; font-size: 13px; }
+.qcr-fact { color: var(--muted-foreground); }
+.qcr-fact b { color: var(--foreground); }
+.qcr-state { font-weight: 600; }
+.qcr-window > .manual-stock-head { gap: 8px 12px; }
+.qcr-window > .manual-stock-head .qc-window-head { margin-left: auto; text-align: right; }
+/* Телефон: в шапке окна название и «×» в первой строке, проект и коробка — под ними; строка коробки — карточка, её кнопка во всю ширину. */
+@media (max-width: 640px) {
+  .qcr-scan input { max-width: none; }
+  .qcr-foot .left { flex-basis: 100%; }
+  .qcr-window > .manual-stock-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .qcr-window > .manual-stock-head .qc-window-head { grid-row: 2; grid-column: 1 / -1; margin: 0; text-align: left; font-size: 14px; }
+  .qcr-boxes thead { display: none; }
+  .qcr-boxes table, .qcr-boxes tbody, .qcr-boxes tr { display: block; }
+  .qcr-boxes tr { padding: 8px; border-top: 1px solid var(--sheet-line); }
+  .qcr-boxes tr:first-child { border-top: 0; }
+  .qcr-picks.qcr-boxes td, .qcr-picks.qcr-boxes td.num, .qcr-picks.qcr-boxes td.act, .qcr-picks.qcr-boxes td.qcr-numbers { display: flex; justify-content: space-between; gap: 12px; width: auto; max-width: none; height: auto; padding: 4px 0;
+    border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .qcr-boxes td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); }
+  .qcr-boxes td.act button { flex: 1; min-height: 44px; }
+}
+/* Ноутбук и планшет: таблица «Доработка» помещается целиком, вместе с «Исправить…», — подпись кнопки в две строки. */
+@media (max-width: 1700px) {
+  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
+  /* Счёт со своим действием отступает от числа слева: «3» и «2 шт» рядом читались как «32 шт». */
+  .qcb-rework td:has(> .qcr-cell), .qcb-rework th:not(.num):nth-last-child(2), .qcb-rework th.num + th:not(.num), .qcb-rework th.num + th + th:not(.num):not(:last-child) { padding-left: 14px !important; }
+  .qcb-rework .qcr-cell { gap: 4px; }
+  .qcb-rework .qcr-cell .qcr-n { min-width: 32px; }
+  .qcb-rework .qcr-cell button { width: min-content; min-width: 68px; margin: 2px 0; padding: 1px 6px; line-height: 16px; white-space: normal; }
+}
+@media (max-width: 1100px) {
+  .qcb-rework .qcr-cell, .qcb-rework td.decision .in { gap: 4px; }
+  .qcb-rework td.decision .in { flex-direction: column; align-items: flex-start; padding: 4px 0; }
+}
+@media (pointer: coarse) { .qcr-picks td { height: 48px; } }
+
+/* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок.
+   Селекторы — без `:is()`: сборка дублирует его как `:-webkit-any()`, у того вес класса, и правила телефона ниже проигрывали. */
+.mo-rework { width: fit-content; min-width: 0; max-width: 100%; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.mo-rework > h2 { margin: 0; padding: 8px 12px; font-size: 16px; font-weight: 600; background: var(--warn-soft); border-bottom: 1px solid var(--warn-border); }
+.mo-rework > h2 b { white-space: nowrap; color: var(--tone-warn); font-variant-numeric: tabular-nums; }
+/* Итог и ошибка не растягивают блок — ширину задаёт таблица. */
+.mo-rework > .success-banner, .mo-rework > .error-banner { width: 0; min-width: 100%; margin: 0; border-radius: 0; }
+.mo-rework table { width: max-content; min-width: 100%; max-width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mo-rework th { padding: 6px 12px; font-size: 12px; font-weight: 500; text-align: left; color: var(--table-head-fg); background: var(--table-head); border-bottom: 1px solid var(--border); }
+.mo-rework td { height: 44px; padding: 4px 12px; white-space: normal; border-bottom: 1px solid var(--border); }
+.mo-rework tbody tr:last-child td { border-bottom: 0; }
+.mo-rework .rw-no { font-weight: 600; white-space: nowrap; }
+.mo-rework td.rw-why { max-width: 420px; overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .mo-rework th, .mo-rework td { padding-left: 8px; padding-right: 8px; } }
+@media (max-width: 760px) {
+  .mo-rework thead { display: none; }
+  .mo-rework table, .mo-rework tbody, .mo-rework tr, .mo-rework td { display: block; width: auto; }
+  .mo-rework tbody tr { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .mo-rework tbody tr:last-child { border-bottom: 0; }
+  .mo-rework { width: auto; }
+  .mo-rework td, .mo-rework td.rw-why { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: auto; max-width: none; height: auto; padding: 4px 0; border: 0; text-align: left; white-space: normal; }
+  .mo-rework td::before { content: attr(data-label); color: var(--muted-foreground); font-size: 13px; }
+  .mo-rework td.rw-none, .mo-rework td.rw-zero { display: none; }
+  .mo-rework .qcr-cell { flex: 1 1 100%; }
+  .mo-rework .qcr-cell button { flex: 1; min-height: 44px; }
+}
+@media (pointer: coarse) { .mo-rework button { min-height: 44px; } }
 
 /* Карточка задания: изделия плиткой, ВАЦ под задание, выбранное изделие. */
 .qc-task { display: flex; flex-direction: column; gap: 12px; }
@@ -421,6 +521,21 @@
 .qcwp-scan-note { margin: 0; padding: 6px 12px; font-size: 13px; }
 .qcwp-table { flex: 1; min-height: 0; overflow: auto; border: 0; border-radius: 0; }
 .qcwp-table table { width: 100%; }
+/* Коробки после доработки у КБ по изделиям — над таблицей изделий, той же таблицей коробок. */
+.qcwp-after { flex: none; max-height: 40%; overflow: auto; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+/* Изделия брака коробки: состояние — словами сервера («ждёт ОТК в коробке …»), длиннее обычной плашки. */
+.page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 400px minmax(0, 1fr); }
+.page-window .qcwp .qcwp-rework .qcp-table.qcwp-table .qcp-serials col.c-serial { width: 92px; }
+.page-window .qcwp .qcwp-rework .qcp-table.qcwp-table .qcp-serials col.c-state { width: auto; }
+.page-window .qcwp .qcwp-rework .qcp-serials td { padding-top: 4px; padding-bottom: 4px; }
+.qcwp-rework .qcp-serials td .qcb-tag { max-width: 100%; white-space: normal; border-radius: 8px; }
+.page-window .qcwp .qcwp-after col.c-box { width: auto; }
+.page-window .qcwp .qcwp-after col.c-qty { width: 44px; }
+.page-window .qcwp .qcwp-after col.c-time { width: 100px; }
+.qcwp-kb .c.full { display: block; color: var(--tone-warn); }
+.qcwp-gap { display: block; margin-top: 2px; font-size: 12px; white-space: normal; color: var(--tone-warn); }
+.qcwp-after h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; background: var(--warn-soft); }
+.qcwp-after tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
 .qcwp-table tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
 .qcwp-table tr[aria-selected="true"] > td:first-child { box-shadow: inset 3px 0 var(--primary); }
 .qcwp .qcp-table col.c-serial { width: 172px; }
@@ -474,13 +589,25 @@
 .qcw-embedded .qcw-points th:first-child, .qcw-embedded .qcw-points td:first-child { width: 132px; padding-left: 12px; }
 .qcw-embedded .qcw-points th:last-child, .qcw-embedded .qcw-points td:last-child { width: 96px; }
 
+@media (min-width: 1920px) {
+  .page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 640px minmax(0, 1fr); }
+}
 @media (max-width: 1180px) {
+  .page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 340px minmax(0, 1fr); }
   .qcwp-grid { grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto minmax(0, 1fr); }
   .qcwp-kbs { grid-column: 1 / -1; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .qcwp-kb { flex: 0 0 auto; width: 240px; }
   .qcwp .c-opt { display: none; }
   /* Скан уже — «Загрузить замеры…» и «Принять партию · N шт» помещаются в одну строку на 1024. */
   .qcwp-scan input { width: 120px; }
+}
+/* Телефон: таблица КБ и выбранное — друг под другом (рядом правая часть 420 px не оставляла таблице места). */
+@media (max-width: 760px) {
+  .page-window .panel.qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, max-content); overflow: auto; }
+  .page-window .qcwp .qcwp-split, .page-window .qcwp .qcwp-split.qcwp-rework { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, max-content); }
+  .qcwp-list .qcwp-table { flex: none; max-height: 45dvh; }
+  .qcwp-after { max-height: none; }
+  .qcwp-pane { overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (pointer: coarse) {
   .qcwp-kb, .qcwp-scan input, .qci-pane-foot button, .qcwp-bar button { min-height: 44px; }
