@@ -17,7 +17,7 @@ import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -498,6 +498,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
   const [notice, setNotice] = useState("");
   const [menuError, setMenuError] = useState("");
   const [stopping, setStopping] = useState(false);
+  // Сколько раз начинали фазу проверки: на кабелях теперь её мера — выбранное изделие с экрана снимается.
+  const [checkSteps, setCheckSteps] = useState(0);
   const screens = useActiveScreens(state?.session?.status === "open" && state.session.owned !== false && canEdit);
   const stateRequest = useRef<Promise<VnaBenchState> | null>(null);
   const operationPending = useRef(false);
@@ -654,9 +656,9 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
       loadError={loadError}
-      openChecks={session && canAct ? () => setPanel("checks") : undefined}
+      openChecks={session && canAct ? () => setPanel("checks") : undefined} checkSteps={checkSteps}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
-      visible header={(strip, chosen) => <>
+      visible header={(strip, chosen, restoreLinks) => <>
     {head}
     {strip}
     {menuError && <div className="error-banner" role="alert">{menuError}</div>}
@@ -702,7 +704,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
           ? "Снимаем блокировку…" : "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)"}</button>}
     </div>}
     {session && <BenchFailure session={session} chosen={chosen} canRecover={canRecover} busy={Boolean(busy)} busyKey={busy} onStop={abortCommand}
-      onRetry={(said) => void act("retry", () => vnaBenchApi.retry(session.id, session.version, said))}
+      onRetry={(said) => void act("retry", () => vnaBenchApi.retry(session.id, session.version, said))} onRestoreLinks={restoreLinks}
       onReleaseUnrestored={canEdit && session.can_release_unrestored ? releaseUnrestored : null} />}
     {session?.screen_note && <p className="machine-muted">{session.screen_note}</p>}
     </>} />
@@ -712,7 +714,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
         <p className="machine-muted">{CHECKS_WHAT}</p>
-        <ChecksPanel state={state} session={session} canEdit={canAct} busy={Boolean(busy)} act={act} />
+        <ChecksPanel state={state} session={session} canEdit={canAct} busy={Boolean(busy)}
+          act={(key, operation) => { setCheckSteps((steps) => steps + 1); return act(key, operation); }} />
       </div>
     </PageWindow>}
     {panel === "screens" && session && <PageWindow label="Экраны ВАЦ" close={closePanel} size="table">
@@ -920,12 +923,13 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
 
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
-  openChecks, abort, abortBusy = false }: {
+  openChecks, checkSteps = 0, abort, abortBusy = false }: {
   linkedNumber?: string; state: VnaBenchState; visible: boolean; loadError?: string;
-  /** Шапка над рабочим местом: полоса состояния и что выбрано на экране — полоса неудачи сверяет с потерянным. */
-  header: (strip: ReactNode, chosen: BenchChosen) => ReactNode;
+  /** Шапка над рабочим местом: полоса состояния и что выбрано на экране — полоса неудачи сверяет с потерянным и может вернуть его
+   *  переходы на схему. */
+  header: (strip: ReactNode, chosen: BenchChosen, restoreLinks: () => void) => ReactNode;
   /** «Пора проверить ВАЦ — проверить» в строке состояния. */
-  openChecks?: () => void;
+  openChecks?: () => void; checkSteps?: number;
   /** «Прервать» идущий замер — в строке действия (VNA-T1b), без второй серой полосы; abortBusy — идёт другое действие окна. */
   abort?: () => void; abortBusy?: boolean;
   freshReadings: boolean;
@@ -936,8 +940,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 }) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
-  // Страницу открыли заново на неудачном шаге — на экране потерянное, с его переходами.
-  const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.failure?.target ?? session?.items.at(-1)?.target ?? null);
+  // Страницу открыли заново: на неудачном шаге на экране потерянное, с его переходами; на фазе проверки на кабелях её мера.
+  const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.failure?.target
+    ?? (session?.failure?.check_id || openCheck(session)?.status === "running" ? null : session?.items.at(-1)?.target ?? null));
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
@@ -970,6 +975,16 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  // Переходы, которые человек сам поставил на схеме, — по изделиям: повторный скан того же номера их не меняет.
+  const ownLinks = useRef(new Map<string, VnaBenchTarget>());
+  const show = (next: VnaBenchTarget) => { setTarget(next); return loadPlan(next); };
+  /** «Вернуть переходы потерянного шага». */
+  function restoreLinks() {
+    const lost = session?.failure?.target;
+    if (!lost || !target) return;
+    ownLinks.current.delete(benchTargetKey(lost));
+    void show(withLinks(target, lost));
+  }
   // Только последний запрос плана: ответ на устаревший (сменили оснастку, объект, сеанс) отбрасывается.
   const planRequest = useRef(0);
   const sessionId = session?.id ?? null;
@@ -1010,6 +1025,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   async function pick(next: VnaBenchTarget | null, autoOpen = false) {
     setFmaxText(""); setFmaxError("");
+    // Скан и список знают только номер. Вернулись к потерянному — с переходами, которые человек поставил для него на схеме, а не
+    // ставил — с теми, через которые его снимали: «Повторить» поправит развёртку их файлами.
+    const lost = session?.failure?.target;
+    if (next && lost && !linksNamed(next) && sameObject(numbered(next), lost)) next = withLinks(next, ownLinks.current.get(benchTargetKey(lost)) ?? lost);
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
     if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); return; }
@@ -1020,6 +1039,15 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   useEffect(() => { if (target) void loadPlan(target); }, [sessionId]);
+  useEffect(() => { if (checkSteps) void pick(null); }, [checkSteps]);
+  // Развёртка потерялась, а на экране её изделие без переходов: страницу открыли, пока она шла, и список замеров их не назвал.
+  const lostStep = session?.failure?.target ? `${session.id}:${session.version}` : "";
+  useEffect(() => {
+    const lost = session?.failure?.target;
+    if (!lost || !target || linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
+    void show(withLinks(target, lost));
+  }, [lostStep]);
+  useEffect(() => ownLinks.current.clear(), [sessionId]);
   const instrumentSelected = target?.kind === "instrument";
   useEffect(() => {
     if (!instrumentSelected || fixtures !== null) return;
@@ -1068,8 +1096,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
       if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
     }
-    setTarget(next);
-    void loadPlan(next);
+    if (change.left !== undefined || change.right !== undefined) ownLinks.current.set(benchTargetKey(next), next);
+    void show(next);
   }
 
   /** «заменить ▾» в цепочке СИ: переход этой стороны — выбранный оператором (подбор с этой стороны снимается). */
@@ -1120,8 +1148,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const next = { ...target };
     delete next.chain_confirmed;
     if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
-    setTarget(next);
-    void loadPlan(next);
+    ownLinks.current.set(benchTargetKey(next), next);
+    void show(next);
   }
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
   const inProgress = item !== null && !itemDone(item);
@@ -1541,8 +1569,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <h3>Замена {link.number}: подходят по разъёмам</h3>
       <ReplaceTable items={link.replace!.items} label={link.replace!.label} />
     </section>) : null;
-  const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null };
-  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen)}
+  const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null,
+    checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null,
+    // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
+    planning: Boolean(sessionId && target && !kitMode && !plan && !error) };
+  return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen, restoreLinks)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}
     {candidates && candidates.length === 0 && (missing
