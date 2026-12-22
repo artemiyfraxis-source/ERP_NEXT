@@ -521,6 +521,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.setup_configured": "Наладка станка настроена",
   "production.vna_bench_closed_unrestored": "Стенд КСВН закрыт без восстановления",
   "production.vna_bench_closed_without_vna": "Стенд КСВН закрыт без анализатора",
+  "production.vna_bench_matings_not_counted": "Сочленения на стенде КСВН не посчитаны — внесите вручную",
   "production.vna_bench_restore_waived": "Восстановление стенда КСВН не требуется",
   "production.vna_bench_session_stopped_by_admin": "Сеанс стенда КСВН остановлен администратором",
   "production.vna_screen_activated": "Экран КСВН включён",

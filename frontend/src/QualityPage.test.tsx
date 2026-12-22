@@ -108,7 +108,7 @@ const richPlan: QcPlan = {
   missing_instruments: [{ tool: "Тестер цепей", purpose: "Прозвонка" }],
   vswr: { mode: "all", every: null, total: 20, measured: 12, failed: 1, max_vswr: 1.42, norm_vswr_max: 1.35, band_mhz: [1000, 3000],
     norm_status: "ok", norm_reason: "", units: [
-      { position: 1, serial_number: "ПЗ-0001-0001", verdict: "pass", verdict_name: "Годно", max_vswr: 1.2, instrument_id: "vna" },
+      { position: 1, serial_number: "ПЗ-0001-0001", verdict: "pass", verdict_name: "Годно", max_vswr: 1.2, instrument_id: "vna", passport_available: true },
       { position: 5, serial_number: "ПЗ-0001-0005", verdict: "fail", verdict_name: "Не годно", max_vswr: 1.42, instrument_id: "vna" },
     ] },
   defects: [
@@ -253,6 +253,25 @@ it("returns a handed box to its fitter from the OTK window with a reason", async
   expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
+// Коробка после доработки брака коробки (шаг T2): «вернуть» её сервер не даст — на том же месте «Отменить сдачу после
+// доработки» с причиной, по версии коробки; изделия снова «На доработке».
+it("offers to cancel the hand-in of a rework box where a handed box is returned", async () => {
+  let cancelled: { path: string; body: unknown } | null = null;
+  qualityFetch({ boxes: [{ ...handed("000003-4", 3, assembly), rework_of: ["Б-0047"] }] }, (path, body) => {
+    if (path.endsWith("/cancel")) { cancelled = { path, body }; return json({ inspection_id: "r47", box_id: "b", serial_ids: [], pieces: 1, version: "v2" }); }
+    return null;
+  });
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  expect(within(dialog).queryByRole("button", { name: "Вернуть монтажнику…" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить сдачу после доработки…" }));
+  fireEvent.change(within(dialog).getByLabelText("Причина возврата 000003-4"), { target: { value: " Сдал не те штуки " } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить сдачу после доработки" }));
+  await waitFor(() => expect(cancelled).toEqual({
+    path: "/api/production/qc/rework-boxes/74000000-0000-0000-0000-000000000103/cancel", body: { version: 1, reason: "Сдал не те штуки" },
+  }));
+});
+
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
   qualityFetch({ boxes: [box("000003-4", 3, assembly)], instruments: [micrometer, vna], plan: richPlan });
   render(<QualityPage principal={admin} />);
@@ -272,7 +291,7 @@ it("shows what to check from the ETK with the methodology, the VSWR status and p
   expect(within(dialog).getByLabelText("Брак ОТК 000003-4")).toHaveValue(0);
   expect(within(dialog).getByRole("group", { name: "Решение ОТК" }).compareDocumentPosition(dims) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(dialog).getByText("померено 12 из 20 · брак 1 · макс. КСВН 1,42 при норме ≤ 1,35")).toHaveClass("tone-danger");
-  expect(within(dialog).getByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
+  expect(await within(dialog).findByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
   expect(within(dialog).getByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toBeInTheDocument();
   expect(within(dialog).getByText(/Нет действующего СИ в реестре: тестер цепей \(прозвонка\)/)).toBeInTheDocument();
   // Годные не подставлены: контролёр вводит оба числа.
@@ -617,4 +636,20 @@ it("opens the passports tab by click and from the address, and keeps it in the a
   render(<QualityPage principal={qc} />);
   expect(await screen.findByText(/Паспортов пока нет/)).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Паспорта" })).toHaveAttribute("aria-selected", "true");
+});
+
+// Владелец: нет паспорта без годного действующего замера. Изделия 1 и 2 мерили до доработки и сдали снова в коробку R,
+// 3 мерено заново, но ОТК ещё не приняло, 4 принято — паспорт только у него.
+it("offers passports only where the server issues them: not on a measurement made before the rework, not before acceptance", async () => {
+  const unit = (position: number, extra: object = {}) => ({ position, serial_number: `ПЗ-1-${position}`, verdict: "pass" as const, verdict_name: "Годно", max_vswr: 1.2, instrument_id: "vna", ...extra });
+  const gap = "нужен новый замер после доработки";
+  const requested = qualityFetch({ boxes: [{ ...handed("000003-4", 3, assembly), rework_of: ["Б-0047"] }], instruments: [vna],
+    plan: { ...richPlan, vswr: { ...richPlan.vswr!, total: 2, measured: 0, failed: 0, max_vswr: null, units: [unit(1, { vswr_gap: gap, passport_available: false }), unit(2, { vswr_gap: gap, passport_available: true }),
+      unit(3, { passport_available: false }), unit(4, { passport_available: true }), unit(5)] } } });   // 5 — ответ без ключа
+  render(<QualityPage principal={admin} />);
+  const dialog = await openBox("000003-4");
+  expect(await within(dialog).findByRole("button", { name: "№ 4" })).toBeInTheDocument();
+  expect(within(dialog).getByText(/померено 0 из 2/)).toBeInTheDocument();
+  for (const name of ["№ 1", "№ 2", "№ 3", "№ 5"]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
+  expect(requested.some((path) => path.includes("/qc/tasks/"))).toBe(false);   // хватает ответа плана
 });
