@@ -13,6 +13,7 @@
 | Довыдача и вопрос перед закрытием | — | [1366](mockups/extra-1366.png) | [1366](after/extra-1366.png) · [вопрос](after/extra-dirty-1366.png) |
 | Выдать набранное, выдать на N шт (K10) | — | [1366](mockups/portion-1366.png) | [набранное](after/issue-picked-1366.png) · [N шт](after/portion-1366.png) · [ошибка](after/portion-error-1366.png) |
 | Новая заявка (K7) | — | [1366](mockups/create-1366.png) · [2560](mockups/create-2560.png) | [1366](after/create-filled-1366.png) · [2560](after/create-filled-2560.png) · [390](after/create-filled-390.png) |
+| После ревью: ждём ответа склада, вписано без «Добавить», скан при открытом вопросе | — | — | [ищем на складе](after/searching-1366.png) · [вписано](after/create-typed-1366.png) · [скан не принят](after/scan-lost-1366.png) |
 | Таблица (K8) | [было](before/table-1366.png) | [1366](mockups/table-1366.png) | [1366](after/table-1366.png) · [2560](after/table-2560.png) · [по проектам](after/table-project-1366.png) |
 | Доска (K9) | [было](before/board-1366.png) | [1366](mockups/board-1366.png) | [1366](after/board-1366.png) · [2560](after/board-2560.png) · [1024](after/board-1024.png) · [390](after/board-390.png) |
 | Сбой, пусто, ссылка на удалённую заявку | — | [1366](mockups/error-1366.png) | [сбой](after/error-1366.png) · [пусто](after/empty-1366.png) · [нет заявки](after/link-gone-1366.png) · [сбой в наборе](after/found-error-1366.png) |

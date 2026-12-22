@@ -462,3 +462,6 @@
   .fb-create-stock { max-height: 50vh; }
   .page-window .lot-picker { overflow-x: auto; }
 }
+/* Главная кнопка строки КБ — одной ширины, что бы на ней ни стояло: ответ склада не двигает «⋯» под рукой. */
+.line-take > button.small:first-child { min-width: 152px; }
+.fb-typed { margin: 0; padding-left: 18px; line-height: 1.5; font-variant-numeric: tabular-nums; }

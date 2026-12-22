@@ -172,6 +172,30 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
   };
   const [asking, setAsking] = useState(false);
   const leave = () => { if (dirty) setAsking(true); else close(); };
+  /* Вопрос открыт, а кладовщик сканирует дальше: сканер печатает код и Enter, и Enter нажимал «Остаться» — вопрос закрывался,
+     коробка нигде не отмечалась. Набранное и Enter следом — скан: кнопку не нажимает, вопрос стоит и говорит об этом. */
+  const [scanLost, setScanLost] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    setScanLost(false);
+    let typed = 0; let last = 0;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+      const now = Date.now();
+      if (now - last > 1000) typed = 0;
+      if (event.key.length === 1) {
+        if (event.key === " " && !typed) return;  // пробел на кнопке — нажатие человека
+        typed += 1; last = now;
+        event.preventDefault();
+      } else if ((event.key === "Enter" || event.key === "Tab") && typed) {
+        typed = 0;
+        event.preventDefault(); event.stopPropagation();
+        setScanLost(true);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);  // раньше ловушки Tab окон (они на document)
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [asking]);
   const closeRef = useRef(leave);
   closeRef.current = leave;
   useEffect(() => {
@@ -206,6 +230,7 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
         {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">
           <h2>Закрыть без сохранения?</h2>
           <p>Введённое пропадёт.</p>
+          {scanLost && <p className="warning-inline" role="alert">Скан не принят — закройте вопрос и отсканируйте ещё раз.</p>}
           <div className="form-actions">
             <button type="button" className="secondary danger" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
             <button type="button" className="primary" data-stay="" onClick={() => setAsking(false)}>Остаться</button>

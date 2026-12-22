@@ -25,16 +25,20 @@ const kit = (id: string, project: string, kb: string, status: string, lines: Ful
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
 let down = false;
+let lots: unknown[] = [];
+/** Ответ «найдено» ждёт этого обещания. */
+let foundGate: Promise<void> | null = null;
 function serve(requests: FulfillmentRequest[], found: Partial<FulfillmentFound> = {}) {
-  posts.length = 0; down = false;
+  posts.length = 0; down = false; lots = []; foundGate = null;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { posts.push({ path, body: JSON.parse(String(init.body)) }); return json({ request: requests[0], requests: [], message: "Готово" }); }
     if (down) throw new TypeError("Failed to fetch");
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
-    if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path === "/api/issues/lots") return json({ lots });
     if (path.startsWith("/api/issues/found?")) return json({ projects: {} });
+    if (path.endsWith("/found") && foundGate) await foundGate;
     if (path.endsWith("/found")) return json({ project: "", positions: [], items: [], counts: {}, ...found });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -173,6 +177,34 @@ it("a line's main action follows what the stock holds; «нет на склад�
   expect((await screen.findAllByRole("menuitem")).map((entry) => entry.textContent)).toEqual(["Выбрать ГРН…", "Есть, не заведено…", "Исправить единицу позиции…"]);
 });
 
+it.each([["окно заявки", { project: "", purpose: "728К.1 / КБ1" }], ["вкладка КБ проекта", {}]])("%s: until the stock answers for THIS version the main key is off — a press can never land on «Нет на складе» that takes its place", async (_name, extra) => {
+  const absent: Partial<FulfillmentFound> = { positions: [{ line_id: "z", request_id: "1", kb: "КБ1", article: "", name: "", unit: "шт", need: "4", group: "absent", lots: [] }] };
+  const requests = [kit("1", "728К.1", "КБ1", "Новая", [line("z")], extra)];
+  serve(requests, absent);
+  let answer = () => {};
+  const hold = () => { foundGate = new Promise((resolve) => { answer = resolve; }); };
+  hold();
+  open("/?section=kitting&request=1");
+  const dialog = await screen.findByRole("dialog");
+  const key = async (name: string) => within(dialog).findByRole("button", { name });
+  expect(await key("ищем на складе…")).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Ещё действия: Деталь z" })).toBeDisabled();
+  expect(within(dialog).queryByRole("button", { name: "Нет на складе" })).not.toBeInTheDocument();
+  answer();
+  const mark = await key("Нет на складе");
+  expect(mark).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: "Ещё действия: Деталь z" })).toBeEnabled();
+  // Действие подняло версию заявки: снова ждём ответа, прежний не в счёт.
+  hold();
+  requests[0] = { ...requests[0], version: 4 };
+  fireEvent.click(mark);
+  expect(await key("ищем на складе…")).toBeDisabled();
+  expect(within(dialog).queryByRole("button", { name: "Нет на складе" })).not.toBeInTheDocument();
+  answer();
+  expect(await key("Нет на складе")).toBeEnabled();
+  expect(posts).toHaveLength(1);
+});
+
 // ---- таблица --------------------------------------------------------------------------------------------------------------
 
 it("the table: nearest deadline first, closed last; the next step in the row; the project is not repeated in «Назначение»", async () => {
@@ -275,4 +307,71 @@ it("«Новая заявка», «Довыдать» and a scanned box ask befo
   escape(pick);
   await stay();
   expect(within(pick).getByText(/· скан$/)).toBeInTheDocument();
+});
+
+// ---- «Новая заявка»: вписанное, но не добавленное -------------------------------------------------------------------------
+
+const stockLot = (id: string, warehouse: string, name: string, available: string) => ({ id, warehouse, grn: `PPM.26.00000${id}`, package: "", article: "", name, unit: "м", storage_location: `1F${id}`, available });
+async function openCreate() {
+  serve([]);
+  lots = [stockLot("1", "ЦАР", "Провод", "100"), stockLot("2", "ЦАР", "Кабель", "50"), stockLot("3", "ЖУК", "Провод", "30")];
+  open("/?section=kitting");
+  await waitFor(() => expect(screen.queryByText("Загружаю…")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "+ Заявка" }));
+  const form = await screen.findByRole("form", { name: "Новая заявка на комплектацию" });
+  const type = (label: string, value: string) => fireEvent.change(within(form).getByLabelText(label), { target: { value } });
+  type("Назначение", "48К.13"); type("Дедлайн", "2026-12-20");
+  type("Сколько: Кабель", "5");
+  fireEvent.click(within(form).getByRole("button", { name: "Добавить: Кабель" }));
+  type("Сколько: Провод", "12,5");
+  type("Склад", "ЖУК");
+  expect(within(form).getByLabelText("Сколько: Провод")).toHaveValue("");  // число осталось на своём складе
+  type("Сколько: Провод", "40");
+  return form;
+}
+const lines = () => (posts[0].body.lines as Array<{ name: string; requirement: string; lot_id?: string }>).map((item) => [item.name, item.requirement, item.lot_id]);
+
+it("«Новая заявка» asks before it leaves typed quantities out: «Добавить все» takes them from their own warehouses and creates nothing yet", async () => {
+  const form = await openCreate();
+  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку (1 поз.)" }));
+  const asked = await screen.findByRole("dialog", { name: "Вписано, но не добавлено" });
+  expect(asked).toHaveTextContent("Вписано, но не добавлено: 2 строки");
+  expect(within(asked).getAllByRole("listitem").map((entry) => entry.textContent)).toEqual(["Провод — 12,5 м · ЦАР", "Провод — 40 м · ЖУК"]);
+  expect(posts).toEqual([]);
+  fireEvent.click(within(asked).getByRole("button", { name: "Добавить все" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Вписано, но не добавлено" })).not.toBeInTheDocument());
+  expect(posts).toEqual([]);
+  expect(within(form).getByLabelText("Сколько: Провод")).toHaveValue("");
+  fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку (2 поз.)" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(lines()).toEqual([["Кабель", "5", "2"], ["Провод", "12.5", "1"], ["Провод", "30", "3"], ["Провод", "10", undefined]]);
+});
+
+it("«Создать без них» creates only what was added; «Отмена» goes back with the numbers in place; not a number is named", async () => {
+  const form = await openCreate();
+  fireEvent.change(within(form).getByLabelText("Сколько: Провод"), { target: { value: "много" } });
+  const submit = () => fireEvent.click(within(form).getByRole("button", { name: "Оформить заявку (1 поз.)" }));
+  submit();
+  let asked = await screen.findByRole("dialog", { name: "Вписано, но не добавлено" });
+  expect(asked).toHaveTextContent("Провод — «много» — не количество · ЖУК");
+  fireEvent.click(within(asked).getByRole("button", { name: "Отмена" }));
+  expect(within(form).getByLabelText("Сколько: Провод")).toHaveValue("много");
+  submit();
+  asked = await screen.findByRole("dialog", { name: "Вписано, но не добавлено" });
+  fireEvent.click(within(asked).getByRole("button", { name: "Создать без них" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(lines()).toEqual([["Кабель", "5", "2"]]);
+});
+
+it("«Заявка по расчёту»: Enter picks only from the link field, not from «Назначение» or «Дедлайн»", async () => {
+  serve([]);
+  open("/?section=kitting");
+  fireEvent.click(await screen.findByRole("button", { name: "Заявка по расчёту" }));
+  const url = screen.getByLabelText("Ссылка на расчёт");
+  fireEvent.change(url, { target: { value: "https://docs.google.com/spreadsheets/d/X/edit" } });
+  expect(url.closest("form")).toBeNull();  // неявной отправки формы по Enter нет ни из одного поля
+  for (const label of ["Назначение по расчёту", "Дедлайн по расчёту"]) fireEvent.keyDown(screen.getByLabelText(label), { key: "Enter" });
+  expect(posts).toEqual([]);
+  fireEvent.keyDown(url, { key: "Enter" });
+  await waitFor(() => expect(posts.map((post) => post.path)).toEqual(["/api/issues/calc-preview"]));
 });
