@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { restoreCoaxFromConfig } from "./genBuildState";
-import { comparableConfig, formConfig, restoreCheck, restoreDistance, restoreNote, stateFromConfig } from "./genConfigRestore";
+import { comparableConfig, formConfig, restoreCheck, restoreDistance, restoreLosses, restoreNote, stateFromConfig } from "./genConfigRestore";
 import { pinoutRecord } from "./pinoutCheck";
 import { autoConfig } from "./tcGenBatch";
 import {
@@ -128,6 +128,24 @@ describe("strips", () => {
     expect([bare.rotor, ...bare.endpoints.map((ep) => ep.otp)]).toEqual([false, false, true]);
   });
 
+  it("two cables of one connector stripped to different lengths: each keeps its own", () => {
+    const D = data([CABLE, part("cab2", "Кабель", "LiYCY 3x0,5"), XT, XT9]);
+    const S = form(D, "inter", [{ compId: "cab", length: 300, jacket: "25" }, { compId: "cab2", length: 300 }], [{ side: "A", connId: "xt" }, { side: "B", connId: "xt9", jacket: "12" }]);
+    const config = issued(D, S);
+    expect(ops(config).filter((item) => item.type === "cutWireStrip").map((item) => item.strip)).toEqual([{ a: true, lenA: "25", b: true, lenB: "12" }, { a: true, lenA: "20", b: true, lenB: "12" }]);
+    const { S: back } = sameCard(D, config);
+    expect([back.wires.map((w) => w.jacket || ""), back.endpoints.map((ep) => ep.jacket || "")]).toEqual([["25", ""], ["", "12"]]);
+  });
+
+  it("a folded core: stripped by the cut to its own length, or to the terminal's when it came stripped (OTP)", () => {
+    const two = [{ compId: "red", length: 200 }, { compId: "black", length: 200 }];
+    const S = (otp: boolean) => form(TWO, "complex", two, [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "plug", termId: "sock", wireIdxs: [0] }, { side: "B", connId: "plug", termId: "sock", wireIdxs: [1], fold: true, otp }]);
+    for (const otp of [false, true]) {
+      const { S: back } = sameCard(TWO, issued(TWO, S(otp)));
+      expect(back.endpoints.map((ep) => [!!ep.fold, ep.otp])).toEqual([[false, false], [false, false], [true, otp]]);
+    }
+  });
+
   it("a cable the card ran as one wire: the cores come from the reference, and what follows is named", () => {
     const wire = part("c4", "Провод", "CU-4G"), D = data([wire, XT, XT9]);
     const config = issued(D, form(D, "inter", [{ compId: "c4", length: 180 }], [{ side: "A", connId: "xt" }, { side: "B", connId: "xt9" }]));
@@ -250,6 +268,21 @@ describe("tubes, sleeves, splices, marks", () => {
     }
   });
 
+  it("jacket tubes on some of the cables: the only set that makes up their number is no question, several are", () => {
+    const D = data([CABLE, HUB, PLUG, PIN, SOCKET, TUBE]);
+    const S = (qty: number) => form(D, "complex", [{ compId: "cab", length: 300 }, { compId: "cab", length: 200, qty, jacketShrink: { A: true, B: false, mat: "", len: "" } }], [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "plug", termId: "sock" }]);
+    expect(sameCard(D, issued(D, S(2))).S.wires.map((w) => !!w.jacketShrink?.A)).toEqual([false, true]);
+    expect(open(D, issued(D, S(1))).lost).toEqual(["трубка на срезе оболочки А: 1 из 2 — у каких кабелей, в сборке не записано"]);
+  });
+
+  it("pieces of one tube for the jackets and for the cups: a connector's cups are one length, so there is only one way", () => {
+    const D = data([CABLE, HUB, PIN, XT, TUBE]);
+    const S = form(D, "complex", [{ compId: "cab", length: 300, jacketShrink: { A: true, B: true, mat: "", len: "" } }], [{ side: "A", connId: "hub", termId: "pin" }, { side: "B", connId: "xt", tutLen: "8" }]);
+    const config = issued(D, S);
+    expect((op(config, "cutTubes").tutParts as Row[]).map((x) => [x.art, x.count, x.len])).toEqual([["ТУТ 3/1,5мм", 2, "25"], ["ТУТ 3/1,5мм", 4, "8"]]);
+    expect(sameCard(D, config).S.endpoints[1].tutLen).toBe("8");
+  });
+
   it("cup tubes: a length that fits only one connector goes to it; equal counts of different lengths are named", () => {
     const D = data([RED, BLACK, XT, XT9, TUBE]);
     const S = (count: number, a: string, b: string) => form(D, "complex", [{ compId: "red", length: 100 }, { compId: "black", length: 100 }, { compId: "red", length: 150 }].slice(0, count),
@@ -315,6 +348,15 @@ describe("tubes, sleeves, splices, marks", () => {
     expect(worn(sameCard(D, { ...config, ops: ops(config).filter((item) => item.type !== "insHousing") }).again)).toBe(1);
   });
 
+  it("a split hood and the side of the branches the technologist chose (rules 7)", () => {
+    const D = data([RED, BLACK, part("db", "Соед", "DB-9F"), HUB, PLUG, PIN, SOCKET, TUBE, part("net", "Др", "Оплётка ОП-3")]);
+    const wrap = { enabled: true, slots: initState(D).wrap.slots.map((slot, i) => (i ? { ...slot, mat: "" } : { mat: "net", kind: "braid" as const, len: "120" })) };
+    const S = { ...form(D, "complex", [{ compId: "red", length: 300 }, { compId: "black", length: 300 }], [{ side: "A", connId: "db", tutLen: "8" }, { side: "B", connId: "plug", termId: "sock" }], { wrap }), genRules: 7, endLetters: "АБ" as const, branchSide: "B" as const };
+    const config = issued(D, S);
+    expect([op(config, "solderConnA1").hoodSplit, op(config, "braidB1")?.wrapLen]).toEqual([true, "120"]);
+    expect(sameCard(D, config).S.branchSide).toBe("B");
+  });
+
   const MARKED = data([RED, XT, XT9, TUBE]);
   const marked = (D: GenData) => form(D, "complex", [{ compId: "red", length: 300 }], [{ side: "A", connId: "xt", tutLen: "8" }, { side: "B", connId: "xt9", tutLen: "8" }],
     { mark: true, markRows: Array.from({ length: 10 }, (_, i) => newMarkRow({ target: "", text: `М${i + 1}`, material: MARK_KIND_TP80E, place: "free", where: `место ${i + 1}`, qty: "1" })) });
@@ -364,6 +406,19 @@ describe("what is not a loss", () => {
     expect(open(D, old).lost).toEqual([]);
   });
 
+  it("every field of the operations and of the build has its Russian name", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const rich = data([RED, CABLE, part("db", "Соед", "DB-9F"), XT, HUB, PIN, TUBE, WIDE]);
+    const S = { ...form(rich, "complex", [{ compId: "red", length: 300 }], [{ side: "A", connId: "db", tutLen: "8" }, { side: "B", connId: "hub", termId: "pin" }]), genRules: 7, endLetters: "АБ" as const };
+    for (const saved of [config, issued(rich, S)]) {
+      const lines = restoreLosses({ ops: ops(saved).map((item) => ({ opKey: item.opKey })) }, comparableConfig(saved));
+      expect(lines.length).toBeGreaterThan(ops(saved).length);
+      expect(lines.join(" ")).not.toContain("прочие параметры");
+    }
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("another order of keys: the database keeps its own", () => {
     const shuffled = (value: unknown): unknown => (Array.isArray(value) ? value.map(shuffled)
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, shuffled(item)])) : value);
@@ -376,6 +431,50 @@ describe("what is not a loss", () => {
     expect(restoreDistance(D, first.S, config)).toBe(0);
     expect(comparableConfig(first.again)).toEqual(comparableConfig(without(config, "pinout")));
     expect(restoreNote(first.lost).warn).toBe(false);
+  });
+});
+
+/*
+ * Круговая проверка на случайных формах (повторяемых: генератор чисел свой). Форма → сборка → форма: та же карта, а в «не восстановлено» — только
+ * то, чего сборка и правда не хранит. Новое поле генератора, которое восстановление не читает, роняет эту проверку.
+ */
+describe("any form comes back from its own card", () => {
+  const KIT = data([RED, BLACK, CABLE, part("cab2", "Кабель", "LiYCY 3x0,5"), HUB, PLUG, PIN, SOCKET, XT, XT9, part("db", "Соед", "DB-9F"), LUG, TUBE, WIDE, GLUE, part("net", "Др", "Оплётка ОП-3"), part("seal", "Др", "Герметик Г-1")]);
+  const UNKNOWN = [/^откуда зачистка .* в БД\.ТЕР у /, /^трубка на срезе оболочки .* в сборке не записано$/, /^ТУТ на чашки концов .* в сборке не записано/, /^отрезки трубок .* по сборке не различить/,
+    /^зачистка конца .* в сборке не записано$/, /^провода .* в сборке не записано/];
+  function randomForm(seed: number): GenState {
+    let n = seed;
+    const rnd = () => { n = (n + 0x6d2b79f5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)], chance = (p: number) => rnd() < p;
+    const tab = pick(["inter", "complex", "complex"] as const), cable = chance(0.35), count = 1 + Math.floor(rnd() * (cable ? 2 : 4));
+    const list = Array.from({ length: count }, () => ({ compId: pick(cable ? ["cab", "cab2"] : ["red", "black"]), length: pick([100, 150, 300]), qty: chance(0.15) ? 2 : 1,
+      ...(cable && chance(0.3) ? { jacket: "25" } : {}), ...(cable && chance(0.4) ? { jacketShrink: { A: chance(0.6), B: chance(0.6), mat: pick(["", "wide"]), len: pick(["", "30"]) } } : {}) }));
+    const soldered = (): Partial<Endpoint> => ({ connId: pick(["xt", "xt9", "db"]), tutLen: pick(["", "8", "12"]), tutOff: chance(0.2), solderStrip: pick(["", "6"]) });
+    const crimped = (): Partial<Endpoint> => ({ connId: pick(["hub", "plug"]), termId: pick(["pin", "sock"]), otp: chance(0.4), ...(chance(0.25) ? { stripLen: "4" } : {}), ...(chance(0.1) ? { double: true } : {}),
+      ...(tab === "complex" && chance(0.1) ? { fold: true } : {}) });
+    const sideEnds = (side: Side): End[] => Array.from({ length: tab === "complex" && !cable && count > 1 && chance(0.5) ? 2 : 1 }, (_, k): End => ({
+      side, ...(chance(0.45) ? soldered() : chance(0.2) ? { termId: "lug", otp: chance(0.4) } : crimped()),
+      ...(chance(0.25) ? { shrinkOn: true, shrinkMat: pick(["wide", "glue"]), shrinkLen: pick(["15", "40"]) } : {}), ...(chance(0.3) ? { label: `X${side === "A" ? k + 1 : k + 5}` } : {}),
+    }));
+    const ends = [...sideEnds("A"), ...(chance(0.85) ? sideEnds("B") : [])];
+    // Двум разъёмам стороны — свои провода.
+    (["A", "B"] as const).map((side) => ends.filter((end) => end.side === side)).filter((own) => own.length > 1).forEach((own) => {
+      const cut = 1 + Math.floor(rnd() * (count - 1));
+      own.forEach((end, k) => { end.wireIdxs = list.map((_, i) => i).filter((i) => (k ? i >= cut : i < cut)); });
+    });
+    const S = form(KIT, tab, list, ends, { rotor: !chance(0.25), ...(chance(0.3) ? { crimpCut: true, crimpCutManual: true, crimpCutSide: pick(["A", "B", CRIMP_BOTH_]) } : {}),
+      ...(chance(0.3) ? { hs: { enabled: true, manual: true, rows: [{ compId: pick(["tube", "glue"]), len: "50", cnt: pick(["1", "2"]), auto: false }] } } : {}),
+      ...(chance(0.3) ? { mark: true, markRows: [newMarkRow({ target: "", text: "М1", material: MARK_KIND_TP80E, place: "free", where: "у торца", qty: "1" })] } : {}),
+      ...(tab === "complex" && chance(0.3) ? { wrap: { enabled: true, slots: initState(KIT).wrap.slots.map((slot, i) => (i ? { ...slot, mat: "" } : { mat: "net", kind: "braid", len: "120" })) } } : {}),
+      ...(tab === "complex" && chance(0.2) ? { seal: { enabled: true, mat: "seal", places: "2" } } : {}) });
+    return chance(0.35) ? { ...S, genRules: 7, endLetters: "АБ" } : S;
+  }
+  it.each([1, 2, 3, 4, 5, 6])("25 random forms, set %i", (block) => {
+    for (let i = 0; i < 25; i += 1) {
+      const seed = block * 1000 + i, config = issued(KIT, randomForm(seed)), back = open(KIT, i % 2 ? without(config, "pinout", "connections") : config);
+      const strange = back.lost.filter((line) => !UNKNOWN.some((known) => known.test(line)));
+      expect({ seed, strange, work: work(back.again) }).toEqual({ seed, strange: [], work: work(config) });
+    }
   });
 });
 

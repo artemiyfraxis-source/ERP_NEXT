@@ -528,7 +528,9 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         // Без ротора паяный конец кабеля резка зачищает той же длиной, что и жилы.
         if (!core && !rotor && solder && cut) core = cutLen(cut, side) || "";
         // Кабель, записанный одним проводом, назван отдельно — со всеми концами сразу.
-        if (rotor && cut && cutLen(cut, side) && !isRotorCut(cut) && Number(cfgWires[cable[0]].cores) > 1) notes.push(`конец ${name}: кабель «${artName(cfgWires[cable[0]])}» в карте зачищен как провод (${sizeRu(cutLen(cut, side))} мм) — разделка оболочки и жил не записана`);
+        if (rotor && cut && cutLen(cut, side) && !isRotorCut(cut) && Number(cfgWires[cable[0]].cores) > 1) {
+          notes.push(`конец ${name}: кабель «${artName(cfgWires[cable[0]])}» в карте зачищен как провод (${sizeRu(cutLen(cut, side))} мм) — разделка оболочки и жил не записана`);
+        }
       }
       // Жилы под обжим зачищает своя операция или обжим с зачисткой (ОТП). Нет её — у первого разъёма стороны верна отметка сборки, у остальных это
       // и есть ОТП; у RJ (контакт врезной), сложенной жилы (зачищает резка) и разделки у разъёма без размеров (до 17.12) судить можно только по отметке.
@@ -711,7 +713,8 @@ function readTubes(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState):
   };
   if (one.length) {
     const order = ["sleeve", "jacket", "trunk", "splice", "cap", "cups"] as const;
-    kinds.push({ needs: order.flatMap((kind) => needs[kind]), pieces: one, set: (own) => { let at = 0; order.forEach((kind) => { if (needs[kind].length) setters[kind](own.slice(at, at + needs[kind].length)); at += needs[kind].length; }); } });
+    const set = (own: Piece[]) => { let at = 0; order.forEach((kind) => { if (needs[kind].length) setters[kind](own.slice(at, at + needs[kind].length)); at += needs[kind].length; }); };
+    kinds.push({ needs: order.flatMap((kind) => needs[kind]), pieces: one, set });
   } else {
     kinds.push({ needs: needs.sleeve, pieces: byKey(/^cutShr\d+$/).flatMap(segsOf), set: setters.sleeve }, { needs: needs.jacket, pieces: byKey(/^cutJs\d+$/).flatMap(segsOf), set: setters.jacket },
       { needs: needs.cap, pieces: byKey(/^cutCap$/).flatMap(segsOf), set: setters.cap }, { needs: needs.cups, pieces: byKey(/^cutTut$/).flatMap(segsOf), set: setters.cups });
@@ -832,7 +835,11 @@ function readWraps(D: GenData, config: Row, ends: End[], S: GenState): { S: GenS
       const shared = lens.every((len) => len === lens[0]) && Number.isFinite(total) && total > 0;
       slots[at] = { mat: mat.id, kind: "braid", len: shared ? String(Math.round(total * 100) / 100) : "" };
       // Ветви одного слоя разной длины — длиной у разъёма; она одна на все слои ветви.
-      if (!shared) list.forEach((x) => { const key = `${x.side}${x.ord}`, len = text(x.op.wrapLen); if (!own.has(key)) own.set(key, len); else if (own.get(key) !== len) notes.push(`рукав ветви ${endLetterRu_(x.side, lettersOf(config))}${x.ord}: слои разной длины (${own.get(key)} и ${len} мм) — в форме длина ветви одна`); });
+      if (!shared) list.forEach((x) => {
+        const key = `${x.side}${x.ord}`, len = text(x.op.wrapLen);
+        if (!own.has(key)) own.set(key, len);
+        else if (own.get(key) !== len) notes.push(`рукав ветви ${endLetterRu_(x.side, lettersOf(config))}${x.ord}: слои разной длины (${own.get(key)} и ${len} мм) — в форме длина ветви одна`);
+      });
     });
     ends.forEach(({ ep, at }) => {
       const key = `${ep.side}${ep.id.slice(1)}`;
@@ -997,7 +1004,10 @@ function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): 
   }
   const cables = [...cores].map(([i, n]) => `кабель ${after.activeWires_()[i].idx + 1} «${artName(rows(config.wires)[i])}»: в карте — одним проводом, по справочнику жил ${n} — проверьте жилы, разделку оболочки и жил`);
   let target = cores.size ? withCores(strips.target, cores) : strips.target;
-  if (splices.unnamed.length) target = { ...target, ops: rows(target.ops).map((op) => (/сростк/i.test(text(op.label)) ? { ...op, label: splices.unnamed.reduce((label, names) => label.replace(` ${names}`, ""), text(op.label)) } : op)) };
+  if (splices.unnamed.length) {
+    const bare = (label: string) => splices.unnamed.reduce((rest, names) => rest.replace(` ${names}`, ""), label);
+    target = { ...target, ops: rows(target.ops).map((op) => (/сростк/i.test(text(op.label)) ? { ...op, label: bare(text(op.label)) } : op)) };
+  }
   return { S, notes: [...endNotes, ...cables, ...strips.notes, ...twinNotes(config, ends, S), ...splices.notes, ...tails.notes, ...wraps.notes, ...tubes.notes],
     choices: [...strips.choices, ...unseen, ...tubes.choices], target };
 }
@@ -1061,7 +1071,10 @@ function fit(D: GenData, S0: GenState, target: Row, choices: Choice[], budget: B
   const built = formConfig(D, S);
   if (built) {
     const now = new Map(rows(built.ops).map((op) => [text(op.opKey), op]));
-    const fixed = rows(target.ops).filter((op) => { const own = now.get(text(op.opKey)); return !!own && text(own.templateId) !== text(op.templateId) && own.type === op.type && !stripDiff(own.strip, op.strip).length; }).map((op) => text(op.opKey));
+    const fixed = rows(target.ops).filter((op) => {
+      const own = now.get(text(op.opKey));
+      return !!own && text(own.templateId) !== text(op.templateId) && own.type === op.type && !stripDiff(own.strip, op.strip).length;
+    }).map((op) => text(op.opKey));
     if (fixed.length) {
       const tried = { ...S, manualTemplates: [...new Set([...S.manualTemplates, ...fixed])] };
       if (score(D, tried, target) < score(D, S, target)) S = tried;
@@ -1139,7 +1152,10 @@ function nameSplices(D: GenData, S: GenState, target: Row): GenState {
   const names = (op: Row | undefined) => spliceNames(op).split(", ").filter(Boolean);
   const built = new Map(rows(formConfig(D, S)?.ops).filter((op) => op.type === "splice").map((op) => [text(op.opKey), names(op)]));
   const real = new Map<string, string>();
-  rows(target.ops).filter((op) => op.type === "splice").forEach((op) => { const was = names(op), now = built.get(text(op.opKey)) || []; if (was.length === now.length) now.forEach((name, i) => { if (name !== was[i]) real.set(name, was[i]); }); });
+  rows(target.ops).filter((op) => op.type === "splice").forEach((op) => {
+    const was = names(op), now = built.get(text(op.opKey)) || [];
+    if (was.length === now.length) now.forEach((name, i) => { if (name !== was[i]) real.set(name, was[i]); });
+  });
   return real.size ? { ...S, splices: S.splices.map((sp, i) => (real.has(`С${i + 1}`) ? { ...sp, name: real.get(`С${i + 1}`)! } : sp)) } : S;
 }
 
@@ -1151,7 +1167,8 @@ const CONFIG_LABELS: Record<string, string> = {
   connections: "соединения", caseLinks: "экран на корпус", opOrder: "порядок операций", wireMarks: "маркировка проводов", colorHex: "цвета жил",
   otkControl: "контроль ОТК", bigAssembly: "число разъёмов", assemblyName: "наименование", assemblyIndex: "индекс", partQty: "партия",
   projectNo: "проект", itemId: "изделие", coax: "параметры коаксиальной сборки", rework: "параметры доработки", mode: "вид сборки", tab: "вид сборки",
-  topology: "раскладка жгута", topologyVersion: "раскладка жгута", physicalConnections: "соединения", tubePlacements: "места трубок", genRules: "правила генератора", endLetters: "буквы концов", serial: "заводской номер", serialMark: "заводской номер", vswrControl: "контроль КСВН", materialsSheet: "свод материалов",
+  genRules: "правила генератора", endLetters: "буквы концов", topology: "раскладка жгута", topologyVersion: "раскладка жгута", physicalConnections: "соединения", tubePlacements: "места трубок",
+  serial: "заводской номер", serialMark: "заводской номер", vswrControl: "контроль КСВН", materialsSheet: "свод материалов",
 };
 
 const OP_FIELDS: Record<string, string> = {
@@ -1281,7 +1298,10 @@ function lossesOf(built: Row | null, stored: Row): { lines: string[]; renamed: M
     if (key === "ops") {
       const left = new Map(rows(target.ops).map((op) => [text(op.opKey), op])), right = mine;
       // Без своего названия операции двух концов — с одной картой: конец назван рядом.
-      const name = (op: Row) => { const end = /([AB])(\d*)$/.exec(text(op.opKey)); return `«${text(op.label) || text(op.opNum) || (op.type === "coaxVswr" ? "Контроль КСВН" : "без названия")}»${!text(op.label) && end ? ` (${endLetterRu_(end[1], ab)}${end[2]})` : ""}`; };
+      const name = (op: Row) => {
+        const end = /([AB])(\d*)$/.exec(text(op.opKey)), word = text(op.label) || text(op.opNum) || (op.type === "coaxVswr" ? "Контроль КСВН" : "без названия");
+        return `«${word}»${!text(op.label) && end ? ` (${endLetterRu_(end[1], ab)}${end[2]})` : ""}`;
+      };
       for (const [opKey, op] of left) {
         const split = apart.find((x) => x.was === op), own = right.get(opKey);
         if (split) {
