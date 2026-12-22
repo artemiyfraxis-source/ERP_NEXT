@@ -1,0 +1,47 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Главная: макет</title>
+<style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--accent:#f0f1f5;--muted:#5f6b85;--border:#e2e4ea;--danger:#b91c1c}
+*{box-sizing:border-box}body{margin:0;font:14px "Open Sans","Segoe UI",Arial,sans-serif;color:var(--foreground);background:var(--background);display:flex;min-height:100vh}
+.side{width:240px;flex:none;background:var(--card);border-right:1px solid var(--border);padding:20px}.side b{font-size:19px;letter-spacing:.08em}.side p{margin:14px 0 0;font-size:13px}.side small{display:block;margin-top:24px;color:var(--muted);letter-spacing:.1em;font-size:11px}
+main{flex:1;min-width:0;padding:32px 34px}header.h{display:flex;gap:16px;align-items:baseline;margin-bottom:16px}h1{font-size:22px;margin:0}.muted{color:var(--muted)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;align-items:start}
+@media(min-width:1700px){.grid{grid-template-columns:minmax(0,1200px) minmax(320px,1fr)}}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden}.panel>header{display:flex;justify-content:space-between;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--border)}h2{margin:0;font-size:16px}
+.count{margin-left:8px;padding:1px 8px;border-radius:99px;background:var(--accent);color:var(--muted);font-size:12px;font-weight:500}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 12px;text-align:left}thead th{font-size:12px;font-weight:500;color:var(--muted)}
+tr.g th{background:var(--accent);font-size:12px;font-weight:500;color:var(--muted)}tr.d td{border-top:1px solid var(--border)}tr.again td:first-child{border-top-color:transparent;color:transparent}
+table{table-layout:fixed}thead th:nth-child(1){width:198px}thead th:nth-child(2){width:27%}thead th:nth-child(4){width:62px}thead th:nth-child(5){width:124px}.l{font-weight:600}.l a{white-space:nowrap;margin-left:8px;font-weight:400;font-size:12px}.o{font-weight:600}.date{white-space:nowrap}.late{color:var(--danger);font-weight:600}a{color:#007a6c;text-decoration:none}
+.a button{min-width:100px;height:28px;border-radius:8px;border:1px solid var(--border);background:#fff;font:600 13px inherit}.a button.p{background:var(--primary);border-color:var(--primary);color:#fff}
+.help{padding:14px 16px 6px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.foot{margin:0;padding:8px 16px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.n{padding:8px 16px;border-top:1px solid var(--border);font-size:13px}.n:first-of-type{border-top:0}.n time{float:right;color:var(--muted);font-size:12px}.n div{font-size:12px;color:#3d4a5c;margin-top:2px}
+</style><body><div class="side"><b>FRAXIS</b> <span class="muted">ERP</span><small>МОЯ РАБОТА</small><div id="menu"></div></div><main id="m"></main>
+<script>
+const R={buyer:{name:"Петров Сергей",dep:"Снабжение",menu:["Сегодня","Заявки","Счета и поставки"],groups:[["",[
+["Просрочены поставки",0,[["ООО «ЧипДип» · заказ PO-1207-01","2 позиции","!19.12"]],"Разобрать"],
+["Ждём поставку",0,[["ООО «Электро-Сервис» · заказ PO-1222-02","через 3 дня · 1 позиция",""]],""],
+["Запросить КП",5,[["614К.1","4 позиции · ждёт 6 дней",""],["708К.2","2 позиции · ждёт 3 дня",""],["591К.3","1 позиция · ждёт 1 день",""]],"Запросить"],
+["Выбрать поставщика",0,[["621К.2","3 позиции · запрос КП-0041 · ждёт 2 дня",""]],"Выбрать"],
+["Ждём счёт",0,[["Разъём SMA-J","АО «Радиокомп» · 621К.2 · ждёт 4 дня",""]],"Запросить"],
+["Счета не оплачены",0,[["ООО «Промкабель» · заказ PO-1218-03","не передан в оплату · ждёт 4 дня",""]],"Оплатить"]]]],
+help:[["Комплектация и выдача",[["Набрать комплект",2,[["708К.2 · КБ1","REQ.26.0000014","03.01"]],"Набрать"]]]],notes:[["Несоответствия при приёмке — SM-20261222-02 (ЦАР)","Провод НВ-4 0,5 мм² красный — недостача 2 м"]]},
+master:{name:"Иванов Павел",dep:"Производство",menu:["Ресурсное планирование","Задания","Оборудование"],groups:[["",[
+["Просрочено",4,[["591К.3 · КБ1","срок задания прошёл 2 дня назад","!20.12"],["614К.1 · КБ2","Опрессовка терминалов · Смирнова Елена · осталось 12 шт","!21.12"],["614К.1 · КБ2","Сборка колодки · Волков Дмитрий · осталось 20 шт","!21.12"]],"Разобрать"],
+["Назначить исполнителя",0,[["614К.1","2 ПФ без исполнителя","30.12"],["708К.2","1 ПФ без исполнителя","16.01"]],"Назначить"],
+["Решить по браку",0,[["591К.3 · КБ1","1 шт · перетянут экран",""]],"Решить"],
+["Стоит",0,[["708К.2 · КБ1","Комплект КБ не набран: запрос REQ.26.0000014 — «Новая»",""]],"Разобрать"]]]],
+help:[["Приёмка",[["Разложить принятое",0,[["Наконечник НШВИ 0,5","ООО «Электро-Сервис»",""]],"Разложить"]]],["Комплектация и выдача",[["Выдать в цех",0,[["614К.1 · КБ2","REQ.26.0000012","30.12"]],"Выдать"],["Набрать комплект",2,[["708К.2 · КБ1","REQ.26.0000014","03.01"]],"Набрать"]]]],
+notes:[["Разрешения упаковки: проект 614К.1","КБ2: 35 · ещё 1 такое же"],["Разрешения упаковки: проект 591К.3","КБ3: 150"]]},
+admin:{name:"Артемий",dep:"Руководящий состав",menu:["Сотрудники","Доступы","Системный журнал"],groups:[
+["Цех",[["Просрочено",4,[["614К.1 · КБ2","Опрессовка терминалов · Смирнова Елена · осталось 12 шт","!21.12"]],"Разобрать"],["Назначить исполнителя",2,[["614К.1","2 ПФ без исполнителя","30.12"]],"Назначить"]]],
+["Комплектация и выдача",[["Выдать в цех",0,[["614К.1 · КБ2","REQ.26.0000012","30.12"]],"Выдать"],["Набрать комплект",2,[["708К.2 · КБ1","REQ.26.0000014","03.01"]],"Набрать"]]],
+["Техкарты",[["Выпустить ЭТК",0,[["621К.2 · КБ1","","16.01"]],"Выпустить"],["Собрать ЭТК проекта",0,[["713К.4","",""]],"Собрать"]]],
+["ОТК",[["Проверить коробки",0,[["591К.3 · КБ1","8 шт · 1 коробка · сдана 22.12",""]],"Проверить"]]],
+["Приёмка",[["Ждём поставку",0,[["ООО «ЧипДип»","1 позиция · ждём 25.12",""]],""],["Разложить принятое",0,[["Наконечник НШВИ 0,5","ООО «Электро-Сервис»",""]],"Разложить"]]],
+["Отгрузка",[["Внести данные отправки",0,[["614К.1","нет: № УПД, файл УПД",""]],"Внести"]]],
+["Проекты",[["Задать дедлайн",0,[["713К.4","",""]],"Задать"]]]],help:[],notes:[["Трек: 591К.3 · КБ3 · PL591К.3-1","Трек-номер: SAMOVYVOZ-1"],["Трек: 614К.1 · КБ2 · PL614К.1-1","Трек-номер: SDEK-1048822031"]]}};
+const r=R[new URLSearchParams(location.search).get("role")||"buyer"];let first=true;
+const table=(gs,own)=>`<table><thead><tr><th>Что сделать<th>Что именно<th>Подробности<th>Срок<th></tr></thead>${gs.map(([t,ks])=>`<tbody>${t?`<tr class=g><th colspan=5>${t}</tr>`:""}${ks.map(([l,all,items,b])=>items.map(([o,d,s],i)=>{const p=own&&first&&b;if(p)first=false;return`<tr class="d ${i?"again":""}"><td class=l>${l}${all&&!i?`<a>все ${all} →</a>`:""}<td class=o>${o}<td class=muted>${d||"—"}<td class="date ${s[0]=="!"?"late":""}">${s.replace("!","")||"—"}<td class=a>${b?`<button class="${p?"p":""}">${b}</button>`:""}`}).join("")).join("")}</tbody>`).join("")}</table>`;
+const n=r.groups.flatMap(g=>g[1]).reduce((s,k)=>s+(k[1]||k[2].length),0);
+menu.innerHTML=r.menu.map(x=>`<p>${x}</p>`).join("");
+m.innerHTML=`<header class=h><h1>Добрый день, ${r.name}</h1><span class=muted>вторник, 22.12.2026 · ${r.dep}</span></header><div class=grid><section class=panel><header><h2>Мои дела<span class=count>${n} дел</span></h2><span class=muted style="font-size:12px">сначала то, что нужно раньше</span></header>${table(r.groups,true)}${r.help.length?`<div class=help>Могу помочь</div>${table(r.help)}`:""}</section><section class=panel><header><h2>Уведомления</h2><a>все →</a></header>${r.notes.map(([t,b])=>`<div class=n><time>22.12 10:39</time><b>${t}</b><div>${b}</div></div>`).join("")}</section></div>`;
+</script>
