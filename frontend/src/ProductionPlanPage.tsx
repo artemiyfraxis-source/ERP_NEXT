@@ -12,6 +12,7 @@ import {
   type ProductionTask,
 } from "./api";
 import { canAct, canSee, openPlace } from "./navigation";
+import { statusKeys, type SheetWrite } from "./PlanLoadSheet";
 import { MachineLoadGrid } from "./MachineLoad";
 import { PeopleLoadGrid } from "./PeopleLoad";
 import { PlanBaseline } from "./PlanBaseline";
@@ -21,7 +22,7 @@ import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
-import { PlanLoadSheet, periodWords, statusKeys, withWritten, writtenKeys, type SheetMark, type SheetWrite } from "./PlanLoadSheet";
+import { PlanLoadSheet, periodWords, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
