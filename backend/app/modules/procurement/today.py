@@ -384,7 +384,7 @@ def followups(facts: TodayFacts, today: date, settings: TodaySettings, lines: Se
 SECTIONS = (
     # key, title, action, tone — RB's words; the last two are ERP's own.
     ("late", "Просрочены поставки", "написать поставщику, перенести ожидаемую дату в счёте", "danger"),
-    ("arrive", "Приедет сегодня–завтра", "подготовить приёмку", "accent"),
+    ("arrive", "Скоро приедет", "подготовить приёмку", "accent"),
     ("risk", "Не успевает к сроку", "поискать поставщика быстрее или предупредить проект", "warning"),
     ("rfq", "Запросить КП", "выбрать строки в заявке и запросить КП у трёх поставщиков", "accent"),
     ("quotes", "Нет ответа на запрос КП", "напомнить поставщику", "warning"),
