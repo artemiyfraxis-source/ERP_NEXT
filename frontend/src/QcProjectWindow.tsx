@@ -68,7 +68,7 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
   return <button type="button" className="qcwp-kb" aria-pressed={selected} onClick={onSelect}>
     <span className="t"><b>{kb.kb}</b>{suffix && <span className="muted tabular"> ({kb.task_number})</span>}</span>
     <span className="n" title={kb.name}>{kb.name}</span>
-    {kb.escalated ? <span className="c tone-danger">сплошной — выборка не прошла</span> : controlText(kb) && <span className="c" title={controlText(kb)}>{controlText(kb)}</span>}
+    {kb.escalated ? <span className="c tone-danger">сплошной — выборка не прошла, {fullControlText(kb).replace("сплошной — ", "")}</span> : controlText(kb) && <span className="c" title={controlText(kb)}>{controlText(kb)}</span>}
     <span className="q tabular">{counts.items} шт
       {counts.idle > 0 && <> · не сдано <b>{counts.idle}</b></>}
       {counts.waiting > 0 && <> · ждут <b>{counts.waiting}</b></>}

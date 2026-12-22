@@ -180,12 +180,12 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td className="key tabular">{number}</td>
             <td>{entry.project || "—"}</td>
             <td>{entry.kb || "—"}</td>
-            {withControl && <td className="control">{entry.fullControl ? <span className="tone-warn">{entry.fullControl}</span> : <span className="qcb-zero">—</span>}</td>}
+            {withControl && <td>{entry.fullControl ? <span className="tone-warn" title={`Контроль ${entry.fullControl}: выборка ОТК не прошла`}>сплошной</span> : <span className="qcb-zero">—</span>}</td>}
             <td className="num tabular">{row.rejected}</td>
             <td title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
               <PieceCell value={counts.rework} tone="tone-warn">
                 {row.by_items && <span className="muted qcr-elsewhere">{BY_ITEMS_NOTE}</span>}
-                {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать в ОТК…</button>}
+                {can.handIn && <button type="button" className="secondary small" aria-haspopup="dialog" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать в ОТК…</button>}
               </PieceCell></td>
             <td><PieceCell value={counts.rechecking} tone="tone-info">
               {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" title="Отменить сдачу после доработки" onClick={stop(() => open("cancel", entry))}>Отменить сдачу…</button>}

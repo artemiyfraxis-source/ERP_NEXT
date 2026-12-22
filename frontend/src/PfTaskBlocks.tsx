@@ -105,7 +105,7 @@ export function MyRework({ refresh, readOnly = false }: { refresh: unknown; read
             {cell("Проект", entry.project)}{cell("КБ", entry.kb)}{cell("Брак", number, "rw-no")}{withItems && cell("Изделие", "", "rw-no")}
             {cell("Что доработать", entry.row.defect_description, "rw-why")}
             <td data-label="На доработке" className={entry.counts.rework ? "" : "rw-zero"}><PieceCell value={entry.counts.rework} tone="tone-warn">
-              {can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}</PieceCell></td>
+              {can.handIn && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}</PieceCell></td>
             <td data-label="Ждёт ОТК" className={entry.counts.rechecking ? "" : "rw-zero"}><PieceCell value={entry.counts.rechecking} tone="tone-info">
               {can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}</PieceCell></td>
           </tr>;
@@ -114,7 +114,7 @@ export function MyRework({ refresh, readOnly = false }: { refresh: unknown; read
           {cell("Проект", item.project ?? "")}{cell("КБ", item.item_index?.split(".").pop() ?? "")}{withRejects && cell("Брак", "", "rw-no")}{cell("Изделие", item.number, "rw-no")}
           {cell("Что доработать", item.reason || "причину спросите у ОТК", "rw-why")}
           <td data-label="На доработке"><PieceCell value={1} tone="tone-warn">
-            {!readOnly && <button type="button" className="primary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
+            {!readOnly && <button type="button" className="secondary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
               onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>}</PieceCell></td>
           {withRejects && <td data-label="Ждёт ОТК" className="rw-zero"><PieceCell value={0} /></td>}
         </tr>)}

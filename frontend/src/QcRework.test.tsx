@@ -159,18 +159,27 @@ it("shows the server's refusal of «Использовать как есть» a
   expect(onChanged).toHaveBeenCalledTimes(1);
 });
 
-it("says in words that the КБ is on full control, in its own column, only when there is one", () => {
+it("says «сплошной» in its own column only when some КБ is on full control, the whole sentence in the title", () => {
   const escalated = (vswr_mode: "sample" | "none") => project({ kbs: [{ ...project().kbs[0], escalated: true, vswr_mode }] });
   const shown = (projects: QcProject[]) => {
     const { unmount } = render(<QcReworkTab rejections={[row()]} projects={projects} error="" canHandIn canDecide onChanged={vi.fn()} />);
     const header = screen.queryByRole("columnheader", { name: "Контроль" });
-    const text = header ? cell("Брак Б-0047", 3).textContent : null;
+    const span = header ? within(cell("Брак Б-0047", 3)).getByText("сплошной") : null;
+    const title = span?.getAttribute("title") ?? null;
     unmount();
-    return text;
+    return title;
   };
-  expect(shown([escalated("sample")])).toBe("сплошной — замер каждой штуки");
-  expect(shown([escalated("none")])).toBe("сплошной — проверка каждой штуки");
+  expect(shown([escalated("sample")])).toBe("Контроль сплошной — замер каждой штуки: выборка ОТК не прошла");
+  expect(shown([escalated("none")])).toBe("Контроль сплошной — проверка каждой штуки: выборка ОТК не прошла");
   expect(shown([project()])).toBeNull();
+});
+
+it("keeps every row action an outline button: the filled one is inside the window it opens", async () => {
+  serve([pieces([piece(17, "rework")])], {});
+  tab([row()]);
+  for (const button of within(screen.getByRole("row", { name: "Брак Б-0047" })).getAllByRole("button")) expect(button.className).toBe("secondary small");
+  fireEvent.click(screen.getByRole("button", { name: "Сдать в ОТК…" }));
+  expect(await screen.findByRole("button", { name: "Сдать в ОТК" })).toHaveClass("primary");
 });
 
 it("keeps «Списать остаток» a quiet action: neither red nor primary, on the row and in its window", async () => {

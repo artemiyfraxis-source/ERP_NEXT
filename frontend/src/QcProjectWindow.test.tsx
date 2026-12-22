@@ -150,7 +150,7 @@ it("flags an escalated КБ and shows the ПЗ number only when the КБ has sev
   const buttons = within(screen.getByRole("navigation", { name: "КБ проекта" })).getAllByRole("button").filter((button) => button.hasAttribute("aria-pressed"));
   expect(buttons).toHaveLength(2);
   expect(buttons[0]).toHaveTextContent("КБ4 (ПЗ-0412)");
-  expect(buttons[0]).toHaveTextContent("сплошной — выборка не прошла");
+  expect(buttons[0]).toHaveTextContent("сплошной — выборка не прошла, замер каждой штуки");
   expect(buttons[1]).toHaveTextContent("КБ4 (ПЗ-0500)");
   await table();
 });

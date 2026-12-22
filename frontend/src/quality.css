@@ -148,9 +148,7 @@
 .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 16px; }
 .qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
 .qcb-rework th.nw { white-space: nowrap; }
-.qcb-rework td.decision, .qcb-rework td.control { white-space: normal; }
-.qcb-rework td.control { min-width: 120px; max-width: 220px; padding-top: 2px; padding-bottom: 2px; line-height: 1.2; }
-@media (min-width: 2200px) { .qcb-rework td.control { max-width: none; white-space: nowrap; } }
+.qcb-rework td.decision { white-space: normal; }
 .qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
 /* «2 шт [действие]»: число и единица — слева, на одном месте во всех строках, действие сразу за ними. */
 .qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
@@ -206,7 +204,6 @@
 /* Ноутбук и планшет: таблица «Доработка» помещается целиком, вместе с «Исправить…», — подпись кнопки в две строки. */
 @media (max-width: 1700px) {
   .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
-  .qcb-rework td.control { min-width: 84px; max-width: 96px; font-size: 12px; }
   .qcb-rework .qcr-cell { gap: 8px; }
   .qcb-rework .qcr-cell .qcr-n { min-width: 32px; }
   .qcb-rework .qcr-cell button { width: min-content; min-width: 72px; margin: 2px 0; padding: 1px 8px; line-height: 16px; white-space: normal; }
