@@ -16,8 +16,8 @@ The machine card («Настройки» part):
 - `POST /api/production/machines/card/{ОБ}/correction` (edit) — after a trial Слава says which case it is (owner 19.11):
   `machine` «станок режет не так» → the machine's stored offset of that parameter (ETK unchanged); `etk` «размер в ЭТК
   неверный» → a new revision of every issued ETK of the job with reason «правка наладчика: …», the technologist is
-  notified (not asked); `both` — the machine part first, and an ETK someone else saved at that moment → 409 that says what
-  is saved. Each correction is journaled on the machine. `measured` without `offset` → the server
+  notified (not asked); `both` — the machine part first; an ETK someone else saved at that moment → 409, any other fault
+  → 500, both saying what is saved. Each correction is journaled on the machine. `measured` without `offset` → the server
   computes the offset from the machine's live value (offset = на станке − получилось); `seen` — the live value the card
   showed: 409 when the machine holds another one now, 409 while a parameter write is open on the machine; response
   `{offset, etk, written, measured}`. Length instead requires measured + seen and queues D658 / D600.6, returning
