@@ -1,0 +1,320 @@
+// @vitest-environment node
+// @ts-ignore — типы node в проекте не подключены; эталон пишется только намеренно (TC_LETTERS_GOLDEN_OUT)
+import { writeFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
+import { harness663, harness663Wrap, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
+import { addEndpoint, complexByHand, emptyRework, emptyState, initState, makeGen, updateEndpoint,
+  type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
+import { pickData, pickHarness, REF_NOW } from "./tcGenOpsPick.fixture";
+import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
+import { assignPinJoined } from "./tcGenSplices";
+import { laceDefault_ } from "./tcGenTrunk";
+
+/*
+ * Правила генератора 7 (22.12): концы провода «А» / «Б». Выданные карты (правила 6 и ниже) — те же байты сборки и операций:
+ * эталон ниже снят кодом main a77a806f0 ДО правок (TC_LETTERS_GOLDEN_OUT=<файл> npx vitest run src/tcGenEndLetters.test.ts
+ * пишет новый — только намеренно). Формы — фикстуры генератора (межплатная, сложная, ствол, коакс, FAKRA, доработка).
+ */
+
+type Case = { D: GenData; S: GenState };
+type Ref = { templates: GenData["templates"]; ops: GenData["ops"] };
+const withRef = (D: GenData, ref: Ref): GenData => ({ ...D, templates: ref.templates, ops: [...(D.ops || []), ...ref.ops] });
+const at = (S: GenState, rules: number | null): GenState => {
+  const next = { ...S };
+  if (rules === null) delete next.genRules; else next.genRules = rules;
+  return next;
+};
+
+// ── Ствол и бандаж (как tcGenTrunk.test.ts); провод и разъём с «В» в марке — буква марки не конец провода. ──
+const C = (id: string, type: string, art: string, qty: number | string, unit = ""): Comp => ({ id, type, name: art, art, qty, ...(unit ? { unit } : {}) });
+const TRUNK_KIT: Comp[] = [
+  C("k0", "Соед", "РШ-6В", 8), C("k1", "Терминал", "КТ-16", 48), C("k2", "Провод", "МПО 1,0 600 В", 37.2, "м"),
+  C("k3", "Др", "Трубка ТВ-40 15мм белая", 1.2), C("k4", "Др", "Трубка ТВ-40 6мм белая", 5.6), C("k5", "Др", "Нитки", 1, "шт"),
+];
+const TRUNK_TEMPLATES: Tmpl[] = ([
+  ["cut-wire-auto", "CUT_WIRE_auto | Резка", "Резка"], ["prs-terminal-auto", "PRS_TERMINAL_auto | Опрессовка терминалов", "Опрессовка терминалов"],
+  ["ins-terminal", "INS_terminal_2,54-6,3 | Монтаж терминалов", "Монтаж терминалов"], ["cut-tut-long", "CUT_TUT_long | Резка линейных материалов", "Резка линейных материалов"],
+  ["cut-tut-short", "CUT_TUT_short | Резка", "Резка"], ["ins-tut", "INS_TUT | Монтаж", "Монтаж"], ["heat-tyt-short", "HEAT_TYT_short | Усадка", "Усадка"],
+  ["ins-lace", "INS_LACE | Нитяной бандаж", "Монтаж"], ["ins-tut-long", "INS_TUT_long | Монтаж длинной трубки", "Монтаж"],
+] as const).map(([id, title, category]) => ({ id, title, category }));
+const TRUNK_TER: TerRec = { article: "КТ-16", step: "4,2", strip: "3", lPlus: "5", lMinus: "", applicator: "", awgFrom: "", awgTo: "", mm2From: "0,5", mm2To: "1,5",
+  fields: { terArticle: "КТ-16", terSeries: "РШ" } };
+const TRUNK_D: GenData = {
+  assemblyInfo: { "Индекс": "КБ9", "Наименование": "Кабельная сборка Пример-4", "Кол-во": "8" }, templates: TRUNK_TEMPLATES,
+  ops: [{ opNumber: "INS_TUT", opName: "Монтаж", tOp: "3", tPrep: "120", tMachine: "0" }, { opNumber: "INS_TUT_long", opName: "Монтаж длинной трубки", tOp: "3", tPrep: "120", tMachine: "0" }],
+  coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [], components: TRUNK_KIT, terRecords: [TRUNK_TER],
+};
+function trunkForm(end: "both" | "sideA" | "sideB"): GenState {
+  const D = TRUNK_D;
+  let S = complexByHand(initState(D));
+  S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false } };
+  while (S.endpoints.filter((e) => e.side === "A").length < 4) S = addEndpoint(S, "A");
+  while (S.endpoints.filter((e) => e.side === "B").length < 4) S = addEndpoint(S, "B");
+  S = { ...S, wires: [{ idx: 0, compId: "k2", length: 1520, qty: 24 }], nextWireIdx: 1, advancedLength: true };
+  const side = (s: "A" | "B") => S.endpoints.filter((e) => e.side === s).map((e) => e.id);
+  const [as, bs] = [side("A"), side("B")];
+  [...as, ...bs].forEach((ep, i) => {
+    S = updateEndpoint(D, S, ep, { connId: "k0" });
+    // Одно обозначение на двух сторонах (X1 → X1): название операции получает сторону.
+    S = updateEndpoint(D, S, ep, { label: `X${(i % 4) + 1}` });
+  });
+  as.forEach((ep, k) => { for (let p = 1; p <= 6; p++) S = assignPinJoined(D, S, ep, 0, k * 6 + p - 1, p); });
+  bs.forEach((ep, k) => { for (let p = 1; p <= 6; p++) S = assignPinJoined(D, S, ep, 0, k * 6 + p - 1, p); });
+  as.forEach((ep) => { S = updateEndpoint(D, S, ep, { braidLen: "1400" }); });
+  S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k4", kind: "braid" as const, len: "5600" }
+    : i === 1 ? { mat: "k3", kind: "braid" as const, len: "1200", where: "trunk" as const } : { ...slot, mat: "" })) } };
+  return { ...S, lace: { ...laceDefault_(), end } };
+}
+
+// ── Коаксиал (831К. КБ1, как tcGenSerial.test.ts) ──
+const COAX_D: GenData = {
+  components: [
+    { id: "k", type: "Кабель", name: "RG58C/U", art: "RG58C/U", qty: 0.51 },
+    { id: "a", type: "Соед", name: "SMA-C58P", art: "SMA-C58P", qty: 1 },
+    { id: "b", type: "Соед", name: "SMA-C58P", art: "SMA-C58P-B", qty: 1 },
+    { id: "t", type: "ТУТ", name: "ТУТ 6/3 чёрная", art: "ТУТ 6/3 чёрная", qty: 0.04 },
+  ],
+  assemblyInfo: { "Индекс": "КБ1", "Наименование": "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm" },
+  projectNo: "831К.", itemIndex: "КБ1", ops: [],
+  templates: ["CUT_COAX+2strip", "CUT_COAX_auto", "STRIP_COAX_auto", "PRINT_MARK_TUBE", "CUT_TUT_short", "SDR_COAX_pin", "SDR_COAX_housing", "INS_TUT",
+    "INS_SLEEVE_coax", "INS_housing_COAX", "PRS_SLEEVE_coax", "PRS_PIN_coax", "HEAT_TYT_short", "CTRL_VSWR_coax"].map((code) => ({ id: code, title: `${code} | ${code}`, category: "Прочее" })),
+  terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [],
+};
+const coaxForm = (patch: Partial<GenState["coax"]>): GenState => { const S = initState(COAX_D); return { ...S, coax: { ...S.coax, ...patch } }; };
+
+// ── FAKRA (708К., как tcGenFakra.test.ts) ──
+const T = (code: string, category: string) => ({ id: code, title: `${code} | ${category}`, category });
+const FAKRA_CODES = ["CUT_COAX_auto", "CUT_COAX+2strip", "CUT_TUT_short", "PRINT_MARK_TUBE", "INS_TUT", "INS_SLEEVE_coax", "STRIP_COAX_auto", "PRS_SLEEVE_coax",
+  "HEAT_TYT_short", "HEAT_TTK_short", "CTRL_VSWR_coax",
+  "INS_FAKRA_ST_PREP", "STRIP_FAKRA_ST", "PRS_FAKRA_ST_PIN", "INS_FAKRA_ST_CONTACT", "PRS_FAKRA_ST_SHIELD", "INS_FAKRA_ST_HOUSING", "INS_FAKRA_ST_SEAL",
+  "INS_FAKRA_RA_PREP", "STRIP_FAKRA_RA", "PRS_FAKRA_RA_PIN", "INS_FAKRA_RA_CONTACT", "PRS_FAKRA_RA_SHIELD", "PRS_FAKRA_RA_CAP", "INS_FAKRA_RA_HOUSING",
+  "INS_HFM_PREP", "STRIP_HFM", "PRS_HFM_PIN", "INS_HFM_CONTACT", "PRS_HFM_SHIELD", "INS_HFM_HOUSING", "PRS_HFM_SUPPORT",
+  "INS_FAKRA_BH_PREP", "STRIP_FAKRA_BH", "SDR_FAKRA_BH_PIN", "INS_FAKRA_BH_CONTACT", "PRS_FAKRA_BH_SHIELD", "HEAT_FAKRA_BH_TTK"];
+const coaxRow = (art: string, type: string, l1: string, l2: string, l3: string, pin: string) => ({
+  "Артикул": art, "Тип/Серия": type, "Провод": "RTK 031", "L1": l1, "L2": l2, "L3": l3, "Тип пина": pin, "Тип экрана": "обжим",
+});
+const FAKRA_REFS: BatchRefs = {
+  templates: FAKRA_CODES.map((code) => T(code, "Операция")),
+  op: FAKRA_CODES.map((opNumber) => ({ opNumber, opName: opNumber, tOp: "10", tPrep: "60", tMachine: "1" })), ter: [], wire_dia: [],
+  coax: [
+    coaxRow("59K13O-1M4A4", "FAKRA-HF прямой", "9,7", "4,6", "3,0", "обжим"),
+    coaxRow("59K25H-1M4A4", "FAKRA-HF угловой", "11,6", "6,4", "1,7", "обжим"),
+    coaxRow("2FA1-NZSP-C30E2", "FAKRA Gen2 панельный", "2,7", "1,0", "8,5", "пайка"),
+    { ...coaxRow("AMK11D-1M4Z5-Z", "HFM Quad", "13", "5,55", "2,1", "обжим"), "Наименование": "Корпус на 4 канала с контактами" },
+  ],
+  kab_coax: [{ "Кабель": "RTK 031", D1: "0,81", D2: "2,1", D3: "3,2" }],
+};
+const c = (type: string, art: string, qty: number | string) => ({ id: `${type}-${art}`, type, name: art, art, qty });
+const bom = (index: string, name: string, components: BatchBom["components"]): BatchBom => ({ index, name, run: "15", part_qty: "15", components, calc_ops: [] });
+const straight = (n: number) => [c("Разъем", "59Z163-003-Z", n), c("Разъем", "59K13o-1M4A4", n), c("Разъем", "59K14B-1M4/50", n), c("Разъем", "59Z163-000/51", n)];
+const tutMarks = [c("ТУТ", "ТУТ 4/2мм, прозрачная", "0.18"), c("Маркировка", "Маркировка", 3)];
+const FAKRA_BOMS: Record<string, BatchBom> = {
+  "fakra-kb1": bom("КБ1", "Кабельная сборка 122664/AA  120907/AA Camera 14 → Splitter B", [
+    ...straight(1), c("Разъем", "59Z006-T00-Z", 1), c("Разъем", "59K25H-1M4A4", 1), ...tutMarks, c("Кабель", "RTK 031", "4.8")]),
+  "fakra-kb28": bom("КБ28", "Кабельная сборка 122663/AA  120898/AA Camera 3 → Splitter A", [
+    c("Разъем", "2FA1-NZSP-C30E2", 1), ...straight(1), c("ТТК", "ТТК 6/2мм, черная", "0.06"), c("ТУТ", "ТУТ 4/2мм, прозрачная", "0.18"), c("Кабель", "RTK 031", "10.05")]),
+  "fakra-kb3": bom("КБ3", "Кабельная сборка 122666/AA  120961/AA Splitter A V1-4 → HPC", [c("Разъем", "AMK11D-1M4Z5-Z", 2), ...tutMarks, c("Кабель", "RTK 031", "5")]),
+};
+const fakraCase = (key: string, cutStrip: boolean): Case => {
+  const D = generatorData(refsFromRecords(FAKRA_REFS), FAKRA_BOMS[key]);
+  const S = initState(D);
+  return { D, S: { ...S, coax: { ...S.coax, fakraCutStrip: cutStrip } } };
+};
+
+// ── Доработка давальческого изделия: зачистка и лужение обоих концов ──
+const REWORK_D: GenData = {
+  components: [{ id: "incoming", art: "ДИ-1", name: "Давальческое изделие", type: "Изделие", qty: 2.5 }],
+  assemblyInfo: { "Индекс": "КБ13", "Наименование": "Доработанное изделие" }, partQty: 99,
+  templates: ["CUT_WIRE_hand", "STRIP_WIRE", "SDR_tin", "INS_MARK"].map((code) => ({ id: code, title: `${code} | Операция`, category: "Операция" })),
+  ops: [{ opNumber: "CUT_WIRE_hand", opName: "Резка", tOp: "6", tPrep: "30", tMachine: "" }],
+  terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [],
+};
+const reworkForm = (): GenState => ({ ...emptyState(), tab: "rework" as const,
+  rework: { ...emptyRework(), compId: "incoming", length: "250", quantity: "10", treatment: "tin" as const, stripLen: "5", ends: "AB" as const } });
+
+const FORMS: Array<{ name: string; build: () => Case }> = [
+  { name: "pick", build: () => { const D = pickData(REF_NOW); return { D, S: pickHarness(D) }; } },
+  { name: "pick-general", build: () => { const D = pickData(REF_NOW); return { D, S: pickHarness(D, { general: true }) }; } },
+  { name: "663", build: () => ({ D: withRef(D663, REF_NOW), S: harness663() }) },
+  { name: "663-wrap", build: () => ({ D: withRef(D663, REF_NOW), S: harness663Wrap() }) },
+  { name: "kb14", build: () => { const { D, S } = harnessKb14(); return { D: withRef(D, REF_NOW), S }; } },
+  { name: "708k5", build: () => { const { D, S } = harness708k5(); return { D: withRef(D, REF_NOW), S }; } },
+  { name: "713k4", build: () => ({ D: DSA, S: fullHarness() }) },
+  { name: "713k4-crimp", build: () => ({ D: DSA, S: fullHarness(DSA, "crimp") }) },
+  { name: "real-splices", build: () => ({ D: DS, S: harness(DS) }) },
+  { name: "trunk-both", build: () => ({ D: TRUNK_D, S: trunkForm("both") }) },
+  { name: "trunk-sideB", build: () => ({ D: TRUNK_D, S: trunkForm("sideB") }) },
+  { name: "coax", build: () => ({ D: COAX_D, S: coaxForm({}) }) },
+  { name: "coax-separate", build: () => ({ D: COAX_D, S: coaxForm({ stripMode: "separate", pinB: "внутри корпуса", coverB: "обжим" }) }) },
+  { name: "coax-strip-b", build: () => { const S = coaxForm({ stripMode: "separate", stripB: true }); return { D: COAX_D, S: { ...S, coax: { ...S.coax, sideB: null } } }; } },
+  { name: "coax-shields", build: () => ({ D: COAX_D, S: coaxForm({ stripMode: "separate", shieldB: "пайка", pinA: "обжим" }) }) },
+  { name: "fakra-kb1", build: () => fakraCase("fakra-kb1", false) },
+  { name: "fakra-kb1-machine", build: () => fakraCase("fakra-kb1", true) },
+  { name: "fakra-kb28", build: () => fakraCase("fakra-kb28", false) },
+  { name: "fakra-kb3", build: () => fakraCase("fakra-kb3", false) },
+  { name: "rework", build: () => ({ D: REWORK_D, S: reworkForm() }) },
+];
+const OLD_RULES: Array<number | null> = [null, 2, 3, 4, 5, 6];
+
+/** Отпечаток строки (FNV-1a, 2 × 32 бита), как tcGenOpsPickIssued. */
+function digest(text: string): string {
+  let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    a = Math.imul(a ^ ch, 0x01000193) >>> 0;
+    b = Math.imul(b ^ ch, 0x5bd1e995) >>> 0;
+  }
+  return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
+/** Всё, что генератор отдаёт карте: сборка (build_config), операции, предупреждения формы. */
+function output(form: Case) {
+  const gen = makeGen(form.D, form.S);
+  let cfg: unknown;
+  try { cfg = gen.buildConfig(); } catch (e) { cfg = { error: String((e as Error).message) }; }
+  return { cfg, ops: gen.getActiveOps(), warnings: gen.validate().warnings };
+}
+function snapshot(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const form of FORMS) for (const rules of OLD_RULES) {
+    const base = form.build();
+    out[`${form.name} · правила ${rules ?? "—"}`] = digest(JSON.stringify(output({ D: base.D, S: at(base.S, rules) })));
+  }
+  return out;
+}
+
+const GOLDEN: Record<string, string> = {
+  "pick · правила —": "898ff47d42335a24",
+  "pick · правила 2": "5e492962db39b2b9",
+  "pick · правила 3": "4605b865d811206c",
+  "pick · правила 4": "37cee5d4164caa07",
+  "pick · правила 5": "b79e4f2a70b4d8a9",
+  "pick · правила 6": "4887bf7f7cd73126",
+  "pick-general · правила —": "c821b8fac2ef03af",
+  "pick-general · правила 2": "479286bf2c807e66",
+  "pick-general · правила 3": "dea0e5ec8b163c6b",
+  "pick-general · правила 4": "d7956b61b3907408",
+  "pick-general · правила 5": "a2fc5a3bccc5173e",
+  "pick-general · правила 6": "528e2760dc342e57",
+  "663 · правила —": "3b7404150ba881fc",
+  "663 · правила 2": "f45e0841e959c3d0",
+  "663 · правила 3": "1523f36a501ff885",
+  "663 · правила 4": "d3626c6f739d89ae",
+  "663 · правила 5": "87fbfc986ede1cb3",
+  "663 · правила 6": "50c89f0528701b9c",
+  "663-wrap · правила —": "e1897f41f796b4ec",
+  "663-wrap · правила 2": "dfcb425f86c59d48",
+  "663-wrap · правила 3": "f77102bc32526b3d",
+  "663-wrap · правила 4": "5c4f060d8050080e",
+  "663-wrap · правила 5": "c79865739ef4b958",
+  "663-wrap · правила 6": "03cc8230dfbef7fb",
+  "kb14 · правила —": "070b250f1fcb5224",
+  "kb14 · правила 2": "c84ebd1e63a3bb0d",
+  "kb14 · правила 3": "77417445ef40d2b0",
+  "kb14 · правила 4": "c978396021aa7d33",
+  "kb14 · правила 5": "29b1c2f7a7d89c36",
+  "kb14 · правила 6": "bec927084f88b2c5",
+  "708k5 · правила —": "44bdccbe9c1b655b",
+  "708k5 · правила 2": "6fdfd5f1c371451e",
+  "708k5 · правила 3": "9081ea7686e76253",
+  "708k5 · правила 4": "8ed443cb5b6d5ab8",
+  "708k5 · правила 5": "3913dc0890f1b87d",
+  "708k5 · правила 6": "6e6c69012e436b56",
+  "713k4 · правила —": "7746e4931f8b14ce",
+  "713k4 · правила 2": "1a4ec6483fa82e5b",
+  "713k4 · правила 3": "6e622f7fb6964b3e",
+  "713k4 · правила 4": "6e622f7fb6964b3e",
+  "713k4 · правила 5": "6e622f7fb6964b3e",
+  "713k4 · правила 6": "1702c1b118b3139e",
+  "713k4-crimp · правила —": "44ab5540af1f4cf9",
+  "713k4-crimp · правила 2": "4f32b9056a67d9a0",
+  "713k4-crimp · правила 3": "f2104d72b55a7d9d",
+  "713k4-crimp · правила 4": "f2104d72b55a7d9d",
+  "713k4-crimp · правила 5": "f2104d72b55a7d9d",
+  "713k4-crimp · правила 6": "22392eaada97fa49",
+  "real-splices · правила —": "50550948288b1b8d",
+  "real-splices · правила 2": "c4792dcb55ba4810",
+  "real-splices · правила 3": "1c47cdd22aff3fe1",
+  "real-splices · правила 4": "1c47cdd22aff3fe1",
+  "real-splices · правила 5": "1c47cdd22aff3fe1",
+  "real-splices · правила 6": "96873b4ab222dd9d",
+  "trunk-both · правила —": "11d2d65e517370e7",
+  "trunk-both · правила 2": "0d0c8372a0b07e21",
+  "trunk-both · правила 3": "b2546f97fae2af6a",
+  "trunk-both · правила 4": "e9d8a3d5ec3812b2",
+  "trunk-both · правила 5": "df62f14f7683fbf4",
+  "trunk-both · правила 6": "da53a2b57ab13366",
+  "trunk-sideB · правила —": "11d2d65e517370e7",
+  "trunk-sideB · правила 2": "7878bb7a57c27501",
+  "trunk-sideB · правила 3": "e0cf6adfd7933ea2",
+  "trunk-sideB · правила 4": "f5adca5944c25d82",
+  "trunk-sideB · правила 5": "24877b97692b20b4",
+  "trunk-sideB · правила 6": "0ebe9dc1815c9ba6",
+  "coax · правила —": "7311300545b16cf2",
+  "coax · правила 2": "83f8a5c6acb7139f",
+  "coax · правила 3": "9f52c7a7e89f9b0e",
+  "coax · правила 4": "9f52c7a7e89f9b0e",
+  "coax · правила 5": "9f52c7a7e89f9b0e",
+  "coax · правила 6": "c3a362996a7fa38e",
+  "coax-separate · правила —": "063dd2fb8da802b8",
+  "coax-separate · правила 2": "075d59d817ef7d85",
+  "coax-separate · правила 3": "e06a55535e10b1a0",
+  "coax-separate · правила 4": "e06a55535e10b1a0",
+  "coax-separate · правила 5": "e06a55535e10b1a0",
+  "coax-separate · правила 6": "4b883f0d488397c8",
+  "coax-strip-b · правила —": "6d0e712fc3d2d032",
+  "coax-strip-b · правила 2": "c12a50848dc3e037",
+  "coax-strip-b · правила 3": "35a6fa9513d213ae",
+  "coax-strip-b · правила 4": "35a6fa9513d213ae",
+  "coax-strip-b · правила 5": "35a6fa9513d213ae",
+  "coax-strip-b · правила 6": "d3bc9a13318aa82e",
+  "coax-shields · правила —": "53637f78a2ef35a5",
+  "coax-shields · правила 2": "565df56de9ae87e4",
+  "coax-shields · правила 3": "74805952eded3189",
+  "coax-shields · правила 4": "74805952eded3189",
+  "coax-shields · правила 5": "74805952eded3189",
+  "coax-shields · правила 6": "1c8115caee5f5855",
+  "fakra-kb1 · правила —": "03665b41ad8d79c6",
+  "fakra-kb1 · правила 2": "79e2103afb1ca283",
+  "fakra-kb1 · правила 3": "25a27557691cc76a",
+  "fakra-kb1 · правила 4": "25a27557691cc76a",
+  "fakra-kb1 · правила 5": "25a27557691cc76a",
+  "fakra-kb1 · правила 6": "25a27557691cc76a",
+  "fakra-kb1-machine · правила —": "31079d5f57446056",
+  "fakra-kb1-machine · правила 2": "22ad0ab476c4e28b",
+  "fakra-kb1-machine · правила 3": "e37114c7e84253f6",
+  "fakra-kb1-machine · правила 4": "e37114c7e84253f6",
+  "fakra-kb1-machine · правила 5": "e37114c7e84253f6",
+  "fakra-kb1-machine · правила 6": "e37114c7e84253f6",
+  "fakra-kb28 · правила —": "2a72e003c9c561e8",
+  "fakra-kb28 · правила 2": "34874f46a90f15b1",
+  "fakra-kb28 · правила 3": "4dd7a72d497e8524",
+  "fakra-kb28 · правила 4": "4dd7a72d497e8524",
+  "fakra-kb28 · правила 5": "4dd7a72d497e8524",
+  "fakra-kb28 · правила 6": "4dd7a72d497e8524",
+  "fakra-kb3 · правила —": "27304a258bf4e4d2",
+  "fakra-kb3 · правила 2": "ddbf39e21a084937",
+  "fakra-kb3 · правила 3": "dcbcb5033b40a2e6",
+  "fakra-kb3 · правила 4": "dcbcb5033b40a2e6",
+  "fakra-kb3 · правила 5": "dcbcb5033b40a2e6",
+  "fakra-kb3 · правила 6": "dcbcb5033b40a2e6",
+  "rework · правила —": "66eae2816ca8d4ba",
+  "rework · правила 2": "5589a7cef81f4c57",
+  "rework · правила 3": "7da905194c6ddfaa",
+  "rework · правила 4": "7da905194c6ddfaa",
+  "rework · правила 5": "7da905194c6ddfaa",
+  "rework · правила 6": "7da905194c6ddfaa",
+};
+
+describe("выданные карты (правила 6 и ниже): сборка и операции — байт в байт как до правил 7", () => {
+  const now = snapshot();
+  // @ts-ignore — process без типов node
+  const out = process.env.TC_LETTERS_GOLDEN_OUT as string | undefined;
+  if (out) writeFileSync(out, JSON.stringify(now, null, 1) + "\n");
+  it("эталон покрывает все формы и версии правил", () => {
+    expect(Object.keys(now).sort()).toEqual(Object.keys(GOLDEN).sort());
+  });
+  it.each(Object.keys(GOLDEN))("%s", (key) => {
+    expect(now[key]).toBe(GOLDEN[key]);
+  });
+});
