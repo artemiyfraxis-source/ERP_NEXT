@@ -40,6 +40,7 @@ The command runner on the machine PC (`tools/machine-agent/ob019-writer.ps1`, to
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
@@ -79,6 +80,7 @@ from .machines_api import Bridge, Reader, _inventory, machine_site
 from .ob019_marking import group_laser_mark, marking_plan
 from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choices, group_nominal, wire_label
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
@@ -795,20 +797,30 @@ def _etk_targets(factory, card_ids: list[UUID], parameter: str) -> list[tuple]:
     return found
 
 
+ETK_FAILED = "При записи размера в ЭТК произошла ошибка сервера — повторите; если не поможет, сообщите администратору ERP."
+
+
 @contextmanager
 def _saved_before_the_etk(results: list[dict | None]):
-    """The machine part is committed before the ETK revisions. When an ETK then refuses, the answer says what of this
-    request is saved: else the setter takes it for «nothing saved» and measures the trial again."""
+    """The machine part is committed before the ETK revisions. When an ETK then fails, for whatever reason, the answer says
+    what of this request is saved: else the setter takes it for «nothing saved» and measures the trial again."""
     try:
         yield
-    except HTTPException as error:
+    except Exception as error:
         items = [item for item in results if item]
-        saved = ["поправка станка сохранена"] if any(item["offset"] is not None or "command" in item for item in items) else []
+        saved = ["поправка станка сохранена"] if any(item["offset"] is not None for item in items) else []
+        if any("command" in item for item in items):  # the length pulse waits for the machine PC
+            saved.append("поправка длины в очереди на станок")
         saved += [f"ЭТК {entry['project']} исправлена (ревизия {entry['revision']})" for item in items for entry in item["etk"]]
         if not saved:
             raise
+        status, detail = 500, ETK_FAILED
+        if isinstance(error, HTTPException):
+            status, detail = error.status_code, error.detail
+        else:
+            log.error("machine correction: the ETK failed after the machine part was saved", exc_info=error)
         text = ", ".join(saved)
-        raise HTTPException(error.status_code, f"{text[0].upper()}{text[1:]}. {error.detail}") from error
+        raise HTTPException(status, f"{text[0].upper()}{text[1:]}. {detail}") from error
 
 
 def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, value: Decimal, note: str,
@@ -840,7 +852,12 @@ def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, valu
                 journal=(journal,)), factory())
         except TechcardValidationError as error:
             raise HTTPException(409, f"ЭТК {card.project}: {error}") from error
-        except (StaleDataError, IntegrityError) as error:  # a technologist saved the same ETK at the same moment
+        except (StaleDataError, IntegrityError) as error:
+            from .manual_job_stock import is_unique_violation  # here: that module imports this one
+
+            if isinstance(error, IntegrityError) and not is_unique_violation(error):
+                raise  # a CHECK / FK refusal is a fault, not someone's edit
+            # A technologist saved the same ETK at the same moment: its version or its next revision number is taken.
             raise HTTPException(409, f"ЭТК {card.project} только что изменена другим сотрудником — размер в неё не "
                                      "записан. Исправьте размер в ЭТК ещё раз.") from error
         done.append({"card_id": str(updated.id), "project": updated.project, "revision": updated.revision})
