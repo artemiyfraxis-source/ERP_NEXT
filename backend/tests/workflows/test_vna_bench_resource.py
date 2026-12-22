@@ -825,7 +825,8 @@ def test_the_rule_costs_a_si_the_same_few_statements_whatever_the_registry_and_t
     small = cost()
     for n in range(6):
         worn_to(env, card(env, f"СИ.16{n}", (port(), port()), data=network(points, 3.0)), 500 * (n % 2) or 1, resource=500)
-    assert cost() == small == [4 + 4] * 3   # one bulk read for the links, one for the warnings
+    # One bulk read for the links, one for the warnings; a side that does not fit is searched for the refusal as well.
+    assert cost() == small == [4 + 4 + 4, 4 + 4, 4 + 4]
 
 
 def test_the_rule_costs_a_kb_the_same_few_statements_whatever_the_registry(env, monkeypatch):  # noqa: F811

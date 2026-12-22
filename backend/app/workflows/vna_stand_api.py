@@ -26,13 +26,14 @@ import re
 import threading
 from dataclasses import asdict, replace
 from datetime import date, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 from sqlalchemy import func, select
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.adapter_files import adapter_file_problem
-from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
@@ -253,6 +254,13 @@ def mate_of(face: Face) -> Face:
     return Face(face.series, body, center)
 
 
+def _f_max_ghz(rf: RfDetails) -> float | None:
+    """The frequency limit of an adapter by its card: the lowest connector f_max and the series cap."""
+    caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
+        [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
+    return min(caps) if caps else None
+
+
 def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz: float | None = None,
             model: str = "", files: bool = True) -> dict[str, Adapter]:
     """`vna_stand.Adapter` per card id: faces, status, frequency limit (the lowest interface f_max and the series cap)
@@ -274,11 +282,9 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
     out = {}
     for key, card in cards.items():
         rf = details[card.id]
-        caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
-            [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
         values = dict(instrument_id=key, number=card.inventory_number, faces=tuple(face_of(p) for p in rf.interfaces),
                       name=card.name, status=str(getattr(card.status, "value", card.status)), quantity=1 if card.quantity is None else card.quantity,
-                      role=rf.role, permanent=key in permanent, f_max_ghz=min(caps) if caps else None,
+                      role=rf.role, permanent=key in permanent, f_max_ghz=_f_max_ghz(rf),
                       rf_unconfirmed=rf_data_unconfirmed(rf))
         if files and today is not None:
             file_id = latest.get(key)
@@ -296,18 +302,45 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
     return out
 
 
+_FILE_HEAD = 16 * 1024   # bytes: the comments of a «Замер ВАЦ» file with its day and the first points
+
+
+def card_lines(uow, ids) -> dict[str, dict]:
+    """The window's card line «до 11 ГГц · ресурс 88 из 500 · контроль до …» of adapters that are not declared on the stand
+    (the partners of a pair, #1578), under the names of a stand link (`_stand_view`): {card id: {f_max_ghz, resource_used,
+    resource_limit, control_due}}, None where the card has no data. The resource is that of the busier side, as everywhere
+    on the bench: a pair mates both sides of the partner. The day of the measurement is read from the head of the newest
+    file by the rule of `characterization`: a whole file takes 60 ms, and every partner of the list is asked."""
+    uuids = [UUID(str(i)) for i in ids]
+    details = RfRepository(uow.session).list()
+    out = {}
+    for card_id, (used, limit) in MatingRepository(uow.session).usage(uuids, details=details).items():
+        out[str(card_id)] = dict(f_max_ghz=_f_max_ghz(details.get(card_id, RfDetails())),
+                                 resource_used=used if limit else None, resource_limit=limit or None, control_due=None)
+    file = ProductionInstrumentFileRow
+    latest = [file_id for _, file_id in RfRepository(uow.session).latest_characterization_file_ids(uuids)]
+    for card_id, name, uploaded_at, head in uow.session.execute(select(
+            file.instrument_id, file.file_name, file.uploaded_at,
+            func.substr(file.content, 1, _FILE_HEAD, type_=file.content.type)).where(file.id.in_(latest))) if latest else ():
+        whole_lines = head if len(head) < _FILE_HEAD else head[:head.rfind(b"\n") + 1]
+        measured = characterization(SimpleNamespace(file_name=name, content=whole_lines, uploaded_at=uploaded_at,
+                                                    uploaded_by_name=""))
+        if measured is not None and (due := next_control_date(measured.measured_on)) is not None:
+            out[str(card_id)]["control_due"] = due.isoformat()
+    return out
+
+
 def plane_for(uow, snapshot: dict, vna_id, kind: str) -> list[tuple[Face | None, str]]:
     """THE plane of each port (1, 2) for an item of `kind`, as the engine that judges that item reads it (review #1548
     r3: the stand never disagrees with that engine) — the permanent port adapter's outer end, else a cable end — and its
     inventory number; (None, …) when the registry does not describe it.
 
-    «assembly» (КБ): the КБ planner's rule — the cable end that does NOT mate the VNA port (`vna_id`'s interface of
-    that port); the parity run on a production copy (22.12.2026) confirmed it for the recorded КБ chains: C50SMNM.2 is
-    listed «SMA вилка – N вилка» and `open_session` writes the default end «B», the N end on the VNA.
-    «adhoc» / «instrument» (своя сборка, СИ): exactly the snapshot's `end`, what `_adapter_chain`, `_manual_chain`,
-    `_instrument_fixtures` and `_fixture_suggestion` read today — until those engines are unified (a separate lane)."""
+    «assembly» (КБ) and «instrument» (СИ, `vna_bench_api._planes`): the cable end that does NOT mate the VNA port
+    (`vna_id`'s interface of that port); the parity run on a production copy (22.12.2026) confirmed it for the recorded КБ
+    chains: C50SMNM.2 is listed «SMA вилка – N вилка» and `open_session` writes the default end «B», the N end on the VNA.
+    «adhoc» (своя сборка): exactly the snapshot's `end`, what `_adapter_chain` and `_manual_chain` read."""
     registry = RfRepository(uow.session)
-    vna_ports = registry.get(UUID(str(vna_id))).interfaces if vna_id and kind == "assembly" else ()
+    vna_ports = registry.get(UUID(str(vna_id))).interfaces if vna_id and kind != "adhoc" else ()
     out = []
     for index, cable in enumerate(((snapshot or {}).get("cables") or ())[:2]):
         adapter = cable.get("port_adapter")
@@ -801,6 +834,6 @@ PORTS_REFUSED = "Стенд этого сеанса задан окном сте
 
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
-           "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
+           "card_lines", "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
            "PORTS_REFUSED", "StandRefused", "judge_port", "plane_for", "read_stand_stored", "port_lines", "refusal_problems", "selectable_links", "stand_json", "stand_state", "stored_links",
            "unconfirmed"]

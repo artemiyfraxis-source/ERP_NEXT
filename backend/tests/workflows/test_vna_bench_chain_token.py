@@ -37,6 +37,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     post,
     session_path,
     state,
+    straight,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _real_plan_setup, _second_adapter,
                                                      _si_grid_session, _thru_file)
@@ -207,8 +208,9 @@ def test_a_si_fixture_with_a_new_file_refuses_the_start_and_the_repeat(env):  # 
 
 
 def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noqa: F811
+    straight(env)
     calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     direct = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     chained = {**direct, "right": [dict(instrument_id=str(fixture))]}
     token, other = shown(env, chained)["chain_token"], shown(env, direct)["chain_token"]

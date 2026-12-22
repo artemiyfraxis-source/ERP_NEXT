@@ -54,6 +54,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     post,
     session_path,
     state,
+    straight,
     touchstone,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _second_adapter,
@@ -870,6 +871,7 @@ def control(env, passed):  # noqa: F811
 
 
 def test_the_gates_of_a_measurement(env):  # noqa: F811
+    straight(env)
     dut = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     post(env, "/sessions")
     env["stub"].drive()
@@ -906,7 +908,7 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
 
 
 def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F811
-    dut = dict(kind="instrument", instrument_id=str(bench["ids"]["dut"]))
+    dut = dict(kind="instrument", instrument_id=bench["adapters"]["X"])   # вилка – вилка: sits on both cables itself
     bench["stub"].corrupt = 1   # the sweep is refused: the object has no accepted connection yet
     view = state(bench)
     post(bench, session_path(view, "/items"), {"version": view["session"]["version"], "target": dut})

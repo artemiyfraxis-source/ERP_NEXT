@@ -557,7 +557,7 @@ def test_a_permanent_port_adapter_is_refused_and_never_carried_over(env):
     assert carried is None   # it is now a permanent adapter: dropped — and an emptied stand is not carried
 
 
-def test_the_kb_plane_is_the_free_cable_end_and_the_si_plane_is_the_snapshot_end(env):
+def test_the_plane_of_a_kb_and_of_a_si_is_the_free_cable_end(env):
     """Parity run 22.12.2026: C50SMNM.2 is listed «SMA вилка – N вилка» and the snapshot keeps the default end «B» (the
     N end, on the VNA); the КБ planner measured through the free SMA end, so the stand must judge from it too."""
     with env["sessions"]() as session:
@@ -568,16 +568,19 @@ def test_the_kb_plane_is_the_free_cable_end_and_the_si_plane_is_the_snapshot_end
     ff = card(env, "СИ.008", (port(male=False), port(male=False)), data=network(profile_points(env), 1.0))
     view = declare(env, 1, [ff])
     assert unused(view, 1) is None, unused(view, 1)   # no item chosen: no fit judgement an engine could contradict
-    # A СИ through the stand: its engine reads the snapshot's N end, so the stand does not suggest the link either.
-    plan_ = plan(env, dict(kind="instrument", instrument_id=str(env["ids"]["dut"])))
-    assert plan_["fixture_suggestion"]["left"] != [dict(instrument_id=str(ff), reversed=False)]
+    # A СИ through the stand: its engine reads the free SMA end too (22.12.2026; it read the N end, on the VNA), so the
+    # declared link reaches the item.
+    item = card(env, "СИ.199", (port(), port()), name="Переход 3,5 мм вилка – вилка")
+    plan_ = plan(env, dict(kind="instrument", instrument_id=str(item)))
+    assert plan_["fixture_suggestion"]["left"] == [dict(instrument_id=str(ff), reversed=False)]
+    assert plan_["stand"]["ports"][0]["port_face"] == "3,5 мм вилка"
     with app.state.production_uow_factory() as uow:
         row = uow.session.scalar(select(VnaSessionRow))
         assert row.snapshot["cables"][0]["end"] == "B"
-        # КБ: the planner's rule (the free end); своя сборка / СИ: the snapshot's end, as their engines read it today.
+        # Своя сборка: the snapshot's end, as its engine reads it today.
         assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "assembly")[0][0] == Face("3.5mm", "вилка", "штырь")
         assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "adhoc")[0][0] == Face("N", "вилка", "штырь")
-        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "instrument")[0][0] == Face("N", "вилка", "штырь")
+        assert stand_api.plane_for(uow, row.snapshot, row.instrument_id, "instrument")[0][0] == Face("3.5mm", "вилка", "штырь")
 
 
 def test_a_refusal_for_another_task_carries_no_norm_of_the_session_kb(env, monkeypatch):

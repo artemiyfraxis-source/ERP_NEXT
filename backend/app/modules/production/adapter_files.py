@@ -8,7 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
-from .instrument_characterization import application, characterization
+from .instrument_characterization import STEP_TOLERANCE_GHZ, application, characterization
 from .instrument_concession_infrastructure import concession_for
 from .instrument_control import RECHECK_MATINGS, control_since, next_control_date
 from .instrument_norms import loss_uncertainty_for, norm_for, uncertainty_for
@@ -45,7 +45,9 @@ def adapter_file_problem(uow, card, rf, file_id: UUID, today: date, top_hz: floa
             fit = concession.fmax_ghz
         if not fit:
             return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
-        if top_hz / 1e9 > fit + 1e-9:
+        # The shop's grid (1 МГц – 18 ГГц, 2001 points) has no point at 11 or 4 ГГц: the file of a TNC adapter ends at
+        # 10,9984. The label and the passport call that «до 11 ГГц» by this tolerance; the bench reads it the same way.
+        if top_hz / 1e9 > fit + STEP_TOLERANCE_GHZ:
             return (f"переход {card.inventory_number} пригоден до {number_text(fit, 2)} ГГц, а полоса изделия — до "
                     f"{number_text(top_hz / 1e9, 2)} ГГц (СТО 12.5.3)")
     return ""

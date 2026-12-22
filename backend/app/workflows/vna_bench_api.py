@@ -65,7 +65,7 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
-from app.modules.production.vna_port_adapters import (calibrated_part_hash, outer_interface, plane_record,
+from app.modules.production.vna_port_adapters import (PortPlane, calibrated_part_hash, outer_interface, plane_record,
                                                       port_adapter_sides, port_planes, select_port_adapters)
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
@@ -118,6 +118,7 @@ from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_measurement_api import Factory, Now, Person, _expire
 from .vna_plan_api import vna_plan
 from . import vna_stand_api as stand_api
+from .vna_stand import mating_key
 
 router = APIRouter(tags=["production"])
 PREFIX = "/api/production/vna-bench"
@@ -747,6 +748,16 @@ def _plane_end(cable: dict) -> dict:
     return dict(instrument_id=(adapter or cable)["instrument_id"], end=(adapter or cable)["end"])
 
 
+def _planes(row, details: dict) -> list[PortPlane]:
+    """The calibration plane of ports 1 and 2 (`vna_port_adapters.port_planes`). `details` — {card id: RF data}."""
+    vna = details.get(row.instrument_id)
+    return port_planes(row.snapshot.get("cables") or (), vna.interfaces if vna else (), lambda key: details.get(UUID(key)))
+
+
+def _plane_face(plane: PortPlane | None) -> tuple[str, str] | None:
+    return _face(plane.interface) if plane is not None and plane.interface is not None else None
+
+
 def _port_adapter_numbers(snapshot: dict) -> list[str | None]:
     return [(c.get("port_adapter") or {}).get("inventory_number") for c in snapshot.get("cables") or ()]
 
@@ -791,8 +802,8 @@ def _port_adapter_mismatch(snapshot: dict, connections) -> str | None:
 
 
 def _series_key(series: str) -> str:
-    key = " ".join(str(series or "").upper().split())
-    return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
+    """The mating key of a series (`vna_stand.mating_key`): SMA, 3,5 мм and 2,92 мм screw together."""
+    return mating_key(series)
 
 
 _SERIES_LABELS = {"3.5MM": "3,5 мм", "3,5 ММ": "3,5 мм", "3.5 ММ": "3,5 мм", "2.92MM": "2,92 мм", "2,92 ММ": "2,92 мм",
@@ -1186,14 +1197,18 @@ def _offered(card) -> bool:
     return str(getattr(status, "value", status)) != "Не используется" and (quantity is None or quantity >= 1)
 
 
+def _not_offered_why(card) -> str:
+    """Why `_offered` leaves the card out; '' — it does not."""
+    if _offered(card):
+        return ""
+    status = getattr(card, "status", None)
+    return "отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется" else "его количество 0"
+
+
 def _not_offered_text(cards, port: int | None = None) -> str:
     """The real reason when the only fitting adapters are left out (review #1548), not «В реестре нет перехода»."""
-    def why(card):
-        status = getattr(card, "status", None)
-        return ("отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется"
-                else "его количество 0")
     where = f" к порту {port}" if port else ""
-    return "; ".join(f"Переход {card.inventory_number} подходит{where}, но {why(card)}" for card in cards)
+    return "; ".join(f"Переход {card.inventory_number} подходит{where}, но {_not_offered_why(card)}" for card in cards)
 
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
@@ -3279,7 +3294,7 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
     {side: (number, face)} the chains end on instead of the item's own sides (a pair, T6).
     A fixture whose file is a split half (T6) carries its |Γ| residual (`split_gamma`): the item's norm is narrowed."""
     permanent = _snapshot_permanent(row.snapshot)
-    registry = RfRepository(uow.session)
+    planes = _planes(row, RfRepository(uow.session).list())
     cards: dict[str, tuple] = {}
     for chain in sides.values():
         for fixture in chain:
@@ -3300,10 +3315,7 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
     for index, side in enumerate(("left", "right")):
         if not sides[side]:
             continue
-        cable = row.snapshot["cables"][index]
-        plane = _plane_end(cable)
-        previous = ((cable.get("port_adapter") or cable).get("inventory_number") or f"портом {index + 1}",
-                    _end_face(registry.get(UUID(plane["instrument_id"])), plane["end"]))
+        previous = (planes[index].number or f"портом {index + 1}", _plane_face(planes[index]))
         for fixture in sides[side]:
             fixture_card, fixture_rf = cards[str(fixture.instrument_id)]
             inner = _toward_item(side, fixture.reversed)
@@ -3391,9 +3403,10 @@ def _sma_and_foreign(rf: RfDetails | None) -> tuple[int, tuple[str, str]] | None
     return (sma[0], foreign) if foreign[0] and foreign[1] in ("вилка", "розетка") else None
 
 
-def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
+def _pair_choices(uow, row, item, rf: RfDetails, *, active: bool = False) -> list[dict] | None:
     """«Парный переход (деление пары)»: the registry adapters whose foreign face mates the item's and whose other face is
-    SMA / 3,5 мм. None — the item has no face of another series (its plan stays as before)."""
+    SMA / 3,5 мм; `active` — without the ones not in use (an advice names no such card). None — the item has no face of
+    another series (its plan stays as before)."""
     own = _sma_and_foreign(rf)
     if own is None:
         return None
@@ -3406,7 +3419,8 @@ def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
     cards = uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(ids))
                                 .order_by(ProductionInstrumentRow.inventory_number))
     return [dict(instrument_id=str(c.id), number=c.inventory_number, name=c.name, **_ident(c),
-                 text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards]
+                 text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards
+            if not active or _offered(c)]
 
 
 def _pair_target(uow, row, item, rf: RfDetails, partner_id: UUID, sides: dict):
@@ -3513,7 +3527,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         return dict(screen_name="", band_mhz=[profile.start_hz / 1e6, profile.stop_hz / 1e6], points=profile.points,
                     ifbw_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm, traces=[],
                     norm_vswr=known.get("vswr"), norm_source=known.get("source"), uncertainty=None, connection_hint=None,
-                    refusal=dict(code=code, message=message)), None
+                    refusal=dict(code=code, message=message),
+                    **({"stand": known["stand"]} if "stand" in known else {})), None
 
     try:
         if target.kind == "adhoc":
@@ -3631,10 +3646,14 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     # The band of the pair: up to the lower of both halves' upper frequencies (the operator may lower it).
                     low = min(((item, rf), (partner, partner_rf)), key=lambda one: fmax(*one))
                     top = fmax(*low, target.fmax_ghz)
+                known["stand"] = stand = _item_stand(uow, row, item, rf, sides, ends)
                 fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(MOSCOW))
                                                 .astimezone(MOSCOW).date(), top=top, model=model, ends=ends)
                 if isinstance(fixtures, tuple):
                     return refused(*fixtures)
+                # A side without a fixture is on the port itself: it must fit there as well (owner's bench 22.12.2026).
+                if stand["can_build"] is False:
+                    return refused("no_adapter", stand["reason"])
                 chain_text, hint = _instrument_chain_text(row, fixtures)
                 if pair is not None:
                     hint = _pair_hint(row, fixtures, pair, item.inventory_number)
@@ -3650,7 +3669,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                                  serial=item.serial_number or "", fmax_hz=top, norm_id=rf.norm_id, fixtures=fixtures,
                                  chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"),
                                  **({"pair": pair} if pair is not None else {}))
-                return plan, meta
+                return {**plan, "stand": stand}, meta   # the answer says it, the stored plan of the run does not
             try:
                 plan, meta = instrument()
             except _PairRefusal as error:
@@ -4099,6 +4118,12 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
                 if replaced := _worn_replacement(uow, row, payload.target, meta):   # said by the plan, not only by refusals
                     note = WORN_NOTE.format(_chain_difference(uow, _chain_token(row, replaced[0]), answer["chain_token"]))
                     answer["adapter_note"] = "; ".join(filter(None, (note, answer.get("adapter_note"))))
+            if unknown := [one["reason"] for one in (answer.get("stand") or {}).get("ports") or ()
+                           if one["fits"] is None and one["reason"]]:
+                answer["adapter_note"] = "; ".join(filter(None, (answer.get("adapter_note"), *unknown)))
+            if partners := answer.get("pair_choices"):   # the partner's card on the stand reads as a stand link's (#1578)
+                lines = stand_api.card_lines(uow, [one["instrument_id"] for one in partners])
+                answer["pair_choices"] = [{**one, **lines[one["instrument_id"]]} for one in partners]
             if suggestion is not None:
                 answer["fixture_suggestion"] = suggestion
                 links += [dict(one, port=port) for port, side in ((1, "left"), (2, "right")) for one in suggestion[side]]
@@ -4119,6 +4144,120 @@ def _item_top(item, item_rf, row, target: Target) -> float:
         return 0.0
 
 
+def _closing_adapters(uow, row, details: dict, taken: set[str]) -> Callable[[str, tuple, tuple], tuple[list, list]]:
+    """The search for one stand adapter between a port and an item: (side, what is on the port, the item's face) → the
+    active adapters that take both, the measured first, then by number; and [(number, why)] of those that would, but are
+    not in use or over their mating resource. Never one of `taken` (the item itself, what stands on the ports), a permanent
+    port adapter or SMA F–F. The registry is read once for both sides."""
+    permanent = _snapshot_permanent(row.snapshot)
+    ids = [i for i, d in details.items() if d.role == "adapter" and str(i) not in taken and str(i) not in permanent
+           and len(d.interfaces) == 2 and not _is_sma_ff(d)]
+    cards = {c.id: c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_(ids)))} if ids else {}
+    measured = {i for i, _ in RfRepository(uow.session).latest_characterization_file_ids(ids)} if ids else set()
+    worn = _worn(uow, ids)
+
+    def closing(side: str, plane, face) -> tuple[list[dict], list[tuple[str, str]]]:
+        found, unfit = [], []
+        for instrument_id, card_ in cards.items():
+            faces = [_face(p) for p in details[instrument_id].interfaces]
+            # Not reversed: the left fixture's side 1 (А) faces port 1, the right one's side 2 (Б) faces port 2.
+            outer, inner = (faces[0], faces[1]) if side == "left" else (faces[1], faces[0])
+            if _mates(plane, outer) and _mates(inner, face):
+                reversed_ = False
+            elif _mates(plane, inner) and _mates(outer, face):
+                reversed_ = True
+            else:
+                continue
+            if why := _not_offered_why(card_) or worn.get(str(instrument_id)):   # T4b, the mating resource
+                unfit.append((card_.inventory_number, why))
+                continue
+            found.append(dict(instrument_id=str(instrument_id), number=card_.inventory_number, name=card_.name,
+                              **_ident(card_),
+                              text=" – ".join(_face_text(f) for f in faces), reversed=reversed_,
+                              measured=instrument_id in measured))
+        return sorted(found, key=lambda c: (not c["measured"], c["number"])), sorted(unfit)
+    return closing
+
+
+CONNECTOR_UNKNOWN = "{}: тип разъёма не указан — проверьте сами, что он стыкуется"
+
+
+def _plug_of(face) -> str:
+    """The connector a face needs opposite it, in words: «TNC вилка» → «TNC розетка»."""
+    return f"{getattr(face, 'shown', face[0])} {'розетка' if face[1] == 'вилка' else 'вилка'}"
+
+
+def _gap_way(plane, face, found: list[dict], unfit: list[tuple[str, str]], partners: list[dict]) -> str:
+    """What to do about a side that does not fit its port: put a measured adapter there; else measure a fitting one first —
+    in a pair with the item, when that is how such an adapter is measured (T6); else why the fitting ones may not stand
+    there, or what the registry lacks, with the partners of a pair."""
+    def named(links):
+        kinds: dict[str, list[str]] = {}
+        for one in links:
+            kinds.setdefault(one["text"], []).append(one["number"])
+        return " или ".join(f"{text} ({', '.join(numbers)})" for text, numbers in kinds.items())
+    if measured := [one for one in found if one["measured"]]:
+        return f"поставьте переход {named(measured)}"
+    if found:
+        together = {one["instrument_id"] for one in found} <= {one["instrument_id"] for one in partners}
+        return (f"подходит переход {named(found)}, но файла замера у него нет: "
+                + ("измерьте изделие в паре с ним" if together else "сначала померьте его"))
+    return ((f"годного перехода нет: {', '.join(f'{number} — {why}' for number, why in unfit)}" if unfit
+             else f"в реестре нет перехода {_plug_of(plane)} – {_plug_of(face)}")
+            + (f"; изделие можно измерить в паре с переходом {named(partners)}" if partners else ""))
+
+
+def _item_ports(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | None = None) -> list[dict]:
+    """How each side of a СИ (or of a pair: `ends`, as in `_instrument_fixtures`) meets its port — {port, item_face,
+    port_face, on_port, fits, reason, adapters}. The port shows its calibration plane, or the free end of the last fixture
+    the operator put there; both must be the same series (SMA, 3,5 мм and 2,92 мм are one) and a plug against a socket.
+    `fits`: False — it cannot be put together: `reason` says why and what closes the gap (`_gap_way`), `adapters` — the
+    active adapters that do (the same search as the suggestion); None — a card does not state the connector: warned, never
+    refused (owner: warn while the shop tests)."""
+    details = RfRepository(uow.session).list()
+    planes = _planes(row, details)
+    standing = {str(fixture.instrument_id) for chain in sides.values() for fixture in chain}
+    names = {str(c.id): c.inventory_number for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_([UUID(i) for i in standing])))} if standing else {}
+    out, closing = [], None
+    for port, side in ((1, "left"), (2, "right")):
+        plane, chain = planes[port - 1] if len(planes) >= port else None, sides[side]
+        on_port, meets = plane.number if plane else "", _plane_face(plane)
+        if chain:
+            last = chain[-1]
+            on_port = names.get(str(last.instrument_id), "")
+            meets = _end_face(details.get(last.instrument_id), _toward_item(side, last.reversed))
+        who, face = (ends or {}).get(side) or ("", _end_face(item_rf, "A" if side == "left" else "B"))
+        what = who or f"Сторона {port} изделия"
+        view = dict(port=port, item_face=_face_text(face) if face else None, port_face=_face_text(meets) if meets else None,
+                    on_port=on_port, fits=_mates(meets, face) if meets and face else None, reason="", adapters=[])
+        out.append(view)
+        if view["fits"] is None:
+            if len(item_rf.interfaces) != 1:   # a load has one connector and nothing to state for the other side
+                view["reason"] = CONNECTOR_UNKNOWN.format(
+                    what if face is None else f"На порту {port}" + (f" ({on_port})" if on_port else ""))
+            continue
+        if view["fits"]:
+            continue
+        closing = closing or _closing_adapters(uow, row, details, {str(item.id), *standing})
+        view["adapters"], unfit = closing(side, meets, face)
+        # A pair is screwed together and split at its joint of another series: it never measures the SMA side.
+        partners = [] if who or face[0] == "SMA" else _pair_choices(uow, row, item, item_rf, active=True) or []
+        view["reason"] = (f"{what} ({_face_text(face)}) не стыкуется с портом {port} ({on_port}, {_face_text(meets)}) — "
+                          + _gap_way(meets, face, view["adapters"], unfit, partners))
+    return out
+
+
+def _item_stand(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | None) -> dict:
+    """`stand` in the plan of a СИ, for the window: {can_build, reason, ports} over `_item_ports`. can_build: False —
+    «нельзя собрать», `reason` says why and with what it can be; None — a connector is not stated, nobody checked it."""
+    ports = _item_ports(uow, row, item, item_rf, sides, ends)
+    gaps = [one["reason"] for one in ports if one["fits"] is False]
+    return dict(can_build=False if gaps else True if all(one["fits"] for one in ports) else None, reason="; ".join(gaps),
+                ports=ports)
+
+
 def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -> dict | None:
     """Read-only (owner 04.12.2026): the stand adapters a СИ may sit on, per side, between the calibration plane (the
     cable end or the permanent port adapter) and the item's face — measured ones first — and the planner's pick
@@ -4132,16 +4271,9 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
     item = uow.instruments.get(target.instrument_id)
     if item is None:
         return None
-    registry = RfRepository(uow.session)
-    details = registry.list()
+    details = RfRepository(uow.session).list()
     item_rf = details.get(item.id)
-    permanent = _snapshot_permanent(row.snapshot)
-    ids = [i for i, d in details.items() if d.role == "adapter" and i != item.id and str(i) not in permanent
-           and len(d.interfaces) == 2 and not _is_sma_ff(d)]
-    cards = {c.id: c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
-        ProductionInstrumentRow.id.in_(ids)))} if ids else {}
-    measured = {i for i, _ in registry.latest_characterization_file_ids(ids)} if ids else set()
-    worn = _worn(uow, ids)
+    closing = _closing_adapters(uow, row, details, {str(item.id)})
     choices: dict[str, list[dict]] = {}
     chain: dict[str, list[dict]] = {}
     mounted = (stand_api.reaching(uow, row, [stand_api.face_of(p) if p else None for p in (
@@ -4149,30 +4281,11 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
                                   today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
                                   top_hz=_item_top(item, item_rf, row, target))
                if any(stand_api.selectable_links(row.snapshot).values()) else {})
+    planes = _planes(row, details)
     for index, side in enumerate(("left", "right")):
-        cables = row.snapshot.get("cables") or ()
-        plane_end = _plane_end(cables[index]) if len(cables) > index else None
-        plane = _end_face(details.get(UUID(plane_end["instrument_id"])), plane_end["end"]) if plane_end else None
+        plane = _plane_face(planes[index]) if len(planes) > index else None
         face = _end_face(item_rf, "A" if side == "left" else "B")
-        found = []
-        if plane and face and not _mates(plane, face):
-            for instrument_id, card_ in cards.items():
-                if not _offered(card_) or str(instrument_id) in worn:   # «Не используется» / quantity 0 (T4b), resource
-                    continue
-                faces = [_face(p) for p in details[instrument_id].interfaces]
-                # Not reversed: the left fixture's side 1 (А) faces port 1, the right one's side 2 (Б) faces port 2.
-                outer, inner = (faces[0], faces[1]) if side == "left" else (faces[1], faces[0])
-                if _mates(plane, outer) and _mates(inner, face):
-                    reversed_ = False
-                elif _mates(plane, inner) and _mates(outer, face):
-                    reversed_ = True
-                else:
-                    continue
-                found.append(dict(instrument_id=str(instrument_id), number=card_.inventory_number, name=card_.name,
-                                  **_ident(card_),
-                                  text=" – ".join(_face_text(f) for f in faces), reversed=reversed_,
-                                  measured=instrument_id in measured))
-            found.sort(key=lambda c: (not c["measured"], c["number"]))
+        found = closing(side, plane, face)[0] if plane and face and not _mates(plane, face) else []
         choices[side] = found
         if side in mounted:
             chain[side] = mounted[side]
