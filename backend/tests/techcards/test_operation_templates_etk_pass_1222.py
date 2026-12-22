@@ -1,4 +1,4 @@
-"""Тексты карт по проходу ЭТК 22.12 (docs/data/operation-templates-etk-pass-1222): запись, повтор, отказ, откат — и что сборщик
+"""Тексты карт по проходу ЭТК 22.12 (docs/data/operation-templates-etk-pass-1222): запись, повтор, отказ, откат, репетиция — и что сборщик
 по-прежнему узнаёт новые тексты (температура усадки, метки, «по КД», прижимной экран). Карты «до» собраны из `texts.json`:
 правимые шаги — прежний текст, остальные — заполнители; изделия выдуманные."""
 
@@ -8,22 +8,28 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
+import threading
 from datetime import datetime
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
+from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.modules.references.application import create_operation_row_in, operation_code
+from app.modules.references.domain import TechOperationTab
 from app.modules.techcards.application import create_operation_templates_in, new_operation
 from app.modules.techcards.etk_builder import _clamp_put_on_text, _resolve_card, build_etk
 from app.modules.techcards.etk_heat_shrink import PLACEHOLDER
-from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import normalize_record_edit
 from app.shared.identity import Actor
-from app.shared.persistence import create_schema
+from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.new_operation import NewOperationUnitOfWork
 from app.workflows.qc_plan_api import check_kind
 
@@ -94,7 +100,16 @@ def _fill(sessions, *, skip: str = "", change=None):
                 change(item["code"], record)
             create_operation_templates_in(new_operation(item["code"], OLD_FIELDS["name"], "", "Монтаж"), ACTOR, NOW, uow)
             uow.operation_cards.edit(item["code"], normalize_record_edit(record), changed_at=NOW, changed_by="Технолог")
+            if "name" in item:
+                create_operation_row_in(item["code"], OLD_FIELDS["name"], "", uow)
         uow.commit()
+
+
+def _row_names(sessions) -> dict[str, set[str]]:
+    """Название операции в строках БД.ОП."""
+    with _uow(sessions) as uow:
+        return {operation_code(row.fields): {row.fields[key] for key in SCRIPT.NAME_FIELDS if key in row.fields}
+                for row in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="", limit=1000)}
 
 
 def _cards(sessions) -> dict:
@@ -189,12 +204,24 @@ def _rollback(sessions, saved):
         uow.commit()
 
 
+def test_the_rename_reaches_the_reference_row_and_the_journal_as_on_the_screen(sessions):
+    _fill(sessions)
+    assert _row_names(sessions) == {"INS_CAP": {OLD_FIELDS["name"]}}
+    _run(sessions)
+    new = next(item for item in PAYLOAD if item["code"] == "INS_CAP")["name"]["new"]
+    assert _row_names(sessions) == {"INS_CAP": {new}} and _cards(sessions)["INS_CAP"].name == new
+    with sessions() as session:
+        events = [row.details for row in session.query(AuditEventRow).filter_by(event_type="techcards.operation_record_edited")]
+    assert sorted(event["code"] for event in events) == sorted(CODES)
+    assert [event["name"] for event in events if "name" in event] == [f"{OLD_FIELDS['name']} → {new}"]
+
+
 def test_rollback_restores_every_card_and_refuses_after_a_later_edit(sessions):
     _fill(sessions)
     before = _records(sessions)
     saved = json.loads(json.dumps(_run(sessions)["rollback"], ensure_ascii=False))
     _rollback(sessions, saved)
-    assert _records(sessions) == before
+    assert _records(sessions) == before and _row_names(sessions) == {"INS_CAP": {OLD_FIELDS["name"]}}
     _run(sessions)
     with _uow(sessions) as uow:
         record = _records(sessions)["TWIST"]
@@ -233,6 +260,89 @@ def test_the_command_dry_apply_dry_rollback(tmp_path, monkeypatch, capsys):
     engine.dispose()
 
 
+def _issued(sessions, *ops):
+    """Выданная ЭТК, собранная прежними картами."""
+    config = _config(_cards(sessions), *ops)
+    document = json.loads(json.dumps(build_etk(config, tuple(_cards(sessions).values())), ensure_ascii=False))
+    with sessions() as session:
+        session.add(ProjectTechcardRow(id=uuid4(), version=1, project="ТЕСТ", item_index="КБ1", product_name="Жгут", source_calculation="", status="Выдана",
+                                       revision=1, document=document, inputs=config, manual_operation_keys=[], created_at=NOW, updated_at=NOW))
+        session.commit()
+
+
+@pytest.mark.parametrize("tube, code, said", [
+    ({"tutArt": "Т-1"}, 0, "незаполненных «‹…›» в шагах: 0"),
+    # Лента ПВХ не усаживается: требования к температуре нет, и заполнитель шага остался бы на листе.
+    ({"tutArt": "Лента ПВХ маркировочная", "markTube": True}, 3, "незаполненных «‹…›» в шагах: 1 — НЕ ЗАПИСЫВАТЬ")])
+def test_the_rehearsal_rebuilds_the_cards_and_finds_a_placeholder_left_on_a_sheet(tmp_path, monkeypatch, capsys, tube, code, said):
+    url = f"sqlite:///{(tmp_path / 'copy.db').as_posix()}"
+    engine = create_engine(url)
+    create_schema(engine)
+    file_sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    _fill(file_sessions)
+    _issued(file_sessions, {"type": "heatTut", "opKey": "heatTut", "opNum": "HEAT_TYT_short", "tutCount": 1, **tube})
+    before = _records(file_sessions)
+    monkeypatch.setenv("ERP_DATABASE_URL", url)
+    monkeypatch.setattr(SCRIPT, "load_payload", lambda: PAYLOAD)
+    assert SCRIPT.main([]) == code
+    printed = capsys.readouterr().out
+    assert said in printed and "ЭТК с этими картами 1, новая ревизия у 1" in printed
+    assert printed.count("прежние тексты совпали") == len(CODES)
+    assert _records(file_sessions) == before
+    engine.dispose()
+
+
+@pytest.fixture()
+def pg_sessions():
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (row locks not verified)")
+    url = make_url(raw).set(drivername="postgresql+psycopg")
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("The test requires PostgreSQL on loopback, database erp_stock_test")
+    schema = f"erp_texts_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    engine = create_engine(url, poolclass=NullPool, connect_args={"options": f"-clock_timeout=10000 -csearch_path={schema}"})
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        create_schema(engine)
+        yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+def test_an_edit_being_saved_is_waited_for_and_never_overwritten(pg_sessions):
+    """Технолог сохраняет карту, пока скрипт сверяет её: скрипт ждёт и отказывает, правка технолога остаётся."""
+    _fill(pg_sessions)
+    record = _records(pg_sessions)["TWIST"]
+    outcome: list[object] = []
+
+    def run():
+        try:
+            outcome.append(_run(pg_sessions)["edited"])
+        except Exception as error:  # noqa: BLE001 — итог второй записи сверяется ниже
+            outcome.append(error)
+
+    writer = threading.Thread(target=run)
+    with _uow(pg_sessions) as uow:
+        record["steps"][2]["text"] = "Технолог правит шаг."
+        uow.operation_cards.edit("TWIST", normalize_record_edit(record), changed_at=NOW, changed_by="Технолог")
+        uow.session.flush()
+        writer.start()
+        writer.join(timeout=1.5)
+        assert writer.is_alive() and not outcome  # ждёт строку карты
+        uow.commit()
+    writer.join(timeout=15)
+    assert isinstance(outcome[0], SCRIPT.Refused) and "TWIST" in str(outcome[0])
+    after = _records(pg_sessions)
+    assert after["TWIST"]["steps"][2]["text"] == "Технолог правит шаг."
+    assert not any(SCRIPT.is_done(item, after[item["code"]]) for item in PAYLOAD)
+
+
 # ── Тексты ──
 
 def _new(code: str) -> list[dict]:
@@ -263,7 +373,10 @@ def test_ring_out_is_an_operation_step_and_no_check_joins_or_leaves_the_otk_cont
     for code in (code for code in CODES if code.startswith("INS_terminal_")):
         steps = cards[code].steps
         assert steps[3].kind == "Операция" and "прозвонить провода по одному" in steps[3].text
-        assert steps[7].text.startswith("Повторить переходы 5–7") and [tool.name for tool in cards[code].tooling] == ["Тестер цепей (прозвонка)"]
+        assert steps[7].text.startswith("Повторить переходы 5–7")
+        # Проверка ссылается на шаг прозвонки номером, не словом: слово сделало бы её прозвонкой в плане ОТК.
+        assert "по переходу 4" in steps[8].text and "прозвон" not in steps[8].text
+        assert [tool.name for tool in cards[code].tooling] == ["Тестер цепей (прозвонка)"]
     for item in PAYLOAD:
         for edit in item["edits"]:
             if edit["op"] == "insert":
@@ -278,7 +391,8 @@ def test_the_splice_leaves_the_tube_to_the_next_operations(cards):
     texts = [step.text for step in cards["SDR_W_W"].steps]
     assert len(texts) == 15 and not any("усадить" in text or "отрезок ТУТ" in text for text in texts)
     assert sum("Если такой операции в карте нет" in text for text in texts) == 1  # сросток без трубки не уходит молча
-    assert not cards["SDR_W_W"].tooling
+    card = cards["SDR_W_W"]
+    assert not card.tooling and "ТУТ" not in card.defects and "4.4.4.1" in card.defects and "термовоздушн" not in card.safety
 
 
 # ── Сборщик узнаёт новые тексты ──
@@ -288,11 +402,14 @@ def _need(low: int, high: int) -> dict:
             "temperature": {"lower_c": low, "upper_c": high, "kind": "диапазон", "document": "Паспорт", "page": "3"}}
 
 
-def _build(cards, *ops) -> list[dict]:
-    config = {"projectNo": "ТЕСТ", "assemblyIndex": "КБ1", "assemblyName": "Жгут", "partQty": 1,
+def _config(cards, *ops) -> dict:
+    return {"projectNo": "ТЕСТ", "assemblyIndex": "КБ1", "assemblyName": "Жгут", "partQty": 1,
               "wires": [{"art": "П-1", "name": "Провод", "qty": 1, "length": 100}],
               "ops": [{**op, "templateId": cards[op["opNum"]].source_id} for op in ops]}
-    return build_etk(config, tuple(cards.values()))["operations"]
+
+
+def _build(cards, *ops) -> list[dict]:
+    return build_etk(_config(cards, *ops), tuple(cards.values()))["operations"]
 
 
 def _said(operation: dict) -> str:
@@ -303,10 +420,18 @@ def _said(operation: dict) -> str:
 def test_the_shrink_step_prints_the_temperature_of_its_own_tube(cards, code):
     op = {"type": "heatTut", "opKey": "heatTut", "opNum": code, "tutArt": "Т-1", "tutCount": 1}
     said = _said(_build(cards, {**op, "shrinkRequirements": [_need(90, 120)]})[0])
-    assert "90…120 °C" in said and PLACEHOLDER not in said and "документации изготовителя трубки" not in said
-    # Строки в БД.МАТ нет — шаг так и говорит.
+    assert "90…120 °C" in said and PLACEHOLDER not in said
+    # Строки в БД.МАТ нет — шаг так и говорит, а следующий называет, откуда взять режим.
     said = _said(_build(cards, op)[0])
     assert "не задано — проверить" in said and PLACEHOLDER not in said
+    assert "Если температура материала не задана — режим по документации изготовителя трубки." in said
+
+
+@pytest.mark.parametrize("pitch, said", [("20", "шаг свивки 20 мм."), ("", "шаг свивки нет в карте.")])
+def test_the_twist_pitch_of_the_card_is_not_increased_by_the_standard(cards, pitch, said):
+    config = {**_config(cards, {"type": "twist", "opKey": "twist", "opNum": "TWIST"}), "twist": {"pitch": pitch}}
+    step = build_etk(config, tuple(cards.values()))["operations"][0]["card"]["steps"][2]
+    assert step["text"].startswith(f"Установить на станке {said} Только если шаг в карте не задан — по ГОСТ 23586-96") and "30 %" not in step["tolerance"]
 
 
 def test_the_fakra_bulkhead_shrink_has_one_temperature_and_keeps_its_action(cards):
