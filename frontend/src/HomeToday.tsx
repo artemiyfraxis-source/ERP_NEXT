@@ -55,7 +55,7 @@ export interface TodayRow {
 
 /** Группа, которую сервер не посчитал (её модуль ответил ошибкой): остальные строки пришли. `sections` — разделы работы,
  *  по которым группа относится к человеку. */
-export interface TodayFailed { group: string; sections: string[]; late?: boolean }
+export interface TodayFailed { group: string; sections: string[]; late?: boolean; /** Не посчитана одна эта строка группы. */ label?: string }
 
 export const todayApi = {
   /** Быстрая часть; `later: ["projects"]` — строки «Снабжение», «Цех», «Проекты» и «Техкарты» придут отдельным запросом. */
@@ -433,7 +433,7 @@ function DeedRows({ groups, shown, urgent, retries }: { groups: DeedGroup[]; sho
       {/* Одна группа — заголовок ничего не добавляет: «Что сделать» уже сказано строкой. */}
       {(groups.length > 1 || group.failed) && <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title}{group.count > 0 && ` · ${DEEDS(group.count)}`}</th></tr>}
       {group.rows.map((row) => <DeedLines key={row.key} row={row} shown={shown} urgent={urgent} />)}
-      {group.failed && <tr className="home-group-failed"><td colSpan={5}><LoadError text={`«${group.title}»: дела не посчитаны`}
+      {group.failed && <tr className="home-group-failed"><td colSpan={5}><LoadError text={group.failed.label ? `«${group.failed.label}» — не посчитано` : `«${group.title}»: дела не посчитаны`}
         retry={group.failed.late ? retries.retryLater : retries.retry} /></td></tr>}
     </tbody>)}
   </table>;
@@ -457,7 +457,7 @@ function Deeds({ load, help, failed, everyone, pending, laterError, retries }: {
     </header>
     {load.state === "loading" && <div className="empty">Загрузка…</div>}
     {load.state === "error" && <LoadError text={load.error} retry={load.retry} />}
-    {view && total === 0 && counted && <div className="empty home-empty">{helpView.length ? "Своих дел на сегодня нет." : "На сегодня дел нет."}</div>}
+    {view && total === 0 && counted && <div className="empty home-empty">{view.groups.length ? "Делать пока нечего — ниже то, чего ждём." : helpView.length ? "Своих дел на сегодня нет." : "На сегодня дел нет."}</div>}
     {/* Одна главная кнопка на экране — у дела, которое нужно раньше всех. */}
     {view && view.groups.length > 0 && <DeedRows groups={view.groups} shown={shown} urgent={urgentKey(view.groups, shown)} retries={retries} />}
     {pending.length > 0 && <p className="home-deeds-pending" role="status">{pending.join(" · ")} — считаю…</p>}
