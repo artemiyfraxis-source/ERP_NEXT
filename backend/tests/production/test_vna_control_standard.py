@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_control_standard import (KEPT_CALIBRATION, Plane, calibration_problem, eligibility_problems,
+from app.modules.production.vna_control_standard import (Plane, calibration_problem, eligibility_problems,
                                                          kit_check_problem, planes_problem)
 from app.modules.production.vna_port_adapters import port_adapter_sides
 
@@ -74,16 +74,15 @@ def test_a_new_curve_needs_a_fresh_passed_kit_check_and_after_a_failure_one_made
     assert kit_check_problem(kit, weekly, NOW) == problem
 
 
-@pytest.mark.parametrize(("snapshot", "calibrated_at", "own"), [
-    ({}, NOW, True),
-    ({KEPT_CALIBRATION: False}, NOW - timedelta(hours=1), True),
-    ({KEPT_CALIBRATION: True}, NOW, False),   # an invented mark: #1587, part 2, brings the real one and its name
-    ({}, NOW - timedelta(hours=1, seconds=1), False),   # older than the session, whatever the mark is called
-    ({}, None, False),
+@pytest.mark.parametrize(("snapshot", "own"), [
+    ({}, True),   # every session before #1587, part 2
+    ({"kept_calibration": None}, True),
+    ({"kept_calibration": {"continued": False}}, True),   # kept for the next session, made in this one
+    ({"kept_calibration": {"continued": True}}, False),
 ])
-def test_a_curve_is_never_taken_on_a_calibration_kept_from_an_earlier_session(snapshot, calibrated_at, own):
-    problem = calibration_problem(snapshot, calibrated_at, opened_at=NOW - timedelta(hours=1))
-    assert problem == ("" if own else "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново")
+def test_a_curve_is_never_taken_under_a_calibration_made_in_another_session(snapshot, own):
+    assert calibration_problem(snapshot) == (
+        "" if own else "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново")
 
 
 def test_a_curve_applies_only_at_the_connectors_it_was_taken_at():

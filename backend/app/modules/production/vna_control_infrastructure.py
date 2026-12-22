@@ -310,7 +310,7 @@ class VnaControlRepository:
         if bench.calibration_check_id != calibration_check_id:
             raise ProductionValidationError("Калибровка сеанса сменилась, пока снимали кривую, — начните съёмку заново")
         kit, kit_problem = journal.VnaCheckRepository(self.session).reference_basis(standard.vna_id, now)
-        if problem := calibration_problem(bench.snapshot, bench.calibrated_at, bench.created_at) or kit_problem:
+        if problem := calibration_problem(bench.snapshot) or kit_problem:
             raise ProductionValidationError(f"Эталонную кривую снять нельзя: {problem}")
         if not agreement.passed:
             raise ProductionValidationError("Подключения 1 и 2 расходятся больше погрешности ВАЦ — эталонная кривая не записана")

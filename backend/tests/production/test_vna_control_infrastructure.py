@@ -33,7 +33,7 @@ from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_R
 from app.modules.production.vna_checks import ControlStandard
 from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
                                                                VnaControlUseRow, VnaReferenceCurveRow)
-from app.modules.production.vna_control_standard import FIRST_CURVE, KEPT_CALIBRATION, Plane
+from app.modules.production.vna_control_standard import FIRST_CURVE, Plane
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
@@ -326,8 +326,8 @@ def test_a_refused_curve_leaves_the_old_one_in_force(stand):
                 (dict(session_id=stand.session_row(second)), "снимают в сеансе того же ВАЦ"),
                 (dict(session_id=uuid4()), "снимают в сеансе того же ВАЦ"),
                 (dict(calibration_check_id=stand.check("session")), "Калибровка сеанса сменилась"),
-                (dict(session_id=stand.session_row(snapshot={KEPT_CALIBRATION: True})), "нужна калибровка АКМ, выполненная в"),
-                (dict(session_id=stand.session_row(calibrated_at=NOW - timedelta(minutes=1))), "этом же сеансе"),
+                (dict(session_id=stand.session_row(snapshot={"kept_calibration": {"continued": True}})),
+                 "снять нельзя: нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново"),
                 (dict(file_id=stand.file(stand.spare)), "не из карточки контрольного перехода"),
                 (dict(file_id=uuid4()), "не из карточки контрольного перехода"),
                 (dict(now=NOW + timedelta(days=40)), "мерами 6650F27 просрочена")]

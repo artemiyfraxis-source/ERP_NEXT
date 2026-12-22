@@ -25,7 +25,6 @@ STAND_USES = ("control_only", "shared")
 REASON_MAX = 500
 FIRST_CURVE = "первая эталонная кривая этого назначения"   # the reason of a curve that replaces nothing
 FEMALE_35 = ("3.5mm", "розетка", "гнездо")
-KEPT_CALIBRATION = "kept_calibration"   # the mark in a session's snapshot; #1587, part 2, settles its name — set it here
 
 
 def is_control_shape(rf: RfDetails) -> bool:
@@ -71,14 +70,13 @@ def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime,
     return ""
 
 
-def calibration_problem(snapshot: Mapping, calibrated_at: datetime | None, opened_at: datetime) -> str:
-    """Why no new reference curve may be taken on the calibration a session has now; '' — it may.
+def calibration_problem(snapshot: Mapping) -> str:
+    """Why no new reference curve may be taken under the calibration of the session with this snapshot; '' — it may.
 
-    СТО ФРАК-002-2026 изм. 3, 14.3.2: it is made in the same session. A session that goes on under a calibration ERP kept
-    from an earlier one (#1587, part 2) may measure, but not take the curve. Its mark says so, and so does a calibration
-    older than the session, whatever the mark is called."""
-    own = calibrated_at is not None and not snapshot.get(KEPT_CALIBRATION) and as_utc(calibrated_at) >= as_utc(opened_at)
-    return "" if own else "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново"
+    СТО ФРАК-002-2026 изм. 3, 14.3.2: the calibration is made in the same session. A session that goes on under one kept
+    from another session says so (`kept_calibration.continued`, #1587, part 2); it may measure, but not take the curve."""
+    continued = (snapshot.get("kept_calibration") or {}).get("continued")
+    return "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново" if continued else ""
 
 
 @dataclass(frozen=True)
