@@ -170,6 +170,28 @@ def test_a_cancelled_project_is_not_offered_for_assignment(production_api):  # n
     assert listed == {"811К.1"} == {item["title"] for item in rows(client)["shop_unassigned"]["items"]}
 
 
+def test_unread_project_facts_take_only_the_unassigned_row(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import home_today_api
+    from tests.production.test_qc_board_projects import _set_deadline
+
+    client, _operator = production_api
+    _set_deadline(_launched(client, "home-f1", "814К.1"), date(2026, 9, 20))
+    reads = []
+
+    def broken(_request):
+        reads.append(1)
+        raise RuntimeError("техкарты не ответили")
+
+    monkeypatch.setattr(home_today_api, "_kitset_facts", broken)
+    _as(MASTER, level="superadmin")
+    body = client.get("/api/today/projects").json()
+    keys = {row["key"] for row in body["rows"]}
+    assert "shop_late" in keys and "shop_unassigned" not in keys
+    assert {(item["group"], item.get("label")) for item in body["failed"]} == {
+        ("Цех", "Назначить исполнителя"), ("Проекты", None), ("Техкарты", None)}
+    assert len(reads) == 1  # ошибку помнит весь ответ: тяжёлое чтение не повторяется для каждой группы
+
+
 def test_a_jobs_own_deadline_is_not_an_operation(production_api):  # noqa: F811
     from tests.production.test_qc_board_projects import _set_deadline
 
