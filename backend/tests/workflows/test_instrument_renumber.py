@@ -192,6 +192,21 @@ def test_report_lists_printed_labels_doubtful_jobs_and_live_text(engine):
     assert run(engine).reprint == []  # перепечатали с новым номером
 
 
+def test_report_reads_an_updated_waiting_label_by_its_last_number(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО"), _row("СИ.002"))
+    run(engine, apply=True)
+    with Session(engine) as session, session.begin():
+        updated, removed = _job(session, "pending", T0), uuid4()
+        _queued(session, ids["СИ.035"], "СИ.035", T0, updated, removed)
+        _queued(session, ids["СИ.035"], "ВО.001", T0 + timedelta(hours=1), updated)
+        session.flush()
+        event = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == LABEL_EVENT)
+                                .order_by(AuditEventRow.occurred_at.desc())).first()
+        event.details = {**event.details, "removed_job_ids": [str(removed)]}
+    report = run(engine)
+    assert (report.queued, report.doubtful, report.reprint) == ([], [], [])
+
+
 def test_apply_rewrites_live_text_in_the_same_transaction_and_leaves_issued_documents_frozen(engine):
     """Прогон на копии прода: строка оборудования БД.ТК с составным ключом («us-weld-уз-сварка/1») и шаблоны операций
     со старыми номерами. Проверка без записи перечисляет их; --apply переписывает живой текст; документ выданной ЭТК и
