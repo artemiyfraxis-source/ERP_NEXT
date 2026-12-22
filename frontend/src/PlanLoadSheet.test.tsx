@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, type ColumnKey } from "./PlanLoadSheet";
+import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, groupSheetRows, statusKeys, withWritten, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -767,6 +768,7 @@ it("a refused write keeps the choice window open with the reason; the cell does 
   fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
   await settle();
   expect(within(choice()).getByRole("alert")).toHaveTextContent("Нет права на отметку плана.");
+  expect(onMark).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" })).toHaveTextContent("—");
   expect(cellOf("zkp")).not.toHaveClass("zg-manual");
 });
@@ -782,6 +784,7 @@ it("a row without the sheet cell claims no ERP value, in the hint and in the win
   expect(within(choice()).queryByRole("button", { name: "Убрать отметку" })).toBeNull();
   fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
   await settle();
+  expect(onMark).toHaveBeenCalledTimes(1);
   expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "zkp", value: "да", text: "" }, true);
 });
 
@@ -817,4 +820,52 @@ it("Tab and Shift+Tab stay inside the choice window (critique P1)", async () => 
   no.blur();
   expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
   expect(cross).toHaveFocus();
+});
+
+it("returns focus to the same project and column when the write moved the row to another group", async () => {
+  const start = flagRow({ zkp: { value: "нет", auto: "нет", manual: false } });
+  function Harness() {
+    const [rows, setRows] = useState([start]);
+    const onMark = async () => { setRows([{ ...start, stage: "Новый", sheet: { zkp: { value: "да", auto: "нет", manual: true } } }]); };
+    return <PlanLoadSheet {...props} stages={["Новый", "В работе", "Отгружено"]} rows={rows} onMark={onMark} />;
+  }
+  render(<Harness />);
+  await settle();
+  const before = screen.getByRole("button", { name: "Закуплено · 708К.4: нет" });
+  fireEvent.click(before);
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  await settle();
+  const after = screen.getByRole("button", { name: "Закуплено · 708К.4: да" });
+  expect(before.isConnected).toBe(false);
+  expect(screen.getByText("Новый · 1")).toBeInTheDocument();
+  expect(after).toHaveFocus();
+});
+
+it("a second deadline write before the re-read keeps the row in its place; «Отменён» stays in place too (review #1608)", () => {
+  const rows = [1, 5, 9].map((days) => ({ ...row, project: `70${days}К.1`, days_left: days, work_days_left: days }));
+  const write = { project: "705К.1", kind: "deadline", deadline: "2027-01-01" };
+  const twice = withWritten(withWritten(rows, write), { ...write, deadline: "2027-02-01" });
+  const order = (list: ProductionPlanRow[]) => groupSheetRows(list, ["В работе"]).flatMap((group) => group.rows.map((item) => item.project));
+  expect(order(twice)).toEqual(["701К.1", "705К.1", "709К.1"]);
+  const cancelled = withWritten(rows, { project: "705К.1", kind: "status", value: "Отменён" });
+  expect(order(cancelled)).toEqual(order(rows));
+  expect(cancelled[1].sheet?.status?.value).toBe("Отменён");
+  expect(statusKeys("705К.1")).toContain("705К.1|status");
+});
+
+it("an answer for one project's window does not close the window opened after it (review #1608)", async () => {
+  const gate = deferred<void>();
+  const onMark = vi.fn(() => gate.promise);
+  const other = { ...row, project: "709К.1" };
+  render(<PlanLoadSheet {...props} onMark={onMark} rows={[row, other]} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" }));
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  fireEvent.click(within(choice()).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(screen.getByRole("button", { name: "Закуплено · 709К.1: нет" }));
+  const second = screen.getByRole("dialog", { name: "Правка: 709К.1" });
+  gate.resolve();
+  await settle();
+  expect(second).toBeInTheDocument();
+  expect(within(second).getByRole("button", { name: "Отмена" })).toHaveFocus();
 });
