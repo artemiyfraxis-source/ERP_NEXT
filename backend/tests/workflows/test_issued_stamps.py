@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select, text, update
 
 from app.main import app
-from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionQcReviewRow
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionTaskRow
 from app.modules.production.instrument_characterization import characterization
 from app.modules.production.instrument_passport_sheet import _calibrated_at
 from app.modules.production.passport_documents import ProductionBatchPassportDocumentRow, ProductionPassportDocumentRow
@@ -21,10 +21,9 @@ from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_etk_pinned_revision import _etk, _journal_current, _new_revision
 from tests.production.test_instrument_passport import measured_file
 from tests.production.test_job_flow_api import _launch as _launch_task
-from tests.production.test_qc_items import QUALITY, _caliper, _decide, _hand
+from tests.production.test_qc_items import QUALITY, _hand
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET, _accept, _anonymous, _measured, _text
 from tests.workflows.test_coax_vswr_api import _as, _launch
-from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_sample import _accept_batch, _harness
 
 NIGHT = datetime(2026, 12, 15, 23, 30, tzinfo=UTC)          # 00:30 шестнадцатого по часам цеха
@@ -206,49 +205,6 @@ def test_a_batch_passport_keeps_its_stamps_through_the_page_the_list_and_a_reiss
     assert page.status_code == 200 and "23.09.2026" in page.text and "22.09.2026" not in page.text
 
 
-def test_the_migration_restores_the_decision_the_batch_sheet_prints(production_api, public, clock):  # noqa: F811
-    """0271 восстанавливает решение старого паспорта на партию по журналу ОТК — то же, что печатает лист: принятое по
-    одному позже партии, отбраковка и доработка в него не входят."""
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-
-    from tests.migrations.test_migration_0271 import MIGRATION
-    from tests.workflows.test_qc_batch_accept import _post, _sift, _window
-
-    client, _ = production_api
-    clock(datetime(2026, 9, 22, 9, 0))
-    _as(QUALITY)
-    task = _launch(client, _harness({"mode": "all"}), key="batch-decision", quantity=6)
-    _hand(task, 6)
-    tools = (_caliper(client), _multimeter(client))
-    first = _window(client, task)["items"][0]
-    single = _decide(client, first["serial_id"], _pass_checks(client, first["serial_id"], *tools, first["number"]), "accept")
-    assert single.status_code == 200, single.text
-    clock(datetime(2026, 9, 22, 10, 15))
-    window = _window(client, task)
-    second, third, *_rest = window["items"]
-    accepted = _post(client, task, window["task"]["version"], [
-        _sift(second, "rework", {"code": "4.13.1", "location": "Х1"}), _sift(third, "reject", {"code": "4.1.1", "location": "Х2"}),
-    ], items=[item["serial_id"] for item in window["items"]])
-    assert accepted.status_code == 200 and accepted.json()["accepted"] == 3, accepted.text
-    with app.state.production_uow_factory() as uow:      # остальные решения — позже приёмки партии
-        for serial, minute in ((first, 45), (second, 50), (third, 55)):
-            uow.session.execute(update(ProductionQcReviewRow).where(ProductionQcReviewRow.serial_id == UUID(serial["serial_id"]))
-                                .values(decided_at=datetime(2026, 9, 22, 11, minute)))
-        uow.commit()
-    clock(datetime(2026, 9, 22, 12, 30))
-    base = f"/api/production/qc/tasks/{task['id']}/batch-passport"
-    assert client.get(base + ".pdf").status_code == 200
-    passport = client.get(base).json()
-    assert passport["quantity"] == 3 and passport["inspected_at"] == "2026-09-22T10:15:00"
-
-    with app.state.production_uow_factory() as uow:
-        connection = uow.session.connection()
-        with Operations.context(MigrationContext.configure(connection)):
-            [restored] = MIGRATION._batch_decisions().values()
-    assert restored[:19] == "2026-09-22 10:15:00"
-
-
 # --- «Мои задания» и трек проекта --------------------------------------------------------------------------------------
 
 
@@ -261,10 +217,17 @@ def test_the_task_etk_gives_the_fitter_the_stamp_of_the_revision(production_api)
         uow.commit()
     shown = _etk(client, task)["card"]
     assert (shown["revision"], shown["revision_local"]) == (1, "2026-09-23T00:20:00")
-    # Новая ревизия карты: номер и дата на листе — одной и той же ревизии.
+    # Карта получила ревизию 2, задание идёт по ревизии 1: лист показывает её документ — с её же номером и датой.
     _new_revision(task["techcard_id"], "rev-2")
+    answer = _etk(client, task)
+    assert "marker" not in answer["card"]["document"] and answer["revision"]["current"] == 2
+    assert (answer["card"]["revision"], answer["card"]["revision_local"]) == (1, "2026-09-23T00:20:00")
+    # Новый запуск — по ревизии 2: её документ, номер и дата.
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).values(techcard_revision=2))
+        uow.commit()
     shown = _etk(client, task)["card"]
-    assert (shown["revision"], shown["revision_local"]) == (2, "2026-09-22T09:00:00")
+    assert shown["document"]["marker"] == "rev-2" and (shown["revision"], shown["revision_local"]) == (2, "2026-09-22T09:00:00")
 
 
 def test_the_project_track_shows_the_stamp_and_orders_by_the_moment():

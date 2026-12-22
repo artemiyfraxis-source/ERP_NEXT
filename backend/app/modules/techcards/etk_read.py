@@ -160,7 +160,9 @@ def issued_card_for_item(uow: UnitOfWork, project: str, item: str) -> ProjectTec
 def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[ProjectTechcard, dict[str, Any]]:
     """The card as a task launched with `revision` sees it: the stored document of that revision, plus the notice for
     the screen — `pinned` (the revision shown), `current`, `newer` (a later revision exists), `fallback` (why the
-    current document is shown instead: the task predates pinning or the revision row is missing; else None)."""
+    current document is shown instead: the task predates pinning or the revision row is missing; else None). The card
+    returned carries the NUMBER of the revision whose document it shows: the sheet and the print name that one, with its
+    own date (`revision_stamps`), never the current number over an old document."""
     current = card.revision
     info: dict[str, Any] = {"pinned": revision, "current": current, "newer": False, "fallback": None}
     if revision is None:
@@ -173,7 +175,7 @@ def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[
         info["fallback"] = f"Ревизия {revision} не найдена — показана текущая ЭТК"
         return card, info
     info["newer"] = current > revision
-    return replace(card, document=row.document), info
+    return replace(card, document=row.document, revision=row.revision), info
 
 
 # What a revision may change and still be «only the acceptance norm» (owner 02.12.2026): the VSWR norm, band, loss and

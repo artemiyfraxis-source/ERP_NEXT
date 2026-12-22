@@ -57,7 +57,23 @@ it("журнал ревизий не открыт сотруднику («Мои
   // Журнал есть — берётся он; нет ни журнала, ни штампа (прежний сервер) — обновление карты.
   expect(currentRevisionStamp({ ...own, revision_local: "2026-01-01T00:00:00" }, journal)).toBe(STAMP);
   expect(currentRevisionStamp(card, [])).toBe("2026-12-05T10:00:00+01:00");
+  // Записи в журнале нет вовсе: у ревизии 1 это время выдачи карты, у следующих — только обновление карты.
+  expect(currentRevisionStamp({ ...card, revision: 1 }, [])).toBe(STAMP);
+  expect(currentRevisionStamp({ ...card, revision: 1, issued_local: undefined }, [])).toBe("2026-12-05T10:00:00+01:00");
   expect(currentRevisionStamp({ ...card, revision_local: null }, [revision(1)])).toBe("2026-12-05T10:00:00+01:00");
+});
+
+it("задание по закреплённой ревизии: лист и печать называют ревизию показанного документа — её номер и её дату", () => {
+  // Карта уже на ревизии 2 (17.12), сервер отдал заданию документ, номер и штамп ревизии 1.
+  const pinned = { ...card, revision: 1, revision_local: STAMP, updated_at: "2026-12-17T10:00:00+01:00" };
+  const journal = [revision(1), revision(2, { occurred_at: "2026-12-17T10:00:00+01:00", issued_local: "2026-12-17T10:00:00" })];
+  for (const revisions of [[], journal]) {                     // монтажнику журнал не открыт, технологу открыт
+    expect(etkRevisionLine(pinned, revisions, formatDate)).toBe("ревизия 1 от 01.12.2026 01:30");
+    expect(etkPrintPages(pinned, revisions)[0].subtitle).toContain("ревизия 1 от 01.12.2026 01:30");
+    const sheet = etkStationDocumentHtml("Лист", pinned, { revisions });
+    expect(sheet).toContain("01.12.2026 01:30");
+    expect(sheet).not.toContain("17.12.2026");
+  }
 });
 
 it("ответ прежнего сервера — без штампа — печатается по моменту, как раньше; без журнала — по обновлению карты", () => {

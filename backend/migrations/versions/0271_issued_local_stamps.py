@@ -12,7 +12,8 @@
   решение ОТК, как оно напечатано на листе; оба NOT NULL. Решение: замер (`measurement_id`); попытка ОТК («review:<id>») —
   последний замер изделия, если изделие мерили до выдачи (лист сборки), иначе время решения; коробка («box:<id>») — её
   приёмка; выборка партии — день выдачи. Паспорт на партию печатает последнее решение ОТК среди изделий, вошедших в него:
-  годных и допущенных «как есть», не забракованных и не возвращённых на доработку (`_batch_decisions`).
+  годных и допущенных «как есть» до выдачи, без забракованных, возвращённых на доработку и негодных по КСВН
+  (`_batch_decision`); сколько паспортов это правило не объяснило — в журнале миграции.
 - `production_instrument_files`: `measured_local` и `calibrated_local` файлов замера .s2p — из заголовка файла, как их
   печатал паспорт СИ (дата замера и номер документа, время калибровки); CHECK: у .s2p штамп замера есть всегда.
 
@@ -64,6 +65,11 @@ def _postgres() -> bool:
 def _wall(column: str) -> str:
     """SQL: стенные часы прежнего пояса для момента колонки."""
     return f"{column} AT TIME ZONE '{OLD_ZONE}'" if _postgres() else column
+
+
+def _old_wall(moment: datetime) -> datetime:
+    """То же для уже прочитанного момента; SQLite отдаёт стенные часы без пояса — они и есть."""
+    return moment.astimezone(ZoneInfo(OLD_ZONE)).replace(tzinfo=None) if moment.tzinfo is not None else moment
 
 
 def _count(table: str, where: str = "1 = 1") -> int:
@@ -169,9 +175,7 @@ def _stamp_files() -> int:
     for file_id in ids:   # по одному: файл — до 20 МБ
         name, content, uploaded = bind.execute(
             sa.select(files.c.file_name, files.c.content, files.c.uploaded_at).where(files.c.id == file_id)).one()
-        if uploaded.tzinfo is not None:
-            uploaded = uploaded.astimezone(ZoneInfo(OLD_ZONE)).replace(tzinfo=None)
-        measured, calibrated = _file_stamps(name, bytes(content or b""), uploaded)
+        measured, calibrated = _file_stamps(name, bytes(content or b""), _old_wall(uploaded))
         bind.execute(files.update().where(files.c.id == file_id).values(measured_local=measured, calibrated_local=calibrated))
     return len(ids)
 
@@ -210,45 +214,87 @@ def _within(number: str, first: str, last: str) -> bool:
     return low <= k <= high
 
 
-def _batch_decisions() -> dict:
-    """{id паспорта на партию: время решения на его листе}. Основание партии — отпечаток состава, не ссылка, поэтому состав
-    восстанавливается правилом листа (`batch_passport_data` на 22.12.2026): номер изделия — в диапазоне паспорта, его
-    последняя попытка ОТК, открытая до выдачи, — «Годен» или «Использовать как есть». При «Контроле ОТК» каждое изделие в
-    паспорт входят только принятые «партией ОТК» — это видно по количеству изделий в паспорте."""
-    rows = op.get_bind().execute(sa.text(
-        "SELECT d.id AS document, d.quantity, d.first_factory_number AS first, d.last_factory_number AS last, s.id AS serial, "
-        f"s.factory_number AS number, r.attempt, r.state, r.disposition, r.reason, "
-        # Попытка, открытая до выдачи и решённая после неё, на день выдачи ещё не решена: изделия в паспорте нет.
-        f"CASE WHEN r.decided_at <= d.issued_at THEN {_wall('r.decided_at')} END AS decided "
-        f"FROM {BATCHES} d JOIN production_serials s ON s.task_id = d.task_id "
-        "JOIN production_qc_reviews r ON r.serial_id = s.id AND r.opened_at <= d.issued_at")).mappings().all()
+def _batch_decision(paper) -> tuple[datetime | None, bool]:
+    """(решение ОТК на листе паспорта на партию, объясняется ли оно правилом листа).
+
+    Основание партии — отпечаток состава, не ссылка, поэтому состав восстанавливается правилом листа (`batch_passport_data` на
+    22.12.2026) на день выдачи: номер изделия — в диапазоне паспорта; его последняя попытка ОТК, открытая до выдачи, —
+    «Годен» или «Брак», допущенный «как есть» тоже до выдачи; изделие с негодным своим замером КСВН в паспорт не входит; при
+    «Контроле ОТК» каждое изделие входят только принятые «партией ОТК». Какой вариант верен, говорит число изделий в самом
+    паспорте. Ни один не подошёл (например, КСВН требовала ЭТК, а изделие не мерили) — берётся последнее решение среди
+    годных, а паспорт считается необъяснённым: миграция пишет в журнал, сколько таких. Решения нет (приняты коробкой) — None."""
+    bind = op.get_bind()
+
+    def read(table: str, where, **columns) -> list:
+        source = sa.table(table, *(sa.column(name, kind) for name, kind in columns.items()))
+        return bind.execute(sa.select(*source.c).where(where(source.c))).all()
+    moment, uid = sa.DateTime(timezone=True), sa.Uuid()
+    serials = {row.id: row for row in read("production_serials", lambda c: c.task_id == paper.task_id, id=uid, task_id=uid,
+                                           factory_number=sa.String(), status=sa.String(), current_box_id=uid)
+               if _within(row.factory_number or "", paper.first_factory_number, paper.last_factory_number)}
+    ids, issued = list(serials), paper.issued_at
     latest: dict = {}
-    for row in rows:
-        if not _within(row["number"] or "", row["first"], row["last"]):
-            continue
-        items = latest.setdefault(row["document"], {})
-        if row["serial"] not in items or row["attempt"] > items[row["serial"]]["attempt"]:
-            items[row["serial"]] = row
-    found = {}
-    for document, items in latest.items():
-        accepted = [row for row in items.values() if row["decided"] is not None and (
-            row["state"] == "accepted" or row["state"] == "rejected" and row["disposition"] == "Использовать как есть")]
-        by_batch = [row for row in accepted if row["state"] == "accepted" and row["reason"].startswith("Принято партией ОТК")]
-        if accepted and len(accepted) != accepted[0]["quantity"] and len(by_batch) == accepted[0]["quantity"]:
-            accepted = by_batch
-        if accepted:
-            found[document] = max(row["decided"] for row in accepted)
-    return found
+    for row in read("production_qc_reviews", lambda c: c.serial_id.in_(ids), serial_id=uid, attempt=sa.Integer(), state=sa.String(),
+                    disposition=sa.String(), reason=sa.Text(), opened_at=moment, decided_at=moment, disposed_at=moment):
+        if row.opened_at <= issued and (row.serial_id not in latest or row.attempt > latest[row.serial_id].attempt):
+            latest[row.serial_id] = row
+    measured: dict = {}
+    for row in read("production_vswr_measurements", lambda c: c.serial_id.in_(ids), serial_id=uid, attempt=sa.Integer(),
+                    measured_at=moment, verdict=sa.String(), loss_verdict=sa.String(), verdict_manual=sa.Boolean(), file_meta=sa.JSON()):
+        if row.measured_at <= issued and (row.serial_id not in measured or row.attempt > measured[row.serial_id].attempt):
+            measured[row.serial_id] = row
+
+    def accepted(row) -> bool:
+        if row.decided_at is None or row.decided_at > issued:
+            return False
+        conceded = row.disposition == "Использовать как есть" and row.disposed_at is not None and row.disposed_at <= issued
+        return row.state == "accepted" or row.state == "rejected" and conceded
+
+    def unfit(serial_id) -> bool:
+        """Свой замер изделия есть, но не годен или остался за прежней попыткой ОТК (`qc_items.stands`, `vswr.readiness`)."""
+        row, review = measured.get(serial_id), latest.get(serial_id)
+        if row is None:
+            return False
+        held = not row.verdict_manual and bool((row.file_meta or {}).get("confirmation_required"))
+        stale = review is not None and review.attempt > 1 and row.measured_at <= review.opened_at
+        return stale or row.verdict != "pass" or row.loss_verdict == "fail" or held
+    good = [row for row in latest.values() if accepted(row)]
+    boxed = [key for key, row in serials.items() if key not in latest and (
+        row.status == "Принято ОТК" or row.status == "Сдано на ГП" and row.current_box_id is not None)]
+    by_batch = [row for row in good if row.state == "accepted" and (row.reason or "").startswith("Принято партией ОТК")]
+    found = set()
+    for rows, plain in ((good, boxed), (by_batch, [])):
+        for skip in (lambda _key: False, unfit):
+            carried = [row for row in rows if not skip(row.serial_id)]
+            if len(carried) + sum(not skip(key) for key in plain) == paper.quantity:
+                found.add(max((row.decided_at for row in carried), default=None))
+    if len(found) == 1:
+        return found.pop(), True
+    return max((row.decided_at for row in good), default=None), False
+
+
+def _stamp_batches() -> None:
+    bind = op.get_bind()
+    papers = sa.table(BATCHES, *(sa.column(name, kind) for name, kind in (
+        ("id", sa.Uuid()), ("task_id", sa.Uuid()), ("quantity", sa.Integer()), ("first_factory_number", sa.String()),
+        ("last_factory_number", sa.String()), ("issued_at", sa.DateTime(timezone=True)), ("decided_local", sa.DateTime()))))
+    unexplained = total = 0
+    for paper in bind.execute(sa.select(*(column for column in papers.c if column.name != "decided_local"))).all():
+        decided, explained = _batch_decision(paper)
+        total, unexplained = total + 1, unexplained + (not explained)
+        if decided is not None:
+            bind.execute(papers.update().where(papers.c.id == paper.id).values(decided_local=_old_wall(decided)))
+    if unexplained:
+        logger.warning("0271: паспортов на партию %s, из них решение ОТК не объясняется правилом листа — %s: записано последнее "
+                       "решение среди годных изделий, сверьте эти паспорта с бумагой до перевыпуска", total, unexplained)
 
 
 def _stamp_passports(table: str) -> None:
-    bind = op.get_bind()
     # Выборка партии и основание, которого больше нет в базе: на листе — день выдачи.
     decided = f"COALESCE({_decided_sql()}, {_wall('d.issued_at')})" if table == PASSPORTS else _wall("d.issued_at")
-    bind.execute(sa.text(f"UPDATE {table} AS d SET issued_local = {_wall('d.issued_at')}, decided_local = {decided}"))
+    op.get_bind().execute(sa.text(f"UPDATE {table} AS d SET issued_local = {_wall('d.issued_at')}, decided_local = {decided}"))
     if table == BATCHES:
-        for document, stamp in _batch_decisions().items():
-            bind.execute(sa.text(f"UPDATE {table} SET decided_local = :stamp WHERE id = :id"), {"stamp": stamp, "id": document})
+        _stamp_batches()
 
 
 # --- миграция ---------------------------------------------------------------------------------------------------------

@@ -6,9 +6,11 @@ PostgreSQL — только loopback erp_stock_test (CI job migrations-pg). На
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 import hashlib
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -19,7 +21,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import CheckConstraint, Column, MetaData, Table, create_engine, inspect, text
+from sqlalchemy import CheckConstraint, Column, MetaData, Table, create_engine, inspect, select, text, update
 from sqlalchemy import types as sqltypes
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -28,9 +30,14 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.database  # noqa: F401 — все таблицы в метаданных
 from app.modules.production.instrument_characterization import measurement_stamps
-from app.shared.clock import SHOP_TZ
+from app.main import app as erp
+from app.modules.production.infrastructure import ProductionQcReviewRow
+from app.modules.production.passport_documents import ProductionBatchPassportDocumentRow
+from app.shared.clock import SHOP_TZ, shop_now, shop_wall
 from app.shared.persistence import Base
 from tests.migrations.seed_any_revision import seed
+from tests.production import test_api as shop_api
+from tests.production.test_api import production_api  # noqa: F401
 
 VERSIONS = Path(__file__).parents[2] / "migrations" / "versions"
 
@@ -73,13 +80,9 @@ def _bare(name: str, metadata: MetaData) -> Table:
                                    for c in model.columns), *checks)
 
 
-@pytest.fixture(params=["sqlite", "postgresql"])
-def engine(request, tmp_path):
-    if request.param == "sqlite":
-        engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'old.db').as_posix()}", poolclass=NullPool)
-        yield engine
-        engine.dispose()
-        return
+@contextmanager
+def _postgres_schema():
+    """(адрес, имя временной схемы) на loopback erp_stock_test; без адреса — пропуск. Схема удаляется после теста."""
     raw = os.environ.get("ERP_TEST_POSTGRES_URL")
     if raw is None:
         pytest.skip("ERP_TEST_POSTGRES_URL is not set (0271 not verified on PostgreSQL)")
@@ -88,17 +91,28 @@ def engine(request, tmp_path):
         pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
     url, schema = url.set(drivername="postgresql+psycopg"), f"erp_stamps_{uuid4().hex}"
     admin = create_engine(url, poolclass=NullPool)
-    # Пояс сессии нарочно не тот и не другой: пересчёт не должен от него зависеть.
-    engine = create_engine(url, poolclass=NullPool, connect_args={"options": f"-csearch_path={schema} -ctimezone=Asia/Tokyo"})
     with admin.begin() as connection:
         connection.execute(CreateSchema(schema))
     try:
-        yield engine
+        yield url, schema
     finally:
-        engine.dispose()
         with admin.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def engine(request, tmp_path):
+    if request.param == "sqlite":
+        engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'old.db').as_posix()}", poolclass=NullPool)
+        yield engine
+        engine.dispose()
+        return
+    with _postgres_schema() as (url, schema):
+        # Пояс сессии нарочно не тот и не другой: пересчёт не должен от него зависеть.
+        engine = create_engine(url, poolclass=NullPool, connect_args={"options": f"-csearch_path={schema} -ctimezone=Asia/Tokyo"})
+        yield engine
+        engine.dispose()
 
 
 def _run(engine, action) -> None:
@@ -267,7 +281,7 @@ def _judged(rows: Rows, task: UUID, number: int, *attempts: dict, **attempt) -> 
     return serial
 
 
-def test_a_batch_passport_keeps_the_last_decision_among_the_items_it_carries(old, engine):
+def test_a_batch_passport_keeps_the_last_decision_among_the_items_it_carries(old, engine, caplog):
     """Правило листа (`batch_passport_data`): считаются только изделия, вошедшие в паспорт, — отбраковка и доработка,
     решённые позже последнего «Годен», на листе не стоят."""
     def day(number, hour=10):
@@ -288,10 +302,10 @@ def test_a_batch_passport_keeps_the_last_decision_among_the_items_it_carries(old
     _judged(old, task, 6, {"decided_at": day(7)}, {"decided_at": day(12), "opened_at": day(8)})
     batch(task, 2, (2, 10), last_factory_number="FRX.999К.1.КБ1.9")
 
-    # «Использовать как есть» — в партии; решённое после выдачи и номер вне паспорта — нет.
+    # «Использовать как есть» до выдачи — в партии; решённое после выдачи и номер вне паспорта — нет.
     task = uuid4()
     _judged(old, task, 1, decided_at=day(1))
-    _judged(old, task, 2, state="rejected", disposition="Использовать как есть", decided_at=day(3))
+    _judged(old, task, 2, state="rejected", disposition="Использовать как есть", decided_at=day(3), disposed_at=day(4))
     _judged(old, task, 3, {"decided_at": day(2)}, {"decided_at": day(12), "opened_at": day(11)})
     _judged(old, task, 7, decided_at=day(9))
     batch(task, 3, (3, 10))
@@ -303,15 +317,174 @@ def test_a_batch_passport_keeps_the_last_decision_among_the_items_it_carries(old
     _judged(old, task, 3, decided_at=day(8))
     batch(task, 2, (2, 10))
 
-    # Ни одного принятого по журналу (приняты коробкой, попыток нет) — день выдачи.
+    # Брак 05.12 допустили «как есть» уже после выдачи (12.12): в паспорте от 10.12 изделия нет, его решения — тоже.
     task = uuid4()
-    _judged(old, task, 1, state="rejected", disposition="Списание", decided_at=day(4))
+    for number in (1, 2):
+        _judged(old, task, number, decided_at=day(2))
+    _judged(old, task, 3, state="rejected", disposition="Использовать как есть", decided_at=day(5), disposed_at=day(12))
+    batch(task, 2, (2, 10))
+
+    # Принято, но свой замер КСВН негоден, ждёт контролёра или остался до доработки — изделия в паспорте нет.
+    task = uuid4()
+    _judged(old, task, 1, decided_at=day(2))
+    failed, held, stale = (_judged(old, task, number, *attempts) for number, attempts in (
+        (2, [{"decided_at": day(6)}]), (3, [{"decided_at": day(7)}]),
+        (4, [{"state": "rework", "decided_at": day(3)}, {"opened_at": day(5), "decided_at": day(8)}])))
+    for serial, verdict, meta in ((failed, "fail", {}), (held, "pass", {"confirmation_required": True}), (stale, "pass", {})):
+        old.add("production_vswr_measurements", serial_id=serial, attempt=1, measured_at=day(1), verdict=verdict,
+                loss_verdict="undefined", verdict_manual=False, file_meta=meta)
+    batch(task, 1, (2, 10), last_factory_number="FRX.999К.1.КБ1.9")
+
+    # Приняты коробкой, попыток ОТК нет — день выдачи.
+    task = uuid4()
+    old.add("production_serials", task_id=task, position=1, factory_number="FRX.999К.1.КБ1.1", status="Принято ОТК")
     batch(task, 1, (10, 10))
 
-    _run(engine, MIGRATION.upgrade)
+    with caplog.at_level(logging.WARNING, logger="alembic.runtime.migration"):
+        _run(engine, MIGRATION.upgrade)
+    assert caplog.messages == []                      # правило листа объяснило каждый паспорт
     assert _stamps(engine, MIGRATION.BATCHES) == issued
     with pytest.raises(DBAPIError, match="Выданный паспорт на партию не меняется"), engine.begin() as connection:
         connection.execute(text(f"UPDATE {MIGRATION.BATCHES} SET issued_by = 'другой'"))
+
+
+def test_a_batch_passport_the_rule_does_not_explain_is_counted_in_the_log(old, engine, caplog):
+    """В паспорте одно изделие, а годных по журналу два (КСВН второго требовала ЭТК — в базе этого не видно): берётся
+    последнее решение, но миграция говорит, сколько таких паспортов; содержимого строк в журнале нет."""
+    task, fine = uuid4(), uuid4()
+    _judged(old, task, 1, decided_at=at(2026, 12, 1, 10))
+    _judged(old, task, 2, decided_at=at(2026, 12, 3, 10))
+    _judged(old, fine, 1, decided_at=at(2026, 12, 2, 10))
+    unexplained = _batch(old, at(2026, 12, 10, 10), task_id=task, version=1, quantity=1)
+    explained = _batch(old, at(2026, 12, 10, 10), task_id=fine, version=1, quantity=1)
+    with caplog.at_level(logging.WARNING, logger="alembic.runtime.migration"):
+        _run(engine, MIGRATION.upgrade)
+    [message] = caplog.messages
+    assert "паспортов на партию 2, из них решение ОТК не объясняется правилом листа — 1" in message
+    assert "FRX" not in message and str(unexplained) not in message
+    stamps = _stamps(engine, MIGRATION.BATCHES)
+    assert (stamps[unexplained][0], stamps[explained][0]) == (wall(2026, 12, 3, 10), wall(2026, 12, 2, 10))
+
+
+# --- миграция и лист дают одно решение: приложение на пустой базе ---------------------------------------------------------
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def shop(request, monkeypatch):
+    """`production_api` (клиент приложения) на SQLite в памяти или во временной схеме PostgreSQL. Штамп считается в поясе
+    цеха: документы теста выдаёт сегодняшнее приложение."""
+    monkeypatch.setattr(MIGRATION, "OLD_ZONE", SHOP_TZ.key)
+    if request.param == "sqlite":
+        yield request.getfixturevalue("production_api")[0]
+        return
+    with _postgres_schema() as (url, schema):
+        # Внешние ключи тестовые данные не соблюдают (в SQLite они выключены) — на PostgreSQL их проверка выключена так же.
+        options = f"-csearch_path={schema} -ctimezone={SHOP_TZ.key} -csession_replication_role=replica"
+        engines = []
+
+        def connect(*_args, **_kwargs):
+            engines.append(create_engine(url, connect_args={"options": options}))
+            return engines[-1]
+        monkeypatch.setattr(shop_api, "create_engine", connect)
+        try:
+            yield request.getfixturevalue("production_api")[0]
+        finally:
+            for engine in engines:
+                engine.dispose()
+
+
+def _clock(*parts: int) -> None:
+    """Часы сервера; подмену снимает `production_api` в конце теста."""
+    erp.dependency_overrides[shop_now] = lambda: datetime(*parts, tzinfo=SHOP_TZ)
+
+
+def _decide_later(serial_id: str, *parts: int) -> None:
+    with erp.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionQcReviewRow).where(ProductionQcReviewRow.serial_id == UUID(serial_id))
+                            .values(decided_at=datetime(*parts, tzinfo=SHOP_TZ)))
+        uow.commit()
+
+
+def _restored() -> list[datetime]:
+    """Решения паспортов на партию, как их записала бы миграция: колонка сначала испорчена."""
+    with erp.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionBatchPassportDocumentRow).values(decided_local=datetime(2000, 1, 1)))
+        with Operations.context(MigrationContext.configure(uow.session.connection())):
+            MIGRATION._stamp_batches()
+        found = list(uow.session.scalars(select(ProductionBatchPassportDocumentRow.decided_local)))
+        uow.session.rollback()
+    return found
+
+
+def _issued_sheet(client, task: dict) -> dict:
+    base = f"/api/production/qc/tasks/{task['id']}/batch-passport"
+    assert client.get(base + ".pdf").status_code == 200
+    return client.get(base).json()
+
+
+def test_the_migration_and_the_sheet_name_one_decision_for_items_accepted_as_a_batch(shop):
+    """«Контроль ОТК» каждое изделие: принятое по одному, отбраковка и доработка решены позже партии — на листе их нет."""
+    from tests.production.test_qc_items import QUALITY, _caliper, _decide, _hand
+    from tests.workflows.test_coax_vswr_api import _as, _launch
+    from tests.workflows.test_item_passport import _multimeter, _pass_checks
+    from tests.workflows.test_otk_sample import _harness
+    from tests.workflows.test_qc_batch_accept import _post, _sift, _window
+
+    _clock(2026, 12, 1, 9)
+    _as(QUALITY)
+    task = _launch(shop, _harness({"mode": "all"}), key="batch-decision", quantity=6)
+    _hand(task, 6)
+    first = _window(shop, task)["items"][0]
+    tools = (_caliper(shop), _multimeter(shop))
+    single = _decide(shop, first["serial_id"], _pass_checks(shop, first["serial_id"], *tools, first["number"]), "accept")
+    assert single.status_code == 200, single.text
+    _clock(2026, 12, 1, 10, 15)
+    window = _window(shop, task)
+    second, third, *_rest = window["items"]
+    accepted = _post(shop, task, window["task"]["version"], [
+        _sift(second, "rework", {"code": "4.13.1", "location": "Х1"}), _sift(third, "reject", {"code": "4.1.1", "location": "Х2"}),
+    ], items=[item["serial_id"] for item in window["items"]])
+    assert accepted.status_code == 200 and accepted.json()["accepted"] == 3, accepted.text
+    for item, minute in ((first, 45), (second, 50), (third, 55)):
+        _decide_later(item["serial_id"], 2026, 12, 1, 11, minute)
+    _clock(2026, 12, 1, 12, 30)
+    sheet = _issued_sheet(shop, task)
+    assert sheet["quantity"] == 3
+    assert _restored() == [shop_wall(datetime.fromisoformat(sheet["inspected_at"]))] == [datetime(2026, 12, 1, 10, 15)]
+
+
+def test_the_migration_and_the_sheet_name_one_decision_when_a_reject_is_conceded_after_the_issue(shop):
+    """Изделия 1, 2, 4 годны 02.12, изделие 3 забраковано 05.12, паспорт выдан 10.12, «как есть» решили 12.12: на листе —
+    02.12, хотя сегодня изделие 3 считается допущенным."""
+    from tests.production.test_qc_items import QUALITY, _caliper, _card, _decide, _hand
+    from tests.workflows.test_coax_vswr_api import _as, _launch
+    from tests.workflows.test_item_passport import _minor_defect, _multimeter, _pass_checks
+    from tests.workflows.test_otk_sample import _accept, _dispose, _harness, _item, _task_card
+
+    _clock(2026, 12, 2, 9)
+    _as(QUALITY)
+    task = _launch(shop, _harness({"mode": "sample", "every": 2}, index="КБ15"), key="batch-conceded", quantity=4)
+    _hand(task, 4)
+    tools = (_caliper(shop), _multimeter(shop))
+    _accept(shop, _item(_task_card(shop, task), 1), tools)           # образец 1 — с ним принято и изделие 2
+    rejected = _item(_task_card(shop, task), 3)
+    version = _pass_checks(shop, rejected["serial_id"], *tools, rejected["factory_number"])
+    visual = next(check for check in _card(shop, rejected["serial_id"])["checks"] if check["kind"] == "visual")
+    failed = shop.post(f"/api/production/qc/items/{rejected['serial_id']}/checks/{visual['position']}",
+                       json={"version": version, "result": "fail"})
+    assert _decide(shop, rejected["serial_id"], failed.json()["version"], "reject", defect_character="4.1 Внешний вид",
+                   defect_description="Царапина изоляции").status_code == 200
+    _minor_defect(rejected["serial_id"])
+    _clock(2026, 12, 2, 10, 30)
+    _accept(shop, _item(_task_card(shop, task), 4), tools)           # после брака образца — каждое изделие
+    _decide_later(rejected["serial_id"], 2026, 12, 5, 9)
+    _clock(2026, 12, 10, 12)
+    sheet = _issued_sheet(shop, task)
+    assert sheet["quantity"] == 3 and sheet["numbers"]["first"].endswith(".1") and sheet["numbers"]["last"].endswith(".4")
+    printed = shop_wall(datetime.fromisoformat(sheet["inspected_at"]))
+    _clock(2026, 12, 12, 9)
+    assert _dispose(shop, rejected["serial_id"], "Акт 12.12-1").status_code == 200
+    assert _restored() == [printed] == [datetime(2026, 12, 2, 10, 30)]
 
 
 def _refuses_updates(engine) -> None:

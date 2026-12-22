@@ -104,8 +104,13 @@ describe("ProjectTrack", () => {
     render(<ProjectTrack project="708К.4" />);
     const issued = (await screen.findByText("Техкарта выдана")).closest("tr")!;
     expect(issued.textContent).toContain("01.12.2026 01:30");
-    const order = screen.getAllByRole("row").map((row) => row.textContent ?? "").filter((text) => /Техкарта|Карточка/.test(text));
-    expect(order.map((text) => /Техкарта изделия|Техкарта выдана|Карточка проекта/.exec(text)?.[0])).toEqual(["Техкарта изделия", "Техкарта выдана", "Карточка проекта"]);
+    const order = () => screen.getAllByRole("row").map((row) => /Техкарта изделия|Техкарта выдана|Карточка проекта/.exec(row.textContent ?? "")?.[0]).filter(Boolean);
+    expect(order()).toEqual(["Техкарта изделия", "Техкарта выдана", "Карточка проекта"]);
+    // Щелчок по «Когда» — тот же порядок моментов, а не показанного времени; второй — обратный.
+    fireEvent.click(screen.getByRole("button", { name: /^Когда/ }));
+    expect(order()).toEqual(["Техкарта изделия", "Техкарта выдана", "Карточка проекта"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Когда/ }));
+    expect(order()).toEqual(["Карточка проекта", "Техкарта выдана", "Техкарта изделия"]);
   });
 
   it("formats the moment: day only for midnight, minutes otherwise, a dash for no date", () => {
