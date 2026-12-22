@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { AutoTextarea } from "./AutoTextarea";
-import { receivingApi, type SupplierReturnCandidate } from "./api";
+import { failureText, receivingApi, type SupplierReturnCandidate } from "./api";
+import { useUnsavedGuard } from "./EditSection";
+import { formatNumber } from "./format";
+import { PageWindow } from "./PageWindow";
+import { PrefilledQuantity, ReceivingFrame, isQuantity } from "./ReceivingDeliveryFields";
+import { sumQuantities } from "./receivingByUpdLogic";
+import { useConfirm } from "./useConfirm";
+
+const title = (line: SupplierReturnCandidate) => line.name || line.article;
+/** Сколько вернуть, если число не меняли: вся принятая позиция. */
+const wholeOf = (line: SupplierReturnCandidate) => line.fact_quantity ?? line.accepted_quantity ?? "";
 
 /** RC-6 «Возврат поставщику» (SUPPLYMAP SupplierReturn.gs): принятые позиции одной поставки уходят
  *  поставщику с общей причиной; по каждой, что лежит на складе, ставится списание. */
 export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; onClose: () => void }) {
-  const [lines, setLines] = useState<SupplierReturnCandidate[]>([]);
+  const [lines, setLines] = useState<SupplierReturnCandidate[] | null>(null);
   const [reasons, setReasons] = useState<string[]>([]);
   const [modes, setModes] = useState<Record<string, string>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -15,18 +25,20 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
   const [claim, setClaim] = useState("");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [report, setReport] = useState("");
+  const [confirm, confirmWindow] = useConfirm();
 
   async function load() {
-    setError("");
+    setLoadError("");
     try {
       const result = await receivingApi.supplierReturnCandidates();
       setLines(result.lines);
       setReasons(result.reasons);
       setModes(result.modes);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить принятые позиции");
+    } catch (failure) {
+      setLoadError(failureText(failure, "Не удалось загрузить принятые позиции"));
     }
   }
 
@@ -34,17 +46,28 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
 
   const shown = useMemo(() => {
     const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return lines;
+    if (!lines || !words.length) return lines ?? [];
     return lines.filter((line) => {
-      const text = [line.legacy_id, line.name, line.article, line.supplier, line.grn ?? ""].join(" ").toLowerCase();
+      const text = [line.legacy_id, line.name, line.article, line.supplier, line.order_number, line.grn ?? ""].join(" ").toLowerCase();
       return words.every((word) => text.includes(word));
     });
   }, [lines, filter]);
 
+  const chosen = (lines ?? []).filter((line) => line.id in picked);
+  const quantityOf = (line: SupplierReturnCandidate) => picked[line.id]?.trim() || wholeOf(line);
+  const unknown = chosen.filter((line) => !isQuantity(quantityOf(line)));
+  const dirty = chosen.length > 0 || Boolean(reason || claim.trim() || comment.trim());
+  useUnsavedGuard(dirty, "Возврат поставщику");
+  // Что спишется со склада, по единицам: «20 шт, 5 м».
+  const units = new Map<string, string[]>();
+  for (const line of chosen) if (line.stock_balance !== null && isQuantity(quantityOf(line))) units.set(line.unit, [...(units.get(line.unit) ?? []), quantityOf(line)]);
+  const writeOff = [...units].map(([unit, values]) => `${formatNumber(sumQuantities(values))} ${unit}`).join(", ");
+
   function toggle(line: SupplierReturnCandidate, checked: boolean) {
+    setReport("");
     setPicked((current) => {
       const next = { ...current };
-      if (checked) next[line.id] = line.fact_quantity ?? line.accepted_quantity ?? "";
+      if (checked) next[line.id] = "";
       else delete next[line.id];
       return next;
     });
@@ -52,64 +75,76 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const items = lines
-      .filter((line) => line.id in picked)
-      .map((line) => ({ id: line.id, version: line.version, ...(picked[line.id] ? { quantity: picked[line.id] } : {}) }));
-    if (!items.length) { setError("Не выбрано ни одной позиции."); return; }
-    if (!reason) { setError("Укажи причину возврата."); return; }
-    setBusy(true);
+    if (busy || unknown.length) return;
+    if (!chosen.length) { setError("Не выбрано ни одной позиции."); return; }
+    if (!reason) { setError("Укажите причину возврата."); return; }
     setError("");
+    if (!await confirm({
+      title: `Вернуть поставщику ${chosen.length} поз.?`, action: `Вернуть ${chosen.length} поз.`, danger: true,
+      text: `${writeOff ? `Со склада спишется ${writeOff}. ` : ""}${modes[mode] ?? ""}`,
+    })) return;
+    setBusy(true);
     try {
+      const items = chosen.map((line) => ({ id: line.id, version: line.version, quantity: quantityOf(line) }));
       const result = await receivingApi.returnToSupplier({ items, reason, mode, claim: claim.trim(), comment: comment.trim() });
       setReport(result.message);
-      setPicked({});
+      setPicked({}); setReason(""); setClaim(""); setComment("");
       await load();
       onDone();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Возврат не оформлен");
+    } catch (failure) {
+      setError(failureText(failure, "Возврат не оформлен"));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="panel supplier-return" aria-label="Возврат поставщику">
-      <div className="procurement-title">
-        <div><strong>Возврат поставщику</strong><small>Принятые позиции: отметьте, что уходит поставщику. Один акт — одна позиция, причина общая.</small></div>
-        <button type="button" className="secondary small" onClick={onClose}>Закрыть</button>
-      </div>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      {report && <div className="success-banner" role="status">{report}</div>}
-      <form onSubmit={submit}>
-        <label>Поиск<input value={filter} placeholder="заказ, поставщик, ГРН, наименование" onChange={(event) => setFilter(event.target.value)} /></label>
-        <div className="table-wrap"><table className="grid wide">
-          <thead><tr><th /><th>Позиция</th><th>Поставщик</th><th>ГРН</th><th>На складе</th><th>Вернуть</th></tr></thead>
-          <tbody>
-            {shown.map((line) => (
-              <tr key={line.id}>
-                <td><input type="checkbox" aria-label={`Вернуть ${line.legacy_id}`} checked={line.id in picked} onChange={(event) => toggle(line, event.target.checked)} /></td>
-                <td>{line.legacy_id}<br /><small>{line.name || line.article}</small></td>
-                <td>{line.supplier}</td>
-                <td>{line.grn ?? "—"}</td>
-                <td>{line.stock_balance !== null ? `${line.stock_balance} ${line.unit} · ${line.stock_warehouse}` : "не разложена"}</td>
-                <td>{line.id in picked && <input aria-label={`Количество ${line.legacy_id}`} type="number" min="0.000001" step="any" value={picked[line.id]} onChange={(event) => setPicked((current) => ({ ...current, [line.id]: event.target.value }))} />}</td>
-              </tr>
-            ))}
-            {!shown.length && <tr><td colSpan={6}>Принятых позиций нет.</td></tr>}
-          </tbody>
-        </table></div>
-        <div className="facts-grid">
-          <label>Причина<select required value={reason} onChange={(event) => setReason(event.target.value)}><option value="">Выберите…</option>{reasons.map((item) => <option key={item}>{item}</option>)}</select></label>
-          <label>№ претензии<input value={claim} onChange={(event) => setClaim(event.target.value)} /></label>
-          <label className="wide">Комментарий<AutoTextarea value={comment} onChange={setComment} /></label>
-          <fieldset className="check-field wide"><legend>Что с заказом</legend>
-            {Object.entries(modes).map(([value, label]) => (
-              <label key={value}><input type="radio" name="supplier-return-mode" checked={mode === value} onChange={() => setMode(value as "wait" | "close")} />{label}</label>
-            ))}
-          </fieldset>
-        </div>
-        <button className="primary small" disabled={busy}>{busy ? "Оформляем…" : `Оформить возврат (${Object.keys(picked).length})`}</button>
+    <PageWindow label="Возврат поставщику" size="table" dirty={dirty} close={onClose}>
+      <form className="panel rcv-win" onSubmit={(event) => void submit(event)}>
+        <ReceivingFrame title="Возврат поставщику" sub="Отметьте, что уходит. Один акт — одна позиция, причина общая." close={onClose} error={error} foot={<>
+          <p className="rcv-foot-note">{unknown.length > 0 && <span className="rcv-bad">не указано количество у <b>{unknown.length}</b>{writeOff ? " · " : ""}</span>}{writeOff && <>спишется со склада: <b>{writeOff}</b></>}</p>
+          <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
+          <button type="submit" className="primary danger" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Оформляем…" : chosen.length ? `Вернуть ${chosen.length} поз.` : "Вернуть"}</button>
+        </>}>
+          {report && <div className="success-banner" role="status">{report}</div>}
+          {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="secondary small" onClick={() => void load()}>Повторить</button></div>
+            : !lines ? <div className="empty">Загрузка…</div>
+            : !lines.length ? <div className="empty">Принятых позиций нет — возвращать нечего.</div> : <>
+              <label className="rcv-search">Поиск<input value={filter} placeholder="заказ, поставщик, ГРН, наименование" onChange={(event) => setFilter(event.target.value)} /></label>
+              <table className="rcv-table">
+                <thead><tr><th /><th>Наименование</th><th>Поставщик</th><th>Заказ</th><th>ГРН</th><th>Склад</th><th className="num">Есть</th><th className="num">Вернуть</th><th className="fill" aria-hidden="true" /></tr></thead>
+                <tbody>
+                  {shown.map((line) => (
+                    <tr key={line.id}>
+                      <td className="pick"><input type="checkbox" aria-label={`Вернуть: ${title(line)}, ${line.legacy_id}`} checked={line.id in picked} disabled={busy} onChange={(event) => toggle(line, event.target.checked)} /></td>
+                      <td className="name" title={line.legacy_id}><span>{title(line)}</span></td>
+                      <td className="supplier" data-label="Поставщик">{line.supplier}</td>
+                      <td className="nowrap" data-label="Заказ">{line.order_number || "—"}</td>
+                      <td className="nowrap" data-label="ГРН">{line.grn ?? "—"}</td>
+                      <td className="nowrap" data-label="Склад">{line.stock_balance !== null ? line.stock_warehouse : "не разложена"}</td>
+                      <td className="num" data-label="Есть">{formatNumber(line.stock_balance ?? wholeOf(line))} {line.unit}</td>
+                      <td className="num" data-label="Вернуть">{line.id in picked && <PrefilledQuantity label={`Количество: ${title(line)}, ${line.legacy_id}`} zeroHint="не возвращаете — снимите галочку у строки" value={picked[line.id]} fallback={wholeOf(line)} disabled={busy} onChange={(value) => setPicked((current) => ({ ...current, [line.id]: value }))} />}</td>
+                      <td className="fill" aria-hidden="true" />
+                    </tr>
+                  ))}
+                  {!shown.length && <tr><td colSpan={9}>По этому поиску ничего нет.</td></tr>}
+                </tbody>
+              </table>
+              <h3 className="rcv-sec">Причина и заказ</h3>
+              <div className="rcv-fields">
+                <label className="w2">Причина *<select aria-label="Причина" value={reason} disabled={busy} aria-invalid={error && !reason ? true : undefined} onChange={(event) => setReason(event.target.value)}><option value="">Выберите…</option>{reasons.map((item) => <option key={item}>{item}</option>)}</select></label>
+                <label>№ претензии<input value={claim} disabled={busy} onChange={(event) => setClaim(event.target.value)} /></label>
+                <label>Комментарий<AutoTextarea value={comment} disabled={busy} onChange={setComment} /></label>
+                <fieldset className="rcv-checks w4" aria-label="Что с заказом">
+                  {Object.entries(modes).map(([value, label]) => (
+                    <label key={value}><input type="radio" name="supplier-return-mode" checked={mode === value} onChange={() => setMode(value as "wait" | "close")} />{label}</label>
+                  ))}
+                </fieldset>
+              </div>
+            </>}
+        </ReceivingFrame>
       </form>
-    </section>
+      {confirmWindow}
+    </PageWindow>
   );
 }

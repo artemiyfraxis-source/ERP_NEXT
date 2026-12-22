@@ -563,6 +563,7 @@ button.danger { border: 1px solid color-mix(in srgb, var(--tone-danger) 40%, var
 button.danger:hover:not(:disabled) { border-color: var(--tone-danger); background: var(--danger-soft); }
 button.primary.danger { border-color: var(--tone-danger); color: var(--primary-foreground); background: var(--tone-danger); }
 button.primary.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--tone-danger) 86%, #000); }
+button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control-h); min-height: var(--control-h); padding: 0 6px; border: 1px solid transparent; border-radius: var(--control-radius); color: var(--muted-foreground); background: transparent; font-size: 16px; line-height: 1; }
 .icon-button:hover:not(:disabled) { color: var(--foreground); background: var(--accent); }
 .compact { width: auto; padding: 5px 16px; }
@@ -693,7 +694,7 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .work-list { margin-top: 25px; display: grid; gap: 14px; }
 .work-list > .panel-heading { padding-left: 2px; }
 .procurement-card { padding: 18px 20px; }
-.receiving-card, .warehouse-card { padding: 18px 20px; }
+.warehouse-card { padding: 18px 20px; }
 .procurement-title, .card-footer { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 .procurement-title small { display: block; margin-top: 5px; color: var(--muted-foreground); font-size: 12px; }
 .fulfillment-list { margin-top: 20px; }
@@ -1983,27 +1984,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .status-chip-count { color: inherit; font-weight: 400; opacity: .8; }
 @media (pointer: coarse) { .status-chip { height: 24px; line-height: 24px; } }
 .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.supplier-return { margin-bottom: 18px; }
 
 .inline-select { display:flex; gap:6px; align-items:center; font-size:13px; }
-.receiving-card .batches { width:100%; margin:10px 0; border-collapse:collapse; }
-.receiving-card .document-field { display: grid; gap: 4px; align-content: start; }
-.receiving-card .document-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
-.receiving-card .file-button { display: inline-flex; align-items: center; cursor: pointer; }
-.receiving-card .batches th, .receiving-card .batches td { padding:4px 6px; text-align:left; font-size:13px; }
-.receiving-card .batches input { width:100%; min-width:80px; }
-.receiving-card-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-/* Поля ВК выравниваются по верху строки: поле с кнопкой «Файл» не сдвигает соседние вниз; галочка — слева от подписи. */
-.receiving-card .facts-grid { align-items: start; }
-.receiving-card .facts-grid > label.check-field { display: flex; align-items: center; gap: 8px; align-self: stretch; }
-.receiving-card .facts-grid > label.check-field input { flex-shrink: 0; }
-/* Окно строки приёмки: шапка с «Закрыть» и кнопка «Провести входной контроль» видны при прокрутке длинной формы ВК. */
-.page-window > .receiving-card > .procurement-title:first-child { position: sticky; top: 0; z-index: 2; margin: -18px -18px 0; padding: 14px 18px 12px; background: var(--card); border-bottom: 1px solid var(--border); }
-.page-window > .receiving-card > .procurement-title + .error-banner, .page-window > .receiving-card > .procurement-title + .success-banner { margin: 12px 0 0; }
-.page-window > .receiving-card form > .header-actions:last-child { position: sticky; bottom: 0; z-index: 2; margin: 0 -18px; padding: 12px 18px; background: var(--card); border-top: 1px solid var(--border); }
-.receiving-confirm { display: grid; gap: 12px; }
-.receiving-confirm h2 { margin: 0; font-size: 16px; font-weight: 600; }
-.receiving-confirm p { margin: 0; }
 
 
 
@@ -4087,24 +4069,6 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
   .group-toggle { min-height: 40px; }
   .order-doc-dialog .doc-price input { height: 40px; }
 }
-/* «Внести УПД»: одна компактная панель — подпись, три поля и кнопки в одну строку на ноутбуке и мониторе. */
-.upd-panel { padding: 10px 14px 12px; }
-.upd-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; min-width: 0; }
-.upd-panel .upd-head h2 { padding: 0; font-size: 14px; white-space: nowrap; }
-.upd-ids { min-width: 0; overflow: hidden; color: var(--muted-foreground); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.upd-row { display: grid; grid-template-columns: 1fr; gap: 8px 12px; align-items: end; }
-.upd-row input:not([type="file"]) { padding: 6px 9px; font-size: 13px; }
-.upd-actions { display: flex; gap: 8px; }
-.document-field.inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; align-items: end; }
-.document-field.inline > label { grid-column: 1; }
-.document-field.inline > .document-actions { grid-column: 2; display: flex; align-items: center; gap: 8px; font-size: 12.5px; white-space: nowrap; }
-.document-field.inline .file-button { display: inline-flex; align-items: center; cursor: pointer; padding: 6px 10px; }
-.document-field.inline .hint, .document-field.inline .danger-text { grid-column: 1 / -1; }
-.document-field.inline .document-actions .hint { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
-@media (min-width: 1100px) {
-  .upd-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
-}
-
 /* «Мои позиции»: панель поиска и «Блоки», итог в заголовке блока, пустой блок, «Показать ещё». */
 .blocks-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .blocks-bar .blocks-search { flex: 0 1 420px; min-width: 220px; height: 30px; }
@@ -4252,43 +4216,14 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 .token-secret p { margin: 0 0 8px; }
 .token-secret-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .token-secret-value { flex: 1 1 360px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
-/* «Принять поставку»: «Ожидаются» над очередью и таблица поставки одной панелью. */
-.expected-block, .delivery-panel { padding: 10px 14px 12px; }
-.expected-list { margin: 6px 0 0; padding: 0; list-style: none; }
-.expected-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13px; }
-.expected-list li:first-child { border-top: 0; }
-.expected-text { min-width: 0; }
 .queue-chips { margin: 12px 0 8px; }
-.delivery-head { margin-bottom: 4px; }
-.delivery-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.delivery-table th { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; font-weight: 600; white-space: nowrap; }
-.delivery-table td { padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.delivery-table td.name { min-width: 200px; font-weight: 600; }
-.delivery-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.delivery-table input, .delivery-table select { padding: 4px 7px; font-size: 13px; }
-.delivery-table input.qty { width: 110px; }
-.delivery-table input.place { width: 80px; }
-.delivery-table td.deviation { white-space: nowrap; }
-.delivery-table td.deviation input { margin-left: 6px; }
-.delivery-table td.deviation select { width: auto; min-width: 140px; }
-.delivery-table .defect-qty { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: 12px; color: var(--muted-foreground); }
-.delivery-table .defect-qty input.qty { width: 80px; margin-left: 0; color: var(--foreground); }
-.delivery-table tr.off td:not(:first-child) { opacity: .5; }
-.delivery-table .delivery-short { display: block; color: var(--danger); font-size: 12px; }
-.delivery-panel .header-actions { margin-top: 10px; }
-@media (pointer: coarse) { .delivery-table input, .delivery-table select { min-height: 40px; } .delivery-table input[type="checkbox"] { width: 22px; height: 22px; min-height: 22px; } }
 /* «Принять по УПД»: как нашли строку, строки УПД без пары, баннер «ожидается в Приёмке» в «Поставке». */
-.expected-actions { display: inline-flex; gap: 6px; flex: none; }
 .upd-match-note { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
 .upd-match-note b { color: var(--foreground); font-variant-numeric: tabular-nums; }
-.delivery-table td.upd-found { min-width: 150px; white-space: nowrap; }
-.delivery-table td.upd-found .upd-warning { display: block; max-width: 260px; white-space: normal; font-size: 12px; }
 .upd-rows { margin-top: 12px; }
 .upd-rows h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
 .upd-rows select { width: 100%; max-width: 520px; }
-.delivery-table tr.upd-row-free td { background: var(--warn-soft); }
 .wr-expected { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
-.upd-scan-step .header-actions { justify-content: flex-start; }
 /* «Мои задания»: готовность входов, крупные чипы коробок, ЭТК под карточкой (планшет — цели от 40 px). */
 .mo-ready { font-size: 13px; font-weight: 600; }
 .mo-act { display: flex; gap: 8px; flex-wrap: wrap; }
