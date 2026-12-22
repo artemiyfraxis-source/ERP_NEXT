@@ -204,6 +204,14 @@ def test_the_held_de_embedding_follows_the_agents_receipts():
     # Not taken by S2VNA, or the screen failed: nothing held — the repeat sets it again.
     assert bench.held_deembed([command("apply_screen", dict(deembed=spec()), result=dict(deembed_warning="нет"))]) is None
     assert bench.held_deembed([command("apply_screen", dict(deembed=spec()), status="failed")]) is None
+    # A command that never reached the instrument changed nothing there; one of an unknown fate may have.
+    for later in (command("apply_screen", dict(deembed=bench.deembed_off(PROFILE)), status="failed",
+                          result=dict(error="ВАЦ: The operation has timed out.")),
+                  command("apply_profile", status="failed", result=dict(error="ВАЦ: The operation has timed out."))):
+        assert bench.held_deembed([on, later])["hash"] == spec()["hash"]
+    hung = command("apply_screen", dict(deembed=bench.deembed_off(PROFILE)), status="failed",
+                   result=dict(error="ВАЦ не ответил за 120 с на «apply_screen»; результат неизвестен"))
+    assert bench.held_deembed([on, hung]) is None
 
 
 def test_noise_between_the_two_sweeps_is_averaged_out_but_a_band_shift_is_not():
