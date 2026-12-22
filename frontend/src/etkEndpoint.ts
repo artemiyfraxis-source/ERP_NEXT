@@ -8,6 +8,7 @@
 //     («…::op:insTermA1::A») — концы связей несут его строкой «А1» / «В12» (кириллица; латиница читается так же);
 //  3. только артикул колодки и сторона (старые документы) — однозначно, лишь когда в связях с этим артикулом один разъём;
 //     несколько — «не определён», и экран показывает концы каждого разъёма со своим именем, а не слитый список.
+import { etkEndLetter } from "./etkEndLetter";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -92,7 +93,8 @@ export function etkTwinArticles(document: Row | null | undefined): Map<string, M
     ids.forEach((key, id) => {
       if (!key) return;
       const sameSide = [...ids.values()].filter((other) => other && other[0] === key[0]).length;
-      names.set(id, sameSide === 1 ? `сторона ${key[0]}` : /\d/.test(key) ? key : "");
+      // Ключ «А1/В1» — идентификатор генератора, не подпись: буква стороны — `etkEndLetter` документа.
+      names.set(id, sameSide === 1 ? `сторона ${etkEndLetter(document, key[0] === "В" ? "B" : "A")}` : /\d/.test(key) ? key : "");
     });
     out.set(conn, names);
   });

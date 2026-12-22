@@ -1,0 +1,38 @@
+/* Буква конца провода на листе ЭТК — одна функция для всех видов: рисунок резки, чипы шапки, таблица «Числа этого изделия»,
+   шаги, печать «У станка» и комплекта (план ETK end letters, 22.12.2026).
+   Документ генератора правил 7 несёт `endLetters: "АБ"` (сборщик пишет его в `build_config` и копирует в каждую операцию):
+   концы — «А» и «Б». Без ключа — прежняя буква ТОГО места, где она стоит (`legacyB`: рисунок резки писал «Б», прочие места —
+   «В», где-то латиница): выданная ЭТК — контролируемый документ и выглядит, как была выдана.
+   Идентификаторы не меняются: сторона операции `side` «A»/«B», поля `lenA/lenB`, ключи концов «А1/В1» генератора. */
+
+type Row = Record<string, unknown>;
+
+const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
+
+/** Значение ключа документа с буквами «А/Б». */
+export const ETK_END_LETTERS_AB = "АБ";
+
+/** Документ (операция, `build_config` или весь документ ЭТК) пишет концы «А/Б». */
+export function etkEndLettersAB(source: unknown): boolean {
+  const own = obj(source);
+  return (own.endLetters ?? obj(own.build_config).endLetters) === ETK_END_LETTERS_AB;
+}
+
+/** Буква конца `side` («A»/«B», регистр не важен) для `source`; иначе — прежняя буква этого места (`legacyB`, `legacyA`). */
+export function etkEndLetter(source: unknown, side: string, legacyB = "В", legacyA = "А"): string {
+  const b = side === "B" || side === "b";
+  if (etkEndLettersAB(source)) return b ? "Б" : "А";
+  return b ? legacyB : legacyA;
+}
+
+/** Оба конца одной подписью: «А и Б» (прежние документы — «А и В»). */
+export function etkBothEnds(source: unknown, legacyB = "В"): string {
+  return `${etkEndLetter(source, "A", legacyB)} и ${etkEndLetter(source, "B", legacyB)}`;
+}
+
+/** Сторона по подписи из данных («A», «А», «B», «В», «Б»; регистр не важен): ключ «A»/«B», иное — "". Букву «Б» пишут
+ *  документы с `endLetters`, «В» — прежние, латиницу — сборщик и генератор. */
+export function etkEndSide(value: unknown): "A" | "B" | "" {
+  const text = (value == null ? "" : String(value)).trim();
+  return /^[AА]$/i.test(text) ? "A" : /^[BВБ]$/i.test(text) ? "B" : "";
+}

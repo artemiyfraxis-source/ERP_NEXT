@@ -7,6 +7,7 @@
 // на размерной линии (ГОСТ 2.307). Холст 640 px, подписи не мельче 12.
 import { coaxKindTitle } from "./coaxNames";
 import { tubeShort } from "./etkPfScheme";
+import { etkEndLetter, etkEndSide } from "./etkEndLetter";
 import {
   BRASS, callouts, coaxFamily, coaxFamilyTitle, coaxGeometryKnown, connectorParts, DIEL, dimension, EDGE, EMPTY_STATE, endGraphics, extensionLine,
   INK, contactKind, JACKET, label, line, METAL, MUTED, partsExtent, partsSvg, rect, stepsOf, THIN, TUBE, type Callout, type CoaxEndState,
@@ -18,20 +19,21 @@ const f = (value: number) => value.toFixed(1);
 /** Стрелка направления действия (не размерная): остриё в (x, y). */
 const actionHead = (x: number, y: number, dir: 1 | -1) => `<path d="M${f(x)},${f(y)} l${9 * dir},-3.5 v7 z" fill="${INK}"/>`;
 
-/** Название конца в заголовке: «Сторона А — SMA-Male (вилка)»; типа разъёма нет — по артикулу. */
-function endCaption(end: Row): string {
-  const side = ["В", "B"].includes(str(end.side).trim()) ? "В" : "А";
+/** Название конца в заголовке: «Сторона А — SMA-Male (вилка)»; типа разъёма нет — по артикулу. Сторона — из подписи конца
+ *  («A»/«А», «B»/«В»/«Б»), буква — `etkEndLetter` документа (`source` — операция). */
+function endCaption(end: Row, source: unknown): string {
+  const side = etkEndLetter(source, etkEndSide(end.side) === "B" ? "B" : "A");
   return `Сторона ${side} — ${coaxKindTitle(end) || str(end.connector || end.article).trim() || "разъём"}`;
 }
 
 /** «Надеть: ТУТ / гильза экрана»: оба разделанных конца крупно (контакта на этой стадии ещё нет — рисуется только разделка),
  *  деталь надвинута на оболочку на расстоянии от торца, стрелка — со свободного конца; середина кабеля — знак разрыва. */
-export function coaxPartsEtk(ends: Row[], kind: "tube" | "sleeve", name: string, offsetMm: string): { height: number; body: string } {
+export function coaxPartsEtk(ends: Row[], kind: "tube" | "sleeve", name: string, offsetMm: string, source?: unknown): { height: number; body: string } {
   const x0 = 70, brk = [428, 458], arrowFrom = 592;
   let body = "";
   ends.slice(0, 2).forEach((end, index) => {
     const top = 30 + index * 150, cy = top + 72, steps = stepsOf(end, x0, 150), { x1, x2, x3 } = steps;
-    body += label(8, top + 14, endCaption(end), 14, 700, INK, "start");
+    body += label(8, top + 14, endCaption(end, source), 14, 700, INK, "start");
     body += endGraphics(end, x0, cy, steps, brk[0], "url(#etkBraid)", false) + rect(brk[1], 600, cy - 16, 32, JACKET, "#000", 4);
     body += `<g data-part="break">${line(brk[0] + 8, cy - 22, brk[0] - 8, cy + 22, INK, 1.6)}${line(brk[1] + 8, cy - 22, brk[1] - 8, cy + 22, INK, 1.6)}</g>`;
     // Прижимной экран (владелец 19.10): вместо гильзы — гайка, шайба, уплотнитель и зажимное кольцо (конус) на оболочке.

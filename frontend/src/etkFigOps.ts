@@ -4,6 +4,7 @@
 // как известное. Те же SVG идут на экран, в окно увеличения и в обе печати.
 import { etkHousingSvg, etkWireColor, type EtkHousing } from "./etkDraw";
 import { etkConnectorText } from "./etkEndpoint";
+import { etkEndLetter } from "./etkEndLetter";
 import { pinCoreColor } from "./etkCoreColors";
 import { COPPER, FIG_W, METAL, MUTED, chip, chipWidth, dimLine, f, figSvg, fitText, gapText, text, wireLine } from "./etkFigKit";
 
@@ -392,7 +393,7 @@ export function etkFigTubeLong(operation: Row): string {
   const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(fields.tubeName || material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
   const head = connectorHead(operation);
   // Отступы торцов трубки на ствол от разъёмов сторон А и В (правила 5, `fields.trunkGap`): числа на рисунке, а не «по чертежу».
-  const gap = obj(fields.trunkGap), gaps = [["А", str(gap.A).trim()], ["В", str(gap.B).trim()]].filter(([, mm]) => mm).map(([side, mm]) => `${side}: ${comma(mm)} мм`);
+  const gap = obj(fields.trunkGap), gaps = [[etkEndLetter(operation, "A"), str(gap.A).trim()], [etkEndLetter(operation, "B"), str(gap.B).trim()]].filter(([, mm]) => mm).map(([side, mm]) => `${side}: ${comma(mm)} мм`);
   const gapLabel = gaps.length ? `от разъёмов ${gaps.join(" · ")}` : "по чертежу";
   const y = 150, tx1 = 250, tx2 = 650;
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}трубка надевается на жгут со свободного конца`, 800, "m");
