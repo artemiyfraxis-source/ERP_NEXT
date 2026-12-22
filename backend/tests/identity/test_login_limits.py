@@ -463,8 +463,11 @@ def test_an_unknown_login_is_answered_and_closed_exactly_like_a_real_one(shop):
         == answers(lambda: shop.pin(shop.browser(), unknown, WRONG_PIN)) \
         == answers(lambda: shop.pin(shop.browser(), "nobody@example.test", WRONG_PIN)) \
         == [(401, PIN_BAD, None)] * LOGIN_FAIL_LIMIT + [(429, shop.pin(shop.browser(), PETROV).json()["detail"], "60")]
-    # What was typed is kept as a hash: people type a password into the login field.
+    # What was typed is kept as a hash, here and in the journal: people type a password into the login field.
     assert not [key for key in shop.rows() if "nobody" in key.partition(":")[2]]
+    failed = shop.events("identity.login_failed")
+    assert not [event for event in failed if "nobody" in str(event.details)]
+    assert {event.details.get("login") for event in failed} == {"petrov", None}
 
 
 def test_unknown_logins_stop_filling_the_database(shop, monkeypatch):
@@ -479,10 +482,15 @@ def test_unknown_logins_stop_filling_the_database(shop, monkeypatch):
     assert shop.rows()["login:petrov"].failures == 1 and len(shop.events("identity.login_failed")) == 4
 
 
-def test_unknown_logins_are_not_shown_as_locked_employees(shop):
+def test_locked_employees_are_people_not_counters_and_not_unknown_logins(shop):
+    """«Сегодня» counts them («Снять блокировки входа»), «Сотрудники» shows what is closed for each."""
     for _ in range(LOGIN_FAIL_LIMIT):
         shop.password(shop.browser(), "nobody", "wrong-password")
-    assert login_limits.login_locks(shop.now, shop.uow()).accounts == {}
+        shop.password(shop.browser(), "petrov", "wrong-password")
+    shop.close_pin(PETROV)
+    locks = login_limits.login_locks(shop.now, shop.uow())
+    assert list(locks.accounts) == ["petrov"]
+    assert {(lock.what, lock.new_devices) for lock in locks.accounts["petrov"]} == {("пароль", True), ("PIN", True)}
 
 
 # ── Many attempts at once, a secret changed meanwhile ──────────────────────────────────────────────────────────

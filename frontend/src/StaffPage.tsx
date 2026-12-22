@@ -317,15 +317,16 @@ export function StaffPage({ openCard, openUserId }: {
   const nameOf = (id: string | undefined) => data?.users.find((user) => user.id === id)?.name ?? "";
   const offCount = data?.users.filter((user) => !user.active).length ?? 0;
   const anyPersonnelNumber = (data?.users ?? []).some((user) => user.personnel_number);
-  /** «Вход»: the word and, where there is room, for whom and until when. Closed for new devices only (amber) — the
+  /** «Вход», and its short word where the column has no room for the whole. Closed for new devices only (amber) — the
    *  employee still signs in where they have before. */
-  const entryState = (user: Employee): { word: string; more: string; tone: "neutral" | "success" | "warning" | "danger" } => {
-    if (!user.active) return { word: "отключён", more: "", tone: "neutral" };
+  const entryState = (user: Employee): { text: string; short?: string; tone: "neutral" | "success" | "warning" | "danger" } => {
+    if (!user.active) return { text: "отключён", tone: "neutral" };
     const locks = locksNow(user);
-    if (!locks.length) return { word: "активен", more: "", tone: "success" };
-    const until = `до ${lockTime(locks[0].until)}`;
+    if (!locks.length) return { text: "активен", tone: "success" };
+    const until = lockTime(locks[0].until);
     return locks.every((lock) => lock.new_devices)
-      ? { word: "закрыт", more: `для новых ${until}`, tone: "warning" } : { word: "закрыт", more: until, tone: "danger" };
+      ? { text: `закрыт для новых до ${until}`, short: "частично", tone: "warning" }
+      : { text: `закрыт до ${until}`, short: "закрыт", tone: "danger" };
   };
   const shown = data?.users.filter((user) => showOff || user.active) ?? [];
   const columns: DataColumn<Employee>[] = [
@@ -348,11 +349,13 @@ export function StaffPage({ openCard, openUserId }: {
       render: (user) => <StatusChip tone={user.pin_sign_in === false ? "neutral" : user.pin_set ? "success" : "warning"}
         title={user.pin_sign_in === false ? "Администраторы входят только по логину и паролю" : undefined}>{pinState(user)}</StatusChip> },
     {
-      key: "active", title: "Вход", value: (user) => { const { word, more } = entryState(user); return more ? `${word} ${more}` : word; }, filter: true,
+      key: "active", title: "Вход", value: (user) => entryState(user).text, filter: true,
       render: (user) => {
-        const { word, more, tone } = entryState(user);
-        return <StatusChip tone={tone} title={more ? `Неверные попытки входа: ${lockList(locksNow(user))}. «⋯» → «Снять блокировку входа»` : undefined}>
-          {word}{more && <span className="staff-lock-more">{more}</span>}</StatusChip>;
+        const { text, short, tone } = entryState(user);
+        return short
+          ? <StatusChip tone={tone} title={`Неверные попытки входа: ${lockList(locksNow(user))}. «⋯» → «Снять блокировку входа»`}>
+            <span className="staff-lock-text">{text}</span><span className="staff-lock-short">{short}</span></StatusChip>
+          : <StatusChip tone={tone}>{text}</StatusChip>;
       },
     },
     {

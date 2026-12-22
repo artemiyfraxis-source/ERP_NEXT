@@ -552,7 +552,7 @@ it("shows the PIN state and a sign-in lock, and the administrator lifts the lock
   const buyerRow = within(list).getByText("Закупкин").closest("tr") as HTMLElement;
   expect(within(buyerRow).getByText("не задан")).toBeInTheDocument();
   const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  expect(within(buyerRow).getByText(`до ${time}`).closest(".status-chip")).toHaveTextContent(`закрытдо ${time}`);
+  expect(within(buyerRow).getByText(`закрыт до ${time}`)).toBeInTheDocument();
   // An unlocked employee has no such item.
   fireEvent.click(screen.getByRole("button", { name: "Действия: Админов" }));
   expect(screen.queryByRole("menuitem", { name: "Снять блокировку входа" })).toBeNull();
@@ -579,12 +579,14 @@ it("tells a sign-in closed for new devices from a locked one, and dates a lock t
   const list = await screen.findByRole("region", { name: "Сотрудники" });
   const clock = (iso: string) => formatServerClock(iso);
   const boss = within(within(list).getByText("Админов").closest("tr") as HTMLElement);
-  expect(boss.getByText(`до ${clock(soon)}`).closest(".status-chip")).toHaveAttribute("data-tone", "danger");
+  expect(boss.getByText(`закрыт до ${clock(soon)}`).closest(".status-chip")).toHaveAttribute("data-tone", "danger");
+  expect(boss.getByText("закрыт")).toHaveClass("staff-lock-short"); // the word a laptop shows: not the colour alone
   const pin = boss.getByText("не нужен"); // a PIN does not sign an administrator in
   expect(pin).toHaveAttribute("data-tone", "neutral");
   expect(pin).toHaveAttribute("title", "Администраторы входят только по логину и паролю");
   const buyer = within(within(list).getByText("Закупкин").closest("tr") as HTMLElement);
-  const chip = buyer.getByText(`для новых до ${formatServerMoment(tomorrow)}`).closest(".status-chip");
+  const chip = buyer.getByText(`закрыт для новых до ${formatServerMoment(tomorrow)}`).closest(".status-chip");
+  expect(buyer.getByText("частично")).toHaveClass("staff-lock-short");
   expect(chip).toHaveAttribute("data-tone", "warning");
   const what = `PIN — до ${formatServerMoment(tomorrow)} (на новых устройствах); пароль — до ${clock(soon)} (на новых устройствах)`;
   expect(chip).toHaveAttribute("title", expect.stringContaining(what));

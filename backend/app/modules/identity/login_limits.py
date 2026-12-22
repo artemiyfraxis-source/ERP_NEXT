@@ -155,7 +155,7 @@ class Attempt:
 
     limit: Limit
     key: str
-    identifier: str  # only its hash is journalled: people type a password into the login field
+    identifier: str  # journalled as a hash: people type a password into the login field
     user: IdentityUser | None
     client_key: str
     method: str
@@ -333,17 +333,21 @@ def series_over(uow: UnitOfWork, attempt: Attempt) -> None:
 
 
 def _journal(uow: UnitOfWork, event_type: str, attempt: Attempt, now: datetime, details: dict[str, str]) -> None:
+    """Names the account if there is one; what was typed for a login nobody has is only a hash."""
+    user = attempt.user
     uow.audit.add(AuditEvent(
-        id=uuid4(), aggregate_id=attempt.user.id if attempt.user is not None else UUID(int=0), event_type=event_type,
+        id=uuid4(), aggregate_id=user.id if user is not None else UUID(int=0), event_type=event_type,
         actor=SYSTEM_ACTOR, occurred_at=now,
-        details={"identifier_hash": secret_hash(attempt.identifier), "client_key": attempt.client_key, **details},
+        details={
+            "identifier_hash": secret_hash(attempt.identifier), "client_key": attempt.client_key,
+            **({"login": user.login} if user is not None else {}), **details,
+        },
     ))
 
 
 def _journal_closure(uow: UnitOfWork, attempt: Attempt, by: str, what: str, now: datetime) -> None:
     _journal(uow, "identity.login_rate_limited", attempt, now, {
         "limited_by": by, "method": attempt.method,
-        **({"login": attempt.user.login} if attempt.user is not None else {}),
         **({"source": attempt.browser} if attempt.browser else {}),
         "reason": what,
     })

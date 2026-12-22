@@ -4,6 +4,11 @@
 .staff-form-error { margin: 12px 0 0; }
 .staff-credentials { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .staff-credentials > span { flex: 1 1 auto; user-select: all; }
-/* «Вход: закрыт для новых до 12:22»: на ширине ноутбука и планшета остаётся «закрыт» (тон и подсказка говорят остальное) —
-   иначе «⋯» с «Снять блокировку входа» уходит за край таблицы. На телефоне строки — карточки, места хватает. */
-@media (min-width: 641px) and (max-width: 1500px) { .staff-lock-more { display: none; } }
+/* «Вход: закрыт для новых до 12:22» на ширине ноутбука и планшета — одно слово («частично» / «закрыт»), остальное в
+   подсказке и в вопросе перед снятием: иначе «⋯» с «Снять блокировку входа» уходит за край таблицы. На телефоне строки —
+   карточки, места хватает. */
+.staff-lock-short { display: none; }
+@media (min-width: 721px) and (max-width: 1500px) {
+  .staff-lock-text { display: none; }
+  .staff-lock-short { display: inline; }
+}

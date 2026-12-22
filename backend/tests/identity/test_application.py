@@ -158,7 +158,7 @@ def test_wrong_password_is_generic_and_rate_limited_by_account(identity_database
         )
         assert failed.aggregate_id == USER_ID
         assert "identifier_hash" in failed.details
-        assert "petrov" not in failed.details.values()
+        assert failed.details["login"] == "petrov"  # whose account it is, for the administrator
 
     with identity_database() as session:
         throttle = session.get(IdentityLoginThrottleRow, "login:petrov")
