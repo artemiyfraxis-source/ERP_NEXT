@@ -17,6 +17,7 @@ from app.modules.production.infrastructure import (
     ProductionOperationOperatorRow,
     ProductionOperationRow,
     ProductionShiftRow,
+    ProductionTaskRow,
     SqlAlchemyProductionUnitOfWork,
 )
 from app.modules.production.machine_load import MachineStep, lay_out
@@ -26,6 +27,7 @@ from app.shared.clock import SHOP_TZ, as_utc, shop_today
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.shift_zone_move import (
     CONVERTED,
+    REALIGNED,
     REVERTED,
     MoveRefused,
     main,
@@ -180,47 +182,158 @@ def test_the_revert_never_overwrites_hours_edited_after_the_move(factory):
     assert shift_of(factory) == edited and journal(factory, REVERTED) == []
 
 
-def test_windows_after_the_next_clock_change_are_counted_and_named(factory):
-    assert next_clock_change(OLD, CUTOVER) == (date(2027, 3, 28), -60)
-    assert next_clock_change(OLD, date(2027, 7, 1)) == (date(2027, 10, 31), -120)
+SPRING, AUTUMN = date(2027, 3, 28), date(2027, 10, 31)      # дни перевода часов в Берлине
+SUMMER = WorkShift(start=time(8), finish=time(16, 30), breaks=((time(12), time(12, 30)),))
+
+
+def on(day, hour=1):
+    return datetime.combine(day, time(hour, 30), SHOP_TZ)
+
+
+def saved_window(factory, number, start, share=None, *, hours=2, done=False):
+    """Задание «708К · КБ<n>» с окном этапа и, если задана, доли монтажника."""
+    task = ProductionTask.create(
+        number=f"ПЗ-{number:04d}", source_idempotency_key=f"key-{number}", source_fingerprint="fp", project="708К",
+        item=f"КБ{number}", name="Жгут", quantity=10, fulfillment_request_id=None, deadline=None, launched_by="Мастер",
+        created_at=NOW, operations=(ProductionOperation.create(
+            position=1, code="ЗМ-01", stage="Заготовка", description="", seconds_per_unit=Decimal(60),
+            setup_seconds=Decimal(0), quantity=10),))
+    with factory() as uow:
+        uow.production.add(task)
+        uow.session.flush()
+        row = uow.session.scalar(select(ProductionOperationRow).where(ProductionOperationRow.task_id == task.id))
+        row.planned_start, row.planned_finish = start, start + timedelta(hours=hours)
+        if share is not None:
+            uow.session.add(ProductionOperationOperatorRow(
+                operation_id=row.id, operator_id=uuid4(), position=0, planned_start=share,
+                planned_finish=share + timedelta(hours=hours)))
+        if done:
+            closed = uow.session.get(ProductionTaskRow, task.id)
+            closed.status, closed.finished_at, closed.finished_by, closed.finish_basis = "Выполнено", NOW, "Мастер", "stages"
+        uow.commit()
+
+
+def test_the_shift_follows_the_clock_changes_and_comes_back(factory):
+    """Зима → лето (28.03.2027) → зима (31.10.2027): настоящие часы цеха не меняются, круг возвращает те же часы смены."""
+    move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=True)
+    winter = shift_of(factory)
+    assert winter == MOVED
+    shown = move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=False, realign=True)
+    assert (shown.before, shown.after, shown.minutes, shown.applied) == (MOVED, SUMMER, 60, False)
+    assert shift_of(factory) == MOVED and journal(factory, REALIGNED) == []
+
+    assert move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=True, realign=True).after == SUMMER
+    assert shift_of(factory) == SUMMER
+    autumn = move_shift(OLD, AUTUMN, factory, ACTOR, on(AUTUMN), apply=True, realign=True)
+    assert (autumn.minutes, shift_of(factory)) == (-60, winter)
+    move_shift(OLD, date(2028, 3, 26), factory, ACTOR, on(date(2028, 3, 26)), apply=True, realign=True)
+    assert shift_of(factory) == SUMMER
+    assert [(row["minutes"], row["cutover"], row["from_zone"], row["to_zone"]) for row in journal(factory, REALIGNED)] == [
+        (60, "2027-03-28", OLD.key, SHOP_TZ.key), (-60, "2027-10-31", OLD.key, SHOP_TZ.key), (60, "2028-03-26", OLD.key, SHOP_TZ.key)]
+    # 09:00 настоящих часов цеха — начало смены и зимой, и летом.
+    for day, shift in ((date(2027, 3, 26), MOVED), (date(2027, 3, 29), SUMMER), (date(2027, 10, 29), SUMMER), (date(2027, 11, 1), MOVED)):
+        opened = datetime.combine(day, time(9), OLD)
+        assert in_shift(opened, shift, frozenset()) and not in_shift(opened - timedelta(minutes=1), shift, frozenset())
+
+
+def test_each_clock_change_is_applied_once_and_in_order(factory):
+    with pytest.raises(MoveRefused, match="Первого перевода часов смены в журнале нет"):
+        move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=True, realign=True)
+    move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=True)
+    refusals = [
+        (OLD, CUTOVER, "На 23.12.2026 часы смены уже переведены"),
+        (OLD, date(2027, 1, 15), "разница поясов та же, что при последнем переводе"),
+        (OLD, date(2026, 12, 20), "на более ранний день часы смены не переводятся"),
+        (ZoneInfo("Asia/Baku"), SPRING, "Прежний перевод считался от пояса Asia/Istanbul, а не Asia/Baku"),
+        (ZoneInfo(SHOP_TZ.key), SPRING, "переводить нечего"),
+    ]
+    for zone, day, text in refusals:
+        for apply in (False, True):
+            with pytest.raises(MoveRefused, match=text):
+                move_shift(zone, day, factory, ACTOR, on(day), apply=apply, realign=True)
+    with pytest.raises(MoveRefused, match="дальше 3 дней от сегодня"):          # весенний день, набранный зимой
+        move_shift(OLD, SPRING, factory, ACTOR, NOW, apply=True, realign=True)
+    assert shift_of(factory) == MOVED
+
+    # Опоздали на неделю: день — сегодняшний, сдвиг тот же.
+    late = date(2027, 4, 5)
+    move_shift(OLD, late, factory, ACTOR, on(late), apply=True, realign=True)
+    for apply in (False, True):
+        with pytest.raises(MoveRefused, match="На 05.04.2027 часы смены уже переведены: 05.04.2027 01:30, Выпуск"):
+            move_shift(OLD, late, factory, ACTOR, on(late, 2), apply=apply, realign=True)
+    with pytest.raises(MoveRefused, match="на более ранний день"):
+        move_shift(OLD, SPRING, factory, ACTOR, on(late, 2), apply=False, realign=True)
+    assert shift_of(factory) == SUMMER and len(journal(factory, REALIGNED)) == 1
+    with pytest.raises(MoveRefused, match="второй раз не переводятся"):          # первый перевод повторно — нет
+        move_shift(OLD, date(2027, 6, 1), factory, ACTOR, on(date(2027, 6, 1)), apply=True)
+
+
+def test_the_revert_undoes_only_the_last_move(factory):
+    move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=True)
+    move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=True, realign=True)
+    move = revert_shift(factory, ACTOR, on(SPRING, 2), apply=True)
+    assert (move.before, move.after, move.cutover) == (SUMMER, MOVED, SPRING) and shift_of(factory) == MOVED
+    assert "на 28.03.2027" in revert_report(move)
+    # Отменённый день можно перевести снова: сумма сдвигов — без отменённого.
+    assert move_shift(OLD, SPRING, factory, ACTOR, on(SPRING, 3), apply=True, realign=True).minutes == 60
+    revert_shift(factory, ACTOR, on(SPRING, 4), apply=True)
+    assert revert_shift(factory, ACTOR, on(SPRING, 5), apply=True).after == DEFAULT_SHIFT      # следующая отмена — первый перевод
+    assert shift_of(factory) == DEFAULT_SHIFT
+
+
+def test_hours_edited_between_the_changes_move_too_and_are_named(factory):
+    move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=True)
+    with factory() as uow:
+        uow.calendar.replace_shift(WorkShift(start=time(7, 30), finish=time(16), breaks=()))
+        uow.commit()
+    move = move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=True, realign=True)
+    assert (move.after.start, move.after.finish, move.after.breaks) == (time(8, 30), time(17), ())
+    assert "часы смены правили после последнего перевода (он ставил 07:00–15:30" in report(move, OLD, SPRING)
+
+
+def test_windows_past_the_change_are_counted_and_named_and_never_moved(factory):
+    assert next_clock_change(OLD, CUTOVER) == (SPRING, -60) and next_clock_change(OLD, SPRING) == (AUTUMN, -120)
     assert next_clock_change(ZoneInfo("Europe/Paris"), CUTOVER) is None
     empty = report(move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=False), OLD, CUTOVER)
-    assert "с 28.03.2027 (перевод часов) разница поясов -60 мин, а не -120" in empty
-    assert "этапов 0, долей монтажников 0" in empty and "перепланировать" not in empty
+    assert "сохранённые окна плана считают столько же рабочего времени" in empty
+    assert f"следующий перевод часов — 28.03.2027: --realign --anchor-zone {OLD.key} --cutover 2027-03-28" in empty
 
-    def saved(number, start, share=None):
-        task = ProductionTask.create(
-            number=f"ПЗ-{number:04d}", source_idempotency_key=f"key-{number}", source_fingerprint="fp", project="708К",
-            item=f"КБ{number}", name="Жгут", quantity=10, fulfillment_request_id=None, deadline=None, launched_by="Мастер",
-            created_at=NOW, operations=(ProductionOperation.create(
-                position=1, code="ЗМ-01", stage="Заготовка", description="", seconds_per_unit=Decimal(60),
-                setup_seconds=Decimal(0), quantity=10),))
-        with factory() as uow:
-            uow.production.add(task)
-            uow.session.flush()
-            row = uow.session.scalar(select(ProductionOperationRow).where(ProductionOperationRow.task_id == task.id))
-            row.planned_start, row.planned_finish = start, start + timedelta(hours=1)
-            if share is not None:
-                uow.session.add(ProductionOperationOperatorRow(
-                    operation_id=row.id, operator_id=uuid4(), position=0, planned_start=share,
-                    planned_finish=share + timedelta(hours=1)))
-            uow.commit()
-
-    saved(1, datetime(2027, 3, 26, 9, tzinfo=SHOP_TZ))                       # до перевода часов
-    saved(2, datetime(2027, 3, 29, 8, tzinfo=SHOP_TZ), datetime(2027, 3, 30, 8, tzinfo=SHOP_TZ))
-    saved(3, datetime(2027, 3, 26, 9, tzinfo=SHOP_TZ), datetime(2027, 4, 1, 8, tzinfo=SHOP_TZ))
-    move = move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=False)
-    assert (move.later.operations, move.later.shares, move.later.items) == (1, 2, ("708К · КБ2", "708К · КБ3"))
+    # Поставлены по прежним часам, до первого перевода: 09:00 этих часов.
+    saved_window(factory, 1, datetime(2027, 3, 25, 9, tzinfo=OLD))
+    saved_window(factory, 2, datetime(2027, 3, 29, 9, tzinfo=OLD), datetime(2027, 3, 30, 15, 30, tzinfo=OLD))
+    saved_window(factory, 3, datetime(2027, 3, 25, 9, tzinfo=OLD), datetime(2027, 4, 1, 15, 30, tzinfo=OLD))
+    saved_window(factory, 4, datetime(2027, 4, 1, 15, 30, tzinfo=OLD), done=True)
+    move = move_shift(OLD, CUTOVER, factory, ACTOR, NOW, apply=True)
+    assert (move.windows.operations, move.windows.shares, move.windows.items) == (0, 2, ("708К · КБ2", "708К · КБ3"))
     text = report(move, OLD, CUTOVER)
-    assert "этапов 1, долей монтажников 2" in text and "708К · КБ2, 708К · КБ3" in text and "+60 мин от часов смены" in text
+    assert "окон плана после 28.03.2027: 2 (этапов 0, долей монтажников 2)" in text and "708К · КБ2, 708К · КБ3" in text
+
+    # Поставлены после выпуска по часам цеха, на дни после перевода часов: 07:00 (станет до смены) и 10:00 (внутри).
+    saved_window(factory, 5, datetime(2027, 3, 31, 7, tzinfo=SHOP_TZ), datetime(2027, 3, 31, 9, tzinfo=SHOP_TZ))
+    with factory() as uow:
+        stored = uow.session.execute(select(ProductionOperationRow.id, ProductionOperationRow.planned_start,
+                                            ProductionOperationRow.planned_finish).order_by(ProductionOperationRow.id)).all()
+    move = move_shift(OLD, SPRING, factory, ACTOR, on(SPRING), apply=True, realign=True)
+    # КБ5 потеряло час; два окна прежних часов (до 16:30 цеха) сдвиг смены вернул внутрь.
+    assert (move.windows.operations, move.windows.shares, move.windows.less) == (1, 2, 1)
+    assert move.windows.items == ("708К · КБ2", "708К · КБ3", "708К · КБ5")
+    text = report(move, OLD, SPRING)
+    assert "окон после перевода: 3 — перепланировать (этапов 1, долей монтажников 2; рабочего времени в окне меньше — 1, больше — 2)" in text
+    assert "следующий перевод часов — 31.10.2027" in text and "настоящие часы — Asia/Istanbul" in text
+    with factory() as uow:   # окна — моменты: их никто не двигал
+        assert uow.session.execute(select(ProductionOperationRow.id, ProductionOperationRow.planned_start,
+                                          ProductionOperationRow.planned_finish).order_by(ProductionOperationRow.id)).all() == stored
+        assert "708К" not in str([row.details for row in uow.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == REALIGNED))])    # имена — только на экран команды
 
 
-def test_a_window_beyond_the_next_clock_change_loses_work_seconds():
-    """Смена одна на весь год: сохранённые окна сходятся с ней только при той же разнице поясов, что в день перехода."""
-    def seconds(day, start, finish):
+def test_a_window_beyond_the_next_clock_change_loses_work_seconds_until_the_realign():
+    """Сохранённые окна сходятся со сменой, пока разница поясов та же, что в день перехода; после перевода часов — со
+    сдвинутой сменой (`--realign`)."""
+    def seconds(day, start, finish, shift=MOVED):
         window = [datetime.combine(day, value, OLD) for value in (start, finish)]
         return (work_seconds_between(*window, frozenset(), DEFAULT_SHIFT),
-                work_seconds_between(*(value.astimezone(SHOP_TZ) for value in window), frozenset(), MOVED))
+                work_seconds_between(*(value.astimezone(SHOP_TZ) for value in window), frozenset(), shift))
     whole, last_hour = (time(9), time(17, 30)), (time(16, 30), time(17, 30))
     for day in (date(2026, 10, 26), date(2027, 3, 26)):
         for hours in (whole, last_hour):
@@ -230,6 +343,9 @@ def test_a_window_beyond_the_next_clock_change_loses_work_seconds():
         before, after = seconds(day, *whole)
         assert after == before * 7 // 8                       # последний час окна — уже после смены
         assert seconds(day, *last_hour)[1] == 0
+        for hours in (whole, last_hour):
+            before, after = seconds(day, *hours, SUMMER)
+            assert before == after > 0
 
 
 def test_machine_work_is_laid_out_from_the_first_moved_hour():
@@ -284,9 +400,14 @@ def test_the_command_line_shows_then_writes(tmp_path, monkeypatch, capsys):
     assert main([*argv, "--apply"]) == 0 and "Записано." in capsys.readouterr().out
     assert main([*argv, "--apply"]) == 1 and "ОТКАЗ: Часы смены уже переведены" in capsys.readouterr().out
     assert main(["--revert", "--dry-run"]) == 0 and "Проверка без записи" in capsys.readouterr().out
-    assert main(["--revert", "--apply"]) == 0 and "Отмена перевода часов смены" in capsys.readouterr().out
+    assert main(["--revert", "--apply"]) == 0 and "Отмена последнего перевода часов смены" in capsys.readouterr().out
     assert main(["--revert", "--apply"]) == 1 and "ОТКАЗ: Отменять нечего" in capsys.readouterr().out
-    # ни проверки, ни записи без явного режима; отмене пояс и день не нужны, переводу пояс нужен
-    for wrong in (argv, ["--revert"], ["--revert", *argv, "--apply"], ["--dry-run"]):
+    assert main(argv) == 0 and "Проверка без записи" in capsys.readouterr().out          # без --apply — только показать
+    assert main(["--realign", "--anchor-zone", OLD.key]) == 1 and "Первого перевода" in capsys.readouterr().out
+    assert main(["--realign", "--anchor-zone", "Нет/Такого"]) == 2
+    # ровно одно действие; отмене пояс и день не нужны, сдвигу нужен свой пояс
+    for wrong in ([], ["--dry-run"], ["--revert", *argv, "--apply"], ["--revert", "--cutover", "2027-03-28"], ["--realign"],
+                  ["--anchor-zone", OLD.key], ["--realign", *argv], [*argv, "--anchor-zone", OLD.key],
+                  [*argv, "--apply", "--dry-run"]):
         with pytest.raises(SystemExit):
             main(wrong)

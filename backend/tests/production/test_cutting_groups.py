@@ -16,6 +16,7 @@ from app.modules.production.cutting_infrastructure import CuttingGroupRow, Cutti
 from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.production.launchable import launch_operations, launch_route
 from app.modules.techcards.project_cards import ProjectTechcard
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor, browser_moment
 from tests.production.test_api import production_api, MASTER_ID  # noqa: F401
@@ -527,6 +528,36 @@ def test_group_uses_issued_project_spelling_without_changing_recipe_identity(pro
     mine = client.get("/api/production/my", params={"operator_id": str(operator)})
     assert mine.status_code == 200, mine.text
     assert mine.json()["cutting_groups"][0]["project"] == "708К."
+
+
+@pytest.mark.parametrize("now,midnight,starts", [
+    # Экран шлёт день группы полуночью цеха: рабочий день — начало смены этого дня.
+    ("2026-12-22T14:00", "2026-12-23T00:00:00+01:00", "2026-12-23T09:00+01:00"),
+    ("2026-12-22T14:00", "2026-12-26T00:00:00+01:00", "2026-12-28T09:00+01:00"),      # суббота — понедельник
+    ("2027-03-26T14:00", "2027-03-29T00:00:00+02:00", "2027-03-29T09:00+02:00"),      # после перевода часов 28.03
+    ("2027-03-26T14:00", "2027-03-28T00:00:00+01:00", "2027-03-29T09:00+02:00"),      # воскресенье перевода часов
+    # «Сегодня», когда смена уже идёт: с начала сегодняшней смены, то есть в прошлом (так было и до перехода на Берлин).
+    ("2026-12-22T14:00", "2026-12-22T00:00:00+01:00", "2026-12-22T09:00+01:00"),
+])
+def test_a_group_sent_with_the_midnight_of_a_day_starts_with_that_days_shift(production_api, now, midnight, starts):
+    client, operator = production_api
+    before = app.dependency_overrides[shop_now]
+    app.dependency_overrides[shop_now] = lambda: datetime.fromisoformat(now).replace(tzinfo=SHOP_TZ)
+    try:
+        batch(client, [issue("КБ1"), issue("КБ2")])
+        [group] = groups(client)
+        answer = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+            "version": group["version"], "operator_ids": [str(operator)], "requested_start": midnight})
+    finally:
+        app.dependency_overrides[shop_now] = before
+    assert answer.status_code == 200, answer.text
+    # Старт в прошлом у группы не предупреждает: наружу идут только предупреждения о станке.
+    assert answer.json()["warnings"] == []
+    with app.state.production_uow_factory() as uow:
+        windows = sorted((task.operation(member.operation_id).planned_start, task.operation(member.operation_id).planned_finish)
+                         for member in uow.cutting.members(UUID(group["id"])) for task in [uow.production.get(member.task_id)])
+    assert as_utc(shop_moment(windows[0][0])) == as_utc(datetime.fromisoformat(starts))
+    assert windows[1][0] >= windows[0][1] > windows[0][0]      # вторая КБ — следом за первой
 
 
 def test_group_numbers_are_global_and_joining_does_not_consume_a_number(production_api):
