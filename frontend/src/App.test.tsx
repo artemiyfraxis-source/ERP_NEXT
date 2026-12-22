@@ -449,14 +449,14 @@ it("RD5a: home is «Мои дела» — one row per waiting thing, its date an
   const groups = [...deeds.querySelectorAll(".home-group th")].map((cell) => cell.textContent);
   expect(groups).toEqual(["Комплектация и выдача · 1\u00a0дело", "Приёмка · 1\u00a0дело"]);
   expect(within(deeds).getByText("2 позиции")).toBeInTheDocument();
-  expect(within(deeds).getByText("срок 09.12")).toHaveClass("tone-danger");
+  expect(within(deeds).getByText("09.12")).toHaveClass("tone-danger");
   expect(within(deeds).getByText("ЧипДип, Компэл")).toBeInTheDocument();
   expect(within(deeds).getByText("Пусто: решить по карантину.")).toBeInTheDocument();
   expect(await screen.findByText("Разрешения упаковки: 614К.1")).toBeInTheDocument();
   // «Быстрый переход» is gone: the «Моя работа» menu already lists the same screens.
   expect(screen.queryByRole("region", { name: "Быстрый переход" })).toBeNull();
 
-  fireEvent.click(within(deeds).getByRole("button", { name: "Принять" }));
+  fireEvent.click(within(deeds).getByRole("button", { name: "Принять: ЧипДип, Компэл" }));
   expect(await screen.findByRole("heading", { name: "Приёмка", level: 1 })).toBeInTheDocument();
   expect(window.location.search).toBe("?section=receiving");
 });
@@ -569,8 +569,72 @@ it("RD5a: when the project rows fail, the rest of the home stays", async () => {
   render(<App />);
 
   const deeds = await screen.findByRole("region", { name: /Мои дела/ });
-  expect(await within(deeds).findByText(/Проекты и техкарты не посчитаны/)).toBeInTheDocument();
+  expect(await within(deeds).findByText(/Проекты — не посчитано/)).toBeInTheDocument();
   expect(within(deeds).getByText("Внести данные отправки")).toBeInTheDocument();
+  expect(within(deeds).getByRole("button", { name: "Повторить" })).toBeInTheDocument();
+});
+
+const BUYER_ROW = { ...TODAY_ROWS[0], key: "buy_rfq", group: "Снабжение", label: "Запросить КП", count: 5, date: null, section: "procurement",
+  params: { tab: "today" }, action: "Запросить КП", more: 2, items: ["614К.1", "708К.2", "591К.3"].map((title) => ({
+    title, detail: "4 позиции · ждёт 6 дней", date: null, overdue: false, section: "procurement", params: { tab: "requests", project: `project:${title}` } })) };
+const buyer: Principal = { ...as("tech_lead", { procurement: "edit" }), user: { ...principal.user, department: "Снабжение" } };
+
+it("a deed's button opens the very object of its row, «все N» — the work screen", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(buyer);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [BUYER_ROW] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  fireEvent.click(await within(deeds).findByRole("button", { name: "Запросить КП: 708К.2" }));
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ section: "procurement", tab: "requests", project: "project:708К.2" });
+  fireEvent.click(screen.getByRole("button", { name: "Главная" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Запросить КП: все 5" }));
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ section: "procurement", tab: "today" });
+});
+
+it("«дел нет» is said only after a successful answer: a failed load says so and is repeated on demand", async () => {
+  let fail = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(buyer);
+    if (path === "/api/today") return fail ? json({ detail: "База недоступна" }, 503) : json({ today: "2026-12-10", rows: [] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  const retry = await within(deeds).findByRole("button", { name: "Повторить" });
+  expect(within(deeds).queryByText(/дел .*нет/)).toBeNull();
+  fail = false;
+  fireEvent.click(retry);
+  expect(await within(deeds).findByText("На сегодня дел нет.")).toBeInTheDocument();
+  expect(within(deeds).queryByText(/Пусто/)).toBeNull();
+});
+
+it("a master without operations of their own is not told to wait for a master", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json({ ...as("foreman", { production: "edit", myops: "edit" }), user: { ...principal.user, department: "Производство" } });
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [], later: ["projects"] });
+    if (path === "/api/today/projects") return json({ today: "2026-12-10", rows: [{ ...BUYER_ROW, key: "shop_unassigned", group: "Цех", label: "Назначить исполнителя",
+      section: "production", action: "Назначить", items: [{ ...BUYER_ROW.items[0], section: "production", params: { project: "614К.1" } }], more: 0 }] });
+    if (path === "/api/production/my") return json({ tasks: [] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes: [] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  expect(within(deeds).queryByText(/дел на сегодня нет/)).toBeNull();
+  expect(await within(deeds).findByRole("button", { name: "Назначить: 614К.1" })).toBeInTheDocument();
+  expect(screen.queryByText(/следующие назначит мастер/)).toBeNull();
 });
 
 function serveToday(person: Principal) {

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import type { Principal, ProductionTask } from "./api";
+import type { Principal, ProductionTask, ProductionWorkSession } from "./api";
 import type { NavItem } from "./navigation";
-import { DEEDS, deedGroups, helpDeeds, moscowDayEnd, myDeeds, overdueDays, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { DEEDS, deedGroups, helpDeeds, moscowDayEnd, myDeeds, noteGroups, operationVerb, overdueDays, planWindow, rowItems, sectionCounts, todayLine, todayOperations, urgentKey, type TodayItem, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 import { requestMatches } from "./fulfillmentBoardModel";
 import type { FulfillmentRequest } from "./api";
@@ -20,6 +20,32 @@ it("groups the deeds, earliest date first, and lists the empty kinds once", () =
   expect(view.empty).toEqual(["дело b"]);
   expect(deedGroups([row("b", "Приёмка", 0)]).groups).toEqual([]);
   expect(deedGroups([{ ...row("x", "Техкарты", 0), label: "Выпустить ЭТК" }]).empty).toEqual(["выпустить ЭТК"]);
+});
+
+const item = (title: string, date: string | null = null): TodayItem => ({ title, detail: "", date, overdue: false, section: "kitting", params: { request: title } });
+
+it("a deed with its objects counts objects, sorts by the nearest due date inside the group and keeps «ждём» last", () => {
+  const view = deedGroups([
+    { ...row("wait", "Комплектация", 1), action: "", items: [item("скоро", "2026-12-01")], more: 0 },
+    { ...row("pick", "Комплектация", 5), items: [item("A", "2027-01-03"), item("B"), item("C")], more: 2 },
+    { ...row("issue", "Комплектация", 1), items: [item("D", "2026-12-30")], more: 0 },
+    { ...row("done", "Комплектация", 0), action: "", items: [], more: 0 },
+  ]);
+  expect(view.groups[0].rows.map((entry) => entry.key)).toEqual(["issue", "pick", "wait"]);
+  expect(view.groups[0].count).toBe(7);
+  expect(view.empty).toEqual([]);
+  // Главная кнопка — у ближайшего срока, а не у первой строки сервера; «ждём» кнопки не имеет.
+  expect(urgentKey(view.groups, 3)).toBe("issue:0");
+});
+
+it("an answer without objects (an older server) stays one row that opens its section", () => {
+  const old = { ...row("receiving_wait", "Приёмка", 2, "2026-12-11"), hint: "ЧипДип, Компэл", extra: "сегодня 1" };
+  expect(rowItems(old)).toEqual([{ title: "ЧипДип, Компэл", detail: "2\u00a0позиции · сегодня 1", date: "2026-12-11", overdue: false, section: "receiving", params: {} }]);
+  expect(deedGroups([old]).groups[0].count).toBe(1);
+});
+
+it("shows no number at «Снабжение»: three menu items share the section", () => {
+  expect(sectionCounts([row("buy_rfq", "Снабжение", 4, null, "procurement")])).toEqual({});
 });
 
 it("counts deeds per section for the menu", () => {
@@ -53,6 +79,23 @@ it("keeps today's open operations: running, planned up to today, unplanned; not 
   ])], "2026-12-10");
   expect(result.open.map((item) => item.operation.id)).toEqual(["running", "today", "late", "unplanned"]);
   expect(result.done).toBe(1);
+});
+
+it("the operation says the same verb as «Задания»", () => {
+  const entry = (extra: Partial<ProductionTask["operations"][number]>) => { const operation = op("o1", extra); return { task: task([operation]), operation }; };
+  const session = (id: string, status: string) => ({ task_id: "t1", operation_id: id, status }) as ProductionWorkSession;
+  // «в работе» этапа — не моя начатая работа: у меня её ещё только начать.
+  expect(operationVerb(entry({ state: "в работе" }), null)).toBe("Начать");
+  expect(operationVerb(entry({}), session("o1", "В работе"))).toBe("Сдать…");
+  expect(operationVerb(entry({}), session("o1", "Пауза"))).toBe("Продолжить");
+  expect(operationVerb(entry({}), session("other", "В работе"))).toBe("");
+  expect(operationVerb(entry({ readiness: { state: "waiting_stage", text: "" } as never }), null)).toBe("");
+});
+
+it("collapses the same event about the same project into one line with all its unread ids", () => {
+  const note = (id: string, title: string, read = false, at = `2026-12-08T17:1${id}:00`) => ({ id, title, read, created_at: at, type: "ship", body: id, reference: "" }) as never;
+  const groups = noteGroups([note("1", "Разрешения: 614К.1"), note("2", "Разрешения: 614К.1"), note("3", "Трек", true), note("4", "Разрешения: 591К.3", true)]);
+  expect(groups.map((group) => [group.item.id, group.ids, group.unread])).toEqual([["2", ["2", "1"], true], ["4", [], false], ["3", [], false]]);
 });
 
 it("keeps the deeds of the person's own screens; full access keeps all", () => {

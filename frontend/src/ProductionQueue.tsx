@@ -1,9 +1,9 @@
 import { useNow, clock, workedSeconds } from "./productionTime";
 import { CuttingGroupCard } from "./CuttingGroupCard";
 import { cuttingKindTitle, cuttingLook, cuttingRows, type CuttingGroup, type CuttingKind } from "./cuttingGroups";
-import { Fragment, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
-import { canAct, canSee } from "./navigation";
+import { canAct, canSee, setUrlParam, urlParam } from "./navigation";
 import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
 import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
@@ -135,6 +135,15 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
   const keyOf = (task: ProductionTask) => `${task.id}:${task.operations[0]?.id}`;
   const taskByKey = new Map(standalone.map((task) => [keyOf(task), task]));
+  // `&operation=` (кнопка работы на главной): окно этой работы один раз; чужой или неизвестный номер — очередь как есть.
+  const linked = useRef(urlParam("operation"));
+  useEffect(() => {
+    if (!linked.current || !tasks.length) return;
+    const task = tasks.find((item) => item.operations[0]?.id === linked.current);
+    linked.current = "";
+    setUrlParam("operation", null);
+    if (task) setEtkOpen(keyOf(task));
+  }, [tasks]); // eslint-disable-line react-hooks/exhaustive-deps
   const downtimeOf = (task: ProductionTask) => downtimes?.find((item) => item.task_id === task.id) ?? null;
 
   /** Всё, что нужно строке, полосе и окну одной работы. */
