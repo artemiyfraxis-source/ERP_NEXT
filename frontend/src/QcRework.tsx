@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { ApiError } from "./api";
 import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
+import { parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { boxUseAsIsRefusal } from "./QcRejectWindow";
 import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
@@ -66,8 +67,8 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
     if (!row.decision) continue;
     const counts = pieceCounts(row);
     const open = counts.rework + counts.rechecking > 0;
-    const decided = Date.parse(row.decision.decided_at);
-    if (!open && !(Number.isFinite(decided) && decided >= now - WEEK_MS)) continue;
+    const decided = parseServerTime(row.decision.decided_at)?.getTime() ?? 0;
+    if (!open && decided < now - WEEK_MS) continue;
     // Старый ответ без `task_id`: КБ по номеру коробки — только если такой один на доске («КБ1» есть почти у каждого проекта).
     const byItem = row.task_id ? [] : kbs.filter((entry) => entry.kb.item === row.item);
     const found = row.task_id ? kbs.find((entry) => entry.kb.task_id === row.task_id) : byItem.length === 1 ? byItem[0] : undefined;
@@ -204,7 +205,7 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
               <span className="in">
                 {row.by_items && <span className="muted qcr-elsewhere">{BY_ITEMS_NOTE}</span>}
                 {can.handIn && <button type="button" className="primary small" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать…</button>}
-                {can.scrap && <button type="button" className="danger small" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать…</button>}
+                {can.scrap && <button type="button" className="secondary danger small" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать…</button>}
                 <Count value={counts.rework} tone="tone-warn" /></span></td>
             <td className="num cellact"><span className="in">
               {can.cancel && <button type="button" className="secondary small" title="Отменить сдачу после доработки" onClick={stop(() => open("cancel", entry))}>Отменить…</button>}
@@ -395,12 +396,12 @@ function CancelWindow({ entry, pieces, loadError, busy, error, close, run }: Win
       {pieces && (shown.length ? <>
         <p className="qcr-what">ОТК эти коробки ещё не проверял. Изделия из отменённой коробки вернутся «{PIECE_WORDS.rework}».</p>
         <label>Почему сдача отменяется<input name="cancel-reason" autoComplete="off" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
-        <div className="qcr-picks"><table aria-label="Коробки после доработки">
+        <div className="qcr-picks qcr-boxes"><table aria-label="Коробки после доработки">
           <thead><tr><th>Коробка</th><th className="num">Штук</th><th>Изделия</th><th /></tr></thead>
           <tbody>{shown.map((box) => <tr key={box.id}>
-            <td className="tabular"><b>{box.code}</b></td><td className="num tabular">{box.numbers.length}</td>
-            <td className="tabular qcr-numbers" title={box.numbers.join(", ")}>{box.numbers.join(", ")}</td>
-            <td className="act"><button type="button" className="danger small" disabled={busy || !reason.trim() || box.version === null} onClick={() => void run(async () => {
+            <td data-label="Коробка" className="tabular"><b>{box.code}</b></td><td data-label="Штук" className="num tabular">{box.numbers.length}</td>
+            <td data-label="Изделия" className="tabular qcr-numbers" title={box.numbers.join(", ")}>{box.numbers.join(", ")}</td>
+            <td className="act"><button type="button" className="secondary danger small" disabled={busy || !reason.trim() || box.version === null} onClick={() => void run(async () => {
               const result = await qualityApi.cancelReworkBox(box.id, box.version!, reason.trim());
               return `Сдача коробки ${box.code} отменена — ${result.pieces} шт снова «${PIECE_WORDS.rework}» по браку ${label(entry)}`;
             })}>{busy ? "Отменяю…" : `Отменить сдачу ${box.numbers.length} шт`}</button></td>

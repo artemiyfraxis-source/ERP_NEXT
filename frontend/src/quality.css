@@ -178,13 +178,24 @@
 .qcr-state { font-weight: 600; }
 /* `button.primary.danger` перекрывает общий вид отключённой кнопки: «Списать 2 шт» без причины не должна выглядеть нажимаемой. */
 .qc-reject button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
-/* Телефон: заголовок окна — название, под ним проект и коробка; кнопка в строке коробки переносится, а не уезжает вбок. */
+.qcr-window > .manual-stock-head { gap: 8px 12px; }
+.qcr-window > .manual-stock-head .qc-window-head { margin-left: auto; text-align: right; }
+/* Телефон: в шапке окна название и «×» в первой строке, проект и коробка — под ними; строка коробки — карточка, её кнопка во всю ширину. */
 @media (max-width: 640px) {
   .qcr-scan input { max-width: none; }
-  .qcr-window > .manual-stock-head { flex-direction: column; align-items: flex-start; gap: 4px; }
-  .qcr-picks td { overflow-wrap: anywhere; }
-  .qcr-picks td.act, .qcr-picks td.act button { white-space: normal; }
+  .qcr-window > .manual-stock-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .qcr-window > .manual-stock-head .qc-window-head { grid-row: 2; grid-column: 1 / -1; margin: 0; text-align: left; font-size: 14px; }
+  .qcr-boxes thead { display: none; }
+  .qcr-boxes :is(table, tbody, tr) { display: block; }
+  .qcr-boxes tr { padding: 8px; border-top: 1px solid var(--sheet-line); }
+  .qcr-boxes tr:first-child { border-top: 0; }
+  .qcr-picks.qcr-boxes td, .qcr-picks.qcr-boxes td.num, .qcr-picks.qcr-boxes td.act, .qcr-picks.qcr-boxes td.qcr-numbers { display: flex; justify-content: space-between; gap: 12px; width: auto; max-width: none; height: auto; padding: 4px 0;
+    border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .qcr-boxes td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); }
+  .qcr-boxes td.act button { flex: 1; min-height: 44px; }
 }
+/* Планшет 1024: таблица «Доработка» помещается целиком, вместе с «Исправить…». */
+@media (max-width: 1100px) { .qcb-rework :is(th, td):not(:first-child) { padding-left: 4px; padding-right: 4px; } }
 @media (pointer: coarse) { .qcr-picks td { height: 44px; } }
 
 /* «Мои задания»: блок «На доработке» вверху очереди; на телефоне строка — карточка с подписями колонок. */
