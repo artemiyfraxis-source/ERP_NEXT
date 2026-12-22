@@ -289,6 +289,21 @@ class LaunchRoute:
     warnings: tuple[str, ...] = ()
 
 
+_NEW_SIDE_LETTERS = {"A": "А", "А": "А", "B": "Б", "Б": "Б", "В": "Б"}
+_NEW_SIDE_ENDINGS = ("(А)", "(Б)", "(В)", "(A)", "(B)")
+
+
+def _side_suffix(description: str, side: str, new_letters: bool) -> str:
+    """« (ст. X)» for the stage description. A card with `endLetters == "АБ"` (generator rules 7) writes the Cyrillic
+    «А»/«Б» from the structured side and knows every ending style, so nothing doubles; any other card keeps the
+    historical output (raw side key, only «(А)»/«(В)» recognised)."""
+    if not side:
+        return ""
+    if not new_letters:
+        return "" if description.endswith(("(А)", "(В)")) else f" (ст. {side})"
+    return "" if description.endswith(_NEW_SIDE_ENDINGS) else f" (ст. {_NEW_SIDE_LETTERS.get(side.upper(), side)})"
+
+
 def launch_route(document: Mapping[str, Any] | None) -> LaunchRoute:
     """One route step per ETK operation, as tcRoutingFromConfig_ builds the «Техкарты» rows.
 
@@ -335,6 +350,7 @@ def launch_route(document: Mapping[str, Any] | None) -> LaunchRoute:
         stage = stage or f"Этап {index + 1}"
         code = operation_code(str(op.get("opNumber") or op.get("code") or etk.get("code") or ""))
         side = str(op.get("side") or etk.get("side") or "").strip()
+        new_letters = (op.get("endLetters") or etk.get("endLetters")) == "АБ"
         description = str(op.get("descr") or op.get("title") or etk.get("title") or stage).strip()
         time_rows = etk.get("time") if isinstance(etk.get("time"), list) else []
         raw_seconds = op.get("tOp")
@@ -354,7 +370,7 @@ def launch_route(document: Mapping[str, Any] | None) -> LaunchRoute:
             code=code,
             stage=stage,
             # «(ст. A)», unless the title already carries the side mark of its card (ETK «… (А)» / «… (В)», 0192)
-            description=description + (f" (ст. {side})" if side and not description.endswith(("(А)", "(В)")) else ""),
+            description=description + _side_suffix(description, side, new_letters),
             seconds_per_unit=seconds_per_unit,
             setup_seconds=setup_seconds,
             block=blocks[index].key,
