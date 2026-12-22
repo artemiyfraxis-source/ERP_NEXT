@@ -629,8 +629,9 @@ class ProjectTechcard:
             ]
             left = hand_edit_letter_warnings(rebuilt["operations"], [
                 index for index, item in enumerate(rebuilt["operations"]) if operation_key(item) in manual_keys])
-            if left:
-                rebuilt["warnings"] = [*(rebuilt.get("warnings") or []), *left]
+            said = rebuilt.get("warnings") or []  # a raw rebuild brings the card's own warnings, this one among them
+            if left := [text for text in left if text not in said]:
+                rebuilt["warnings"] = [*said, *left]
         revision = self.revision + 1 if self.status is TechcardStatus.ISSUED else self.revision
         return replace(
             self, document=rebuilt, revision=revision, manual_operation_keys=manual_keys,

@@ -454,11 +454,12 @@ def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOf
             # keeps only those whose warning the document still has.
             raw = document.get(ACCEPTED_KEY)
             accepted = stamped_accepted(raw if isinstance(raw, list) else None, current.document, command.actor, command.now)
-            document = with_accepted(document, accepted)
+        updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
+        if isinstance(document, dict):
+            updated = _with_acceptances(updated, accepted)
             if current.status is TechcardStatus.ISSUED:
                 # A revision of an issued card by this route follows the rule of «Выпустить ЭТК».
-                _refuse_open_warnings(document)
-        updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
+                _refuse_open_warnings(updated.document)
         _validate_saved_sketches(uow, updated)
         updated = _with_size_check(uow, current.document, updated)
         uow.techcards.save(updated)
@@ -517,6 +518,15 @@ def _with_restored(document: dict[str, Any], restored: Sequence[Mapping[str, Any
     return with_accepted(document, [*kept, *restored])
 
 
+def _with_acceptances(card: ProjectTechcard, accepted: Sequence[Mapping[str, Any]],
+                      restored: Sequence[Mapping[str, Any]] = ()) -> ProjectTechcard:
+    """The rebuilt card with its «принято как есть»: only the ones whose warning it still has (or the screen still shows). Asked of
+    the REBUILT card, not of the build: `ProjectTechcard.rebuild` adds the warnings of the kept hand edits, and their acceptance would
+    be dropped as one without a warning (`etk_derive.derive` applies them last too)."""
+    document = with_accepted(card.document or {}, accepted)
+    return replace(card, document=_with_restored(document, restored) if restored else document)
+
+
 def _auto_built(
     command: AutoBuildProjectTechcardCommand, uow: UnitOfWork, current: ProjectTechcard,
 ) -> tuple[ProjectTechcard, dict[str, Any]]:
@@ -530,11 +540,8 @@ def _auto_built(
         ), library)
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
-    # Only acceptances whose warning this build still has (or the screen still shows) are kept.
-    document = with_accepted(document, _stamped_accepted(command, current.document))
-    if command.restored_warnings:
-        document = _with_restored(document, command.restored_warnings)
     updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
+    updated = _with_acceptances(updated, _stamped_accepted(command, current.document), command.restored_warnings or ())
     _validate_saved_sketches(uow, updated)
     return _with_size_check(uow, current.document, updated), document
 

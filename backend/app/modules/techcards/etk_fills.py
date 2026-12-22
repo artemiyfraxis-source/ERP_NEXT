@@ -40,13 +40,16 @@ _FIELD_VALUES: dict[str, tuple[dict[str, Any], dict[str, str]]] = {
     "цвет разъёма": ({}, {"connColor": _VALUE}),
 }
 # The operations that bring a value (`etk_builder._fields`, `_coax_control_values`) and the cards the generator puts them on: a fill
-# is looked for there, and on the card of such an operation whatever its code. The tube cuts have a «тестовый рез» too, but no
-# tolerance of their own to fill it with. Fills not named here find their line by words no other card has.
-_CUTS = (frozenset(builder.CUT_TYPES) | {"coaxCut"}, re.compile(r"^CUT_(?:WIRE|COAX)", re.IGNORECASE))
-_CRIMPS = (builder.CRIMP_TYPES, re.compile(r"^PRS_(?:TERMINAL|НШВИ|ТМЛ|[HН][KК]И)|^CUT_.*crimp", re.IGNORECASE))
+# is looked for there, and on the card of such an operation whatever its code. An operation «из библиотеки» says nothing but the code,
+# so the codes are named by what they are NOT: a new cut or press card belongs to the wire until it is named a tube's or a cap's — a
+# forgotten one refuses an edit, never lets a value into the template. The tube cuts have a «тестовый рез» too, but no tolerance of
+# their own to fill it with. Fills not named here find their line by words no other card has.
+_CUTS = (frozenset(builder.CUT_TYPES) | {"coaxCut"}, re.compile(r"^CUT_(?!TUT|NEYLON|ПМЛ|гофра)", re.IGNORECASE))
+_NOT_A_TERMINAL = r"(?!IDC|CAP|COPPER|FAKRA|HFM|MHF|\w*coax)"
+_CRIMPS = (builder.CRIMP_TYPES, re.compile(rf"^PRS_{_NOT_A_TERMINAL}|^CUT_.*crimp", re.IGNORECASE))
 _ONLY_ON: dict[str, tuple[frozenset[str], re.Pattern[str]]] = {
     "допуск реза": _CUTS, "высота обжима": _CRIMPS, "усилие отрыва": _CRIMPS, "расчётная высота обжима": _CRIMPS,
-    "аппликатор": (builder.CRIMP_TYPES - {"cutWireCrimp"}, re.compile(r"^PRS_(?:TERMINAL|НШВИ|ТМЛ|[HН][KК]И)", re.IGNORECASE)),
+    "аппликатор": (builder.CRIMP_TYPES - {"cutWireCrimp"}, re.compile(rf"^PRS_{_NOT_A_TERMINAL}", re.IGNORECASE)),
     "аппликатор станка": (frozenset({"cutWireCrimp"}), re.compile(r"^CUT_.*crimp", re.IGNORECASE)),
     "заглубление контакта": (frozenset({"coaxHousing"}), re.compile(r"^INS_housing_COAX", re.IGNORECASE)),
     # A coax without its own cut card is cut by the wire's (tcGenLogic.ts: CUT_COAX_auto, else CUT_WIRE_auto).

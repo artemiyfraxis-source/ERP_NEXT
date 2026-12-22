@@ -2353,3 +2353,92 @@ def test_the_revision_names_the_machine_link_that_comes_back_with_a_new_text(let
     assert saved.status_code == 200 and saved.json()["manual_operation_keys"] == [], saved.text
     revision = letters_api.get(f"/api/techcards/projects/{kept['id']}/revisions").json()["items"][-1]
     assert [item["field"] for item in revision["diff"]["changes"]] == ["Шаг 1", "Станок"]
+
+
+def _with_accepted_letter(sessions: Any) -> tuple[Any, str, dict[str, Any], dict[str, Any]]:
+    """(an issued card with the letters А/Б whose hand edit still says «Торец В», the warning of it, its acceptance, its config) —
+    built, warned and accepted as the shop does it; every other warning is accepted too."""
+    from datetime import datetime
+    from app.modules.techcards.etk_derive import ACCEPTED_KEY, normalized_key
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    config = {**deepcopy(CONFIG), **AB}
+    card = _saved_card(config, CARDS)
+    operation = next(op for op in card.document["operations"] if op.get("opKey") == "cutWire")
+    operation["card"]["safety"] += "\nТорец В проверить."
+    operation["edited"] = {"at": "22.12.2026 10:00", "by": "Технолог"}
+    key = operation_key(operation)
+    text = f"Операция {operation['position']} ({operation['code']}): в тексте ручной правки осталась буква конца «В»"
+    warnings = [*card.document["warnings"], text]
+    accepted = [{"key": normalized_key(item), "text": item, "reason": "так на чертеже", "by": "Технолог", "at": "2026-12-22T10:00", "origin": "server"}
+                for item in warnings]
+    card = replace(card, manual_operation_keys=(key,), overrides={"operations": {key: {"operation": deepcopy(operation)}}}, inputs=config,
+                   document={**card.document, "warnings": warnings, ACCEPTED_KEY: accepted})
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.operation_cards.load(tuple(CARDS), imported_at=datetime(2026, 12, 22, 8, 0))
+        uow.techcards.save(card)
+        uow.commit()
+    return card, text, accepted[-1], config
+
+
+def _generator_build(sessions: Any, card: Any, config: dict[str, Any], **fields: Any) -> Any:
+    from datetime import datetime
+    from uuid import uuid4
+    from app.modules.techcards.application import AutoBuildProjectTechcardCommand, auto_build_project_techcard
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.factories import Actor
+    return auto_build_project_techcard(AutoBuildProjectTechcardCommand(
+        card_id=card.id, expected_version=card.version, actor=Actor(id=uuid4(), name="Генератор", department=""), now=datetime(2026, 12, 23, 9, 0),
+        config=config, inputs=config, **fields), SqlAlchemyTechcardsUnitOfWork(sessions))
+
+
+def test_an_accepted_letter_of_a_hand_edit_stays_accepted_through_every_rebuild(sessions):
+    """«В» in the technologist's own words, accepted as it is on the drawing: the automatic refresh and the generator's revision build the
+    card anew and find the same «В» — it is not open again, and the generator's «Выпустить ревизию» is not refused for it."""
+    from app.modules.techcards.etk_derive import accepted_warnings, open_warnings
+    from app.workflows.techcards_rebuild import _new_warnings
+    card, text, acceptance, config = _with_accepted_letter(sessions)
+    assert open_warnings(card.document) == []
+    refreshed, _ = derive(deepcopy(config), card.overrides, lambda value: value, CARDS, previous_document=card.document)
+    assert text in refreshed["warnings"] and acceptance in accepted_warnings(refreshed)
+    changed = {**deepcopy(config), "partQty": 7}
+    built = _generator_build(sessions, card, changed, only_if_changed=True, reason="Новый тираж")
+    assert built.revision == card.revision + 1 and built.document["warnings"].count(text) == 1
+    assert acceptance in accepted_warnings(built.document) and open_warnings(built.document) == []  # who and when as they were
+    assert _new_warnings(card.document, built.document) == []  # the rebuild of issued cards does not hold the card for it
+
+
+def test_a_rollback_brings_the_accepted_letter_back(sessions):
+    from app.modules.techcards.etk_derive import accepted_warnings, open_warnings
+    card, text, acceptance, config = _with_accepted_letter(sessions)
+    lost = _generator_build(sessions, card, config, accepted_warnings=())
+    assert text in open_warnings(lost.document) and accepted_warnings(lost.document) == []
+    back = _generator_build(sessions, lost, config, restored_warnings=tuple(accepted_warnings(card.document)))
+    assert acceptance in accepted_warnings(back.document) and open_warnings(back.document) == []
+
+
+def test_the_letter_accepted_in_the_generator_lets_the_revision_out(sessions):
+    """Opened by an earlier build and accepted anew in the form: the acceptance holds, with its new author."""
+    from app.modules.techcards.etk_derive import accepted_warnings, open_warnings
+    card, text, _, config = _with_accepted_letter(sessions)
+    lost = _generator_build(sessions, card, config, accepted_warnings=())
+    entries = [{"key": item, "text": item, "reason": "по чертежу"} for item in open_warnings(lost.document)]
+    built = _generator_build(sessions, lost, {**deepcopy(config), "partQty": 7}, only_if_changed=True, accepted_warnings=entries)
+    assert built.revision == lost.revision + 1 and open_warnings(built.document) == []
+    [mine] = [item for item in accepted_warnings(built.document) if item["text"] == text]
+    assert (mine["by"], mine["reason"], mine["origin"]) == ("Генератор", "по чертежу", "server")
+
+
+def test_a_raw_rebuild_says_the_letter_once_and_keeps_its_acceptance(sessions):
+    """«Пересобрать» with a ready document: the card's own warnings go in with it, and the kept hand edit is asked about again."""
+    from datetime import datetime
+    from uuid import uuid4
+    from app.modules.techcards.application import RebuildProjectTechcardCommand, rebuild_project_techcard
+    from app.modules.techcards.etk_derive import accepted_warnings, open_warnings
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.factories import Actor
+    card, text, acceptance, config = _with_accepted_letter(sessions)
+    built = rebuild_project_techcard(RebuildProjectTechcardCommand(
+        card_id=card.id, expected_version=card.version, actor=Actor(id=uuid4(), name="Т", department=""), now=datetime(2026, 12, 23, 9, 0),
+        document=build_etk(deepcopy(config), CARDS)), SqlAlchemyTechcardsUnitOfWork(sessions))
+    assert built.document["warnings"].count(text) == 1 and acceptance in accepted_warnings(built.document)
+    assert open_warnings(built.document) == []

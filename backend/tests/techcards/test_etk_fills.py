@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -15,9 +16,9 @@ import pytest
 from app.modules.techcards import etk_builder, etk_fills
 from app.modules.techcards.etk_builder import TEMPLATE_LINE, build_etk, traced_lines
 from app.modules.techcards.etk_fills import builder_fills, lost_fill
-from app.modules.techcards.operation_cards import parse_operation_library
+from app.modules.techcards.operation_cards import normalize_record_edit, parse_operation_library
 
-from .test_etk_end_letters import GOLDEN, _golden_input, _library_operation, _refused, _tick
+from .test_etk_end_letters import GOLDEN, _golden_input, _library_operation, _refused, _saved_card, _tick
 from .test_etk_golden import CARDS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -170,6 +171,37 @@ def test_every_function_that_writes_a_line_is_known():
                                   'step = {**step, "text": "1"}', 'step = dict(step, text="1")', 'step.update(tolerance="1")', "step[key] = '1'"])
 def test_the_guard_sees_every_way_a_line_is_written(line):
     assert any(_writes_a_line(node) for node in ast.walk(ast.parse(line)))
+
+
+def _payload_cards() -> list[Any]:
+    """The cut cards of a multicore cable, loaded to production by their own script — in no library of the repository."""
+    from dataclasses import replace
+    folder = ROOT.parent / "docs" / "data" / "operation-cards-etk-pass-1222"
+    base = next(card for card in LIBRARY if card.code == "CUT_COAX+2strip")
+    return [replace(base.with_edit(normalize_record_edit(item["record"]), changed_at=datetime(2026, 12, 22), changed_by=""), source_id=item["code"], code=item["code"])
+            for item in json.loads((folder / "payload.json").read_text(encoding="utf-8"))]
+
+
+@pytest.mark.parametrize("card", [*_payload_cards(), *(card for card in LIBRARY if card.code.startswith("CUT_"))], ids=lambda card: card.code)
+def test_the_test_cut_of_every_cut_card_is_known_without_the_operation(card):
+    """From «Ручная сборка» the type is only `libraryOp`: the code alone has to say that the builder puts its tolerance there. A new
+    cut card is taken for a wire's until it is named a tube's."""
+    empty = {place for place, step in enumerate(card.steps) if re.search(r"тестовый\s*рез", step.text, re.IGNORECASE) and step.tolerance.strip() in ("", "-", "—")}
+    found = {place for _, place, key, name in builder_fills(card) if (key, name) == ("tolerance", "допуск реза")}
+    tube = card.code.startswith(("CUT_TUT", "CUT_NEYLON", "CUT_ПМЛ", "CUT_гофра"))
+    assert found == (set() if tube else empty)
+    assert not card.code.startswith("CUT_CABLE") or len(found) == 2
+
+
+def test_a_tolerance_typed_into_the_test_cut_of_a_cable_card_is_refused():
+    [_, two] = _payload_cards()
+    config = {"mode": "manual", "projectNo": "П", "assemblyIndex": "КБ1", "assemblyName": "Ж", "partQty": 10, "ops": [
+        {"type": "libraryOp", "templateId": two.source_id, "opNum": two.code, "label": two.name, "qty": 1, "tPrep": "60", "tOp": "5"}]}
+    card = _saved_card(config, [two])
+    places = sorted(place for _, place, _, name in builder_fills(two) if name == "допуск реза")
+    assert len(places) == 2
+    for place in places:
+        _refused(card, [two], two.code, lambda op: op["card"]["steps"][place].update(tolerance="±2 мм"), f"^Допуск шага {place + 1} заполняется")
 
 
 def _everything(kind: str) -> dict[str, Any]:
