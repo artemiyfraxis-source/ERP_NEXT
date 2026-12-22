@@ -14,6 +14,8 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
+from .etk_wording import card_end_phrases, end_letters, end_letters_of
+
 
 class TechcardValidationError(ValueError):
     pass
@@ -302,6 +304,34 @@ def with_operation_identity(edited: Mapping[str, Any], base: Mapping[str, Any]) 
     return result
 
 
+# What a hand edit may change in a stored operation: the card's texts (the edit window) and the strip sizes of a wire
+# cut (the setup technician's correction). The rest of an operation is the generator's.
+EDITABLE_CARD = ("safety", "defects", "steps", "tooling")
+EDITABLE_STRIP = ("lenA", "lenB")
+
+
+def with_hand_edit(edited: Mapping[str, Any], base: Mapping[str, Any]) -> dict[str, Any]:
+    """The hand-edited operation kept over the newly built one (`base`). In a card with the end letters А/Б (the built
+    operation carries `endLetters`) only what a hand edit may change is laid over it — the card's texts, their end phrases
+    naming the second end «Б», the strip sizes, the edit mark — so a hand edit made before the card was moved to the new
+    letters never keeps an operation in the old ones. Any other card keeps the edited operation as it is, as before."""
+    letters = end_letters_of(base)
+    if not letters:
+        return with_operation_identity(edited, base)
+    result = deepcopy(dict(base))
+    card = edited.get("card")
+    if isinstance(card, Mapping):
+        with end_letters(letters):
+            result["card"] = card_end_phrases({**(result["card"] if isinstance(result.get("card"), Mapping) else {"name": card.get("name")}),
+                                               **{name: deepcopy(card[name]) for name in EDITABLE_CARD if name in card}})
+    strip = (edited.get("fields") or {}).get("strip") if isinstance(edited.get("fields"), Mapping) else None
+    if isinstance(strip, Mapping) and isinstance((result.get("fields") or {}).get("strip"), dict):
+        result["fields"]["strip"].update({name: strip[name] for name in EDITABLE_STRIP if name in strip})
+    if "edited" in edited:
+        result["edited"] = deepcopy(edited["edited"])
+    return result
+
+
 def with_override_fingerprints(overrides: Mapping[str, Any] | None,
                                document: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Read-time backfill for edits saved before operation fingerprints existed."""
@@ -582,7 +612,7 @@ class ProjectTechcard:
             old_by_key = {resolved_operation_key(operation_key(item), rebuilt): item
                           for item in self.document["operations"]}
             rebuilt["operations"] = [
-                with_operation_identity(old_by_key[operation_key(item)], item)
+                with_hand_edit(old_by_key[operation_key(item)], item)
                 if operation_key(item) in manual_keys else item
                 for item in rebuilt["operations"]
             ]

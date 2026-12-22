@@ -20,7 +20,7 @@ the drawing gives → «по чертежу»; the card's own value where it has
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
@@ -129,37 +129,40 @@ def end_phrase_letters(text: object) -> list[str]:
 
 _NEIGHBOURS = 60  # characters on either side by which a phrase is told from another of the same words
 _ALIKE = 8  # so many equal characters beside two phrases of different words make them one phrase reworded
-_SENTENCE_END = re.compile(r"[.;!?](?=\s|$)|\n")
+# What bounds a phrase's own surroundings: its clause, its sentence; («0,5 мм» is no border).
+_BORDERS = (re.compile(r"[,.:;!?](?=\s|$)|\n"), re.compile(r"[.;!?](?=\s|$)|\n"))
+_BORDERS_BACK = (re.compile(r"\s[,.:;!?]|\n"), re.compile(r"\s[.;!?]|\n"))  # the text before a phrase is read backwards
 
 
 def _common(left: str, right: str) -> int:
     return next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
 
 
-def _likeness(text: str, new: re.Match[str], shown: str, old: re.Match[str]) -> tuple[int, int]:
-    """(equal characters beside the two phrases inside their own sentences, the same without that border)."""
-    pairs = ((text[max(0, new.start() - _NEIGHBOURS):new.start()][::-1], shown[max(0, old.start() - _NEIGHBOURS):old.start()][::-1]),
-             (text[new.end():new.end() + _NEIGHBOURS], shown[old.end():old.end() + _NEIGHBOURS]))
-    around = [_common(left.casefold(), right.casefold()) for left, right in pairs]
-    before = re.search(r"\s[.;!?]|\n", pairs[0][0])  # read backwards
-    after = _SENTENCE_END.search(pairs[1][0])
-    inside = min(around[0], before.start() if before else around[0]) + min(around[1], after.end() if after else around[1])
-    return inside, sum(around)
+def _likeness(text: str, new: re.Match[str], shown: str, old: re.Match[str]) -> tuple[int, int, int]:
+    """Equal characters beside the two phrases: inside their clauses, inside their sentences, whatever stands there."""
+    before = (text[max(0, new.start() - _NEIGHBOURS):new.start()][::-1], shown[max(0, old.start() - _NEIGHBOURS):old.start()][::-1])
+    after = (text[new.end():new.end() + _NEIGHBOURS], shown[old.end():old.end() + _NEIGHBOURS])
+    sides = [_common(left.casefold(), right.casefold()) for left, right in (before, after)]
+    found = []
+    for back, forth in zip(_BORDERS_BACK, _BORDERS):
+        left, right = back.search(before[0]), forth.search(after[0])
+        found.append(min(sides[0], left.start() if left else sides[0]) + min(sides[1], right.end() if right else sides[1]))
+    return found[0], found[1], sum(sides)
 
 
 def _letters_for(typed: str, original: str) -> list[str | None]:
     """For each end phrase of `typed` the letter its own phrase has in `original`, None — a phrase `original` never had.
-    A phrase is recognised by its words and its own sentence, then by what stands around that, wherever it has moved to; a
-    phrase reworded together with its neighbours takes what is left, in order."""
+    A phrase is recognised by its words and its own clause, then its sentence, then by what stands around that, wherever it
+    has moved to; a phrase reworded together with its neighbours takes what is left, in order."""
     shown, text = (END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", item) for item in (original, typed))
     own, found = list(END_PHRASE_ANY.finditer(shown)), list(END_PHRASE_ANY.finditer(text))
     likeness = []
     for index, new in enumerate(found):
         for number, old in enumerate(own):
             words = new.group(0).casefold() == old.group(0).casefold()
-            inside, around = _likeness(text, new, shown, old)
-            if words or inside >= _ALIKE:
-                likeness.append((-(inside + (_ALIKE if words else 0)), -around, abs(index - number), index, number))
+            clause, sentence, around = _likeness(text, new, shown, old)
+            if words or sentence >= _ALIKE:
+                likeness.append((-(clause + (_ALIKE if words else 0)), -sentence, -around, abs(index - number), index, number))
     letters, kept = end_phrase_letters(original), {}
     for *_, index, number in sorted(likeness):
         if index not in kept and number not in kept.values():
@@ -171,9 +174,22 @@ def _letters_for(typed: str, original: str) -> list[str | None]:
     return [letters[kept[index]] if index in kept else None for index in range(len(found))]
 
 
-def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> object:
+def _letter_elsewhere(text: str, new: re.Match[str], elsewhere: Iterable[str]) -> str | None:
+    """The letter of the same phrase in another text of the template — it was moved here from there; None — not found."""
+    best: tuple[int, str] | None = None
+    for other in elsewhere:
+        for old in END_PHRASE_ANY.finditer(other):
+            if new.group(0)[:-1].casefold() == old.group(0)[:-1].casefold():
+                sentence = _likeness(text, new, other, old)[1]
+                if sentence >= _ALIKE and (best is None or sentence > best[0]):
+                    best = (sentence, old.group("letter"))
+    return best[1] if best else None
+
+
+def stored_end_phrases(typed: object, original: object, *, native_b: bool, elsewhere: Iterable[str] = ()) -> object:
     """The text to store in a template for `typed` — a text of a keyed card (its end phrases say «Б») that replaces the
-    template's `original` (None — a new field). `native_b` — the template names the second end «Б» in its own texts."""
+    template's `original` (None — a new field). `native_b` — the template names the second end «Б» in its own texts;
+    `elsewhere` — those texts: a phrase moved here from another of them brings its letter."""
     if not isinstance(typed, str):
         return typed
     found = list(END_PHRASE_ANY.finditer(typed))
@@ -182,9 +198,10 @@ def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> ob
     own = end_phrase_letters(original)
     default = "Б" if native_b or "Б" in own else LEGACY_B
     letters = _letters_for(typed, str(original)) if own else [None] * len(found)
+    texts = list(elsewhere) if None in letters else []
     parts, last = [], 0
     for match, letter in zip(found, letters):
-        parts += [typed[last:match.start("letter")], letter or default]
+        parts += [typed[last:match.start("letter")], letter or _letter_elsewhere(typed, match, texts) or default]
         last = match.end("letter")
     return "".join(parts) + typed[last:]
 
@@ -727,5 +744,10 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
         if isinstance(tool, dict):
             for key in ("name", "parameters", "norm"):
                 if isinstance(tool.get(key), str):
-                    tool[key] = kd_plain(maker_docs(tool[key]))
+                    tool[key] = tool_text(tool[key])
     return card_end_phrases(card)
+
+
+def tool_text(text: str) -> str:
+    """A text of a tooling line in the sheet's words."""
+    return kd_plain(maker_docs(text))

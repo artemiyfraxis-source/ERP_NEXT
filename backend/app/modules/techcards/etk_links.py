@@ -179,7 +179,7 @@ class _Links:
         if self.pinout:
             for end in _list(self.pinout.get("ends")):
                 key = _text(_map(end).get("end"))
-                if key.startswith("Б"):
+                if re.fullmatch(r"Б\d+", key):
                     key = "В" + key[1:]  # an end KEY says «В» in every card: a name «Б1» written as one is the same end
                 if not key or key[0] not in _SIDE_OF_KEY:
                     continue

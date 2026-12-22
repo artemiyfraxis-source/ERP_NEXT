@@ -566,13 +566,16 @@ class SqlAlchemyOperationCardRepository:
         )
         return [self._domain(row) for row in rows]
 
-    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str) -> int:
+    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str,
+             over: OperationCardTemplate | None = None) -> int:
         """One record = one operation code = one template (SUPPLYMAP tcRecordSave_). Returns how many templates were
-        changed (0 — no such code)."""
-        row = self.session.scalars(
-            select(OperationCardTemplateRow).where(OperationCardTemplateRow.code == code)
-        ).first()
-        if row is None:
+        changed (0 — no such code). `over` — the template the edit was made over: the row is read anew and locked, and an
+        edit over other contents changes nothing (0), so of two saves at once the second is refused, not the first lost."""
+        query = select(OperationCardTemplateRow).where(OperationCardTemplateRow.code == code)
+        if over is not None:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        row = self.session.scalars(query).first()
+        if row is None or (over is not None and self._domain(row).document() != over.document()):
             return 0
         row.edited = edit.as_json()
         row.edited_at = changed_at

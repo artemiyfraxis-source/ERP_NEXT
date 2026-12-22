@@ -38,7 +38,7 @@ from .etk_live import VIEW_KEYS, stamp_templates
 from .etk_wording import end_letters_of
 from .operation_cards import OperationCardTemplate
 from .project_cards import (
-    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_operation_identity, migrated_overrides,
+    TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_hand_edit, migrated_overrides,
 )
 
 NO_INPUTS = "no_inputs"
@@ -195,8 +195,10 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
         if base_version and template_id in versions and versions[template_id] != base_version:
             conflicts.append(_conflict(
                 TEMPLATE_CHANGED, "шаблон операции изменился после правки технолога — правка оставлена как была", key))
-        operations[index] = with_operation_identity(
-            {name: value for name, value in edited.items() if name not in VIEW_KEYS}, base)
+        operations[index] = with_hand_edit({name: value for name, value in edited.items() if name not in VIEW_KEYS}, base)
+        previous = (edited.get("fields") or {}).get("shrinkRequirements") if isinstance(edited.get("fields"), Mapping) else None
+        if previous and isinstance(operations[index].get("fields"), dict):
+            operations[index]["fields"]["shrinkRequirements"] = deepcopy(previous)  # what the edited steps were written with
         if etk_heat_shrink.refresh_override(operations[index], base):
             conflicts.append(_conflict(THERMAL_OVERRIDE, etk_heat_shrink.THERMAL_REVIEW, key))
     return {**document, "operations": operations}

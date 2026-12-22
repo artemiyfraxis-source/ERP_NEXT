@@ -29,17 +29,19 @@ from .operation_cards import (
     parse_operation_template,
 )
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
-from .etk_wording import card_end_phrases, end_letters, end_letters_of
+from .etk_wording import END_LETTERS_KEY, card_end_phrases, end_letters, end_letters_of
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, issued_document_changes, newly_accepted, normalized_key,
     open_warnings, with_accepted,
 )
 from .etk_live import (
-    VIEW_KEYS, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
+    VIEW_KEYS, filled_alike, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
+    template_version,
 )
 from .domain.route import RouteError, parse_route, route_json, route_totals
 from .domain.pf_split import validate_coax_finishing
 from .project_cards import (
+    EDITABLE_CARD, EDITABLE_STRIP,
     json_copy, operation_key, operation_aliases, resolved_operation_key, stale_manual_content,
     with_operation_fingerprints, with_review_messages,
 )
@@ -66,7 +68,8 @@ class OperationCardRepository(Protocol):
     def names(self) -> dict[str, str]: ...
     def get(self, source_id: str) -> OperationCardTemplate | None: ...
     def load(self, cards: tuple[OperationCardTemplate, ...], *, imported_at: datetime) -> None: ...
-    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str) -> int: ...
+    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str,
+             over: OperationCardTemplate | None = None) -> int: ...
     def metadata(self) -> dict | None: ...
 
 
@@ -960,31 +963,89 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
         return current
 
 
+def _hand_override(current: ProjectTechcard, key: str) -> Mapping[str, Any] | None:
+    """The kept hand edit of an operation (`overrides.operations`), None — it follows its template."""
+    edits = (current.overrides or {}).get("operations") if isinstance(current.overrides, Mapping) else None
+    edit = edits.get(key) if isinstance(edits, Mapping) else None
+    return edit if isinstance(edit, Mapping) else None
+
+
+def _card_from(current: ProjectTechcard, stored: Mapping[str, Any], templates: Sequence[OperationCardTemplate],
+               template: OperationCardTemplate, filled: Callable[[], Mapping[str, Any] | None]) -> str:
+    """The version of the template the stored card of an operation was filled from (`etk_live.template_version`), "" — not
+    known. A hand-edited one — what its edit was made over (`card_template_version`; before 22.12.2026 only
+    `base_template_version`, before that the date of the edit). The stamps go stale — a save into the template keeps the
+    document's, so does an automatic refresh that changes nothing — so a card that reads as the template fills it now is a
+    card of the template as it is now."""
+    key, document, now = operation_key(dict(stored)), current.document or {}, template_version(template)
+    if _hand_edited(current, key):
+        edit = _hand_override(current, key) or {}
+        version = str(edit.get("card_template_version") or edit.get("base_template_version") or "")
+        if not version:
+            edited_at = _parsed_at(stored.get("edited"))
+            newer = template.changed_at is not None and (edited_at is None or edited_at < template.changed_at.replace(tzinfo=None))
+            version = "" if newer else now
+    else:
+        source = document.get("source") if isinstance(document.get("source"), Mapping) else {}
+        saved = source.get("operation_templates") if isinstance(source.get("operation_templates"), Mapping) else {}
+        version = str(saved.get(key) or seen_versions(document, templates, current.updated_at).get(
+            str(stored.get("template_id") or "").strip()) or "")
+    return now if version != now and filled_alike(stored.get("card"), filled()) else version
+
+
+def _parsed_at(edited: object) -> datetime | None:
+    try:
+        return datetime.strptime(str(edited.get("at") or "") if isinstance(edited, Mapping) else "", "%d.%m.%Y %H:%M")
+    except ValueError:
+        return None
+
+
+def _operation_template(current: ProjectTechcard, stored: Mapping[str, Any],
+                        uow: UnitOfWork) -> tuple[list[OperationCardTemplate], OperationCardTemplate | None]:
+    templates = load_templates(uow.operation_cards, [current.document])
+    return templates, template_for(stored, {item.source_id: item for item in templates}, templates)
+
+
+def _template_changed(template: OperationCardTemplate) -> TechcardValidationError:
+    who = f", {template.changed_by}" if template.changed_by else ""
+    when = f" ({template.changed_at:%d.%m.%Y %H:%M}{who})" if template.changed_at else ""
+    return TechcardValidationError(
+        f"Шаблон операции {template.code} изменили{when} после того, как по нему заполнили эту карту. Правка в шаблон не "
+        "записана: она затёрла бы новый текст. Закройте операцию и откройте её заново; если карту операции раньше правили "
+        "вручную, внесите правку в «Шаблонах техкарт» или сохраните её только в карту, без «Сохранить также в шаблон».")
+
+
 def _card_to_template(
     current: ProjectTechcard, command: EditTechcardOperationCommand, card: dict[str, Any], uow: UnitOfWork,
 ) -> dict[str, Any]:
     """«Сохранить также в шаблон»: the edited card written into the operation's template (one template per operation
     code, as «Шаблоны техкарт» saves it), in the same unit of work. What the technologist
     left as shown goes back with the template's placeholders (etk_live.template_record); a record the template already
-    holds is not written again (no template change, no journal line). Returns the ETK document
-    stamped with the template versions its cards were filled from before the edit, so every operation of this
-    template — this one included — is filled anew from the edited template on read."""
+    holds is not written again (no template change, no journal line). A template edited since the card was filled from it
+    is not written over: refused. Returns the ETK document
+    stamped with the template versions its cards were filled from before the edit, so every other operation of this
+    template is filled anew from the edited template on read; this one is a card of the template as saved here
+    (`source.operation_templates`)."""
     document = current.document or {}
     stored = next(item for item in document.get("operations") or [] if operation_key(item) == command.operation_key)
-    templates = load_templates(uow.operation_cards, [document])
-    template = template_for(stored, {item.source_id: item for item in templates}, templates)
+    templates, template = _operation_template(current, stored, uow)
     if template is None:
         raise TechcardValidationError("У операции нет шаблона в библиотеке — сохранить правку в шаблон нельзя")
     # What the template gives this operation now: what the technologist left of it goes back with the placeholders.
     filled = fresh_card(document, command.operation_key, templates)
+    if filled is not None and _card_from(current, stored, templates, template, lambda: filled) != template_version(template):
+        raise _template_changed(template)
+    followed = not _hand_edited(current, command.operation_key)
+    seen = stored.get("card") if followed and not filled_alike(stored.get("card"), filled) else None
     try:
-        edit = normalize_record_edit(template_record(template, filled, card,
+        edit = normalize_record_edit(template_record(template, filled, card, seen=seen,
                                                      letters=end_letters_of(document.get("build_config"))))
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
     if (edit.safety, edit.defects, tuple(edit.steps), tuple(edit.tooling)) != (
             template.safety, template.defects, tuple(template.steps), tuple(template.tooling)):
-        uow.operation_cards.edit(template.code, edit, changed_at=command.now, changed_by=command.actor.name)
+        if not uow.operation_cards.edit(template.code, edit, changed_at=command.now, changed_by=command.actor.name, over=template):
+            raise _template_changed(replace(template, changed_at=None))  # another save came first
         uow.audit.add(AuditEvent(
             id=uuid4(),
             aggregate_id=UUID("00000000-0000-0000-0000-000000000018"),
@@ -994,14 +1055,11 @@ def _card_to_template(
             details={"code": template.code, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling)),
                      "from_etk": f"{current.project} {current.item_index}"},
         ))
+    saved = next((item for item in load_templates(uow.operation_cards, [document]) if item.source_id == template.source_id), template)
     source = document.get("source") if isinstance(document.get("source"), dict) else {}
-    return {**document, "source": {**source, "templates": seen_versions(document, templates, current.updated_at)}}
-
-
-# What a hand edit may change in a stored operation: the card's texts (the edit window) and the strip sizes of a wire
-# cut (the setup technician's correction). The rest of an operation is the generator's.
-EDITABLE_CARD = ("safety", "defects", "steps", "tooling")
-EDITABLE_STRIP = ("lenA", "lenB")
+    return {**document, "source": {
+        **source, "templates": seen_versions(document, templates, current.updated_at),
+        "operation_templates": {**(source.get("operation_templates") or {}), command.operation_key: template_version(saved)}}}
 
 
 def _stored_op(card: ProjectTechcard, key: str) -> dict[str, Any] | None:
@@ -1075,12 +1133,25 @@ RELETTERED = "буква второго конца записана как «Б�
 
 def _lettered(document: Mapping[str, Any] | None, operation: dict[str, Any]) -> dict[str, Any]:
     """A hand edit of a card with the letters А/Б (`build_config.endLetters`): its texts name the second end «Б» as the build
-    does — «конец В» typed by habit reads «конец Б» (the closed list of `etk_wording.end_phrases`). Other cards — as typed."""
+    does — «конец В» typed by habit reads «конец Б» (the closed list of `etk_wording.end_phrases`) — and it carries the
+    key, also when it was kept from before the card moved to the new letters. Other cards — as typed."""
     letters = end_letters_of((document or {}).get("build_config") if isinstance(document, Mapping) else None)
-    if not letters or not isinstance(operation.get("card"), dict):
+    if not letters:
+        return operation
+    operation = {**operation, END_LETTERS_KEY: letters}  # the sheet names the ends by it: texts and sizes in one letter
+    if not isinstance(operation.get("card"), dict):
         return operation
     with end_letters(letters):
         return {**operation, "card": card_end_phrases(deepcopy(operation["card"]))}
+
+
+def _edited_over(current: ProjectTechcard, stored: Mapping[str, Any], uow: UnitOfWork) -> str:
+    """The template version the hand edit is made over — a later «Сохранить также в шаблон» of it compares with this. An
+    edit of a hand edit keeps the first one's: its texts still come from there."""
+    templates, template = _operation_template(current, stored, uow)
+    if template is None:
+        return ""
+    return _card_from(current, stored, templates, template, lambda: fresh_card(current.document, operation_key(dict(stored)), templates))
 
 
 def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -1109,7 +1180,7 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
         typed = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
                                   stamp=not command.to_template)
         operation = _lettered(current.document, typed)
-        relettered = operation != typed
+        relettered = operation.get("card") != typed.get("card")
         updated = current.edit_operation(command.operation_key, operation, command.now, live=command.to_template)
         operation = next(item for item in updated.document["operations"] if operation_key(item) == command.operation_key)
         before = _stored_operation(current, command.operation_key, command.actor)
@@ -1125,6 +1196,7 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             "operation": operation,
             "base_template_version": (((current.document or {}).get("source") or {}).get("templates") or {}).get(
                 str(stored.get("template_id") or "").strip(), ""),
+            "card_template_version": _edited_over(current, stored, uow),
         })
         # The technologist has just checked this operation: its size flag leaves the review note.
         updated = _with_size_check(uow, current.document, updated)

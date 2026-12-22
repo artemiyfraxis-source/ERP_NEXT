@@ -105,3 +105,46 @@ def test_the_edit_that_made_the_present_norm_names_who_and_when(engine):
         "tPrep": ("скрипт Сидоров", "2026-12-21"), "tOp": ("Иванов И.", "2026-12-21")}
     assert found.get(str(OTHER), {}) == {}
     assert _norm_edits(SimpleNamespace(), rows) == {}  # no journal reachable: no «who», the norm still flows
+
+
+def test_two_saves_into_one_template_the_later_waits_and_changes_nothing(engine):
+    """«Сохранить также в шаблон» of two cards at once (`operation_cards.edit(over=…)`): the second save waits for the row
+    the first one holds, then sees the other's text and writes nothing — it is refused, the first is not lost."""
+    if engine.dialect.name != "postgresql":
+        pytest.skip("row locks are PostgreSQL's; the comparison itself — test_etk_end_letters")
+    from threading import Thread
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from app.modules.techcards.operation_cards import normalize_record_edit, parse_operation_template
+    from app.shared.persistence import create_schema
+
+    create_schema(engine)
+    sessions, now = sessionmaker(bind=engine, expire_on_commit=False, class_=Session), datetime(2026, 12, 22, 9, 0)
+    rows = [["TEST_LOCK | Проверка"], *[[] for _ in range(9)], ["Операция", "1", "Исходный шаг", "", "", "", "КД"]]
+    card = parse_operation_template(source_id="test-lock", title="TEST_LOCK | Проверка", category="Сборка", rows=rows)
+
+    def edit(text: str):
+        return normalize_record_edit({"name": card.name, "steps": [{"kind": "Операция", "text": text, "tolerance": ""}]})
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.operation_cards.load((card,), imported_at=now)
+        uow.commit()
+    outcome: list[int] = []
+
+    def later() -> None:
+        with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+            outcome.append(uow.operation_cards.edit(card.code, edit("Второй"), changed_at=now, changed_by="Б", over=card))
+            uow.commit()
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as first:
+        assert first.operation_cards.edit(card.code, edit("Первый"), changed_at=now, changed_by="А", over=card) == 1
+        first.session.flush()
+        thread = Thread(target=later)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive(), "the later save must wait for the row the first one holds"
+        first.commit()
+    thread.join(10)
+    assert outcome == [0]
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assert [step.text for step in uow.operation_cards.get(card.source_id).steps] == ["Первый"]
