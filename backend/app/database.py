@@ -101,20 +101,16 @@ def pool_options() -> dict[str, int]:
 
 
 def session_options(database_url: str) -> dict:
-    """Connection arguments. PostgreSQL: the session zone is the shop zone, set by the app at connect — it reads naive
-    values written into timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on
-    the server's `postgresql.conf` (initdb wrote the host zone there)."""
-    if database_url.startswith("sqlite"):
-        return {"check_same_thread": False}
-    if database_url.startswith("postgresql"):
-        return {"options": f"-c timezone={SHOP_TZ.key}"}
-    return {}
+    """Connection arguments. PostgreSQL gets none: `options` given here would REPLACE the ones of the URL (a schema, a
+    timeout) and of `PGOPTIONS`; the session zone is set right after the connect (`_shop_zone_session`)."""
+    return {"check_same_thread": False} if database_url.startswith("sqlite") else {}
 
 
 def _shop_zone_session(dbapi_connection, _record) -> None:
-    """`SET TIME ZONE` on every new PostgreSQL connection, after libpq applied its environment: a `PGTZ` left in the
-    container (or a manual psql habit) would otherwise win over the startup option. Autocommit, so a later rollback of
-    the first transaction cannot undo it."""
+    """The session zone is the shop zone, set on every new PostgreSQL connection: it reads naive values written into
+    timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on the server's
+    `postgresql.conf` (initdb wrote the host zone there) nor on a `PGTZ` left in the container — libpq applies that after
+    the startup options. Autocommit, so a later rollback of the first transaction cannot undo it."""
     autocommit = dbapi_connection.autocommit
     dbapi_connection.autocommit = True
     try:

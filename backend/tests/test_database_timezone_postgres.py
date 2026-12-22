@@ -1,4 +1,4 @@
-"""Пояс сессии PostgreSQL задаёт приложение при подключении (`build_engine`, `-c timezone=<SHOP_TZ>`), не
+"""Пояс сессии PostgreSQL задаёт приложение на каждом новом подключении (`build_engine`), не
 `postgresql.conf` сервера: в нём timestamptz отдаётся моментом в поясе цеха, в нём же читается время без пояса, им же
 считается дата отправки в списке отгрузок. Срок поверки, записанный до перехода полуночью прежнего пояса (21:00 UTC), и
 новый полдень цеха читаются одной календарной датой. Только loopback erp_stock_test (CI job migrations-pg)."""
@@ -28,9 +28,21 @@ def _pg_url() -> str:
     return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
 
-def test_the_connect_options_name_the_shop_zone_only_for_postgresql():
-    assert session_options("postgresql+psycopg://erp@localhost/erp") == {"options": f"-c timezone={SHOP_TZ.key}"}
+def test_the_engine_adds_no_startup_options_of_its_own_on_postgresql():
+    assert session_options("postgresql+psycopg://erp@localhost/erp") == {}
     assert session_options("sqlite:///erp.db") == {"check_same_thread": False}
+
+
+def test_the_options_of_the_url_survive_next_to_the_shop_zone():
+    """Схема и предел запроса из адреса базы (так подключаются разовые сценарии и тесты) не теряются из-за пояса сессии."""
+    url = make_url(_pg_url()).set(query={"options": "-csearch_path=pg_catalog -cstatement_timeout=4321"})
+    engine = build_engine(url.render_as_string(hide_password=False))
+    try:
+        with engine.connect() as connection:
+            shown = [connection.execute(text(f"SHOW {name}")).scalar() for name in ("search_path", "statement_timeout", "timezone")]
+        assert shown == ["pg_catalog", "4321ms", SHOP_TZ.key]
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
@@ -50,7 +62,7 @@ def test_the_session_zone_is_the_shop_zone_whatever_the_server_default(engine):
 
 
 def test_a_pgtz_in_the_environment_does_not_move_the_session_zone(monkeypatch):
-    # libpq applies PGTZ after the startup options: the app sets the zone once more on every new connection.
+    # libpq applies PGTZ after the startup options: the app sets the zone itself on every new connection.
     monkeypatch.setenv("PGTZ", "UTC")
     engine = build_engine(_pg_url())
     try:
