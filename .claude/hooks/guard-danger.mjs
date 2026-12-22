@@ -78,7 +78,7 @@ if (/alembic(\.exe)?\s+downgrade/.test(cmd) && !rehearsal) {
   decide("ask", "alembic downgrade drops columns/tables together with their data. Confirm the target DB is a throwaway one.");
 }
 
-const ownerOnly = touchesMain || /push\.ps1|erp@|100\.96\.49\.68/.test(cmd);
+const ownerOnly = touchesMain || /push\.ps1|erp@|(?<!\d)100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}/.test(cmd);
 const release = /gh\s+pr\s+merge|gh\s+workflow\s+run\s+[^|;&]*update-server/.test(cmd);
 if ((ownerOnly || release) && !isOwner()) {
   if (ownerOnly) {
