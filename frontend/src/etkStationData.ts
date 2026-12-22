@@ -320,7 +320,7 @@ export function etkPinLinkInfo(document: Row | null | undefined, operation: Row,
   const article = str(operation.connector_article).trim();
   const connections = list(obj(document).connections);
   const endpoint = etkOperationEndpoint(document, operation), twins = etkTwinArticles(document);
-  const name = (end: Row) => etkEndName(end, twins);
+  const name = (end: Row) => etkEndName(end, twins, document);
   const own = list(obj(operation.fields).links);
   const norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
   // Провод связи назван — у гнезда берутся связи провода строки. Ни одна не совпала по названию (в строке — название поставщика

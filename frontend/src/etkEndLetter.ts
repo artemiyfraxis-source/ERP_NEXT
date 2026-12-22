@@ -37,13 +37,24 @@ export function etkEndSide(value: unknown): "A" | "B" | "" {
   return /^[AА]$/i.test(text) ? "A" : /^[BВБ]$/i.test(text) ? "B" : "";
 }
 
+/** Ключ конца генератора «А1» / «В12» (латиницей тоже), показанный людям как имя: в документе с `endLetters` — буквой конца
+ *  «А1» / «Б12»; без ключа и не ключ (обозначение по КД «X1», «XS2», сросток) — как есть. Сам ключ в данных не меняется:
+ *  по нему связываются концы и раскладываются схемы. */
+export function etkEndKeyName(source: unknown, value: unknown): string {
+  const text = value == null ? "" : String(value);
+  const match = /^([AАBВ])(\d+)$/i.exec(text.trim());
+  if (!match || !etkEndLettersAB(source)) return text;
+  return `${etkEndLetter(source, /^[AА]$/i.test(match[1]) ? "A" : "B")}${match[2]}`;
+}
+
 /** Как читало подпись стороны место до `endLetters`: «A»/«А» и «B»/«В» без учёта регистра, «Б» — не сторона. */
 export const ETK_LEGACY_SIDE = { a: /^(?:A|А)$/i, b: /^(?:B|В)$/i };
 
 /** Сторона по подписи из данных документа `source`: с `endLetters` — `etkEndSide` (и «Б»); без ключа — ровно как читало это
- *  место раньше (`legacy`), чтобы выданный документ не изменился даже там, где прежнее чтение спорно. */
-export function etkEndSideIn(source: unknown, value: unknown, legacy: { a: RegExp; b: RegExp } = ETK_LEGACY_SIDE): "A" | "B" | "" {
+ *  место раньше (`legacy`; `trim` — обрезало ли оно пробелы), чтобы выданный документ не изменился даже там, где прежнее
+ *  чтение спорно. */
+export function etkEndSideIn(source: unknown, value: unknown, legacy: { a: RegExp; b: RegExp } = ETK_LEGACY_SIDE, trim = true): "A" | "B" | "" {
   if (etkEndLettersAB(source)) return etkEndSide(value);
-  const text = (value == null ? "" : String(value)).trim();
+  const raw = value == null ? "" : String(value), text = trim ? raw.trim() : raw;
   return legacy.a.test(text) ? "A" : legacy.b.test(text) ? "B" : "";
 }

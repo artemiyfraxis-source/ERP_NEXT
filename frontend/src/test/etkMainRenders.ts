@@ -241,8 +241,22 @@ export async function etkMainRenders(doc: Row): Promise<Record<string, string>> 
   return out;
 }
 
-/** Виды без документа: оглавление с одноимёнными операциями разных сторон и схема Э4 по топологии. */
+/** Метки на коаксиальной сборке SMA RG316 с местами, как их пишут генератор и ручная правка, — и с пробелом («␣A»): рисунок
+ *  изделия ПФ читает место метки без обрезки пробелов (как на main). */
+// Рисунок показывает первые шесть меток.
+export const ETK_REF_MARK_PLACES = [" A", "А", "В", "Б", "b", "middle"];
+export function etkRefMarkedSma(): Row {
+  const doc = structuredClone(docOf(smaFixture));
+  const config = obj(doc.build_config), coax = obj(config.coax);
+  doc.build_config = { ...config, coax: { ...coax, marks: ETK_REF_MARK_PLACES.map((place, index) => ({ text: `M-${index + 1}`, place })) } };
+  return doc;
+}
+
+/** Виды без документа: оглавление с одноимёнными операциями разных сторон, схема Э4 по топологии, рисунок изделия ПФ с метками. */
 export function etkMainPlainRenders(): Record<string, string> {
   const groups = etkTocGroups(ETK_REF_TOC_ROUTE as Parameters<typeof etkTocGroups>[0], etkRefTocItems() as Array<{ position?: number; side?: unknown }>, etkRefTocTitle);
-  return { toc: JSON.stringify(groups), "wire map topology": JSON.stringify(wireMap([], ETK_REF_TOPOLOGY, {}, {})) };
+  const marked = etkRefMarkedSma(), own = ops(marked);
+  const art = etkPfGroups(etkRouteOf(marked), own as unknown as EtkPfOperation[]).filter((group) => group.final)
+    .map((group) => etkPfArt({ group, document: marked, operations: group.ops.map((position) => own[position - 1]).filter(Boolean) }));
+  return { toc: JSON.stringify(groups), "wire map topology": JSON.stringify(wireMap([], ETK_REF_TOPOLOGY, {}, {})), "pf art marks": JSON.stringify(art) };
 }

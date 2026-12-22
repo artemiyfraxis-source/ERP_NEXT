@@ -2,7 +2,7 @@ import { Component, Suspense, useEffect, useState, type ReactNode } from "react"
 import { harnessApi, productionApi } from "./api";
 import { wireColor } from "./connectorArt";
 import type { EtkTopologyData } from "./etkDraw";
-import { etkEndLetter } from "./etkEndLetter";
+import { etkEndKeyName, etkEndLetter } from "./etkEndLetter";
 import { HarnessEditorLazy, loadHarnessDrawing, type HarnessDrawingPorts, type HarnessEditorCatalogApi } from "./harness";
 import "./etkHarness.css";
 
@@ -28,7 +28,7 @@ function asConnections(value: unknown): Connection[] {
 }
 
 /** Схема по таблице соединений: слева концы «откуда», справа «куда»; строка — контакт, линия — провод. */
-function fromConnections(list: Connection[]): WireMapModel | null {
+function fromConnections(list: Connection[], source?: unknown): WireMapModel | null {
   const usable = list.filter((item) => text(item.from?.end) && text(item.to?.end));
   if (!usable.length) return null;
   const connectors = new Map<string, WireMapConnector>();
@@ -36,7 +36,8 @@ function fromConnections(list: Connection[]): WireMapModel | null {
   const connector = (end: End, side: number) => {
     const id = text(end.end);
     if (!connectors.has(id)) {
-      connectors.set(id, { id, title: [id, text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
+      // `id` — ключ генератора, по нему связываются концы; людям — имя буквой документа (etkEndKeyName).
+      connectors.set(id, { id, title: [etkEndKeyName(source, id), text(end.label)].filter(Boolean).join(" "), sub: text(end.conn), rows: [] });
       sides.set(id, side);
     }
     return connectors.get(id)!;
@@ -104,7 +105,7 @@ function fromTopology(value: EtkTopologyData | null, pins: Record<string, Record
 
 /** `source` — документ ЭТК: буква стороны разъёма (`etkEndLetter`). */
 export function wireMapModel(connections: unknown, topology: EtkTopologyData | null, pins: Record<string, Record<number, string>> = {}, source?: unknown): WireMapModel | null {
-  return fromConnections(asConnections(connections)) ?? fromTopology(topology, pins, source);
+  return fromConnections(asConnections(connections), source) ?? fromTopology(topology, pins, source);
 }
 
 const BOX = 280, GAP = 170, PAD = 8, HEAD = 40, ROW = 22, SPACE = 18, PIN = 34;

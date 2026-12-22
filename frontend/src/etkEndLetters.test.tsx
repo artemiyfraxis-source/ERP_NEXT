@@ -7,8 +7,9 @@ import { EtkOperationStation } from "./EtkOperationStation";
 import { wireMapModel } from "./EtkHarnessE4";
 import { EtkSheet } from "./ProjectEtk";
 import { etkTocGroups } from "./EtkSheetShell";
-import { etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
-import { etkBothEnds, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
+import { etkConnectionRows, etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkDrawHousingOn, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
+import { etkBothEnds, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
+import { etkEndName, etkTwinArticles } from "./etkEndpoint";
 import { coaxPfArt } from "./etkPfCoaxArt";
 import { etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
@@ -16,7 +17,7 @@ import { etkSheetModeKey } from "./etkSheetMode";
 import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkStationNumbers } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import { buildTdKitHtml } from "./tdPrintSheets";
-import { ETK_REF_TOC_ROUTE, ETK_REF_TOPOLOGY, etkRefCard as card, etkRefDocs, etkRefTdModel as tdModel, etkRefTocItems, etkRefTocTitle, freezeClock, thawClock } from "./test/etkMainRenders";
+import { ETK_REF_TOC_ROUTE, ETK_REF_TOPOLOGY, etkMainRenders, etkRefCard as card, etkRefMarkedSma, etkRefDocs, etkRefTdModel as tdModel, etkRefTocItems, etkRefTocTitle, freezeClock, thawClock } from "./test/etkMainRenders";
 import smaFixture from "./fixtures/coaxSmaRg316Rev1.json";
 import wireFixture from "./fixtures/ds1071OpenEndKb2.json";
 import harnessFixture from "./test/etk713k4Built.json";
@@ -240,6 +241,90 @@ describe("документ с endLetters «АБ»: редкие места (те
     const specs = [...document.querySelectorAll(".etk-spec")].map((node) => node.textContent ?? "");
     expect(specs.some((text) => text.startsWith("Конец А · "))).toBe(true);
     expect(specs.some((text) => /^Конец [AB] /.test(text))).toBe(false);
+  });
+});
+
+describe("документ с endLetters «АБ»: ключ конца «В<n>», показанный как имя, — «Б<n>»; сам ключ не меняется", () => {
+  const keyed = { endLetters: "АБ" };
+  const KEY_NAME = /(?<![\p{L}\d])В\d+(?!\d)/u;
+
+  it("имя по ключу: «В12» → «Б12», латиница тоже; обозначения и сростки — как есть; без ключа — как было", () => {
+    expect(["А1", "В12", "B3", "a2", "X1", "XS2", "С1", "В", ""].map((value) => etkEndKeyName(keyed, value))).toEqual(["А1", "Б12", "Б3", "А2", "X1", "XS2", "С1", "В", ""]);
+    expect(["В12", "B3", "X1"].map((value) => etkEndKeyName({}, value))).toEqual(["В12", "B3", "X1"]);
+  });
+
+  it("одинаковые колодки на одной стороне «(Б2)», имя конца без обозначения «Б1», таблица соединений, детали корпуса «на Б1»", () => {
+    // Колодки Ф-6 — данные etkPinLinksEndpoint.test.tsx; детали корпуса — etkCoaxBraid.test.ts с ключом вместо обозначения.
+    const connections = [{ from: { end: "А1", conn: "Ф-6" }, to: { end: "В1", conn: "Ф-6" } }, { from: { end: "В2", conn: "Ф-6" }, to: { end: "А2", conn: "Ф-2" } }];
+    const names = (source: Row) => [...(etkTwinArticles({ ...source, connections }).get("Ф-6")?.values() ?? [])];
+    expect(names({})).toEqual(["сторона А", "В1", "В2"]);
+    expect(names({ build_config: keyed })).toEqual(["сторона А", "Б1", "Б2"]);
+    expect([etkEndName({ end: "В1", pin: 3 }), etkEndName({ end: "В1", pin: 3 }, undefined, keyed)]).toEqual(["В1:3", "Б1:3"]);
+    expect(etkConnectionRows(connections, keyed).flat().join(" ")).not.toMatch(KEY_NAME);
+    expect(etkConnectionRows(connections).flat().join(" ")).toMatch(KEY_NAME);
+    const op = { type: "insTut", opKey: "insSleeves", position: 2 };
+    const config = { ops: [{ opKey: "insSleeves", housingOn: [{ art: "DS1045-26PA1", end: "А1", side: "A" }, { art: "DS1045-26PA1", end: "В1", side: "B" }] }] };
+    expect(etkDrawHousingOn(op, { config })).toContain("на В1");
+    expect(etkDrawHousingOn({ ...op, endLetters: "АБ" }, { config })).toContain("концы А1, Б1 ещё не распаяны");
+    // Ключ в данных — тот же.
+    expect(connections.map((item) => [item.from.end, item.to.end])).toEqual([["А1", "В1"], ["В2", "А2"]]);
+  });
+
+  it("плоская схема Э4 по таблице соединений: заголовок разъёма «Б1», id — ключ «В1»", () => {
+    const connections = [{ wire: "МГТФ 0,5", from: { end: "А1", conn: "Ф-4", label: "", pin: 1 }, to: { end: "В1", conn: "Ф-4", label: "", pin: 2 } }];
+    const model = wireMapModel(connections, null, {}, keyed);
+    const connectors = (model?.columns ?? []).flat();
+    expect(connectors.map((item) => item.id)).toEqual(["А1", "В1"]);
+    expect(connectors.map((item) => item.title)).toEqual(["А1", "Б1"]);
+    expect((wireMapModel(connections, null, {}, {})?.columns ?? []).flat().map((item) => item.title)).toEqual(["А1", "В1"]);
+  });
+
+  it("весь лист, печати, схема жгута и Э4 документа с ключом: ни одного имени «В<n>», кроме текста сборщика; структура документа не меняется", async () => {
+    freezeClock();
+    try {
+      for (const [name, doc] of Object.entries(etkRefDocs())) {
+        const own = withLetters(doc);
+        const before = JSON.stringify(own);
+        const shown = await etkMainRenders(own);
+        expect(JSON.stringify(own), name).toBe(before);
+        // Названия операций и ПФ, шаги карт — текст сборщика и генератора (их задачи); здесь — то, что лист пишет сам.
+        const stored = new Set(ops(own).flatMap((operation) => [String(operation.title ?? ""), String((operation.card as Row | undefined)?.name ?? "")]).filter(Boolean));
+        const found = Object.entries(shown).flatMap(([view, text]) => {
+          // Схема связей (etkLinkScheme.tsx + PinoutLinks.tsx генератора) печатает ключ сама — вне файлов этой задачи, в отчёте.
+          // В JSON видов — структурные ключи (`id`, `from`, `to` схемы Э4): они и должны остаться «В<n>».
+          const host = document.createElement("div");
+          // Соседние элементы — через пробел: «сторона В» и «4» в соседних ячейках не склеиваются в «В4».
+          host.innerHTML = text.replace(/"(?:id|from|to)":(?:\["[^"]*"|"[^"]*")/g, "").replace(/></g, "> <");
+          // Шаги карты и их допуски — текст шаблона (сборщик): «Сторона В» + «2–3 мм» склеиваются в «В2».
+          host.querySelectorAll(".pin-links-svg, .etk-print-scheme, .etk-link-scheme, .etk-step-text, .etk-step-tol, style").forEach((node) => node.remove());
+          const plainText = (host.textContent ?? "").replace(/<[^>]+>/g, " ");
+          return [...plainText.matchAll(/.{0,40}(?<![\p{L}\d])В\d+(?!\d).{0,20}/gu)].map((match) => `${view}: ${match[0]}`);
+        }).filter((line) => ![...stored].some((title) => line.includes(title)));
+        expect(found, name).toEqual([]);
+      }
+    } finally { thawClock(); }
+  }, 300_000);
+});
+
+describe("документ с endLetters «АБ» целиком: «программы разделки коакса» и «716К коаксиал»", () => {
+  it.each(["программы разделки коакса", "716К коаксиал"])("%s: рисунки, чипы и таблицы чисел каждой операции — только «А»/«Б»", (name) => {
+    const doc = withLetters(etkRefDocs()[name]);
+    let seen = 0;
+    ops(doc).forEach((operation, index) => {
+      const shown = places(operation, doc);
+      const letters = [...shown.figure, ...shown.chips, ...shown.numbers];
+      seen += letters.length;
+      expect(letters.filter((letter) => letter !== "А" && letter !== "Б"), `${name}, операция ${index + 1}`).toEqual([]);
+    });
+    expect(seen).toBeGreaterThan(0);
+  });
+
+  it("рисунок изделия ПФ с метками: с ключом «у конца Б» и для «Б», и для «В»", () => {
+    const marked = etkRefMarkedSma();
+    const config = { ...(marked.build_config as Row), endLetters: "АБ" };
+    const finalGroup = { key: "f", name: "Изделие", ops: [1], final: true } as unknown as Parameters<typeof coaxPfArt>[0];
+    const art = coaxPfArt(finalGroup, [ops(marked)[0]], config) ?? "";
+    expect([...art.matchAll(/M-\d · [^<]+/g)].map((match) => match[0])).toEqual(["M-1 · у конца А", "M-2 · у конца А", "M-3 · у конца Б", "M-4 · у конца Б", "M-5 · у конца Б", "M-6 · середина"]);
   });
 });
 

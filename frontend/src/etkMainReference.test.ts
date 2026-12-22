@@ -15,6 +15,9 @@ import { ETK_REF_NOW, etkMainPlainRenders, etkMainRenders, etkRefDocs, freezeClo
 
 type Reference = { main: string; now: string; views: Record<string, Record<string, string>> };
 
+/** Сколько видов в эталоне: 8 документов и «оглавление и Э4». Лишний или пропавший вид — красный тест, а не тихий пропуск. */
+const VIEW_COUNT = 142;
+
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const WRITE = env.ETK_REF_WRITE;
 // Через Vite, а не по пути: в jsdom `import.meta.url` — http-адрес. Файла нет (снимают эталон) — пустой объект.
@@ -47,6 +50,8 @@ describe("документ без endLetters — как на main, байт в �
     if (WRITE) return;
     expect(reference.main).toMatch(/^[0-9a-f]{40}$/);
     expect(reference.now).toBe(ETK_REF_NOW);
+    expect(Object.keys(reference.views).sort()).toEqual([...Object.keys(etkRefDocs()), "оглавление и Э4"].sort());
+    expect(Object.values(reference.views).reduce((sum, views) => sum + Object.keys(views).length, 0)).toBe(VIEW_COUNT);
   });
 
   it.each(Object.keys(etkRefDocs()))("%s: экран, листы, окна, рисунки ПФ, печати", async (name) => {

@@ -5,7 +5,7 @@
 import { coaxClampEtk, coaxMountEtk, coaxPartsEtk } from "./etkCoaxOpArt";
 import { coaxOpState, contactKind, contactName, wrapSvgText } from "./etkPfCoaxArt";
 import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
-import { etkEndLetter, etkEndSide } from "./etkEndLetter";
+import { etkEndKeyName, etkEndLetter, etkEndSide } from "./etkEndLetter";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
 import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreColors";
@@ -1014,7 +1014,7 @@ export function etkDrawHousingOp(operation: Row): string {
   if (pins.length) {
     const stripes: Record<number, string> = {};
     ws.forEach((w) => (Array.isArray(w.pins) ? w.pins as number[] : []).forEach((p) => { const own = pinCoreStripe(w, p); if (own) stripes[p] = own; }));
-    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
+    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields), operation), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
     body += legend.body;
     ly += legend.h;
     if (free.length > 4) {
@@ -1056,19 +1056,19 @@ export function etkDrawPinout(operation: Row): string {
   }
   const used = Object.keys(byPin).map(Number).sort((a, b) => a - b);
   const ly = y0 + cw + 20;
-  const legend = pinLegend(used, (pin) => [str(byPin[pin].art || byPin[pin].name), pinCoreName(byPin[pin], pin)].filter(Boolean).join(", "), pinPeers(f), ly,
+  const legend = pinLegend(used, (pin) => [str(byPin[pin].art || byPin[pin].name), pinCoreName(byPin[pin], pin)].filter(Boolean).join(", "), pinPeers(f, operation), ly,
     (pin) => pinCoreColor(byPin[pin], pin) || str(byPin[pin].art || byPin[pin].name), (pin) => pinCoreStripe(byPin[pin], pin));
   return svg(W, ly + legend.h + 6, body + legend.body);
 }
 
 /** Другой конец провода из генератора (fields.links, etk_builder._links): контакт → «→ X5:3» / «← X1:1» (обозначение
  *  по КД, без него — артикул и ключ разъёма, etkEndName). */
-function pinPeers(fields: Row): Record<number, string[]> {
+function pinPeers(fields: Row, source?: unknown): Record<number, string[]> {
   const out: Record<number, string[]> = {};
   list(fields.links).forEach((link) => {
     const peer = obj(link.peer), pin = num(link.pin);
     if (!pin || !(peer.end || peer.label || peer.conn)) return;
-    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${etkEndName(peer)}`);
+    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${etkEndName(peer, undefined, source)}`);
   });
   return out;
 }
@@ -1121,17 +1121,18 @@ function pinLegend(pins: number[], wireOf: (pin: number) => string, peers: Recor
 
 export const ETK_CONNECTION_COLUMNS = ["№", "Провод", "Откуда", "Конт.", "Куда", "Конт."];
 
-function connectionEnd(end: Row): string {
-  return [[str(end.end), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
+/** Конец связи в таблице соединений: ключ генератора («В1») — именем буквой документа `source` (etkEndKeyName). */
+function connectionEnd(end: Row, source?: unknown): string {
+  return [[etkEndKeyName(source, str(end.end)), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
 }
 
 /** Таблица соединений сборки (документ ЭТК `connections`, etk_builder._connections) строками — экран и печать. Экран на
  *  корпус (etk_builder._case_rows: конца «откуда» нет, у конца «куда» `case`) — «LiYCY 4x0,5 · экран → А1 · DB9, корпус». */
-export function etkConnectionRows(value: unknown): string[][] {
+export function etkConnectionRows(value: unknown, source?: unknown): string[][] {
   return list(value).map((item, i) => {
     const from = obj(item.from), to = obj(item.to);
-    if (to.case === true) return [String(i + 1), str(item.wire), "", "", connectionEnd(to), "корпус"];
-    return [String(i + 1), str(item.wire), connectionEnd(from), str(from.pin), connectionEnd(to), str(to.pin)];
+    if (to.case === true) return [String(i + 1), str(item.wire), "", "", connectionEnd(to, source), "корпус"];
+    return [String(i + 1), str(item.wire), connectionEnd(from, source), str(from.pin), connectionEnd(to, source), str(to.pin)];
   });
 }
 
@@ -1187,7 +1188,7 @@ export function etkPhysicalRefLabel(value: unknown, config: Row): string {
 
 export function etkDocumentConnectionRows(document: unknown): string[][] {
   const config = etkPhysicalConfig(document);
-  if (!config) return etkConnectionRows(obj(document).connections);
+  if (!config) return etkConnectionRows(obj(document).connections, document);
   return list(config.physicalConnections).map((link) => {
     const from = obj(link.from), to = obj(link.to);
     return [etkPhysicalSegmentLabel(link), `${link.shield ? "Экран · " : ""}${str(link.wire)}`,
@@ -1411,10 +1412,10 @@ export function etkDrawHousingOn(operation: Row, ctx: FigContext = {}): string {
       body += `<g data-hood="${esc(str(part.art))}"><path d="M${x},${cy - 26} h52 v52 h-52 z" fill="#c9ced1" fill-opacity=".85" stroke="#55666b" stroke-width="1.2"/>` +
         `<rect x="${dir < 0 ? x - 10 : x + 52}" y="${cy - 14}" width="10" height="28" fill="#c9ced1" stroke="#55666b"/></g>` +
         `<text x="${x + 26}" y="${cy - 34}" text-anchor="middle" font-size="12.5" font-weight="600">${esc(str(part.art))}</text>` +
-        `<text x="${x + 26}" y="${cy + 44}" text-anchor="middle" font-size="12">на ${esc(str(part.end))}</text>`;
+        `<text x="${x + 26}" y="${cy + 44}" text-anchor="middle" font-size="12">на ${esc(etkEndKeyName(operation, str(part.end)))}</text>`;
     });
   });
-  const ends = [...new Set(parts.map((part) => str(part.end)))].join(", ");
+  const ends = [...new Set(parts.map((part) => etkEndKeyName(operation, str(part.end))))].join(", ");
   body += `<text x="40" y="${cy + 80}" font-size="13.5">Детали корпуса надеты на кабель и сдвинуты от концов; концы ${esc(ends)} ещё не распаяны.</text>`;
   return svg(W, cy + 92, body);
 }

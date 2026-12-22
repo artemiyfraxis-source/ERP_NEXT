@@ -491,8 +491,9 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
   // Этикетки M1…: середина — по центру, у А / у В — рядом с разъёмом; расстояния не выдумываются.
   const marks = (extra.marks ?? []).slice(0, 6), tags: Array<[string, string]> = [];
   const slot = (placeName: string, index: number, total: number) => {
-    if (etkEndSideIn(extra.letters, placeName) === "A") return cableA + 22 + index * 34;
-    if (etkEndSideIn(extra.letters, placeName) === "B") return cableB - 22 - index * 34;
+    // Без ключа — как на main: место метки сверяется без обрезки пробелов.
+    if (etkEndSideIn(extra.letters, placeName, undefined, false) === "A") return cableA + 22 + index * 34;
+    if (etkEndSideIn(extra.letters, placeName, undefined, false) === "B") return cableB - 22 - index * 34;
     return W / 2 + (index - (total - 1) / 2) * 40;
   };
   const groups: Record<string, number> = {};
@@ -503,7 +504,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
     body += `<g data-part="mark" data-tag="${tag}">` + rect(x - 13, x + 13, cy - 7, 14, "#fffef6", INK, 2) +
       (extra.protect ? rect(x - 16, x + 16, cy - 9, 18, "#cfe6ef", "#5f8796", 4, 'fill-opacity=".35" data-part="cover"') : "") +
       label(x, cy + 3.6, tag, 10, 800, INK) + "</g>";
-    const place = etkEndSideIn(extra.letters, mark.place), where = place === "A" ? `у конца ${letterA}` : place === "B" ? `у конца ${letterB}` : "середина";
+    const place = etkEndSideIn(extra.letters, mark.place, undefined, false), where = place === "A" ? `у конца ${letterA}` : place === "B" ? `у конца ${letterB}` : "середина";
     tags.push([tag, `${mark.text} · ${where}`]);
   });
   // Размер L — между лицами разъёмов, выносные линии сплошные тонкие.
