@@ -140,6 +140,9 @@ export function ArchiveChip({ count, active, onToggle }: { count: number; active
   </button>;
 }
 
+const KEY_FIELDS = ["terArticle", "coaxArticle", "Артикул", "Марка"];
+const recordKeyText = (record: TechOperationRecord) => KEY_FIELDS.map((name) => (record.fields[name] ?? "").trim()).find(Boolean) ?? "";
+
 /** Записи базы в архиве: когда, кто, почему; «Вернуть из архива» — в строке. `revision` — перечитать после действия. */
 export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips }: {
   tab: TechOperationTab;
@@ -161,6 +164,8 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
     return () => { live = false; };
   }, [tab, revision]);
   const columns: DataColumn<TechOperationRecord>[] = [
+    // The record by what the shop calls it (the article / mark, as the «В архив» window titled it), then its full name.
+    { key: "key", title: "Артикул / марка", value: (row) => recordKeyText(row), render: (row) => recordKeyText(row) || <span className="muted">—</span> },
     { key: "name", title: "Запись", value: (row) => row.display_text, grow: true },
     { key: "at", title: "В архиве с", value: (row) => row.archive_at ?? "", exportValue: (row) => (row.archive_at ? formatServerDateTime(row.archive_at) : ""),
       render: (row) => (row.archive_at ? <span className="ra-num">{formatServerDateTime(row.archive_at)}</span> : <span className="muted">—</span>) },
