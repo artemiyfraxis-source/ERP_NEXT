@@ -1489,7 +1489,7 @@ def _ports(target) -> dict:
 def _mounted(row) -> dict:
     """The stand adapters the operator set for the session (`/ports`) by side: every new item takes them by default."""
     if stand_api.read_stand_stored(row.snapshot):
-        return {}   # #1548: a session with a (non-empty) stand of its own follows the stand only; `/ports` is refused there
+        return {}   # #1548 r5: a session with a stand of its own (empty or not) follows the stand only; `/ports` → 409
     ports = row.snapshot.get("ports") or {}
     return {side: UUID(ports[key]) for side, key in (("left", "port1"), ("right", "port2")) if ports.get(key)}
 
@@ -2431,7 +2431,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
 
 def _session_cables(uow, vna_id, cable_ids, ends) -> tuple[list, list[dict]]:
     """(the permanent port adapters, the snapshot's `cables`) exactly as `open_session` writes them; read-only — the
-    T4b rehearsal judges old records with today's session shape through it."""
+    T4b rehearsal script (outside the repository) judges old records with today's session shape through it."""
     rf = RfRepository(uow.session)
     permanent = _find_port_adapters(uow, vna_id, cable_ids)
     cable_view = []

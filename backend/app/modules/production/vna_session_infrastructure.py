@@ -276,8 +276,10 @@ class VnaSessionRepository:
 
     def set_stand(self, row, stand: dict, now):
         """Bench (T4b, 21.12.2026): what is mounted on the ports (`vna_stand_api`) — version-checked like every change;
-        carried over to the next session of the same VNA."""
-        self._change(row, now, snapshot={**row.snapshot, "stand": stand})
+        carried over to the next session of the same VNA. One source of truth (review #1548 r5): the old `ports` (taken
+        over into the stand by `vna_stand_api.declare`) is cleared in the same write."""
+        snapshot = {key: value for key, value in row.snapshot.items() if key != "ports"}
+        self._change(row, now, snapshot={**snapshot, "stand": stand})
 
     def _enqueue(self, row, op, args, now):
         args = command_args(protocol(row), op, args)

@@ -182,14 +182,11 @@ def stored_links(snapshot: dict) -> dict[int, tuple[Link, ...]]:
 
 
 def read_stand_stored(snapshot: dict) -> bool:
-    """The session keeps a stand of its own (a readable one): then it alone says what is mounted — the old `ports` is
-    not read (`/ports` is refused there, review #1548 r3), so «снять» (`POST …/stand` with fewer links) always holds."""
-    try:
-        stand = read_stand(snapshot)
-    except StandReadError:
-        return False
-    # Review #1548 r4: an EMPTY stand does not own the session — `/ports` and the old `ports` work there as on main.
-    return stand["stored"] and any(stand["ports"].values())
+    """ONE source of truth per session (coordinator, review #1548 r5): the session is stand-owned from the moment its
+    snapshot has the key `stand` — set by `POST …/stand` in this session (empty or not) or carried over non-empty from
+    the previous one. From then on only the stand says what is mounted: the old `ports` is not read (the first
+    `POST …/stand` takes it over and clears it, `VnaSessionRepository.set_stand`) and `/ports` is refused (409)."""
+    return KEY in (snapshot or {})
 
 
 def unconfirmed(links) -> bool:
@@ -211,7 +208,8 @@ def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> 
     """The stand of a new session: the links of the latest earlier session of THIS VNA that kept a stand, each marked
     «из прошлого раза» (`carried-over`, not confirmed) with its own «стоит с»; a link that is now a permanent port adapter
     is dropped. The newest earlier session WITH a stand decides: when the operator had cleared it, nothing is carried
-    (review #1548 r4: an empty stand would lock `/ports` out for every later session) and no older stand comes back.
+    (review #1548 r4/r5: the new session then has no `stand` key and `/ports` works there as on main) and no older
+    stand comes back.
     Per VNA, whoever opened the earlier session. None — nothing to carry."""
     rows = session.scalars(select(VnaSessionRow).where(VnaSessionRow.instrument_id == vna_id,
                                                        VnaSessionRow.purpose == "bench")
@@ -638,6 +636,8 @@ def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
     snapshot = row.snapshot or {}
     around = {UUID(str(row.instrument_id))} | {UUID(c["instrument_id"]) for c in snapshot.get("cables") or ()} | {
         UUID(c["port_adapter"]["instrument_id"]) for c in snapshot.get("cables") or () if c.get("port_adapter")}
+    # The plan's own adapters too: the КБ line compares their faces (`_kind`); an edit of their RF row moves the key.
+    around |= {UUID(str(a["instrument_id"])) for a in (snapshot.get("assembly") or {}).get("adapters") or ()}
     keyed = set(uuids) | around   # review #1548 r3: the ledgers of these cards only, never the whole tables
     mating = (select(InstrumentMatingRow.instrument_id.label("key"), func.count().label("n"),
                      func.sum(InstrumentMatingRow.delta).label("total"), func.max(InstrumentMatingRow.created_at).label("last"))
