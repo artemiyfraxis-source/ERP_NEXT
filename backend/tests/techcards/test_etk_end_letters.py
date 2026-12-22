@@ -938,3 +938,14 @@ def test_an_end_label_made_of_key_names_reads_with_the_card_letter_but_the_etk_k
         assert _endpoint({"ep": {"label": "В1, X5"}})["label"] == "В1, X5"  # not only key names: a designation, as is
     assert plain[:2] == ("В1, В2", "В1, В2")
     assert op["ep"]["label"] == "В1, В2"  # the input is never changed
+
+
+def test_a_pinout_end_key_written_with_b_is_read_as_side_b():
+    from app.modules.techcards.etk_links import attach_links
+    from tests.techcards.test_etk_links import _spliced
+    config = _spliced(**AB)
+    config["pinout"]["ends"][1]["end"] = "Б1"
+    document = {"build_config": config,
+                "operations": [{"type": "splice", "opKey": "splice", "operation_key": "PRS::op:splice::", "fields": {}}]}
+    rows = attach_links(document)["connections"]
+    assert any(row["from"].get("end") == "Б1" or row["to"].get("end") == "Б1" for row in rows)

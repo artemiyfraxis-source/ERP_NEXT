@@ -38,7 +38,9 @@ FREE_END = "хвост"
 _CONNECTOR_OP = re.compile(r"^(?:prsTerm|insTerm|solderConn)([AB])(\d+)$")
 _OP_PRIORITY = {"insTerm": 0, "solderConn": 1, "prsTerm": 2}
 _SIDE_RU = {"A": "А", "B": "В"}
-_SIDE_OF_KEY = {"А": "A", "В": "B"}
+# An end key's side by its head. Keys are «А1» / «В1» (they stay identifiers in a card with `endLetters` too); «Б» is read as
+# side B as well, so a key written with the name's letter is never dropped or a KeyError.
+_SIDE_OF_KEY = {"А": "A", "В": "B", "Б": "B"}
 _SPLICE_LABEL = re.compile(
     r"^Сростки\s+(?!—)(.+?)(?:\s+(?:опрессовкой гильзой|ленточным обжимом|ультразвуковой сваркой))?\s+—\s")
 _REST_BRANCH = "остальные"
