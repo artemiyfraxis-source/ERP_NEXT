@@ -755,6 +755,10 @@ def test_a_printed_mark_is_one_of_the_known_texts(text):
     ("Кабель ленточный 10х0,08, маркировка синяя", ""),
     ("FC-10", "Шлейф, лента 1,27 мм с маркировкой"),
     ("П-1", "Провод в ленте, маркировка белая"),
+    ("", "Кабели ленточные, маркировка синяя"),
+    ("", "Провода в ленте, маркировка белая"),
+    ("", "Шлейфы ленточные с маркировкой"),
+    ("", "Жгуты в ленте, маркировка А"),
 ])
 def test_anything_else_stays_in_the_kit(article, name):
     assert not kitsets.is_printer_consumable(KitComponent(article=article, name=name))

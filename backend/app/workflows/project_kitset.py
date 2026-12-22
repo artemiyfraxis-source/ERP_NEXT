@@ -1668,25 +1668,39 @@ def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
     return stock
 
 
-def _supply_kits(kitset: Kitset, requests: Iterable[FulfillmentRequest]) -> list[FulfillmentRequest]:
-    """The project's kit requests as «Снабжение» counts them: a printed mark counts only in the КБ where it is a position
-    (a ГРН bound in the specification) — the same КБ its need is counted for. In another КБ it is the printer's
-    consumable, and what an old kit holds of it must not cover the position's need."""
-    positions = {
-        (item_index_key(assembly.index), _supply_key(component.article))
+def mark_positions(kitset: Kitset, *, by_name: bool = False) -> set[tuple[str, str]]:
+    """(КБ, article) of the printed marks that ARE positions of their КБ: a ГРН is bound in the specification. In every
+    other КБ the mark is the printer's consumable. ``by_name`` — a row without an article too, by its name; «Снабжение»
+    has no position for such a row, so what its kit holds must not close the same mark of another КБ."""
+    return {
+        (item_index_key(assembly.index), _supply_key(component.article or component.name))
         for assembly in kitset.live_assemblies for component in assembly.components
-        if is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
+        if (component.article.strip() or by_name)
+        and is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
     }
-    counted = []
+
+
+def _supply_kits(
+    kitset: Kitset, requests: Iterable[FulfillmentRequest],
+) -> tuple[list[FulfillmentRequest], list[FulfillmentRequest]]:
+    """The project's kit requests as «Снабжение» counts them: a printed mark counts only in the КБ where it is a position
+    (`mark_positions`) — the same КБ its need is counted for; what an old kit of another КБ holds of it must not cover
+    that need. → (the requests to count, the requests with only the lines left out)."""
+    positions = mark_positions(kitset)
+    counted, elsewhere = [], []
     for request in requests:
         key = kit_key(request.purpose)
-        lines = tuple(
-            line for line in request.lines
-            if key is None or not is_printed_mark(line.article, line.name)
-            or (key[1], _supply_key(line.article or line.name)) in positions
-        )
-        counted.append(request if len(lines) == len(request.lines) else replace(request, lines=lines))
-    return counted
+        out = {
+            line.id for line in request.lines
+            if key is not None and is_printed_mark(line.article, line.name)
+            and (key[1], _supply_key(line.article or line.name)) not in positions
+        }
+        if not out:
+            counted.append(request)
+            continue
+        counted.append(replace(request, lines=tuple(line for line in request.lines if line.id not in out)))
+        elsewhere.append(replace(request, lines=tuple(line for line in request.lines if line.id in out)))
+    return counted, elsewhere
 
 
 def supply_kitting(project: str, requests: Iterable[FulfillmentRequest]) -> list[SupplyStock]:
@@ -1765,7 +1779,8 @@ def project_supply(
     procurement = read(procurement_uow, lambda uow: uow.procurement.for_project(
         project, tuple(request.id for request in requests),
     ))
-    kits = _supply_kits(kitset, read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project)))
+    all_kits = read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project))
+    kits, elsewhere = _supply_kits(kitset, all_kits)
     off_book = supply_off_book(kitset.project, requests, procurement, procurement_uow)
     rows = supply_rows(kitset.project, requests, procurement, lotless=[line_id for line_id, _item in off_book])
     lots, held = _stock_lots(kitset.project, fulfillment_uow)
@@ -1774,7 +1789,11 @@ def project_supply(
     bound, unbound = _bound_stock(kitset, lots, held, units)
     lines = supply_lines(
         kitset, rows, [*bound, *_free_stock(unbound, held)], supply_kitting(kitset.project, kits),
-        off_book=[item for _line_id, item in off_book], absent=supply_absent(kitset.project, kits),
+        off_book=[item for _line_id, item in off_book],
+        # What lies on the shelf is one for the project: a mark another КБ's kit took off the books, or found absent, is
+        # not there for this position either — though it covers none of its need.
+        off_book_taken=[item for item in supply_kitting(kitset.project, elsewhere) if item.off_book],
+        absent=supply_absent(kitset.project, all_kits),
         reference_units=units,
     )
     references = ReferenceNames(records)
