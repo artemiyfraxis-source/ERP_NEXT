@@ -79,3 +79,10 @@ it("вопрос из окна: Esc закрывает только вопрос
   expect(close).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog", { name: "Поставка" })).toBeInTheDocument();
 });
+
+it("вопрос после закрытия экрана — сразу false, обещание не висит", async () => {
+  let ask: ((next: ConfirmQuestion) => Promise<boolean>) | null = null;
+  function Keeper() { const [confirm, node] = useConfirm(); ask = confirm; return node; }
+  render(<Keeper />).unmount();
+  await expect(ask!(question)).resolves.toBe(false);
+});

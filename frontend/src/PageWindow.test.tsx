@@ -350,6 +350,14 @@ describe("PageWindow dirty: «Закрыть без сохранения?»", ()
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("щелчок мимо окна не уводит фокус с «Остаться»; без dirty щелчок прежний", () => {
+    const view = render(form(vi.fn(), true));
+    expect(fireEvent.mouseDown(overlay())).toBe(false); // preventDefault: браузер не переносит фокус
+    view.unmount();
+    render(form(vi.fn()));
+    expect(fireEvent.mouseDown(overlay())).toBe(true);
+  });
+
   it("Esc на вопросе — остаться; набранное и другие кнопки целы", () => {
     const close = vi.fn();
     render(form(close, true));

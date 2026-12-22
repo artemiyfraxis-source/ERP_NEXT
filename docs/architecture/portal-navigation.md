@@ -48,4 +48,5 @@
 `growCaps` в `blockLayout.ts`); остаток — в пустую колонку справа. Места не хватает — колонка переносит текст, как раньше.
 
 Окна — `PageWindow.tsx`: `dirty` — Esc, × (`.td-x`), кнопки с `data-window-close` и щелчок мимо спрашивают «Закрыть без
-сохранения?». Вопрос перед необратимым шагом — `useConfirm()` (`useConfirm.tsx`) вместо `window.confirm`.
+сохранения?»; «Назад» браузера и размонтирование экраном он не ловит — это `useUnsavedGuard`.
+Вопрос перед необратимым шагом — `useConfirm()` (`useConfirm.tsx`) вместо `window.confirm`.

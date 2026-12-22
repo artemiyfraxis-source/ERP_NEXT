@@ -15,10 +15,11 @@ export interface ConfirmQuestion {
 /** Вопрос перед необратимым шагом окном ERP вместо `window.confirm`:
  *  `const [confirm, confirmWindow] = useConfirm();` … `if (!await confirm({ title, text, action })) return;`;
  *  `confirmWindow` экран ставит у себя. `true` — только по кнопке действия. «Отмена» (на ней фокус), Esc, закрытие экрана
- *  и второй вопрос поверх открытого — `false`. */
+ *  (и вопрос после него), второй вопрос поверх открытого — `false`. */
 export function useConfirm(): [confirm: (question: ConfirmQuestion) => Promise<boolean>, window: ReactNode] {
   const [question, setQuestion] = useState<ConfirmQuestion | null>(null);
   const answer = useRef<((yes: boolean) => void) | null>(null);
+  const shown = useRef(true);
   const settle = useCallback((yes: boolean) => {
     const resolve = answer.current;
     answer.current = null;
@@ -26,11 +27,14 @@ export function useConfirm(): [confirm: (question: ConfirmQuestion) => Promise<b
     resolve?.(yes);
   }, []);
   const confirm = useCallback((next: ConfirmQuestion) => new Promise<boolean>((resolve) => {
-    if (answer.current) { resolve(false); return; }
+    if (answer.current || !shown.current) { resolve(false); return; }
     answer.current = resolve;
     setQuestion(next);
   }), []);
-  useEffect(() => () => { answer.current?.(false); answer.current = null; }, []);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; answer.current?.(false); answer.current = null; };
+  }, []);
   return [confirm, question && <PageWindow label={question.title} size="confirm" close={() => settle(false)} initialFocus="[data-cancel]"><div className="panel confirm-panel">
     <h2>{question.title}</h2>
     {question.text !== undefined && <div>{question.text}</div>}

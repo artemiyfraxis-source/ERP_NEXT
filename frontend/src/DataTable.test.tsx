@@ -372,6 +372,64 @@ describe("column sizing and number cells", () => {
     expect(container.querySelector("tr.group-row td")).toHaveAttribute("colspan", "5");
   });
 
+  const saveWidths = (key: string, widths: Record<string, number>) => window.localStorage.setItem(`erp-table:${key}`, JSON.stringify({ widths }));
+
+  it("a dragged grow column without wrapping is exactly the user's width: its cut text does not widen it back", () => {
+    saveWidths("t-dragged", { name: 150 });
+    layout(2500, 700, { name: 150 }, { selector: ".dt-clip", by: 400 });
+    const columns = growing.map((column) => (column.key === "name" ? { ...column, wrap: false } : column));
+    const { container } = render(<DataTable rows={lines} columns={columns} rowKey={(line) => line.id} storageKey="t-dragged" />);
+    expect(nameHead(container).style.width).toBe("152px"); // 150 of the text + the cell padding (2 px in jsdom)
+    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+    fireEvent.click(screen.getByRole("button", { name: "Шире: Наименование" }));
+    expect(nameHead(container).style.width).toBe("168px");
+    fireEvent.click(screen.getByRole("button", { name: "Уже: Наименование" }));
+    fireEvent.click(screen.getByRole("button", { name: "Уже: Наименование" }));
+    expect(nameHead(container).style.width).toBe("136px");
+  });
+
+  /** Counts the layout passes of the measurement. */
+  const passes = () => {
+    const add = vi.spyOn(DOMTokenList.prototype, "add");
+    return () => add.mock.calls.filter((names) => names.includes("dt-measure")).length;
+  };
+
+  it("no column moves while the user types, on a chip, a sort or an empty result — and nothing is measured again", () => {
+    layout(2500, 900, { code: 70, name: 410, qty: 90 });
+    const count = passes();
+    const table = (extra: number) => <DataTable rows={lines} columns={growing.map((column) => ({ ...column }))} rowKey={(line) => line.id}
+      presets={[{ label: "Срочные", test: (line) => line.note === "срочно" }]} rowTitle={() => String(extra)} />;
+    const { container, rerender } = render(table(0));
+    const widths = () => [...container.querySelectorAll<HTMLElement>("thead th")].map((head) => head.style.width);
+    const start = widths();
+    expect(start).toEqual(["70px", "434px", "90px", "120px", ""]);
+    expect(count()).toBe(1);
+    const search = screen.getByRole("searchbox");
+    for (const text of ["п", "провод", "нет такого", ""]) {
+      fireEvent.change(search, { target: { value: text } });
+      expect(widths()).toEqual(start);
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Срочные/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Код" }));
+    expect(widths()).toEqual(start);
+    rerender(table(1)); // the screen draws again with columns declared in its body
+    expect(widths()).toEqual(start);
+    expect(count()).toBe(1);
+  });
+
+  it("the rows of the next pages count: a longer text there widens the column from the start", () => {
+    layout(2500, 900, { name: 104 }); // the shown row: 11 letters × 7 + 27
+    const { container } = render(<DataTable rows={[lines[1], lines[0]]} columns={growing} rowKey={(line) => line.id} pageSize={1} />);
+    expect(Number.parseFloat(nameHead(container).style.width)).toBeGreaterThan(lines[0].name.length * 7);
+  });
+
+  it("a table wider than its box is not measured at all", () => {
+    const count = passes();
+    layout(1056, 1700, { name: 1200 }, { selector: ".table-wrap", by: 1100 });
+    render(<DataTable rows={lines} columns={growing} rowKey={(line) => line.id} />);
+    expect(count()).toBe(0);
+  });
+
   it("lets a grow column take the spare width instead of the filler while there is none to spare", () => {
     const columns = sized.map((column) => (column.key === "name" ? { ...column, grow: true, minWidth: 300 } : column));
     const { container } = render(<DataTable rows={lines} columns={columns} rowKey={(line) => line.id} />);

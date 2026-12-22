@@ -87,7 +87,8 @@ const WINDOW_CLOSE = ".td-x, [data-window-close]";
  *  `dirty` — в окне есть введённое и не сохранённое: Esc, × и щелчок мимо окна (`dismissable`) сначала спрашивают «Закрыть
  *  без сохранения?». × окна — кнопка `.td-x`; другая кнопка, которая бросает введённое («Отмена», «Закрыть»), спрашивает
  *  так же с атрибутом `data-window-close`. Щелчок по ним окно перехватывает, согласие вызывает `close`. Своего вопроса у
- *  экрана тогда быть не должно. Без `dirty` окно закрывается сразу. */
+ *  экрана тогда быть не должно. Без `dirty` окно закрывается сразу. Уход мимо окна — «Назад» браузера, закрытие вкладки,
+ *  размонтирование экраном — `dirty` не ловит: это `useUnsavedGuard` (EditSection.tsx). */
 export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, dirty = false, initialFocus, children }: {
   label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean; dirty?: boolean;
   /** Селектор поля, на которое встаёт фокус при открытии — только с мышью и клавиатурой (`pointer: fine`): на планшете
@@ -186,7 +187,9 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, []);
-  return createPortal(<div ref={overlay} data-page-window="" className="dialog-overlay" onMouseDown={(event) => { if (dismissable && event.target === event.currentTarget) leave(); }}
+  return createPortal(<div ref={overlay} data-page-window="" className="dialog-overlay" onMouseDown={(event) => { if (!dismissable || event.target !== event.currentTarget) return;
+      if (dirty) event.preventDefault(); // щелчок не уводит фокус с «Остаться»
+      leave(); }}
     onClickCapture={dirty ? (event) => {
       // щелчки окна, открытого из этого, тоже приходят сюда (портал) — у него свой ×
       const button = (event.target as Element).closest?.(WINDOW_CLOSE);

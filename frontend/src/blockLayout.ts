@@ -188,11 +188,12 @@ export interface GrowColumn {
 /** The widths of the `grow` columns of an ordinary table on a screen with room to spare: each stops at its longest text
     plus `GROW_MARGIN`, what is left goes to the empty last column. `total` — the table with every column at its longest
     text, `room` — the visible width. null — no spare width: the column takes what remains and wraps, as without a cap, so a
-    cap never makes a table wider than its box. */
+    cap never makes a table wider than its box. A capped table that fills its box exactly keeps its caps (a pixel for
+    rounding): a window as wide as its table (`PageWindow` `table`) stands still. */
 export function growCaps(total: number, room: number, columns: GrowColumn[]): Record<string, number> | null {
   if (!columns.length || room <= 0 || total <= 0) return null;
   const margin = (column: GrowColumn) => (column.dragged ? 0 : GROW_MARGIN);
-  if (Math.ceil(total + columns.reduce((sum, column) => sum + margin(column), 0)) >= room) return null;
+  if (Math.ceil(total + columns.reduce((sum, column) => sum + margin(column), 0)) > room + 1) return null;
   return Object.fromEntries(columns.map((column) => [column.key, Math.ceil(column.natural) + margin(column)]));
 }
 

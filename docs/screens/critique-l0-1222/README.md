@@ -58,3 +58,7 @@
 | `PageWindow dirty` | `useConfirm` | `useConfirm`, `danger` |
 |---|---|---|
 | ![](win-dirty.png) | ![](win-confirm.png) | ![](win-danger.png) |
+
+Окно с таблицей («Отметить напечатанные вне ERP», 1366): ширина окна стоит, «Состояние» рядом с «Надписью».
+
+![](win-marking-outside-1366.png)

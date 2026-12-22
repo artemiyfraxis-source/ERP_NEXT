@@ -1889,7 +1889,12 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table table.grid.wide.dt-measure > thead > tr > th.grow { width: auto !important; }
 /* (числа окна-таблицы — `width: 1%`: в `max-content` процент раздул бы всю таблицу; ширину, заданную экраном, не трогаем) */
 .data-table table.grid.wide.dt-measure > * > tr > .num { width: 1px; }
-.data-table table.grid.wide.dt-measure > tbody > tr:is(.detail, .group-row:not(.dt-group-cells)) { display: none; }
+.data-table table.grid.wide.dt-measure > thead > tr > th.fit { width: 1px !important; }
+.data-table table.grid.wide.dt-measure > tbody > tr.group-row:not(.dt-group-cells) { display: none; }
+/* Раскрытая строка не прячется (внутри может быть своя прокрутка), но ширины таблице не добавляет. */
+.data-table table.grid.wide.dt-measure > tbody > tr.detail > td > .detail-body { position: absolute; width: calc(var(--detail-width, 100%) - 24px); }
+/* Ширина, перетянутая человеком, — и у `grow` ровно она. */
+.data-table table.grid.wide td.dt-w.grow > .cell-wrap { min-width: 0; }
 .data-table .table-footer { font-size: 12px; color: var(--muted-foreground); }
 .calendar-chip.active { color: var(--primary-foreground); background: var(--primary); }
 .column-chooser { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; }
