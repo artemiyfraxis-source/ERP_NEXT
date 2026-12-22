@@ -1660,11 +1660,8 @@ def _label_now(label: dict | None, jobs: dict, now) -> dict | None:
     if error := next((error for status, error in states if status == FAILED), None):
         return failed(error)
     age = as_utc(now) - as_utc(datetime.fromisoformat(label["at"])) if label.get("at") else KEEP_FINISHED
-    gone = any(status is None for status, _ in states) and age < KEEP_FINISHED
-    if any(status == EXPIRED for status, _ in states) or (gone and age >= WAITING_MAX):
-        return failed(_label_text(count, "expired"))
-    if gone:
-        return failed(_label_text(count, "removed"))
+    if any(status == EXPIRED or (status is None and age < KEEP_FINISHED) for status, _ in states):
+        return failed(_label_text(count, "expired" if age >= WAITING_MAX else "removed"))
     if any(status in OPEN_STATUSES for status, _ in states):
         return label if label["status"] == "waiting" else {**label, "status": "waiting", "message": _label_text(count, "queue")}
     return {**label, "status": "queued", "message": _label_text(count, "printed")}

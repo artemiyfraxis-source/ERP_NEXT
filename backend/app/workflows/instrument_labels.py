@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 
 from app.modules.production.api import production_uow_factory
-from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository
+from app.modules.production.infrastructure import (
+    ProductionInstrumentRow, SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository,
+)
 from app.modules.production.instrument_serials import article_of
 from app.modules.production.instrument_characterization import (
     STEP_TOLERANCE_GHZ, Application, application, characterization, connector_line, impedance_warning, number,
@@ -31,7 +33,7 @@ from app.modules.production.vna_check_infrastructure import VnaCheckRepository
 from app.modules.production.vna_bench import verdict_of
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings
 from app.modules.warehouse.label_jobs import (
-    LabelAgentRow, add_job, drop_waiting, open_instrument_jobs, refresh_waiting, replace_printing,
+    LabelAgentRow, add_job, drop_waiting, open_instrument_jobs, renew_waiting, retire_printing,
 )
 from app.modules.warehouse.labels.layout import label_png
 from app.modules.warehouse.labels.template import instrument_content
@@ -263,27 +265,38 @@ def _open_jobs(session, item_id, now: datetime):
     return open_instrument_jobs(session, ids, now) if ids else ([], [])
 
 
+def _lock_cards(session, ids: list[UUID]) -> None:
+    """Prints of one СИ go one after another: the content is read under the lock, so the last to queue is the newest.
+    One order for every batch; KEY SHARE of the files being added to a card does not conflict."""
+    session.execute(select(ProductionInstrumentRow.id).where(ProductionInstrumentRow.id.in_(ids))
+                    .order_by(ProductionInstrumentRow.id).with_for_update(key_share=True)).all()
+
+
 def withdraw_instrument_labels_in(session, ids: list[UUID], now: datetime) -> None:
-    """The waiting labels of these СИ leave the queue: a newer measurement exists and its own label could not be made,
-    so the old verdict must not come out of the printer later. A label already in the agent's hands stays."""
+    """The labels of these СИ leave the queue: a newer measurement exists and its own label could not be made, so the
+    old verdict must not come out of the printer later. One in the agent's hands is not handed out again."""
+    _lock_cards(session, ids)
     for item_id in ids:
-        drop_waiting(session, [job_id for job_id, _ in _open_jobs(session, item_id, now)[0]], now)
+        waiting, printing = _open_jobs(session, item_id, now)
+        drop_waiting(session, [job_id for job_id, _ in waiting], now)
+        retire_printing(session, [job_id for job_id, _ in printing], now)
 
 
 def _replace_waiting(session, item_id, tspl: bytes, copies: int, online: bool, press: bool, now: datetime):
-    """(jobs kept with the new content, jobs deleted, how many to add, content changed). The queue never holds an
-    outdated label of a СИ: with other content waiting, or with the printer off line, the newest content takes over
-    `copies` waiting jobs and the rest are deleted. On line with the same content waiting, a print is one more label."""
+    """(jobs that keep waiting, jobs deleted, how many to add). The queue never holds an outdated label of a СИ: other
+    content waiting is deleted and `copies` new jobs take its place — a job's bytes never change, so a card's job is its
+    own label. The same content with the printer off line: `copies` jobs wait anew, no more. On line — one more label."""
     waiting, printing = _open_jobs(session, item_id, now)
     if printing:
         if press:
             raise LabelPrinting(PRINTING)
-        replace_printing(session, printing, tspl)
-    changed = any(stored != tspl for _, stored in waiting)
-    if not waiting or (online and not changed):
-        return [], [], copies, False
-    kept = [job_id for job_id, _ in waiting[:copies] if refresh_waiting(session, job_id, tspl, now)]
-    return kept, drop_waiting(session, [job_id for job_id, _ in waiting[copies:]], now), copies - len(kept), changed
+        retire_printing(session, [job_id for job_id, stored in printing if stored != tspl], now)
+    if any(stored != tspl for _, stored in waiting):
+        return [], drop_waiting(session, [job_id for job_id, _ in waiting], now), copies
+    if online or not waiting:
+        return [], [], copies
+    kept = [job_id for job_id, _ in waiting[:copies] if renew_waiting(session, job_id, now)]
+    return kept, drop_waiting(session, [job_id for job_id, _ in waiting[copies:]], now), copies - len(kept)
 
 
 def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now: datetime, today=None, *,
@@ -298,6 +311,7 @@ def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now
     online = agent["online"]
     if not online and not (wait_for_printer and agent["printer"].strip()):
         raise LabelAgentOffline(OFFLINE)
+    _lock_cards(session, payload.ids)
     repository = SqlAlchemyInstrumentRepository(session)
     settings = _settings(session)
     jobs = []
@@ -307,11 +321,11 @@ def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now
         if item is None:
             raise KeyError("СИ не найдено")
         tspl = tspl_job(layout_in(session, _content(item, session, today), settings), settings, 1)
-        kept, removed, missing, changed = _replace_waiting(session, item.id, tspl, copies, online, press, now)
+        kept, removed, missing = _replace_waiting(session, item.id, tspl, copies, online, press, now)
         item_jobs = kept + [add_job(session, tspl=tspl, copies=1, kind="instrument", lot_id=None,
                                     created_by=actor.name, now=now) for _ in range(missing)]
         jobs.extend(item_jobs)
-        if not (missing or removed or changed):
+        if not (missing or removed):
             continue   # the same label keeps waiting: nothing to journal
         audit.add(AuditEvent(
             id=uuid4(), aggregate_id=item.id, event_type=LABEL_EVENT,

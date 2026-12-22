@@ -290,9 +290,62 @@ def test_waiting_label_is_one_per_instrument_and_carries_the_newest_content(prod
     assert first["status"] == "waiting" and len(first["job_ids"]) == 1
     assert queue(sessions, item, late, wait_for_printer=True, press=True) == first   # the same label: nothing new
     assert [len(rows) for rows in jobs_and_audit(sessions)] == [1, 1]
+    content(monkeypatch, b"NEW")   # another label is another job: the first one leaves the queue
+    second = queue(sessions, item, late, wait_for_printer=True)
+    assert second["job_ids"] != first["job_ids"] and bodies(sessions) == [("pending", b"NEW")]
+    assert [event.details.get("removed_job_ids") for event in jobs_and_audit(sessions)[1]].count(first["job_ids"]) == 1
+
+
+def test_waiting_label_taken_by_the_agent_is_not_rewritten(production_api, monkeypatch):
+    """The row says what the agent was given: an outdated label in its hands is retired, never given new bytes."""
+    from app.modules.warehouse.label_jobs import claim, report
+    client, _ = production_api
+    item, sessions = setup(client)
+    warehouse = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)  # noqa: E731
+    content(monkeypatch, b"OLD")
+    first = queue(sessions, item, NOW, wait_for_printer=True)
+    given = claim(warehouse(), printer="TSC", host="Склад", now=NOW)
     content(monkeypatch, b"NEW")
-    assert queue(sessions, item, late, wait_for_printer=True) == first
-    assert bodies(sessions) == [("pending", b"NEW")] and len(jobs_and_audit(sessions)[1]) == 2
+    second = queue(sessions, item, NOW + timedelta(seconds=5), wait_for_printer=True)
+    assert second["job_ids"] != first["job_ids"]
+    assert bodies(sessions) == [("pending", b"NEW"), ("taken", b"OLD")]
+    # The agent is alive: its report is accepted, then the new label prints once.
+    report(warehouse(), given.id, ok=True, error="", now=NOW + timedelta(seconds=6))
+    assert printer(sessions)(NOW + timedelta(minutes=5)) == [b"NEW"]
+    assert bodies(sessions) == [("printed", b"NEW"), ("printed", b"OLD")]
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_an_outdated_label_of_a_dead_agent_is_not_handed_out_again(production_api, monkeypatch, withdrawn):
+    from app.modules.warehouse.label_jobs import LEASE, claim
+    client, _ = production_api
+    item, sessions = setup(client)
+    content(monkeypatch, b"OLD")
+    queue(sessions, item, NOW, wait_for_printer=True)
+    claim(SqlAlchemyWarehouseUnitOfWork(sessions), printer="TSC", host="Склад", now=NOW)   # …and the agent dies
+    content(monkeypatch, b"NEW")
+    soon = NOW + timedelta(seconds=30)
+    if withdrawn:   # the new measurement was not recorded, or its label not drawn
+        with sessions.begin() as session:
+            instrument_labels.withdraw_instrument_labels_in(session, [UUID(item["id"])], soon)
+    else:
+        queue(sessions, item, soon, wait_for_printer=True)
+    assert ("taken", b"OLD") in bodies(sessions)
+    assert printer(sessions)(NOW + LEASE + timedelta(seconds=1)) == ([] if withdrawn else [b"NEW"])
+    assert bodies(sessions) == ([] if withdrawn else [("printed", b"NEW")])
+
+
+def test_registry_print_replaces_every_outdated_waiting_label(production_api, monkeypatch):
+    client, _ = production_api
+    item, sessions = setup(client)
+    content(monkeypatch, b"OLD")
+    assert client.post(f"{BASE}/{item['id']}/label", json={"copies": 3}).status_code == 200
+    content(monkeypatch, b"NEW")
+    response = client.post(f"{BASE}/{item['id']}/label", json={"copies": 2})
+    assert response.status_code == 200, response.text
+    jobs, _ = jobs_and_audit(sessions)
+    assert [job.tspl for job in jobs] == [b"NEW"] * 2
+    assert {str(job.id) for job in jobs} == set(response.json()["job_ids"])
 
 
 @pytest.mark.parametrize("returned", [False, True])
@@ -302,19 +355,16 @@ def test_a_label_queued_just_before_the_agent_died_never_prints_after_a_newer_on
     item, sessions = setup(client)
     content(monkeypatch, b"PASS")
     queue(sessions, item, NOW + timedelta(seconds=60), wait_for_printer=True)
-    queue(sessions, item, NOW + timedelta(seconds=70), wait_for_printer=True, press=True)   # two quick presses: two labels
-    assert bodies(sessions) == [("pending", b"PASS")] * 2
     content(monkeypatch, b"FAIL")
     queue(sessions, item, NOW + timedelta(seconds=110), wait_for_printer=True)
     assert bodies(sessions) == [("pending", b"FAIL")]
-    events = jobs_and_audit(sessions)[1]
-    assert sum(len(event.details.get("removed_job_ids", [])) for event in events) == 1
     later = NOW + timedelta(minutes=10)
     if returned:
         with sessions.begin() as session:
             session.get(LabelAgentRow, 1).last_seen = later
     queue(sessions, item, later, wait_for_printer=True, press=True)
-    assert set(printer(sessions)(later)) == {b"FAIL"}
+    # On line the press is one more copy of the same label; off line the waiting one is enough.
+    assert printer(sessions)(later) == [b"FAIL"] * (2 if returned else 1)
 
 
 def test_a_press_while_the_label_prints_is_refused_and_an_expired_lease_waits_again(production_api, monkeypatch):
@@ -328,14 +378,10 @@ def test_a_press_while_the_label_prints_is_refused_and_an_expired_lease_waits_ag
     with pytest.raises(instrument_labels.LabelPrinting, match="уже печатается — подождите минуту"):
         queue(sessions, item, soon, wait_for_printer=True, press=True)
     assert bodies(sessions) == [("taken", b"PASS")]
-    # A new measurement is not a press: its label is queued, and the taken job, if handed out again, is not the old one.
-    content(monkeypatch, b"FAIL")
-    queue(sessions, item, soon, wait_for_printer=True)
-    assert bodies(sessions) == [("pending", b"FAIL"), ("taken", b"FAIL")]
-    late = NOW + timedelta(minutes=5)   # the lease is over: both wait, one is enough
+    late = NOW + timedelta(minutes=5)   # the lease is over: the label waits again, one is enough
     queue(sessions, item, late, wait_for_printer=True, press=True)
-    assert bodies(sessions) == [("pending", b"FAIL")]
-    assert printer(sessions)(late) == [b"FAIL"]
+    assert len(bodies(sessions)) == 1
+    assert printer(sessions)(late) == [b"PASS"]
 
 
 def test_an_instrument_label_older_than_twelve_hours_never_prints(production_api, monkeypatch):
@@ -363,7 +409,7 @@ def test_a_new_print_of_a_waiting_label_starts_its_term_anew(production_api, mon
     assert printer(sessions)(NOW + timedelta(hours=20)) == [b"PASS"]
 
 
-def test_withdrawn_labels_leave_the_queue_except_one_being_printed(production_api, monkeypatch):
+def test_withdrawn_labels_leave_the_queue_and_the_one_being_printed_may_finish(production_api, monkeypatch):
     client, _ = production_api
     item, sessions = setup(client)
     content(monkeypatch, b"PASS")

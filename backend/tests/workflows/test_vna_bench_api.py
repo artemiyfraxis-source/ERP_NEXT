@@ -695,6 +695,25 @@ def test_a_label_waiting_over_twelve_hours_says_it_is_outdated(env):
     assert (item["label_status"], item["label_message"]) == outdated
 
 
+def test_the_card_of_a_replaced_label_never_says_printed(env, monkeypatch):
+    """Review #1583: run 1's label waited, run 2 replaced it — printing run 2's label is not run 1's «напечатана»."""
+    import app.workflows.instrument_labels as labels
+    label_agent(env, online=False)
+    view = calibrate(env)
+    monkeypatch.setattr(labels, "tspl_job", lambda *args: b"PASS")
+    measure(env, view)
+    env["stub"].drive()
+    monkeypatch.setattr(labels, "tspl_job", lambda *args: b"FAIL")
+    measure(env, state(env))
+    env["stub"].drive()
+    assert len(label_jobs(env)) == 1
+    finish_label_jobs(env, "printed")
+    first, second = state(env)["session"]["items"]
+    assert (second["label_status"], second["label_message"]) == ("queued", "Этикетка напечатана")
+    assert first["label_status"] == "failed"
+    assert first["label_message"] == "Этикетка не напечатана: снята с очереди — по СИ был новый замер или новая печать"
+
+
 @pytest.mark.parametrize("broken", ["_record_series", "queue_instrument_labels_in"])
 def test_an_earlier_verdict_leaves_the_queue_when_the_new_one_is_not_recorded_or_drawn(env, monkeypatch, broken):
     """Review #1583: ГОДЕН waits for the printer, the СИ is measured again and its record (or label) fails."""

@@ -9,9 +9,8 @@ TSPL status machine, held by CHECK constraints and the conditional UPDATEs below
     pending ──claim──▶ taken ──result ok──▶ printed
                          │  └──result not ok──▶ failed
                          └─ lease expired ─▶ claimed again (a duplicate label beats a lost one)
-A job never goes back to pending, except an instrument label whose lease ran out and whose content is replaced
-(`refresh_waiting`). An instrument label nobody took within WAITING_MAX is deleted on claim, never printed: its verdict
-is stale. Finished TSPL jobs older than 30 days are purged on claim.
+A job never goes back to pending, and its bytes never change: the row says what was handed out. An instrument label
+nobody took within WAITING_MAX is deleted on claim, never printed: its verdict is stale. Finished TSPL jobs older than 30 days are purged on claim.
 Godex marking (migration 0190) uses an exact machine/queue, immutable PNG and attempt token;
 spool acceptance is `spooled`, while expiration becomes `unknown` and pauses that printer until the operator resolves
 it in ERP. A late agent receipt is stored on the `unknown` job; re-sending it answers the job's current status.
@@ -220,32 +219,32 @@ def _expired_instrument(now: datetime):
     return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < now - WAITING_MAX)
 
 
-def open_instrument_jobs(session: Session, job_ids, now: datetime) -> tuple[list[tuple[UUID, bytes]], list[UUID]]:
-    """Of these instrument labels: (waiting — id and content, being printed now — id). A job whose lease ran out waits
+def open_instrument_jobs(session: Session, job_ids, now: datetime) -> tuple[list[tuple[UUID, bytes]], list[tuple[UUID, bytes]]]:
+    """Of these instrument labels: (waiting, being printed now), each (id, content). A job whose lease ran out waits
     again. The rows are locked: until the caller commits the agent skips them (`claim`), so none is taken in between."""
     waiting, printing = [], []
     for job_id, tspl, free in session.execute(
             select(LabelJobRow.id, LabelJobRow.tspl, _claimable(now)).where(
                 LabelJobRow.id.in_(list(job_ids)), LabelJobRow.kind == "instrument", LabelJobRow.status.in_(OPEN_STATUSES))
             .order_by(LabelJobRow.created_at, LabelJobRow.id).with_for_update()):
-        if free:
-            waiting.append((job_id, bytes(tspl)))
-        else:
-            printing.append(job_id)
+        (waiting if free else printing).append((job_id, bytes(tspl)))
     return waiting, printing
 
 
-def refresh_waiting(session: Session, job_id: UUID, tspl: bytes, now: datetime) -> bool:
-    """A waiting job gets new content and waits anew from `now`; False — the agent has it meanwhile."""
-    return session.execute(update(LabelJobRow).where(LabelJobRow.id == job_id, _claimable(now)).values(
-        tspl=tspl, created_at=now, status=PENDING, taken_at=None, lease_until=None, claim_token_id=None)
-        .execution_options(synchronize_session=False)).rowcount == 1
+def renew_waiting(session: Session, job_id: UUID, now: datetime) -> bool:
+    """The term of a waiting job starts anew from `now`; False — the agent has it meanwhile."""
+    return session.execute(update(LabelJobRow).where(LabelJobRow.id == job_id, _claimable(now)).values(created_at=now)
+                           .execution_options(synchronize_session=False)).rowcount == 1
 
 
-def replace_printing(session: Session, job_ids: list[UUID], tspl: bytes) -> None:
-    """Jobs in the agent's hands: if it dies before the result, the next claim hands out the new content."""
-    session.execute(update(LabelJobRow).where(LabelJobRow.id.in_(job_ids), LabelJobRow.status == TAKEN)
-                    .values(tspl=tspl).execution_options(synchronize_session=False))
+def retire_printing(session: Session, job_ids: list[UUID], now: datetime) -> None:
+    """Outdated labels in the agent's hands: the agent may still report them printed, but once the lease lapses the
+    next claim deletes them as past WAITING_MAX instead of handing them out again."""
+    if job_ids:
+        session.execute(update(LabelJobRow).where(LabelJobRow.id.in_(job_ids), LabelJobRow.kind == "instrument",
+                                                  LabelJobRow.status == TAKEN)
+                        .values(created_at=now - WAITING_MAX - timedelta(seconds=1))
+                        .execution_options(synchronize_session=False))
 
 
 def drop_waiting(session: Session, job_ids: list[UUID], now: datetime) -> list[UUID]:

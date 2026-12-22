@@ -154,8 +154,8 @@ def _label_report(session: Session, current: dict[UUID, str], report: RenumberRe
     job_ids = {UUID(job) for event in events for job in (event.details or {}).get("job_ids", [])}
     jobs = dict(session.execute(select(LABEL_JOBS.c.id, LABEL_JOBS.c.status)
                                 .where(LABEL_JOBS.c.id.in_(list(job_ids)))).all()) if job_ids else {}
-    # Ждущую этикетку новая печать обновляет на месте: задание стоит в двух событиях, печатается с номером последнего.
-    # Снятые при этом с очереди (`removed_job_ids`) не печатались вовсе.
+    # Ждущее задание может стоять в двух событиях (печать при молчащем принтере оставляет его в очереди) — считается раз,
+    # по последнему. Снятые с очереди (`removed_job_ids`) не печатались вовсе.
     latest = {(event.aggregate_id, job): event for event in events for job in (event.details or {}).get("job_ids", [])}
     removed = {job for event in events for job in (event.details or {}).get("removed_job_ids", [])}
     labels: dict[UUID, list[LabelJob]] = {}
