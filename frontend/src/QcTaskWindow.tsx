@@ -230,7 +230,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
           .filter(Boolean).join(" · ")}</p>
         {otkMode?.escalated && <div className="warning-inline" role="alert">
-          Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason}` : ""}</div>}
+          Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason.replace(/^Сплошной контроль: /, "")}` : ""}</div>}
         {(card.can_accept_batch || batchPassport?.available) && <div className="qc-task-batches qc-otk-actions">
           {card.can_accept_batch && canQuality && <button type="button" className="primary small" disabled={accepting} onClick={() => void acceptBatch()}>
             {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки · ${acceptCount} шт` : `Принять по выборке · ${acceptCount} шт`}</button>}
@@ -259,7 +259,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 {item.factory_number && <small className="muted">позиция {item.position}</small>}
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
                 {item.auto_accept_note && <small className="tone-warn" title={item.auto_accept_note}>автоприёмки нет — примите вручную</small>}
-                {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
+                {otkMode && !otkMode.escalated && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
                 {item.vswr_gap && item.state !== "accepted" ? <span className="tone-warn">{item.vswr_gap}</span> : null}
                 <span className="tabular">{item.vswr_gap && item.state !== "accepted" ? "" : item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>

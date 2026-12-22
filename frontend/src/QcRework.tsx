@@ -196,7 +196,7 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td><PieceCell value={counts.scrapped + counts.use_as_is} tone="tone-danger">
               {can.scrap && <button type="button" className="secondary small" aria-haspopup="dialog" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать остаток…</button>}
             </PieceCell></td>
-            <td className="decision"><span className="in">{row.decision?.disposition}
+            <td className="decision"><span className="in"><span className="w">{row.decision?.disposition}</span>
               {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
           </tr>;
         }) : <tr className="qcb-empty"><td colSpan={width}><b>Доработки по браку коробок нет</b>

@@ -154,6 +154,7 @@
 .qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
 .qcr-cell .qcr-n { flex: none; min-width: 40px; white-space: nowrap; }
 .qcr-cell button { flex: none; white-space: nowrap; }
+.qcb-rework td.decision .w { min-width: 66px; }
 .qcb-rework tr.quiet > td { color: var(--muted-foreground); }
 .qcb-rework .qcr-elsewhere { font-size: 12px; }
 @media (max-width: 640px) { .qcb-rework th:first-child, .qcb-rework td:first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
@@ -204,9 +205,11 @@
 /* Ноутбук и планшет: таблица «Доработка» помещается целиком, вместе с «Исправить…», — подпись кнопки в две строки. */
 @media (max-width: 1700px) {
   .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
-  .qcb-rework .qcr-cell { gap: 8px; }
+  /* Счёт со своим действием отступает от числа слева: «3» и «2 шт» рядом читались как «32 шт». */
+  .qcb-rework td:has(> .qcr-cell), .qcb-rework th:not(.num):nth-last-child(2), .qcb-rework th.num + th:not(.num), .qcb-rework th.num + th + th:not(.num):not(:last-child) { padding-left: 14px !important; }
+  .qcb-rework .qcr-cell { gap: 4px; }
   .qcb-rework .qcr-cell .qcr-n { min-width: 32px; }
-  .qcb-rework .qcr-cell button { width: min-content; min-width: 72px; margin: 2px 0; padding: 1px 8px; line-height: 16px; white-space: normal; }
+  .qcb-rework .qcr-cell button { width: min-content; min-width: 68px; margin: 2px 0; padding: 1px 6px; line-height: 16px; white-space: normal; }
 }
 @media (max-width: 1100px) {
   .qcb-rework .qcr-cell, .qcb-rework td.decision .in { gap: 4px; }
@@ -521,9 +524,15 @@
 /* Коробки после доработки у КБ по изделиям — над таблицей изделий, той же таблицей коробок. */
 .qcwp-after { flex: none; max-height: 40%; overflow: auto; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
 /* Изделия брака коробки: состояние — словами сервера («ждёт ОТК в коробке …»), длиннее обычной плашки. */
-.page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 480px minmax(0, 1fr); }
-.page-window .qcwp .qcwp-rework .qcp-serials col.c-state { width: 244px; }
-.qcwp-rework .qcp-serials td .qcb-tag { white-space: normal; border-radius: 8px; }
+.page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 400px minmax(0, 1fr); }
+.page-window .qcwp .qcwp-rework .qcp-table.qcwp-table .qcp-serials col.c-serial { width: 92px; }
+.page-window .qcwp .qcwp-rework .qcp-table.qcwp-table .qcp-serials col.c-state { width: auto; }
+.page-window .qcwp .qcwp-rework .qcp-serials td { padding-top: 4px; padding-bottom: 4px; }
+.qcwp-rework .qcp-serials td .qcb-tag { max-width: 100%; white-space: normal; border-radius: 8px; }
+.page-window .qcwp .qcwp-after col.c-box { width: auto; }
+.page-window .qcwp .qcwp-after col.c-qty { width: 44px; }
+.page-window .qcwp .qcwp-after col.c-time { width: 100px; }
+.qcwp-kb .c.full { display: block; color: var(--tone-warn); }
 .qcwp-gap { display: block; margin-top: 2px; font-size: 12px; white-space: normal; color: var(--tone-warn); }
 .qcwp-after h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; background: var(--warn-soft); }
 .qcwp-after tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
@@ -581,11 +590,10 @@
 .qcw-embedded .qcw-points th:last-child, .qcw-embedded .qcw-points td:last-child { width: 96px; }
 
 @media (min-width: 1920px) {
-  .page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 680px minmax(0, 1fr); }
+  .page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 640px minmax(0, 1fr); }
 }
 @media (max-width: 1180px) {
   .page-window .qcwp .qcwp-split.qcwp-rework { grid-template-columns: 340px minmax(0, 1fr); }
-  .page-window .qcwp .qcwp-rework .qcp-serials col.c-state { width: 148px; }
   .qcwp-grid { grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto minmax(0, 1fr); }
   .qcwp-kbs { grid-column: 1 / -1; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .qcwp-kb { flex: 0 0 auto; width: 240px; }
@@ -595,8 +603,8 @@
 }
 /* Телефон: таблица КБ и выбранное — друг под другом (рядом правая часть 420 px не оставляла таблице места). */
 @media (max-width: 760px) {
-  .page-window .qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, max-content); overflow: auto; }
-  .page-window .qcwp .qcwp-split { grid-template-columns: minmax(0, 1fr); }
+  .page-window .panel.qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, max-content); overflow: auto; }
+  .page-window .qcwp .qcwp-split, .page-window .qcwp .qcwp-split.qcwp-rework { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, max-content); }
   .qcwp-list .qcwp-table { flex: none; max-height: 45dvh; }
   .qcwp-after { max-height: none; }
   .qcwp-pane { overflow: visible; border-left: 0; border-top: 1px solid var(--border); }

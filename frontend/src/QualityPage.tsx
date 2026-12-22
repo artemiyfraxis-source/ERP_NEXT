@@ -515,7 +515,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         </div>
         {plan?.missing_instruments.length ? <p className="warning-inline qcw-missing">Нет действующего СИ в реестре: {plan.missing_instruments.map((item) => `${item.tool.toLocaleLowerCase("ru")} (${item.purpose.toLocaleLowerCase("ru")})`).join(", ")}.</p> : null}
         {plan?.vswr && <div className="qc-vswr-status">
-          <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
+          <span><b>Замеры КСВН по заданию:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
             {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.factory_number || `изделия № ${unit.position}`}`}
               onClick={() => void passport(unit.position)}>{unit.factory_number || `№ ${unit.position}`}</button>)}

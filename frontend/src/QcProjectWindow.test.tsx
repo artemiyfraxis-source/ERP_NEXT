@@ -423,8 +423,8 @@ it("shows the rework box of a КБ accepted by items and leaves its pieces out o
   show(props);
   const boxes = await screen.findByRole("table", { name: "Коробки КБ4" });
   expect(within(boxes).getAllByRole("row")).toHaveLength(2);   // только коробка после доработки, не обычная
-  expect(within(boxes).getByRole("row", { name: /831К·КБ4·R/ })).toHaveTextContent("ждёт ОТК");
-  expect(within(boxes).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано"]);
+  expect(screen.getByRole("heading", { name: /Сдано после доработки — ждёт ОТК/ })).toBeInTheDocument();
+  expect(within(boxes).getAllByRole("columnheader").map((node) => node.textContent)).toEqual(["Коробка", "Шт", "Сдано"]);
   expect(await table()).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Принять партию · 3 шт" })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3"));
@@ -442,8 +442,8 @@ it("offers no «Принять партию» when everything that waits lies in
   expect(screen.queryByRole("button", { name: /Принять партию/ })).toBeNull();
 });
 
-// Изделия брака коробки (T2): где штука — словами сервера; сданная после доработки открывает свою коробку, а не изделие.
-it("says where the pieces of a box reject are in the server's words and opens the rework box from its piece", async () => {
+// Изделия брака коробки (T2): где штука — словами сервера; сданную после доработки меряют из её строки, а решают коробкой.
+it("says where the pieces of a box reject are in the server's words and opens the piece from its row, the box from its own", async () => {
   vi.mocked(qualityApi.task).mockResolvedValue(card([
     row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T09:00:00+03:00" }),
     row(2, "rework", { state_name: "На доработке — сдать коробкой", in_qc: false, can_measure: false }),
@@ -462,7 +462,10 @@ it("says where the pieces of a box reject are in the server's words and opens th
   expect(within(rowOf(3)).getByText("нужен новый замер после доработки")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: /Сдано после доработки/ })).toHaveTextContent("контроль сплошной — замер каждой штуки");
   await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s4"));   // первое — то, что решают по изделию
+  // Строка изделия открывает изделие (там «Измерить КСВН на ВАЦ»), коробка — своей строкой выше: как и по скану.
   fireEvent.click(rowOf(3));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s3");
+  fireEvent.click(screen.getByRole("row", { name: /831К·КБ4·R 1/ }));
   expect(screen.getByText("приёмка box:r")).toBeInTheDocument();
   fireEvent.click(rowOf(2));
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
