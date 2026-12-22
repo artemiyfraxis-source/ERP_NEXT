@@ -266,7 +266,7 @@ it("opens the pieces of a reject by a row click with the shop's word for each st
     piece(9, "rejected_again"), piece(12, "rework"), piece(14, "conceded"), piece(15, "scrapped"), piece(16, "rechecking")])], {});
   tab([row()]);
   fireEvent.click(screen.getByRole("row", { name: "Брак Б-0047" }));
-  const dialog = await screen.findByRole("dialog", { name: "Брак Б-0047 — изделия" });
+  const dialog = await screen.findByRole("dialog", { name: "Изделия брака Б-0047" });
   const table = await within(dialog).findByRole("table", { name: "Изделия брака" });
   expect(within(table).getAllByRole("row").slice(1).map((tr) => within(tr).getAllByRole("cell")[1].textContent)).toEqual([
     "Принято после доработки", "Снова брак", "На доработке", "Допущено по акту", "Списано", "Сдано после доработки — ждёт ОТК"]);
@@ -311,4 +311,85 @@ it("says where the decision lives for a КБ ОТК accepts by items and offers 
   const rowNode = screen.getByRole("row", { name: "Брак Б-0047" });
   expect(within(rowNode).queryAllByRole("button")).toEqual([]);
   expect(within(rowNode).getByText("решение по изделию — в карточке изделия")).toBeInTheDocument();
+});
+
+// Таблица «решение × состояние штуки → команды» (docs/architecture/production.md, шаг T2): строка доски предлагает ровно
+// те команды, которые сервер примет в этом состоянии. Кнопки строки — из отрисованной строки, не из функции.
+it("offers on each row exactly the commands the decision × piece-state table allows", () => {
+  const decided = (disposition: "Доработка" | "Списание" | "Использовать как есть") =>
+    ({ id: "d", disposition, decided_by: "Мастер", decided_at: hoursAgo(5), act_reference: "А-1" });
+  const inspectedR = [{ id: "bR", number: "1", code: "R-1", version: 1, inspected: true }];
+  const waitingR = [{ id: "bR", number: "1", code: "R-1", version: 1, inspected: false }];
+  const cases: Array<[string, Partial<QcRejectionRow>, string[], string[]]> = [
+    ["Доработка: все на доработке", { decision: decided("Доработка"), pieces: { ...ZERO, rework: 2 }, rework_boxes: [] },
+      ["Сдать…", "Списать…", "Исправить…"], ["Списание", "Использовать как есть"]],
+    ["Доработка: одна на доработке, одна в R", { decision: decided("Доработка"), pieces: { ...ZERO, rework: 1, rechecking: 1 }, rework_boxes: waitingR },
+      ["Сдать…", "Списать…", "Отменить…", "Исправить…"], ["Списание"]],
+    ["Доработка: обе в R", { decision: decided("Доработка"), pieces: { ...ZERO, rechecking: 2 }, rework_boxes: waitingR },
+      ["Отменить…"], []],
+    ["Доработка: принята и снова брак", { decision: decided("Доработка"), pieces: { ...ZERO, accepted: 1, rejected_again: 1 }, rework_boxes: inspectedR },
+      [], []],
+    ["Списание: все списаны", { decision: decided("Списание"), pieces: { ...ZERO, scrapped: 2 }, rework_boxes: [] },
+      ["Исправить…"], ["Доработка", "Использовать как есть"]],
+    ["Списание: одна в R после исправления", { decision: decided("Списание"), pieces: { ...ZERO, scrapped: 1, rechecking: 1 }, rework_boxes: waitingR },
+      [], []],
+    ["как есть шага T2: допущено коробкой", { decision: decided("Использовать как есть"), pieces: { ...ZERO, conceded: 2 }, rework_boxes: [] },
+      [], []],
+    ["как есть до шага T2", { decision: decided("Использовать как есть"), pieces: { ...ZERO, use_as_is: 2 }, rework_boxes: [] },
+      ["Исправить…"], ["Доработка", "Списание"]],
+    ["КБ по изделиям", { decision: decided("Доработка"), pieces: { ...ZERO, rework: 1, rechecking: 1 }, rework_boxes: waitingR, by_items: true },
+      [], []],
+  ];
+  for (const [title, extra, buttons, directions] of cases) {
+    const value = row({ ...extra, id: title, defect_number: title });
+    const { unmount } = render(<QcReworkTab rejections={[value]} projects={[project()]} error="" canHandIn canDecide onChanged={vi.fn()} />);
+    const shown = screen.queryByRole("row", { name: `Брак ${title}` });
+    expect({ title, buttons: shown ? within(shown).queryAllByRole("button").map((node) => node.textContent) : [] }).toEqual({ title, buttons });
+    expect({ title, directions: replaceOptions(entryOf(value)).filter((option) => !option.refusal).map((option) => option.disposition) })
+      .toEqual({ title, directions });
+    unmount();
+  }
+});
+
+it("closes every window by «×» and reads the pieces only for the windows that list them", async () => {
+  const calls = serve([pieces([piece(17, "rework"), piece(23, "rechecking", { rework_box: { id: "bR", code: "831К.КБ4-03", version: 1 } })])], {});
+  tab([row()]);
+  for (const [button, reads] of [["Исправить…", 0], ["Сдать…", 1], ["Списать…", 2], ["Отменить…", 3]] as const) {
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    const dialog = await screen.findByRole("dialog");
+    expect(calls.filter((call) => call.path.endsWith("/pieces"))).toHaveLength(reads);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+});
+
+// Технический руководитель: «Планирование» на правку есть, «Задания» нет — номера он не прочитает, а списать вправе.
+it("still writes off the rest when the numbers are not readable: the count comes from the board row", async () => {
+  const calls: Call[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    calls.push({ path, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    return path.endsWith("/pieces") ? json({ detail: "Раздел «Задания» вам не открыт." }, 403) : json({ inspection_id: "r47", scrapped: 2 });
+  });
+  tab([row({ pieces: { ...ZERO, rework: 2 } })], { canHandIn: false });
+  fireEvent.click(screen.getByRole("button", { name: "Списать…" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByText("Раздел «Задания» вам не открыт.")).toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Почему списывается"), { target: { value: "Не чинится" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Списать 2 шт" }));
+  await waitFor(() => expect(posts(calls).map((call) => call.body)).toEqual([{ pieces: 2, reason: "Не чинится" }]));
+});
+
+it("takes the box decision away on «Брак — решение» for a КБ accepted by items", async () => {
+  const undecided = (id: string, number: string, by_items: boolean) => row({ id, defect_number: number, by_items, decision: null, pieces: { ...ZERO, pending: 1 } });
+  serve([], { "/api/production/qc/rejections": () => json({ rejections: [undecided("r60", "Б-0060", true), undecided("r61", "Б-0061", false)] }) });
+  const group = (id: string, number: string): QcBoard["groups"][number] => ({ key: `inspection:${id}`, column: "rejected", kind: "box_reject", task: null, control: "",
+    handed_at: null, items: [], vswr: null, rejection: { id, defect_number: number, rejected: 1, character: "Обрыв", description: "", box: "К-1" } });
+  const board: QcBoard = { groups: [group("r60", "Б-0060"), group("r61", "Б-0061")], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [] };
+  render(<QcBoardView board={board} canQuality canDecide onOpenTask={vi.fn()} onOpenProject={vi.fn()} onDecide={vi.fn()} />);
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  const items = screen.getByRole("row", { name: "Брак Б-0060" });
+  expect(await within(items).findByText("решение по изделию — в карточке изделия")).toBeInTheDocument();
+  expect(within(items).queryByRole("button")).toBeNull();
+  expect(within(screen.getByRole("row", { name: "Брак Б-0061" })).getByRole("button", { name: "Решение…" })).toBeInTheDocument();
 });

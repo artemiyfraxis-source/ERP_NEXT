@@ -281,6 +281,9 @@ export interface QcRejectionPieces {
   decision: QcRejectionDecision | null; version: string; counts: QcRejectionPieceCounts; pieces: QcRejectionPiece[];
 }
 
+/** Брак коробки в «Моих заданиях» (`GET /qc/rework`, шаг T2): его штуки сдают номерами в коробку, не по одной. */
+export interface QcBoxRework { inspection_id: string; defect_number: string | null; reason: string; version: string; items: Array<{ serial_id: string; short: string; number: string }> }
+
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const qualityApi = {
@@ -316,7 +319,7 @@ export const qualityApi = {
     api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
       json({ version, disposition, act_reference: actReference })),
   rework: (taskId: string, operationId: string) =>
-    api<{ items: QcReworkItem[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
+    api<{ items: QcReworkItem[]; box_rework?: QcBoxRework[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
   /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
   rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),

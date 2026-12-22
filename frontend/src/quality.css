@@ -161,6 +161,7 @@
 .qcr-picks td { height: 32px; padding: 0 8px; border-top: 1px solid var(--sheet-line); }
 .qcr-picks :is(th, td).num { text-align: right; }
 .qcr-picks :is(th, td).chk { width: 32px; }
+.qcr-picks .qcr-cell { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 2px 0; }
 .qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
 .qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qcr-picks input[type=checkbox] { width: auto; margin: 0; }

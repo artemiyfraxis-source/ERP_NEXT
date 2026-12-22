@@ -12,6 +12,8 @@ import "./qcDecision.css";
    списание: штуки на доработке КБ должны. Каждое действие предлагается тому, кто может, и в том состоянии, которое примет
    сервер; отказ сервера (409/422/403) — его словами в окне, строка обновляется. */
 
+/** КБ по изделиям: где принимают решение вместо действий по коробке. */
+export const BY_ITEMS_NOTE = "решение по изделию — в карточке изделия";
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
 /** Слова цеха для состояний изделия брака коробки — одни и те же в таблице, окнах и итоге. */
@@ -93,7 +95,7 @@ const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание",
  *  «Использовать как есть» — ещё и с кодом дефекта СТО. `refusal` — почему нельзя, словами; "" — можно. */
 export function replaceOptions(entry: ReworkRow): ReplaceOption[] {
   const before = entry.row.decision?.disposition;
-  if (!before) return [];
+  if (!before || entry.row.by_items) return [];
   const counts = entry.counts;
   const all = total(counts);
   const sto = boxUseAsIsRefusal(entry.row.defect_character, entry.row.defect_description);
@@ -151,7 +153,8 @@ export function rowActions(entry: ReworkRow, rights: ReworkRights) {
 const Count = ({ value, tone }: { value: number; tone?: string }) =>
   value ? <b className={`tabular ${tone ?? ""}`}>{value}</b> : <span className="qcb-zero">0</span>;
 
-type Opened = { kind: "handin" | "cancel" | "scrap" | "replace" | "pieces"; id: string };
+export type ReworkWindowKind = "handin" | "cancel" | "scrap" | "replace" | "pieces";
+type Opened = { kind: ReworkWindowKind; id: string };
 
 /** Вкладка «Доработка»: итог, таблица и окна действий. `onChanged` — перечитать доску (и брак коробок вместе с ней). */
 export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide, onChanged }: {
@@ -199,7 +202,7 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td className="num tabular">{row.rejected}</td>
             <td className="num cellact" title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
               <span className="in">
-                {row.by_items && counts.rework > 0 && <span className="muted qcr-elsewhere">решение по изделию — в карточке изделия</span>}
+                {row.by_items && <span className="muted qcr-elsewhere">{BY_ITEMS_NOTE}</span>}
                 {can.handIn && <button type="button" className="primary small" title="Сдать после доработки" onClick={stop(() => open("handin", entry))}>Сдать…</button>}
                 {can.scrap && <button type="button" className="danger small" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать…</button>}
                 <Count value={counts.rework} tone="tone-warn" /></span></td>
@@ -224,24 +227,38 @@ const subject = (entry: ReworkRow, box?: string) => [entry.project, entry.kb, bo
 const label = (entry: ReworkRow) => entry.row.defect_number || "коробки";
 
 /** Изделия брака из `GET …/pieces` — только когда окно открыто; `reload` — после отказа сервера. */
-function usePieces(id: string) {
+function usePieces(id: string, needed: boolean) {
   const [data, setData] = useState<QcRejectionPieces | null>(null);
   const [loadError, setLoadError] = useState("");
   const [n, setN] = useState(0);
   useEffect(() => {
+    if (!needed) return;
     let live = true;
     setLoadError("");
     qualityApi.rejectionPieces(id).then((value) => { if (live) setData(value); })
       .catch((reason) => { if (live) setLoadError(reason instanceof Error ? reason.message : "Изделия брака не загрузились"); });
     return () => { live = false; };
-  }, [id, n]);
+  }, [id, n, needed]);
   return { data, loadError, reload: () => setN((value) => value + 1) };
 }
 
-function ReworkWindow({ kind, entry, close, finish, refreshed }: {
-  kind: Opened["kind"]; entry: ReworkRow; close: () => void; finish: (message: string) => void; refreshed: () => void | Promise<void>;
+/** Строка брака из чтения изделий — для «Моих заданий»: списка браков монтажнику не дают, а `…/pieces` читается правом
+ *  «Задания». Штуки считаются по самим изделиям; проверенная ОТК коробка изделий «ждёт ОТК» не держит. */
+export function reworkRowOfPieces(data: QcRejectionPieces, reason = ""): ReworkRow {
+  const counts = Object.fromEntries(STATES.map((state) => [state, data.pieces.filter((piece) => piece.state === state).length])) as PieceCounts;
+  const row: QcRejectionRow = {
+    id: data.inspection_id, box_id: "", box_number: null, box_code: data.box, item: data.task.item, inspected_at: "", rejected: data.rejected,
+    defect_number: data.defect_number, defect_character: "", defect_description: reason, status: "", version: data.version, pieces: counts,
+    decision: data.decision, task_id: data.task.id, project: data.task.project,
+  };
+  return { row, counts, project: data.task.project, kb: kbOf(data.task.item), batch: null, open: counts.rework + counts.rechecking > 0 };
+}
+
+/** Окно действия по браку коробки — одно и то же на доске ОТК и в «Моих заданиях»; внутри другого окна встаёт на его место. */
+export function ReworkWindow({ kind, entry, close, finish, refreshed }: {
+  kind: ReworkWindowKind; entry: ReworkRow; close: () => void; finish: (message: string) => void; refreshed: () => void | Promise<void>;
 }) {
-  const pieces = usePieces(entry.row.id);
+  const pieces = usePieces(entry.row.id, kind !== "replace");   // «Исправить решение» хватает строки доски
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** Команда: успех — итог словами и окно закрыто; отказ — слова сервера здесь же, строка и изделия перечитаны. */
@@ -272,8 +289,10 @@ interface WindowProps {
   run: (action: () => Promise<string>) => Promise<void>;
 }
 
-const Head = ({ title, entry, box }: { title: string; entry: ReworkRow; box?: string }) =>
-  <div className="manual-stock-head"><h2>{title} · <span className="tabular">{label(entry)}</span></h2><span className="qc-window-head">{subject(entry, box)}</span></div>;
+/** Шапка окна: что делаем и по какому браку, проект и коробка, «×» — на планшете Esc нет. */
+const Head = ({ title, entry, box, close, busy }: { title: string; entry: ReworkRow; box?: string; close: () => void; busy: boolean }) =>
+  <div className="manual-stock-head"><h2>{title} · <span className="tabular">{label(entry)}</span></h2><span className="qc-window-head">{subject(entry, box)}</span>
+    <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button></div>;
 
 const Loading = ({ pieces, loadError }: { pieces: QcRejectionPieces | null; loadError: string }) =>
   loadError ? <p className="error-banner" role="alert">{loadError}</p> : !pieces ? <p className="empty">Загрузка…</p> : null;
@@ -306,7 +325,7 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
     else setScanNote(`«${scan.trim()}» — не на доработке по браку ${label(entry)}`);
   }
   const title = "Сдать после доработки";
-  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} initialFocus="input[name=rework-scan]">
+  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} replace initialFocus="input[name=rework-scan]">
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
       event.preventDefault();
       if (!chosen.length || !pieces) return;
@@ -316,7 +335,7 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
           + (result.rest ? `; на доработке осталось ${result.rest} шт` : "");
       });
     }}>
-      <Head title={title} entry={entry} box={pieces?.box} />
+      <Head title={title} entry={entry} box={pieces?.box} close={close} busy={busy} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && <>
@@ -368,9 +387,9 @@ function CancelWindow({ entry, pieces, loadError, busy, error, close, run }: Win
   }
   const shown = [...boxes.values()].filter((box) => box.numbers.length);
   const title = "Отменить сдачу после доработки";
-  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} initialFocus="input[name=cancel-reason]">
+  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} replace initialFocus="input[name=cancel-reason]">
     <section className="panel qc-reject qcr-window">
-      <Head title={title} entry={entry} />
+      <Head title={title} entry={entry} close={close} busy={busy} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && (shown.length ? <>
@@ -394,17 +413,20 @@ function CancelWindow({ entry, pieces, loadError, busy, error, close, run }: Win
 function ScrapWindow({ entry, pieces, loadError, busy, error, close, run }: WindowProps) {
   const [reason, setReason] = useState("");
   const list = (pieces?.pieces ?? []).filter((piece) => piece.state === "rework");
+  // Номера читаются правом «Задания», списывает правка производства: не прочитались — число берём из строки доски, сервер
+  // его сверит (409, если изменилось).
+  const count = pieces ? list.length : loadError ? entry.counts.rework : 0;
   const title = "Списать остаток доработки";
-  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} initialFocus="input[name=scrap-reason]">
+  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} replace initialFocus="input[name=scrap-reason]">
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
       event.preventDefault();
-      if (!list.length || !reason.trim()) return;
+      if (!count || !reason.trim()) return;
       void run(async () => {
-        const result = await qualityApi.scrapReworkRest(entry.row.id, list.length, reason.trim());
+        const result = await qualityApi.scrapReworkRest(entry.row.id, count, reason.trim());
         return `Списано с доработки ${result.scrapped} шт по браку ${label(entry)}`;
       });
     }}>
-      <Head title={title} entry={entry} />
+      <Head title={title} entry={entry} close={close} busy={busy} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && (list.length
@@ -413,7 +435,7 @@ function ScrapWindow({ entry, pieces, loadError, busy, error, close, run }: Wind
       <label>Почему списывается<input name="scrap-reason" autoComplete="off" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
       <div className="form-actions">
         <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary small danger" disabled={busy || !list.length || !reason.trim()}>{busy ? "Списываю…" : `Списать ${list.length} шт`}</button>
+        <button type="submit" className="primary small danger" disabled={busy || !count || !reason.trim()}>{busy ? "Списываю…" : count ? `Списать ${count} шт` : "Списать"}</button>
       </div>
     </form>
   </PageWindow>;
@@ -428,7 +450,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state].toLocaleLowerCase("ru")} ${counts[state]}`);
   const ready = Boolean(choice && act.trim() && !options.find((option) => option.disposition === choice)?.refusal);
   const title = "Исправить решение";
-  return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close}>
+  return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close} replace>
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
       event.preventDefault();
       if (!ready || !choice || !entry.row.version) return;
@@ -438,7 +460,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
         return `Решение по браку ${label(entry)} исправлено: ${choice}` + (result.box ? ` — штуки приняты коробкой ${boxTitle(result.box)}` : "");
       });
     }}>
-      <Head title={title} entry={entry} box={entry.row.box_code || entry.row.box_number || ""} />
+      <Head title={title} entry={entry} box={entry.row.box_code || entry.row.box_number || ""} close={close} busy={busy} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       {decision && <p className="qcr-fact">Сейчас: <b>{decision.disposition}</b>{decision.act_reference && <> · акт <b>{decision.act_reference}</b></>}
         {decision.decided_by && ` · ${decision.decided_by}`}{decision.decided_at && ` · ${formatMoment(decision.decided_at)}`}</p>}
@@ -460,11 +482,10 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   </PageWindow>;
 }
 
-function PiecesWindow({ entry, pieces, loadError, close }: WindowProps) {
-  return <PageWindow label={`Брак ${label(entry)} — изделия`} size="m" close={close} dismissable>
+function PiecesWindow({ entry, pieces, loadError, busy, close }: WindowProps) {
+  return <PageWindow label={`Изделия брака ${label(entry)}`} size="m" close={close} replace dismissable>
     <section className="panel qc-reject qcr-window">
-      <div className="manual-stock-head"><h2>Брак <span className="tabular">{label(entry)}</span> · изделия</h2>
-        <span className="qc-window-head">{[subject(entry, pieces?.box), entry.row.decision?.disposition].filter(Boolean).join(" · ")}</span></div>
+      <Head title="Изделия брака" entry={entry} box={pieces?.box} close={close} busy={busy} />
       <Loading pieces={pieces} loadError={loadError} />
       {pieces && <div className="qcr-picks"><table aria-label="Изделия брака">
         <thead><tr><th>Изделие</th><th>Состояние</th><th>Коробка после доработки</th><th>Когда</th><th>Кто</th></tr></thead>

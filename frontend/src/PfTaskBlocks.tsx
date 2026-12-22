@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PIECE_WORDS, ReworkWindow, reworkRowOfPieces, rowActions, type ReworkRow, type ReworkWindowKind } from "./QcRework";
 import { productionApi, type ProductionBox, type ProductionOperation, type ProjectTechcard } from "./api";
 import { parseDefects } from "./etkOperation";
 import { etkOpRuns } from "./etkRoute";
@@ -43,14 +44,32 @@ export function requirementsOf(card: ProjectTechcard, positions: number[]): Requ
 }
 
 /** Доработка от ОТК (план ОТК v2 §2.4): изделия задания «На доработке» — строкой в карточке финальной операции; после
- *  «Сдать после доработки» изделие снова ждёт ОТК (новая попытка, все проверки заново). Не финальная операция — пусто. */
+ *  «Сдать после доработки» изделие снова ждёт ОТК (новая попытка, все проверки заново). Не финальная операция — пусто.
+ *  Брак коробки (`box_rework`, шаг T3 22.12) — таблицей ниже: строка на Б-номер, сдают номерами в коробку. */
 export function ReworkRows({ taskId, operationId }: { taskId: string; operationId: string }) {
   const [items, setItems] = useState<QcReworkItem[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const load = () => qualityApi.rework(taskId, operationId).then((result) => setItems(result.items)).catch(() => setItems([]));
+  const [boxes, setBoxes] = useState<ReworkRow[]>([]);
+  const [boxError, setBoxError] = useState("");
+  const [opened, setOpened] = useState<{ kind: ReworkWindowKind; entry: ReworkRow } | null>(null);
+  const [handed, setHanded] = useState("");
+  const load = async () => {
+    try {
+      const result = await qualityApi.rework(taskId, operationId);
+      setItems(result.items);
+      // Сколько на доработке и сколько уже ждёт ОТК — из изделий брака (обычно один брак на задание).
+      const rejects = result.box_rework ?? [];
+      const read = await Promise.all(rejects.map((entry) => qualityApi.rejectionPieces(entry.inspection_id).then((data) => reworkRowOfPieces(data, entry.reason))));
+      setBoxes(read.filter((entry) => entry.open));
+      setBoxError("");
+    } catch (reason) {
+      setItems([]);
+      setBoxError(reason instanceof Error ? reason.message : "Доработка от ОТК не загрузилась");
+    }
+  };
   useEffect(() => { void load(); }, [taskId, operationId]);
-  if (!items.length) return null;
+  if (!items.length && !boxes.length && !handed && !boxError) return null;
   async function done(item: QcReworkItem) {
     setBusy(item.serial_id);
     setError("");
@@ -65,6 +84,25 @@ export function ReworkRows({ taskId, operationId }: { taskId: string; operationI
         onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>
     </div>)}
     {error && <small className="pf-hint" role="alert">{error}</small>}
+    {boxError && <small className="tone-danger" role="alert">{boxError}</small>}
+    {handed && <p className="success-banner" role="status">{handed}</p>}
+    {boxes.length > 0 && <div className="qcr-picks"><table aria-label="Доработка брака коробок">
+      <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th><th className="num">{PIECE_WORDS.rework}</th><th className="num">{PIECE_WORDS.rechecking}</th></tr></thead>
+      <tbody>{boxes.map((entry) => {
+        const can = rowActions(entry, { canHandIn: true, canDecide: false });
+        const number = entry.row.defect_number || "—";
+        const open = (kind: ReworkWindowKind) => { setHanded(""); setOpened({ kind, entry }); };
+        return <tr key={entry.row.id} aria-label={`Брак ${number}`}>
+          <td className="tabular"><b>{number}</b></td><td>{entry.project || "—"}</td><td>{entry.kb || "—"}</td>
+          <td className="num"><span className="qcr-cell">{can.handIn && <button type="button" className="primary small" aria-haspopup="dialog" onClick={() => open("handin")}>Сдать после доработки…</button>}
+            <b className="tabular">{entry.counts.rework}</b></span></td>
+          <td className="num"><span className="qcr-cell">{can.cancel && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => open("cancel")}>Отменить сдачу…</button>}
+            <b className="tabular">{entry.counts.rechecking}</b></span></td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
+    {opened && <ReworkWindow kind={opened.kind} entry={boxes.find((entry) => entry.row.id === opened.entry.row.id) ?? opened.entry} close={() => setOpened(null)}
+      finish={(message) => { setOpened(null); setHanded(message); void load(); }} refreshed={load} />}
   </div>;
 }
 

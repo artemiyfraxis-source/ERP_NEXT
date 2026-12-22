@@ -4,7 +4,7 @@ import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { parseServerTime } from "./serverTime";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcRejectionRow, type QcScanItem, type QcVswrProgress } from "./qualityApi";
-import { QcReworkTab, reworkRows } from "./QcRework";
+import { BY_ITEMS_NOTE, QcReworkTab, reworkRows } from "./QcRework";
 
 /** Значок состояния изделия в карточке задания; та же легенда там же. */
 export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; label: string }> = {
@@ -103,12 +103,12 @@ const rowProps = (open: () => void) => ({
 /** Доска ОТК (владелец 07.12.2026): станция скана, затем «Проекты в ОТК» таблицей — по строке на проект; «Брак — решение»;
  *  «Доработка» — брак коробок после решения (шаг T3 22.12: сдать снова, исправить решение, списать остаток); «Принято за
  *  7 дней». Проект открывается карточкой с изделиями по КБ (QcProjectWindow). */
-export function QcBoardView({ board, canQuality, canDecide, canHandIn = canDecide, onChanged, initialShowVswr = false, flow = false, onFlow, itemOpen = false,
+export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, onChanged, initialShowVswr = false, flow = false, onFlow, itemOpen = false,
   onOpenTask, onOpenProject, onDecide }: {
   board: QcBoard;
   canQuality: boolean;
   canDecide: boolean;
-  /** «Сдать после доработки» / «Отменить сдачу»: участник задания («Задания» на правку) или мастер; членство решает сервер. */
+  /** «Сдать после доработки» / «Отменить сдачу»: «Задания» на правку (маршруты требуют её и у мастера); участник ли — решает сервер. */
   canHandIn?: boolean;
   /** Действие на вкладке «Доработка» выполнено или отклонено — перечитать доску. */
   onChanged?: () => void | Promise<void>;
@@ -150,6 +150,8 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = canDecid
       .catch((reason) => { if (live) { setRejections((last) => last ?? []); setRejectionsError(reason instanceof Error ? reason.message : "Брак коробок не загрузился"); } });
     return () => { live = false; };
   }, [board, rejectionsRead]);
+  /** Брак коробки у КБ, которую ОТК принимает по изделиям: решения по коробке сервер не примет. */
+  const byItems = useMemo(() => new Set((rejections ?? []).filter((row) => row.by_items).map((row) => row.id)), [rejections]);
   const reworkCount = useMemo(() => rejections ? reworkRows(rejections, projects).length : 0, [rejections, board]);
 
   const [coax, setCoax] = useState<VswrTaskListItem[] | null>(null);
@@ -268,7 +270,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = canDecid
         <td className="tone-danger">{row.character || "—"}</td>
         <td className="name" title={row.description}>{row.description || "—"}</td>
         <td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>
-        <td className="act">{canDecide && <button type="button" className="primary small" onClick={() => onDecide(row.group, row.item)}>Решение…</button>}</td>
+        <td className="act">{row.group.rejection && byItems.has(row.group.rejection.id) ? <span className="muted">{BY_ITEMS_NOTE}</span> : canDecide && <button type="button" className="primary small" onClick={() => onDecide(row.group, row.item)}>Решение…</button>}</td>
       </tr>) : <tr className="qcb-empty"><td colSpan={11}><b>Брака на решение нет</b></td></tr>}</tbody>
     </table></div>}
 
