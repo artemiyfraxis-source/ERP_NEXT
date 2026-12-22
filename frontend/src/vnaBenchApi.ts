@@ -686,7 +686,7 @@ export const vnaBenchApi = {
   /** Записать окончательный результат в карточку СИ / в замеры КСВН изделия. */
   record: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/record`, { version }),
-  /** «Повторить печать» / «Напечатать ещё раз»: этикетка записанного СИ снова в очередь; ответ — состояние сеанса. */
+  /** «Напечатать этикетку» / «Напечатать ещё раз»: этикетка записанного СИ снова в очередь; ответ — состояние сеанса. */
   printLabel: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/label`, { version }),
   /** Начать проверку: шевеление кабелей, еженедельная (СИ.009), ежемесячная (6650F27). */

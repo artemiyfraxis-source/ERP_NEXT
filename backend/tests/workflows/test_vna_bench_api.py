@@ -595,7 +595,7 @@ def label_jobs(env):
 
 
 def test_final_instrument_verdict_prints_its_new_label_once(env):
-    """Owner 04.12.2026: the label prints by itself after the record — once; «Повторить печать» queues it again."""
+    """Owner 04.12.2026: the label prints by itself after the record — once; «Напечатать ещё раз» queues it again."""
     label_agent(env)
     view = calibrate(env)
     measure(env, view)
