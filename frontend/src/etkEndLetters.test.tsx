@@ -129,12 +129,13 @@ describe("документ с endLetters «АБ»: одна буква во вс
     } finally { thawClock(); }
   });
 
-  it("лист «Полный по СТО»: рисунок и заголовки сторон в числах — «Б», не «В» (шаги здесь — текст карты из шаблона, его пишет сборщик)", () => {
+  it("лист «Полный по СТО»: рисунок и заголовки сторон в числах — «Б», не «В» (шаги и их допуски здесь — текст карты из шаблона, его пишет сборщик)", () => {
     quietFetch();
     window.localStorage.setItem(etkSheetModeKey(viewer.user.id), "full");
     const { container, unmount } = render(<EtkSheet card={card(harness)} principal={viewer} focus={{ position: 3 }} onChange={() => undefined} />);
     const figure = [...container.querySelectorAll(".etk-fig, .etk-st-figure")].flatMap((node) => figureLetters(node.innerHTML));
-    const titles = [...container.querySelectorAll("*")].filter((node) => !node.children.length && /^Сторона [\p{Lu}]$/u.test((node.textContent ?? "").trim()))
+    // Допуск шага («Сторона В: 2–3 мм») — текст карты из шаблона, как и шаги; не проверяется.
+    const titles = [...container.querySelectorAll("*")].filter((node) => !node.children.length && !node.closest(".etk-step-tol") && /^Сторона [\p{Lu}]$/u.test((node.textContent ?? "").trim()))
       .map((node) => (node.textContent ?? "").trim().slice(-1));
     unmount();
     expect([...figure, ...titles].filter((letter) => letter !== "А" && letter !== "Б")).toEqual([]);
