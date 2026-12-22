@@ -8,14 +8,19 @@ import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { EtkOperationStation } from "./EtkOperationStation";
+import { wireMapModel } from "./EtkHarnessE4";
 import { EtkSheet } from "./ProjectEtk";
-import { etkParams } from "./etkDraw";
+import { etkContactSpecs, etkDrawHarness, etkParams, type EtkTopologyData } from "./etkDraw";
 import { etkBothEnds, etkEndLetter, etkEndLettersAB, etkEndSide } from "./etkEndLetter";
+import { etkPfArt } from "./etkPfArt";
 import { etkPrintPages } from "./etkPrint";
+import { etkPfGroups, etkRouteOf, type EtkPfOperation } from "./etkRoute";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkSheetModeKey } from "./etkSheetMode";
 import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkStationNumbers } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
+import { buildTdKitHtml } from "./tdPrintSheets";
+import type { TdPrintModel } from "./tdTypes";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import smaFixture from "./fixtures/coaxSmaRg316Rev1.json";
 import wireFixture from "./fixtures/ds1071OpenEndKb2.json";
@@ -74,6 +79,46 @@ function renders(doc: Row): Record<string, string> {
   return out;
 }
 
+/** Виды, которые кормят вызывающие вне файлов листа (ProjectEtk, etkPrint, etkPfArt, tdPrintSheets): строки
+ *  «Комплектующих», схема жгута и плоская схема Э4, рисунки ПФ, лист в окне задания монтажника, комплект ТД (ЕСТД). */
+function callerRenders(doc: Row): Record<string, string> {
+  const out: Record<string, string> = {};
+  const own = ops(doc);
+  own.forEach((operation, index) => {
+    const arts = [...new Set((operation.components as Row[] | undefined ?? []).map((row) => String(row.art ?? "")))];
+    out[`specs ${index + 1}`] = JSON.stringify(arts.map((art) => etkContactSpecs((operation.fields ?? {}) as Row, art)));
+  });
+  out["harness"] = etkDrawHarness(doc.topology as EtkTopologyData | undefined, {});
+  out["wire map"] = JSON.stringify(wireMapModel(doc.connections, (doc.topology ?? null) as EtkTopologyData | null, {}));
+  etkPfGroups(etkRouteOf(doc), own as unknown as EtkPfOperation[]).forEach((group, index) => {
+    out[`pf art ${index + 1}`] = JSON.stringify(etkPfArt({ group, document: doc, operations: group.ops.map((position) => own[position - 1]).filter(Boolean) }));
+  });
+  quietFetch();
+  own.forEach((_operation, index) => {
+    const { container, unmount } = render(<EtkSheet card={card(doc)} principal={viewer} task taskId="t1" focus={{ position: index + 1 }} onChange={() => undefined} />);
+    out[`sheet task ${index + 1}`] = plain(container.innerHTML);
+    unmount();
+  });
+  out["td kit"] = plain(buildTdKitHtml(tdModel(doc)));
+  return out;
+}
+
+function tdModel(doc: Row): TdPrintModel {
+  const person = (name: string, title = "") => ({ name, title });
+  return {
+    issue: {
+      id: "i1", version: 1, project_card_id: "p", change_no: 0, status: "active", status_label: "действует", etk_revision: 2, current_etk_revision: 2,
+      has_changes: false, sequence_no: 1, org_code: "ФРАК", method_code: "85", litera: "О1",
+      designations: { vtd: "ФРАК.10185.00007", mk: "ФРАК.10185.00007 МК", ke: "ФРАК.10185.00007 КЭ", ok: "ФРАК.10185.00007 ОК", ok_tk: "ФРАК.60102.00007", vm: "ФРАК.10185.00007 ВМ", vo: "ФРАК.10185.00007 ВО" },
+      signatories: { developer: person("Иванов И.И."), checker: person("Петров П.П."), normcontrol: person("Сидоров С.С."), approver: person("Козлов К.К.", "Главный инженер"), agreed_vp: person("", "") },
+      notice_no: "", reason: "", workshop: "Цех электромонтажа", site: "ЦАР",
+      created_at: "2026-10-20T10:00:00", created_by: "x", approved_at: null, annulled_at: null,
+    },
+    card: { ...card(doc), td_ops: {} },
+    sto_sections: {}, changes: [], sto: { designation: "СТО ФРАК-001-2026", revision: "2", title: "Типовые дефекты и критерии приёмки" },
+  } as unknown as TdPrintModel;
+}
+
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Отпечаток каждого вида: все операции вида подряд («station 1», «station 2», …) — одна строка, её sha256 (16 знаков). */
@@ -110,6 +155,9 @@ const MAIN: Record<string, Record<string, string>> = {
   },
 };
 
+/* Те же документы через виды вызывающих (снимок origin/main 01f6db9aa до их правки, тем же способом). */
+const MAIN_CALLERS: Record<string, Record<string, string>> = {};
+
 describe("документ без endLetters — как на main, байт в байт", () => {
   it.each(Object.keys(FIXTURES))("%s: экран, оба режима листа, обе печати и числа", (name) => {
     const shown = renders(FIXTURES[name]);
@@ -119,6 +167,16 @@ describe("документ без endLetters — как на main, байт в �
       writeFileSync(`${dump}/${name}.raw.json`, JSON.stringify(shown, null, 1));
     }
     expect(prints(shown)).toEqual(MAIN[name]);
+  }, 120_000);
+
+  it.each(Object.keys(FIXTURES))("%s: «Комплектующие», схема жгута и Э4, рисунки ПФ, окно задания, комплект ТД", (name) => {
+    const shown = callerRenders(FIXTURES[name]);
+    const dump = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.ETK_LETTERS_DUMP;
+    if (dump) {
+      writeFileSync(`${dump}/${name}.callers.json`, JSON.stringify(prints(shown), null, 1));
+      writeFileSync(`${dump}/${name}.callers.raw.json`, JSON.stringify(shown, null, 1));
+    }
+    expect(prints(shown)).toEqual(MAIN_CALLERS[name]);
   }, 120_000);
 });
 
