@@ -52,7 +52,9 @@ _PROJECT_TASKS_LIMIT = 100_000
 
 @dataclass(frozen=True)
 class TrackEntry:
-    """Одна запись трека. `at` — момент события; None — события ещё нет или его дата не записана (такие идут в конце)."""
+    """Одна запись трека. `at` — момент события; None — события ещё нет или его дата не записана (такие идут в конце).
+    `shown` — время выданного документа, как оно на нём стоит (`issued_local`): показывается вместо момента, порядок — по
+    моменту."""
 
     at: datetime | None
     module: str
@@ -60,12 +62,14 @@ class TrackEntry:
     ref: str
     status: str
     item_index: str = ""
+    shown: datetime | None = None
 
     def payload(self) -> dict[str, Any]:
         return {
             "at": self.at.isoformat() if self.at is not None else None,
             "module": self.module, "kind": self.kind, "ref": self.ref, "status": self.status,
             "item_index": self.item_index,
+            **({"at_local": self.shown.isoformat()} if self.shown is not None else {}),
         }
 
 
@@ -113,7 +117,8 @@ def _project_entries(uow, project: str) -> list[TrackEntry]:
         entries.append(TrackEntry(card.created_at, MODULE_TECHCARDS, "Техкарта изделия", ref, "Черновик", index))
         if card.status is TechcardStatus.ISSUED:
             revision = f" (редакция {card.revision})" if card.revision > 1 else ""
-            entries.append(TrackEntry(card.issued_at, MODULE_TECHCARDS, "Техкарта выдана", ref + revision, "Выдана", index))
+            entries.append(TrackEntry(card.issued_at, MODULE_TECHCARDS, "Техкарта выдана", ref + revision, "Выдана", index,
+                                      card.issued_local))
     return entries
 
 

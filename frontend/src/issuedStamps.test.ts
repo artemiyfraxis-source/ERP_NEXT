@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 import type { ProjectTechcard, TechcardRevision } from "./api";
-import { etkPrintPages } from "./etkPrint";
+import { currentRevisionStamp, etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { formatDate, formatDay, formatMoment } from "./format";
 import { etkRevisionLine } from "./ProjectEtk";
@@ -45,6 +45,19 @@ it("ревизия, выпущенная по прежним часам (UTC+3),
   resetShopClock();
   expect(print(true)).toEqual(before);
   expect(print(false)).not.toEqual(before);      // без штампа — другое время, у ночных и другой день
+});
+
+it("журнал ревизий не открыт сотруднику («Мои задания», окно ПФ): лист, печать и строка ревизии — тем же штампом, что у технолога", () => {
+  const own = { ...card, revision_local: STAMP };
+  const journal = [revision(1), revision(2)];
+  expect(cover([], own)).toContain("ревизия 2 от 01.12.2026 01:30");
+  expect(cover([], own)).not.toMatch(/05\.12\.2026|30\.11\.2026/);
+  expect(etkStationDocumentHtml("Лист", own, {})).toBe(etkStationDocumentHtml("Лист", card, { revisions: journal }));
+  expect(etkRevisionLine(own, [], formatDate)).toBe(etkRevisionLine(card, journal, formatDate));
+  // Журнал есть — берётся он; нет ни журнала, ни штампа (прежний сервер) — обновление карты.
+  expect(currentRevisionStamp({ ...own, revision_local: "2026-01-01T00:00:00" }, journal)).toBe(STAMP);
+  expect(currentRevisionStamp(card, [])).toBe("2026-12-05T10:00:00+01:00");
+  expect(currentRevisionStamp({ ...card, revision_local: null }, [revision(1)])).toBe("2026-12-05T10:00:00+01:00");
 });
 
 it("ответ прежнего сервера — без штампа — печатается по моменту, как раньше; без журнала — по обновлению карты", () => {

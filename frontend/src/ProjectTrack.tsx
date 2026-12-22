@@ -30,7 +30,7 @@ export function trackOrder<T extends { at: string | null }>(entries: T[]): T[] {
 
 const COLUMNS: DataColumn<TrackRow>[] = [
   // Значение — ISO: по нему сортируется и ищется; пустые сортировка всегда ставит вниз.
-  { key: "at", title: "Когда", width: 160, value: (row) => row.at ?? "", render: (row) => trackWhen(row.at) },
+  { key: "at", title: "Когда", width: 160, value: (row) => row.at_local ?? row.at ?? "", render: (row) => trackWhen(row.at_local ?? row.at) },
   { key: "module", title: "Раздел", width: 150, filter: true, value: (row) => row.module },
   { key: "kind", title: "Событие", width: 360, wrap: true, value: (row) => row.kind },
   { key: "ref", title: "Номер", width: 280, wrap: true, value: (row) => row.ref },

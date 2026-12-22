@@ -160,6 +160,19 @@ it("a КБ with a batch passport shows one batch row with number, quantity, fact
   expect(within(row).getByRole("link", { name: "Открыть" })).toBeInTheDocument();
 });
 
+it("an issued batch passport shows the day it was issued with, not the day of the moment", async () => {
+  const batch = (own: object) => ({ task_id: "t2", item: "КБ2", name: "Партия", number: "ПС.591К.3.КБ2.П1", quantity: 5, task_quantity: 5, numbers: "",
+    status: "issued" as const, reason: "", version: 1, issued_at: "2026-12-01T23:30:00+01:00", pdf_url: "", public_url: "", ...own });
+  const batchCard: PassportProjectCard = { ...CARD, kbs: [{ item: "КБ2", name: "Партия", items: [], batches: [
+    batch({ issued_local: "2026-12-02T01:30:00" }), batch({ task_id: "t3", number: "ПС.591К.3.КБ2.П2" })] }] };
+  serve((path) => path.startsWith("/api/production/passports/project") ? json(batchCard) : answer(path));
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const table = await screen.findByRole("table", { name: "Паспорта на партию" });
+  expect(within(table).getByText("ПС.591К.3.КБ2.П1").closest("tr")).toHaveTextContent("02.12.2026");
+  expect(within(table).getByText("ПС.591К.3.КБ2.П2").closest("tr")).toHaveTextContent("01.12.2026");   // прежний сервер — без штампа
+});
+
 // 08.12.2026 (ревью #1260): старый «на границе» (до 04.12.2026) — одна фраза в строке по состоянию серии с сервера
 // (`border_state`): новый замер разрешён — «Нужен новый замер», перемер тоже на границе — «Ждёт решения контролёра»;
 // серверная причина рядом не повторяется.

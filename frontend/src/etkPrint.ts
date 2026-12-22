@@ -210,6 +210,13 @@ export function revisionStamp(revision: { occurred_at: string; issued_local?: st
   return revision?.issued_local || revision?.occurred_at || "";
 }
 
+/** Время текущей ревизии карты: из журнала ревизий; журнал не открыт сотруднику или не загрузился — штамп на самой карте;
+ *  прежний сервер его не отдаёт — обновление карты. Одно правило для листа, печати и окна. */
+export function currentRevisionStamp(card: Pick<ProjectTechcard, "revision" | "revision_local" | "updated_at">,
+  revisions: Array<{ revision: number; occurred_at: string; issued_local?: string | null }>): string {
+  return revisionStamp(revisions.find((item) => item.revision === (card.revision || 1))) || card.revision_local || card.updated_at;
+}
+
 export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision[], sketches: Record<string, string> = {},
   serial?: MarkSerialRange | null, figures?: EtkPrintFigures | null, units?: EtkSetupUnit[] | null,
   /** Коды операций в архиве (`codeKey`): «операция в архиве» в маршруте и на листе операции. */ archived: ReadonlySet<string> = new Set()): PrintPage[] {
@@ -227,8 +234,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
   const harness = linkSvg || physical ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, harnessPinsOf(operations));
   const connections = linkSvg && !physical ? [] : etkDocumentConnectionRows(document);
   const tubes = etkTubePlacementRows(document);
-  // Дата текущей ревизии (как на экране): из журнала, нет записи — обновление карты выданной ЭТК.
-  const revisionDate = card.status === "Выдана" ? formatDateTime(revisionStamp(revisions.find((item) => item.revision === revision)) || card.updated_at) : "";
+  const revisionDate = card.status === "Выдана" ? formatDateTime(currentRevisionStamp(card, revisions)) : "";
   const route = etkRouteOf(card.document);
   const batch = Number(String(object(document.kit).part_quantity ?? "").replace(",", ".")) || 1;
   const cover: PrintPage = {

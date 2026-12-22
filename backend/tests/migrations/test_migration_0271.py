@@ -181,9 +181,10 @@ def _passport(rows: Rows, issued: datetime, basis: str, **values) -> UUID:
 
 
 def _batch(rows: Rows, issued: datetime, **values) -> UUID:
-    return rows.add(MIGRATION.BATCHES, number="ПС.999К.1.КБ1.П1", basis_key="batch:abc", quantity=3,
-                    first_factory_number="FRX.999К.1.КБ1.1", last_factory_number="FRX.999К.1.КБ1.3", file_name="Паспорт.pdf",
-                    pdf=b"%PDF", sha256="a" * 64, issued_at=issued, issued_by="Контролёр", **values)
+    return rows.add(MIGRATION.BATCHES, **{
+        "number": "ПС.999К.1.КБ1.П1", "basis_key": "batch:abc", "quantity": 3, "first_factory_number": "FRX.999К.1.КБ1.1",
+        "last_factory_number": "FRX.999К.1.КБ1.3", "file_name": "Паспорт.pdf", "pdf": b"%PDF", "sha256": "a" * 64,
+        "issued_at": issued, "issued_by": "Контролёр", **values})
 
 
 def test_every_old_document_keeps_the_wall_clock_it_was_issued_with(old, engine):
@@ -233,8 +234,7 @@ def test_every_old_document_keeps_the_wall_clock_it_was_issued_with(old, engine)
             file_name="Паспорт.pdf", pdf=b"%PDF", sha256="b" * 64, issued_at=at(*moment), issued_by="Контролёр", **values)
         passports[row] = (wall(*decided), wall(*moment))
     task = uuid4()
-    old.add("production_qc_reviews", attempt=1, decided_at=at(*NIGHT),
-            serial_id=old.add("production_serials", task_id=task))
+    _judged(old, task, 1, decided_at=at(*NIGHT))
     batches = {_batch(old, at(*issued), task_id=task, version=1): (wall(*NIGHT), wall(*issued)),
                _batch(old, at(*AUTUMN), task_id=uuid4(), version=1): (wall(*AUTUMN), wall(*AUTUMN))}
 
@@ -256,6 +256,62 @@ def test_every_old_document_keeps_the_wall_clock_it_was_issued_with(old, engine)
     _run(engine, MIGRATION.upgrade)
     assert {table: _stamps(engine, table) for table in TARGETS} == expected
     _refuses_updates(engine)
+
+
+def _judged(rows: Rows, task: UUID, number: int, *attempts: dict, **attempt) -> UUID:
+    """Изделие задания с номером FRX.999К.1.КБ1.<number> и его попытки ОТК по порядку (по умолчанию — «Годен»)."""
+    serial = rows.add("production_serials", task_id=task, position=number, factory_number=f"FRX.999К.1.КБ1.{number}")
+    for index, values in enumerate(attempts or (attempt,), 1):
+        rows.add("production_qc_reviews", **{"serial_id": serial, "attempt": index, "state": "accepted", "reason": "",
+                                             "disposition": None, "opened_at": at(2026, 11, 20, 9), **values})
+    return serial
+
+
+def test_a_batch_passport_keeps_the_last_decision_among_the_items_it_carries(old, engine):
+    """Правило листа (`batch_passport_data`): считаются только изделия, вошедшие в паспорт, — отбраковка и доработка,
+    решённые позже последнего «Годен», на листе не стоят."""
+    def day(number, hour=10):
+        return at(2026, 12, number, hour)
+    issued = {}
+
+    def batch(task, quantity, decided, **values):
+        issued[_batch(old, day(10), task_id=task, version=1, quantity=quantity, **values)] = (wall(2026, 12, *decided), wall(2026, 12, 10, 10))
+
+    # Две годны; третье забраковано, четвёртое на доработке, у пятого после «Годен» открыта новая попытка, у шестого она
+    # решена уже после выдачи — всё это позже их и в паспорт не вошло.
+    task = uuid4()
+    _judged(old, task, 1, decided_at=day(1))
+    _judged(old, task, 2, {"state": "rework", "decided_at": day(1, 8)}, {"decided_at": day(2)})
+    _judged(old, task, 3, state="rejected", disposition="Списание", decided_at=day(5))
+    _judged(old, task, 4, state="rework", decided_at=day(6))
+    _judged(old, task, 5, {"decided_at": day(7)}, {"state": "open", "decided_at": None, "opened_at": day(8)})
+    _judged(old, task, 6, {"decided_at": day(7)}, {"decided_at": day(12), "opened_at": day(8)})
+    batch(task, 2, (2, 10), last_factory_number="FRX.999К.1.КБ1.9")
+
+    # «Использовать как есть» — в партии; решённое после выдачи и номер вне паспорта — нет.
+    task = uuid4()
+    _judged(old, task, 1, decided_at=day(1))
+    _judged(old, task, 2, state="rejected", disposition="Использовать как есть", decided_at=day(3))
+    _judged(old, task, 3, {"decided_at": day(2)}, {"decided_at": day(12), "opened_at": day(11)})
+    _judged(old, task, 7, decided_at=day(9))
+    batch(task, 3, (3, 10))
+
+    # «Контроль ОТК» каждое изделие: в паспорте только принятые «партией ОТК» (2 шт.), принятое по одному — своё.
+    task = uuid4()
+    for number, decided in ((1, 1), (2, 2)):
+        _judged(old, task, number, decided_at=day(decided), reason="Принято партией ОТК, отсеяно 1 из 3")
+    _judged(old, task, 3, decided_at=day(8))
+    batch(task, 2, (2, 10))
+
+    # Ни одного принятого по журналу (приняты коробкой, попыток нет) — день выдачи.
+    task = uuid4()
+    _judged(old, task, 1, state="rejected", disposition="Списание", decided_at=day(4))
+    batch(task, 1, (10, 10))
+
+    _run(engine, MIGRATION.upgrade)
+    assert _stamps(engine, MIGRATION.BATCHES) == issued
+    with pytest.raises(DBAPIError, match="Выданный паспорт на партию не меняется"), engine.begin() as connection:
+        connection.execute(text(f"UPDATE {MIGRATION.BATCHES} SET issued_by = 'другой'"))
 
 
 def _refuses_updates(engine) -> None:

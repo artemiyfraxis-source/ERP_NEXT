@@ -94,6 +94,20 @@ describe("ProjectTrack", () => {
     ]);
   });
 
+  it("shows the issued document's own stamp and keeps the row in the order of the moments", async () => {
+    const entry = (at: string, kind: string, own: object = {}) => ({ at, module: "Техкарты", kind, ref: "", status: "", item_index: "", ...own });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ project: "708К.4", entries: [
+      entry("2026-11-30T23:20:00+01:00", "Техкарта изделия"),
+      entry("2026-11-30T23:30:00+01:00", "Техкарта выдана", { at_local: "2026-12-01T01:30:00" }),
+      entry("2026-11-30T23:40:00+01:00", "Карточка проекта"),
+    ] })));
+    render(<ProjectTrack project="708К.4" />);
+    const issued = (await screen.findByText("Техкарта выдана")).closest("tr")!;
+    expect(issued.textContent).toContain("01.12.2026 01:30");
+    const order = screen.getAllByRole("row").map((row) => row.textContent ?? "").filter((text) => /Техкарта|Карточка/.test(text));
+    expect(order.map((text) => /Техкарта изделия|Техкарта выдана|Карточка проекта/.exec(text)?.[0])).toEqual(["Техкарта изделия", "Техкарта выдана", "Карточка проекта"]);
+  });
+
   it("formats the moment: day only for midnight, minutes otherwise, a dash for no date", () => {
     expect(trackWhen(null)).toBe("—");
     expect(trackWhen("2026-10-04T00:00:00")).toBe("04.10.2026");

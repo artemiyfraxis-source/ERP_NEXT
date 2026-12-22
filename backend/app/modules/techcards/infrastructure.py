@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, or_, select
+from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, or_, select, tuple_
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -449,6 +449,17 @@ class SqlAlchemyTechcardRepository:
             )
             for row in rows
         ]
+
+    def revision_stamps(self, cards: Sequence[ProjectTechcard]) -> dict[UUID, datetime]:
+        """Время, с которым выпущена текущая ревизия каждой карты (`issued_local`), — одним запросом, без документов;
+        у черновика (ревизия 0) записи нет."""
+        current = [(card.id, card.revision) for card in cards if card.revision > 0]
+        found: dict[UUID, datetime] = {}
+        for start in range(0, len(current), 400):
+            rows = self.session.execute(select(TechcardRevisionRow.project_card_id, TechcardRevisionRow.issued_local).where(
+                tuple_(TechcardRevisionRow.project_card_id, TechcardRevisionRow.revision).in_(current[start:start + 400])))
+            found.update({card_id: stamp for card_id, stamp in rows})
+        return found
 
     def last_revision(self, card_id: UUID) -> TechcardRevision | None:
         """The latest revision's header — number, reason, who, when, source, diff — without its document (a refusal or

@@ -2,6 +2,7 @@
 получает штамп — стенные часы цеха, — старая, выпущенная по прежнему поясу, сохраняет свой."""
 
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select, update
@@ -69,6 +70,27 @@ def test_an_old_revision_shows_its_own_stamp_and_later_saves_do_not_touch_it(pro
         assert uow.session.scalar(select(ProjectTechcardRow.issued_local)) == old
         stamps = uow.session.scalars(select(TechcardRevisionRow.issued_local).order_by(TechcardRevisionRow.revision)).all()
     assert stamps == [old, datetime(2026, 12, 17, 10, 5)]
+
+
+def test_the_card_carries_the_stamp_of_its_current_revision_without_the_journal(project_techcards_api, clock):  # noqa: F811
+    """Монтажнику журнал ревизий не открыт: дату листа он берёт с самой карты — ту же, что печатает технолог."""
+    client = project_techcards_api
+    card = _issued_api(client)
+    draft = client.post("/api/techcards/projects", json={"project": "P-300", "item_index": "КБ2", "product_name": "Жгут"}).json()
+    read = lambda one: client.get(f"/api/techcards/projects/{one['id']}").json()  # noqa: E731
+    assert card["revision_local"] == read(card)["revision_local"] == STAMP
+    assert draft["revision_local"] is None and read(draft)["revision_local"] is None
+    with app.state.techcards_uow_factory() as uow:
+        uow.session.execute(update(TechcardRevisionRow).values(issued_local=datetime(2026, 12, 16, 2, 30)))
+        uow.commit()
+    assert read(card)["revision_local"] == "2026-12-16T02:30:00"
+    clock(datetime(2026, 12, 17, 9, 5, tzinfo=UTC))
+    saved = _save(client, card, "Отрезать провод по КД").json()
+    assert (saved["revision"], saved["revision_local"], saved["issued_local"]) == (2, "2026-12-17T10:05:00", STAMP)
+    with app.state.techcards_uow_factory() as uow:
+        cards = uow.techcards.for_project("P-300")
+        assert uow.techcards.revision_stamps(cards) == {UUID(card["id"]): datetime(2026, 12, 17, 10, 5)}
+        assert uow.techcards.revision_stamps([]) == {}
 
 
 # --- комплект ТД ------------------------------------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import { etkConnectorName } from "./etkEndpoint";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { withCoreColors } from "./etkCoreColors";
-import { etkDocumentDesignation, operationKeyOf, printKit, revisionStamp } from "./etkPrint";
+import { etkDocumentDesignation, operationKeyOf, printKit, currentRevisionStamp } from "./etkPrint";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinkInfo, etkSolderLayoutNote, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
@@ -195,7 +195,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const kit = printKit(card);
   const number = Math.round(Number(operation.position) || index + 1);
   const revision = card.revision || 1;
-  const date = card.status === "Выдана" ? formatDateTime(revisionStamp((options.revisions ?? []).find((item) => item.revision === revision)) || card.updated_at) : "";
+  const date = card.status === "Выдана" ? formatDateTime(currentRevisionStamp(card, options.revisions ?? [])) : "";
   const batch = str(kit.part_quantity).trim();
   const label = etkOpLabel(operation, operations, obj(document.build_config));
   const time = etkStationTime(operation);

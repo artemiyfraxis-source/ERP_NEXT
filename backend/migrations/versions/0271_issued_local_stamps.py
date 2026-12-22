@@ -11,7 +11,8 @@
 - `production_passport_documents`, `production_batch_passport_documents`: `issued_local` — от `issued_at`; `decided_local` —
   решение ОТК, как оно напечатано на листе; оба NOT NULL. Решение: замер (`measurement_id`); попытка ОТК («review:<id>») —
   последний замер изделия, если изделие мерили до выдачи (лист сборки), иначе время решения; коробка («box:<id>») — её
-  приёмка; выборка партии — день выдачи.
+  приёмка; выборка партии — день выдачи. Паспорт на партию печатает последнее решение ОТК среди изделий, вошедших в него:
+  годных и допущенных «как есть», не забракованных и не возвращённых на доработку (`_batch_decisions`).
 - `production_instrument_files`: `measured_local` и `calibrated_local` файлов замера .s2p — из заголовка файла, как их
   печатал паспорт СИ (дата замера и номер документа, время калибровки); CHECK: у .s2p штамп замера есть всегда.
 
@@ -198,15 +199,56 @@ def _decided_sql() -> str:
         END"""
 
 
+def _within(number: str, first: str, last: str) -> bool:
+    """Заводской номер между первым и последним номером паспорта на партию (замороженная копия `item_passport._within`)."""
+    def split(value: str) -> tuple[str, int | None]:
+        head, _, tail = value.rpartition(".")
+        return head, int(tail) if tail.isdigit() else None
+    (head, k), (low_head, low), (high_head, high) = split(number), split(first), split(last)
+    if k is None or low is None or high is None or not head == low_head == high_head:
+        return number in (first, last)
+    return low <= k <= high
+
+
+def _batch_decisions() -> dict:
+    """{id паспорта на партию: время решения на его листе}. Основание партии — отпечаток состава, не ссылка, поэтому состав
+    восстанавливается правилом листа (`batch_passport_data` на 22.12.2026): номер изделия — в диапазоне паспорта, его
+    последняя попытка ОТК, открытая до выдачи, — «Годен» или «Использовать как есть». При «Контроле ОТК» каждое изделие в
+    паспорт входят только принятые «партией ОТК» — это видно по количеству изделий в паспорте."""
+    rows = op.get_bind().execute(sa.text(
+        "SELECT d.id AS document, d.quantity, d.first_factory_number AS first, d.last_factory_number AS last, s.id AS serial, "
+        f"s.factory_number AS number, r.attempt, r.state, r.disposition, r.reason, "
+        # Попытка, открытая до выдачи и решённая после неё, на день выдачи ещё не решена: изделия в паспорте нет.
+        f"CASE WHEN r.decided_at <= d.issued_at THEN {_wall('r.decided_at')} END AS decided "
+        f"FROM {BATCHES} d JOIN production_serials s ON s.task_id = d.task_id "
+        "JOIN production_qc_reviews r ON r.serial_id = s.id AND r.opened_at <= d.issued_at")).mappings().all()
+    latest: dict = {}
+    for row in rows:
+        if not _within(row["number"] or "", row["first"], row["last"]):
+            continue
+        items = latest.setdefault(row["document"], {})
+        if row["serial"] not in items or row["attempt"] > items[row["serial"]]["attempt"]:
+            items[row["serial"]] = row
+    found = {}
+    for document, items in latest.items():
+        accepted = [row for row in items.values() if row["decided"] is not None and (
+            row["state"] == "accepted" or row["state"] == "rejected" and row["disposition"] == "Использовать как есть")]
+        by_batch = [row for row in accepted if row["state"] == "accepted" and row["reason"].startswith("Принято партией ОТК")]
+        if accepted and len(accepted) != accepted[0]["quantity"] and len(by_batch) == accepted[0]["quantity"]:
+            accepted = by_batch
+        if accepted:
+            found[document] = max(row["decided"] for row in accepted)
+    return found
+
+
 def _stamp_passports(table: str) -> None:
     bind = op.get_bind()
-    # Основание партии — отпечаток состава, не ссылка: решение партии — последнее решение по её изделиям до выдачи.
-    decided = _decided_sql() if table == PASSPORTS else (
-        f"(SELECT max({_wall('r.decided_at')}) FROM production_qc_reviews r JOIN production_serials s ON s.id = r.serial_id "
-        "WHERE s.task_id = d.task_id AND r.decided_at <= d.issued_at)")
     # Выборка партии и основание, которого больше нет в базе: на листе — день выдачи.
-    bind.execute(sa.text(f"UPDATE {table} AS d SET issued_local = {_wall('d.issued_at')}, "
-                         f"decided_local = COALESCE({decided}, {_wall('d.issued_at')})"))
+    decided = f"COALESCE({_decided_sql()}, {_wall('d.issued_at')})" if table == PASSPORTS else _wall("d.issued_at")
+    bind.execute(sa.text(f"UPDATE {table} AS d SET issued_local = {_wall('d.issued_at')}, decided_local = {decided}"))
+    if table == BATCHES:
+        for document, stamp in _batch_decisions().items():
+            bind.execute(sa.text(f"UPDATE {table} SET decided_local = :stamp WHERE id = :id"), {"stamp": stamp, "id": document})
 
 
 # --- миграция ---------------------------------------------------------------------------------------------------------
