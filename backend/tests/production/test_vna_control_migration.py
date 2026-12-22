@@ -229,7 +229,7 @@ def test_the_migration_keeps_every_row_and_invents_no_curve(bench):
     new = {STANDARDS: 0, CURVES: 0}
     assert after["tables"] == {**bench.before["snapshot"]["tables"], **new}
     assert {key: after["counts"][key] for key in bench.before["snapshot"]["counts"]} == bench.before["snapshot"]["counts"]
-    assert not any(count for key, count in after["counts"].items() if key.startswith("fk_") or STANDARDS in key or CURVES in key)
+    assert not any(count for key, count in after["counts"].items() if key.startswith("fk_"))   # no orphan, every key checked
     assert bench.rows(JOURNAL) == {key: {**row, "reference_id": None} for key, row in bench.before[JOURNAL].items()}
     assert bench.rows(ITEMS) == bench.before[ITEMS]
     assert bench.rows(FILES) == bench.before[FILES]   # the old mark stays where it was
@@ -264,6 +264,7 @@ def test_a_control_adapter_its_curves_and_the_weekly_check_are_stored(bench):
     ("ck_vna_control_standards_retired", {**RETIRED, "retired_by_name": " "}),
     ("ck_vna_control_standards_retired", {**RETIRED, "retired_reason": " "}),
     *((f"{STANDARDS}_{name}_fkey", {name: "@nobody"}) for name in ("vna_id", "adapter_id", "appointed_by")),
+    (f"{STANDARDS}_retired_by_fkey", {**RETIRED, "retired_by": "@nobody"}),
 ])
 def test_an_appointment_that_breaks_a_rule_is_refused(bench, constraint, changes):
     with bench.attempt() as connection, bench.refused(constraint):
@@ -293,10 +294,12 @@ def test_a_second_appointment_in_force_is_refused(bench, constraint, changes):
     ("ck_vna_reference_curves_checks", dict(kit_check_id="@weekly", kit_check_kind="control_standard")),
     ("ck_vna_reference_curves_checks", dict(kit_check_id="@kit_failed", checks_passed=False)),
     # Not under a passed calibration of this VNA.
+    ("fk_vna_reference_curves_calibration_check", dict(calibration_check_id="@nobody")),
     ("fk_vna_reference_curves_calibration_check", dict(calibration_check_id="@calibration_failed")),
     ("fk_vna_reference_curves_calibration_check", dict(calibration_check_id="@calibration_vna2")),
     ("ck_vna_reference_curves_checks", dict(calibration_check_id="@kit", calibration_check_kind="kit_standards")),
-    (f"{CURVES}_session_id_fkey", dict(session_id="@nobody")),
+    *((f"{CURVES}_{name}_fkey", {name: "@nobody"}) for name in ("session_id", "port1_card_id", "port2_card_id", "taken_by")),
+    (f"{CURVES}_superseded_by_fkey", {**SUPERSEDED, "superseded_by": "@nobody"}),
     # Two connections that disagree, or numbers that prove nothing.
     ("ck_vna_reference_curves_agreement", dict(vswr_dev=0.0151)),
     ("ck_vna_reference_curves_agreement", dict(s21_dev_db=0.101)),

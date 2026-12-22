@@ -1,7 +1,7 @@
 """«Журнал проверок ВАЦ»: records from the VNA program (idempotent per source) and the card's journal with due dates.
 
 The weekly and the monthly check decide whether this VNA may measure at all, so only the bench writes them, from the
-sweeps it judged itself (`workflows/vna_bench_api._journal`)."""
+sweeps it judged itself."""
 
 from datetime import datetime, timedelta
 import hashlib

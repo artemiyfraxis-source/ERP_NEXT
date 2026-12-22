@@ -8,7 +8,7 @@ from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, F
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
-from . import vna_control_infrastructure as _control  # noqa: F401 — owns the table `reference_id` points at (and imports this one)
+from . import vna_control_infrastructure as _control  # noqa: F401 — owns the table `reference_id` points at
 from .domain import ProductionValidationError
 from .vna_checks import due_items, KIND_LABELS
 from .vna_control_standard import kit_check_problem
@@ -148,9 +148,13 @@ class VnaCheckRepository:
     def reference_basis(self, instrument_id: UUID, now: datetime) -> tuple[VnaCheckRow | None, str]:
         """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does)."""
         row = VnaCheckRow
-        kit, weekly = (self.session.scalar(select(row).where(row.instrument_id == instrument_id, row.kind == kind).order_by(
-            row.performed_at.desc(), row.recorded_at.desc()).limit(1)) for kind in ("kit_standards", "control_standard"))
-        return kit, kit_check_problem(*((last.performed_at, last.passed) if last else None for last in (kit, weekly)), now)
+
+        def last(kind: str) -> VnaCheckRow | None:
+            return self.session.scalar(select(row).where(row.instrument_id == instrument_id, row.kind == kind)
+                                       .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1))
+        kit, weekly = last("kit_standards"), last("control_standard")
+        return kit, kit_check_problem(kit and (kit.performed_at, kit.passed),
+                                      weekly and (weekly.performed_at, weekly.passed), now)
 
     def journal(self, instrument_id: UUID, limit: int = 200) -> list[dict]:
         row = VnaCheckRow
