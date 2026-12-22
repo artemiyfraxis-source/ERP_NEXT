@@ -19,6 +19,12 @@ metadata:
   `/opt/erp/status/update-last.log`.
 - SSH «Connection closed by remote host» while the site answers: Tailscale on the PC is logged out. Check
   `tailscale status` first; the owner logs it back in.
+- Git Bash `/usr/bin/ssh` mangles the Cyrillic home path and fails with «Host key verification failed»: the server key did
+  NOT change. Use Windows OpenSSH (recipe: brain [[erp-next-infra]]). **Never bypass host-key checking.**
+- The server penalises a source address after failed logins (locked out ~1 min, 28.10): test new accounts one connection
+  at a time.
+- A shared ERP devbox exists (owner 04.12): ERP_NEXT will move there later. Until then it is NOT our runtime (no night
+  runs, releases or prod). Access and limits: brain [[erp-next-infra]] «Devbox».
 - PostgreSQL: all FKs are DEFERRABLE INITIALLY DEFERRED (`migrations/env.py`) — no ORM relationships, insert order not
   guaranteed; SQLite tests don't check FKs.
 - Real data on the server: `deploy/load-real-data.sh base | projects | stock [--yes]`.

@@ -15,6 +15,7 @@ metadata:
 - Owner 12.11: the storekeeper sees ALL shipping data at once and can enter it — never hidden in «Колонки» or a read-only
   window. Lists are grouped by shipment («Отгрузка k из n», number, date, quantity in normal text). No manual «Закрыть»: a
   shipped shipment closes once № УПД, файл УПД, трек (if needed) and ship date exist; address/receiver/phone don't block.
-- Owner 02.12: «who does it» on the board is a ROLE, never a person's name; production-column cards show no deadline or
+- Owner 02.12: «who does it» on the board is a ROLE, never a person's name — each user sees their own role's actions;
+  directors and the owner see both, labelled «менеджер» / «склад»; production-column cards show no deadline or
   forecast.
 - Takes finished goods from [[module-production]]. Decisions: `docs/migration/RUNLOG.md`.

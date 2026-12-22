@@ -3,13 +3,13 @@ Procedure lives in erp-coordinator, the erp-worker card and erp-screens, not her
 
 ## Sessions, owner
 - [Session board](multi-session-board.md) — One coordinator; report to it
-- [Owner rules](owner-working-rules.md) — Standing authority, batch releases
+- [Owner rules](owner-working-rules.md) — What to decide without asking; batch releases
 - [Owner time](owner-time-berlin.md) — Berlin everywhere; never MSK
 - [Owner docs](owner-cant-open-artifacts.md) — Repo Markdown, GitHub links
 - [Public repo](repo-public-ci.md) — What stays out of git
 
 ## Ops
-- [Server](erp-server.md) — Shop host, Docker, Tailscale, erp_ro
+- [Server](erp-server.md) — ssh refused, erp.sh eats stdin, netplan, erp_ro
 - [Server CI](server-ci-account.md) — Fenced account; no Claude on server
 - [Live data](live-data-protocol.md) — Rehearsal; never during a server update
 - [Prod look](prod-screen-check.md) — Saved web login, read-only
@@ -29,10 +29,10 @@ Procedure lives in erp-coordinator, the erp-worker card and erp-screens, not her
 ## Projects, techcards, production
 - [Projects](module-projects.md) — Calc link, Drive КД, rename_project
 - [Partner bridge](partner-bridge-duplicates.md) — Mistyped № → duplicate
-- [Techcards](module-techcards.md) — ПФ documents, generator facts, bulk
+- [TC](module-techcards.md) — ПФ documents, КВТ default, crimp norm +10 %, bulk commands
 - [TC by project](techcards-project-by-project.md) — One project per pass
 - [ETK revisions](etk-auto-revisions.md) — Auto revisions; dry-run first
-- [Cut & marking](cut-and-marking.md) — +10 per lug end, tubes, FRX serial
+- [Cut](cut-and-marking.md) — +10 per lug end, tubes, FRX serial, grouped cutting
 - [Mark covers](marking-cover-rule.md) — Label + 10 мм; off by default
 - [708К.](fakra-708k.md) — Owner decisions; never VSWR; КБ41 no ETK
 - [713К.4](713k4-accepted-deviations.md) — Two agreed warnings
@@ -48,19 +48,19 @@ Procedure lives in erp-coordinator, the erp-worker card and erp-screens, not her
 - [Procurement](module-procurement.md) — Requests, POs, receipt stages
 - [Fulfillment](module-fulfillment.md) — Requests, lot pick, write-off
 - [Portions](portion-issue-1to1.md) — N pieces 1:1; over-report warns
-- [Shipping](module-shipping.md) — sent vs shipped; auto-close
+- [Shipping](module-shipping.md) — Warehouse edits inline, auto-close, sent vs shipped
 - [Legacy diffs](supplymap-parity.md) — Deliberate differences, box ranges
 
 ## Reference DB
-- [DB rules](module-reference-db.md) — Own table per tab, junk columns
+- [DB](module-reference-db.md) — Own table per tab, article = row, junk columns, naming
 - [Prod DB fills](prod-reference-write.md) — Natural keys, maker first
-- [Coax data](coax-data-sources.md) — Suppliers, pin type, standards
+- [Coax](coax-data-sources.md) — Suppliers, U.FL ≠ MHF, pin/shield type, cable standard
 - [Contact depth](coax-contact-depth.md) — Face → contact; MIL first
-- [Terminals](terminals-and-applicators.md) — Crimp import; no applicators
+- [Terms](terminals-and-applicators.md) — Crimp import; M/A/S; agents write no applicators
 - [Wire suppliers](hookup-wire-suppliers.md) — Row per colour
 - [Maker docs](maker-docs-from-russia.md) — Geo-blocked sites, mirrors
 
 ## Quality, VNA, standards
-- [VSWR norms](coax-vswr-acceptance.md) — Γ1+Γ2, 0,05 rounding, СИ
-- [VNA bench](vna-measurement-setup.md) — СИ numbers, АКМ calibration
+- [VSWR](coax-vswr-acceptance.md) — Γ1+Γ2, round to 0,05, СИ limits, adapter resource 500
+- [VNA](vna-measurement-setup.md) — Permanent port adapters, АКМ only, S2VNA COM traps
 - [СТО & ТД](sto-and-td.md) — ГОСТ facts, 72182, no metrology service

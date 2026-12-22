@@ -13,7 +13,9 @@ Owner decisions:
   never «align» it to the calc (the calc habitually adds +50/+60). Labels on Vell VL-S641 tape (ZCUT-RT660), optional clear
   TUT; print and TUT cut are separate ops. The label tape always lies at the printer — never a BOM/kitting row.
 - 16.11 (technologist): HFM and Amphenol 2FA1 — full strip at cut, support sleeve crimped AFTER strip («сначала зачистить,
-  потом фиксировать»).
+  потом фиксировать»). This deliberately OVERRIDES the maker's MA_AMV003 partial-strip order: do not
+  «correct» it to the document.
+- L+ in БД.КОАКС (30 / 25 mm) is an agent's estimate: refine on the first article.
 - 16.11: КБ41 (harness 121501) stays WITHOUT an ETK — exclude it from regeneration, cut lists and grouping.
 - 16.11: the calc sheet is never corrected; wrong calc data is corrected in ERP (project BOM) after intake.
 - 17.11: clear ТУТ over tape labels — END labels (connector A/B) 35 mm, CENTRAL label (FRX serial) 55 mm.

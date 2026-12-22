@@ -14,7 +14,7 @@ metadata:
   start D599 bit0 held 1.5 s in Cycle mode (D20=1), D22 = T.Finish+1; D766=107 / D782=5 «Total finish» is normal. E-stop
   also powers off its PC; run bus scripts ON the PC detached from SSH (address: brain [[erp-next-infra]]).
 - Owner-approved recipe ПВАМ 0,35: strip 5/5 mm (D34/D38=500), pull-off 5/5 (D36/D40=500; 0 = only scored), blade Dia 0.80
-  (D42=80), back-off 0.10 (D43=10).
+  (D42=80), back-off 0.10 (D43=10). ПВАМ 0,35 at blade 0.90 scored too shallow.
 - Owner flow (18.11): through «Наладка оборудования»; the operator checks the machine state, then corrects, and ERP
   collects corrections: start = last verified recipe (machine + cable), else ETK nominal; live PLC values beside it; each
   correction journaled; «Сохранить версию» stores actual values. Corrections go through ERP, not PXS_HMI.
@@ -24,7 +24,7 @@ metadata:
 - PLC-based; owner 16.11: «мы сами хотим управлять» — no vendor MES, don't ask the vendor for the register map.
 - ОБ.094 has a mini-PC. Its wired port goes into the machine and carries EtherCAT (the motion fieldbus): protocol bindings
   are off, passive capture only, never transmit.
-- PLC Xinje XLH-24A16, HMI TouchWin TGA63G-MT. ERP access: Modbus TCP 502 (addresses: brain), works beside the HMI. No HMI
+- PLC Xinje XLH-24A16, HMI TouchWin TGA63G-MT. HMI↔PLC line: Modbus RTU 115200 8N1, station 1. ERP access: Modbus TCP 502 (addresses: brain), works beside the HMI. No HMI
   source and the PLC program is protected → map by observation: read-only logger task «Fraxis OB094 logger (read-only)»
   writes C:\ProgramData\fraxis-ob094\changes.log; correlate with ERP cutting jobs, or tap the HMI↔PLC line (RX only).
 - Probe (read-only, stdlib Python): `~/Downloads/BZW разбор/bzw_probe.py`.

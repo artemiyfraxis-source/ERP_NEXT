@@ -27,6 +27,12 @@ metadata:
 - Shop codes: ОБ.071.X / ОБ.070.X = soldering irons / hot-air stations, X = unit number at the workplace; circuit tester
   ОБ.040; VNA ОБ.105. PRS_COPPER = copper-tape splice; PRS_TERMINAL_multi = all cores crimped in one cycle; GX, D-Sub, СНП
   are soldered only.
+- PRS_CAP is deleted: the coax cap is PRS_CAP_COAX.
+- Signature roles, org code, release conditions and how ТД revisions are issued: brain [[erp-next-rv-goz]]. Read it before
+  any ТД print or revision work.
+- In `Documents\ERP-norms\`: `maps/gost72182-map.{md,json}`, `maps/corrections.md`, `maps/figure-plan.json`,
+  `maps/coax-interfaces.md` (series → IEC 61169-x + MIL figure), `figures/manifest.json`, `IPC/`, `ГОСТ-доп/`,
+  `ГОСТ Р 72182-2025/`.
 - Standard files and maps live OUTSIDE git (`Documents\ERP-norms\`). Never commit standards or crops to this public repo;
   IPC figures are internal shop screen/print only, excluded from customer ТД.
 - Implemented (12.11): standard-figure storage/API and `scripts/figures/upload_standard_figures.py`. Prod upload of the

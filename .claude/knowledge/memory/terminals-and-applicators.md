@@ -24,7 +24,8 @@ metadata:
 - Material «Металл / Покрытие».
 - Applicator, pneumatics, ОТР, «с зачисткой» and mm² are the technologist's; an importer never fills them, mm² is not
   converted from AWG. Exception — lugs (owner 16.11: «сечения все есть в артикулах»): agents fill mm² from article and
-  maker catalogue through `edit_record` (old-value guard). КВТ НВИ/НКИ ПРОФИ and EasyFix are separate rows.
+  maker catalogue through `edit_record` (old-value guard). НШВ, НШВИ, ПМ, ТМЛ: one section, from = to; insulated
+  ring/fork, РПИ, НКИ, НВИ: the catalogue range. КВТ НВИ/НКИ ПРОФИ and EasyFix are separate rows.
 - A female housing on a wire-to-wire link needs its male mate added too.
 
 ## Where ERP differs

@@ -26,12 +26,14 @@ Pre-merge branch rehearsal (recipe 26.11):
   ON the server (`curl -fsSL https://codeload.github.com/artemiyfraxis-source/ERP_NEXT/tar.gz/<sha>`, `gzip -t`,
   `tar -xz --strip-components=1`): scp from the owner's PC breaks over Tailscale, and `tar … && rm` under `set -e` does not
   stop on that failure.
+- Templates of earlier runs: `/tmp/reh<PR>` on the server (HEAD/DOWN vars); pre-upgrade the copy to DOWN when the dump is
+  older. They may have been cleaned — rebuild from these steps.
 - `sudo` drops env vars — a run silently used the LIVE image and «passed». Use `sudo -n env ERP_CANDIDATE_IMAGE=… bash …`
   (or `--preserve-env`); before restoring, verify the container runs the branch image and `alembic heads` names its head.
 - Trap-remove the image, temp dir, the rehearsal project, its volumes and network.
 - PR body: dump name + sha, upgrade → `app.db_integrity` compare, changed tables before/after, orphan FK count,
   `/api/health?db=1` naming the head, downgrade to the previous head (state equals before) and re-upgrade (same result).
-- `guard-danger.mjs` normally asks before `alembic downgrade`; since #1160 it exempts a downgrade when EVERY downgrading
-  segment names `-p erp-reh*` or `COMPOSE_PROJECT_NAME=erp-reh*` (the rehearsal project). Anything touching the live
-  `erp` project still asks.
+- `guard-danger.mjs` DENIES `alembic downgrade` for the owner's identity outside an `erp-reh*` rehearsal (it asks other
+  identities). Since #1160 a downgrade is exempt only when EVERY downgrading segment names `-p erp-reh*` or
+  `COMPOSE_PROJECT_NAME=erp-reh*`; anything touching the live `erp` project is never exempt.
 Related: [[erp-server]], [[prod-reference-write]].

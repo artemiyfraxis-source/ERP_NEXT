@@ -31,9 +31,10 @@ metadata:
   2:1 (90…120 °C); transparent = КВТ ТУТ(HF) прозрачная (art. 83266, 80…110 °C); generic ТТК = КВТ ТТК 3:1 (115…140 °C).
   ТТ-150, ТНТ and other special series are never a default; series that differ in temperature are all shown, never averaged.
 - No crimp norm for the section (owner 10.12: «берём от ближайшего +10% где-то»): take the nearest section of the
-  terminal's table, add about 10 % to the crimp height (thicker wire; the thinner direction was not stated), say in the card
-  that it is calculated and needs trial samples. Pull-off is NOT scaled: the value the maker's other contacts carry for the
-  section. Never write a calculated value into БД.ТЕР.
+  terminal's table and add about 10 % (applying it to the conductor crimp height of a thicker wire is the agent's
+  interpretation, NOT confirmed by the owner; the thinner direction was not stated), say in the card that it is calculated
+  and needs trial samples. Pull-off is NOT scaled: the most frequent value of the same maker's contacts for that section;
+  none → the most frequent across makers. Never write a calculated value into БД.ТЕР.
 
 ## Bulk work
 - ТК are needed for every non-shipped КБ, incl. «Упаковано», ХОЛД and СТОП (owner 25.10); skip only «Отгружено».

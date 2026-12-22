@@ -15,6 +15,7 @@ account names and access layout), staff names, device serial numbers in notes an
 customer data, defence-order topics; no vulnerability write-ups. Such facts go to the private brain ([[erp-server]]).
 The public Tailscale Funnel address published in RULES.md stays.
 
-22.12.2026: `.claude/` and `docs/` were scrubbed of the above. The files are gone from the tree only: **git history still
-holds them**, rewriting it was not done. Instrument serials that are product content (СТО ФРАК-002 and its PDF, product
-data, migrations, tests) stayed by the coordinator's decision of 22.12. Related: [[erp-merge-gotchas]].
+22.12.2026: staff names, private addresses, access layout and most device serials were removed from the TEXT files of
+`.claude/` and `docs/`. NOT done: images in `docs/` (~3 000, not reviewed), defence-order mentions in `docs/`, and
+`deploy/`, `tools/`, `backend/`, `frontend/` (addresses, PC names, staff names, serials). Git history still holds
+everything. Related: [[erp-merge-gotchas]].

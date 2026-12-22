@@ -31,7 +31,9 @@ metadata:
 ## Cable «Стандарт» (owner 25.10)
 - The general CONSTRUCTION standard of the cable's type (RG → MIL-DTL-17 slash sheet, D-FB → JIS C 3501, РК 50 → ГОСТ 11326),
   assigned by type; fire/eco standards (ГОСТ 31565, IEC 60332…, EN 50575, UL) do not go there; a proprietary type with none
-  stays empty. Precedence: type sheet → category standard (IEC 61196-5/-6/-8/-9) → empty; never a general ТУ.
+  stays empty. Precedence: type sheet → category standard (IEC 61196-5 CATV
+  trunk, -6 CATV drop, -8 semi-flexible tin-soaked braid, -9 flexible incl. foamed/LD-PTFE) → empty; never a general ТУ.
+  Still empty: corrugated feeders, РК50-9/12/23.
   Each mapping needs a source, recorded in «Источник данных»; never invent a slash number.
 
 ## Sources

@@ -22,6 +22,8 @@ metadata:
   printed WITHOUT padding (owner 17.11): template `{№}`, not `{№:6}`. A serial template filled at print, never fixed text.
 - Only cutting is grouped (owner 16.11): КБ whose cut differs only in length go into ONE cutting task with a per-КБ table;
   later stages stay per КБ, each КБ keeps its counts and stage. The grouped preparation task is ONE task (one start/submit).
+- One combined label list for all КБ of the group, printed in one go by one person (17.11). `<product PN>` = the customer PN
+  from the assembly name.
 - Owner 20.11 (supersedes 17.11 on task shape): cutting, label printing and tube cutting must not sit in one task — group
   across КБ, split by operation/machine (exact shape to confirm with the owner).
 Related: [[fakra-708k]], [[module-techcards]], [[module-production]].

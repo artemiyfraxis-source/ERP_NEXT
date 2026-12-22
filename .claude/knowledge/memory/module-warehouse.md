@@ -15,7 +15,8 @@ metadata:
   `lot_names_refresh.name_needs_full`): housings «<серия> вилка (папа)|розетка (мама) <N>pin (однорядный|двухрядный)»,
   gender by contacts; fixed-pole families (XT/QS8, USB, RJ45) without «Npin»; a row-pair series picks by rows (Connfly
   DS1071 BLS = 1 row, BLD = 2); contacts «Контакт <серия> штырь (папа)|гнездо (мама), <сечение>»; КВТ «Наконечник НВИ
-  1,5-4», РПИ-М/П add the gender; coax keeps «SMA-male RG-58» + R/A / bulkhead / cable. Unknown → review list, never a
+  1,5-4», РПИ-М/П add the gender; coax keeps «SMA-male RG-58» + R/A / bulkhead / cable. Coax names carry the maker and
+  «обжим/пайка» only to tell articles apart; BLS2/BLD2 for DS1071-01. Unknown → review list, never a
   guess. Two articles never share a complete name; an audit checks names ACROSS articles. Writes: dry run → prod-copy
   rehearsal → backup `--pre-update` → apply → reconcile.
 - Consumed by [[module-fulfillment]], fed by [[module-procurement]]. Decisions: `docs/migration/RUNLOG.md`.

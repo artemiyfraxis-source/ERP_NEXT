@@ -16,8 +16,7 @@ paper as `scan`); the registry is Витя's to process — don't build matching
 ## «Приёмка» decisions for when it resumes (owner 05.10)
 ВК act one per line, not per delivery; недовоз: delivered qty goes to stock at once, the remainder becomes the `-Д`
 backorder with the buyer's confirmation; fact quantity only on a discrepancy (empty = «как в УПД»); one УПД may cover
-several orders of one supplier; mass, manufacture date and quality document are NOT mandatory. Goal then: minimal chain
-«закупка → приёмка → выдача», fewer actions, warnings rather than blocks, no new mandatory fields.
+several orders of one supplier; mass, manufacture date and quality document are NOT mandatory. The owner's standing goals: [[module-procurement]].
 
 ## Scanning
 - One shared scan component everywhere (owner 28.10: «вдруг ПК сменять»): the job goes to the agent of the PC the browser
