@@ -998,44 +998,83 @@ def test_what_would_take_the_item_off_does_so_even_refused(env, first, refused):
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
 
 
-@pytest.mark.parametrize("then", ["accepted", "another item", "a view, then the end", "calibration"])
-@pytest.mark.parametrize("pressed", ["item", "calibration"])
-def test_what_was_connected_and_refused_has_worn_the_cables_once(env, pressed, then):  # noqa: F811
-    """«Измерить» for СИ.009 (measured already, no reason given) or a calibration from an old page: refused, but the СИ and the ACM were on
-    the cables. Pressed again and accepted — the same connection; never — the ends of the cables are counted without it."""
+def _on_the_cables(env):  # noqa: F811
+    return [matings(env, env["ids"][cable]) for cable in ("cable1", "cable2")]
+
+
+def test_a_refusal_about_the_request_leaves_the_item_on_and_counts_nothing(env):  # noqa: F811
+    """No reason given, an old page: press again. The sweep of the accepted press counts the connection — one."""
     calibrate(env)
-    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
-    for target in (other, dut(env)):
-        measure(env, state(env), target)
-        env["stub"].drive()
-    cables = [env["ids"]["cable1"], env["ids"]["cable2"]]
-    start = [matings(env, cable) for cable in cables]
-    for _ in range(2):
-        if pressed == "item":
-            measure(env, state(env), other, expect=409, reason=" ")
-        else:
-            post(env, session_path(state(env), "/steps/calibration"), {"version": 1}, 409)
-    assert [matings(env, cable) for cable in cables] == start   # nobody has decided anything yet
-    view = state(env)
-    version = {"version": view["session"]["version"]}
-    recalibrated = then == "calibration" or then == "accepted" and pressed == "calibration"
-    if recalibrated:
-        post(env, session_path(view, "/steps/calibration"), version)
-    elif then == "accepted":
-        measure(env, view, other)
-    elif then == "another item":
-        measure(env, view)
-    else:
-        screen = env["admin"].get(URL + "/screens").json()["screens"][0]["id"]
-        post(env, session_path(view, "/screen"), {**version, "screen_id": screen})
-        env["stub"].drive()
-        assert [matings(env, cable) for cable in cables] == start   # a view takes nothing off
-        view = state(env)
-        post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    measure(env, state(env))
     env["stub"].drive()
-    same = then == "accepted" or then == "calibration" and pressed == "calibration"
-    once_more = 0 if then == "a view, then the end" else 1   # what came instead has its own connection
-    assert [matings(env, cable) - before for cable, before in zip(cables, start)] == [(0 if same else 1) + once_more] * 2
+    start = _on_the_cables(env)
+    measure(env, state(env), expect=409, reason=" ")
+    post(env, session_path(state(env), "/items"), {"version": 1, "target": dut(env), "reason": "проверка"}, 409)
+    assert _on_the_cables(env) == start and api.REFUSED_BOOKED not in _untouched(env)[3]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + 1 for count in start]
+
+
+@pytest.mark.parametrize("then", ["the same item", "twelve idle hours"])
+def test_an_item_refused_for_the_calibration_has_worn_the_cables(env, then):  # noqa: F811
+    """The calibration is over: the item comes off for the ACM, and no sweep will ever count it. At once — nobody has to settle anything
+    later, not even the watchdog that closes an idle session."""
+    calibrate(env)
+    start = _on_the_cables(env)
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    control_heartbeat(env["agent"])
+    for _ in range(2):
+        assert measure(env, state(env), expect=409)["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == [count + 1 for count in start]
+    if then == "twelve idle hours":
+        env["clock"].now += timedelta(hours=13)
+        control_heartbeat(env["agent"])
+        assert state(env)["session"] is None
+        assert _on_the_cables(env) == [count + 1 for count in start]
+        return
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    assert api.REFUSED_BOOKED not in _untouched(env)[3]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert _on_the_cables(env) == [count + 1 + 1 + 1 for count in start]   # the refused one, the ACM, the item again
+
+
+def test_a_lost_item_refused_for_the_calibration_is_on_record_already(env):  # noqa: F811
+    """Its connection is counted when the calibration begins; the refused press is about the very same one."""
+    calibrate(env)
+    start = _on_the_cables(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    control_heartbeat(env["agent"])
+    assert measure(env, state(env), expect=409)["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == start
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + 1 + 1 for count in start]   # the lost one and the ACM
+
+
+def test_a_refused_phase_of_a_check_has_worn_its_own_port(env):  # noqa: F811
+    """OPEN on port 1, the calibration is over, «Измерить» refused: OPEN comes off for the ACM — one mating on port 1, none on port 2."""
+    calibrate(env)
+    view = state(env)
+    post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
+    env["stub"].drive()
+    check = state(env)["session"]["checks"][0]
+    assert check["phases"][0]["key"].endswith("p1")
+    start = _on_the_cables(env)
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    control_heartbeat(env["agent"])
+    for _ in range(2):
+        view = state(env)
+        refused = post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)
+        assert refused["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == [start[0] + 1, start[1]]
 
 
 @pytest.mark.parametrize("number", [None, "FRX.M.1"])
