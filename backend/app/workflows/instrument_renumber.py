@@ -154,12 +154,15 @@ def _label_report(session: Session, current: dict[UUID, str], report: RenumberRe
     job_ids = {UUID(job) for event in events for job in (event.details or {}).get("job_ids", [])}
     jobs = dict(session.execute(select(LABEL_JOBS.c.id, LABEL_JOBS.c.status)
                                 .where(LABEL_JOBS.c.id.in_(list(job_ids)))).all()) if job_ids else {}
+    # Ждущую этикетку новая печать обновляет на месте: задание стоит в двух событиях, печатается с номером последнего.
+    # Снятые при этом с очереди (`removed_job_ids`) не печатались вовсе.
+    latest = {(event.aggregate_id, job): event for event in events for job in (event.details or {}).get("job_ids", [])}
+    removed = {job for event in events for job in (event.details or {}).get("removed_job_ids", [])}
     labels: dict[UUID, list[LabelJob]] = {}
-    for event in events:
-        number = str((event.details or {}).get("inventory_number") or "")
-        for job in (event.details or {}).get("job_ids", []):
-            labels.setdefault(event.aggregate_id, []).append(LabelJob(
-                event.aggregate_id, number, current[event.aggregate_id], UUID(job),
+    for (instrument_id, job), event in latest.items():
+        if job not in removed:
+            labels.setdefault(instrument_id, []).append(LabelJob(
+                instrument_id, str((event.details or {}).get("inventory_number") or ""), current[instrument_id], UUID(job),
                 jobs.get(UUID(job), "не найдено"), event.occurred_at))
     for instrument_id, items in labels.items():
         target = _key(current[instrument_id])

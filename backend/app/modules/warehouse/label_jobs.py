@@ -9,7 +9,9 @@ TSPL status machine, held by CHECK constraints and the conditional UPDATEs below
     pending ──claim──▶ taken ──result ok──▶ printed
                          │  └──result not ok──▶ failed
                          └─ lease expired ─▶ claimed again (a duplicate label beats a lost one)
-A job never goes back to pending. Finished TSPL jobs older than 30 days are purged on claim.
+A job never goes back to pending, except an instrument label whose lease ran out and whose content is replaced
+(`refresh_waiting`). An instrument label nobody took within WAITING_MAX is deleted on claim, never printed: its verdict
+is stale. Finished TSPL jobs older than 30 days are purged on claim.
 Godex marking (migration 0190) uses an exact machine/queue, immutable PNG and attempt token;
 spool acceptance is `spooled`, while expiration becomes `unknown` and pauses that printer until the operator resolves
 it in ERP. A late agent receipt is stored on the `unknown` job; re-sending it answers the job's current status.
@@ -35,12 +37,14 @@ from app.shared.persistence import Base
 COPIES_MAX = 50
 LEASE = timedelta(seconds=120)
 KEEP_FINISHED = timedelta(days=30)
+WAITING_MAX = timedelta(hours=12)  # an instrument label waits for its printer this long (owner's bench, 22.12.2026)
 ERROR_MAX = 2000
 NO_REASON = "Агент печати не напечатал этикетку и не сказал почему"
 QUEUED = "В очереди принтера."
 
 PENDING, TAKEN, PRINTED, FAILED, CANCELLED = "pending", "taken", "printed", "failed", "cancelled"
 OPEN_STATUSES = (PENDING, TAKEN)
+EXPIRED = "expired"  # not a stored status: an instrument label past WAITING_MAX that the next claim deletes
 FINISHED_STATUSES = (PRINTED, FAILED)
 
 
@@ -212,6 +216,54 @@ def _claimable(now: datetime):
     )
 
 
+def _expired_instrument(now: datetime):
+    return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < now - WAITING_MAX)
+
+
+def open_instrument_jobs(session: Session, job_ids, now: datetime) -> tuple[list[tuple[UUID, bytes]], list[UUID]]:
+    """Of these instrument labels: (waiting — id and content, being printed now — id). A job whose lease ran out waits
+    again. The rows are locked: until the caller commits the agent skips them (`claim`), so none is taken in between."""
+    waiting, printing = [], []
+    for job_id, tspl, free in session.execute(
+            select(LabelJobRow.id, LabelJobRow.tspl, _claimable(now)).where(
+                LabelJobRow.id.in_(list(job_ids)), LabelJobRow.kind == "instrument", LabelJobRow.status.in_(OPEN_STATUSES))
+            .order_by(LabelJobRow.created_at, LabelJobRow.id).with_for_update()):
+        if free:
+            waiting.append((job_id, bytes(tspl)))
+        else:
+            printing.append(job_id)
+    return waiting, printing
+
+
+def refresh_waiting(session: Session, job_id: UUID, tspl: bytes, now: datetime) -> bool:
+    """A waiting job gets new content and waits anew from `now`; False — the agent has it meanwhile."""
+    return session.execute(update(LabelJobRow).where(LabelJobRow.id == job_id, _claimable(now)).values(
+        tspl=tspl, created_at=now, status=PENDING, taken_at=None, lease_until=None, claim_token_id=None)
+        .execution_options(synchronize_session=False)).rowcount == 1
+
+
+def replace_printing(session: Session, job_ids: list[UUID], tspl: bytes) -> None:
+    """Jobs in the agent's hands: if it dies before the result, the next claim hands out the new content."""
+    session.execute(update(LabelJobRow).where(LabelJobRow.id.in_(job_ids), LabelJobRow.status == TAKEN)
+                    .values(tspl=tspl).execution_options(synchronize_session=False))
+
+
+def drop_waiting(session: Session, job_ids: list[UUID], now: datetime) -> list[UUID]:
+    """Deletes jobs that still wait; returns the deleted (one the agent took meanwhile stays)."""
+    return [job_id for job_id in job_ids if session.execute(delete(LabelJobRow).where(
+        LabelJobRow.id == job_id, _claimable(now)).execution_options(synchronize_session=False)).rowcount == 1]
+
+
+def instrument_job_states(session: Session, job_ids, now: datetime) -> dict[str, tuple[str, str | None]]:
+    """job id → (status or EXPIRED, error) in one query; a job no longer in the queue is absent."""
+    ids = list(job_ids)
+    if not ids:
+        return {}
+    return {str(job_id): (EXPIRED if expired else status, error) for job_id, status, error, expired in session.execute(
+        select(LabelJobRow.id, LabelJobRow.status, LabelJobRow.error, _expired_instrument(now))
+        .where(LabelJobRow.id.in_([UUID(str(job)) for job in ids])))}
+
+
 def _touch_agent(session: Session, now: datetime, *, host: str | None = None, printer: str | None = None,
                  last_error: str | None = None) -> None:
     row = session.get(LabelAgentRow, 1)
@@ -261,6 +313,7 @@ def claim(uow, *, printer: str, host: str, now: datetime, token_id: UUID | None 
         session.execute(delete(LabelJobRow).where(
             LabelJobRow.format == "tspl", LabelJobRow.status.in_(FINISHED_STATUSES), LabelJobRow.finished_at < now - KEEP_FINISHED,
         ))
+        session.execute(delete(LabelJobRow).where(LabelJobRow.format == "tspl", _expired_instrument(now)))
         claimed = None
         for _attempt in range(5):  # another agent may take the same row between the read and the write
             candidate = session.scalar(

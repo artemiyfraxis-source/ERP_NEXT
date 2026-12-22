@@ -649,7 +649,7 @@ it("shows a final adapter verdict recorded and its label printed by itself; a re
   expect(screen.getByRole("alert")).toHaveTextContent("Принтер склада не на связи — этикетка не напечатана");
   // Одно действие на карточке — в красной строке; рядом с «Записано» его копии нет (владелец 22.12.2026).
   const again = within(screen.getByRole("alert")).getByRole("button", { name: "Напечатать этикетку" });
-  expect(again).toHaveClass("primary");
+  expect(again).toHaveClass("secondary");   // главная на карточке одна — «Следующее СИ — сканируйте»
   expect(screen.queryByRole("button", { name: /^Печать этикет|Напечатать ещё раз/ })).not.toBeInTheDocument();
   fireEvent.click(again);
   await waitFor(() => expect(reprint).toHaveBeenCalledWith("s1", "i1", 3));
@@ -1202,6 +1202,22 @@ it("shows a label waiting for the printer without a red banner and keeps the but
   expect(await screen.findByText(text)).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Печать этикетки" })).toHaveClass("secondary");
+});
+
+it.each([
+  ["failed", "Этикетка не напечатана: Нет бумаги", true],
+  ["record_failed", "Замер не записан в карточку: файл не прочитан", false],
+] as const)("shows the %s label state: the reason, and the print only for a recorded measurement", async (label_status, label_message, recorded) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
+    recorded_at: recorded ? "2026-12-22T10:09:00+03:00" : null, recorded_to: recorded ? "карточка СИ.035" : null,
+    label_instrument_id: recorded ? "si-035" : null, label_status, label_message })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  const banner = (await screen.findByText(label_message)).closest('[role="alert"]') as HTMLElement;
+  expect(within(banner).queryAllByRole("button").map((button) => button.textContent)).toEqual(recorded ? ["Напечатать этикетку"] : []);
+  expect(screen.queryByRole("button", { name: /^Печать этикет|Напечатать ещё раз/ })).not.toBeInTheDocument();
 });
 
 it("puts the action into the banner when a print without the session's label state failed", async () => {

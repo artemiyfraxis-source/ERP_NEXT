@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from app.modules.production.api import production_uow_factory
 from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository
@@ -30,7 +30,9 @@ from app.modules.production.traceability import InstrumentKind
 from app.modules.production.vna_check_infrastructure import VnaCheckRepository
 from app.modules.production.vna_bench import verdict_of
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings
-from app.modules.warehouse.label_jobs import FAILED, OPEN_STATUSES, PENDING, LabelAgentRow, LabelJobRow, add_job
+from app.modules.warehouse.label_jobs import (
+    LabelAgentRow, add_job, drop_waiting, open_instrument_jobs, refresh_waiting, replace_printing,
+)
 from app.modules.warehouse.labels.layout import label_png
 from app.modules.warehouse.labels.template import instrument_content
 from app.modules.warehouse.labels_application import (
@@ -47,6 +49,8 @@ UowFactory = Annotated[Callable, Depends(production_uow_factory)]
 MAX_LABELS = 200
 AGENT_TIMEOUT = timedelta(minutes=2)
 OFFLINE = "Принтер склада не на связи"
+PRINTING = "Этикетка уже печатается — подождите минуту"
+LABEL_EVENT = "production.instrument_label_queued"
 
 
 class InstrumentPrintPayload(BaseModel):
@@ -247,42 +251,48 @@ def enqueue_instrument_labels(sessions, ids: list[UUID], copies: int, actor, now
             raise HTTPException(status_code=409, detail=str(error)) from error
 
 
-def _refresh_waiting(session, item_id, tspl: bytes, online: bool) -> tuple[list[UUID], bool]:
-    """(jobs, changed): the labels of this СИ that still wait for an off-line printer get the newest content instead of
-    a second job — one label per СИ comes out when the printer returns, never an old verdict next to a new one. The
-    UPDATE is conditional on `pending`: a job the agent took meanwhile is not touched, and none left means a new job.
-    With the printer on line only a job queued while it was off is reused: a plain «ещё раз» is one more label."""
-    last = session.scalar(select(AuditEventRow.details).where(
-        AuditEventRow.aggregate_id == item_id, AuditEventRow.event_type == "production.instrument_label_queued",
-    ).order_by(AuditEventRow.occurred_at.desc()).limit(1))
-    if not last or (online and not last.get("waiting")):
-        return [], False
-    waiting = select(LabelJobRow.id, LabelJobRow.tspl).where(
-        LabelJobRow.id.in_([UUID(job) for job in last.get("job_ids") or []]), LabelJobRow.status == PENDING)
-    jobs, changed = [], False
-    for job_id, stored in session.execute(waiting).all():
-        kept = session.execute(update(LabelJobRow).where(LabelJobRow.id == job_id, LabelJobRow.status == PENDING)
-                               .values(tspl=tspl).execution_options(synchronize_session=False))
-        if kept.rowcount == 1:
-            jobs.append(job_id)
-            changed = changed or bytes(stored) != tspl
-    return jobs, changed
+class LabelPrinting(Exception):
+    """The printer has this СИ's label in hand right now: a second press adds no second label."""
 
 
-def label_jobs_state(session, job_ids: list[str]) -> tuple[bool, str | None]:
-    """(some still wait or print, the agent's error of a failed one) for stored job ids; a purged job counts as done."""
-    rows = session.execute(select(LabelJobRow.status, LabelJobRow.error)
-                           .where(LabelJobRow.id.in_([UUID(job) for job in job_ids]))).all()
-    return (any(status in OPEN_STATUSES for status, _ in rows),
-            next((error for status, error in rows if status == FAILED), None))
+def _open_jobs(session, item_id, now: datetime):
+    """`open_instrument_jobs` of every label ever queued for this СИ (its journal holds the job ids)."""
+    details = session.scalars(select(AuditEventRow.details).where(
+        AuditEventRow.aggregate_id == item_id, AuditEventRow.event_type == LABEL_EVENT))
+    ids = {UUID(job) for entry in details for job in (entry or {}).get("job_ids") or []}
+    return open_instrument_jobs(session, ids, now) if ids else ([], [])
+
+
+def withdraw_instrument_labels_in(session, ids: list[UUID], now: datetime) -> None:
+    """The waiting labels of these СИ leave the queue: a newer measurement exists and its own label could not be made,
+    so the old verdict must not come out of the printer later. A label already in the agent's hands stays."""
+    for item_id in ids:
+        drop_waiting(session, [job_id for job_id, _ in _open_jobs(session, item_id, now)[0]], now)
+
+
+def _replace_waiting(session, item_id, tspl: bytes, copies: int, online: bool, press: bool, now: datetime):
+    """(jobs kept with the new content, jobs deleted, how many to add, content changed). The queue never holds an
+    outdated label of a СИ: with other content waiting, or with the printer off line, the newest content takes over
+    `copies` waiting jobs and the rest are deleted. On line with the same content waiting, a print is one more label."""
+    waiting, printing = _open_jobs(session, item_id, now)
+    if printing:
+        if press:
+            raise LabelPrinting(PRINTING)
+        replace_printing(session, printing, tspl)
+    changed = any(stored != tspl for _, stored in waiting)
+    if not waiting or (online and not changed):
+        return [], [], copies, False
+    kept = [job_id for job_id, _ in waiting[:copies] if refresh_waiting(session, job_id, tspl, now)]
+    return kept, drop_waiting(session, [job_id for job_id, _ in waiting[copies:]], now), copies - len(kept), changed
 
 
 def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now: datetime, today=None, *,
-                               wait_for_printer: bool = False) -> dict:
+                               wait_for_printer: bool = False, press: bool = False) -> dict:
     """The labels of `ids` into the printer queue inside the caller's transaction (the bench prints a card's new label
     in the unit of work that wrote its files). LabelAgentOffline — the printer is not on line, nothing queued.
     `wait_for_printer` (the bench, like the passports in `document_print`): an off-line printer gets the job too
-    (status «waiting»), refused only when no label agent has ever registered a printer."""
+    (status «waiting»), refused only when no label agent has ever registered a printer. `press` — a person asks again:
+    LabelPrinting while the agent holds this СИ's label."""
     payload = InstrumentLabelsPayload(ids=ids, copies=copies)
     agent = label_agent_in(session, now)
     online = agent["online"]
@@ -297,19 +307,19 @@ def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now
         if item is None:
             raise KeyError("СИ не найдено")
         tspl = tspl_job(layout_in(session, _content(item, session, today), settings), settings, 1)
-        kept, changed = _refresh_waiting(session, item.id, tspl, online) if wait_for_printer else ([], False)
-        if kept and not changed:
-            jobs.extend(kept)
-            continue
-        item_jobs = kept or [add_job(session, tspl=tspl, copies=1, kind="instrument", lot_id=None,
-                             created_by=actor.name, now=now) for _ in range(copies)]
+        kept, removed, missing, changed = _replace_waiting(session, item.id, tspl, copies, online, press, now)
+        item_jobs = kept + [add_job(session, tspl=tspl, copies=1, kind="instrument", lot_id=None,
+                                    created_by=actor.name, now=now) for _ in range(missing)]
         jobs.extend(item_jobs)
+        if not (missing or removed or changed):
+            continue   # the same label keeps waiting: nothing to journal
         audit.add(AuditEvent(
-            id=uuid4(), aggregate_id=item.id, event_type="production.instrument_label_queued",
+            id=uuid4(), aggregate_id=item.id, event_type=LABEL_EVENT,
             actor=actor, occurred_at=now,
-            details={"inventory_number": item.inventory_number, "copies": len(item_jobs),
-                     "job_ids": [str(job) for job in item_jobs], **({} if online else {"waiting": True}),
-                     "message": f"Этикетки {item.inventory_number}: {len(item_jobs)} — в очереди принтера"},
+            details={"inventory_number": item.inventory_number, "copies": copies,
+                     "job_ids": [str(job) for job in item_jobs],
+                     **({"removed_job_ids": [str(job) for job in removed]} if removed else {}),
+                     "message": f"Этикетки {item.inventory_number}: {copies} — в очереди принтера"},
         ))
     return {"status": "queued" if online else "waiting", "job_ids": [str(job) for job in jobs], "copies": copies}
 
@@ -411,7 +421,7 @@ def _instrument_samples(uow_factory, category: str) -> list[dict]:
         listing = []
         for item_id, at in session.execute(
                 select(AuditEventRow.aggregate_id, func.max(AuditEventRow.occurred_at))
-                .where(AuditEventRow.event_type == "production.instrument_label_queued")
+                .where(AuditEventRow.event_type == LABEL_EVENT)
                 .group_by(AuditEventRow.aggregate_id).order_by(func.max(AuditEventRow.occurred_at).desc())
                 .limit(SAMPLES_RECENT)).all():
             item = repository.get(item_id)

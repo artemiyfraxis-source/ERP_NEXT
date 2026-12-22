@@ -1902,7 +1902,7 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
   const labelQueued = item.label_status === "queued";
   const labelError = printError || (item.label_status === "offline" || item.label_status === "failed"
     ? item.label_message || "Этикетка не напечатана" : "");
-  const labelButton = (kind: "primary" | "secondary", text: string) => <button type="button" className={kind} disabled={printing || busy}
+  const labelButton = (text: string) => <button type="button" className="secondary" disabled={printing || busy}
     onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : text}</button>;
 
   async function printLabel(ids: string[]) {
@@ -1944,7 +1944,7 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
         <span className="tone-ok">✓ Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}{
           labelQueued ? ` · ${labelIds.length > 1 ? "этикетки напечатаны" : "этикетка напечатана"}` : ""}</span>
         {item.label_status === "waiting" && !labelError && item.label_message && <span role="status">{item.label_message}</span>}
-        {labelIds.length > 0 && !labelError && labelButton("secondary", labelQueued || printed ? "Напечатать ещё раз"
+        {labelIds.length > 0 && !labelError && labelButton(labelQueued || printed ? "Напечатать ещё раз"
           : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки")}
       </div> : item.verdict?.final && item.target.kind === "instrument" && item.label_status !== "record_failed"
         ? <p className="machine-muted">— Ещё не записано в карточку: нажмите «Записать в карточку»</p>
@@ -1952,7 +1952,7 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
         : item.target.kind === "adhoc" && item.verdict?.final ? <p className="machine-muted">✓ Сохранено в журнале замеров ВАЦ{savedAt(item)}</p> : null}
     {item.label_status === "record_failed" && item.label_message && <div className="error-banner" role="alert">{item.label_message}</div>}
     {labelError && <div className="error-banner vna-label-failed" role="alert"><span>{labelError}</span>
-      {labelIds.length > 0 && labelButton("primary", labelIds.length > 1 ? "Напечатать этикетки" : "Напечатать этикетку")}</div>}
+      {labelIds.length > 0 && labelButton(labelIds.length > 1 ? "Напечатать этикетки" : "Напечатать этикетку")}</div>}
     {printed && <div className="success-banner" role="status">{printed}</div>}
   </div>;
 }
