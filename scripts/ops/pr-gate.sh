@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Merge gate for one PR (coordinator, 08.12.2026). Reads the NEWEST run of check.yml on the PR's current head SHA and
-# exits 0 only when that run is completed and every job in it — the aggregate `check` included — is SUCCESS.
+# Merge gate for one PR (coordinator, 08.12.2026). Reads the NEWEST of the PR's OWN runs of check.yml (event
+# pull_request) on its current head SHA and exits 0 only when that run is completed and every job in it — the aggregate
+# `check` included — is SUCCESS. Manual and push runs on the same SHA never count (pr-gate-run.mjs).
 # Skipped is not green: a draft's run has every job SKIPPED, and `gh pr checks` reports that as «successful».
 # Usage (from the repo or a worktree):  scripts/ops/pr-gate.sh <PR>
 # Then merge with the full SHA it printed, never one typed from memory:
@@ -10,15 +11,17 @@ pr="${1:?usage: scripts/ops/pr-gate.sh <PR number>}"
 
 no_cr() { tr -d '\r'; }
 
-read -r sha draft state < <(gh pr view "$pr" --json headRefOid,isDraft,state \
-  --jq '"\(.headRefOid) \(.isDraft) \(.state)"' | no_cr)
+here=$(cd "$(dirname "$0")" && pwd)
+read -r sha draft state branch < <(gh pr view "$pr" --json headRefOid,isDraft,state,headRefName \
+  --jq '"\(.headRefOid) \(.isDraft) \(.state) \(.headRefName)"' | no_cr)
 echo "PR #$pr head $sha (draft=$draft, $state)"
 if [ "$state" != "OPEN" ]; then echo "GATE: FAIL — the PR is $state"; exit 1; fi
 if [ "$draft" = "true" ]; then echo "GATE: FAIL — draft: CI does not run; gh pr ready $pr, wait for the run, rerun"; exit 1; fi
 
-run=$(gh run list --workflow check.yml --commit "$sha" -L 30 --json databaseId,createdAt,status,conclusion,event \
-  --jq 'if length == 0 then "" else (sort_by(.createdAt) | last | "\(.databaseId) \(.status) \(if (.conclusion // "") == "" then "-" else .conclusion end) \(.event)") end' | no_cr)
-if [ -z "$run" ]; then echo "GATE: FAIL — no check.yml run on $sha yet"; exit 1; fi
+runs=$(gh run list --workflow check.yml --commit "$sha" --event pull_request -L 30 \
+  --json databaseId,createdAt,status,conclusion,event,headSha,headBranch)
+run=$(node "$here/pr-gate-run.mjs" "$sha" "$branch" <<<"$runs" | no_cr)
+if [ -z "$run" ]; then echo "GATE: FAIL — no pull_request run of check.yml on $sha yet (manual runs do not count)"; exit 1; fi
 read -r id rstatus rconcl revent <<<"$run"
 echo "run $id ($revent): $rstatus, conclusion $rconcl"
 
