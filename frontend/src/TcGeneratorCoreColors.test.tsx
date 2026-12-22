@@ -193,7 +193,7 @@ it("the shield of a screened cable: a choice in the pinout — insulate, to the 
   prov = LIYCY("белый, коричневый, зелёный, жёлтый");
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
   const choice = await screen.findByRole("combobox", { name: "Экран 1.Э" });
-  await waitFor(() => expect(palette()).toHaveTextContent("А1·4 → В1·4"));
+  await waitFor(() => expect(palette()).toHaveTextContent("А1·4 → Б1·4"));
   expect(choice).toHaveValue("insulate");
   expect(palette()).toHaveTextContent("скрутить и изолировать");
   fireEvent.change(choice, { target: { value: "case" } });

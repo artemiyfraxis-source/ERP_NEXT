@@ -9,6 +9,7 @@ import { connectorFace, connectorFaceUnits, topFeature, wireColorKnown, type Top
 import { connectorTopView } from "./connectorTopView";
 import { twistedPairSvg } from "./twistArt";
 import { etkCutEnds, etkDrawHarness, etkDrawLabelPrint, etkFigure, etkMarkText, etkTubePieces, etkWireColor, type CutEndKind, type EtkHousing, type EtkTopologyData } from "./etkDraw";
+import { etkConnectorShown } from "./etkEndLetter";
 import { formatMinutes, type EtkPfGroup } from "./etkRoute";
 import type { WireBlankEnd } from "./harness/WireBlankCatalog";
 import { coreColor } from "./pinoutCheck";
@@ -306,7 +307,7 @@ export function pfBranch(operations: Row[], source: (operation: Row) => Row, con
       });
     }
   });
-  const connector = str(conn.connector).trim();
+  const connector = etkConnectorShown(conn, conn.connector).trim();
   if (!branch.name && connector && !/^\d+$/.test(connector)) branch.name = connector;
   const art = str(conn.connector_article) || str(branch.housing?.art);
   if (art && !branch.name.includes(art)) branch.name = [branch.name, art].filter(Boolean).join(" · ");
@@ -632,7 +633,7 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
     const model = harnessModel(config, housingOf);
     const single = model && !overviewWired(model) ? pfBranch(operations, source, config, batch, true) : null;
     if (single) return { main: { svg: pfBranchSvg(single) }, layers: "" };
-    const harness = model ? drawn(harnessOverview(model)) : etkDrawHarness(topology, pins);
+    const harness = model ? drawn(harnessOverview(model)) : etkDrawHarness(topology, pins, document);
     if (harness) main = { svg: harness };
   }
   // Ветвь — разъём с проводами и всем, что на них надето, одним рисунком (слоёв под ним нет: они на рисунке).

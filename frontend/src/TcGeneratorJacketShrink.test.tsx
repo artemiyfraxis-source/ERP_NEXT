@@ -47,7 +47,7 @@ it("the jacket-cut heat-shrink sits in the cable row (not on the connector), on 
   expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("4");
   const row = screen.getByRole("group", { name: "Термоусадка на срез оболочки, кабель 1" });
   const sides = within(row).getAllByRole("checkbox");
-  expect(sides.map((box) => (box.closest("label")?.textContent || "").trim())).toEqual(["А", "В"]);
+  expect(sides.map((box) => (box.closest("label")?.textContent || "").trim())).toEqual(["А", "Б"]);
   expect(sides.every((box) => (box as HTMLInputElement).checked)).toBe(true);
   expect(within(row).getByLabelText("Трубка на срез оболочки, кабель 1")).toHaveDisplayValue("ТУТ 6/3мм черная");
   expect(within(row).getByLabelText("Длина трубки на срез оболочки, кабель 1")).toHaveAttribute("placeholder", "25");
@@ -55,8 +55,8 @@ it("the jacket-cut heat-shrink sits in the cable row (not on the connector), on 
   expect(screen.getByLabelText("Сторона А")).not.toHaveTextContent(/разделки|срез оболочки/);
   expect(screen.queryByText("Термоусадка на место разделки")).toBeNull();
   const body = document.body.textContent || "";
-  expect(body).toContain("Резка ТУТ на место разделки А, В — 2×25 мм");
-  expect(body).toContain("Надеть трубки (стороны А и В): ТУТ 6/3мм черная на место разделки А, В — 2 шт");
+  expect(body).toContain("Резка ТУТ на место разделки А, Б — 2×25 мм");
+  expect(body).toContain("Надеть трубки (стороны А и Б): ТУТ 6/3мм черная на место разделки А, Б — 2 шт");
   expect(body).toContain("Усадка ТУТ на месте разделки А — 1 шт");
   // Сторона В выключена — трубка только на А; своя длина — в резке.
   fireEvent.click(sides[1]);
