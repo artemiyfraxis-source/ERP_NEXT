@@ -7,6 +7,8 @@
 # 3. server: backup first, api/worker stopped, the copy upgraded to the server's schema,
 #    scripts/sqlite_to_postgres.py --yes (one transaction, row counts compared before COMMIT), api/worker started.
 # A failure leaves the server data as it was. Logins afterwards are the local ones (same accounts and PINs).
+# Before step 1 the server is asked whether its data may be replaced: with issued ЭТК or ТД on it (kept five years) nothing
+# is stopped anywhere.
 param(
   [string]$Server = '192.168.1.85',
   [string]$Key = "$HOME\.ssh\erp_server",
@@ -24,6 +26,10 @@ $backend = Join-Path $Demo 'backend'
 $db = Join-Path $backend $DbFile
 $py = Join-Path $backend '.venv\Scripts\python.exe'
 if (-not (Test-Path $db)) { throw "нет локальной базы $db" }
+
+Write-Host '== Спрашиваю сервер, можно ли заменить его данные (пока ничего не остановлено)'
+& ssh @ssh $target "${sudo}/opt/erp/app/deploy/erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --check"
+if ($LASTEXITCODE) { throw 'Перенос не начат: причина строкой выше. Ничего не остановлено и не записано, локальная ERP работает дальше.' }
 
 Write-Host '== Выключаю автообновление и локальную ERP'
 & powershell -ExecutionPolicy Bypass -File (Join-Path $Demo 'scripts\auto-update-local.ps1') -Uninstall
@@ -47,11 +53,13 @@ set -e
 cp /tmp/real.db /opt/erp/import/real.db && chown 10001:10001 /opt/erp/import/real.db && chmod 600 /opt/erp/import/real.db
 rm -f /tmp/real.db
 cd /opt/erp/app/deploy
-./erp.sh backup-now
+# compose reads stdin, and stdin here is this script: without </dev/null the first call swallows the lines below it
+./erp.sh backup-now </dev/null
 trap './erp.sh up -d api worker >/dev/null' EXIT
-./erp.sh stop api worker
-./erp.sh run --rm -e ERP_DATABASE_URL=sqlite+pysqlite:////app/data/import/real.db api alembic upgrade head
+./erp.sh stop api worker </dev/null
+./erp.sh run --rm -e ERP_DATABASE_URL=sqlite+pysqlite:////app/data/import/real.db api alembic upgrade head </dev/null
 ./erp.sh run --rm api python ../scripts/sqlite_to_postgres.py --sqlite /app/data/import/real.db --yes
+# PowerShell ends what it pipes with CRLF: this line takes the CR, else it would stick to --yes above
 '@ -replace "`r", ''
 $remote | & ssh @ssh $target "${sudo}bash -s"
 if ($LASTEXITCODE) { throw "перенос не прошёл: данные сервера не тронуты, локальная база цела ($db)" }
