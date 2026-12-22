@@ -38,7 +38,7 @@ const plan = {
 };
 const device = {
   pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002", model: "Planar S50180",
-  serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 }, acm: { model: "АКМ", serial: "26140008" },
+  serial: "11110001", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 }, acm: { model: "АКМ", serial: "11110002" },
   refusal: null, read_at: at("15:02"),
 };
 const due = [
@@ -47,7 +47,7 @@ const due = [
 ];
 const validCal = { valid: true, calibrated_at: at("14:40"), valid_until: at("18:40"), reason: null, temperatures: { vna_c: [31.0, 30.7], acm_c: 30.8 } };
 const allPassed = [
-  step("calibration", "passed", "двухпортовая, АКМ зав. № 26140008, 1601 точка, 10 МГц – 18 ГГц"),
+  step("calibration", "passed", "двухпортовая, АКМ зав. № 11110002, 1601 точка, 10 МГц – 18 ГГц"),
   step("confidence", "passed", "передача 0,031 дБ ≤ 0,1; отражение 0,12 дБ ≤ 0,4 (до 10 ГГц), 0,21 дБ ≤ 0,5 (выше)"),
   step("load_port1", "passed", "КСВН 1,032 ≤ 1,06 на 17 940 МГц"),
   step("load_port2", "passed", "КСВН 1,028 ≤ 1,06 на 16 120 МГц"),
@@ -191,13 +191,13 @@ const scenarios = {
       refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:02 на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
     calibration: { ...validCal, valid: false, reason: "сеанс остановлен" }, due, session: session({ state: "aborting", owned: false, can_recover: true,
       command: { label: "остановка", state: "queued", since: at("15:12") }, can_close_without_vna: true, close_without_vna_reason: null,
-      vna_wait: "Прерывание ждёт ВАЦ 26030095: прибор не подключён" }) },
+      vna_wait: "Прерывание ждёт ВАЦ 11110001: прибор не подключён" }) },
   // 08.12.2026: «Закрыть сеанс» при выключенном ВАЦ — закрытие ждёт прибор (агент 2.15.2 закроет сам, когда ВАЦ вернётся).
   releasing: { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
       refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:02 на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
     calibration: { ...validCal, valid: false, reason: "сеанс закрывается" }, due, session: session({ state: "releasing",
       command: { label: "закрытие сеанса", state: "queued", since: at("15:12") },
-      vna_wait: "Закрытие сеанса ждёт ВАЦ 26030095: прибор не подключён" }) },
+      vna_wait: "Закрытие сеанса ждёт ВАЦ 11110001: прибор не подключён" }) },
   "stopped-early": { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
       refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:10 на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
     calibration: { ...validCal, valid: false, reason: "сеанс остановлен" }, due, session: session({ state: "aborting", owned: false, can_recover: true,

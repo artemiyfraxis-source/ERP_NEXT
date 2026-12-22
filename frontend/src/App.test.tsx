@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { AUTH_REQUIRED_EVENT, type Principal } from "./api";
@@ -32,6 +32,10 @@ function json(body: unknown, status = 200) {
 }
 
 afterEach(() => {
+  // First unmount the app: its cleanup puts back the `history.pushState/replaceState` it captured at mount. Left for the
+  // setup file's `cleanup()` (which runs after this hook) it would put back the spy of THIS test after `restoreAllMocks`
+  // restored the original — the next test's `spyOn` then reused that spy with the previous test's calls.
+  cleanup();
   forgetPersonalViews();
   forgetScanDevice();
   vi.useRealTimers();

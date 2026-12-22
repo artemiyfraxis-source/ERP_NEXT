@@ -21,8 +21,8 @@ mkdirSync(OUT, { recursive: true });
 
 const at = (time) => `2026-12-02T${time}:00+01:00`;
 const device = { pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
-  model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
-  acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: at("10:02") };
+  model: "Planar S50180", serial: "11110001", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
+  acm: { model: "ACM2520", serial: "11110002" }, refusal: null, read_at: at("10:02") };
 const due = [{ kind: "weekly", due_at: at("00:00"), last_at: null, status: "ok" }, { kind: "monthly", due_at: at("00:00"), last_at: null, status: "ok" }];
 const cal = { valid: true, calibrated_at: at("10:00"), valid_until: at("14:00"), reason: null, temperatures: null };
 const nocal = { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
