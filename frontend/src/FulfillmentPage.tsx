@@ -1325,6 +1325,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
   const [deadline, setDeadline] = useState("");
   const [warehouse, setWarehouse] = useState("ЦАР");
   const [lines, setLines] = useState<FulfillmentCalcLine[] | null>(null);
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -1338,6 +1339,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     try {
       const result = await fulfillmentApi.calcPreview(url.trim(), warehouse);
       setLines(result.lines);
+      setNote(result.note ?? "");
       if (result.project && !purpose) setPurpose(result.project);
       setMessage("");
     } catch (reason) {
@@ -1392,6 +1394,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     {message && <p className="fulfillment-progress" role="status">{message}</p>}
     {lines && <>
       <p className="fulfillment-progress">Позиций: {lines.length} · полностью: {full} · с недобором: {part} · нет на складе: {missing}</p>
+      {note && <p className="fulfillment-progress">{note}</p>}
       <div className="table-wrap"><table className="grid wide"><thead><tr><th>Позиция расчёта</th><th className="num">Нужно</th><th>Подобрано (FIFO)</th><th>Статус</th></tr></thead><tbody>
         {lines.map((line, index) => <tr key={`${line.name}:${index}`}>
           <td>{line.name}</td><td className="num">{line.qty} {line.unit}</td>

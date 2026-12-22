@@ -714,6 +714,30 @@ describe("ProjectsPage", () => {
     });
   });
 
+  it("keeps the summary with the rows left out over the opened card until it is hidden", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/techcards/kitsets/load") return json({ res: {
+        project: "708К.4", assemblies: 1, lines: 2, erp_error: "", ship_error: "", ship_to_error: "", deadline_error: "",
+        requests: { created: 5, existing: 0, skipped: ["DB-9M", "Маркировка кабеля — расходник маркиратора, закупка по составу не требуется"] }, requests_error: "",
+      } });
+      return base(input, init);
+    });
+    const view = render(<ProjectsPage key="list" principal={editor} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Создать проект из расчёта" }));
+    fireEvent.change(screen.getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Создать проект" }));
+    expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+    view.rerender(<ProjectsPage key="card" principal={editor} />);  // оболочка монтирует раздел заново при переходе
+    expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+    const text = /Проект «708К\.4»: сборок 1, позиций 2, заявок на закупку 5, без количества пропущены: DB-9M, расходник маркиратора не закупаем: Маркировка кабеля/;
+    expect(screen.getByText(text)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Скрыть" }));
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+  });
+
   it("shows purposes in words, its own text when the calculation cannot be read, and asks before closing a filled window", async () => {
     const fetchMock = vi.mocked(fetch);
     const base = fetchMock.getMockImplementation()!;

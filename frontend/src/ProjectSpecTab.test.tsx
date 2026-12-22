@@ -307,6 +307,17 @@ describe("SpecTab — сохранение строк по очереди", () =
     expect(screen.getByRole("status")).toHaveTextContent("не сохранено строк: 1");
   });
 
+  it("в заявке ждут строки маркировки: экран называет их число и даёт пересчитать", async () => {
+    const marked = (extra: object) => ({ ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая", marks: 2, ...extra }] }) as unknown as KitsetCard;
+    const text = /в наборе 2 строки маркировки — расходник маркиратора, пересчёт уберёт их/;
+    const view = render(<SpecTab card={marked({ old_quantities: false })} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/осталась со старым количеством/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Пересчитать заявку REQ.26.0000001" })).toBeEnabled();
+    view.rerender(<SpecTab card={marked({ old_quantities: true })} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    expect(await screen.findByText(/осталась со старым количеством/)).toHaveTextContent(text);
+  });
+
   it("предупреждение о заявке уходит, когда карточка её больше не называет (пересчитали в другом месте)", async () => {
     const stale = { ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая" }] } as unknown as KitsetCard;
     const view = render(<SpecTab card={stale} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);

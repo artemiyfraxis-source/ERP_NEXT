@@ -387,3 +387,94 @@ it("старая отправка без boxes, places, weight, missing_ship, mi
   fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
   expect(screen.getByRole("button", { name: "Перевыпустить" })).toBeInTheDocument();
 });
+
+/* ── «Исправить позицию…» (0272): вход из строки отправки и из строки акта остатка, запись об исправлении в карточке ── */
+
+const LOTS = [{ grn: "FRX.26.000002", quantity: "2", act_id: "a1" }, { grn: "FRX.26.000009", quantity: "13", act_id: "a2" }];
+const NOTE = { id: "c1", version: 1, from: "КБ2", to: "КБ5", from_grn: "FRX.26.000009", to_grn: "FRX.26.000018", quantity: "13", total: "13", unit: "шт",
+  reason: "приняли КБ5 как КБ2", actor: "Руководитель", created_at: "2026-12-22T14:10:00+03:00", undone_at: null, undone_by: "", undo_reason: "" };
+const fixButtons = () => screen.queryAllByRole("button", { name: /^Исправить позицию/ });
+
+const openFixFromMenu = () => { openMenu(); fireEvent.click(screen.getByRole("menuitem", { name: "Исправить позицию…" })); };
+const optionsOf = (box: HTMLElement) => within(box).getAllByRole("option").map((option) => option.textContent?.replace(/\u00a0/g, " "));
+
+it("«Исправить позицию…» — пункт «⋯» отправки у руководителя; в строках ссылки нет, лишней колонки тоже", () => {
+  render(<ShipHost value={shipment({ status: "Закрыта", lines: [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ3" })] })} />);
+  openMenu();
+  expect(menuItems()?.slice(-2)).toEqual(["Исправить позицию…", "Откатить отгрузку…"]);
+  expect(fixButtons()).toEqual([]);
+  expect(screen.queryByRole("columnheader", { name: "Действия" })).toBeNull();
+  for (const [value, rights] of [
+    [shipment({ lines: [line({ lots: LOTS })] }), { ...FULL, canRollback: false }],
+    [shipment({ lines: [line({ lots: LOTS })] }), { ...FULL, viewing: true }],
+    [shipment({ lines: [line()] }), FULL],  // старый сервер: без `lots`
+    [shipment({ lines: [line({ lots: [{ grn: "ГП.26.1", quantity: "5", act_id: null }] })] }), FULL],  // без акта исправлять нечего
+    [shipment({ status: "Отменена", lines: [line({ lots: LOTS })] }), FULL],
+  ] as const) {
+    cleanup();
+    render(<ShipHost value={value} rights={rights} />);
+    openMenuIfAny();
+    expect(menuItems()).not.toContain("Исправить позицию…");
+  }
+});
+
+it("в строке «Исправить позицию…» — только у КБ, которые уже исправляли", () => {
+  const lines = [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ5", lots: [{ grn: "FRX.26.000018", quantity: "13", act_id: "a3" }] }), line({ id: "l3", item_index: "КБ3", lots: [{ grn: "FRX.26.000020", quantity: "5", act_id: "a4" }] })];
+  render(<ShipHost value={shipment({ status: "Закрыта", lines, corrections: [NOTE] })} />);
+  expect(fixButtons().map((button) => button.getAttribute("aria-label"))).toEqual(["Исправить позицию КБ2", "Исправить позицию КБ5"]);
+  fireEvent.click(fixButtons()[1]);
+  expect(screen.getByRole("dialog", { name: "Исправить позицию 900К.1 КБ5" })).toBeInTheDocument();
+});
+
+it("из «⋯» окно открывается на месте карточки без выбранной позиции, акт двух строк — один раз; закрыли — карточка снова на месте", () => {
+  const shared = { grn: "FRX.26.000030", quantity: "4", act_id: "a5" };
+  render(<ShipHost value={shipment({ status: "Закрыта", pl_number: "PL900К.1-1", lines: [line({ lots: LOTS }), line({ id: "l2", item_index: "КБ3", lots: [shared] }), line({ id: "l3", item_index: "КБ3", lots: [{ ...shared, quantity: "3" }] })] })} />);
+  openFixFromMenu();
+  const fix = screen.getByRole("dialog", { name: "Исправить позицию PL900К.1-1" });
+  expect(optionsOf(fix)).toEqual(["выберите позицию", "КБ2 · FRX.26.000002 · 2 шт", "КБ2 · FRX.26.000009 · 13 шт", "КБ3 · FRX.26.000030 · 7 шт"]);
+  expect(within(fix).getByRole("combobox")).toHaveValue("");
+  expect(screen.queryByRole("button", { name: /^Ещё действия: / })).toBeNull();
+  fireEvent.click(within(fix).getByRole("button", { name: "Закрыть окно" }));
+  expect(screen.queryByRole("dialog", { name: /^Исправить позицию/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /^Ещё действия: / })).toBeInTheDocument();
+});
+
+it("исправления отправки видят все, отменяет руководитель; после отмены — сообщение в карточке и перечитанный список", async () => {
+  const value = shipment({ status: "Закрыта", lines: [line({ lots: LOTS })], corrections: [NOTE] });
+  render(<ShipHost value={value} rights={{ ...FULL, canRollback: false }} />);
+  const list = screen.getByRole("region", { name: "Исправления позиций" });
+  expect(list).toHaveTextContent("КБ2 → КБ5");
+  expect(list).toHaveTextContent("приняли КБ5 как КБ2");
+  expect(within(list).queryByRole("button", { name: /^Отменить исправление/ })).toBeNull();
+  cleanup();
+  const onReload = vi.fn();
+  render(<ShipHost value={value} onReload={onReload} />);
+  const change = (item: string) => ({ good_id: item, project: "900К.1", item_index: item, name: "Жгут", unit: "шт", ordered: "15", before: { accepted: "2", packed: "2", sent: "2" }, after: { accepted: "15", packed: "15", sent: "15" } });
+  fetcher.mockImplementation(async (input: RequestInfo | URL) => json(String(input).includes("/undo") ? {
+    id: "c1", version: 2, applied: true, undo: true, replayed: false, undone: true, token: "", project: "900К.1", quantity: "13", unit: "шт", reason: "", source: change("КБ2"), target: change("КБ5"),
+    source_act: { grn: "FRX.26.000009", before: "0", after: "13" }, target_act: { grn: "FRX.26.000018", quantity: "13" }, places: [], on_stock: "0", shipments: [], limits: [], warnings: [], standing: [] } : {}));
+  fireEvent.click(screen.getByRole("button", { name: "Отменить исправление КБ2 → КБ5, FRX.26.000018" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Почему отменяете" }), { target: { value: "выбрали не ту КБ" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Отменить исправление 13/ }));
+  expect(await screen.findByText(/^Исправление отменено: КБ2 → КБ5/)).toBeInTheDocument();
+  await waitFor(() => expect(onReload).toHaveBeenCalledOnce());
+  expect(sent().at(-1)).toEqual({ url: "/api/shipping/item-corrections/c1/undo", method: "POST", body: { version: 1, reason: "выбрали не ту КБ" } });
+});
+
+it("карточка остатка: «Исправить позицию…» — у акта рядом с «Откатить…», исправления актов — под строками КБ", async () => {
+  const act = { grn: "FRX.26.000009", quantity: "58", received_at: "2026-12-15", location: "", actor: "Кладовщик", corrections: [NOTE] };
+  const kb = { project: "900К.1", customer: "", deadline: null, item_index: "КБ2", name: "Жгут", unit: "шт", stage: "", project_stage: "", needed: "60", launched: "0", delivered: "0", accepted: "58", packed: "0", sent: "0", tasks: [], acts: [act] };
+  const card = { id: "p:900К.1:accepted", column: "accepted", project: "900К.1", customer: "", kbs: [kb], started: [], blockers: [], action: null } as never;
+  const host = (rights: Rights) => <IntakeCardWindow card={card} rights={rights} focus={null} busy={false} docLink={() => null} piecesReady={() => 0} onAccept={vi.fn()}
+    shares={() => [{ act: act as never, quantity: 58, grn: act.grn }]} onAction={vi.fn()} onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} onDelivery={vi.fn()}
+    onReload={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()} close={vi.fn()} />;
+  const { rerender } = render(host({ ...FULL, canRollback: false }));
+  expect(fixButtons()).toEqual([]);
+  expect(screen.getByRole("region", { name: "Исправления позиций" })).toHaveTextContent("КБ2 → КБ5");
+  rerender(host(FULL));
+  expect(screen.getByRole("button", { name: "Откатить акт приёмки FRX.26.000009" })).toBeInTheDocument();
+  fetcher.mockImplementation(async () => json({ detail: "Акт приёмки FRX.26.000009 не найден" }, 404));
+  fireEvent.click(screen.getByRole("button", { name: "Исправить позицию КБ2, акт FRX.26.000009" }));
+  expect(await screen.findByText("Акт приёмки FRX.26.000009 не найден")).toBeInTheDocument();
+  expect(sent().at(-1)?.url).toBe("/api/shipping/item-corrections?grn=FRX.26.000009");  // один акт — открыт сразу он
+});

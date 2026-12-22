@@ -392,6 +392,10 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.history_corrected": "История отгрузки исправлена",
   "shipping.history_normalized": "История отгрузок приведена в порядок",
   "shipping.item_addressee_set": "Адрес позиции задан",
+  "shipping.item_corrected": "Позиция исправлена: не то изделие",
+  "shipping.item_correction_undone": "Исправление позиции отменено",
+  "shipping.shipment_item_corrected": "Отправка: позиция исправлена",
+  "shipping.shipment_item_correction_undone": "Отправка: исправление позиции отменено",
   "shipping.ship_rolled_back": "Отгрузка отменена",
   "shipping.stock_lot_received": "Партия без заказа принята",
   "techcards.assembly_draft_created": "Черновик сборки создан",
@@ -788,6 +792,20 @@ function changeText(value: unknown, modeWords: Record<string, string> = MODE_WOR
 
 const person = (value: unknown) => shown(value);
 
+/** «Исправить позицию» (0272) фразой: «КБ7 → КБ5, 58 · короба: 5 — 15, 6 — 15 · новый ГРН: … · причина: …»; у отмены —
+ *  какой ГРН вернулся. */
+const ITEM_CORRECTION_EVENTS = new Set(["shipping.item_corrected", "shipping.item_correction_undone",
+  "shipping.shipment_item_corrected", "shipping.shipment_item_correction_undone"]);
+function itemCorrection(details: Record<string, unknown>, undone: boolean): string[] {
+  const pairs = (value: unknown) => Array.isArray(value) ? value.filter(Array.isArray).map(([what, quantity]) => `${shown(what)} — ${shown(quantity)}`).join(", ") : "";
+  const boxes = pairs(details.boxes), shipments = pairs(details.shipments), removed = shown(details.removed_line);
+  return [details.project && `проект: ${shown(details.project)}`, `${shown(details.from)} → ${shown(details.to)}, ${shown(details.quantity)}`,
+    shipments && `отправки: ${shipments}`, boxes && `короба: ${boxes}`, removed && `ушла строка: ${removed}`,
+    details.to_grn && (undone ? `ГРН снова: ${shown(details.from_grn)} (акт ${shown(details.to_grn)} снят)`
+      : `новый ГРН: ${shown(details.to_grn)} (был ${shown(details.from_grn)})`), details.reason && `причина: ${shown(details.reason)}`]
+    .filter(Boolean) as string[];
+}
+
 /** События, у которых детали читаются фразой, а не набором «ключ: значение». Пусто — общий разбор. */
 function eventDetails(eventType: string, details: Record<string, unknown>): string[] | undefined {
   if (eventType === "identity.department_renamed") {
@@ -820,6 +838,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       .filter(Boolean);
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
+  if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
 }
