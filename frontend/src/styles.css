@@ -628,6 +628,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 @media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
 @media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
 .page-window > .panel { margin: 0; padding: 18px; }
+/* «Скан не принят» над вопросом: фон окна — у его панели, поэтому полоса во всю ширину заходит под её скруглённый верх. */
+.page-window > .scan-refused { margin: 0 0 -12px; padding: 10px 18px 22px; border-radius: 12px 12px 0 0; font-size: 14px; }
 /* Вопрос (`useConfirm`, «Закрыть без сохранения?»): заголовок и текст — по одному левому краю. */
 .page-window > .confirm-panel { font-size: 14px; }
 .page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }

@@ -404,7 +404,7 @@ describe("PageWindow dirty: «Закрыть без сохранения?»", ()
     const leave = () => fireEvent.keyDown(screen.getByLabelText("Факт"), { key: "Escape" });
     leave();
     expect(scan(() => screen.getByRole("button", { name: "Остаться" }), "PPM.26.000009", 8)).toBe(false);
-    expect(question()).toHaveTextContent(REFUSED);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([REFUSED]);  // одна защита — одно сообщение
     expect(close).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
     leave();

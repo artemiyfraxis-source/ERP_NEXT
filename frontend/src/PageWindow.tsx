@@ -241,8 +241,7 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
       event.stopPropagation(); leave();
     }}>
     <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={kind}>
-      {/* Фон окна — у его панели: полоса во всю ширину заходит под её скруглённый верх. */}
-      {scanRefused && <p className="warning-inline" role="alert" style={{ margin: "0 0 -12px", padding: "10px 18px 22px", borderRadius: "12px 12px 0 0", fontSize: 14 }}>Скан не принят — ответьте на вопрос и отсканируйте ещё раз.</p>}
+      {scanRefused && <p className="warning-inline scan-refused" role="alert">Скан не принят — ответьте на вопрос и отсканируйте ещё раз.</p>}
       <EnclosingWindow.Provider value={stack}>{children}
         {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">
           <h2>Закрыть без сохранения?</h2>
