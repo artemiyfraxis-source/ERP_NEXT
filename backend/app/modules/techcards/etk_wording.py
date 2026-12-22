@@ -61,6 +61,36 @@ def end_b() -> str:
     return _END_B.get()
 
 
+# An END KEY «А1» / «В1» (the generator's key of a connector end: links, pinout, the ETK key) stays an identifier. The NAME
+# of an end in a text for people is its drawing designation when there is one, otherwise the key's fallback name with the
+# card's letter: «Б1» in a card with the letters А/Б (owner via the coordinator, 22.12.2026), «В1» as before otherwise.
+_END_KEY = re.compile(r"^([АВ])(\d+)$")
+
+
+def end_name(key: object, label: object = "") -> str:
+    """The name of an end for people: `label` (the drawing designation) when given, else the key with the letter of the
+    build in progress («В1» → «Б1» only while the letters are А/Б). Anything that is not a key shape is returned as is."""
+    designation = str(label or "").strip()
+    if designation:
+        return designation
+    text = str(key or "").strip()
+    match = _END_KEY.match(text)
+    if match and match.group(1) == LEGACY_B:
+        return end_b() + match.group(2)
+    return text
+
+
+_KEY_LIST = re.compile(r"^[АВ]\d+(?:\s*,\s*[АВ]\d+)*$")
+
+
+def end_label(label: object) -> object:
+    """An end's label that is only fallback key names («В1», «В1, В2» — the generator's name of an end without a drawing
+    designation) takes the letter of the build in progress; a real designation («X5», «XP1») is returned as is."""
+    if not isinstance(label, str) or end_b() == LEGACY_B or not _KEY_LIST.match(label.strip()):
+        return label
+    return re.sub(r"В(?=\d)", end_b(), label)
+
+
 # Template step texts name the end in the shop's words («конца В», «сторон А и В»). The templates are not edited (an edit
 # reissues every card on them): a card with the letters А/Б gets a CLOSED list of exact phrases replaced, each anchored on
 # its noun, so a cable mark, «12 В», «прил. В» or «В начале» is never touched.
@@ -93,23 +123,37 @@ def left_end_letter(text: str) -> bool:
     return bool(text) and bool(_LEFT_END.search(text))
 
 
-# The templates keep ONE letter convention — the old «В» (review #1568): what a card with the letters А/Б writes back into a
-# shared template («Сохранить также в шаблон») goes through the inverse of the closed list, so the cards without the key
-# on that template never read «Б».
-END_PHRASE_BACK = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?Б(?![\w-])")
-END_TITLE_BACK = re.compile(r" \(Б\)$")
+# What a card with the letters А/Б writes back into a shared template («Сохранить также в шаблон», review #1568 round 3).
+# The templates are mixed on main: most name the second end «В», CTRL_VSWR_coax and the coax strip «для сторон А и Б» —
+# «Б». A stored text T' keeps what the keyed card showed (`end_phrases(T') == typed`) and differs from the template's own
+# text T only where the technologist changed something: phrase k takes the letter of phrase k of T when both have as many
+# end phrases; otherwise (a new field, a phrase added or removed) the letter is «Б» for a template that names the end «Б»
+# itself (or a field whose T did), else «В».
+END_PHRASE_ANY = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?(?P<letter>[ВБ])(?![\w-])")
+NATIVE_B = re.compile(r"(?<![\w-])(?:" + _END_NOUNS + r") (?:А и )?Б(?![\w-])")
 
 
-def end_phrases_back(text: str) -> str:
-    """The inverse of `end_phrases`: the closed-list phrases naming the second end «Б» name it «В» again."""
-    if not isinstance(text, str) or "Б" not in text:
-        return text
-    return END_PHRASE_BACK.sub(lambda match: f"{match.group('noun')} {match.group('a') or ''}{LEGACY_B}", text)
+def end_phrase_letters(text: object) -> list[str]:
+    """The letters of the closed-list end phrases of `text`, in order («В» / «Б»)."""
+    return [match.group("letter") for match in END_PHRASE_ANY.finditer(text)] if isinstance(text, str) else []
 
 
-def end_title_back(text: str) -> str:
-    """The inverse of `end_title`: «… (Б)» → «… (В)»."""
-    return END_TITLE_BACK.sub(f" ({LEGACY_B})", text) if isinstance(text, str) else text
+def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> object:
+    """The text to store in a template for `typed` — a text of a keyed card (its end phrases say «Б») that replaces the
+    template's `original` (None — a new field). `native_b` — the template names the second end «Б» in its own texts."""
+    if not isinstance(typed, str):
+        return typed
+    found = list(END_PHRASE_ANY.finditer(typed))
+    if not found:
+        return typed
+    kept = end_phrase_letters(original)
+    if len(kept) != len(found):
+        kept = ["Б" if native_b or "Б" in kept else LEGACY_B] * len(found)
+    parts, last = [], 0
+    for match, letter in zip(found, kept):
+        parts += [typed[last:match.start("letter")], letter]
+        last = match.end("letter")
+    return "".join(parts) + typed[last:]
 
 
 # Every template text that reaches the operator on a card: the steps and their tolerances, the card name, the safety

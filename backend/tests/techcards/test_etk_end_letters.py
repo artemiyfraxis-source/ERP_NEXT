@@ -30,23 +30,77 @@ from app.modules.techcards.domain.route import RouteOp
 from app.modules.techcards.etk_builder import build_etk, document_route, end_letter_warning, with_coax_connectors
 from app.modules.techcards.etk_derive import derive, issued_document_changes
 from app.modules.techcards.etk_live import template_record
-from app.modules.techcards.etk_wording import (END_LETTERS_AB, END_LETTERS_KEY, END_PHRASE, END_PHRASE_BACK, apply_card,
-                                               card_texts, end_b, end_letters, end_phrases, end_phrases_back, end_title,
-                                               end_title_back, left_end_letter)
+from app.modules.techcards.etk_wording import (END_LETTERS_AB, END_LETTERS_KEY, END_PHRASE, END_PHRASE_ANY, NATIVE_B,
+                                               apply_card, card_texts, end_b, end_letters, end_name, end_phrases, end_title,
+                                               left_end_letter, stored_end_phrases)
 from app.modules.techcards.operation_cards import normalize_record_edit
 from tests.techcards.test_etk_coax_fakra import FRESH, _fresh_cards
 from tests.techcards.test_etk_crimp_batches import CARDS, CONFIG
+from tests.techcards.etk_end_letters_golden import case_input, cases as golden_cases, digest
 from tests.techcards.test_etk_wording import _sources, _texts
-from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
-from tests.workflows.test_etk_refresh import base  # noqa: F401  (fixture)
-from tests.techcards.test_operation_card_api import operation_library_api  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+# ── Own fixtures (review #1568, round 3: no fixture borrowed from another test module) ──
+
+@pytest.fixture()
+def sessions() -> Iterator[Any]:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.shared.persistence import create_schema
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    engine.dispose()
+
+
+@pytest.fixture()
+def refresh_base(sessions: Any) -> Any:
+    """The reference mirror and both libraries, as `test_etk_refresh` seeds them."""
+    from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+    from app.modules.references.load_mirror import load_mirror
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.workflows.test_etk_refresh import CARDS as REFRESH_CARDS, MIRROR, T0, _set_depth
+    load_mirror(MIRROR, SqlAlchemyReferencesUnitOfWork(sessions), dry_run=False, now=T0)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.operation_cards.load(tuple(REFRESH_CARDS), imported_at=T0)
+        uow.commit()
+    _set_depth(sessions, "0,5")
+    return sessions
+
+
+@pytest.fixture()
+def letters_api(sessions: Any) -> Iterator[Any]:
+    """The HTTP app over `sessions` with an admin, as `test_operation_card_api.operation_library_api` builds it."""
+    from datetime import datetime
+    from uuid import UUID
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from app.shared.clock import moscow_now
+    from app.shared.http_auth import Principal, authenticated_principal
+    from app.shared.identity import Actor
+    app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
+    app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
+    actor = Actor(id=UUID("30000000-0000-0000-0000-000000000009"), name="Администратор", department="ERP")
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=actor, email="admin@example.test", roles=frozenset({"admin"}),
+        permissions={"techcards": "edit", "erptctpl": "edit", "tcgen": "edit", "erpref": "edit"})
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 12, 22, 12, 0)
+    yield TestClient(app)
+    app.dependency_overrides.pop(authenticated_principal, None)
+    app.dependency_overrides.pop(moscow_now, None)
+    del app.state.techcards_uow_factory
+    del app.state.references_uow_factory
 SERIAL = json.loads((ROOT / "frontend" / "src" / "__fixtures__" / "coaxSerialEtk.json").read_text(encoding="utf-8"))["config"]
 AB = {END_LETTERS_KEY: END_LETTERS_AB}
 
-# A standalone letter: Cyrillic «В» or Latin «A»/«B», not part of a word, a code («В7», «ПВ-3») or a number («В.2»).
-_LETTER = re.compile(r"(?<![\w.-])[ВAB](?![\w-])")
+# A standalone letter: Cyrillic «В» or Latin «A»/«B», not part of a word, a code («В7», «ПВ-3») or a number («В.2»); and the
+# fallback NAME of a connector end «В1» (an end key shown to people — owner via the coordinator, 22.12.2026).
+_LETTER = re.compile(r"(?<![\w.-])(?:[ВAB](?![\w-])|В\d+(?![\w.-]))")
 # «В» that is a word, not an end: the preposition opening a sentence («В процессе работы»), volts («2000 В»), an appendix
 # («прил. В»).
 _NOT_AN_END = re.compile(r"(?:^|(?<=[.!?:;]\s)|(?<=\n))В(?=\s+[а-яё«])|(?:(?<=\d)|(?<=\d )|(?<=прил\. ))В")
@@ -77,6 +131,8 @@ def _display(path: tuple[Any, ...], text: str) -> bool:
     if (path[:2] == ("topology", "nodes") and path[-1] in ("id", "side")) or (path[:2] == ("topology", "edges")
                                                                             and path[-1] in ("from", "to")):
         return False  # the node id «X5 (В)» is the topology's key, and the edges name nodes by it
+    if path[-1] == "end" and len(path) > 1 and path[-2] in ("from", "to", "peer"):
+        return False  # an end KEY of a connection row or a sketch link («А1» / «В1») — joined on, never shown as is
     return not (path[0] == "warnings" and text.startswith("В тексте шаблона "))  # it quotes the letter it reports
 
 
@@ -331,10 +387,14 @@ def test_the_read_path_names_the_pf_as_the_build_did():
     assert "сторона В" not in json.dumps(document["route"], ensure_ascii=False)
 
 
-def test_end_keys_letter_and_digits_are_not_counted_as_end_letters():
-    assert _end_letters_left({"build_config": {}, "operations": [{"title": "Опрессовка терминалов В1", "connector": "В1"}],
-                              "warnings": ["Разъём В12: провода без номеров"]}) == []
-    assert _end_letters_left({"build_config": {}, "operations": [{"title": "Опрессовка терминалов В"}]}) != []
+def test_an_end_key_is_excluded_by_its_path_and_a_fallback_name_for_people_is_counted():
+    keys = {"build_config": {}, "operations": [{"title": "Опрессовка терминалов Б1", "connector": "обжим В1",
+                                                "fields": {"links": [{"pin": 1, "peer": {"end": "В1", "pin": 2}}]}}],
+            "connections": [{"wire": "П1", "from": {"end": "А1", "pin": 1}, "to": {"end": "В1", "pin": 2}}]}
+    assert _end_letters_left(keys) == []
+    for text in ("Опрессовка терминалов В1", "Разъём В12: провода без номеров", "Опрессовка терминалов В"):
+        assert _end_letters_left({"build_config": {}, "operations": [{"title": text}]}) != [], text
+    assert _end_letters_left({"build_config": {}, "operations": [{"title": "Провод 12 В, ПВ-3, В1.5 мм, В-2"}]}) == []
 
 
 @pytest.mark.parametrize("cables,expected", [(1, 3), (4, 12)])
@@ -433,38 +493,171 @@ def test_every_template_text_field_gets_the_phrases_and_the_warning():
     assert all(op["title"].endswith("конца Б") for op in document["operations"] if op["code"] == "HEAT_TTK_short")
 
 
-# ── Templates keep «В» (review #1568, item 1) ──
+# ── Templates: a write-back keeps each template's own letter (review #1568, round 3) ──
 
-def _library_texts() -> list[str]:
-    return [text for card in CARDS for text in card_texts({**card.document(), "steps": [step.__dict__ for step in card.steps],
-                                                            "tooling": [tool.__dict__ for tool in card.tooling]})]
+def _template_fields(card: Any) -> list[str]:
+    """Every text of a template as stored: name, safety, defects, each step and tolerance, each tooling line's texts."""
+    texts = [card.name, card.safety, card.defects]
+    texts += [text for step in card.steps for text in (step.text, step.tolerance)]
+    return texts + [str(getattr(tool, key, "") or "") for tool in card.tooling for key in ("name", "parameters", "norm")]
 
 
-def test_end_phrases_back_inverts_the_closed_list_on_every_repo_template_text():
-    """For every text of the bundled libraries and the docs/data payloads: back(forward(t)) == t. The texts that already
-    name the second end «Б» themselves (CTRL_VSWR_coax, the coax strip «для сторон А и Б») are the five known ones: a
-    write-back would give them «В», the convention of the templates."""
-    docs = [text for path in _sources() for key, text in _texts(json.loads(path.read_text(encoding="utf-8")))]
-    texts = _library_texts() + docs
-    native = sorted({text for text in _library_texts() if END_PHRASE_BACK.search(text)})
-    assert len(native) == 5 and all("Б" in text for text in native)
+def _dump_fields(document: dict[str, Any]) -> list[str]:
+    texts = [str(document.get(key) or "") for key in ("name", "safety", "defects")]
+    texts += [str(step.get(key) or "") for step in document.get("steps") or [] if isinstance(step, dict) for key in ("text", "tolerance")]
+    return texts + [str(tool.get(key) or "") for tool in document.get("tooling") or [] if isinstance(tool, dict)
+                    for key in ("name", "parameters", "norm")]
+
+
+def _shown(text: str) -> str:
     with end_letters(END_LETTERS_AB):
-        for text in texts:
-            if END_PHRASE_BACK.search(text):
-                continue
-            assert end_phrases_back(end_phrases(text)) == text, text
-            assert end_title_back(end_title(text)) == text, text
+        return end_phrases(text)
 
 
-@pytest.mark.parametrize(("typed", "stored"), [
-    ("Проверить лужение конца Б с лупой.", "Проверить лужение конца В с лупой."),
-    ("Сторона Б: 2–4 мм", "Сторона В: 2–4 мм"),
-    ("Настроить обжим сторон А и Б.", "Настроить обжим сторон А и В."),
-    ("Проверить лужение конца В с лупой.", "Проверить лужение конца В с лупой."),
-    ("Разъём Б7, ПВ-3, 12 В, прил. Б", "Разъём Б7, ПВ-3, 12 В, прил. Б"),
+def _check_store(templates: list[list[str]]) -> tuple[int, int]:
+    """For every text T of every template: what a keyed card shows, stored back unchanged, is T itself (no skip list);
+    an edited variant — a word appended, an end phrase added, one removed — is stored so a keyed card shows it again as
+    typed. (templates naming the end «Б» themselves, texts with an end phrase)."""
+    native_count = phrases = 0
+    for texts in templates:
+        native = any(NATIVE_B.search(text) for text in texts)
+        native_count += native
+        for original in texts:
+            shown = _shown(original)
+            assert stored_end_phrases(shown, original, native_b=native) == original, original
+            assert stored_end_phrases(shown + " Повторить.", original, native_b=native) == original + " Повторить."
+            variants = [shown + " Проверить конец Б.", "Сторона Б: " + shown]
+            first = END_PHRASE_ANY.search(shown)
+            if first:
+                phrases += 1
+                variants.append(shown[:first.start()] + shown[first.end():])
+            for typed in variants:
+                assert _shown(stored_end_phrases(typed, original, native_b=native)) == typed, (original, typed)
+    return native_count, phrases
+
+
+def test_a_write_back_keeps_every_repo_template_text_and_shows_every_edit_as_typed():
+    native, phrases = _check_store([_template_fields(card) for card in CARDS])
+    assert native == 2 and phrases > 0  # CTRL_VSWR_coax and CUT_COAX+2strip name the end «Б» themselves
+
+
+def test_a_write_back_keeps_every_production_template_text():
+    dump = os.environ.get("ETK_WORDING_TEMPLATES", "")
+    if not dump or not Path(dump).is_file():
+        pytest.skip("no private dump of the production templates (ETK_WORDING_TEMPLATES)")
+    data = json.loads(Path(dump).read_text(encoding="utf-8"))
+    documents = [item.get("document") or {} for item in (data.get("details") or {}).values()] or [data]
+    _check_store([_dump_fields(document) for document in documents])
+
+
+@pytest.mark.parametrize(("typed", "original", "native", "stored"), [
+    ("Проверить лужение конца Б с лупой, 6 мм.", "Проверить лужение конца В с лупой, 5 мм.", False,
+     "Проверить лужение конца В с лупой, 6 мм."),
+    ("Сторона Б: 2–4 мм", "Сторона В: 2–3 мм", False, "Сторона В: 2–4 мм"),
+    ("для сторон А и Б, ножи проверить", "для сторон А и Б", True, "для сторон А и Б, ножи проверить"),
+    ("концов А и Б; для сторон А и Б", "концов А и В; для сторон А и Б", True, "концов А и В; для сторон А и Б"),
+    ("Новый шаг: конец Б зачистить.", None, False, "Новый шаг: конец В зачистить."),
+    ("Новый шаг: конец Б зачистить.", None, True, "Новый шаг: конец Б зачистить."),
+    ("Разъём Б7, ПВ-3, 12 В, прил. Б", "Разъём В7", False, "Разъём Б7, ПВ-3, 12 В, прил. Б"),
 ])
-def test_a_typed_text_with_b_is_stored_in_the_template_with_v(typed, stored):
-    assert end_phrases_back(typed) == stored
+def test_each_end_phrase_takes_the_letter_the_template_had_there(typed, original, native, stored):
+    assert stored_end_phrases(typed, original, native_b=native) == stored
+    assert _shown(stored) == typed
+
+
+def _vswr() -> tuple[Any, dict[str, Any], list[Any]]:
+    from tests.techcards.test_etk_coax_vswr import CARDS as VSWR_CARDS, _config
+    cards = list(VSWR_CARDS.values())
+    return VSWR_CARDS["CTRL_VSWR_coax"], _config(), cards
+
+
+def _card_of(document: dict[str, Any], code: str) -> dict[str, Any]:
+    return next(op for op in document["operations"] if op["code"] == code)["card"]
+
+
+def _with_record(template: Any, record: dict[str, Any]) -> Any:
+    from datetime import datetime
+    return template.with_edit(normalize_record_edit(record), changed_at=datetime(2026, 12, 22, 9, 0), changed_by="т")
+
+
+def test_ctrl_vswr_coax_edited_from_a_keyed_card_keeps_its_own_b_and_every_untouched_text():
+    template, config, cards = _vswr()
+    filled = _card_of(build_etk({**config, **AB}, cards), "CTRL_VSWR_coax")
+    before = build_etk(config, cards)
+
+    edited = deepcopy(filled)
+    edited["steps"][1]["text"] += " Проверить момент затяжки."
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["steps"][1]["text"] == template.steps[1].text + " Проверить момент затяжки."  # «сторону Б» kept
+    assert [step["text"] for index, step in enumerate(record["steps"]) if index != 1] == [
+        step.text for index, step in enumerate(template.steps) if index != 1]
+    assert [step["tolerance"] for step in record["steps"]] == [step.tolerance for step in template.steps]
+    assert record["tooling"] == [tool.__dict__ for tool in template.tooling]
+    assert (record["safety"], record["defects"]) == (template.safety, template.defects)
+    after = build_etk(config, [_with_record(template, record) if card.code == template.code else card for card in cards])
+    old_steps, new_steps = _card_of(before, template.code)["steps"], _card_of(after, template.code)["steps"]
+    assert new_steps[1]["text"] == old_steps[1]["text"] + " Проверить момент затяжки."
+    assert [step for index, step in enumerate(new_steps) if index != 1] == [step for index, step in enumerate(old_steps) if index != 1]
+
+    edited = deepcopy(filled)
+    line = next(index for index, tool in enumerate(edited["tooling"]) if "сторон А и Б" in tool["name"])
+    edited["tooling"][line]["parameters"] = "по одному на сторону Б"
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert [tool for index, tool in enumerate(record["tooling"]) if index != line] == [
+        tool.__dict__ for index, tool in enumerate(template.tooling) if index != line]
+    assert record["tooling"][line]["name"] == template.tooling[line].name  # «сторон А и Б» kept
+    assert record["tooling"][line]["parameters"] == "по одному на сторону Б"  # a new phrase on a «Б» template: «Б»
+    assert [step["text"] for step in record["steps"]] == [step.text for step in template.steps]
+
+
+def test_cut_coax_2strip_edited_from_a_keyed_card_keeps_its_own_b_for_one_sided_cards():
+    template = next(card for card in CARDS if card.code == "CUT_COAX+2strip")
+    assert "для сторон А и Б" in template.steps[2].text
+
+    def config(sides: list[str], **extra: Any) -> dict[str, Any]:
+        op = {"type": "coaxCut", "opKey": "coaxCutStrip", "templateId": template.source_id, "stripSides": sides}
+        return {"mode": "coax", "partQty": 1, "coax": {
+            "cableArt": "RG-316", "fakraCutStrip": True, "sideA": {"article": "MMCX-male", "l1": "1,8", "l2": "4,5", "l3": "10"},
+            "sideB": {"article": "N-male", "l1": "3", "l2": "6", "l3": "9"}}, "ops": [op], **extra}
+
+    filled = _card_of(build_etk(config(["A", "B"], **AB), CARDS), template.code)
+    edited = deepcopy(filled)
+    edited["steps"][2]["text"] += " Ножи проверить."
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["steps"][2]["text"] == template.steps[2].text + " Ножи проверить."
+    cards_after = [_with_record(template, record) if card.code == template.code else card for card in CARDS]
+    for sides in (["A"], ["B"], ["A", "B"]):
+        before, after = build_etk(config(sides), CARDS), build_etk(config(sides), cards_after)
+        old_steps, new_steps = _card_of(before, template.code)["steps"], _card_of(after, template.code)["steps"]
+        assert new_steps[2]["text"] == old_steps[2]["text"] + " Ножи проверить.", sides
+        assert [step for index, step in enumerate(new_steps) if index != 2] == [
+            step for index, step in enumerate(old_steps) if index != 2]
+    assert "для стороны В" in _card_of(build_etk(config(["B"]), cards_after), template.code)["steps"][2]["text"]
+
+
+def test_the_one_sided_strip_reads_either_letter_of_the_phrase():
+    """«для сторон А и В» (a template that someone stored with «В») is one-sided too; no template says it today."""
+    template = next(card for card in CARDS if card.code == "CUT_COAX+2strip")
+    v_form = replace(template, steps=tuple(replace(step, text=step.text.replace("для сторон А и Б", "для сторон А и В"))
+                                           for step in template.steps))
+    op = {"type": "coaxCut", "opKey": "coaxCutStrip", "templateId": template.source_id, "stripSides": ["B"]}
+    config = {"mode": "coax", "partQty": 1, "coax": {"cableArt": "RG-316", "fakraCutStrip": True, "sideA": {"article": "MMCX-male"},
+                                                     "sideB": {"article": "N-male", "l1": "3", "l2": "6", "l3": "9"}}, "ops": [op]}
+    cards = [v_form if card.code == template.code else card for card in CARDS]
+    assert _card_of(build_etk(config, cards), template.code) == _card_of(build_etk(config, CARDS), template.code)
+
+
+def test_a_v_only_template_keeps_v_after_a_keyed_edit():
+    template = next(card for card in CARDS if card.code == "CUT_WIRE+2strip+tin")
+    document = build_etk({**deepcopy(CONFIG), **AB}, CARDS)
+    filled = next(op for op in document["operations"] if op["code"] == template.code)["card"]
+    edited = deepcopy(filled)
+    edited["steps"][1]["tolerance"] = edited["steps"][1]["tolerance"].replace("2–3", "2–4")
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["steps"][1]["tolerance"] == template.steps[1].tolerance.replace("2–3", "2–4")
+    assert "Сторона В: 2–4 мм" in record["steps"][1]["tolerance"]
+    assert [step["text"] for step in record["steps"]] == [step.text for step in template.steps]
+    assert template_record(template, filled, edited)["steps"][1]["tolerance"].startswith("Сторона Б")  # no key — as typed
 
 
 CUT_STEPS = ("Зачистить конец В провода {{WIRE_NAME}}", "Сторона В: 2–3 мм", "Проверить зачистку сторон А и В", "-")
@@ -510,11 +703,11 @@ def _steps(card: dict[str, Any]) -> list[tuple[str, str]]:
     return [(step["text"], step["tolerance"]) for step in card["steps"]]
 
 
-def test_save_to_template_from_a_keyed_card_keeps_v_in_the_template_and_old_cards(operation_library_api):
+def test_save_to_template_from_a_keyed_card_keeps_v_in_the_template_and_old_cards(letters_api):
     """A rules-7 card shows «Б»; the technologist edits a step and a tolerance and saves them into the template too. The
     template stores «В»; an old card on that template, built again, reads exactly what a keyless edit would give it."""
     from tests.techcards.test_new_operation_api import _seed
-    client = operation_library_api
+    client = letters_api
     _seed(client, [_strip_template()])
     old = _issued(client, "P-400")
     keyed = _issued(client, "P-401", **AB)
@@ -535,7 +728,7 @@ def test_save_to_template_from_a_keyed_card_keeps_v_in_the_template_and_old_card
         edited[0].steps, [("Зачистить конец В провода ПВ3 черный ножом", "Сторона В: 2–4 мм"),
                           ("Проверить зачистку сторон А и В", "Сторона В: 2–4 мм")])))
     assert build_etk(_cut_config("P-400"), edited) == build_etk(_cut_config("P-400"), [expected])
-    assert not END_PHRASE_BACK.search(json.dumps(build_etk(_cut_config("P-400"), edited)["operations"], ensure_ascii=False))
+    assert not NATIVE_B.search(json.dumps(build_etk(_cut_config("P-400"), edited)["operations"], ensure_ascii=False))
     assert client.get(f"/api/techcards/projects/{old['id']}").json()["revision"] == old["revision"]
 
 
@@ -545,11 +738,11 @@ def _template_cards(client: Any) -> list[Any]:
         return list(uow.operation_cards.list())
 
 
-def test_a_v_typed_by_habit_on_a_keyed_card_reads_b(operation_library_api):
+def test_a_v_typed_by_habit_on_a_keyed_card_reads_b(letters_api):
     """The reverse trap: «конец В» typed into a card with the letters А/Б is the same end — the card shows «Б»; a card
     without the key keeps what was typed."""
     from tests.techcards.test_new_operation_api import _seed
-    client = operation_library_api
+    client = letters_api
     _seed(client, [_strip_template()])
     keyed = _issued(client, "P-401", **AB)
     old = _issued(client, "P-400")
@@ -557,47 +750,19 @@ def test_a_v_typed_by_habit_on_a_keyed_card_reads_b(operation_library_api):
     assert _steps(_put_steps(client, keyed, typed)["document"]["operations"][0]["card"]) == [
         ("Зачистить конец Б провода ПВ3 черный острым ножом", "Сторона Б: 2–3 мм"), ("Проверить зачистку сторон А и Б", "")]
     assert _steps(_put_steps(client, old, typed)["document"]["operations"][0]["card"]) == typed
+    # Said where the save shows up: the revision line of the keyed card names the letter it wrote; the old card's does not.
+    from app.modules.techcards.application import RELETTERED
 
-
-def test_template_record_backs_only_what_was_typed():
-    """Unchanged steps go back as the template has them (CTRL_VSWR_coax keeps its own «сторона Б»); typed ones lose «Б»."""
-    template = next(card for card in CARDS if card.code == "CUT_WIRE+2strip+tin")
-    document = build_etk({**deepcopy(CONFIG), **AB}, CARDS)
-    filled = next(op for op in document["operations"] if op["code"] == "CUT_WIRE+2strip+tin")["card"]
-    edited = deepcopy(filled)
-    edited["steps"][1]["tolerance"] = edited["steps"][1]["tolerance"].replace("2–3", "2–4")
-    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
-    assert record["steps"][1]["tolerance"] == "Сторона В: 2–4 мм"
-    assert [step["text"] for step in record["steps"]] == [step.text for step in template.steps]
-    assert template_record(template, filled, edited)["steps"][1]["tolerance"] == "Сторона Б: 2–4 мм"  # no key — as typed
-    normalize_record_edit(record)
+    def last_reason(card: dict[str, Any]) -> str:
+        return client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"][-1]["reason"]
+    assert RELETTERED in last_reason(keyed) and RELETTERED not in last_reason(old)
 
 
 # ── The golden: cards without the key, byte for byte as on main (review #1568, item 3a) ──
 
-GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "etk-end-letters-golden.json").read_text(encoding="utf-8"))["cases"]
-_BUNDLED = tuple(CARDS)
-_BY_CODE = {card.code: card for card in _BUNDLED}
-
-
-def _golden_input(case: dict[str, Any]) -> tuple[dict[str, Any], list[Any], dict[str, Any]]:
-    if "ref" in case:
-        value: Any = json.loads((ROOT / case["ref"][0]).read_text(encoding="utf-8"))
-        for key in case["ref"][1:]:
-            value = value[key]
-        config = deepcopy(value)
-    else:
-        config = deepcopy(case["config"])
-    if case["cards"] == "library":
-        cards = list(_BUNDLED)
-    else:
-        cards = [_BY_CODE[item] if isinstance(item, str) else replace(_BY_CODE[item["lib"]], **{
-            key: value for key, value in item.items() if key != "lib"}) for item in case["cards"]]
-    return config, cards, dict(case.get("kwargs") or {})
-
-
-def _digest(document: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+GOLDEN = golden_cases()
+_golden_input = case_input
+_digest = digest
 
 
 def test_the_golden_covers_every_operation_family_of_the_builder_tests():
@@ -659,10 +824,10 @@ def test_keyed_and_keyless_builds_in_two_threads_do_not_mix():
 
 # ── The automatic refresh (item 3c) ──
 
-def test_refresh_leaves_an_old_card_alone_and_revises_a_card_that_gains_the_key_once(base):  # noqa: F811
+def test_refresh_leaves_an_old_card_alone_and_revises_a_card_that_gains_the_key_once(refresh_base):
     from tests.workflows.test_etk_refresh import CONFIG as COAX, T1, _derive, _revisions, _settle, _store
     from app.workflows.etk_refresh import run_refresh
-    seeded = base
+    seeded = refresh_base
     card = _store(seeded, _derive(seeded))
     _settle(seeded)
     report = run_refresh(seeded, now=T1, dry_run=True, everything=True)
@@ -694,3 +859,82 @@ def test_ctrl_vswr_coax_already_saying_b_gets_no_double_letter_nor_warning():
     assert texts == card_texts(before["card"])  # the template's own «Б» is untouched; this card has no «В» phrase
     assert any("сторону Б" in text for text in texts) and not any(re.search(r"Б\s*Б", text) for text in texts)
     assert not [text for text in lettered["warnings"] if text.startswith("В тексте шаблона ")]
+
+
+
+def test_an_untouched_tooling_line_keeps_the_template_text_when_another_line_is_edited():
+    """A mixed template (its own «Б» elsewhere): the untouched line «… концов А и В … по КД» stays as the template has it —
+    neither «Б» nor «по чертежу» — while the edited line is stored as typed."""
+    base = next(card for card in CARDS if card.code == "CUT_COAX+2strip")
+    tool = replace(base.tooling[0], name="Шаблон длины зачистки концов А и В", parameters="по КД")
+    template = replace(base, tooling=(tool, *base.tooling[1:]))
+    cards = [template if card.code == base.code else card for card in CARDS]
+    op = {"type": "coaxCut", "opKey": "coaxCutStrip", "templateId": template.source_id, "stripSides": ["A", "B"]}
+    config = {"mode": "coax", "partQty": 1, **AB, "coax": {"cableArt": "RG-316", "sideA": {"article": "MMCX-male"},
+                                                           "sideB": {"article": "N-male"}}, "ops": [op]}
+    filled = _card_of(build_etk(config, cards), template.code)
+    assert filled["tooling"][0]["name"] == "Шаблон длины зачистки концов А и Б"
+    edited = deepcopy(filled)
+    edited["tooling"][1]["parameters"] = "проверить перед сменой"
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["tooling"][0] == tool.__dict__
+    assert record["tooling"][1]["parameters"] == "проверить перед сменой"
+    assert record["tooling"][2:4] == [line.__dict__ for line in template.tooling[2:4]]
+    assert len(record["tooling"]) == len(filled["tooling"])  # the line the builder adds is stored as shown, as before
+
+
+
+# ── End names: the key stays, the name for people takes the letter (coordinator 22.12.2026) ──
+
+@pytest.mark.parametrize(("key", "label", "plain", "lettered"), [
+    ("В1", "", "В1", "Б1"), ("В12", "", "В12", "Б12"), ("А1", "", "А1", "А1"), ("В1", "X5", "X5", "X5"),
+    ("В", "", "В", "В"), ("В1а", "", "В1а", "В1а"), ("хвост", "", "хвост", "хвост"), ("С1", "", "С1", "С1"),
+])
+def test_an_end_is_named_by_its_designation_else_by_the_card_letter(key, label, plain, lettered):
+    assert end_name(key, label) == plain
+    with end_letters(END_LETTERS_AB):
+        assert end_name(key, label) == lettered
+
+
+def test_the_housing_parts_step_names_the_end_with_the_card_letter():
+    card = next(item for item in CARDS if item.code == "INS_TUT")
+    op = {"type": "insTut", "opKey": "insTutHousing", "templateId": card.source_id,
+          "housingOn": [{"art": "Гайка N-F", "end": "В1", "side": "B"}, {"art": "Втулка", "end": "X2", "side": "A"}]}
+    config = {"partQty": 1, "wires": [{"name": "RG-316", "qty": 1, "length": 500}], "ops": [op]}
+    texts = lambda document: " ".join(step["text"] for step in document["operations"][0]["card"]["steps"])  # noqa: E731
+    assert "Гайка N-F — 1 шт. на конец В1" in texts(build_etk(deepcopy(config), CARDS))
+    lettered = texts(build_etk({**deepcopy(config), **AB}, CARDS))
+    assert "Гайка N-F — 1 шт. на конец Б1" in lettered and "Втулка — 1 шт. на конец X2" in lettered
+
+
+def test_a_splice_end_without_a_designation_names_its_connector_end_by_the_card_letter():
+    """`etk_links` (on read): the row KEYS stay «В1»; the «to» text people read says «Б1:1» in a card with the key."""
+    from app.modules.techcards.etk_links import attach_links
+    from tests.techcards.test_etk_links import _spliced
+    config = _spliced()
+    config["ops"][1]["ep"]["label"] = ""
+
+    def read(extra: dict[str, Any]) -> dict[str, Any]:
+        document = {"build_config": {**deepcopy(config), **extra},
+                    "operations": [{"type": "splice", "opKey": "splice", "operation_key": "PRS::op:splice::", "fields": {}}]}
+        return attach_links(document)
+
+    plain, lettered = read({}), read(AB)
+    tos = lambda document: [end["to"] for item in document["operations"][0]["fields"]["spliceSets"] for end in item["ends"]]  # noqa: E731
+    assert "В1:1" in tos(plain) and "Б1:1" in tos(lettered) and "В1:1" not in tos(lettered)
+    assert [row["to"].get("end") for row in plain["connections"]] == [row["to"].get("end") for row in lettered["connections"]]
+    assert any(row["from"].get("end") == "В1" or row["to"].get("end") == "В1" for row in lettered["connections"])
+
+
+def test_an_end_label_made_of_key_names_reads_with_the_card_letter_but_the_etk_key_keeps_v():
+    from app.modules.techcards.etk_builder import _endpoint, _location, _typed_connector
+    op = {"type": "prsTerm", "side": "B", "opKey": "prsTermB1", "ep": {"label": "В1, В2", "termArt": "T-DS1071"}}
+    big = {"bigAssembly": True}
+    plain = (_endpoint(op)["label"], _location(op, big), _typed_connector(op, 1))
+    with end_letters(END_LETTERS_AB):
+        assert _endpoint(op)["label"] == "Б1, Б2" and _location(op, big) == "Б1, Б2"
+        assert _typed_connector(op, 1) == plain[2]
+        assert _endpoint({"ep": {"label": "X5"}})["label"] == "X5"
+        assert _endpoint({"ep": {"label": "В1, X5"}})["label"] == "В1, X5"  # not only key names: a designation, as is
+    assert plain[:2] == ("В1, В2", "В1, В2")
+    assert op["ep"]["label"] == "В1, В2"  # the input is never changed

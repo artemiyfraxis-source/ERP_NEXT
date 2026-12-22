@@ -23,7 +23,7 @@ import json
 from typing import Any
 
 from .etk_builder import COMBINED_DEFECTS, build_etk, with_coax_connectors
-from .etk_wording import END_LETTERS_AB, end_phrases_back
+from .etk_wording import END_LETTERS_AB, NATIVE_B, stored_end_phrases
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
 
@@ -280,21 +280,37 @@ def _tool_key(tool: Mapping[str, Any]) -> tuple[str, ...]:
         "section", "name", "inventory_number", "program", "parameters", "norm", "unit"))
 
 
+def _template_texts(template: OperationCardTemplate) -> list[str]:
+    texts = [template.name, template.safety, template.defects]
+    texts += [text for step in template.steps for text in (step.text, step.tolerance)]
+    texts += [str(getattr(tool, key, "") or "") for tool in template.tooling for key in _TOOL_TEXTS]
+    return texts
+
+
+_TOOL_TEXTS = ("name", "parameters", "norm")
+
+
 def template_record(
     template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "",
 ) -> dict[str, Any]:
     """The template record to save from the card edited in an ETK. What the technologist left as it was shown goes
     back as the template has it (with its placeholders «{{…}}», no crimp height or applicator of this product);
-    what he changed is written as he typed it. The template's name stays.
+    what he changed is written as he typed it. The template's name stays. Every text is compared on its own: a step, its
+    tolerance, the safety text, the defects, each tooling line.
 
-    `letters` — the card's `endLetters`: from a card with the letters А/Б every text saved as typed (step, tolerance,
-    safety, defects, tooling) takes the closed-list end phrases back to «В» (`etk_wording.end_phrases_back`). The templates
-    keep one letter convention, the old one, so the cards without the key on this template never read «Б». This is the
-    only path from a built card into a template; the template screen, the sheets and «Новая операция» write the template's
-    own texts."""
-    back = end_phrases_back if letters == END_LETTERS_AB else (lambda text: text)
+    `letters` — the card's `endLetters`. A card with the letters А/Б shows the second end «Б»; a text it changed is stored
+    by `etk_wording.stored_end_phrases`: each end phrase takes the letter the template's own text had there (a template
+    naming the end «В» keeps «В», one naming it «Б» — CTRL_VSWR_coax, the coax strip «для сторон А и Б» — keeps «Б»), so
+    the cards without the key on this template read what they read before. This is the only path from a built card into a
+    template; the template screen, the sheets and «Новая операция» write the template's own texts."""
+    keyed = letters == END_LETTERS_AB
+    native_b = keyed and any(NATIVE_B.search(text) for text in _template_texts(template))
+
+    def typed(text: object, original: object) -> object:
+        return stored_end_phrases(text, original, native_b=native_b) if keyed else text
+
     filled = filled if isinstance(filled, Mapping) else {}
-    safety = template.safety if _same(edited.get("safety"), filled.get("safety")) else back(edited.get("safety"))
+    safety = template.safety if _same(edited.get("safety"), filled.get("safety")) else typed(edited.get("safety"), template.safety)
     defects = str(edited.get("defects") or "")
     filled_defects = str(filled.get("defects") or "")
     own = template.defects.rstrip()
@@ -306,31 +322,57 @@ def template_record(
             added = filled_defects[len(own):]
             if defects.endswith(added):
                 defects = defects[: len(defects) - len(added)]
-        defects = back(defects)
+        defects = typed(defects, template.defects)
     filled_steps = [step for step in filled.get("steps") or [] if isinstance(step, Mapping)]
     mapped = len(filled_steps) == len(template.steps)
     steps = []
     used: set[int] = set()
-    for step in edited.get("steps") or []:
-        if not isinstance(step, Mapping):
-            continue
+    for position, step in enumerate(item for item in edited.get("steps") or [] if isinstance(item, Mapping)):
         twin = next((index for index, item in enumerate(filled_steps)
                      if mapped and index not in used and _same(item.get("text"), step.get("text"))), None)
         if twin is None:
-            steps.append({"kind": step.get("kind"), "text": back(step.get("text")), "tolerance": back(step.get("tolerance"))})
+            # The same field of the template: the step at this place, when the card keeps the template's steps.
+            source = template.steps[position] if mapped and position < len(template.steps) else None
+            tolerance = (source.tolerance if source is not None and _same(step.get("tolerance"), filled_steps[position].get("tolerance"))
+                         else typed(step.get("tolerance"), source.tolerance if source else None))
+            steps.append({"kind": step.get("kind"), "text": typed(step.get("text"), source.text if source else None),
+                          "tolerance": tolerance})
             continue
         used.add(twin)
         source = template.steps[twin]
         tolerance = (source.tolerance if _same(step.get("tolerance"), filled_steps[twin].get("tolerance"))
-                     else back(step.get("tolerance")))
+                     else typed(step.get("tolerance"), source.tolerance))
         steps.append({"kind": step.get("kind"), "text": source.text, "tolerance": tolerance})
     filled_tooling = [tool for tool in filled.get("tooling") or [] if isinstance(tool, Mapping)]
     edited_tooling = [tool for tool in edited.get("tooling") or [] if isinstance(tool, Mapping)]
     if [_tool_key(tool) for tool in edited_tooling] == [_tool_key(tool) for tool in filled_tooling]:
         tooling = [tool.__dict__ for tool in template.tooling]
     else:
-        tooling = [{key: back(value) if key in ("name", "parameters", "norm") else value for key, value in tool.items()}
-                   for tool in edited_tooling]
+        # Line by line: a line left as shown keeps the template's own texts; a changed one is stored as typed (from a keyed
+        # card its end phrases lettered from the template's line at that place).
+        # A line is the template's by its section and number (the builder adds its own lines — step tools, machines —
+        # with numbers of their own); the shown line by its place, while the technologist kept the number of lines.
+        own = {}
+        for line in template.tooling:
+            own.setdefault((line.section, line.number), []).append(line)
+        same_count = len(edited_tooling) == len(filled_tooling)
+        tooling = []
+        for index, tool in enumerate(edited_tooling):
+            shown = filled_tooling[index] if same_count else None
+            place = shown if shown is not None else tool
+            matches = own.get((str(place.get("section") or ""), str(place.get("number") or "")), [])
+            source = matches[0] if len(matches) == 1 else None
+            if source is not None and shown is not None and _tool_key(tool) == _tool_key(shown):
+                tooling.append(dict(source.__dict__))
+                continue
+            line = dict(tool)
+            for key in _TOOL_TEXTS:
+                original = getattr(source, key, None) if source is not None else None
+                if shown is not None and source is not None and _same(tool.get(key), shown.get(key)):
+                    line[key] = original
+                else:
+                    line[key] = typed(tool.get(key), original)
+            tooling.append(line)
     return {
         "name": template.name, "safety": safety, "defects": defects, "revision": template.revision,
         "steps": steps, "tooling": tooling,

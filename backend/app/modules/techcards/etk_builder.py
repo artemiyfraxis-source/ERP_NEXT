@@ -21,7 +21,7 @@ from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
 from .etk_wording import (
     END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, card_texts, end_b as _end_b, end_letters, end_letters_of,
-    end_phrases, end_title, left_end_letter, put_on_context,
+    end_label, end_name, end_phrases, end_title, left_end_letter, put_on_context,
 )
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP, KD_PRINT_CONNECTOR
@@ -97,15 +97,23 @@ def _kind(op: Mapping[str, Any]) -> str:
     return {"prsTerm": "prs", "insTerm": "ins", "solderConn": "sdr"}.get(str(op.get("type")), "")
 
 
+def _named(endpoint: dict[str, Any]) -> dict[str, Any]:
+    """An end whose label is only fallback key names reads with the card's letter («В1» → «Б1» in a card with
+    `endLetters`, `end_label`); the ETK key (`_typed_connector`) is built under the old letters, so it keeps «В1»."""
+    if isinstance(endpoint.get("label"), str):
+        endpoint["label"] = end_label(endpoint["label"])
+    return endpoint
+
+
 def _endpoint(op: Mapping[str, Any]) -> dict[str, Any]:
     value = op.get("ep")
-    return dict(value) if isinstance(value, Mapping) else {}
+    return _named(dict(value)) if isinstance(value, Mapping) else {}
 
 
 def _endpoint_b(op: Mapping[str, Any]) -> dict[str, Any]:
     """Side В of a cut that crimps both ends on the machine (`epB`, generator «Обе стороны»); {} for any other op."""
     value = op.get("epB") if op.get("type") == "cutWireCrimp" else None
-    return dict(value) if isinstance(value, Mapping) else {}
+    return _named(dict(value)) if isinstance(value, Mapping) else {}
 
 
 def _side_b_op(op: Mapping[str, Any]) -> dict[str, Any]:
@@ -2108,7 +2116,7 @@ def _housing_steps(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[d
     counts: dict[tuple[str, str], int] = {}
     for part in parts:
         counts[(part["art"], part["end"])] = counts.get((part["art"], part["end"]), 0) + 1
-    listed = "; ".join(f"{art} — {count} шт. на конец {end or NOT_SET}" for (art, end), count in counts.items())
+    listed = "; ".join(f"{art} — {count} шт. на конец {end_name(end) or NOT_SET}" for (art, end), count in counts.items())
     lines = [
         f"Надеть на кабель до пайки детали корпуса из комплекта операции: {listed}.",
         "Каждую деталь надеть стороной, обращённой к разъёму, к своему концу кабеля — ориентация по чертежу разъёма.",
@@ -3830,7 +3838,9 @@ def _resolve_card(
         if isinstance(strip_sides, list) and len(strip_sides) == 1:
             side = "А" if strip_sides[0] == "A" else _end_b()
             text = text.replace("С ДВУХ СТОРОН", f"ТОЛЬКО СО СТОРОНЫ {side}")
-            text = text.replace("для сторон А и Б", f"для стороны {side}")
+            # Both letters of the template's phrase: a template edited from a keyed card may store either. No template on
+            # main or in production says «для сторон А и В» (22.12.2026), so a card without the key reads as before.
+            text = text.replace("для сторон А и Б", f"для стороны {side}").replace("для сторон А и В", f"для стороны {side}")
             text = text.replace("на обоих концах", f"на стороне {side}")
             text = text.replace("ступени обеих сторон", f"ступени стороны {side}")
         if parts_fields.get("clampSides"):

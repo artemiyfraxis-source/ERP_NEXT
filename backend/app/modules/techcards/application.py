@@ -1069,6 +1069,10 @@ def _already_saved(card: ProjectTechcard, command: EditTechcardOperationCommand,
     return operation_changes(before, sent) == []
 
 
+# Said in the revision line when a hand edit of a keyed card typed «В» in an end phrase (`_lettered`).
+RELETTERED = "буква второго конца записана как «Б» (карта с буквами концов А/Б)"
+
+
 def _lettered(document: Mapping[str, Any] | None, operation: dict[str, Any]) -> dict[str, Any]:
     """A hand edit of a card with the letters А/Б (`build_config.endLetters`): its texts name the second end «Б» as the build
     does — «конец В» typed by habit reads «конец Б» (the closed list of `etk_wording.end_phrases`). Other cards — as typed."""
@@ -1102,8 +1106,10 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             # The domain's refusal: not built, not issued, or no such operation.
             current.edit_operation(command.operation_key, dict(command.operation), command.now)
             raise TechcardValidationError("Операция ЭТК не найдена")
-        operation = _lettered(current.document, _edited_operation(applied_edit(stored, command.operation), command.actor,
-                                                                  command.now, stamp=not command.to_template))
+        typed = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
+                                  stamp=not command.to_template)
+        operation = _lettered(current.document, typed)
+        relettered = operation != typed
         updated = current.edit_operation(command.operation_key, operation, command.now, live=command.to_template)
         operation = next(item for item in updated.document["operations"] if operation_key(item) == command.operation_key)
         before = _stored_operation(current, command.operation_key, command.actor)
@@ -1123,6 +1129,8 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
         # The technologist has just checked this operation: its size flag leaves the review note.
         updated = _with_size_check(uow, current.document, updated)
         reason = command.reason or _edit_reason(operation)
+        if relettered:
+            reason = f"{reason} — {RELETTERED}"
         if command.to_template:
             stamped = _card_to_template(current, command, operation["card"], uow)
             updated = replace(updated, document={**updated.document, "source": stamped["source"]})
