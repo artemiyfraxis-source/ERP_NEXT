@@ -51,7 +51,7 @@ type Row = { label: string; wire: string; pin: string; other?: string };
 describe("листы G5 — правила 5", () => {
   it("листы — с правил 5 (последние правила — 6, подбор операций); от прежних правил листы не меняются", () => {
     expect(GEN_RULES_SHEETS_).toBe(5);
-    expect(GEN_RULES_).toBe(6);
+    expect(GEN_RULES_).toBeGreaterThan(GEN_RULES_SHEETS_);
   });
 
   it("таблица концов называет другой конец провода; у карты правил 4 — без него", () => {

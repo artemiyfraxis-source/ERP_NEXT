@@ -61,7 +61,7 @@ END_CRIMPS = frozenset({"prsTerm", "splice"})
 # before the housings, and pin B in «Сторона В собрана» put that ПФ after ops 7–9 of side A in the work. An angled pin
 # soldered inside the housing (no later operation of its side) is the side's assembly itself.
 CONTACT_SOLDERS = frozenset({"coaxPin"})
-_SIDES = {"A": SIDE_A, "А": SIDE_A, "B": SIDE_B, "В": SIDE_B}
+_SIDES = {"A": SIDE_A, "А": SIDE_A, "B": SIDE_B, "В": SIDE_B, "Б": SIDE_B}  # «Б» — a card with the letters А/Б (endLetters)
 # Generator operations of a side that carry no connector, so a config saved before 16.10 has no `side` for them: the
 # cable end stripping, core stripping after the rotor, screen twisting and capping of idle cores, the shrink on the
 # jacket cut and the shrink of the sleeve over a connector (their side is in the opKey). Without it «Усадка ТУТ на месте
@@ -196,8 +196,9 @@ def validate_coax_finishing(route: Route, ops: Sequence[RouteOp]) -> None:
             raise RouteError("Напечатанные этикетки должны поступать в итоговый ПФ")
 
 
-def _title(stage: str, ops: Sequence[RouteOp], printed: bool = False) -> str:
-    """`printed` — the scheme has the TP80E ПФ «Напечатанная маркировка» too: the Godex one is named by what it holds."""
+def _title(stage: str, ops: Sequence[RouteOp], printed: bool = False, end_b: str = "В") -> str:
+    """`printed` — the scheme has the TP80E ПФ «Напечатанная маркировка» too: the Godex one is named by what it holds.
+    `end_b` — the letter of the second end in the names («Б» in a card with the letters А/Б, `endLetters`)."""
     if stage == PRINTED:
         return "Напечатанная маркировка"
     if stage == LABELS:
@@ -220,11 +221,11 @@ def _title(stage: str, ops: Sequence[RouteOp], printed: bool = False) -> str:
         return "Нарезанные трубки"
     if stage in CRIMP_STAGES:
         if ops and all(op.type in CONTACT_SOLDERS for op in ops):
-            return "Кабель с центральным контактом" + {CRIMPED_A: ", сторона А", CRIMPED_B: ", сторона В"}.get(stage, "")
+            return "Кабель с центральным контактом" + {CRIMPED_A: ", сторона А", CRIMPED_B: f", сторона {end_b}"}.get(stage, "")
         if not any(op.type == "prsTerm" for op in ops):
             return "Провода со сростками"
-        return "Обжатые провода" + {CRIMPED_A: ", сторона А", CRIMPED_B: ", сторона В"}.get(stage, "")
-    return {SIDE_A: "Сторона А собрана", SIDE_B: "Сторона В собрана"}.get(stage, "Отделка")
+        return "Обжатые провода" + {CRIMPED_A: ", сторона А", CRIMPED_B: f", сторона {end_b}"}.get(stage, "")
+    return {SIDE_A: "Сторона А собрана", SIDE_B: f"Сторона {end_b} собрана"}.get(stage, "Отделка")
 
 
 def _op_links(route: Route) -> list[tuple[int, int, Decimal]]:
@@ -254,14 +255,15 @@ def _tubes_where_used(links: list[tuple[int, int, Decimal]], ops: Sequence[Route
     return result
 
 
-def generator_split(ops: Sequence[RouteOp], final_name: str = "", current: Route | None = None) -> Route:
+def generator_split(ops: Sequence[RouteOp], final_name: str = "", current: Route | None = None, *,
+                    end_b: str = "В") -> Route:
     """One ПФ per generator stage, its operations in ETK order; the ПФ of the scheme's final operation is the product.
     Links between ПФ: the operations' links that go forward in the course of assembly (a ПФ by its first operation,
     the product last) — a link back joins nothing, as on the generator's cards; `per_unit` — the largest of the links
     between the two. Side A built feeds the crimp of side B that follows it (the wires go through); cut wires feed the
     crimped wires before the first side even without a link, and a ПФ left without a way on feeds the next one. Cut
     wires, labels and cut tubes take nothing: a stored scheme that cut them in one block (FAKRA «Заготовки» before
-    20.11) links none of them to another.
+    20.11) links none of them to another. `end_b` — the second end's letter in the ПФ names («В», or «Б» by `endLetters`).
     Raises RouteError when the operations make no scheme."""
     if not ops:
         raise RouteError("нет операций")
@@ -296,7 +298,7 @@ def generator_split(ops: Sequence[RouteOp], final_name: str = "", current: Route
     blocks = [
         Block(stage, (final_name or (last_op.name if last_op else "")) if stage == final_stage
               else _title(stage, [by_position[position] for position in members[stage] if position in by_position],
-                          PRINTED in members),
+                          PRINTED in members, end_b),
               tuple(members[stage]), stage == final_stage)
         for stage in order
     ]

@@ -70,7 +70,8 @@ export type Accepted = Record<string, string>;
 
 export interface CheckInput {
   topology?: string[];
-  numbers?: Array<{ label: string; error: string }>;
+  /** `label` — подпись поля (по ней оно находится), `text` — как назвать поле человеку (Gen.fieldText_); нет — подпись. */
+  numbers?: Array<{ label: string; error: string; text?: string }>;
   formError?: { text: string; field?: string } | null;
   routeProblem?: string;
   manualProblem?: string;
@@ -98,12 +99,13 @@ export const clean = (text: string) => checkId(text.replace(/^[•·\-\s]+/, "")
 /** Предупреждения формы: провод вне диапазона контакта ведёт к полю «Терминал А1». */
 function formWarning(text: string): CheckItem {
   const shown = clean(text);
-  // «… вне диапазона терминала A «…»» — сторона латиницей (A/B), поле формы — «Терминал А1».
-  const terminal = /вне диапазона терминала\s+([АВAB])(\d*)\s/.exec(shown);
+  // «… вне диапазона терминала A «…»» — сторона латиницей (A/B), по правилам 7 — «А» / «Б»; поле формы подписано ключом конца —
+  // «Терминал А1», «Терминал В1» (ключ от правил не зависит).
+  const terminal = /вне диапазона терминала\s+([АБВAB])(\d*)\s/.exec(shown);
   if (terminal) {
     const side = terminal[1] === "A" ? "А" : terminal[1] === "B" ? "В" : terminal[1];
     return { id: checkId(text), level: "warn", title: "Провод не подходит к контакту", text: shown.replace(/терминала\s+[AB](\d*)\s/, (_all, n: string) => `терминала ${side}${n} `),
-      target: { kind: "field", label: `Терминал ${side}${terminal[2] || "1"}` }, fixLabel: "Сменить контакт…", stored: checkId(text) };
+      target: { kind: "field", label: `Терминал ${side === "Б" ? "В" : side}${terminal[2] || "1"}` }, fixLabel: "Сменить контакт…", stored: checkId(text) };
   }
   return { id: checkId(text), level: "warn", title: "Предупреждение формы", text: shown, target: { kind: "form" }, fixLabel: "К форме", stored: checkId(text) };
 }
@@ -190,8 +192,8 @@ export function collectChecks(input: CheckInput): CheckItem[] {
   if (input.conflict) block(input.conflict, "ЭТК изменили, пока вы проверяли", input.conflict, { kind: "reload" }, "Открыть свежую ЭТК");
   (input.topology || []).forEach((text) => block(text, "Схема жгута не сходится", text, { kind: "form" }, "К форме"));
   const numbers = input.numbers || [];
-  numbers.forEach((item) => block(`число:${item.label}`, "Неверное число", `Поле «${item.label}»: ${item.error}.`, { kind: "field", label: item.label }, "К полю"));
-  const numberText = new Set(numbers.map((item) => checkId(`Поле «${item.label}»: ${item.error}.`)));
+  numbers.forEach((item) => block(`число:${item.label}`, "Неверное число", `Поле «${item.text ?? item.label}»: ${item.error}.`, { kind: "field", label: item.label }, "К полю"));
+  const numberText = new Set(numbers.map((item) => checkId(`Поле «${item.text ?? item.label}»: ${item.error}.`)));
   if (input.formError && !numberText.has(checkId(input.formError.text)) && !(input.topology || []).length) {
     block(input.formError.text, "Форма не собирается", input.formError.text,
       input.formError.field ? { kind: "field", label: input.formError.field } : { kind: "form" }, input.formError.field ? undefined : "К форме");
