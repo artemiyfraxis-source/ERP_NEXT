@@ -24,14 +24,20 @@ function recordedPinout(operation: Row, document: Row): string {
   if (operation.type !== "solderConn" || list(fields.wires).some((wire) => Array.isArray(wire.pins) && wire.pins.length)) return "";
   const key = etkOperationEndKey(operation);
   const names = [text(operation.connector_article), text(operation.connector)].filter(Boolean);
-  const end = key ? list(obj(obj(document.build_config).pinout).ends).find((item) => etkEndKey(item.end) === key
-    && (!text(item.conn) || !names.length || names.includes(text(item.conn)))) : undefined;
-  const found = list(end?.wires).filter((wire) => text(wire.pins)).map((wire) => `${text(wire.pins)} — ${text(wire.art)}`);
+  const wires = new Set(list(fields.wires).flatMap((wire) => [text(wire.art), text(wire.name)]).filter(Boolean));
+  const end = key ? list(obj(obj(document.build_config).pinout).ends).find((item) => etkEndKey(item.end) === key) : undefined;
+  const entries = list(end?.wires).filter((wire) => text(wire.pins));
+  // Ключ конца называет место; чтобы снимок не оказался от другого разъёма — тот же артикул или те же провода (артикул
+  // разъёма в выданной карте бывает заменён аналогом из комплекта).
+  const same = Boolean(end) && (names.includes(text(end!.conn)) || entries.every((wire) => wires.has(text(wire.art))));
+  const found = same ? entries.map((wire) => `${text(wire.pins)} — ${text(wire.art)}`) : [];
   if (!found.length) {
-    const endpoint = etkOperationEndpoint(document, operation);
-    if (endpoint.how === "none" || endpoint.ambiguous) return "";
+    // Соединения: тот же ключ конца; без ключа — разъём по артикулу (etkOperationEndpoint), когда он один.
+    const endpoint = key ? null : etkOperationEndpoint(document, operation);
+    if (endpoint && (endpoint.how === "none" || endpoint.ambiguous)) return "";
+    const own = (item: Row) => (endpoint ? endpoint.own(item) : etkEndKey(item.end) === key);
     list(document.connections).forEach((link) => [obj(link.from), obj(link.to)].forEach((item) => {
-      if (endpoint.own(item) && text(item.pin)) found.push(`${text(item.pin)} — ${text(link.wire)}`);
+      if (own(item) && text(item.pin)) found.push(`${text(item.pin)} — ${text(link.wire)}`);
     }));
   }
   return [...new Set(found)].join("; ");

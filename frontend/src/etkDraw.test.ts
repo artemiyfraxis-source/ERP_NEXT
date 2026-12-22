@@ -803,10 +803,16 @@ describe("пайка на разъём без номеров контактов"
   });
 
   it("распиновка другого разъёма или другого конца — не распиновка этой пайки", () => {
-    for (const extra of [{ conn: "XHP-2" }, { end: "А1" }]) {
+    const other = { conn: "XHP-2", wires: [{ pos: 0, art: "МГТФ 0,12", pins: "1" }] };
+    for (const extra of [other, { end: "А1" }]) {
       const document = named(extra);
       expect(etkFigure(withCoreColors(document.operations, document)[0])).toContain(NOTICE);
     }
+  });
+
+  it("разъём в карте заменён аналогом, провода те же — контакты всё равно эти", () => {
+    const document = named({ conn: "XT30U-F по КД" });
+    expect(etkFigure(withCoreColors(document.operations, document)[0])).not.toContain("Распиновки нет");
   });
 
   it("контакты только в таблице соединений — тоже названы", () => {
