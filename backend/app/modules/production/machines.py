@@ -800,6 +800,8 @@ def bound_link(session: Session, *, inventory: str, token_id: UUID, machine_id: 
     """The link of an ОБ that this token and PC already reported a snapshot for — records need a bound bridge."""
     link = session.scalar(select(MachineLinkRow).where(MachineLinkRow.inventory_number == inventory))
     if link is None:
+        if token_replaced(session, token_id):
+            raise MachineTokenReplaced(f"Токен агента {inventory} заменён")
         raise MachineNotBound(f"{inventory}: сначала нужен снимок станка от его агента")
     if link.token_id != token_id or link.machine_id != _clean(machine_id, 80):
         raise _refusal(session, link, token_id)

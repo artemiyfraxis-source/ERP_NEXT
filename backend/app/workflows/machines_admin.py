@@ -5,8 +5,9 @@
 
 `rebind` — a new token for the same machine and PC: the binding, the last snapshot, the commands and the cutting runs stay.
 The token is issued before («Доступы», scope `machine:report`) and named here by its name or id, never by its value. From
-that moment the old token is refused like a revoked one and never binds again, until `rebind` names it once more. The
-journal of the machine keeps who, when and both token ids.
+that moment the old token is refused like a revoked one and never binds again, until `rebind` names it once more; until
+the agent is installed with the new token ERP does not see the machine and «Стоп» of the card does not reach it, so a
+machine that is cutting is refused. The journal of the machine keeps who, when and both token ids.
 
 `release` — the machine leaves ERP or its PC is replaced. It ERASES with the binding the last snapshot and every command of
 the machine, the cutting runs in them included: «Сдать группу» loses the counts of runs closed but not handed in. The speed
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.database import build_engine
 from app.modules.identity.infrastructure import IdentityApiTokenRow, IdentityUserRow
+from app.modules.production import machine_control
 from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.shared.clock import as_utc, shop_now
@@ -34,8 +36,9 @@ from app.shared.persistence import SqlAlchemyAuditRepository
 
 from .goods_item_correction_cli import Usage, person
 
-# A command older than this is only waiting to be marked expired: nobody answers it any more.
+# A command queued or taken longer ago than this is only waiting to be marked expired: nobody answers it any more.
 ANSWERED_WITHIN = max(commands.RESULT_WAIT, commands.CONTROL_RESULT_WAIT, commands.HMI_RESULT_WAIT)
+UNSEEN = "До установки агента с новым токеном ERP станок не видит, «Стоп» с карточки не проходит"
 
 
 def _token(session: Session, wanted: str, now: datetime) -> IdentityApiTokenRow:
@@ -59,13 +62,19 @@ def _token(session: Session, wanted: str, now: datetime) -> IdentityApiTokenRow:
 
 
 def rebind(session: Session, inventory: str, token: str, actor: Actor, now: datetime) -> str:
-    """Swap the token of a bound machine and journal it, in the caller's transaction. → what was done, in words."""
+    """Swap the token of a bound machine and journal it, in the caller's transaction. → what was done, in words.
+    Refused while the last fresh snapshot says that the machine works: a «Стоп» must have an agent to reach."""
     new = _token(session, token, now)
     link, old_id = rules.rebind(session, inventory=inventory, token_id=new.id)
-    # The binding is locked from here. A command the old agent holds would lose its result with the token.
+    # The binding is locked from here.
+    snapshot = session.get(rules.MachineSnapshotRow, link.equipment_id, populate_existing=True)
+    if link.kind == rules.KIND_OB019 and rules.link_status(snapshot, now) == "ok" \
+            and rules.snapshot_words(snapshot).get(766) in machine_control.IN_CYCLE:
+        raise rules.MachineRebindRefused(f"{inventory}: станок в работе — дождитесь конца цикла")
+    # A command the old agent holds would lose its result with the token.
     waiting = next((row.summary for row in session.scalars(select(commands.MachineWriteRow).where(
         commands.MachineWriteRow.equipment_id == link.equipment_id, commands.MachineWriteRow.status.in_(commands.OPEN)))
-        if rules.since(row.created_at, now) < ANSWERED_WITHIN), None)
+        if rules.since(row.taken_at or row.created_at, now) < ANSWERED_WITHIN), None)
     if waiting is not None:
         raise rules.MachineRebindRefused(f"{inventory}: агент ещё не ответил на команду «{waiting}» — повторите через минуту")
     old = session.get(IdentityApiTokenRow, old_id)
@@ -73,7 +82,7 @@ def rebind(session: Session, inventory: str, token: str, actor: Actor, now: date
     SqlAlchemyAuditRepository(session).add(AuditEvent(
         id=uuid4(), aggregate_id=link.equipment_id, event_type=rules.REBOUND, actor=actor, occurred_at=now,
         details={"text": text, "inventory": inventory, "old_token_id": str(old_id), "new_token_id": str(new.id)}))
-    return f"{inventory}: {text}. Установите агент с новым токеном, затем отзовите старый ({old_id})"
+    return f"{inventory}: {text}. {UNSEEN}. Установите его, затем отзовите старый токен ({old_id})"
 
 
 def main() -> None:
