@@ -52,6 +52,14 @@ for path in /app/backend/x /app/tools/print-agent/x /app/frontend/dist/x; do
 done
 api sh -c 'node --version && tesseract --list-langs | grep -x rus && pdftoppm -v 2>&1 | head -1'
 
+step "сортировка: образ, как его спрашивает update.sh, и сама база"
+image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$repo/deploy/docker-compose.yml" | head -1)
+libc=$(docker run --rm --network none --entrypoint getconf "$image" GNU_LIBC_VERSION | awk '{ print $2 }')
+versions=$(compose exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT DISTINCT datcollversion, pg_database_collation_actual_version(oid)
+  FROM pg_database WHERE datallowconn AND datlocprovider = 'c' AND datcollversion IS NOT NULL")
+echo "$image: glibc $libc; записано и действует: $versions"
+[ "$versions" = "$libc $libc" ]
+
 step "разовая команда обновления: списки входов"
 compose run --rm -v "$home/config/logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv
 sudo test -s "$home/config/logins/logins.csv"

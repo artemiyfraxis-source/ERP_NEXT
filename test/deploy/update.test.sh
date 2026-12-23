@@ -113,6 +113,30 @@ check "result step images" result_has '"step": "images"'
 check "nothing of the production touched" [ -z "$(prod_calls)" ]
 check "code not switched" rev_is app old1234
 
+case_name="the sort order of text"
+setup collation 0088_x $'head 0089_y\npending 0089_y 0'
+export STUB_COLLATIONS=$'erp 2.41 2.41\npostgres 2.41 2.41\ntemplate1 2.41 2.41'
+run_update
+check "the same everywhere: exit 0" [ "$rc" = 0 ]
+check "the new image is asked, by its digest" bash -c "grep -q -E 'run --rm --network none --entrypoint getconf postgres:16@sha256:[0-9a-f]{64} GNU_LIBC_VERSION' '$ERP_HOME/docker.log'"
+unset STUB_COLLATIONS
+for differs in "image:STUB_LIBC=2.43" "running:STUB_COLLATIONS=erp 2.36 2.41" "another-database:STUB_COLLATIONS=erp 2.41 2.41
+template1 2.36 2.41" "unknown-image:STUB_LIBC="; do
+  case_name="the sort order differs (${differs%%:*})"
+  setup "collation-${differs%%:*}" 0088_x $'head 0089_y\npending 0089_y 0'
+  export "${differs#*:}"
+  run_update
+  unset STUB_LIBC STUB_COLLATIONS
+  check "exit 1" [ "$rc" = 1 ]
+  check "result step collation" result_has '"step": "collation"'
+  check "no rehearsal, no migration" hasnt "api sh -s"
+  check "api and worker not stopped" prod_hasnt "stop api worker"
+  check "no container recreated" bash -c "! grep -q -E '(^| )up -d$' '$ERP_HOME/docker.log'"
+  check "the image not replaced" hasnt "tag erp-next:candidate erp-next:latest"
+  check "code not switched" rev_is app old1234
+  check "a copy was taken" dump_ok "[0-9]"
+done
+
 case_name="late before the production is touched"
 setup late 0088_x "head 0088_x"
 ERP_UPDATE_STARTED=$(($(date +%s) - 26 * 60)); export ERP_UPDATE_STARTED

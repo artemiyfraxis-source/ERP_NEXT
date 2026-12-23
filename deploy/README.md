@@ -310,7 +310,17 @@ show dns-proxy                                 # static_a с <ИМЯ>
 `requirements.hashed.txt` с проверкой SHA-256: через какое бы зеркало они ни пришли, подойдёт только этот файл.
 - **Новый образ** (обновления PostgreSQL, Caddy, Python, Node сами не приходят — раз в месяц и при уязвимости):
   `docker buildx imagetools inspect postgres:16 --format '{{.Manifest.Digest}}'`, тот же digest — во всех файлах сразу.
-  PostgreSQL — только в пределах 16. База и Caddy при такой выкладке пересоздаются: короткий перерыв, лучше вне смены.
+  База и Caddy при такой выкладке пересоздаются: короткий перерыв, лучше вне смены.
+- **Новый PostgreSQL** — только в пределах 16 и отдельной выкладкой:
+  1. ручная репетиция новым образом на свежей копии (свой проект compose);
+  2. сравнить сортировку: в новом образе — `docker run --rm --entrypoint getconf <образ> GNU_LIBC_VERSION`, в базах —
+     `SELECT datname, datcollversion, pg_database_collation_actual_version(oid) FROM pg_database;` — и то же после выкладки;
+  3. версии равны (та же основа Debian) — обычная выкладка. Разные — порядок строк меняется, индексы по тексту читались бы
+     неверно, поэтому `update.sh` останавливается на шаге `collation`: ничего не остановлено и не пересоздано, откатывать
+     нечего. Тогда вне смены руками: `./erp.sh stop api worker`, `./erp.sh backup-now`, новый digest в
+     `/opt/erp/app/deploy/docker-compose.yml` (строки `db` и `backup`), `./erp.sh up -d db backup`, в каждой базе из списка
+     `REINDEX DATABASE <имя>; ALTER DATABASE <имя> REFRESH COLLATION VERSION;`, `./erp.sh start api worker`. Затем обычная
+     выкладка с тем же digest в репозитории.
 - **Новая версия пакета**: `backend/requirements.lock.txt`, затем `python deploy/hash-requirements.py`.
 - Проверяет `test/deploy/images.test.sh` (`npm run test:deploy`), а сборку и запуск — GitHub: `.github/workflows/image.yml` на
   каждом PR, который меняет `Dockerfile`, `deploy/`, списки пакетов Python или npm. Перед слиянием такого PR нужен и он.
@@ -363,7 +373,7 @@ API больше не накатывает миграции при старте 
 **Как читать итог.** `erp-update status` или `cat /opt/erp/status/update-result.json`:
 `{"ok": true|false, "step": "<шаг>", "message": "<что случилось>", "revision": "<коммит>", "migration": "<голова>",
 "db_revision": "<ревизия базы до>", "approve": "<id для отмашки>", "finished_at": "<время UTC>"}`. Шаги: `disk`, `build`, `images`,
-`backup`, `plan`, `approval`, `time`, `rehearsal`, `stop`, `final-backup`, `migrate` / `integrity-missing` /
+`backup`, `collation`, `plan`, `approval`, `time`, `rehearsal`, `stop`, `final-backup`, `migrate` / `integrity-missing` /
 `snapshot-before` / `snapshot-after` / `compare`, `start`, `post`, `finished`. Полный журнал —
 `/opt/erp/status/update-last.log`, история — `journalctl -u erp-auto-update`. Красное обновление показывает плашку
 «Обновление не установилось» с одной строкой `ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (<шаг>): …`; сам журнал — только на сервере.

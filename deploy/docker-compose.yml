@@ -5,7 +5,7 @@ name: erp
 
 services:
   db:
-    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084   # digests: README.md «Образы и пакеты»
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # digests: README.md «Образы и пакеты»
     restart: unless-stopped
     # Memory and processor (README.md «Ядра и память»): the database has no limit and goes last when the host runs out;
     # every other container has its own ceiling.
@@ -142,7 +142,7 @@ services:
       - caddy_config:/config
 
   backup:
-    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
     restart: unless-stopped
     mem_limit: 2g
     memswap_limit: 2g

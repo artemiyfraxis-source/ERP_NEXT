@@ -6,6 +6,8 @@
 #  2. build the new image as erp-next:candidate (production keeps running erp-next:latest); fetch the images the new
 #     compose files name by digest and the server does not have yet — before anything is stopped;
 #  3. ALWAYS a pre-update dump: backups/pre-update/erp_<stamp>.dump + .sha256 (own rotation, 10), stack brought up if down;
+#     then the sort order of text (step «collation»): the version every database recorded = the one of the running PostgreSQL
+#     = the C library of the PostgreSQL image the new version names; else refuse — indexes on text would be read wrongly;
 #  4. migrations the new version brings = its alembic head vs alembic_version of production;
 #     none → no rehearsal; DESTRUCTIVE = True in one of them and its id not in status/migration-approved → stop
 #     («нужна отмашка владельца»); otherwise rehearse.sh on a copy of the dump (red → stop, production untouched);
@@ -163,6 +165,23 @@ wait_db "$prod_erp" || fail "база не отвечает — обновлен
 pre_update_dump "$prod_erp" "$stamp" || fail "копия базы перед обновлением не снята или не прошла проверку sha256"
 dump=$pre_dir/erp_$stamp.dump
 echo "== копия базы: $dump"
+
+# 3a. The sort order of text comes from the C library of the PostgreSQL image. Asked before the new container exists: when
+# it differs, nothing of the production has been changed or restarted and there is nothing to take back.
+step=collation
+pg_image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$new/deploy/docker-compose.yml" | head -1)
+new_libc=$(docker run --rm --network none --entrypoint getconf "$pg_image" GNU_LIBC_VERSION | awk '{ print $2 }' | tr -d '\r') || new_libc=""
+[ -n "$new_libc" ] || fail "не определена версия сортировки в образе ${pg_image%%@*} новой версии"
+# libc collations only; «C» has no version and never changes.
+collations=$("$prod_erp" exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT datname, datcollversion,
+  coalesce(pg_database_collation_actual_version(oid), '-') FROM pg_database
+  WHERE datallowconn AND datlocprovider = 'c' AND datcollversion IS NOT NULL ORDER BY 1") || fail "не прочитаны версии сортировки баз"
+while read -r name recorded actual; do
+  [ -n "$name" ] || continue
+  if [ "$recorded" != "$actual" ] || [ "$recorded" != "$new_libc" ]; then
+    fail "сортировка базы $name: записана $recorded, у работающего PostgreSQL $actual, в новом образе $new_libc — нужна переиндексация (deploy/README.md «Образы и пакеты»); прод не тронут"
+  fi
+done <<< "$(tr -d '\r' <<< "$collations")"
 
 # 4. What the new version brings.
 step=plan

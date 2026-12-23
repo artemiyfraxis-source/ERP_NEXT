@@ -5,7 +5,7 @@ name: erp-rehearsal
 
 services:
   db:
-    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
     # Beside the working production: the copy has its own ceiling and gives way first.
     mem_limit: 8g
     memswap_limit: 8g
