@@ -3987,84 +3987,24 @@ def _card_missing_mark() -> str:
     return f" — заведите карточку операции ({NOT_ACCEPTABLE})" if _EDITION.get() >= CARD_MISSING_EDITION else ""
 
 
-# Why a crimp has no norm (`techcard_build.enrich_terminal_norms`): a note inside `terminalNorm` / `terminalNormB`, one
-# warning each. The generator's comparison leaves it out (`etk_derive.comparable_document`): the norm itself is compared.
-NORM_GAPS_KEY = "gaps"
-_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY = "сечение провода не определено", "сечения провода нет в базе", "в строке базы она не заполнена"
-_NO_ENTRY, _NO_ENTRIES = "в строке нет значения для этого сечения", "в строке нет значения для этих сечений"  # of one section, of several
-_FOR_SEVERAL = "в ячейке есть нормы для нескольких проводов — нормы для одного провода нет"
-
-
-def _quoted(names: object) -> str:
-    """««НВ4 1,5», «НВ4 0,5» и ещё 3»; nothing named — «провода без названия»."""
-    known = [str(name).strip() for name in _list(names) if str(name or "").strip()]
-    rest = f" и ещё {len(known) - 4}" if len(known) > 4 else ""
-    return ", ".join(f"«{name}»" for name in known[:4]) + rest or "провода без названия"
-
-
-def _norm_gap_words(gap: Mapping[str, Any]) -> tuple[str, str] | None:
-    """(for what, why) of a missing norm — «нет нормы терминала X для <for what> — <why>»; None — a reason unknown here."""
-    section, wires, joint = str(gap.get("section") or ""), _quoted(gap.get("wires")), bool(gap.get("joint"))
-    limit, nearest, listed = (str(gap.get(key) or "") for key in ("range", "nearest", "listed"))
-    proposed, together = str(gap.get("proposed") or ""), "соединения проводов"
-    why = {
-        "no_row": (section, "терминала нет в базе"),
-        "ambiguous_row": (section, f"в базе несколько строк с этим артикулом: {_quoted(gap.get('rows'))}"),
-        "out_of_range": (section, f"производитель даёт нормы только для соединений {listed}" if listed
-                         else f"сумма сечений отличается от ближайшего сечения строки, {nearest}, больше чем на 10 %" if nearest
-                         else f"сумма сечений вне диапазона производителя {limit} (допуск ±10 %)" if joint
-                         else f"вне диапазона производителя {limit}"),
-        "no_value": (section, _ROW_EMPTY), "no_entry": (section, _NO_ENTRY), "no_range": (section, "диапазон в строке не заполнен"),
-        "ambiguous_entry": (section, f"в базе разные нормы, одинаково близкие к нему: {nearest}"), "for_several": (section, _FOR_SEVERAL),
-        "no_section": (together, f"сечение не определено: {wires}") if joint else (wires, _WIRE_UNKNOWN),
-        "section_from_name": (together if joint else wires, (f"сечения {wires} нет в базе" if joint else _WIRE_NOT_IN_BASE)
-                              + f", в названии {proposed}: внесите его в строку провода"),
-        "pairing_unknown": (together, f"не указано, какие из них в одном терминале: {wires}"),
-        "pairing_differs": (together, f"на листе и по контактам они сведены по-разному: {wires}"),
-    }.get(str(gap.get("reason") or ""))
-    return (why[0] or together, why[1]) if why else None
-
-
-def _norm_gap_warnings(head: str, terminal: str, gaps: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One sentence per reason; the sections it holds for — in one."""
-    told: dict[str, list[str]] = {}
-    texts = []
-    for gap in gaps:
-        if gap.get("reason") == "section_unconfirmed":  # there is a number: the row gives it without a section
-            texts.append(f"{head}сечение провода {_quoted(gap.get('wires'))} не подтверждено базой — норма терминала {terminal} по строке без сечения")
-        elif words := _norm_gap_words(gap):
-            told.setdefault(words[1], []).append(words[0])
-    said = []
-    for why, named in told.items():
-        of = list(dict.fromkeys(named))
-        said.append(f"{head}{MISSING_TERMINAL_NORM} {terminal} для {', '.join(of)} — {_NO_ENTRIES if why == _NO_ENTRY and len(of) > 1 else why}")
-    return said + texts
-
-
 def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
-    """«нет нормы терминала X для S — why» per reason (`terminalNorm.gaps`); a crimp whose reason the document does not say
-    (stored before the reasons; an operation without `opKey`) — as before, both ends in one warning; and, apart, one warning
-    per terminal whose norm is calculated outside the maker's table."""
+    """«нет нормы терминала …» (both ends in one warning, as before) and, apart, one warning per terminal whose norm is
+    calculated outside the maker's table."""
     messages: list[str] = []
-    told: list[str] = []
     calculated_messages: list[str] = []
     for norm_key, side_op in (("terminalNorm", op), ("terminalNormB", _side_b_op(op))):
         terminal_norm = op.get(norm_key)
         if not isinstance(terminal_norm, Mapping) or (norm_key == "terminalNormB" and not _endpoint_b(op)):
             continue
         rows = [item for item in terminal_norm.get("bySection") or [] if isinstance(item, Mapping) and not item.get("found")]
-        gaps = [item for item in _list(terminal_norm.get(NORM_GAPS_KEY)) if isinstance(item, Mapping)]
-        explained = {str(item.get("section") or "") for item in gaps if _norm_gap_words(item)}
-        missing_sections = [str(item.get("section") or "сечение не определено") for item in rows
-                            if not item.get("crimpHeightFrom") and str(item.get("section") or "") not in explained]
+        missing_sections = [str(item.get("section") or "сечение не определено") for item in rows if not item.get("crimpHeightFrom")]
         calculated = [item for item in rows if item.get("crimpHeightFrom")]
         terminal = _terminal(side_op)
-        told.extend(text for text in _norm_gap_warnings(f"Операция {position} ({code}): ", terminal, gaps) if text not in told)
         if missing_sections and not any(terminal in message for message in messages):
             messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}")
         if calculated and not any(f"{CALCULATED_TERMINAL_NORM} {terminal} для" in message for message in calculated_messages):
             calculated_messages.append(_calculated_norm_warning(position, code, terminal, calculated))
-    return ([("; ".join(messages))] if messages else []) + told + calculated_messages
+    return ([("; ".join(messages))] if messages else []) + calculated_messages
 
 
 NO_PINOUT_WARNING = "нет распиновки"
@@ -4073,36 +4013,13 @@ NO_PINOUT_WARNING = "нет распиновки"
 WIRE_SIMILAR_WARNING = "не найден в БД; похож"
 # A wire Ø typed in the card that the base gives otherwise (review #1452): the typed one stays, the warning says both.
 WIRE_TYPED_WARNING = "оставлено введённое в карте"
-# Missing norms nothing told of before 23.12.2026: of a wire of unknown section, of a row the base keeps empty or fills for other
-# sections or for several wires. Their crimps never had a number: one that loses it changes in more than its warnings.
-UNTOLD_NORM_WARNINGS = (_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY, _NO_ENTRY, _NO_ENTRIES, _FOR_SEVERAL)
-SECTION_UNCONFIRMED_WARNING = "не подтверждено базой"
-_UNCONFIRMED = re.compile(rf"^(Операция \d+ \(.+?\): сечение провода «.+?») {SECTION_UNCONFIRMED_WARNING}")
-QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING, WIRE_TYPED_WARNING, *UNTOLD_NORM_WARNINGS, SECTION_UNCONFIRMED_WARNING)
+QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING, WIRE_TYPED_WARNING)
 _QUIET_IDENTITY = (
     # «Провод «X» не найден в БД; похожая строка: …» — the wire and the kind; the similar marks may change with the base.
     re.compile(r"^(Провод «.*?» не найден в БД); похож"),
     # «Ø провода «X» в карте 2,2 мм, в БД 1,4 мм» — the wire and the kind of Ø; the numbers may change.
     re.compile(r"^((?:Ø|Ø жилы) провода «.*?») в карте .*, в БД "),
-    # «Операция 5 (PRS_…): нет нормы терминала X для «Y» — сечение провода не определено» — the operation and the wire.
-    re.compile(rf"^(Операция \d+ \(.+?\): {MISSING_TERMINAL_NORM} .+?) — (?:{'|'.join(UNTOLD_NORM_WARNINGS)})"),
-    _UNCONFIRMED,
 )
-_MISSING_NORM = re.compile(rf"(Операция \d+ \([^;]+?\): {MISSING_TERMINAL_NORM} .+?)(?: для (.+?))?(?= — |; Операция \d|$)")
-
-
-def missing_norms(warnings: Iterable[str]) -> frozenset[tuple[str, str]]:
-    """(«Операция 5 (PRS_…): нет нормы терминала X», «30 AWG») of every crimp the warnings tell to have no norm, without why:
-    the same ones before and after are the same missing norms in other words (coordinator 23.12.2026: an issued card is
-    revised when its norm changes, not when the reason is told). For what is part of it: one more wire of the terminal
-    without a norm is another missing norm."""
-    return frozenset((named, section) for text in warnings for named, sections in _MISSING_NORM.findall(text)
-                     for section in sections.split(", "))
-
-
-def tells_of_norm(text: str) -> bool:
-    """A warning about the norm of a crimp: there is none, or it stands for a wire whose section no base confirms."""
-    return bool(missing_norms([text])) or _UNCONFIRMED.match(text) is not None
 
 
 def quiet_warning_identity(text: str) -> str | None:

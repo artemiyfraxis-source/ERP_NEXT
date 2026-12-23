@@ -1816,31 +1816,24 @@ export function etkParams(operation: Row): EtkParams {
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;
   if (isWire) {
-    const OUTER = ["outerDiameter", "outerDiameterMm", "outer"], CORE = ["coreDiameter", "conductorDiameter", "conductorDiameterMm"];
-    const outer = firstText(wires, OUTER) || str(f.outerDiameter).trim(), core = firstText(wires, CORE) || str(f.coreDiameter).trim();
+    const outer = firstText(wires, ["outerDiameter", "outerDiameterMm", "outer"]) || str(f.outerDiameter).trim();
+    const core = firstText(wires, ["coreDiameter", "conductorDiameter", "conductorDiameterMm"]) || str(f.coreDiameter).trim();
     const section = etkCrimpEnds(f).map((entry) => entry.section?.trim()).find(Boolean) || firstText(wires, ["section"]);
-    // Провода партии разного сечения: диаметры — строкой на марку провода (сечение — из нормы обжима той же марки). Разные
-    // провода под одной нормой (два провода в одном контакте) — каждый своей строкой, по названию.
-    const groups = new Map<string, Map<string, Row>>();
+    // Провода партии разного сечения: диаметры — строкой на марку провода (сечение — из нормы обжима той же марки).
+    const marks = new Map<string, Row>();
     wires.forEach((wire) => {
       const art = str(wire.art || wire.name).trim();
       const entry = etkCrimpEnds(f).find((item) => item.wire && art.startsWith(item.wire));
       const sub = entry?.section || entry?.wire || art;
-      if (!sub) return;
-      const group = groups.get(sub) ?? new Map<string, Row>();
-      if (!group.has(art)) group.set(art, wire);
-      groups.set(sub, group);
+      if (sub && !marks.has(sub)) marks.set(sub, wire);
     });
-    const marks = [...groups].flatMap(([sub, group]): Array<[string, Row]> => {
-      const sizes = new Set([...group.values()].map((wire) => `${firstText([wire], OUTER)}|${firstText([wire], CORE)}`));
-      return sizes.size > 1 ? [...group] : [[sub, [...group.values()][0]]];
-    });
-    const perMark = (keys: string[]) => marks.map(([sub, wire]): [string, string] => {
+    const perMark = (keys: string[]) => [...marks].map(([sub, wire]): [string, string] => {
       const value = firstText([wire], keys);
       return [sub, value ? `${crimpText(value)} мм` : DASH];
     });
     const differs = (rows: Array<[string, string]>) => new Set(rows.map(([, value]) => value)).size > 1;
-    const outerRows = perMark(OUTER), coreRows = perMark(CORE);
+    const outerRows = perMark(["outerDiameter", "outerDiameterMm", "outer"]);
+    const coreRows = perMark(["coreDiameter", "conductorDiameter", "conductorDiameterMm"]);
     const joined = (rows: Array<[string, string]>) => rows.map(([sub, value]) => `${sub}: ${value}`).join("; ");
     common.push(differs(outerRows) ? ["Внешний диаметр", joined(outerRows), outerRows] : ["Внешний диаметр", outer ? `${crimpText(outer)} мм` : DASH],
       differs(coreRows) ? ["Диаметр жилы", joined(coreRows), coreRows]

@@ -344,17 +344,3 @@ def test_the_generator_ignores_the_refresh_note_of_reference_norms():
 
     assert comparable_document(new) == comparable_document(old)
     assert issued_document_changes(old, new) == []
-
-
-@pytest.mark.parametrize("name", ["terminalNorm", "terminalNormB"])
-def test_the_generator_ignores_the_reason_of_a_missing_norm_and_not_the_norm(name):
-    """An issued card whose crimp only learns why it has no norm is «без изменений» for «Выпустить ревизию» too."""
-    old, new = _coax_pair()
-    norm = {"applicator": "M32", "crimpHeight": "", "pullForce": "", "bySection": [{"section": "30 AWG", "found": False}]}
-    for document, extra in ((old, {}), (new, {"gaps": [{"section": "30 AWG", "reason": "out_of_range", "wires": ["W1"]}]})):
-        document["build_config"]["ops"][0][name] = {**deepcopy(norm), **extra}
-    assert comparable_document(new) == comparable_document(old) and issued_document_changes(old, new) == []
-    assert "gaps" in new["build_config"]["ops"][0][name]  # compared without it, not stripped of it
-
-    new["build_config"]["ops"][0][name]["pullForce"] = "135"
-    assert [change["field"] for change in issued_document_changes(old, new)] == ["Изменены параметры сборки: операции генератора"]

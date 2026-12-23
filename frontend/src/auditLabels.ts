@@ -418,7 +418,6 @@ const EVENT_NAMES: Record<string, string> = {
   "references.operation_archived": "Операция перенесена в архив",
   "references.operation_restored": "Операция возвращена из архива",
   "techcards.project_auto_revised": "ТК автоматически переиздана",
-  "techcards.project_norm_reasons_told": "ТК: к предупреждениям добавлена причина по норме обжима",
   "techcards.project_renamed": "Проект переименован",
   "techcards.route_edited": "Маршрут ТК исправлен",
   "techcards.template_draft_dropped": "Черновик шаблона отброшен",

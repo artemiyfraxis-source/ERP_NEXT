@@ -68,7 +68,6 @@ from .technology import (
     resolve_terminal,
     schema_keys,
     terminal_card,
-    terminal_rows,
     wire_section,
 )
 
@@ -347,9 +346,8 @@ def resolve_terminal_norm(
 ) -> dict:
     with uow_factory() as uow:
         metadata = uow.tech_operations.metadata()
-        shelved = archived_record_reasons(uow)
-        records = terminal_rows(resolvable_records(
-            uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=40_000), shelved), shelved)  # contacts, lugs
+        records = resolvable_records(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=40_000),  # contacts, lugs
+                                     archived_record_reasons(uow))
     if metadata is None or metadata["schema_version"] != TECH_SNAPSHOT_SCHEMA_VERSION:
         raise HTTPException(
             status_code=409,
@@ -359,7 +357,7 @@ def resolve_terminal_norm(
     if payload.folded:
         sections = tuple(fold_wire_section(section) for section in sections)
     result = resolve_terminal(
-        (TerminalRecord.from_fields(fields) for fields in records),
+        (TerminalRecord.from_fields(record.fields) for record in records),
         payload.article,
         sections,
     )

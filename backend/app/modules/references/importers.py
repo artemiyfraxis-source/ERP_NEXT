@@ -86,11 +86,11 @@ from .domain import (
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
-    terminal_card_indexes, terminal_card_problems, terminal_field_twins, terminal_key,
+    terminal_card_indexes, terminal_card_problems, terminal_field_twins,
 )
 
 HOOKUP_SEED_VERSION = 1
@@ -961,10 +961,11 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The article in any spelling, as the ETK's norm lookup reads it (technology.match_terminal): two active rows of one
-    # article refuse the loaded row however it is written. A stored row is found by its REEL article or by its BAG one
-    # (`_TechTarget` indexes both).
-    return (("article", terminal_key(values[0])),)
+    # The generator's terminal lookup (technology.matching_terminal_records): exact, then without spaces . / ( ) _ -;
+    # a stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
+    article = values[0]
+    normalized = _normalized_article(article)
+    return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
 
 
 # The coax connector card (owner 13.10.2026, the 311 connectors of gsm-repiteri.ru): БД.КОАКС sheet columns a load may
@@ -1081,7 +1082,6 @@ class _TechTarget(_Target):
         self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
         self.archived: set[str] = set()  # the loaded keys that met an archived record
         self.ambiguous: set[str] = set()
-        self.rivals: dict[str, tuple[str, ...]] = {}  # an ambiguous terminal key → the articles of the rows it meets
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
         self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
@@ -1149,8 +1149,6 @@ class _TechTarget(_Target):
                 self.archived.add(key)
             elif len(matches) > 1:
                 self.ambiguous.add(key)
-                if self.table.terminals:
-                    self.rivals[key] = tuple(dict.fromkeys(str(record.fields.get("terArticle") or "") for record in matches))
             elif matches:
                 record = matches[0]
                 if record.id in taken:  # «ZHR-5» and «ZHR 5» in one load: one row
@@ -1276,9 +1274,8 @@ class _TechTarget(_Target):
             raise RowRefused(ARCHIVED_REASON)
         if key in self.ambiguous:
             colorless = self.table.optional_keys and not any(self.key_values[key][len(self.table.key_fields) - 1:])
-            rivals = self.rivals.get(key, ())
             raise RowRefused(WIRE_COLOR_REASON if self.table.cables and colorless
-                             else AMBIGUOUS_REASON + (": " + ", ".join(f"«{item}»" for item in rivals) if len(rivals) > 1 else ""))
+                             else AMBIGUOUS_REASON)
         forms = set(self.table.forms(self.key_values[key]))
         if key in self.duplicates or forms & self.created:
             raise RowRefused(DUPLICATE_REASON)

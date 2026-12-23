@@ -60,10 +60,8 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    AMBIGUOUS_ROW, NO_SECTION, PAIRING_DIFFERS, PAIRING_UNKNOWN, SECTION_FROM_NAME, SECTION_UNCONFIRMED,
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, joint_wire_section,
-    matching_terminal_records, resolve_terminal, row_wire_section, stated_core_section, terminal_record_for_section,
-    terminal_rows, wire_section,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, matching_terminal_records,
+    resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
@@ -184,8 +182,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
                         equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
-        terminal = terminal_rows(resolvable_records(
-            as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved), shelved)
+        terminal = _rows(resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved))
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
         # retired, owner 12.10.2026); the stored map only when the sizes table is empty.
         gost_awg = gauge_gost_awg(gauges) or gost_awg_map(uow.references.list())
@@ -1199,22 +1196,6 @@ def enrich_terminal_norms(
     `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»). A wire whose name gives no section
     («ПВВС 4x0,35мм, черный») takes it from its row of the cable bases `wire_rows` (`row_wire_section`: the row's AWG,
     else the AWG of exactly its section, said in the section label) — 13.12.2026.
-
-    What is judged is the crimp, not the wire (22.12.2026): the wires that share a contact (`double` with `perTerm`,
-    `doublePins`) are one section, the sum of theirs (`_crimps`). A joint without a norm keeps its `bySection` row, without a
-    number and, where its wires are not known, with an empty section: the ETK warns of it by that row.
-    `gaps` (`etk_derive.NORM_GAPS_KEY`) — why a crimp has no norm of its own: [{section, reason, wires}], one warning of the
-    ETK each (`etk_builder._norm_gap_words`; the reasons — `references.technology`, `NO_ROW` … `PAIRING_DIFFERS`). `section`
-    is that of the `bySection` row; "" — unknown (one wire of unknown section has no row at all). `joint` — several wires in
-    one contact. For the words: `range` — the maker's, `nearest` — the listed section nearest to a joint inside it (of
-    `ambiguous_entry` — what the differing norms are given for), or
-    `listed` — the only wires the maker gives a norm for, together;
-    `rows` — the articles of `ambiguous_row`; `proposed` — the core section the cable's name states, for its row in the
-    base, never for a norm. No gap — no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
-    comparison leaves it out: a card that only learns the reason gets no revision. An operation without `opKey` (an older
-    card) has none: such a card knows its operations by the whole recipe, this norm included (`project_cards.
-    operation_aliases`) — one more key and the next
-    revision stops at «нужна проверка технолога».
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
@@ -1235,141 +1216,6 @@ def enrich_terminal_norms(
         for endpoint_key, norm_key in sides:
             _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row)
     return enriched
-
-
-def _whole(value: object) -> int:
-    """A count of the recipe («2», 2.0, 3) — at least 1."""
-    number = _number_of(value)
-    return max(1, int(number)) if number is not None else 1
-
-
-def _contacts(value: object) -> list[int]:
-    """«1, 2, 3», «1-10» → the contact of every conductor in turn; a contact named twice holds two of them."""
-    found: list[int] = []
-    for first, last in re.findall(r"(\d+)(?:\s*[-–]\s*(\d+))?", str(value or "")):
-        start, end = int(first), int(last or first)
-        found.extend(range(start, end + 1) if start <= end < start + 200 else [start])
-    return found
-
-
-def _conductors(
-    operation: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], labels: Sequence[str],
-) -> list[list[tuple[int, int | None]]]:
-    """Per connector end the operation crimps: its conductors, each as (its row in `wires`, its contact or None). A row is
-    `qty` × `cores` conductors, their contacts are in `pins`. An operation «× N» (equal ends, `epIds`) keeps its own table
-    `groupEnds`, a row per wire of an end; −1 — a wire of that table the operation does not have."""
-    table = [row for row in operation.get("groupEnds") or [] if isinstance(row, Mapping)]
-    if table:
-        ends: dict[str, list[tuple[int, int | None]]] = {}
-        for row in table:
-            name = str(row.get("wire") or "").strip()
-            index = labels.index(name) if name in labels else -1
-            ends.setdefault(str(row.get("epId") or ""), []).extend(
-                (index, contact) for contact in _contacts(row.get("pin")) or [None])
-        return list(ends.values())
-    pins = operation.get("pins") if isinstance(operation.get("pins"), list) else []
-    found: list[tuple[int, int | None]] = []
-    for index, wire in enumerate(wires):
-        contacts: list[int | None] = list(_contacts(pins[index])) if index < len(pins) else []
-        contacts += [None] * (_whole(wire.get("qty")) * _whole(wire.get("cores")) - len(contacts))
-        found.extend((index, contact) for contact in contacts)
-    return [found]
-
-
-def _double_terminals(
-    ends: Sequence[Sequence[tuple[int, int | None]]], names: Sequence[str], per: int, listed_ends: bool,
-) -> tuple[list[list[int]], str]:
-    """The wires of every terminal of a double crimp (`per` in each), or the reason they are not known (coordinator
-    22.12.2026). The contacts say who meets whom when every wire has one. Without them it is known where the card can mean
-    one thing only: the wires all fit one terminal; they are all of one row; or each row is one wire — and they divide
-    evenly: then the sheet's list decides, the next `per` rows are one terminal (`etk_builder._double_crimp_rows`). And a
-    norm is given only for what the fitter reads there: contacts, or a table of equal ends, that pair the wires otherwise
-    than the sheet lists them — `PAIRING_DIFFERS`, until the sheet lists the terminals by contacts."""
-    terminals: list[list[int]] = []
-    said = listed_ends
-    lines = {tuple(sorted(names[start:start + per])) for start in range(0, len(names), per)} if len(names) > 1 else set()
-    for conductors in ends:
-        own = [index for index, _contact in conductors]
-        held: dict[int | None, list[int]] = {}
-        for index, contact in conductors:
-            held.setdefault(contact, []).append(index)
-        if len(names) == 1:  # one row: the sheet lists no pairs, its wires can only meet each other
-            lines.add((names[0],) * min(per, len(own)))
-        if None not in held:
-            terminals.extend(held.values())
-            said = True
-        elif len(own) <= per and len(held) <= 2:  # at most one contact is said, and it contradicts nothing
-            terminals.append(own)
-        elif set(held) == {None} and len(own) % per == 0 and len(set(own)) in (1, len(own)):
-            terminals.extend(own[start:start + per] for start in range(0, len(own), per))
-        else:
-            return [], PAIRING_UNKNOWN
-    if said and {tuple(sorted(names[index] if index >= 0 else "" for index in terminal)) for terminal in terminals} != lines:
-        return [], PAIRING_DIFFERS
-    return terminals, ""
-
-
-def _crimps(
-    operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], labels: Sequence[str],
-    sections: Sequence[WireSection],
-) -> list[tuple[WireSection, tuple[str, ...]]]:
-    """(section, wires) of what every contact of the end is crimped on. Usually a wire each. `double` — `perTerm` wires in
-    each terminal; `doublePins` — the contacts that hold two, by `pins`. Where the card does not say which wires meet, their
-    joint is unknown (`WireSection.unknown`) — never the norm of one wire, nor of a pair nobody crimps."""
-    doubled = {pin for pin in endpoint.get("doublePins") or [] if type(pin) is int and pin > 0}
-    if not endpoint.get("double") and not doubled:
-        return [(section, (label,)) for label, section in zip(labels, sections)]
-
-    def names_of(indexes: Iterable[int]) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(labels[index] for index in indexes if index >= 0))
-
-    def crimp(indexes: Sequence[int]) -> tuple[WireSection, tuple[str, ...]]:
-        return joint_wire_section([sections[index] if index >= 0 else WireSection() for index in indexes]), names_of(indexes)
-
-    ends = [conductors for conductors in _conductors(operation, wires, labels) if conductors]
-    if endpoint.get("double"):
-        per, listed_ends = max(2, _whole(endpoint.get("perTerm"))), bool(operation.get("groupEnds"))
-        # What the sheet prints of a wire: its name and length; the table of equal ends knows the name only.
-        printed = labels if listed_ends else [f"{label}|{wire.get('length') or ''}" for label, wire in zip(labels, wires)]
-        terminals, reason = _double_terminals(ends, printed, per, listed_ends) if ends else ([], "")
-        return [(WireSection(wires=per, unknown=reason), names_of(range(len(labels))))] if reason else [crimp(item) for item in terminals]
-
-    found: list[tuple[WireSection, tuple[str, ...]]] = []
-    for conductors in ends:
-        held: dict[int | None, list[int]] = {}
-        for index, contact in conductors:
-            held.setdefault(contact, []).append(index)
-        joints = {contact: held[contact] for contact in doubled if len(held.get(contact, ())) > 1}
-        # A doubled contact whose wires are not all said: they are among those without a contact, and none of these is known
-        # to be alone in its own.
-        unsaid = {None, *(doubled - set(joints))} if None in held and set(joints) != doubled else set()
-        for index, contact in conductors:
-            if contact in joints:
-                found.append(crimp(joints.pop(contact)))
-            elif contact not in unsaid and not (contact in doubled and len(held[contact]) > 1):
-                found.append(crimp([index]))
-        if unsaid:
-            found.append((WireSection(wires=2, unknown=PAIRING_UNKNOWN), names_of(index for index, contact in conductors if contact in unsaid)))
-    return found
-
-
-def _unknown_sections(
-    crimps: Iterable[tuple[WireSection, tuple[str, ...]]], unknown: set[str], row_value: bool,
-) -> list[dict[str, Any]]:
-    """The gaps of the crimps with a wire of unknown section, by the wires to blame (`unknown`). A cable whose name states its
-    core section — apart, with the section to propose for its row. `row_value` — the operation shows the row's own number,
-    given there without a section, and the reason says so (never beside a joint: `resolve_terminal`)."""
-    found: dict[tuple[str, str, bool], list[str]] = {}
-    for section, wires in crimps:
-        if section.copper or section.unknown not in ("", NO_SECTION):
-            continue
-        for wire in [wire for wire in wires if wire in unknown] or wires:
-            proposed = WireSection(mm2=stated_core_section(wire)).label if wire in unknown else ""
-            reason = SECTION_UNCONFIRMED if row_value else SECTION_FROM_NAME if proposed else NO_SECTION
-            found.setdefault((reason, proposed, section.wires > 1), []).append(wire)
-    return [{"section": "", "reason": reason, "wires": [wire for wire in dict.fromkeys(wires) if wire],
-             **({"proposed": proposed} if proposed else {}), **({"joint": True} if joint else {})}
-            for (reason, proposed, joint), wires in found.items()]
 
 
 def _enrich_side(
@@ -1395,29 +1241,18 @@ def _enrich_side(
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
+    # Several wires in one terminal: their norm is not that of one of them (two 1,5 мм² in «НВИ 2,5-4» are 3 мм², over its range), and
+    # the lookup knows only one wire. Such an end keeps the answer it had: a row found by the decimal sign alone would put the 135 Н of
+    # one wire in place of «нет нормы» (coordinator 23.12.2026).
+    any_sign = not (endpoint.get("double") or endpoint.get("doublePins"))
+    resolution = resolve_terminal(terminal_records, article, sections, any_sign=any_sign)
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
-    candidates = matching_terminal_records(terminal_records, article)
-    crimps = _crimps(operation, endpoint, wires, labels, sections)
-    resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps), gost_awg)
-    by_key = {section.key: section for section, _wires in crimps if section.key}
+    candidates = matching_terminal_records(terminal_records, article, any_sign=any_sign)
+    by_label = {section.label: section for section in sections if section.label}
 
-    def section_strip(key: str, found: bool) -> str:
-        section = by_key.get(key)
-        record = terminal_record_for_section(candidates, section) if section else None
-        if record is None and section is not None and (section.wires > 1 or found):
-            # The strip is the contact's, whatever is crimped into it: a joint without a norm keeps it, a wire its list names has it.
-            own = {row.strip.strip() for row in candidates} - {""}
-            return own.pop() if len(own) == 1 else ""
+    def section_strip(label: str) -> str:
+        record = terminal_record_for_section(candidates, by_label[label]) if label in by_label else None
         return record.strip.strip() if record else ""
-
-    def section_wires(key: str) -> list[str]:
-        return list(dict.fromkeys(wire for section, crimped in crimps if section.key == key for wire in crimped if wire))
-    gaps = [{"section": item.section, "reason": item.reason, "wires": section_wires(item.key),
-             **{name: value for name, value in (
-                 ("joint", by_key[item.key].wires > 1), ("range", item.range), ("nearest", item.nearest), ("listed", item.listed),
-                 ("rows", list(resolution.rivals) if item.reason == AMBIGUOUS_ROW else [])) if value}}
-            for item in resolution.by_section if item.reason not in ("", NO_SECTION)]
-    gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label}, resolution.row_value)
     operation[norm_key] = {
         "applicator": resolution.applicator,
         "crimpHeight": resolution.crimp_height,
@@ -1430,8 +1265,10 @@ def _enrich_side(
                 "applicator": item.applicator,
                 "rangeOnly": item.range_only,
                 "found": item.found,
-                "wires": section_wires(item.key),
-                "strip": section_strip(item.key, item.found),
+                "wires": list(dict.fromkeys(
+                    label for label, section in zip(labels, sections) if label and section.label == item.section
+                )),
+                "strip": section_strip(item.section),
                 # Outside the maker's table (owner 10.12.2026): what is calculated and from what — only then the keys.
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
@@ -1439,7 +1276,6 @@ def _enrich_side(
             }
             for item in resolution.by_section
         ],
-        **({etk_derive.NORM_GAPS_KEY: gaps} if gaps and operation.get("opKey") else {}),
     }
 
 

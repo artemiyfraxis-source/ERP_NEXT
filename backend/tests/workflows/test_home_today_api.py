@@ -450,7 +450,7 @@ def test_a_project_without_a_card_is_named_only_to_who_can_open_projects(env):
     client, _seed, _statements = env
     kitsets("708К.2")
     _as({"techcards": "edit"}, level="tech_lead")
-    assert set(rows(client)) == {"etk_draft", "etk_norms"}
+    assert set(rows(client)) == {"etk_draft"}
     _as({"techcards": "edit", "projects": "view"}, level="tech_lead")
     assert "no_techcard" in rows(client)
 
@@ -543,38 +543,6 @@ def test_draft_cards_open_the_card_or_their_project(env):
     seed(fill(ProjectTechcardRow, project="708К.2", item_index="КБ2", status="Черновик", project_key="708К.2",
               revision=1, version=1, created_at=NOW, updated_at=NOW))
     assert rows(client)["etk_draft"]["params"] == {"project": "708К.2"}
-
-
-def test_issued_cards_with_a_question_about_a_crimp_norm_are_named_to_the_technologist(env):
-    """Причину пустой нормы обновление дописывает в выданную карту без ревизии: узнать о ней надо в тот же день (23.12.2026)."""
-    client, seed, _statements = env
-    kitsets("708К.2", "555К.1")
-    missing = "Операция 4 (PRS_X): нет нормы терминала SYM-001T-P0.6 для «Жгут» — сечение провода не определено"
-    unconfirmed = "Операция 5 (PRS_X): сечение провода «Жгут» не подтверждено базой — норма терминала T-1 по строке без сечения"
-    accepted = "Операция 6 (PRS_X): нет нормы терминала T-2 для 30 AWG"
-
-    def card(project, item, *warnings, status="Выдана", took=(), deadline=None):
-        return fill(ProjectTechcardRow, project=project, item_index=item, status=status, project_key=project, revision=1, version=1, deadline=deadline,
-                    created_at=NOW, updated_at=NOW, document={"warnings": list(warnings), "accepted_warnings": [{"key": text, "reason": "по образцу"} for text in took]})
-    late, soon = TODAY - timedelta(days=1), TODAY + timedelta(days=9)
-    seed(card("708К.2", "КБ1", missing, unconfirmed, accepted, "Операция 1 (X): не задана норма времени", took=[accepted], deadline=soon),
-         card("708К.2", "КБ2", "Операция 1 (X): не задана норма времени", accepted, took=[accepted]),
-         card("555К.1", "КБ1", missing, deadline=late), card("708К.2", "КБ3", missing, status="Черновик"))
-    journal(cancelled("555К.1"))
-    _as({"techcards": "edit", "projects": "view"}, level="tech_lead")
-    row = rows(client)["etk_norms"]
-    assert (row["group"], row["label"], row["action"], row["count"], row["hint"]) == ("Техкарты", "Проверить нормы обжима", "Проверить", 1, "708К.2 · КБ1")
-    [item] = row["items"]
-    assert (item["title"], item["detail"], item["section"]) == ("708К.2 · КБ1", "нет нормы: 1 · сечение провода не подтверждено: 1", "techcards")
-    assert list(item["params"]) == list(row["params"]) == ["card"]
-    # The deadline the cards are put in order by is shown; the one of a closed project is nobody's.
-    assert (row["date"], row["date_label"], row["overdue"]) == (soon.isoformat(), "срок", False) == (item["date"], row["date_label"], item["overdue"])
-    assert rows(client)["etk_draft"]["items"][0]["detail"] == "не решено предупреждений: 1"
-    seed(card("708К.2", "КБ4", missing), card("708К.2", "КБ5", missing, deadline=late))
-    row = rows(client)["etk_norms"]
-    assert [(item["title"], item["date"], item["overdue"]) for item in row["items"]] == [
-        ("708К.2 · КБ5", late.isoformat(), True), ("708К.2 · КБ1", soon.isoformat(), False), ("708К.2 · КБ4", None, False)]
-    assert (row["date"], row["overdue"], row["hint"]) == (late.isoformat(), True, "708К.2 · КБ5, 708К.2 · КБ1, 708К.2 · КБ4")
 
 
 def test_every_object_opens_itself_and_the_rest_are_counted(env):

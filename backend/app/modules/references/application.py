@@ -44,10 +44,9 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers, contact_key,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
     operation_grade_problem, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
-    terminal_key,
 )
 
 
@@ -395,14 +394,13 @@ def _fold(value: object) -> str:
 
 def _identities(tab: TechOperationTab, fields: Mapping[str, str]) -> list[tuple[str, str]]:
     """REFA-01: what a record is known by in its base — (key, words for the refusal); a record matching another on ANY
-    key is a duplicate; none — nothing to compare. A контакт / наконечник — its article in any spelling (`terminal_key`:
-    the ETK takes «2,5» and «2.5» for one lug and refuses two active rows of it, coordinator 23.12.2026); a БД.КОАКС row —
-    article × cable (one row per cable of a connector); a cable of a non-монтажный base — its mark (a монтажный wire: mark ×
+    key is a duplicate; none — nothing to compare. A контакт / наконечник — its article; a БД.КОАКС row — article ×
+    cable (one row per cable of a connector); a cable of a non-монтажный base — its mark (a монтажный wire: mark ×
     colour, `_check_wire_row`); a material — its name × maker, and its article × maker when it has one: a name carries
     no maker («ТУТ 4/2 черная»), the same tube of КВТ and of Raychem are two rows (an empty maker equals an empty one)."""
     if tab in TERMINAL_TABS:
         article = str(fields.get("terArticle") or "").strip()
-        return [(terminal_key(article), f"Запись с артикулом «{article}»")] if article else []
+        return [(_fold(article), f"Запись с артикулом «{article}»")] if article else []
     if tab == TechOperationTab.COAX:
         article = str(fields.get("coaxArticle") or fields.get("Артикул") or "").strip()
         wire = str(fields.get("coaxWire") or fields.get("Провод") or "").strip()
@@ -437,7 +435,6 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
         return
     for key in sorted(identities):  # one order for every writer: two writers never wait on each other's second key
         _lock_identity(uow, tab, key)
-    taken: list[tuple[str, TechOperationRecord]] = []
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
@@ -445,21 +442,11 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
                   else {key for key, _words in _identities(other.tab, other.fields)})
         same = next((key for key in identities if key in others), None)
         if same is not None:
-            taken.append((same, other))
-    if taken:
-        archived = archived_record_reasons(uow)
-        same, other = min(taken, key=lambda item: item[1].id in archived)  # an active one first: it is the one to open
-        name = _written_otherwise(tab, fields, other)
-        if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
-            raise ReferenceValidationError(f"{identities[same]}{name} {archived_message(archived[other.id])}")
-        raise ReferenceValidationError(
-            f"{identities[same]}{name} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
-
-
-def _written_otherwise(tab: TechOperationTab, fields: Mapping[str, str], other: TechOperationRecord) -> str:
-    """« (в базе — «НВИ 2.5-4»)»: the row of the same terminal whose article is written differently — else nobody finds it."""
-    article = str(other.fields.get("terArticle") or "").strip() if tab in TERMINAL_TABS else ""
-    return f" (в базе — «{article}»)" if article and _fold(article) != _fold(fields.get("terArticle")) else ""
+            archived = archived_record_reasons(uow)
+            if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
+                raise ReferenceValidationError(f"{identities[same]} {archived_message(archived[other.id])}")
+            raise ReferenceValidationError(
+                f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
 
 
 def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
@@ -1414,17 +1401,12 @@ def refuse_archived(record: TechOperationRecord, uow, *, fresh: bool = False) ->
 def records_of_key(record: TechOperationRecord, uow) -> list[TechOperationRecord]:
     """The other records of the record's family with the same identity (`_resolution_keys`), the archived ones among them:
     with any of them, archiving or returning the record changes what the ETK build resolves (`resolvable_records`) — the
-    last active one of a key gives way to all the archived ones, a returned one takes their place. A контакт / наконечник —
-    in any spelling, JST's «(N)» too: so the norm lookup weighs an archived row against an active one
-    (`technology.match_terminal`)."""
-    def keys_of(item: TechOperationRecord) -> set[tuple[str, ...]]:
-        article = str(item.fields.get("terArticle") or "").strip() if item.tab in TERMINAL_TABS else ""
-        return {("article", terminal_key(article)), ("article", contact_key(article))} if article else _resolution_keys(item)
-    keys = keys_of(record)
+    last active one of a key gives way to all the archived ones, a returned one takes their place."""
+    keys = _resolution_keys(record)
     if not keys:
         return []
     return [other for other in uow.tech_operations.list(tab=tab_family(record.tab), query="", limit=100_000)
-            if other.id != record.id and keys_of(other) & keys]
+            if other.id != record.id and _resolution_keys(other) & keys]
 
 
 def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[FieldEdit, ...]:
@@ -1490,10 +1472,6 @@ def archived_record_facts(uow) -> dict[UUID, dict[str, str]]:
 
 
 def _resolution_keys(record: TechOperationRecord) -> set[tuple[str, ...]]:
-    if record.tab in TERMINAL_TABS:
-        # The article as written: a reader that knows it only so (the generator) must not lose the archived row it takes;
-        # the norm lookup, which reads any spelling, weighs the archive itself (`technology.match_terminal`).
-        return {(family_root(record.tab).value, article)} if (article := _fold(record.fields.get("terArticle"))) else set()
     if record.tab == TechOperationTab.WIRE:
         return {("wire", *wire_identity(record.fields, cable_mark(record)))}
     if record.tab in CABLE_TABS:
@@ -1553,8 +1531,6 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         if not command.archive and key not in current:
             raise RecordArchiveConflict("Записи уже нет в архиве — список устарел, обновите его")
         others = {UUID(item) for item in current if item != key}
-        if not command.archive:
-            _refuse_second_active(record, uow)
         # With another record of the key — active or archived — the ETK build resolves it differently after this
         # (`resolvable_records`): the refresh is queued. Without one nothing a card reads changes — no request, no revision.
         same_key = records_of_key(record, uow)
@@ -1590,22 +1566,6 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         ))
         uow.commit()
     return {"id": key, "tab": record.tab.value, "archived": command.archive, "reason": reason, "brought_up_to_date": brought}
-
-
-def _refuse_second_active(record: TechOperationRecord, uow: UnitOfWork) -> None:
-    """«Вернуть из архива» of a контакт / наконечник beside an active row of the same article in any spelling: the ETK would
-    find two rows of one terminal and give neither's norm (`technology.TerminalMatch.rivals`) — refused, the active row
-    named (coordinator 23.12.2026). The rows and the archive are read after the lock of the identity, as for a new row
-    (`_check_unique`): of two returns at once the second sees the first one's row active."""
-    identities = dict(_identities(record.tab, record.fields)) if record.tab in TERMINAL_TABS else {}
-    for key in sorted(identities):
-        _lock_identity(uow, record.tab, key)
-    archived = archived_record_reasons(uow)
-    for other in uow.tech_operations.list(tab=tab_family(record.tab), query="", limit=100_000) if identities else ():
-        if other.id != record.id and other.id not in archived and identities.keys() & dict(_identities(other.tab, other.fields)).keys():
-            raise ReferenceValidationError(
-                f"Вернуть нельзя: в базе уже есть действующая запись с этим артикулом — «{str(other.fields.get('terArticle') or '').strip()}». "
-                "С двумя такими записями ЭТК остаётся без нормы обжима. Сначала перенесите в архив ту запись или исправьте её артикул")
 
 
 def archived_code_message(code: str, reason: str = "") -> str:

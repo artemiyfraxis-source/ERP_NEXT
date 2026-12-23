@@ -21,7 +21,7 @@ from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
 from app.modules.references.domain import (
     BASE_COLUMNS, SUPPLIER_BY_LINK, ReferenceEntry, ReferenceKind, TechOperationRecord, TechOperationTab,
 )
-from app.modules.references.importers import AMBIGUOUS_REASON, IMPORT_TABLES
+from app.modules.references.importers import IMPORT_TABLES
 from app.modules.references.infrastructure import (
     ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow, EquipmentRecordRow, RECORD_ROWS, TerminalRecordRow, WireGaugeRow,
 )
@@ -256,44 +256,6 @@ def test_two_spellings_of_one_article_in_a_load_are_one_row(loader):
                           {"fields": {"terArticle": "PHR-2"}}, {"fields": {"terArticle": "PHR 2"}}]).json()
     assert [item["key"] for item in report["updated"]] == ["ZHR-5"] and report["created"] == ["PHR-2"]
     assert sorted(item["key"] for item in report["refused"]) == ["PHR 2", "zhr 5"]
-
-
-def test_a_decimal_comma_in_a_load_is_the_stored_row_not_a_second_one(loader):
-    """The ETK reads «НВИ 1,5-3» and «НВИ 1.5-3» as one lug (`technology.terminal_key`), so does a load."""
-    sessions, _tokens, _client, load = loader
-    report = load("ter", [{"fields": {"terArticle": "НВИ 1,5-3", "terStep": "3"}}]).json()
-    assert report["created"] == report["refused"] == [] and [item["key"] for item in report["updated"]] == ["НВИ 1,5-3"], report
-    with sessions() as session:
-        stored = {row.fields["terArticle"]: row.fields.get("terStep") for row in session.scalars(select(TerminalRecordRow))
-                  if "НВИ" in str(row.fields.get("terArticle"))}
-    assert stored == {"НВИ 1.5-3": "3"}  # the stored article keeps its spelling
-
-
-@pytest.mark.parametrize(("stored", "loaded"), [("НШВ 10-12", "НШВ 1,0-12"), ("НШВ 10-12", "НШВ 1.0-12"), ("НВИ 25-4", "НВИ 2,5-4"),
-                                                ("НШВ 1.0-12", "НШВ 10-12"), ("НВИ 2,5-4", "НВИ 25-4")])
-def test_a_load_never_writes_another_size_of_the_lug(loader, stored, loaded):
-    """«1,0» is not «10»: the row of the other size stays as it is, the loaded one is a new row (review of #1622)."""
-    sessions, _tokens, _client, load = loader
-    assert load("ter", [{"fields": {"terArticle": stored, "terStep": "9"}}]).json()["created"] == [stored]
-    report = load("ter", [{"fields": {"terArticle": loaded, "terStep": "3"}}]).json()
-    assert (report["created"], report["updated"], report["refused"]) == ([loaded], [], []), report
-    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # a new lug goes to «Наконечники», a table of its own
-        steps = {row.fields.get("terArticle"): row.fields.get("terStep") for row in uow.tech_operations.list(tab=None, query="", limit=1000)}
-    assert (steps[stored], steps[loaded]) == ("9", "3")
-
-
-def test_two_rows_of_one_article_refuse_a_load_and_are_both_named(loader):
-    sessions, _tokens, _client, load = loader
-    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # a legacy duplicate: both spellings are in the base
-        uow.tech_operations.save(_record(TechOperationTab.TERMINAL, "КВТ | НВИ 1,5", {"terManufacturer": "КВТ", "terArticle": "НВИ 1,5-3"}, "z"))
-        uow.commit()
-    before = _dump(sessions)["records"]
-    for named in ("НВИ 1,5 3", "НВИ 1,5-3", "НВИ 1.5-3"):  # letter by letter one of them too: the ETK takes neither row
-        report = load("ter", [{"fields": {"terArticle": named, "terStep": "3"}}]).json()
-        [refused] = report["refused"]
-        assert (report["created"], report["updated"], refused["key"]) == ([], [], named)
-        assert refused["reason"].startswith(AMBIGUOUS_REASON) and "«НВИ 1.5-3»" in refused["reason"] and "«НВИ 1,5-3»" in refused["reason"]
-    assert _dump(sessions)["records"] == before
 
 
 def test_the_audit_names_the_token_and_the_source(loader):
