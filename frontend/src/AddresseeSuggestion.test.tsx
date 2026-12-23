@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CustomersWindow } from "./CustomersWindow";
+import { CustomersPage } from "./CustomersPage";
 import { DispatchCard } from "./DispatchCard";
 
 /* Подсказка «как у этого заказчика раньше» (01.12.2026): показывается только у пустой карточки, подставляет по клику
@@ -93,9 +93,22 @@ describe("подсказка данных доставки заказчика", 
   });
 });
 
-describe("окно «Заказчики»", () => {
+describe("страница «Заказчики»", () => {
+  it("отказ или обрыв связи — ошибка и «Повторить», а не «Справочник пуст»", async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response(JSON.stringify({ detail: "Нет доступа" }), { status: 403 }));
+    render(<CustomersPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа");
+    expect(screen.queryByText(/Справочник пуст/)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    vi.mocked(fetch).mockImplementation(answer);
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("показывает заказчика, ИНН, адреса, получателей, ТК и последний проект", async () => {
-    render(<CustomersWindow close={() => undefined} />);
+    render(<CustomersPage />);
     expect(await screen.findByText("ООО «МЕГАТРОН»")).toBeInTheDocument();
     for (const text of ["7701234567", "г. Москва, ул. Ленина д. 5 ×4", "Иван, +7 903 111-22-33 ×2", "СДЭК ×5", "533К.12"]) {
       expect(screen.getByText(text)).toBeInTheDocument();

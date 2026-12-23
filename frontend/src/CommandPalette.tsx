@@ -34,8 +34,11 @@ const COMMANDS: Command[] = [
   { label: "Счета (документация)", section: "primarydocs", params: { tab: "invoices" }, words: "счёт оплата платёжка kaiten", search: true },
   { label: "Цепочка документов", section: "primarydocs", params: { tab: "chain" }, words: "упд счёт заказ", search: true },
   // Экран «Отгрузка» убран (владелец 29.10): отправки и журнал — на «Приёмке с производства».
-  { label: "Отправки", section: "intake", params: { tab: "packed" }, words: "отгрузка упаковка места накладная трек перевозчик", search: true },
-  { label: "Журнал отгрузки", section: "intake", params: { tab: "journal" }, words: "журнал движения готовой продукции", search: true },
+  // Команда называется так же, как вид, который открывает (23.12.2026).
+  { label: "Отправки", section: "intake", params: { view: "data" }, words: "данные отправок отгрузка упаковка накладная трек перевозчик упд", search: true },
+  { label: "Доска: упаковано", section: "intake", params: { tab: "packed" }, words: "отправки отгрузка упаковка места", search: true },
+  { label: "Журнал отправок", section: "intake", params: { view: "journal" }, words: "журнал отгрузки отгрузок движения готовой продукции", search: true },
+  { label: "Позиции отправок", section: "intake", params: { view: "positions" }, words: "все позиции журнал отгрузки кб excel", search: true },
 
 ];
 
@@ -51,6 +54,7 @@ const SECTION_WORDS: Partial<Record<Section, string>> = {
   staff: "люди сотрудники отделы",
   access: "права уровни пароли",
   references: "бд справочники",
+  customers: "справочники заказчик отгрузка адрес доставки телефон инн тк",
   kitting: "комплектация выдача списание в цех набрать кб возврат довыдача",
 };
 
