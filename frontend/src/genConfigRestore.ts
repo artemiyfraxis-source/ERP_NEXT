@@ -1241,7 +1241,7 @@ const OP_FIELDS: Record<string, string> = {
   conductorDiameter: "Ø жилы", strip: "зачистка", stripSides: "зачистка", tin: "лужение", wires: "провода", wireIdxs: "провода", wireSources: "провода",
   ep: "разъём/терминал", epB: "разъём/терминал В", epId: "разъём", epKey: "разъём", side: "сторона", branch: "ветвь", firstTerm: "порядок обжима",
   pins: "контакты", physicalEnds: "концы", units: "число сростков", sleeves: "гильзы сростков", method: "способ", spliceWeld: "способ сростков",
-  harness: "трубки на жгут", tutArt: "трубка", tutName: "трубка", tutCount: "число трубок", tutParts: "отрезки трубок", tutSegs: "отрезки трубок",
+  harness: "трубки на жгут", tutArt: "трубка", tutName: "трубка", tutCount: "число трубок", lugArts: "наконечники", tutParts: "отрезки трубок", tutSegs: "отрезки трубок",
   shrinkMaterials: "трубки", marks: "метки", markTexts: "надписи меток", markTube: "метки на трубке", markPhase: "метки", markDist: "место меток",
   markMedia: "метки", markMaterial: "материал меток", kdPrint: "печать меток по КД", laserMark: "лазерная маркировка", wireMarks: "маркировка проводов",
   wrapArt: "лента/оплётка", wrapName: "лента/оплётка", wrapKind: "лента/оплётка", wrapLen: "длина ленты/оплётки", wrapCut: "отрезки ленты/оплётки",

@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from app.modules.references.technology import TerminalRecord
 from app.workflows.ob019_setup import WIRE_CUTS
+from app.workflows.techcard_build import enrich_terminal_norms
 from tests.production.test_cutting_usb_strip import _cuts, _issued, _nominal
 
 FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "terStripCut.json")
@@ -49,6 +51,18 @@ def test_the_sheet_of_the_crimp_at_the_cut_names_the_numbers():
     assert cut["type"] == "cutWireCrimp"
     assert (cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("2,5", "3,5")
     assert "2,0 - 2,5" not in json.dumps(cut, ensure_ascii=False)
+
+
+def test_the_makers_range_stays_on_the_sheet_of_the_crimp():
+    """One number is for the machine. The crimp that follows an end stripped by it is checked by the reference, and its sheet prints what
+    the maker writes: the norms of a crimp come from the base, not from the cut."""
+    base = [TerminalRecord(article=article, strip=strip, awg_from="26", awg_to="20", mm2_from="0,1", mm2_to="0,5", applicator="S1")
+            for article, strip in (("НВИ 2.5-4", "5–6"), ("КТ-20", "3,0 - 3,5"))]
+    operations = _issued(enrich_terminal_norms(FIXTURE["otp"], base))["operations"]
+    cut, crimps = operations[0], [op for op in operations if op["type"] == "prsTerm"]
+
+    assert (cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("6", "3,5")
+    assert [(end["art"], end["strip"]) for op in crimps for end in op["fields"]["crimpEnds"]] == [("НВИ 2,5-4", "5–6"), ("КТ-20", "3,0 - 3,5")]
 
 
 def test_a_length_the_base_has_twice_is_said_to_be_missing_wherever_the_cut_is_read():

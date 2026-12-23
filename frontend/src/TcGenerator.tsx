@@ -1567,7 +1567,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <div className="gfield"><span className="gfield-label">Монтаж</span>
           <Seg label={`Монтаж ${name}`} value={crimp ? "crimp" : "solder"} options={[["crimp", "Обжим"], ["solder", "Пайка"]]} onChange={(method) => set({ method })} /></div>
         {crimp && <Field label="Терминал"
-          hint={term ? <span className={ter ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив.` : undefined}>
+          hint={term ? <span className={ter ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив.` : undefined}>
             {termCount} шт{ter ? "" : terRivals.length ? ` · ${terRivals.length} ${plural(terRivals.length, "строка", "строки", "строк")} в БД.ТЕР` : " · нет в БД.ТЕР"}</span> : undefined}>
           {selectComps(bomTerms, ep.termId, (id) => set({ termId: id }), `Терминал ${name}`)}</Field>}
         {complex && <Field label="Наименование по чертежу" className="lead"><input value={ep.label} placeholder="напр. GIMBAL, NODE, PWR…" onChange={(event) => set({ label: event.target.value })} /></Field>}

@@ -67,8 +67,8 @@ it("ferrules: their own strip after the cut (length from the reference) and a cr
   expect(keys.indexOf("prsLugF2")).toBeLessThan(keys.findIndex((key) => /^insTerm/.test(key)));
   expect(keys.some((k) => ["stripTail", "tinTail", "cutCap", "endCap"].includes(k))).toBe(false);
   // У полуавтомата зачистки одна настройка длины: 9 и 10 мм — две операции, от меньшей к большей.
-  expect(op(S, "stripLugF")).toMatchObject({ type: "stripCable", templateId: stripCard, tutCount: 2, strip: { a: false, lenA: "", b: true, lenB: "9" } });
-  expect(op(S, "stripLugF2")).toMatchObject({ type: "stripCable", templateId: stripCard, tutCount: 2, strip: { a: false, lenA: "", b: true, lenB: "10" } });
+  expect(op(S, "stripLugF")).toMatchObject({ type: "stripCable", templateId: stripCard, tutCount: 2, strip: { a: false, lenA: "", b: true, lenB: "9" }, lugArts: ["НШВИ 0.2-0.5-8"] });
+  expect(op(S, "stripLugF2")).toMatchObject({ type: "stripCable", templateId: stripCard, tutCount: 2, strip: { a: false, lenA: "", b: true, lenB: "10" }, lugArts: ["НШВИ 0.25-8"] });
   const first = op(S, "prsLugF1")!;
   expect(first).toMatchObject({ type: "prsTerm", templateId: ferruleCard, side: "B",
     ep: expect.objectContaining({ termArt: "НШВИ 0.25-8", termName: "Наконечник НШВИ", label: "свободные концы" }) });
@@ -127,6 +127,8 @@ it("the range of the reference reaches the stripper as its larger number, and eq
   const S = lugs(harness(DL)), one = (data: GenData) => strips(S, data);
   expect(one(lengths("5–6", "5 - 6"))).toEqual([["stripLugF", "Зачистка под наконечники НШВИ (6 мм) — 4 конц.", "", "6", 4]]);
   expect(one(lengths("8", "8.0"))).toEqual([["stripLugF", "Зачистка под наконечники НШВИ (8 мм) — 4 конц.", "", "8", 4]]);
+  // Длина одна — операция одна и та же, что была: наконечники в ней не перечисляются.
+  expect((makeGen(lengths("8", "8.0"), S).buildConfig().ops as Op[]).filter((o) => "lugArts" in o)).toEqual([]);
   expect(one(lengths("5–6", "7–8"))).toEqual([["stripLugF", "Зачистка под наконечники НШВИ 0.25-8 (6 мм) — 2 конц.", "", "6", 2], ["stripLugF2", "Зачистка под наконечники НШВИ 0.2-0.5-8 (8 мм) — 2 конц.", "", "8", 2]]);
   expect(makeGen(lengths("5–6", "7–8"), S).tailLugPlan_().map((r) => [r.strip, r.stripBase, r.stripFromDb])).toEqual([["6", "5–6", true], ["6", "5–6", true], ["8", "7–8", true], ["8", "7–8", true]]);
   expect(JSON.stringify(makeGen(lengths("5–6", "7–8"), S).buildConfig())).not.toMatch(/5–6|7–8/);

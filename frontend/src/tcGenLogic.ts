@@ -768,6 +768,8 @@ export type OpSpec = {
   /** Какой операция была, пока станок получал диапазон базы или длины нескольких наконечников сразу: время, введённое к ней тогда, остаётся её
    *  временем (opFingerprint). В сборку не идёт. */
   was?: { label: string; tutCount?: number };
+  /** Наконечники этой зачистки — только когда длин несколько и операция у каждой своя (`stripLugF`, `stripLugF2`): лист называет их местом операции. */
+  lugArts?: string[];
   tutArt?: string; tutName?: string; tutCount?: number; tutSegs?: Array<{ len: string; count: number }>;
   /** Exact materials carried through cut → preload → shrink; never a combined temperature. */
   shrinkMaterials?: Array<{ art: string; name: string }>;
@@ -1302,7 +1304,7 @@ const RULES_FIELD_RU_: Record<string, string> = { label: "название", bra
   braidA: "оплётка А, мм", braidB: "оплётка {B}, мм", a: "сторона А", b: "сторона {B}", shieldNote: "экран", shieldBundle: "оплётки на контакты",
   contacts: "контакты", method: "способ", machine: "станок", cardWant: "карта по правилу", wireIdxs: "провода",
   // G3: операция «× N» и заливка компаундом.
-  epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
+  epIds: "концов в операции", lugArts: "наконечники", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
   templateId: "карта", opNum: "карта", tOp: "время на шт., с", tPrep: "подготовка, с", tMachine: "машинное, с", ep: "разъём", firstTerm: "первая опрессовка" };
 /** Значение в окне перевода — словами: трубка «ТУТ 2/1мм, черная, 10 мм», а не JSON. */
 const rulesText_ = (v: unknown) => {
@@ -2667,10 +2669,11 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const size = (r: (typeof rows)[number]) => Number(r.strip.replace(",", ".")), sizes = [...new Set(own.map(size))].sort((x, y) => x - y);
       sizes.forEach((length, i) => {
         const mine = own.filter((r) => Object.is(size(r), length)), n = count(mine), len = mm(mine[0].strip), a = has(mine, "A"), b = has(mine, "B");
-        // Операций одного вида несколько — в названии каждой артикулы: какие концы на какую длину, иначе по листу не понять.
-        const label = title(uniq(mine.map((r) => (sizes.length > 1 ? lugArt(r.lug!) : r.lug!.type)), ", "), len, n);
+        // Операций одного вида несколько — у каждой артикулы её наконечников: какие концы на какую длину, одним числом не сказать.
+        const arts = sizes.length > 1 ? [...new Set(mine.map((r) => lugArt(r.lug!)))] : [];
+        const label = title(arts.length ? arts.join(", ") : uniq(mine.map((r) => r.lug!.type), ", "), len, n);
         ops.push({ type: "stripCable", opKey: i ? `${key}${i + 1}` : key, tmplHint: STRIP_WIRE_CODE_, cat: "Разделка", tutCount: n, label,
-          strip: { a, lenA: a ? len : "", b, lenB: b ? len : "" }, ...(i ? { tmplFrom: key } : {}), ...(!i && was.label !== label ? { was } : {}) });
+          strip: { a, lenA: a ? len : "", b, lenB: b ? len : "" }, ...(arts.length ? { lugArts: arts } : {}), ...(i ? { tmplFrom: key } : {}), ...(!i && was.label !== label ? { was } : {}) });
       });
       const lugs: LugRec[] = [];
       own.forEach((r) => { if (!lugs.includes(r.lug!)) lugs.push(r.lug!); });
@@ -6496,6 +6499,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           ?? spliceSleeves_().items.map((x) => ({ art: x.comp.art || x.comp.name || "", name: x.comp.name || x.comp.art || "", count: x.count }));
       }
       if (spec.opKey === "stripTail" || spec.opKey.startsWith("stripLug") || (spec.physicalEnds && spec.strip)) op.strip = spec.strip;
+      if (spec.lugArts) op.lugArts = spec.lugArts;
       // Опрессовка наконечников хвостов: провод — строкой на каждый со своим числом концов (= наконечников), наконечник —
       // как терминал конца (etk_builder: комплектующие, нормы и аппликатор из справочника по артикулу).
       if (spec.lugEnds) {
@@ -6926,13 +6930,14 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       ...unused.filter((line) => !unusedBefore.includes(line)).map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" })),
       ...unusedBefore.filter((line) => !unused.includes(line)).map((line) => ({ what: "Состав вне операций — войдёт в операции", before: line, after: "", path: "kitNotInOperations" }))];
   }
-  /** Две действующие строки одного артикула, записанного по-разному («НВИ 2.5-4» и «НВИ 2,5-4»): чья длина верна, база не говорит. Ни из одной не взято ничего —
-   *  «Проверка» называет обе. О наконечниках свободных концов — своей строкой (bomWarnings_: `problem`). */
+  /** Две действующие строки одного артикула, записанного по-разному («НВИ 2.5-4» и «НВИ 2,5-4»): чья длина верна, база не говорит. Длину зачистки и припуски
+   *  генератор не берёт ни из одной, «Проверка» называет обе; нормы обжима на лист ищет сервер, о них здесь не говорится. О наконечниках свободных концов —
+   *  своей строкой (bomWarnings_: `problem`). */
   function terRivalWarnings_(): string[] {
     const crimped = S.tab === "inter" || S.tab === "complex" ? S.endpoints.filter((ep) => ep.method === "crimp" && ep.termId) : [];
     return [...new Set(crimped.map((ep) => getCompById(ep.termId)?.art || ""))].flatMap((art) => {
       const rivals = terRivals_(art);
-      return rivals.length ? [`В БД.ТЕР несколько строк с артикулом «${art}»: ${quotedArts(rivals)} — длина зачистки, L+/L− и аппликатор не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`] : [];
+      return rivals.length ? [`В БД.ТЕР несколько строк с артикулом «${art}»: ${quotedArts(rivals)} — длина зачистки и L+/L− не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`] : [];
     });
   }
   function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; fieldKey?: string; unusedKit?: string[]; unusedOther?: string[] } {

@@ -217,9 +217,20 @@ TAIL_KEYS = frozenset({"stripTail", "tinTail"})
 TAIL_SUFFIX = "свободные концы"
 # Lugs on the free tails (generator «Свободные концы» → «Наконечник», owner 29.10): a strip of their own per lug kind
 # (`stripLugF/L/T` — ferrules, cable lugs, tube lugs) and a crimp per lug article (`prsLug…`, the lug as `ep.termArt`).
+# The stripper has one length setting, so lugs of several lengths are a strip per length — `stripLugF`, `stripLugF2`, … — and
+# each names its lugs (`lugArts`, generator 23.12.2026): two sheets that differ by a number alone do not say whose ends they are.
 TAIL_LUG_STRIPS = {"stripLugF": "под втулочные наконечники", "stripLugL": "под кабельные наконечники",
                    "stripLugT": "под трубчатые наконечники"}
+_TAIL_LUG_STRIP = re.compile(r"(stripLug[FLT])\d*")
 TAIL_LUG_CRIMP = "prsLug"
+
+
+def _tail_lug_strip(op: Mapping[str, Any]) -> str:
+    """«под втулочные наконечники» of a strip under the lugs of free tails, with the lugs where a kind has several; "" — another
+    operation."""
+    key = _TAIL_LUG_STRIP.fullmatch(str(op.get("opKey") or ""))
+    lugs = ", ".join(str(art) for art in _list(op.get("lugArts")))
+    return f"{TAIL_LUG_STRIPS[key.group(1)]} {lugs}".strip() if key else ""
 
 
 def _tail_lug_crimp(op: Mapping[str, Any]) -> bool:
@@ -780,8 +791,8 @@ def _suffix(op: Mapping[str, Any]) -> str:
     operation_type = op.get("type")
     if op.get("opKey") in TAIL_KEYS:
         return TAIL_SUFFIX
-    if op.get("opKey") in TAIL_LUG_STRIPS:
-        return f"{TAIL_SUFFIX} {TAIL_LUG_STRIPS[str(op.get('opKey'))]}"
+    if lugs := _tail_lug_strip(op):
+        return f"{TAIL_SUFFIX} {lugs}"
     if _tail_lug_crimp(op):
         return f"{TAIL_SUFFIX} {_terminal(op)}".strip()
     if operation_type == "cutWireStrip":
@@ -1001,7 +1012,7 @@ def _harness_step(
         return base, _with_fact(facts, "tube", "термоусадка усажена" if op.get("harness") else "трубка усажена")
     if operation_type == "stripCable":
         count = int(_decimal(op.get("tutCount")))
-        tail = op.get("opKey") == "stripTail" or op.get("opKey") in TAIL_LUG_STRIPS
+        tail = op.get("opKey") == "stripTail" or bool(_tail_lug_strip(op))
         if has_previous:
             return base, _with_fact(facts, "strip_tail" if tail else "strip", f"{TAIL_SUFFIX} разделаны" if tail else "концы разделаны")
         ends = f"{TAIL_SUFFIX} разделаны" if tail else "концы разделаны"

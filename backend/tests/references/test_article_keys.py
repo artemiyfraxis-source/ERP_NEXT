@@ -1,24 +1,30 @@
-"""One key of a contact or a lug on both sides: the generator finds the row of the terminal reference by the same key as
-the server's norm lookup, or it offers to add a lug the base already has. The spellings are shared —
-frontend/src/__fixtures__/articleKeys.json (the image build of the site sees only frontend/), the frontend half is
-frontend/src/articleKey.test.ts."""
+"""An article on both sides: the generator takes the strip of a contact or a lug from the row of the terminal reference it finds, the
+server takes the norms of the crimp. The spellings are shared — frontend/src/__fixtures__/articleKeys.json (the image build of the site
+sees only frontend/); the frontend half is frontend/src/articleKey.test.ts."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from app.modules.references import technology
+from app.modules.references.technology import TerminalRecord, _decimal_article, matching_terminal_records
 
 GROUPS = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "articleKeys.json")
                     .read_text(encoding="utf-8"))["groups"]
-terminal_key = getattr(technology, "terminal_key", None)
+KNOWN = [group for group in GROUPS if sum(sign.isalnum() for sign in group["key"]) >= 3]  # a shorter article is only itself
 
 
-@pytest.mark.skipif(terminal_key is None, reason="`terminal_key` comes with #1622: whoever merges second drops this skip")
-@pytest.mark.parametrize("group", GROUPS, ids=[group["key"] or "(empty)" for group in GROUPS])
-def test_the_server_knows_an_article_by_the_key_the_generator_uses(group):
-    assert [terminal_key(spelling) for spelling in group["spellings"]] == [group["key"]] * len(group["spellings"])
+@pytest.mark.parametrize("group", KNOWN, ids=[group["key"] for group in KNOWN])
+def test_the_server_finds_the_row_by_every_spelling_the_generator_finds_it_by(group):
+    row = TerminalRecord.from_fields({"terArticle": group["spellings"][-1]})
+    assert [matching_terminal_records((row,), spelling, any_sign=True) for spelling in group["spellings"]] == [(row,)] * len(group["spellings"])
+
+
+def test_both_sides_read_the_fractions_of_an_article_by_one_key():
+    fractions = [group for group in KNOWN if "·" in group["key"]]
+    assert len(fractions) > 5
+    assert {spelling: _decimal_article(spelling) for group in fractions for spelling in group["spellings"]} == {
+        spelling: group["key"] for group in fractions for spelling in group["spellings"]}
 
 
 def test_every_group_is_an_article_of_its_own():

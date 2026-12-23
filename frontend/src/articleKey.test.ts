@@ -29,7 +29,6 @@ describe("one key for every spelling of an article", () => {
   });
 });
 
-/** Те же случаи — у сервера: `match_terminal` (references/technology.py, #1622). */
 describe("which row is taken when the base has several of one article", () => {
   const rec = (id: string, article: string, archived = false, articleBag = "") => ({ id, article, articleBag, ...(archived ? { archived } : {}) });
   const pick = (rows: Array<ReturnType<typeof rec>>, art: string) => { const match = matchArticle(rows, art); return match.row?.id ?? match.rivals; };
@@ -38,7 +37,7 @@ describe("which row is taken when the base has several of one article", () => {
     ["an archived row where no live one is", [rec("old", "КТ-1,5", true), rec("other", "КТ-15")], "кт 1.5", "old"],
     ["of several archived — the one written as asked", [rec("a", "КТ-1,5", true), rec("b", "КТ 1.5", true)], "кт1.5", "b"],
     ["of several archived none is written so — neither", [rec("a", "КТ-1,5", true), rec("b", "КТ 1.5", true)], "КТ_1.5", ["КТ 1.5", "КТ-1,5"]],
-    ["the live row of the same contact on another reel, «(N)», before the archived one", [rec("old", "SXH-001T-P0.6", true), rec("live", "SXH-001T-P0,6(N)")], "SXH-001T-P0.6", "live"],
+    ["«X(N)» is an article of its own: no live row for the archived «X»", [rec("old", "SXH-001T-P0.6", true), rec("reel", "SXH-001T-P0,6(N)")], "SXH-001T-P0.6", "old"],
     ["«X» and «X(N)», both live, are two contacts", [rec("plain", "SXH-001T-P0.6"), rec("reel", "SXH-001T-P0.6(N)")], "SXH-001T-P0,6", "plain"],
     ["rows written the same are one terminal: the first", [rec("first", "КТ-1,5"), rec("second", "кт - 1,5")], "КТ-1.5", "first"],
     ["the BAG article of one row and the REEL article of another", [rec("reel", "КТ-1,5"), rec("bag", "КТ-9", false, "КТ-1.5")], "КТ-1,5", ["КТ-1,5", "КТ-1.5"]],

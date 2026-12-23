@@ -139,7 +139,7 @@ describe("«Проверить» lets no word into a number the machine takes", 
 describe("two rows of one article in the base", () => {
   /** «НВИ 2.5-4» (5–6) и «НВИ 2,5-4» (7–8): чья длина верна, база не говорит. */
   const TWICE = [...BASE, terFromFields("twin", { terArticle: "НВИ 2,5-4", terStrip: "7–8", terApplicator: "A5", terLPlus: "4", terLMinus: "3", terStep: "2,5" })];
-  const NAMED = (art: string) => `В БД.ТЕР несколько строк с артикулом «${art}»: «НВИ 2,5-4», «НВИ 2.5-4» — длина зачистки, L+/L− и аппликатор не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`;
+  const NAMED = (art: string) => `В БД.ТЕР несколько строк с артикулом «${art}»: «НВИ 2,5-4», «НВИ 2.5-4» — длина зачистки и L+/L− не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`;
 
   it("neither gives a number, however the kit writes the article; the strip says it is missing, «Проверка» names both rows", () => {
     for (const art of ["НВИ 2,5 - 4", "НВИ 2,5-4", "нви 2.5-4"]) for (const ends of [{ otp: true }, { double: true }]) {
@@ -276,7 +276,7 @@ describe("on the form", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
     const end = within(await screen.findByLabelText("Нормы терминала А1"));
     const [hint] = screen.getAllByText(/строки в БД\.ТЕР/);
-    expect([hint.textContent, hint.title]).toEqual(["1 шт · 2 строки в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
+    expect([hint.textContent, hint.title]).toEqual(["1 шт · 2 строки в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Длина зачистки и L+/L− не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
     expect([field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["—", "tone-danger", ""]);
     fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
     fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
@@ -284,7 +284,7 @@ describe("on the form", () => {
     expect(sent).toEqual([]);
     toCheck();
     const line = within(checkList()).getByText(/^Две строки базы на один артикул/).closest("li")!;
-    expect(line).toHaveTextContent("В БД.ТЕР несколько строк с артикулом «КТ-1,5»: «КТ 1,5», «КТ-1.5» — длина зачистки, L+/L− и аппликатор не взяты ни из одной.");
+    expect(line).toHaveTextContent("В БД.ТЕР несколько строк с артикулом «КТ-1,5»: «КТ 1,5», «КТ-1.5» — длина зачистки и L+/L− не взяты ни из одной.");
     fireEvent.click(within(line).getByRole("button", { name: "Открыть строки…" }));
     expect(String(opened.mock.calls[0][0])).toContain(`section=references&tab=ter&q=${encodeURIComponent("КТ 1,5")}`);
   });

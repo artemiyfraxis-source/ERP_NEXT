@@ -37,8 +37,8 @@ it("the connector base's housing → terminal pairs decide first", () => {
 
 it("reads the pairs from a connector-series answer: the housing's own terminals, else its series' terminals and contacts", () => {
   const answer = { match: { series: "jst-sm", housing: {} }, series: [{ id: "jst-sm", terminals: [{ article: "SYM-001T-P0.6" }], contacts: [{ article: "SHF-001T-0.8BS", wire: "" }] }] };
-  expect(pairsFromSeries("SMR-02V-B", answer)).toEqual(["SYM001TP0,6", "SHF001T0,8BS"]);
-  expect(pairsFromSeries("SMR-02V-B", { match: { series: "jst-sm", terminals: ["SYM-001T-P0.6"] }, series: [] })).toEqual(["SYM001TP0,6"]);
+  expect(pairsFromSeries("SMR-02V-B", answer)).toEqual(["SYM-001T-P0.6", "SHF-001T-0.8BS"].map(normalizeTerminalArt));
+  expect(pairsFromSeries("SMR-02V-B", { match: { series: "jst-sm", terminals: ["SYM-001T-P0.6"] }, series: [] })).toEqual([normalizeTerminalArt("SYM-001T-P0.6")]);
   expect(pairsFromSeries("X", { match: null })).toEqual([]);
   expect(pairsFromSeries("X", "garbage")).toEqual([]);
 });
