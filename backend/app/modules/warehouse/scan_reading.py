@@ -99,7 +99,7 @@ def with_money_note(missing: str, unread: bool) -> str:
 
 
 def _checks(lines: Sequence[UpdLine]) -> tuple[str, ...]:
-    note = check_note(line.number for line in lines if line.check)
+    note = check_note(index for index, line in enumerate(lines, 1) if line.check)
     return (note,) if note else ()
 
 
@@ -107,9 +107,10 @@ def _missing(lines: Sequence[UpdLine]) -> str:
     return missing_text([line.number for line in lines])
 
 
-def check_note(rows: Iterable[str]) -> str:
-    """The remark naming the rows to check by their «№ п/п»; «» — none."""
-    named = ", ".join(rows)
+def check_note(rows: Iterable[int]) -> str:
+    """The remark naming the rows to check by their place in the table on the screen (a row the reading missed moves
+    the document's own «№ п/п» away from it); «» — none."""
+    named = ", ".join(map(str, rows))
     return CHECK_ROWS.format(rows=named) if named else ""
 
 

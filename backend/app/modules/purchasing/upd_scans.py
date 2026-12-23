@@ -167,6 +167,9 @@ def confirm_rows(uow, document_id_: str, decisions: Sequence[tuple[str, Decimal 
     number is of one lot, which may be a part of the row: another number than was read is taken only when quantity ×
     price gives the row's sum with it."""
     session = uow.session
+    # The document's lock: a new writing of its rows (`import_scan` updates the document first) and another storekeeper
+    # wait here, so neither a number just confirmed nor the rows just written are lost.
+    session.get(UpdDocumentRow, document_id_, with_for_update=True)
     rows = list(session.scalars(_parsed_rows(document_id_).with_for_update()))
     written = []
     for name, quantity in decisions:

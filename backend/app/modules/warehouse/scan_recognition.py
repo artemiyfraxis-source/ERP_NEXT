@@ -129,7 +129,7 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
     # The registry's rows are checked as the scan's own were: a model read them too (`upd_document`).
     checks, missing = reading.checks, reading.missing
     if lines:
-        note_rows = check_note(str(line.get("number") or index) for index, line in enumerate(lines, 1) if line.get("check"))
+        note_rows = check_note(index for index, line in enumerate(lines, 1) if line.get("check"))
         checks, missing = (note_rows,) if note_rows else (), document["missing"]
     if not lines and reading.lines:
         read = snap_articles(list(reading.lines), known_articles(sources.warehouse, sources.purchasing,

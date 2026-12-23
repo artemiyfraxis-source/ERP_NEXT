@@ -624,6 +624,8 @@ def test_the_documents_own_arithmetic_reaches_the_storekeeper():
     reading = model_view([misread], engine="m")
     assert [line.check for line in reading.lines] == ["", "проверьте количество по документу"]
     assert reading.checks == ("Проверьте количество: строки № 2 — кол-во × цена не равно сумме или прочитано не всё",)
+    # A row the model missed: the note names the row as the table on the screen counts it, not as the document does.
+    assert model_view([{**misread, "lines": [first, {**misread["lines"][1], "seq": 7}]}], engine="m").checks == reading.checks
     assert reading.missing == ("В документе 9 999,00 ₽, прочитано 2 строки / 2 074,00 ₽ — "
                                "сверьте строки и количества с документом")
     answer = scan_answer(ScanSources(), "/scan/1", reading)
