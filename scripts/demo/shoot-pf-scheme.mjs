@@ -16,6 +16,7 @@ import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { standUrl } from "../../frontend/workerPorts.mjs";
 
 const require = createRequire(import.meta.url);
 function loadPlaywright() {
@@ -28,7 +29,7 @@ const { chromium } = loadPlaywright();
 const SIZES = { 2560: [2560, 1300], 1600: [1600, 900], 1366: [1366, 768], 1024: [1024, 768], 390: [390, 844] };
 
 const args = process.argv.slice(2);
-const opts = { out: "", url: process.env.ERP_URL || "http://127.0.0.1:8021", sizes: Object.keys(SIZES), wait: 800 };
+const opts = { out: "", url: process.env.ERP_URL || "", sizes: Object.keys(SIZES), wait: 800 };
 const cards = [];
 for (let i = 0; i < args.length; i += 1) {
   const a = args[i];
@@ -44,6 +45,7 @@ if (!opts.out || !cards.length || opts.sizes.some((s) => !SIZES[s])) {
   console.error('usage: node scripts/demo/shoot-pf-scheme.mjs --out <папка вне репозитория> [--url <стенд>] [--sizes 2560,1366,1024,390] "<проект>/<КБ>" ...');
   process.exit(2);
 }
+opts.url = standUrl(repoRoot, opts.url, "http://127.0.0.1:8021");
 const out = path.resolve(opts.out);
 const rel = path.relative(repoRoot, out);
 if (!rel.startsWith("..") && !path.isAbsolute(rel)) {

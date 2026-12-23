@@ -4,6 +4,12 @@ param([int]$ApiPort = 8021, [int]$WebPort = 5176)
 $ErrorActionPreference = 'Stop'
 $env:ERP_API_PORT = "$ApiPort"; $env:ERP_WEB_PORT = "$WebPort"; $env:DEMO_BASE = "http://127.0.0.1:$ApiPort"
 $root = Resolve-Path "$PSScriptRoot\..\.."
+# Рабочая папка исполнителя: порты 8021/5176 — просмотр владельца, свои порты обязательны.
+$rootPath = "$root".Replace('\', '/')
+if ($rootPath -match '(/\.claude/worktrees/agent-|/erp-wt-)[^/]*$' -and ((8021, 5176) -contains $ApiPort -or (8021, 5176) -contains $WebPort)) {
+    if ([Console]::IsErrorRedirected) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }  # иначе в трубе — cp866
+    [Console]::Error.WriteLine('Рабочая папка исполнителя: задайте -ApiPort <порт из брифа> -WebPort <порт из брифа> — порты по умолчанию 8021/5176 заняты просмотром владельца'); exit 1
+}
 $backend = Join-Path $root 'backend'
 $py = Join-Path $backend '.venv\Scripts\python.exe'
 if (-not (Test-Path $py)) { py -3.12 -m venv (Join-Path $backend '.venv') }
@@ -24,7 +30,7 @@ for ($i = 0; $i -lt 60; $i++) { try { Invoke-RestMethod http://127.0.0.1:$ApiPor
 & $py (Join-Path $root 'scripts\demo\seed_demo.py')
 Set-Location (Join-Path $root 'frontend')
 if (-not (Test-Path node_modules)) { npm ci }
-Start-Process powershell -ArgumentList '-NoExit','-Command','npm run dev' -WorkingDirectory (Get-Location)
+Start-Process powershell -ArgumentList '-NoExit','-Command',"npx vite --host 127.0.0.1 --port $WebPort" -WorkingDirectory (Get-Location)
 Start-Sleep 5
 Start-Process "http://localhost:$WebPort"
 Write-Host "ERP: http://localhost:$WebPort  вход preview / Preview-2026!  (API PID $($api.Id))"
