@@ -243,7 +243,7 @@ it("a refusal naming a link: red on that link with its cause, «заменить
   const faulty = chain.querySelector("[data-fault]") as HTMLElement;
   expect(faulty).toHaveTextContent("СИ.027");
   expect(within(faulty).getByText("годен только до 4 ГГц, а норма изделия — до 6 ГГц")).toBeInTheDocument();
-  expect(within(faulty).getByText("заменить ▾")).toBeInTheDocument();
+  expect(await within(faulty).findByText("заменить ▾")).toBeInTheDocument();   // выбранное ушло на сервер и с отказом плана
   const strip = document.querySelector(".vna-strip")!;
   expect(strip).toHaveAttribute("data-tone", "danger");
   expect(strip).toHaveTextContent("Замер невозможен: переход СИ.027 не годится");
