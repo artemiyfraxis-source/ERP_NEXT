@@ -3,6 +3,7 @@
 and said «306 точек, замер 28 МГц – 11,034 ГГц из полосы нормы 1,0 МГц – 11 ГГц» of a full sweep of the instrument grid."""
 
 import math
+import re
 
 import pytest
 
@@ -158,18 +159,24 @@ def test_the_electronic_passport_repeats_the_paper_one(production_api, monkeypat
         _as({"quality": "edit", "production": "edit"})
         return answer.text
 
-    by_record, by_file = ("306 точек, замер 28 МГц – 11,034 ГГц из полосы нормы 1,0 МГц – 11 ГГц", "0,028 – 11,034 ГГц"), (
-        "1223 точки, 1,0 МГц – 11 ГГц", "0,001 – 11 ГГц")
+    def on_page(html: str) -> tuple[str, int]:
+        """What was measured, next to the band of the norm, and how many points its chart draws."""
+        return (re.search(r"<td>Диапазон частот</td><td>[^<]*</td><td>([^<]*)</td>", html)[1],
+                len(re.search(r'<polyline points="([^"]+)"', html)[1].split()))
+
+    by_record, by_file = ("306 точек, замер 28 МГц – 11,034 ГГц из полосы нормы 1,0 МГц – 11 ГГц", ("0,028 – 11,034 ГГц", 306)), (
+        "1223 точки, 1,0 МГц – 11 ГГц", ("0,001 – 11 ГГц", 499))
+    line, band = by_record if old else by_file
     with monkeypatch.context() as before:
         if old:
             before.setattr(coax_vswr_api, "_judged", lambda *_args: None)   # as it was issued until now
+        assert on_page(page()) == band                                      # not issued yet: as it would be printed
         issued, shown = paper(), page()
-    line, band = by_record if old else by_file
-    assert line in words(issued) and band in shown
+    assert line in words(issued) and on_page(shown) == band
     assert paper() == issued and page() == shown   # the same document and the same page, whatever the code does now
     again = client.post(url + "/reissue", json={"reason": "строка полосы по файлу"})
     assert again.status_code == 200, again.text
-    assert by_file[0] in words(paper()) and by_file[1] in page()
+    assert by_file[0] in words(paper()) and on_page(page()) == by_file[1]
 
 
 def test_a_band_with_one_point_of_the_sweep_says_so(production_api):  # noqa: F811

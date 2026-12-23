@@ -246,7 +246,7 @@ def drawn_from_file(content: bytes) -> bool:
 
     try:
         return (PdfReader(BytesIO(content)).metadata or {}).get("/Keywords") == FROM_FILE
-    except PyPdfError:
+    except (PyPdfError, ValueError, OSError):
         return False
 
 
