@@ -33,6 +33,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.shared.doc_reader.pages import PICTURE_FORMATS
 from app.shared.persistence import Base
 
 from .domain import WarehouseValidationError
@@ -149,10 +150,29 @@ def fingerprint(request: dict) -> str:
     return hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def more_pages_than(reader, limit: int) -> bool:
+    """Whether a PDF (pypdf's reader) has more than `limit` pages: its page tree is walked only until that is known,
+    the pages themselves are not read. A branch met twice is walked once."""
+    seen: dict[int, object] = {}
+    waiting, pages = [reader.root_object["/Pages"]], 0
+    while waiting:
+        node = waiting.pop().get_object()
+        if not isinstance(node, dict):
+            continue
+        if node.get("/Type") == "/Page" or "/Kids" not in node:
+            pages += 1
+            if pages > limit:
+                return True
+        elif id(node) not in seen:
+            seen[id(node)] = node
+            kids = node["/Kids"].get_object()
+            waiting.extend(kids if isinstance(kids, list) else ())
+    return False
+
+
 def pdf_pages(content: bytes) -> int:
     """Pages of a PDF ERP sends to the printer; WarehouseValidationError — not a PDF it can print."""
     from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
 
     if not content.lstrip()[:5].startswith(b"%PDF-"):
         raise WarehouseValidationError("Печатать можно PDF, JPG или PNG")
@@ -160,8 +180,12 @@ def pdf_pages(content: bytes) -> int:
         reader = PdfReader(BytesIO(content))
         if reader.is_encrypted:
             raise WarehouseValidationError("PDF защищён паролем — снимите защиту и загрузите снова")
+        if more_pages_than(reader, PAGES_MAX):
+            raise WarehouseValidationError(f"В документе больше {PAGES_MAX} стр. — печатаем до {PAGES_MAX}")
         return len(reader.pages)
-    except (PyPdfError, ValueError, OSError):
+    except WarehouseValidationError:
+        raise
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files
         raise WarehouseValidationError("Файл не читается как PDF") from None
 
 
@@ -175,7 +199,7 @@ def picture_on_a4(content: bytes) -> bytes:
     from fpdf import FPDF
     from PIL import Image
 
-    with Image.open(BytesIO(content)) as picture:
+    with Image.open(BytesIO(content), formats=PICTURE_FORMATS) as picture:
         width, height = picture.size
         if picture.mode in ("L", "RGB"):
             page = picture.copy()

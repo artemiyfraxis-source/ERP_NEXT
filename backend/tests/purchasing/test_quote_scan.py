@@ -237,6 +237,10 @@ def test_the_bridge_gives_upright_jpegs_of_a_photo_and_the_servers_settings(monk
     [page] = bridge.page_jpegs(picture.getvalue(), "image/png", 6)
     with Image.open(io.BytesIO(page)) as seen:
         assert seen.format == "JPEG" and seen.size == (20, 60)  # turned upright
+    huge = io.BytesIO()
+    Image.new("1", (20_000, 10_000)).save(huge, "PNG")
+    with pytest.raises(OSError, match="больше 178 Мп"):  # `read_quote` answers an OSError «файл не открылся…»
+        bridge.page_jpegs(huge.getvalue(), "image/png", 6)
     monkeypatch.setenv("ERP_UPD_LLM_API_KEY", KEY)
     assert bridge.config().ready and bridge.config().model == vision_llm.DEFAULT_MODEL
     monkeypatch.setattr(receipt_ocr.shutil, "which", lambda name: None)

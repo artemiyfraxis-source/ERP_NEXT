@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 
 from app.main import app
-from app.modules.warehouse import receipt_ocr
+from app.modules.warehouse import receipt_ocr, receipts_application
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, OCR_MISSING, PARTLY, parse_upd_text, recognise_upd
 from app.modules.warehouse.scan_agents import ScanAgentRow
@@ -28,6 +28,7 @@ from app.modules.warehouse.scan_jobs import (
     CANCELLED, CLAIMED_TIMEOUT, NO_ANSWER, NO_REASON, PENDING_TIMEOUT, ScanJobRow,
 )
 from app.modules.warehouse.scan_jobs_api import SCAN_AGENT_ONLY
+from app.shared.doc_reader.pages import PIXELS_MAX
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
 from tests.migrations.seed_any_revision import seed
 from tests.pdf_samples import identity_pdf
@@ -395,14 +396,20 @@ _original_ocr_text = receipt_ocr.ocr_text
 
 
 class FakePrograms:
-    """`subprocess.run` of tesseract / pdftoppm: pdftoppm writes two page pictures, tesseract prints `text`."""
+    """`subprocess.run` of tesseract / poppler: pdfinfo prints `boxes`, pdftoppm writes two page pictures, tesseract
+    prints `text`."""
 
     def __init__(self, text: str):
         self.text = text
+        self.boxes = [(595, 842), (842, 595)]
         self.calls: list[tuple[list[str], dict]] = []
 
     def __call__(self, arguments, **options):
         self.calls.append((list(arguments), options))
+        if arguments[0].endswith("pdfinfo"):
+            lines = [f"Page {number:4d} MediaBox: {0:8.2f} {0:8.2f} {width:8.2f} {height:8.2f}\n"
+                     for number, (width, height) in enumerate(self.boxes, start=1)]
+            return subprocess.CompletedProcess(arguments, 0, "".join(["Pages: 2\n", *lines]).encode(), b"")
         if arguments[0].endswith("pdftoppm"):
             prefix = Path(arguments[-1])
             for page in (1, 2):
@@ -433,9 +440,29 @@ def test_a_picture_is_read_by_tesseract_in_russian_and_english(programs):
 def test_a_pdf_without_text_is_rasterised_up_to_ten_pages_at_300_dpi(programs):
     found, note = recognise_upd(identity_pdf([]), "application/pdf")
     assert found.upd_number == "992177" and note == ""
-    pdftoppm, *tesseract = [arguments for arguments, _ in programs.calls]
+    pdfinfo, pdftoppm, *tesseract = [arguments for arguments, _ in programs.calls]
+    assert pdfinfo[:6] == ["/usr/bin/pdfinfo", "-box", "-f", "1", "-l", "10"]
     assert pdftoppm[:8] == ["/usr/bin/pdftoppm", "-r", "300", "-f", "1", "-l", "10", "-png"]
     assert len(tesseract) == 2
+
+
+@pytest.mark.parametrize("sheet, dpi", [
+    ((2384, 3370), "300"),  # A0: 140 million pixels at 300 dpi
+    ((14400, 14400), "66"),  # the largest page of the PDF format: 174 million at 66 dpi
+])
+def test_a_page_too_large_at_300_dpi_is_drawn_at_a_lower_resolution(programs, sheet, dpi):
+    programs.boxes = [(595, 842), sheet]
+    assert recognise_upd(identity_pdf([]), "application/pdf")[0].upd_number == "992177"
+    pdftoppm = next(arguments for arguments, _ in programs.calls if arguments[0].endswith("pdftoppm"))
+    assert pdftoppm[1:3] == ["-r", dpi]
+    assert (sheet[0] / 72 * int(dpi)) * (sheet[1] / 72 * int(dpi)) <= PIXELS_MAX
+
+
+def test_without_an_answer_from_pdfinfo_the_pages_are_drawn_at_300_dpi(programs):
+    programs.boxes = []
+    recognise_upd(identity_pdf([]), "application/pdf")
+    pdftoppm = next(arguments for arguments, _ in programs.calls if arguments[0].endswith("pdftoppm"))
+    assert pdftoppm[1:3] == ["-r", "300"]
 
 
 def test_a_pdf_with_a_text_layer_is_not_sent_to_ocr(programs):
@@ -532,6 +559,17 @@ def test_a_picture_from_the_scanner_is_kept_as_pdf(queue):
     with sessions() as session:
         stored = session.get(WarehouseReceiptFileRow, session.get(ScanJobRow, UUID(job_id)).file_id)
         assert stored.file_name == "scan.pdf"
+
+
+def test_a_picture_with_too_many_pixels_fails_the_job_with_the_reason(queue, monkeypatch):
+    admin, agent, _clock, _sessions = queue
+    monkeypatch.setattr(receipts_application, "PIXELS_MAX", 1_000_000)
+    job_id = _new_job(admin)
+    assert _claim(agent) == job_id
+    refused = _upload(agent, job_id, "scan.jpg", _jpeg(1200, 900), "image/jpeg")
+    reason = "Картинка 1200×900 точек — больше 1 Мп: уменьшите её и загрузите снова"
+    assert (refused.status_code, refused.json()["detail"]) == (422, reason)
+    assert (_job(admin, job_id)["status"], _job(admin, job_id)["error"]) == ("failed", reason)
 
 
 def test_a_sideways_page_is_read_turned(monkeypatch, tmp_path):

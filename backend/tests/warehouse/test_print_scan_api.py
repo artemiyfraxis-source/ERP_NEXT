@@ -19,7 +19,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.warehouse import receipt_ocr, scan_jobs_api
 from app.modules.warehouse.devices import DeviceRow, PrinterRow
-from app.modules.warehouse.document_print import LEASE, NO_ANSWER, DocumentPrintJobRow
+from app.modules.warehouse.document_print import LEASE, NO_ANSWER, DocumentPrintJobRow, pdf_pages
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.workflows.warehouse_stations import model_of, stations
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
@@ -228,6 +228,42 @@ def test_what_the_printer_cannot_take_is_refused_before_the_queue(stand):
     assert _login("operator").post(f"{CARD}/print-test", json={"printer": MFP}).status_code in (403, 401)
     with sessions() as session:
         assert session.scalars(select(DocumentPrintJobRow)).all() == []
+
+
+def _page_tree_pdf(pages: int, count: int | None = None) -> bytes:
+    """A PDF of `pages` empty pages that says it has `count`."""
+    kids = b" ".join(b"%d 0 R" % (number + 3) for number in range(pages))
+    bodies = [b"<< /Type /Catalog /Pages 2 0 R >>",
+              b"<< /Type /Pages /Count %d /Kids [%s] >>" % (pages if count is None else count, kids)]
+    bodies += [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"] * pages
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(bodies) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return bytes(out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(bodies) + 1, start))
+
+
+def test_the_pages_are_counted_only_up_to_the_limit(stand, monkeypatch):
+    from pypdf import PdfReader as Reader
+
+    admin, _agent, _clock, _sessions, _read = stand
+    assert pdf_pages(_page_tree_pdf(100)) == 100 and pdf_pages(_page_tree_pdf(3, count=5000)) == 3
+    monkeypatch.setattr(Reader, "get_num_pages", lambda self: pytest.fail("the pages must not be read"))
+    for content in (_page_tree_pdf(20_000), _page_tree_pdf(101, count=1)):
+        refused = _print(admin, content)
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == "В документе больше 100 стр. — печатаем до 100"
+
+
+def test_a_page_tree_that_returns_to_itself_or_is_broken_is_no_server_error(stand):
+    admin, _agent, _clock, _sessions, _read = stand
+    good = _page_tree_pdf(3)
+    for content in (good.replace(b"[3 0 R", b"[2 0 R"), good.replace(b"/Pages 2 0 R", b"/Pages 9 0 R"),
+                    good.replace(b"/Kids [", b"/Kidz [").replace(b"/Pages /Count", b"/Pagez /Count")):
+        assert _print(admin, content).status_code in (200, 422)
 
 
 def test_an_unanswered_job_becomes_unknown_and_a_late_receipt_still_counts(stand):

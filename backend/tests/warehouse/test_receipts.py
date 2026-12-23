@@ -825,6 +825,42 @@ def test_scan_merge_refuses_a_foreign_link_and_a_wrong_count(stand):
         assert any("а" <= ch.lower() <= "я" for ch in response.json()["detail"])
 
 
+def _blank_pdf(pages: int) -> bytes:
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+
+    writer, buffer = PdfWriter(), BytesIO()
+    for _ in range(pages):
+        writer.add_blank_page(595, 842)
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_scan_merge_counts_the_pages_of_all_the_sheets(stand, monkeypatch):
+    client, _ = stand
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: "")
+    long = _scan(client, "упд.pdf", _blank_pdf(150), "application/pdf")["scan_file"]
+    short = _scan(client, "лист.pdf", _blank_pdf(50), "application/pdf")["scan_file"]
+    assert client.post("/api/stock/receipts/scan-merge", json={"files": [long, short]}).status_code == 200
+    refused = client.post("/api/stock/receipts/scan-merge", json={"files": [long, short, short]})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "В склеенном скане больше 200 страниц — склеить можно до 200"
+
+
+def test_a_scan_picture_with_too_many_pixels_is_refused_not_kept(stand):
+    from io import BytesIO
+
+    from PIL import Image
+
+    client, _ = stand
+    buffer = BytesIO()
+    Image.new("1", (20_000, 10_000)).save(buffer, "PNG")  # 200 million: more than Pillow itself opens
+    refused = client.post("/api/stock/receipts/scan", files={"file": ("упд.png", buffer.getvalue(), "image/png")})
+    assert refused.status_code == 422, refused.text
+    assert "слишком большая" in refused.json()["detail"] and "больше 178 Мп" in refused.json()["detail"]
+
+
 # --- «Закрыть поставку…» (migration 0264) -----------------------------------------------------------------------
 
 

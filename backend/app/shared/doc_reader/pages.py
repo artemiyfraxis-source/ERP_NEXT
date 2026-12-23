@@ -6,10 +6,14 @@ page is turned upright — a model reading an upside-down УПД made its lines 
 detection first, else the turn that reads the most Russian words — and sent as ONE grayscale JPEG, long side 2400 px,
 quality 85 (measured: ~6k tokens a page). Both programs are installed in the server image (Dockerfile); where
 pdftoppm is missing, OcrUnavailable; without tesseract a page goes as it lies. A program that fails or runs past its
-timeout gives nothing. Tesseract's own text (the fallback reading of a page) stays with the warehouse."""
+timeout gives nothing. Tesseract's own text (the fallback reading of a page) stays with the warehouse.
+
+A page is measured before it is drawn: one that would take more than PIXELS_MAX at 300 dpi (`pdfinfo`, of the same
+poppler-utils) makes the document drawn at a lower resolution; a picture over PIXELS_MAX is PictureTooLarge."""
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import subprocess
@@ -24,6 +28,8 @@ LANGUAGES = "rus+eng"
 PAGE_SEGMENTATION = "6"  # one uniform block of text: a УПД is a form, its lines read best kept together
 IMAGE_SUFFIXES = {"image/jpeg": ".jpg", "image/png": ".png"}
 PDF = "application/pdf"
+PICTURE_FORMATS = ("JPEG", "PNG")  # the only decoders Pillow may take for an uploaded picture
+PIXELS_MAX = 178_000_000  # what Pillow itself still opens; A4 at 300 dpi is 8.7 million, A0 — 140
 # A УПД is a landscape form: on the warehouse flatbed it lies sideways (23.10). An upright page reads hundreds of
 # Russian words; below this many the page is tried turned and the best reading wins.
 UPRIGHT_WORDS = 40
@@ -34,6 +40,29 @@ _WORD = re.compile(r"[А-Яа-яЁё]{4,}")
 
 class OcrUnavailable(RuntimeError):
     """tesseract (or pdftoppm for a PDF) is not installed on this server."""
+
+
+class PictureTooLarge(OSError):
+    """A picture of more than PIXELS_MAX pixels (the reason in Russian). An OSError like Pillow's «cannot open»."""
+
+
+def check_picture(content: bytes, limit: int = PIXELS_MAX) -> None:
+    """PictureTooLarge — more than `limit` pixels by the picture's header, before anything is decoded. A picture that
+    does not open is left to its reader."""
+    from PIL import Image
+
+    size = f"{len(content) / 1024 / 1024:.1f}".replace(".", ",")
+    try:
+        with Image.open(BytesIO(content), formats=PICTURE_FORMATS) as picture:
+            width, height = picture.size
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise PictureTooLarge(f"Картинка слишком большая: файл {size} МБ, точек больше {limit // 1_000_000} Мп — "
+                              "уменьшите её и загрузите снова") from None
+    except (OSError, ValueError, SyntaxError):
+        return
+    if width * height > limit:
+        raise PictureTooLarge(f"Картинка {width}×{height} точек — больше {limit // 1_000_000} Мп: уменьшите её "
+                              "и загрузите снова")
 
 
 def _program(name: str) -> str:
@@ -60,20 +89,40 @@ def _words(text: str) -> int:
     return len(_WORD.findall(text))
 
 
+_MEDIA_BOX = re.compile(rb"^Page\s+\d+ MediaBox:\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)", re.MULTILINE)
+
+
+def _dpi(source: Path) -> int:
+    """DPI, or as much of it as keeps the largest of the pages to draw within PIXELS_MAX. No pdfinfo, or no answer
+    from it — DPI."""
+    pdfinfo = shutil.which("pdfinfo")
+    out = _run([pdfinfo, "-box", "-f", "1", "-l", str(PAGES), str(source)]) if pdfinfo else None
+    largest = 0.0  # square points
+    for box in _MEDIA_BOX.findall(out or b""):
+        try:
+            left, bottom, right, top = map(float, box)
+        except ValueError:
+            continue
+        largest = max(largest, abs(right - left) * abs(top - bottom))
+    pixels = largest * (DPI / 72) ** 2
+    return DPI if pixels <= PIXELS_MAX else max(1, math.floor(DPI * math.sqrt(PIXELS_MAX / pixels)))
+
+
 def _pdf_pages(content: bytes, folder: Path) -> list[Path]:
     pdftoppm = _program("pdftoppm")
     source = folder / "scan.pdf"
     source.write_bytes(content)
-    _run([pdftoppm, "-r", str(DPI), "-f", "1", "-l", str(PAGES), "-png", str(source), str(folder / "page")])
+    _run([pdftoppm, "-r", str(_dpi(source)), "-f", "1", "-l", str(PAGES), "-png", str(source), str(folder / "page")])
     return sorted(folder.glob("page*.png"))[:PAGES]
 
 
 def page_images(content: bytes, kind: str | None, folder: Path) -> list[Path]:
     """The pages of a PDF (rasterised, up to PAGES) or the picture itself, as files in `folder`; [] — not a scan.
-    OcrUnavailable — pdftoppm is missing for a PDF."""
+    OcrUnavailable — pdftoppm is missing for a PDF; PictureTooLarge."""
     if kind == PDF:
         return _pdf_pages(content, folder)
     if kind in IMAGE_SUFFIXES:
+        check_picture(content)
         image = folder / f"scan{IMAGE_SUFFIXES[kind]}"
         image.write_bytes(content)
         return [image]
@@ -115,7 +164,7 @@ def page_turn(image: Path) -> int:
     for angle in TURNS:
         turned = image.with_name(f"{image.stem}-t{angle}.png")
         try:
-            with Image.open(image) as picture:
+            with Image.open(image, formats=PICTURE_FORMATS) as picture:
                 picture.rotate(angle, expand=True).save(turned)
         except OSError:
             return best
@@ -131,7 +180,7 @@ def page_jpeg(image: Path, turn: int) -> bytes:
     """The page as the model reads it best: upright, grayscale, long side ≤ LONG_SIDE, JPEG quality 85."""
     from PIL import Image
 
-    with Image.open(image) as picture:
+    with Image.open(image, formats=PICTURE_FORMATS) as picture:
         page = picture.convert("L")
         if turn:
             page = page.rotate(turn, expand=True, fillcolor=255)
