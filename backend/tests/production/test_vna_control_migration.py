@@ -206,7 +206,7 @@ class Bench:
     @contextmanager
     def records_open(self, connection):
         """For the clean-up after a committed case: nothing else may delete these records."""
-        kept = (USES, CURVES, ANNULMENTS)
+        kept = (USES, CURVES, ANNULMENTS, "production_vna_artifacts")   # the last one — by 0273, when it stands below 0270
         if self.postgresql:
             for table in kept:
                 connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
@@ -697,7 +697,7 @@ def test_the_downgrade_refuses_to_lose_records(bench, what):
 
 
 def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
-    with bench.engine.begin() as connection:   # what the refusals above left behind in the queue of commands
+    with bench.engine.begin() as connection, bench.records_open(connection):   # what the refusals above left behind in the queue of commands
         for table in ("production_vna_artifacts", "production_vna_commands"):
             used = select(bench.tables[ITEMS].c["artifact_id" if table.endswith("artifacts") else "command_id"])
             rows = bench.tables[table]
