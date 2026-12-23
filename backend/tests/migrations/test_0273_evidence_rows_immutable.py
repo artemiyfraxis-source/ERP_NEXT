@@ -36,6 +36,7 @@ from app.modules.identity.infrastructure import (
 from app.modules.identity.staff import StaffConflict, remove_employee
 from app.modules.production.application import LaunchProductionCommand, launch_production
 from app.modules.production.baseline_infrastructure import ProductionPlanBaselineLineRow, ProductionPlanBaselineRow
+from app.modules.production.cutting_application import restructure_reason
 from app.modules.production.domain import ProductionOperation, ProductionValidationError
 from app.modules.production.infrastructure import (
     ProductionBoxRow, ProductionInstrumentRow, ProductionPlanEventRow, ProductionQcInspectionRow, ProductionQcReviewRow,
@@ -550,6 +551,16 @@ def test_a_task_with_evidence_is_refused_before_the_database_is_asked(shop, evid
     with shop.production() as uow, pytest.raises(ProductionValidationError, match="уже измерены или проверены ОТК — используйте отмену"):
         uow.production.delete(task.id)
     assert shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) == 1
+
+
+def test_an_operation_with_a_time_log_is_not_dropped_from_its_route(shop):
+    """«Обновить состав ПФ» replaces the operations of a task; the log of a dropped one would go with it."""
+    task = shop.task(_project())
+    with shop.production() as uow:
+        assert restructure_reason(uow.production.get(task.id), uow) == ""
+    shop.worked(task)
+    with shop.production() as uow:
+        assert restructure_reason(uow.production.get(task.id), uow).startswith("По заданию уже есть работа")
 
 
 def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
