@@ -5,10 +5,12 @@
 в том же поясе, что и часы приложения, — как на проде."""
 
 from datetime import datetime, timedelta
+from io import BytesIO
 import os
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from pypdf import PdfWriter
 import pytest
 from sqlalchemy import create_engine, delete, event, select
 from sqlalchemy.engine import make_url
@@ -314,6 +316,23 @@ def test_a_document_being_printed_is_not_called_lost(sessions, uow, now):
     assert extended == later(now, 2 * document_print.LEASE - SPARE) and leased(sessions, DocumentPrintJobRow, key)
     assert status(2 * document_print.LEASE - 2 * SPARE) == "taken"
     assert status(2 * document_print.LEASE) == "unknown"
+
+
+@on_switch_nights
+def test_drawings_of_one_press_are_queued_now_and_in_their_order(sessions, uow, now):
+    """Отметка i-го листа — `now + i мкс`; без `fold` она уходила на час в прошлое."""
+    with sessions.begin() as session:
+        pc(session, now)
+    page = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    writer.write(page)
+    document_print.enqueue_all(uow(), machine_id=PC, printer=MFP, parts=[(page.getvalue(), title, title, "0" * 64) for title in "АБВ"],
+                               source="upload", copies=1, actor=WORKER, now=now, color=False)
+    with sessions() as session:
+        first, last = now, later(now, timedelta(microseconds=3))
+        assert list(session.scalars(select(DocumentPrintJobRow.title).where(DocumentPrintJobRow.created_at.between(first, last))
+                                    .order_by(DocumentPrintJobRow.created_at))) == ["А", "Б", "В"]
 
 
 @on_switch_nights
