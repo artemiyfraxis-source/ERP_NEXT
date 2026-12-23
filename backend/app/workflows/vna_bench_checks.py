@@ -352,7 +352,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
         series = _kit_series(uow, row, run, rows, commands) if monthly else []
         phases = kit_phases(series) if monthly else _single_phases(run, rows)
     except ProductionValidationError as error:   # the labels in S2VNA, or a card of the stand changed since the check began
-        phases, broken = [], str(error)
+        phases, broken = [], f"{error}. {FIX_THE_CARD}"
     finals = [it for it in rows if it.result.get("check_id")]
     view, current = [], True
     for phase in phases:
@@ -374,7 +374,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
     if not finished and not busy:
         refusal = _refusal(row, run, all_runs)
         if refusal is None and broken:
-            refusal = dict(code="kit_choice", message=f"{broken}. {FIX_THE_CARD}")
+            refusal = dict(code="kit_choice", message=broken)
         if refusal:
             status = "refused"
     started = next((c.created_at for c in commands if c.expected_step >= run["first_step"]), row.updated_at)
@@ -508,7 +508,7 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
         try:
             phases = _phases(uow, row, run, counted, commands)
         except ProductionValidationError as error:
-            raise Refusal("kit_choice", str(error)) from error
+            raise Refusal("kit_choice", f"{error}. {FIX_THE_CARD}") from error
         restarted = bool(rows) and not counted
         pending = [p for p in phases if p["row"] is None]
         if not pending:

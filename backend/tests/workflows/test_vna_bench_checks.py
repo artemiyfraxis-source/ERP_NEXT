@@ -399,7 +399,7 @@ def test_a_card_changed_in_the_middle_of_a_check_is_named_and_the_check_goes_on_
         check["refusal"]["message"])
     view, before = state(monthly), matings(monthly, monthly["ids"]["kit"])
     refused = post(monthly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)
-    assert refused["detail"]["code"] == "kit_choice" and matings(monthly, monthly["ids"]["kit"]) == before
+    assert refused["detail"] == check["refusal"] and matings(monthly, monthly["ids"]["kit"]) == before   # the same words
     connector("SMA")
     assert [p["status"] for p in check_of(monthly)["phases"][:3]] == ["passed", "passed", "pending"]
     press(monthly)
@@ -452,8 +452,10 @@ def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
     assert {**check_of(monthly), "version": over["version"]} == over   # a finished repeat is read the same under any calibration
 
 
-@pytest.mark.parametrize("waits_for", ["a piece", "a card changed", "labels in doubt", "nothing"])
-def test_a_refused_press_counts_a_joint_only_when_a_piece_was_asked_for(monthly, monkeypatch, waits_for):
+@pytest.mark.parametrize(("waits_for", "code"), [
+    *((waits_for, "calibration_expired") for waits_for in ("a piece", "a card changed", "labels in doubt", "nothing")),
+    ("its own turn: a newer check was begun", "stale")])
+def test_a_refused_press_counts_a_joint_only_when_a_piece_was_asked_for(monthly, monkeypatch, waits_for, code):
     """The calibration is over, «Измерить» refused: the piece was on the port all the same. With no piece asked for there was none."""
     cables = [monthly["ids"][key] for key in ("cable1", "cable2")]
     if waits_for == "labels in doubt":
@@ -464,17 +466,22 @@ def test_a_refused_press_counts_a_joint_only_when_a_piece_was_asked_for(monthly,
         with monthly["sessions"]() as session:
             session.get(RfInterfaceRow, (cables[1], 2)).series = "N"
             session.commit()
+    if code == "stale":
+        begin(monthly)
     before = [matings(monthly, cable) for cable in cables]
     monthly["clock"].now += timedelta(hours=4, minutes=1)
     control_heartbeat(monthly["agent"])
     view = state(monthly)
-    refusal = post(monthly, session_path(view, f"/checks/{view['session']['checks'][0]['id']}/next"),
-                   {"version": view["session"]["version"]}, 409)
-    assert refusal["detail"]["code"] == "calibration_expired"
+    check = view["session"]["checks"][0]["id"]
+    refusal = post(monthly, session_path(view, f"/checks/{check}/next"), {"version": view["session"]["version"]}, 409)
+    assert refusal["detail"]["code"] == code
     assert [matings(monthly, cable) - count for cable, count in zip(cables, before)] == [1 if waits_for == "a piece" else 0, 0]
     with monthly["sessions"]() as session:
         assert not session.scalar(select(func.count()).select_from(AuditEventRow).where(
             AuditEventRow.event_type == "production.vna_bench_matings_not_counted"))
+        # Asked past the refusal, whatever its code: the older check must not answer with the piece it once waited for.
+        asked = checks._phase_matings(SimpleNamespace(session=session), session.scalars(select(VnaSessionRow)).one(), check)
+        assert bool(asked) == (waits_for == "a piece")
 
 
 def test_a_repeated_piece_is_screwed_on_anew_and_the_ledger_counts_it(monthly):
