@@ -1084,21 +1084,30 @@ def terminal_card_fields(fields: Mapping[str, str]) -> dict[str, str]:
 
 
 _KGF_LBF = r"(?<![^\W\d_])(?:kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*(?:-сил\w*)?)\b"
-_SIZES = r"\d+(?:[.,]\d+)?(?:\s*[-–+/&xх×]\s*\d+(?:[.,]\d+)?){0,3}"  # «22», «0,5», «28–24», «22+20», «2 x 22»
+_JOINT = r"\s*[-–+/&xх×]\s*"  # «28–24», «22+20», «2 x 22», «2/0»
+_GAUGES, _MM2 = rf"\d{{1,2}}(?:{_JOINT}\d{{1,2}}){{0,3}}", r"[мm]{2}\s*[2²](?!\w)"  # an AWG is a whole number: «2,26 AWG» is «2», then «26 AWG»
+_SECTIONS = rf"\d+(?:[.,]\d+)?(?:{_JOINT}\d+(?:[.,]\d+)?){{0,3}}"
 _FORCE_NUMBER = r"\d{1,5}(?:[.,]\d\d?)?(?![.,]?\d)"  # «1,000 lbf» may be a thousand: not read
 # The only numbers read in a pull force cell written in kgf or lbf: a wire's size (with its unit, or bare right before the colon of its entry), a
 # force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire. Not «5 кгс/см²», not «5 lb·in».
 _FORCE_CELL = re.compile(
-    rf"(?P<size>AWG\s*{_SIZES}|{_SIZES}\s*(?:AWG|[мm]{{2}}\s*[2²])(?!\w)|^\s*{_SIZES}\s*(?=:))"
+    rf"(?P<size>AWG\s*(?:{_GAUGES}(?=\s*:)|\d{{1,2}}(?![.,]?\d))"
+    rf"|(?:{_GAUGES}\s*AWG(?!\w)|{_SECTIONS}\s*{_MM2})(?:\s*\((?:\s*\d+(?:[.,]\d+)?\s*{_MM2}|\s*\d{{1,2}}\s*AWG)\s*\))?|^\s*{_SECTIONS}\s*(?=:))"
+    rf"|(?P<glued>AWG\s*\d+(?:[.,]\d+)*)"
     rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?"
     rf"\s*(?:(?P<unit>{_KGF_LBF})\.?+(?!\s*(?:[/·⋅*-]\s*[^\W\d_]|(?:in|ft|[cсmм]?[mм])\b))|[НN]\b)"
-    rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d|{_KGF_LBF})", re.IGNORECASE)
+    rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d+(?:[.,]\d+)*|{_KGF_LBF})", re.IGNORECASE)
 
 
-def pull_force_newtons(value: object) -> str | None:
+class PullForceUnread(ValueError):
+    """A pull force cell in kgf or lbf that cannot be brought to newtons without a guess; the text of the error — what is in the way («2»)."""
+
+
+def pull_force_newtons(value: object) -> str:
     """A pull force in N (protocol v5.2): the number at «кгс» / kgf ×9.8, at lbf ×4.448, with the other end of its range or its tolerance, rounded to
-    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without these units is untouched. None — the cell has
-    a number `_FORCE_CELL` does not know («28 AWG: 2; 26 AWG: 3 кгс», «5 кгс за 10 с»): what is in kgf there the text does not say, and it is not guessed."""
+    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without these units is untouched. `PullForceUnread` — an entry
+    (a line, or up to «;») has a number `_FORCE_CELL` does not know, a second size, or a size without its force («28 AWG: 2; 26 AWG: 3 кгс», «28 AWG: 2,26 AWG: 3 кгс»,
+    «5 кгс за 10 с»): what is in kgf there the text does not say."""
     text = str(value or "").strip()
     if not re.search(_KGF_LBF, text, re.IGNORECASE):
         return text
@@ -1108,18 +1117,20 @@ def pull_force_newtons(value: object) -> str | None:
         return format((number * factor).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP).normalize(), "f").replace(".", ",")
     parts = re.split(r"(\n|;)", text)
     for at, part in enumerate(parts):
-        written, end, sized = "", 0, False  # `sized` — a size is read, its force is not yet
+        written, end, size, forced = "", 0, "", False  # `size` — of this entry, `forced` — it has its force
         for found in _FORCE_CELL.finditer(part):
-            size, unit = found["size"], found["unit"]
-            if found["unread"] or (sized and size and re.search(r"[-–+/&xх×]", size, re.IGNORECASE)):  # «22 AWG: 5-20 AWG: 7 кгс» — is 5 a size?
-                return None
-            sized = bool(size) or (sized and not found["low"])
-            if unit:
+            # A size is the first number of its entry, before the colon: in «22 AWG: 5-20 AWG: 7 кгс» 5 is a force without its unit.
+            if found["glued"] or found["unread"] or found["size"] and (size or forced or ":" in part[:found.start()]):
+                raise PullForceUnread(found[0].strip())
+            size, forced = size or (found["size"] or "").strip(), forced or bool(found["low"])
+            if unit := found["unit"]:
                 low, high = (Decimal((found[name] or "0").replace(",", ".")) for name in ("low", "high"))
                 if found["high"] and not (high < low if "±" in found["to"] else low < high <= 5 * low):  # «22-5 кгс», «0,5-5 кгс»: a size and its force
-                    return None
+                    raise PullForceUnread(f"{found['low']}{found['to']}{found['high']}")
                 written += part[end:found.start()] + newtons(low, unit) + (found["to"] + newtons(high, unit) if found["high"] else "")
                 end = found.end()
+        if size and not forced and not re.search(r"[-–—]\s*$", part):  # «28 AWG: —» has none
+            raise PullForceUnread(size)
         parts[at] = written + part[end:]
     return "".join(parts)
 
