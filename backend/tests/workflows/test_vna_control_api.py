@@ -146,6 +146,7 @@ def test_from_the_appointment_to_a_weekly_check_in_the_journal(weekly):
         ("passed", 1, None), ("passed", 2, pytest.approx(0.002)), ("passed", 3, pytest.approx(0, abs=1e-6))]
     assert (check["status"], check["mode"], check["number"], check["approved"], check["limits_note"]) == ("passed", REFERENCE, "ВО.004", False, LIMITS_NOTE)
     assert check["result_text"] == "кривая снята — ждёт утверждения суперадминистратора в карточке ВАЦ"
+    assert {p["torque"] for p in check["phases"]} == {"0,56 Н·м"}   # the shop's cables end in SMA
     assert matings(weekly, weekly["ids"]["control"]) == before + 6   # three connections, both ends
     assert journal(weekly) == [] and state(weekly)["due"][0]["status"] == "due"   # nothing is in force yet
 

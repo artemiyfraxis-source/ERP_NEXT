@@ -127,9 +127,13 @@ def measures(planes: Sequence[PortPlane]) -> tuple[Measure, ...]:
                                             "3,5 мм, к нему они не подходят")
         genders.append("female" if face.body == "вилка" else "male")
         torques.append(bench.TORQUE_SMA if face.series == "SMA" else bench.TORQUE_PRECISION)
-    both = torques[0] if torques[0] == torques[1] else f"порт 1 — {torques[0]}, порт 2 — {torques[1]}"
-    return tuple(Measure(kind, port, (genders[port - 1],), torques[port - 1]) if port else Measure(kind, 0, tuple(genders), both)
+    return tuple(Measure(kind, port, (genders[port - 1],), torques[port - 1]) if port else Measure(kind, 0, tuple(genders), _between(torques))
                  for kind, port in bench.KIT_ORDER)
+
+
+def _between(torques: Sequence[str]) -> str:
+    """The wrench for what stands between the ports: one number, or one for each port when their joints differ (СТО прил. Б)."""
+    return torques[0] if torques[0] == torques[1] else f"порт 1 — {torques[0]}, порт 2 — {torques[1]}"
 
 
 def described(kit: Sequence[Measure], standards: Sequence[Mapping], selection: Mapping[str, str]) -> tuple[Measure, ...]:
@@ -364,7 +368,9 @@ def _check_view(uow, row, run, all_runs, items, commands):
     rows = _series_rows(row, [it for it in items if str(it.run_id) == run["run_id"]])
     busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
                and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
-    monthly = run["kind"] == "kit_standards"
+    monthly, weekly = run["kind"] == "kit_standards", run["kind"] == "control_standard"
+    wrench = _between([bench.TORQUE_SMA if plane.interface is not None and plane.interface.series == "SMA" else bench.TORQUE_PRECISION
+                       for plane in _session_planes(uow, row)]) if weekly else None
     # While the agent reads the kit nothing is connected yet.
     sweeping = busy and (not monthly or any(s["op"] == "capture" for s in row.steps[row.step:]))
     series, broken = [], ""
@@ -386,7 +392,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
         view.append(dict(key=phase["key"], label=phase["label"], status=status, connection_no=phase["connection_no"],
                          connections_total=phase["connections_total"], result_text=text,
                          **({name: phase[name] for name in ("piece", "mark", "torque", "again")} | _shares(done)
-                            if monthly else _weekly_numbers(done) if run["kind"] == "control_standard" else {})))
+                            if monthly else _weekly_numbers(done) | {"torque": wrench} if weekly else {})))
     finished = bool(finals) and (run.get("mode") == REFERENCE   # connections that disagree end it before the third
                                  or all(phase["row"] is not None for phase in phases))   # a piece may be taken once more after it
     # The check's verdict is its journal row's (every standard / phase), never the last phase's own.
@@ -404,8 +410,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
     return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
                 result_text=said.get("check_text") or said.get("result_text"), refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
-                **(_repeat_view(row, run, rows, series) if monthly else _weekly_view(run, finals)
-                   if run["kind"] == "control_standard" else {}))
+                **(_repeat_view(row, run, rows, series) if monthly else _weekly_view(run, finals) if weekly else {}))
 
 
 def _shares(done) -> dict:
