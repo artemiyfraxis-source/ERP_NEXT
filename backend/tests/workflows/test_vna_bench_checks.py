@@ -531,13 +531,16 @@ def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_
         "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]})]   # the short by two connections of three
     begin(monthly)   # over one with nothing connected yet: what was left before it has been said
     assert len(told(monthly, checks.ABANDONED)) == 1
+    press(monthly, times=2)
+    begin(monthly)   # and this one is left too: the last of them, whatever was left before
+    assert [said["made"] for _who, said in told(monthly, checks.ABANDONED)] == [5, 2]
     with monthly["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(left))) == 5
     press(monthly)
     assert check_of(monthly)["status"] == "passed"
     assert len(left_out(journal(monthly)[-1][1])) == 2   # and the row of the new one names them
     begin(monthly)
-    assert len(told(monthly, checks.ABANDONED)) == 1   # a check that is over is left behind by nobody
+    assert len(told(monthly, checks.ABANDONED)) == 2   # a check that is over is left behind by nobody
 
 
 def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_in_the_journal(monthly):
