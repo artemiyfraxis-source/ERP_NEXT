@@ -93,7 +93,7 @@ export interface AttachedUpd { shipment: Shipment; recognised: boolean; number: 
 /** «Загрузить» файл УПД: читаем, вносим файл, № и дату одним запросом. Другой уже внесённый № молча не затирается:
  *  `ask(внесённый, найденный)` — «заменить?» (сервер при гонке тоже отвечает конфликтом). Не прочиталось — файл всё равно
  *  прикладывается, № и дата остаются «внести». */
-export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed: string, found: string) => boolean): Promise<AttachedUpd> {
+export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed: string, found: string) => boolean | Promise<boolean>): Promise<AttachedUpd> {
   let answer: WarehouseReceiptScan;
   try { answer = await readUpdFile(shipment.id, file); }
   catch {
@@ -102,10 +102,10 @@ export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed:
   }
   const found = (answer.recognised.upd_number ?? "").trim();
   const typed = shipment.upd_number.trim();
-  let number: "replace" | "keep" = found && typed && typed !== found && !ask(typed, found) ? "keep" : "replace";
+  let number: "replace" | "keep" = found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
   let result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   if (result.status === "conflict") {
-    number = ask(result.current, result.found) ? "replace" : "keep";
+    number = await ask(result.current, result.found) ? "replace" : "keep";
     result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   }
   if (result.status === "conflict") throw new Error("Отгрузка изменилась — данные обновлены, повторите");
