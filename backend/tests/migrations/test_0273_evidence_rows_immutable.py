@@ -323,12 +323,13 @@ def test_only_the_named_purgers_use_the_exception():
     for path in (BACKEND / "app").rglob("*.py"):
         source = path.read_text(encoding="utf-8")
         name = path.relative_to(BACKEND / "app").as_posix()
-        if count := source.count("with purge_allowed("):
-            users[name] = count
+        if calls := source.count("purge_allowed("):
+            users[name] = calls
         if "allow_purge" in source:
             setters.add(name)
     assert setters == {"shared/persistence.py"}
     assert users == {
+        "shared/persistence.py": 1,                  # its definition
         "modules/production/infrastructure.py": 2,   # the journal of a deleted project; a deleted task's baseline lines
         "workflows/autoplan_rollback.py": 2,         # the same lines; the journal rows of the window
         "workflows/rename_project.py": 1,            # rows replaced under the same keys
