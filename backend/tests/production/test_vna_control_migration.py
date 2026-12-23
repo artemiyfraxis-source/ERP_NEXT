@@ -37,6 +37,7 @@ JOURNAL, ITEMS, FILES, SESSIONS = ("production_vna_checks", "production_vna_benc
                                    "production_vna_sessions")
 CARDS = "production_instruments"
 NEW, TOUCHED = (STANDARDS, USES, CURVES, ANNULMENTS), (JOURNAL, ITEMS, SESSIONS, CARDS)
+GUARDED = (*NEW, JOURNAL, ITEMS)
 USE_KEY = "fk_vna_control_standards_use"   # checked at COMMIT: the appointment and its history point at each other
 AT = datetime(2026, 12, 22, 9, tzinfo=timezone.utc)
 RETIRED = dict(retired_at=AT, retired_by="@user", retired_by_name="Контролёр", retired_reason="куплен второй переход",
@@ -44,9 +45,13 @@ RETIRED = dict(retired_at=AT, retired_by="@user", retired_by_name="Контро�
 SUPERSEDED = dict(superseded_at=AT, superseded_by="@user", superseded_by_name="Контролёр", in_force=None)
 # The columns a row may still change: it is closed, or its use moves on.
 MOVING = {STANDARDS: {*RETIRED, "version", "stand_use"}, CURVES: {*SUPERSEDED}}
-KEPT = {STANDARDS: "Назначение контрольного перехода не переписывают", USES: "История применения контрольного перехода не меняется",
+KEPT = {STANDARDS: "Назначение контрольного перехода не переписывают",
+        USES: "История применения контрольного перехода не меняется и не удаляется",
         CURVES: "Эталонную кривую не переписывают и не удаляют",
-        ANNULMENTS: "Запись об аннулированной проверке ВАЦ не меняется и не удаляется"}
+        ANNULMENTS: "Запись об аннулированной проверке ВАЦ не меняется и не удаляется",
+        JOURNAL: "Журнал проверок ВАЦ только дополняется: запись не меняется и не удаляется"}
+STAYS = {**KEPT, STANDARDS: "Назначение контрольного перехода не удаляется: его закрывают",
+         ITEMS: "Подключение проверки ВАЦ не удаляется"}
 OTHER = {bool: False, float: 0.5, str: "иначе", datetime: datetime(2026, 12, 23, tzinfo=timezone.utc)}
 # What each kind of journal row must hold; the verdict follows the numbers (0195, 0221).
 PASSED = {"session": {}, "kit_standards": dict(standard_inventory="СИ.003", kit_ratio=0.5),
@@ -193,10 +198,14 @@ class Bench:
             connection.exec_driver_sql("COMMIT")
 
     @contextmanager
-    def rewritten(self, table: str):
+    def rewritten(self, table: str, words: dict = KEPT):
         """The refusal of a trigger: the row is a record."""
-        with pytest.raises(DBAPIError, match=KEPT[table]):
+        with pytest.raises(DBAPIError, match=words[table]):
             yield
+
+    def deleted(self, table: str):
+        """The same for a row, or a whole table, that somebody wants gone."""
+        return self.rewritten(table, STAYS)
 
     def another(self, column):
         """A value of the column's type that no row here has."""
@@ -206,7 +215,7 @@ class Bench:
     @contextmanager
     def records_open(self, connection):
         """For the clean-up after a committed case: nothing else may delete these records."""
-        kept = (USES, CURVES, ANNULMENTS, "production_vna_artifacts")   # the last one — by 0273
+        kept = (*GUARDED, "production_vna_artifacts")   # the last one — by 0273
         if self.postgresql:
             for table in kept:
                 connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
@@ -229,13 +238,17 @@ class Bench:
             return {row["id"]: dict(row) for row in found}
 
     def definitions(self) -> dict:
-        """Every constraint of the touched tables as PostgreSQL prints it, and the triggers and functions there are."""
+        """The triggers of the whole database with their texts, in PostgreSQL also whether each is on; there also every
+        constraint of the touched tables as it prints it, and the functions."""
         if not self.postgresql:
             with self.engine.connect() as connection:
-                return dict(triggers=connection.exec_driver_sql(
-                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all())
+                return dict(triggers=dict(connection.exec_driver_sql(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").all()))
         with self.engine.connect() as connection:
             return dict(
+                triggers={name: (enabled, text_) for name, enabled, text_ in connection.execute(text(
+                    "SELECT t.tgname, t.tgenabled, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+                    "WHERE NOT t.tgisinternal AND c.relnamespace = current_schema()::regnamespace"))},
                 constraints=connection.execute(text(
                     "SELECT t.relname, c.conname, pg_get_constraintdef(c.oid), c.convalidated FROM pg_constraint c "
                     "JOIN pg_class t ON t.oid = c.conrelid WHERE t.relnamespace = current_schema()::regnamespace "
@@ -424,11 +437,17 @@ def test_the_history_never_runs_ahead_of_the_use(bench):
 
 
 @pytest.mark.parametrize("statement", ["UPDATE {} SET reason = 'иначе'", "DELETE FROM {}"])
-def test_the_history_of_the_use_is_never_rewritten_so_an_appointment_is_never_deleted(bench, statement):
+def test_the_history_of_the_use_is_never_rewritten(bench, statement):
     with bench.attempt(standard=True) as connection, bench.rewritten(USES):
         connection.execute(text(statement.format(USES)))
-    with bench.attempt(standard=True) as connection, bench.refused(f"{USES}_standard_id_fkey"):
-        connection.execute(bench.tables[STANDARDS].delete())
+
+
+@pytest.mark.parametrize("closed", [{}, RETIRED], ids=["in force", "closed"])
+def test_an_appointment_is_never_deleted(bench, closed):
+    with bench.attempt() as connection:
+        bench.standard(connection, **closed)
+        with bench.deleted(STANDARDS):
+            connection.execute(bench.tables[STANDARDS].delete())
 
 
 @pytest.mark.parametrize("back", [
@@ -577,18 +596,107 @@ def test_a_weekly_row_and_only_it_names_a_curve_of_its_own_vna(bench, constraint
 
 
 def test_what_a_curve_rests_on_cannot_be_taken_away(bench):
-    journal, files, sessions = (bench.tables[name] for name in (JOURNAL, FILES, SESSIONS))
+    """Its kit check and its calibration are of the journal, where nothing is rewritten; the rest its keys hold."""
+    files, sessions, items = (bench.tables[name] for name in (FILES, SESSIONS, ITEMS))
     for statement, constraint in (
-            (journal.update().where(journal.c.id == bench.ids["kit"]).values(passed=False, kit_ratio=1.3),
-             "fk_vna_reference_curves_kit_check"),
             (sessions.update().where(sessions.c.id == bench.ids["session"]).values(instrument_id=bench.ids["vna2"]),
              "fk_vna_reference_curves_session"),
             (files.delete().where(files.c.id == bench.ids["file"]), "fk_vna_reference_curves_file")):
         with bench.attempt(curve=True) as connection:
-            # The instrument item recorded the same file: only the curve is asked here.
-            connection.execute(bench.tables[ITEMS].delete())
+            # The instrument item recorded the same file: only the curve is asked here. It is of no check, so it may go.
+            assert connection.execute(items.delete().where(items.c.kind == "instrument")).rowcount >= 1
             with bench.refused(constraint):
                 connection.execute(statement)
+
+
+CHECKS = ("calibration", "calibration_failed", "kit", "kit_failed", "weekly", "weekly_failed")
+
+
+@pytest.mark.parametrize("check", CHECKS)
+def test_a_check_is_written_once_with_its_verdict(bench, check):
+    """By hand, whatever is said for it and column by column, so that a new column cannot be forgotten; and nothing leaves the journal."""
+    journal = bench.tables[JOURNAL]
+    one = journal.c.id == bench.ids[check]
+    with bench.engine.connect() as connection:
+        was = connection.execute(select(journal).where(one)).mappings().one()
+    better = dict(passed=True, kit_ratio=0.5) if check.startswith("kit") else dict(passed=True, vswr_dev=0.004)
+    for values in (better, dict(passed=not was["passed"]), dict(passed=was["passed"]), dict(note="исправлено"),
+                   *({column.name: bench.another(column)} for column in journal.columns)):
+        with bench.attempt() as connection, bench.rewritten(JOURNAL):
+            connection.execute(journal.update().where(one).values(values))
+    with bench.attempt() as connection, bench.deleted(JOURNAL):
+        connection.execute(journal.delete().where(one))
+    with bench.engine.connect() as connection:
+        assert connection.execute(select(journal).where(one)).mappings().one() == was
+
+
+@pytest.mark.parametrize(("kind", "made"), [
+    ("control_standard", {}), ("kit_standards", dict(target="thru", standard="THRU", instrument_id="@other")),
+    ("flex", dict(target="thru", instrument_id=None)), ("load", dict(target="port1", instrument_id=None))])
+def test_a_connection_of_a_check_stays_and_a_measurement_does_not_hold(bench, kind, made):
+    """The verdict and the abandoned check are written by them. What is measured there otherwise the guard leaves alone, and
+    the bench goes on writing to its own rows."""
+    items = bench.tables[ITEMS]
+    with bench.attempt() as connection:
+        item, measured = bench.item(connection, kind=kind, **made), bench.item(connection, kind="instrument", instrument_id="@other")
+        assert connection.execute(items.update().where(items.c.id == item).values(verdict="pass", result={"again": True})).rowcount == 1
+        assert connection.execute(items.delete().where(items.c.id == measured)).rowcount == 1
+        with bench.deleted(ITEMS):
+            connection.execute(items.delete().where(items.c.id == item))
+
+
+@pytest.mark.parametrize("table", GUARDED)
+def test_none_of_the_records_is_emptied_at_once(bench, table):
+    """No row trigger sees a TRUNCATE: it has its own, and it answers on an empty table too — four of these are empty here.
+    SQLite has no such command; there it is a DELETE without WHERE."""
+    if bench.postgresql:
+        with bench.attempt() as connection, bench.deleted(table):
+            connection.execute(text(f"TRUNCATE {table} CASCADE"))
+        return
+    with bench.attempt(curve=True) as connection:
+        bench.annulment(connection)
+        with bench.deleted(table):
+            connection.execute(text(f"DELETE FROM {table}"))
+
+
+@pytest.mark.parametrize("parent", [CARDS, "identity_users"])
+@pytest.mark.parametrize("table", GUARDED)
+def test_a_truncated_parent_does_not_take_the_records_along(bench, table, parent):
+    """TRUNCATE … CASCADE follows every key, not only the cascading ones. Each table answers for itself: the others are
+    switched off for the length of the attempt."""
+    if not bench.postgresql:
+        pytest.skip("SQLite has no TRUNCATE")
+    with bench.attempt() as connection:
+        for other in connection.execute(text(
+                "SELECT DISTINCT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE NOT t.tgisinternal "
+                "AND c.relnamespace = current_schema()::regnamespace AND c.relname <> :table"), {"table": table}).scalars().all():
+            connection.execute(text(f"ALTER TABLE {other} DISABLE TRIGGER USER"))
+        with bench.deleted(table):
+            connection.execute(text(f"TRUNCATE {parent} CASCADE"))
+
+
+def test_no_key_of_the_records_takes_them_along(bench):
+    """No silent cascade: a card, a session, a file or a person these rows name cannot be deleted from under them."""
+    look = inspect(bench.engine)
+    for table in GUARDED:
+        keys = {key["name"]: (key["options"].get("ondelete") or "NO ACTION").upper() for key in look.get_foreign_keys(table)}
+        assert keys and set(keys.values()) <= {"RESTRICT", "NO ACTION"}, (table, keys)
+
+
+def _own_triggers(postgresql: bool) -> set[str]:
+    return ({f"{table}_no_update" for table in KEPT} | {f"{table}_no_delete" for table in GUARDED} | {f"{USES}_not_ahead"}
+            | ({f"{table}_no_truncate" for table in GUARDED} if postgresql else set()))
+
+
+def test_the_migration_adds_exactly_its_own_guards(bench):
+    """The rehearsal and the release count them: PostgreSQL — the 42 of 0273 as they were and 18 more."""
+    before, after = bench.before["definitions"]["triggers"], bench.definitions()["triggers"]
+    own = after.keys() - before.keys()
+    assert own == _own_triggers(bench.postgresql) and len(own) == (18 if bench.postgresql else 12)
+    assert {name: after[name] for name in before} == before   # none of the older ones is lost, changed or switched off
+    if bench.postgresql:
+        refusals = {name for name, (enabled, words) in after.items() if enabled == "O" and "evidence_row_refuse" in words}
+        assert (len(refusals & before.keys()), len(refusals & own)) == (42, 17)
 
 
 def test_a_failed_weekly_or_monthly_check_is_annulled_once(bench):
@@ -616,6 +724,16 @@ def test_an_annulment_that_breaks_a_rule_is_refused(bench, constraint, changes):
         bench.annulment(connection, **changes)
 
 
+def test_a_failed_check_is_annulled_by_a_row_of_its_own(bench):
+    """An annulment is an INSERT beside the journal: the row it is about neither changes nor has to."""
+    journal = bench.tables[JOURNAL]
+    with bench.attempt() as connection:
+        was = connection.execute(select(journal).order_by(journal.c.id)).all()
+        bench.annulment(connection)
+        bench.annulment(connection, check_id="@weekly_failed", kind="control_standard")
+        assert connection.execute(select(journal).order_by(journal.c.id)).all() == was
+
+
 def test_an_annulment_is_never_rewritten_or_deleted(bench):
     rows = bench.tables[ANNULMENTS]
     for statement in (*(rows.update().values({column.name: bench.another(column)}) for column in rows.columns), rows.delete()):
@@ -631,7 +749,7 @@ def test_an_annulled_check_stays_in_the_journal_as_the_failed_one_it_was(bench):
     for statement in (journal.update().where(failed).values(passed=True, kit_ratio=0.5), journal.delete().where(failed)):
         with bench.attempt() as connection:
             bench.annulment(connection)
-            with bench.refused("fk_vna_check_annulments_check"):
+            with bench.rewritten(JOURNAL):
                 connection.execute(statement)
 
 
@@ -702,10 +820,13 @@ def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
             used = select(bench.tables[ITEMS].c["artifact_id" if table.endswith("artifacts") else "command_id"])
             rows = bench.tables[table]
             connection.execute(rows.delete().where(rows.c.session_id == bench.ids["session"], rows.c.id.not_in(used)))
+    after = bench.definitions()
     command.downgrade(_config(bench.url), bench.parent)
     assert evidence(bench.engine) == bench.before["evidence"]
-    assert bench.definitions() == bench.before["definitions"]   # word for word, and no trigger or function left behind
+    # Word for word: exactly the triggers and the function of 0274 are gone, those of 0273 are as they were and on.
+    assert bench.definitions() == bench.before["definitions"]
     command.upgrade(_config(bench.url), REVISION)
+    assert bench.definitions()["triggers"] == after["triggers"]
     bench.reflect()
     assert bench.rows(JOURNAL) == {key: {**row, "reference_id": None} for key, row in bench.before[JOURNAL].items()}
 
@@ -725,8 +846,10 @@ def fresh(bench, tmp_path, monkeypatch):
 
 
 def test_every_step_of_the_repository_passes_the_guards(bench):
-    """The triggers live in the migration only, and the tests of the repository build their tables from the model."""
+    """On the tables as the migrations made them, with every trigger there is: the repository closes and adds, nothing else."""
     command.upgrade(_config(bench.url), "head")   # what the model states
+    # A later migration may switch a guard off or, on SQLite, rebuild one of these tables and lose its triggers silently.
+    assert _own_triggers(bench.postgresql) <= bench.definitions()["triggers"].keys()
     with Session(bench.engine, expire_on_commit=False) as session:
         stand = Stand(session)
         stand.check("kit_standards")

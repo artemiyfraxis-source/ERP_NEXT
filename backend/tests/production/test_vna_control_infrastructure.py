@@ -14,14 +14,14 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, event, func, select, text, update
+from sqlalchemy import create_engine, delete, event, func, select, text, update
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.identity.infrastructure import IdentityUserRow, SqlAlchemyIdentityRepository
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
@@ -37,6 +37,7 @@ from app.modules.production.vna_control_standard import FIRST_CURVE, Plane
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
+from tests.evidence_guards import evidence_unlocked
 
 NOW = datetime(2026, 12, 22, 12, tzinfo=UTC)
 AGREED = ControlStandard(vswr_dev=0.0041239, vswr_limit=0.0153, s21_dev_db=0.01, s21_limit_db=0.1, passed=True)
@@ -436,6 +437,47 @@ def test_an_annulment_lifts_the_stop_but_proves_nothing_for_a_new_curve(stand):
     assert stand.take(standard, reason="проверка").in_force
 
 
+def test_the_journal_takes_a_verdict_once_and_an_annulment_beside_it(stand):
+    """The guards of 0274 are on the schemas of the tests as well (`tests/evidence_guards.py`): code that rewrites a check or
+    takes it away fails here and not in the shop."""
+    failed = stand.check("kit_standards", passed=False)
+    was = {column.name: getattr(stand.session.get(VnaCheckRow, failed), column.name) for column in VnaCheckRow.__table__.columns}
+    for by_hand in (update(VnaCheckRow).where(VnaCheckRow.id == failed).values(passed=True, kit_ratio=0.5),
+                    delete(VnaCheckRow).where(VnaCheckRow.id == failed)):
+        with pytest.raises(DBAPIError, match="Журнал проверок ВАЦ только дополняется"), stand.session.begin_nested():
+            stand.session.execute(by_hand)
+    stand.annul(failed)
+    stand.session.expire_all()
+    row = stand.session.get(VnaCheckRow, failed)
+    assert {name: getattr(row, name) for name in was} == was and stand.count(VnaCheckAnnulmentRow) == 1
+    with evidence_unlocked(stand.session, "production_vna_check_annulments"):   # how a test makes a row look old or damaged
+        stand.session.execute(delete(VnaCheckAnnulmentRow))
+    with pytest.raises(DBAPIError, match="Журнал проверок ВАЦ только дополняется"), stand.session.begin_nested():
+        stand.session.execute(delete(VnaCheckRow))
+
+
+def test_a_person_these_records_name_is_not_deleted(stand):
+    """«Удалить» on «Сотрудники» first asks every key that points at a person (`user_history`) and only switches off whoever
+    has an answer: an appointment, a use, a curve and an annulment are answers, each by itself."""
+    history = SqlAlchemyIdentityRepository(stand.session).user_history
+
+    def somebody() -> Actor:
+        key = stand.add(IdentityUserRow(id=uuid4(), login=f"p-{uuid4()}", email=f"{uuid4()}@example.test", name="Начальник", department="Цех",
+                                        role="staff", site="ЦАР", active=True))
+        assert history(key) == 0
+        return Actor(id=key, name="Начальник", department="Цех")
+    stand.check("kit_standards")
+    who = appointed, taken, replaced, annulled = [somebody() for _ in range(4)]
+    standard = stand.appoint(actor=appointed)
+    stand.take(standard, actor=taken)
+    stand.appoint(stand.spare, reason="упал", current=_seen(standard), actor=replaced)
+    failed = stand.check("kit_standards", passed=False)
+    actor, stand.actor = stand.actor, annulled
+    stand.annul(failed)
+    stand.actor = actor
+    assert all(history(one.id) > 0 for one in who)
+
+
 # First in every child interpreter of these tests. Importing SQLAlchemy asks Windows (WMI) for the processor, and on a PC
 # short of memory the child dies of it (0x8007000E in `platform._wmi_query`, exit code 0xC000070A). Without `_wmi` Python
 # reads the name from the environment, as it does on Linux.
@@ -478,7 +520,7 @@ def committed(engine):
             yield stand
     finally:
         with engine.begin() as connection:
-            connection.exec_driver_sql("SET LOCAL session_replication_role = replica")   # 0273 guards what CASCADE reaches
+            connection.exec_driver_sql("SET LOCAL session_replication_role = replica")   # 0273 and 0274 guard what CASCADE reaches
             connection.exec_driver_sql("TRUNCATE production_instruments, identity_users CASCADE")
 
 
