@@ -1492,6 +1492,14 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const stripDirty = !!stripOwn && stripOwn !== stripDb;
     const terDirty = stripDirty || (!!edits && (ter ? terChanges(ter, edits).length > 0 : Object.values(edits).some((value) => !!value?.trim())));
     const stripNeeded = crimp && !ep.otp && !stripOwn && !stripDb;
+    const stripField = <Field label="Зачистка" className="mid" title={stripCut === stripDb || stripOwn ? undefined : `В БД.ТЕР — ${stripRange} мм. Станок резки ставит одно число: большее.`}
+      hint={stripOwn ? undefined : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">нет в БД</span> : undefined}>
+      <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripCut || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>;
+    // Своя разделка оболочки у обжимного конца (осталась от пайки или восстановлена из карты) действует на резку — и видна. Обычно её нет: разделка — у кабеля.
+    const jacketField = crimp && ep.jacket !== undefined && gen.activeWires_().some((w) => gen.isJacketedCable_(w) && routedList.includes(w.idx))
+      && <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>;
+    // Терминал сняли, а набранная длина осталась: резка берёт её и без терминала.
+    const stripLeft = crimp && !term && ep.stripLen !== undefined && gen.cutterStrips_(ep);
     const terNote = terNotes[ep.id];
     // «От краёв разъёмов»: без L− конец не вычитается из длины по чертежу — подсказка из той же серии БД.ТЕР, если есть.
     const lMinusEmpty = crimp && !!term && S.measureMode === "outer" && !terValues.lMinus.trim();
@@ -1562,13 +1570,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {crimp && term && <div className="ep-ter" aria-label={`Нормы терминала ${name}`}>
         {([["lPlus", "L+", "мм"], ["lMinus", "L−", "мм"], ["step", "Шаг", "мм"]] as const).map(([key, label, unit]) =>
           <Field key={key} label={label} title={TER_HINT[key]}><NumInput unit={unit} aria-label={`${label} ${name}`} value={terValues[key]} placeholder="—" onChange={(event) => setTer(key, event.target.value)} /></Field>)}
-        <Field label="Зачистка" className="mid" title={stripCut === stripDb || stripOwn ? undefined : `В БД.ТЕР — ${stripRange} мм. Станок резки ставит одно число: большее.`}
-          hint={stripOwn ? undefined : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">нет в БД</span> : undefined}>
-          <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripCut || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>
+        {stripField}{jacketField}
         <Field label="Аппликатор" className="wide"><input value={terValues.applicator} placeholder="—" onChange={(event) => setTer("applicator", event.target.value)} /></Field>
         {terDirty && <button type="button" className="secondary small" disabled={terNote?.busy} onClick={() => void saveTer(ep)}>Записать в БД</button>}
         {terNote && <small className={terNote.error ? "tone-danger" : "tone-ok"} role={terNote.error ? "alert" : "status"}>{terNote.text}</small>}
       </div>}
+      {!term && (stripLeft || jacketField) && <div className="ep-ter">{stripLeft && stripField}{jacketField}</div>}
       {lMinusEmpty && <div className="ep-norm">
         <span className="tone-warn">L− не задан — длина реза этот конец не вычитает</span>
         {lMinusHint && <>

@@ -142,7 +142,7 @@ describe("a card without a saved form", () => {
 
 describe("on the form", () => {
   /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5». Что записано в базу, — в `sent`. */
-  async function open(strip: string) {
+  async function open(strip: string, cable: Comp = WIRES[0]) {
     const sent: string[] = [], fields = { terArticle: "КТ-1.5", terStrip: strip, terLPlus: "4", terApplicator: "S19", terStep: "2,5" };
     vi.spyOn(window, "confirm").mockImplementation((text) => { sent.push(`вопрос: ${text}`); return true; });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -157,7 +157,7 @@ describe("on the form", () => {
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     const kit: KitsetBom = { project: "P-1", index: "КБ1", name: "Жгут опытный 180мм", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
-      components: [WIRES[0], { id: "ta", type: "Терминал", name: "КТ-1,5", art: "КТ-1,5", qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
+      components: [cable, { id: "ta", type: "Терминал", name: "КТ-1,5", art: "КТ-1,5", qty: 2 }, { id: "hub", type: "Соед", name: "Колодка К-2", art: "Колодка К-2", qty: 2 }].map((c) => ({ ...c, kd: "" }) as KitsetBom["components"][number]) };
     const card = { id: "40000000-0000-0000-0000-000000000071", version: 1, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null, status: "Черновик", revision: 0, manual_operation_keys: [], document: null,
       created_at: "2026-12-23T10:00:00+01:00", updated_at: "2026-12-23T10:00:00+01:00", issued_at: null } as unknown as ProjectTechcard;
     render(<TcGenerator card={card} busy={false} onBuild={vi.fn().mockResolvedValue(true)} onDiscard={vi.fn()} kit={kit} />);
@@ -196,6 +196,35 @@ describe("on the form", () => {
     fireEvent.click(within(checkList()).getByRole("button", { name: "Исправить…" }));
     await waitFor(() => expect(field()).toHaveFocus());
     fireEvent.change(field(), { target: { value: "4" } });
+    toCheck();
+    expect(checkList()).not.toHaveTextContent("не число");
+  });
+
+  it("a wrong number left from before the terminal was taken off, or from soldering, still has its field to be corrected in", async () => {
+    const { field } = await open("2,0 - 2,5", CABLE), jacket = () => screen.getByLabelText("Разделка оболочки А1");
+    const fix = async (text: string, get: () => HTMLElement) => {
+      toCheck();
+      expect(checkList()).toHaveTextContent(text);
+      fireEvent.click(within(checkList()).getAllByRole("button", { name: /^(К полю|Исправить…)$/ })[0]);
+      await waitFor(() => expect(get()).toHaveFocus());
+      fireEvent.change(get(), { target: { value: "" } });
+      expect(get()).toBeInTheDocument(); // пока поле пустое, оно не пропадает из-под рук
+      fireEvent.change(get(), { target: { value: "15" } });
+    };
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+    fireEvent.change(screen.getByLabelText("Кабель 1"), { target: { value: "cab" } });
+    // Своей разделки оболочки у обжимного конца нет — поля тоже.
+    expect(screen.queryByLabelText("Разделка оболочки А1")).not.toBeInTheDocument();
+    const method = within(screen.getByRole("radiogroup", { name: "Монтаж А1" }));
+    fireEvent.click(method.getByRole("radio", { name: "Пайка" }));
+    fireEvent.change(jacket(), { target: { value: "15,," } });
+    fireEvent.click(method.getByRole("radio", { name: "Обжим" }));
+    await fix("Поле «Разделка оболочки А1»: «15,,» — не число", jacket);
+
+    preStripped();
+    fireEvent.change(field(), { target: { value: "3,5," } });
+    fireEvent.change(screen.getByLabelText("Терминал А1"), { target: { value: "" } });
+    await fix("Поле «Зачистка А1»: «3,5,» — не число", field);
     toCheck();
     expect(checkList()).not.toHaveTextContent("не число");
   });
