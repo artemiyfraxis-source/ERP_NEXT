@@ -692,11 +692,11 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     heal(env)
     view = state(env)
     failure = view["session"]["failure"]
-    assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера ВО.009", check, None)
+    assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольный переход ВО.009", check, None)
     lost = view["session"]["checks"][0]   # what the screen takes for the check it is in
     assert (lost["status"], lost["finished_at"], failure["through"]) == ("refused", None, None)
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
-        code="other_target", message="«Повторить» относится к проверке «контрольная мера ВО.009», а на экране выбрано СИ.035 — измерьте "
+        code="other_target", message="«Повторить» относится к проверке «контрольный переход ВО.009», а на экране выбрано СИ.035 — измерьте "
                                      "выбранное или начните проверку заново")
     # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
     both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
@@ -710,7 +710,7 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
 def test_an_old_check_without_a_card_has_a_name(env):  # noqa: F811
     """«Шевеление кабелей» of a session opened before it was dropped: its item has no number, and the state is still answered."""
     names = {kind: api._object_name(None, dict(kind=kind)) for kind in api.CHECK_NAMES}
-    assert names["flex"] == "проверка кабелей" and names["control_standard"] == "контрольная мера"
+    assert names["flex"] == "проверка кабелей" and names["control_standard"] == "контрольный переход"
 
 
 def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811

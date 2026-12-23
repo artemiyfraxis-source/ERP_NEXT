@@ -158,7 +158,8 @@ def test_from_the_appointment_to_a_weekly_check_in_the_journal(weekly):
     curve = card["curve"]
     assert (curve["approved_by"], curve["reason"], curve["measured_by"], card["waiting"], card["approve"]) == ("Admin", APPROVED, "Admin", None, None)
     assert curve["ports"] == ["SMA вилка, штырь (СИ.100)", "SMA вилка, штырь (СИ.101)"] and curve["vswr_dev"] == pytest.approx(0.002)
-    assert state(weekly)["session"]["checks"][-1]["approved"] is True
+    check = state(weekly)["session"]["checks"][-1]
+    assert (check["approved"], check["result_text"]) == (True, "кривая снята и утверждена")
     [(passed, reference, note)] = journal(weekly)   # the third connection is the first weekly check by this curve
     assert (passed, str(reference), note) == (True, curve["id"], control.FIRST_ROW_NOTE)
     with weekly["sessions"]() as session:
@@ -277,6 +278,8 @@ def test_the_window_says_before_the_button_why_a_check_cannot_begin(weekly):
     assert problems() == (no_curve, "")
     assert begin(weekly, "compare", 409)["detail"] == {"code": "no_reference", "message": no_curve}   # the same words after it
     take(weekly)
+    awaited = "Эталонная кривая перехода ВО.004 снята и ждёт утверждения в карточке ВАЦ"
+    assert problems() == (awaited, "") and begin(weekly, "compare", 409)["detail"]["message"] == awaited
     approve(weekly)
     assert problems() == ("", "")
     assert begin(weekly, "compare", 409, instrument_id=str(weekly["ids"]["standard"]))["detail"]["message"] == (

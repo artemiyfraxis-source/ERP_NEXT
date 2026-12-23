@@ -264,7 +264,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
   if (!session) return { tone: "neutral", text: "Сеанс не открыт — откройте сеанс, затем калибровка АКМ" };
   if (action.kind === "wait") return { tone: "neutral", text: action.reason ?? action.label };
-  if (action.kind === "check") return { tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения меры" };
+  if (action.kind === "check") return { tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения" };
   if (action.kind === "step") {
     const base = action.label.startsWith("Откалибровать заново") ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ";
     return { tone: "warn", text: gate ? `${base} — ${gate.charAt(0).toLowerCase()}${gate.slice(1)}` : base };

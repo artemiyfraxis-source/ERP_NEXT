@@ -146,7 +146,7 @@ it("never calls the stand ready while a failed check of the VNA stops the measur
   const verdict = { code: "pass", final: true, worst_vswr: 1.02, worst_mhz: 100, norm_vswr: 1.06, uncertainty: 0.01, reason: null };
   expect(status({ state: stopped, target: kb, plan: {} as VnaBenchPlan, item: { target: kb, verdict } as never, targetTitle: "№ 3" }).text).toMatch(/№ 3$/);
   expect(status({ state: stopped, action: { kind: "check", label: "Продолжить проверку ВАЦ" } }))
-    .toEqual({ tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения меры" });
+    .toEqual({ tone: "warn", text: "Проверка ВАЦ не закончена — ждёт подключения" });
 });
 
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {

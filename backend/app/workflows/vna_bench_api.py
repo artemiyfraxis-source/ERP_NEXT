@@ -765,7 +765,7 @@ def _object_name(uow, item: dict) -> str:
         return (f"мера {item.get('piece') or item.get('standard') or ''} набора {item.get('number') or ''}"
                 + (f", порт {item['port']}" if item.get("port") else ""))
     if kind == "control_standard":
-        return f"контрольная мера {item.get('number') or ''}".rstrip()
+        return f"контрольный переход {item.get('number') or ''}".rstrip()
     return "проверка кабелей"   # the bend check of an old session: it has no card
 
 

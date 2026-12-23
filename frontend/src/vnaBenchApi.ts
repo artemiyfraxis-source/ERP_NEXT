@@ -312,8 +312,8 @@ export interface VnaSameNumber {
   task_number?: string; position?: number;
 }
 
-export interface VnaBenchCheckPhase {
-  /** flex: load_p1/load_p2/thru_memory/thru_flex; weekly: si009; monthly: open_p1…load_p2 и thru, по 3 подключения. */
+export interface VnaBenchCheckPhase extends Partial<VnaWeeklyValues> {
+  /** flex: load_p1/load_p2/thru_memory/thru_flex; weekly: si009, новая кривая — 3 подключения; monthly: open_p1…load_p2 и thru, по 3. */
   key: string;
   label: string;
   status: VnaBenchStatus;
@@ -331,6 +331,9 @@ export interface VnaBenchCheckPhase {
   worst?: { share: number; text: string } | null;
 }
 
+/** Наибольшее отличие КСВН и S21 по полосе и предел в той же точке; null — сравнивать не с чем. */
+export interface VnaWeeklyValues { vswr_dev: number | null; vswr_limit: number | null; s21_dev_db: number | null; s21_limit_db: number | null }
+
 /** Мера ежемесячной проверки и места, где она вне допуска: «СН розетка, 6650F27-LF, порты 1 и 2». */
 export interface VnaBenchRepeat { measure: string; places: string[]; label: string }
 
@@ -347,6 +350,12 @@ export interface VnaBenchCheck {
   /** Какую меру сейчас можно измерить ещё раз (СТО изм. 3, 14.8.2) и какую уже повторяют: кто решил и почему. */
   can_repeat?: VnaBenchRepeat | null;
   repeated?: (VnaBenchRepeat & { reason: string; by: string; at: string }) | null;
+  /** Еженедельная: `compare` — сравнение контрольного перехода с его кривой, `reference` — съёмка новой кривой; прежний сервер поля не
+   *  присылает. `approved` — снятую кривую утвердили (null — не снята или сравнение), `limits_note` — оговорка о пределах. */
+  mode?: "compare" | "reference";
+  number?: string;
+  approved?: boolean | null;
+  limits_note?: string;
 }
 
 export interface VnaBenchSession {
@@ -495,6 +504,8 @@ export interface VnaBenchProfile {
 
 export interface VnaBenchCheckInput {
   kind: VnaBenchCheckKind;
+  /** Еженедельная: `reference` — снять новую эталонную кривую вместо сравнения с действующей. */
+  mode?: "reference";
   instrument_id?: string;
   label?: string;
   /** Выбор меры, когда в наборе их несколько одного типа: {"THRU": "MA6666B"}. */
@@ -724,7 +735,7 @@ export const vnaBenchApi = {
   /** «Напечатать этикетку» / «Напечатать ещё раз»: этикетка записанного СИ снова в очередь; ответ — состояние сеанса. */
   printLabel: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/label`, { version }),
-  /** Начать проверку: шевеление кабелей, еженедельная (СИ.009), ежемесячная (6650F27). */
+  /** Начать проверку: еженедельную контрольным переходом (или съёмку его новой кривой), ежемесячную мерами 6650F27. */
   startCheck: (sessionId: string, version: number, input: VnaBenchCheckInput) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks`, { version, ...input }),
   /** Выполнить текущую фазу проверки (после того, как оператор подключил то, что сказано). */
@@ -819,7 +830,7 @@ const REFUSALS: Record<string, string> = {
   stopped: "Прервано — начат следующий объект или проверка.",
   station_setup: "Рабочее место не собрано в реестре СИ: у карточки ВАЦ нужны АКМ и два тестовых кабеля.",
   no_fixture_file: "У оснастки нет своего файла .s2p — замер с ней не выполняют (СТО п. 12.2).",
-  no_reference: "У контрольной меры нет эталонной кривой — отметьте файл в её карточке СИ.",
+  no_reference: "У контрольного перехода нет эталонной кривой — снимите её в окне «Проверки ВАЦ».",
   kit_choice: "В наборе несколько мер одного типа — укажите, какую подключаете.",
   conflict: "Действие не выполнено: сеанс в другом состоянии. Экран обновлён.",
   invalid: "Данные не приняты сервером.",

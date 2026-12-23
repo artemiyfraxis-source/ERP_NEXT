@@ -1,4 +1,4 @@
-/* Окно «Проверки ВАЦ», ежемесячная проверка (VnaCheckWork.tsx): что подключить и кнопка — слева и сверху, ход по мерам — справа.
+/* Окно «Проверки ВАЦ» (VnaCheckWork.tsx): что подключить и кнопка — слева и сверху, ход проверки — справа.
    Спокойно по умолчанию: цвет только у меры вне допуска и у того, что останавливает. */
 .vna-bench.vna-checks-window { min-width: min(calc(96vw - 40px), 1400px); }   /* одна ширина во всех состояниях проверки */
 .vna-checks-window > .machine-muted { font-size: 13px; }
@@ -7,6 +7,8 @@
 .vna-checks-window .vna-bench-check-list { width: 100%; margin: 0; }
 .vna-checks-window .vna-bench-check-list td { white-space: normal; }
 .vna-checks-window .vna-bench-check-list td.wrap { min-width: 0; }
+.vna-checks-window .vna-bench-check-list td:last-child { white-space: nowrap; }
+.vna-check-problem { display: block; margin-top: 2px; }   /* почему не начать — в своей строке таблицы, не в подсказке */
 .vna-check-work { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 16px 24px; align-items: start; }
 .vna-check-now { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border-left: 3px solid var(--primary); border-radius: 4px; background: var(--accent); font-size: 14px; line-height: 1.45; }
 .vna-check-now[data-tone="danger"] { border-left-color: var(--tone-danger); }
@@ -14,6 +16,7 @@
 .vna-bench .vna-check-now h3 { font-size: 22px; font-weight: 600; line-height: 1.25; }
 .vna-check-now > [role="status"] { display: grid; gap: 4px; }
 .vna-check-now .error-banner { margin: 0; }
+.vna-check-now a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
 .vna-bench .vna-check-now button.vna-big { width: 100%; min-width: 0; min-height: 56px; padding: 4px 16px; line-height: 1.2; }
 .vna-bench .vna-check-now button.vna-big.secondary { min-height: 48px; font-size: 16px; }
 .vna-check-out { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -28,6 +31,11 @@
 .vna-check-pieces .place { display: none; }
 .vna-check-pieces td.num { min-width: 48px; }
 .vna-bench .vna-check-pieces .worst { padding-left: 12px; text-align: left; white-space: nowrap; }
+/* Отличие и предел: числа рядом со своей строкой, а не у правого края, и колонки на местах, пока чисел ещё нет. */
+.vna-bench .vna-check-deviations { table-layout: fixed; max-width: 900px; }
+.vna-bench .vna-check-deviations :is(th, td):first-child { width: 40%; }
+.page-window .vna-bench .vna-check-deviations .num { width: 20%; white-space: nowrap; }   /* сильнее общего «1 %» чисел в окне с таблицей */
+.vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 24px; }
 .vna-check-pieces td[data-step="later"] { color: var(--muted-foreground); font-size: 12px; }
 .vna-bench .vna-check-pieces td[data-step="now"] { background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
 .vna-bench .vna-check-pieces td:last-child, .vna-bench .vna-check-pieces th:last-child { padding-right: 0; white-space: nowrap; }
@@ -44,6 +52,9 @@
   .vna-check-pieces tbody th strong { display: block; }
   .vna-bench .vna-check-pieces :is(th, td) { padding-right: 8px; }
   .vna-check-pieces td.num { min-width: 40px; }
+  .vna-bench .vna-check-deviations { table-layout: auto; }
+  .page-window .vna-bench .vna-check-deviations :is(.num, td:last-child) { width: auto; white-space: normal; }
+  .vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 0; }
   .vna-bench .vna-check-now button.vna-big { max-width: none; }
   /* Две проверки — карточками: подпись колонки перед значением, пустое не показывается. */
   .vna-checks-window .vna-bench-check-list :is(tbody, tr) { display: grid; gap: 4px; }

@@ -4,17 +4,17 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { formatDateTime, formatDay, formatNumber } from "./format";
 import { viewerDay } from "./serverTime";
 import { useConfirmReason } from "./useConfirm";
+import { DECISION_REASON } from "./vnaControlApi";
 
 const dueTone = (due: VnaCheckDue) => due.status === "ok" ? "tone-ok" : due.status === "failed" ? "tone-danger" : "tone-warn";
 const localDay = (value: string | null) => value ? formatDay(viewerDay(value)) : "";
 const num = (value: number | null, digits: number) => value === null ? "" : formatNumber(value, { digits, minDigits: digits });
 const confidenceText = (row: VnaCheckRecord) => row.confidence_passed === null ? "" : row.confidence_passed ? "Годен" : "Не годен";
 const kindShort: Record<VnaCheckRecord["kind"], string> = {
-  session: "Калибровка АКМ", flex: "Изгиб тракта", control_standard: "Контрольная мера", kit_standards: "Меры 6650F27",
+  session: "Калибровка АКМ", flex: "Изгиб тракта", control_standard: "Контрольный переход", kit_standards: "Меры 6650F27",
 };
 
-/** Меньше сервер не примет (`ANNULMENT_REASON_MIN`, `REASON_MAX`). */
-const REASON = { label: "Причина", min: 10, max: 500, placeholder: "например: предел перемычки не учитывал её потерь…" };
+const REASON = { ...DECISION_REASON, placeholder: "например: предел перемычки не учитывал её потерь…" };
 
 /** «Аннулирована: кто, когда — почему»: проверка остаётся непройденной, но замеры больше не держит. */
 const annulmentText = ({ annulment }: VnaCheckRecord) =>
@@ -127,7 +127,7 @@ export function InstrumentVnaChecks({ instrumentId, refreshKey }: { instrumentId
       </div>
       <DataTable label="Записи журнала проверок ВАЦ" rows={snapshot.records} columns={shownColumns} rowKey={(row) => row.id} pageSize={50}
         storageKey="instrument-vna-checks"
-        emptyText="Проверок ещё нет — выполните калибровку и проверки в программе замера (пункты 2, 3, 11–13)." />
+        emptyText="Проверок ещё нет: калибровку и проверки проводят на рабочем месте ВАЦ." />
     </>}
   </section>;
 }

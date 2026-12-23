@@ -28,7 +28,7 @@ KINDS = ("session", "flex", "control_standard", "kit_standards")
 KIND_LABELS = {
     "session": "Калибровка АКМ",
     "flex": "Проверка тракта на изгиб",
-    "control_standard": "Контрольная мера (еженедельно)",
+    "control_standard": "Контрольный переход (еженедельно)",
     "kit_standards": "Меры 6650F27 (ежемесячно)",
 }
 LOAD_LIMIT = 1.06            # 11.4: max VSWR of the LOAD on each port over the whole band
@@ -244,7 +244,7 @@ def control_standard(measured: TwoPort, reference: TwoPort, vswr_u: VswrU | None
     """14, weekly: the control adapter against its stored reference curve. VSWR of both sides within U of the reference
     VSWR, S21 and S12 within the transmission U; the worst point (deviation / U) of each is reported."""
     vswr_u, tx_u = vswr_u or table_vswr_u(), tx_u or table_tx_u()
-    same_grid(measured, reference, "Контрольная мера")
+    same_grid(measured, reference, "Контрольный переход")
     worst_vswr = worst_s21 = (-1.0, 0.0, 0.0)
     for index, hz in enumerate(measured.frequencies):
         for name in ("S11", "S22"):

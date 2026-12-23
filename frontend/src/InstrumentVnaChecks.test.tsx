@@ -13,7 +13,7 @@ const record = {
 const snapshot: VnaChecksSnapshot = {
   instrument_id: "vna", applicable: true, records: [record],
   due: [
-    { kind: "control_standard", label: "Контрольная мера (еженедельно)", last_at: null, last_passed: null, due_at: null, status: "never", status_label: "Контроль просрочен — ещё не выполнялся" },
+    { kind: "control_standard", label: "Контрольный переход (еженедельно)", last_at: null, last_passed: null, due_at: null, status: "never", status_label: "Контроль просрочен — ещё не выполнялся" },
     { kind: "kit_standards", label: "Меры 6650F27 (ежемесячно)", last_at: "2026-11-10T09:00:00Z", last_passed: true, due_at: "2026-12-10T09:00:00Z", status: "ok", status_label: "В срок" },
   ],
 };

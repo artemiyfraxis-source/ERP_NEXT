@@ -1,12 +1,19 @@
 import { useState, type ReactNode } from "react";
-import { formatNumber } from "./format";
+import { formatDay, formatNumber } from "./format";
 import { REMEASURE_PRESETS, RemeasureReasonForm, type RemeasureWords } from "./RemeasureReason";
+import { viewerDay } from "./serverTime";
+import { VnaDeviations } from "./VnaDeviations";
 import { refusalText, vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
-import { checkPieces, isMeasured, piecesOut, type CheckPiece } from "./vnaBenchWorkflow";
+import { checkPieces, isCurveRun, isMeasured, piecesOut, type CheckPiece } from "./vnaBenchWorkflow";
+import type { VnaBenchControl } from "./vnaControlApi";
+import { REGISTRY_HREF } from "./vnaStandModel";
 import "./VnaCheckWork.css";
 
-/* Ежемесячная проверка ВАЦ мерами 6650F27 в окне «Проверки ВАЦ» (СТО ФРАК-002, проект изм. 3, 14.8): слева — что подключить сейчас и одна
-   кнопка, справа — ход по мерам: доля допуска каждого подключения. Меру вне допуска, которую подключили неверно, повторяют один раз. */
+/* Проверки ВАЦ в окне рабочего места (СТО ФРАК-002, проект изм. 3): слева — что подключить сейчас и одна кнопка, справа — ход проверки.
+   Ежемесячная мерами 6650F27 (14.8): доля допуска каждого подключения; меру вне допуска, которую подключили неверно, повторяют один раз.
+   Еженедельная контрольным переходом и съёмка его эталонной кривой (14.1.3, 14.3): отличие и предел. */
+
+type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>;
 
 const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", once: true,
   presets: [...REMEASURE_PRESETS.slice(0, 2), { label: "Не та мера", text: "Подключена не та мера" }] };
@@ -14,12 +21,30 @@ const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "�
 /** Доля допуска; у самого предела — с третьим знаком: 1,004 — уже вне его. */
 export const shareText = (value: number) => formatNumber(value, { digits: Math.abs(value - 1) < 0.01 && value !== 1 ? 3 : 2, minDigits: 2 });
 
+/** « Ключ: 0,9 Н·м.»; число и «Н·м» — на одной строке. */
+const wrench = (phase: VnaBenchCheckPhase) => phase.torque ? ` Ключ: ${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";
 /** Куда ставить и что сделать руками перед этим подключением. */
 const whereTo = (phase: VnaBenchCheckPhase) => { const port = /_p([12])$/.exec(phase.key)?.[1]; return port ? `на порт ${port}` : "между портами 1 и 2"; };
 export function connectHint(phase: VnaBenchCheckPhase): string {
-  const key = phase.torque ? ` Ключ: ${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";   // «0,9» и «Н·м» — на одной строке
-  if ((phase.connection_no ?? 1) > 1) return `Отключите меру, поверните на 120° и подключите снова.${key}`;
-  return `${phase.key === "thru" ? "Освободите оба порта и соедините их перемычкой" : "Освободите порт и наверните меру"}: корпус держите, крутите только гайку.${key}`;
+  if ((phase.connection_no ?? 1) > 1) return `Отключите меру, поверните на 120° и подключите снова.${wrench(phase)}`;
+  return `${phase.key === "thru" ? "Освободите оба порта и соедините их перемычкой" : "Освободите порт и наверните меру"}: корпус держите, крутите только гайку.${wrench(phase)}`;
+}
+/** То же для контрольного перехода: он всегда между портами, сторона 1 (отмечена точкой) — к порту 1. */
+export function adapterHint(phase: VnaBenchCheckPhase): string {
+  if ((phase.connection_no ?? 1) > 1) return `Отсоедините переход от обоих портов, поверните на 120° и подключите снова, стороной с точкой к порту 1.${wrench(phase)}`;
+  return `Освободите оба порта и соедините их переходом, стороной с точкой к порту 1. Кабели не двигайте; корпус держите, крутите только гайку.${wrench(phase)}`;
+}
+
+/** Почему проверка стоит: прервали — продолжить можно с того же места, иначе — чем именно отказал ВАЦ или сервер. */
+function Stopped({ check }: { check: VnaBenchCheck }) {
+  if (!check.refusal) return null;
+  return check.refusal.code === "stopped" ? <p className="tone-warn">Проверку прервали — её можно продолжить с этого шага.</p>
+    : <div className="error-banner" role="alert">{refusalText(check.refusal)}</div>;
+}
+
+function MeasureKey({ check, session, closed, act }: { check: VnaBenchCheck; session: VnaBenchSession; closed: boolean; act: Act }) {
+  return <button type="button" className="primary vna-big" disabled={closed} onClick={() => void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version))}>
+    {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>;
 }
 
 function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBenchCheckPhase | null }) {
@@ -50,7 +75,7 @@ function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBe
 
 export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, act, startAnew }: {
   check: VnaBenchCheck; session: VnaBenchSession; calibration: VnaBenchState["calibration"]; due?: VnaBenchDue; canEdit: boolean; busy: boolean;
-  act: (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>; startAnew: () => void;
+  act: Act; startAnew: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState("");
@@ -63,7 +88,6 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
   // Калибровка кончилась — повторить нечего: после новой проверка начинается с первой меры (11.5). Аннулированной нужна новая проверка.
   const repeat = (calibration.valid && !annulled && check.can_repeat) || null, twice = (repeat?.places.length ?? 0) > 1;
   const answering = asking && repeat !== null;   // форма открыта: другие кнопки ждут ответа
-  const interrupted = check.refusal?.code === "stopped";
   const noCalibration = !calibration.valid && <p className="tone-warn">Калибровка недействительна. Закройте это окно и откалибруйте АКМ{
     !failed && " — проверка начнётся с первой меры"}.</p>;
 
@@ -92,11 +116,9 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
       <p>{current.status === "running" ? "Идёт развёртка — не трогайте меру и кабели." : check.status === "running" ? "Читаем описания мер из прибора…" : connectHint(current)}</p>
     </div>
     {check.repeated && current.again && <p className="muted-text">Причина повтора: {check.repeated.reason}. Решает повтор.</p>}
-    {interrupted ? <p className="tone-warn">Проверку прервали — её можно продолжить с этого шага.</p>
-      : check.refusal && <div className="error-banner" role="alert">{refusalText(check.refusal)}</div>}
+    <Stopped check={check} />
     {noCalibration}
-    {canEdit && !answering && <button type="button" className="primary vna-big" disabled={closed} onClick={() => void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version))}>
-      {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>}
+    {canEdit && !answering && <MeasureKey check={check} session={session} closed={closed} act={act} />}
     {repeat ? <div className="vna-check-out">
       <p><strong className="tone-danger">Вне допуска: {repeat.label}.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.</p>
       {repeatKey}
@@ -114,5 +136,77 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
       <p className="muted-text">Доля допуска по подключениям, не больше 1</p>
       <PiecesTable pieces={pieces} current={failed ? null : current} />
     </div>}
+  </div>;
+}
+
+const WITH_WHAT = ["Подключение 1", "Подключение 2 с первым", "Подключение 3 со средним первых двух"];
+
+export function WeeklyCheck({ check, session, calibration, due, control, vna, canEdit, busy, act, start }: {
+  check: VnaBenchCheck; session: VnaBenchSession; calibration: VnaBenchState["calibration"]; due?: VnaBenchDue; control: VnaBenchControl | null;
+  vna: string; canEdit: boolean; busy: boolean; act: Act; start: (mode?: "reference") => void;
+}) {
+  const curve = isCurveRun(check), failed = check.status === "failed", stops = due?.status === "failed", inForce = control?.curve ?? null;
+  const current = check.finished_at ? null : check.phases.find((phase) => !isMeasured(phase)) ?? null;
+  const broken = check.phases.find((phase) => phase.status === "failed")?.connection_no;
+  const closed = busy || Boolean(session.command) || !calibration.valid;
+  // После непройденной еженедельной сервер разрешает новую кривую только с пройденными мерами: ВАЦ верен — изменился переход (14.5.3).
+  const changed = stops && control?.reference_problem === "";
+  const waiting = control?.waiting?.series === check.id ? control.waiting : null;
+  const noCalibration = !calibration.valid && <p className="tone-warn">Калибровка недействительна. Закройте это окно и откалибруйте АКМ{
+    current && curve && " — кривую снимают заново, с первого подключения"}.</p>;
+  const anew = (label: string, mode?: "reference", main = true) => {
+    const problem = (mode ? control?.reference_problem : control?.compare_problem) ?? "";
+    return canEdit && <>
+      <button type="button" className={`${main ? "primary" : "secondary"} vna-big`} disabled={closed || Boolean(problem)} onClick={() => start(mode)}>{label}</button>
+      {problem && <p className="tone-warn">{problem}.</p>}
+    </>;
+  };
+
+  const step = <section className="vna-check-now" aria-label="Что подключить">
+    <div role="status">
+      <p className="muted-text">{curve ? `Новая эталонная кривая, подключение ${current?.connection_no} из ${current?.connections_total}` : "Еженедельная проверка, одно подключение"}</p>
+      <h3>Контрольный переход {check.number} между портами 1 и 2</h3>
+      <p>{current?.status === "running" ? "Идёт развёртка — не трогайте переход и кабели." : current && adapterHint(current)}</p>
+    </div>
+    <Stopped check={check} />
+    {noCalibration}
+    {canEdit && <MeasureKey check={check} session={session} closed={closed} act={act} />}
+  </section>;
+
+  const result = <section className="vna-check-now" data-tone={failed ? "danger" : undefined} aria-label="Итог проверки">
+    {curve && !failed && <>
+      <h3>Кривая снята — ждёт утверждения</h3>
+      <p>Утверждает суперадминистратор: карточка ВАЦ {vna}, «Контрольный переход». {inForce ? "До этого проверяют по прежней кривой." : "До этого еженедельной проверки нет."}{stops && " Замеры пойдут после утверждения."}</p>
+      {waiting?.problem && <p className="tone-warn">Утвердить сейчас нельзя: {waiting.problem}.</p>}
+      <p><a href={`${REGISTRY_HREF}&si=${encodeURIComponent(vna)}`} target="_blank" rel="noreferrer">Открыть карточку ВАЦ</a></p>
+    </>}
+    {curve && failed && <>
+      <h3>Новая кривая не снята</h3>
+      <p>Подключение {broken} отличается от {broken === 2 ? "первого" : "среднего первых двух"} больше погрешности ВАЦ.{inForce && " Прежняя кривая действует."}</p>
+      <p>Почистите разъёмы перехода и стенда, проверьте затяжку и снимите кривую заново.</p>
+      {noCalibration}
+      {anew("Снять заново", "reference")}
+    </>}
+    {!curve && <>
+      <h3>Проверка не пройдена</h3>
+      {stops && <p>Замеры этим ВАЦ остановлены.</p>}
+      {!stops && due?.annulled ? <p>Результат аннулирован: замеры разрешены, но проверку нужно провести заново.</p>
+        : changed ? <p>Меры 6650F27 в норме — значит, изменился сам переход. Снимите новую эталонную кривую: замеры пойдут, когда её утвердит суперадминистратор.</p>
+          : <p>Почистите разъёмы перехода и стенда, проверьте кабели и затяжку, откалибруйте АКМ заново и повторите проверку. Не пройдёт и она — проведите ежемесячную, мерами 6650F27.</p>}
+      {noCalibration}
+      {changed && anew("Снять новую кривую", "reference")}
+      {anew("Провести проверку заново", undefined, !changed)}
+      {stops && !changed && <p className="muted-text">Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.</p>}
+    </>}
+  </section>;
+
+  return <div className="vna-check-work" role="group" aria-label={curve ? "Съёмка эталонной кривой" : "Еженедельная проверка"}>
+    {check.finished_at ? result : step}
+    <div className="vna-check-table">
+      <p className="muted-text">Наибольшее отличие по полосе и предел в той же точке{check.limits_note && `. ${check.limits_note}`}</p>
+      <VnaDeviations label="Ход проверки" className="vna-check-pieces vna-check-deviations" rows={check.phases.map((phase, index) => ({
+        name: curve ? WITH_WHAT[index] : `Переход с эталонной кривой${inForce?.measured_at ? ` от ${formatDay(viewerDay(inForce.measured_at))}` : ""}`,
+        values: phase, note: curve && index === 0 && isMeasured(phase) ? "снято" : undefined, current: phase === current }))} />
+    </div>
   </div>;
 }

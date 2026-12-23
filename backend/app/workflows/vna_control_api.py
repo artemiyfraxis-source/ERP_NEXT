@@ -22,12 +22,10 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.vna_check_api import offered
 from app.modules.production.vna_check_infrastructure import BENCH_SOURCE, VnaCheckRepository, VnaCheckRow
 from app.modules.production.vna_checks import control_standard, mean_curve
-from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
-                                                               VnaReferenceCurveRow)
+from app.modules.production.vna_control_infrastructure import CHANGED, VnaControlRepository, VnaReferenceCurveRow
 from app.modules.production.vna_control_standard import decision_reason, Plane, shown, VNA_APP
 from app.modules.production.vna_dsp import read_touchstone, resample, TwoPort, VnaDataError, write_touchstone
-from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
-                                                               VnaSessionRow)
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRepository, VnaSessionRow
 from app.shared.clock import as_utc, shop_wall
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, require_superadministrator
@@ -74,21 +72,6 @@ def _vna(uow, instrument_id: UUID) -> ProductionInstrumentRow:
 
 
 # ---- what the card and the bench show ----------------------------------------------------------------------------------
-
-def waiting_series(uow, standard: VnaControlStandardRow, curve: VnaReferenceCurveRow | None) -> list[VnaBenchItemRow]:
-    """The three connections of the curve that waits for approval: the last attempt of this appointment, if it is whole, agrees
-    and was made after the curve in force. An attempt begun later takes the place of the one before, whatever it came to."""
-    item, since = VnaBenchItemRow, curve.taken_at if curve is not None else standard.appointed_at
-    made = uow.session.scalars(
-        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
-        .where(VnaSessionRow.instrument_id == standard.vna_id, item.kind == "control_standard",
-               item.instrument_id == standard.adapter_id, item.created_at >= since)
-        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()))
-    last = next((one for one in made if one.result.get("mode") == checks.REFERENCE), None)
-    if last is None or not last.result.get("curve_measured") or last.recorded_file_id is not None:
-        return []
-    return [one for one in VnaSessionRepository(uow.session).items(last.session_id, last.run_id) if one.group_id == last.group_id]
-
 
 def _sweeps(uow, rows: Sequence[VnaBenchItemRow]) -> list[TwoPort]:
     stored = [VnaSessionRepository(uow.session).artifact(row.command_id) for row in rows]
@@ -140,7 +123,7 @@ def control_view(uow, vna: ProductionInstrumentRow, principal: Principal, now: d
     repository = VnaControlRepository(uow.session)
     standard = repository.active(vna.id)
     curve = repository.reference(standard.id) if standard is not None else None
-    waiting = waiting_series(uow, standard, curve) if standard is not None else []
+    waiting = checks.waiting_series(uow, standard, curve) if standard is not None else []
     adapter = uow.session.get(ProductionInstrumentRow, standard.adapter_id) if standard is not None else None
     return dict(
         instrument_id=str(vna.id), applicable=vna.vna_app == VNA_APP, limits_note=checks.LIMITS_NOTE,
@@ -258,7 +241,7 @@ def approve_reference_curve(instrument_id: UUID, payload: ApprovalInput, factory
         curve = repository.reference(standard.id) if standard is not None else None
         if (curve.id if curve is not None else None) != payload.current:
             raise ConcurrentProductionUpdate(CURVE_CHANGED)
-        rows = waiting_series(uow, standard, curve) if standard is not None else []
+        rows = checks.waiting_series(uow, standard, curve) if standard is not None else []
         if not rows or rows[0].run_id != payload.series:
             raise ConcurrentProductionUpdate(NOT_WAITING)
         _put_in_force(uow, vna, standard, rows, reason, principal.actor, now)

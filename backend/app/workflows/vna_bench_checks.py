@@ -19,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-import hashlib
 import re
 from types import SimpleNamespace
 from typing import Literal
@@ -44,7 +43,7 @@ from app.modules.production.vna_control_standard import Plane, planes_problem, s
 from app.modules.production.vna_dsp import read_touchstone, resample, select_band, summary, TRACES, TwoPort
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_screens import item_limits, number_text, screen as bench_screen
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRepository, VnaSessionRow
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
 from app.modules.production.vswr import CONFIRMATION_REASON_MAX, remeasure_reason
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.agent_release import version_tuple
@@ -345,10 +344,10 @@ def _phases(uow, row, run, rows, commands) -> list[dict]:
 def _single_phases(run, rows) -> list[dict]:
     """The bend check and the weekly one: each place is swept once."""
     if run.get("mode") == REFERENCE:
-        return [dict(key="si009", label=f"Контрольная мера {run['number']}", target="dut", standard=None, port=None, connection_no=number,
+        return [dict(key="si009", label=f"Контрольный переход {run['number']}", target="dut", standard=None, port=None, connection_no=number,
                      connections_total=bench.REPEATS, row=next((it for it in rows if it.connection_no == number), None))
                 for number in range(1, bench.REPEATS + 1)]
-    places = FLEX_PHASES if run["kind"] == "flex" else (("si009", f"Контрольная мера {run['number']}", "dut"),)
+    places = FLEX_PHASES if run["kind"] == "flex" else (("si009", f"Контрольный переход {run['number']}", "dut"),)
     return [dict(key=key, label=label, target=target, standard=None, port=None, connection_no=None, connections_total=None,
                  row=next((it for it in rows if it.target == target), None)) for key, label, target in places]
 
@@ -371,8 +370,8 @@ def _check_view(uow, row, run, all_runs, items, commands):
     monthly, weekly = run["kind"] == "kit_standards", run["kind"] == "control_standard"
     wrench = _between([bench.TORQUE_SMA if plane.interface is not None and plane.interface.series == "SMA" else bench.TORQUE_PRECISION
                        for plane in _session_planes(uow, row)]) if weekly else None
-    # While the agent reads the kit nothing is connected yet.
-    sweeping = busy and (not monthly or any(s["op"] == "capture" for s in row.steps[row.step:]))
+    # While the agent sets the screen or reads the kit nothing is connected yet.
+    sweeping = busy and any(s["op"] == "capture" for s in row.steps[row.step:])
     series, broken = [], ""
     try:
         series = _kit_series(uow, row, run, rows, commands) if monthly else []
@@ -407,8 +406,11 @@ def _check_view(uow, row, run, all_runs, items, commands):
             status = "refused"
     started = next((c.created_at for c in commands if c.expected_step >= run["first_step"]), row.updated_at)
     said = finals[-1].result if finished else {}
+    text = said.get("check_text") or said.get("result_text")
+    if run.get("mode") == REFERENCE and finished and finals[-1].recorded_file_id is not None:
+        text = "кривая снята и утверждена"   # the stored words are of the moment it was measured
     return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
-                result_text=said.get("check_text") or said.get("result_text"), refusal=refusal,
+                result_text=text, refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
                 **(_repeat_view(row, run, rows, series) if monthly else _weekly_view(run, finals) if weekly else {}))
 
@@ -498,6 +500,21 @@ def refuse_other_grid(row) -> None:
         raise Refusal("other_calibration", "Проверки мерами — на сетке «ОТК — переход»; откройте сеанс без КБ")
 
 
+def waiting_series(uow, standard: VnaControlStandardRow, curve: VnaReferenceCurveRow | None) -> list[VnaBenchItemRow]:
+    """The three connections of the curve that waits for approval: the last attempt of this appointment, if it is whole, agrees
+    and was made after the curve in force. An attempt begun later takes the place of the one before, whatever it came to."""
+    item, since = VnaBenchItemRow, curve.taken_at if curve is not None else standard.appointed_at
+    made = uow.session.scalars(
+        select(item).join(VnaSessionRow, VnaSessionRow.id == item.session_id).join(VnaCommandRow, VnaCommandRow.id == item.command_id)
+        .where(VnaSessionRow.instrument_id == standard.vna_id, item.kind == "control_standard",
+               item.instrument_id == standard.adapter_id, item.created_at >= since)
+        .order_by(item.created_at.desc(), VnaCommandRow.expected_version.desc()))
+    last = next((one for one in made if one.result.get("mode") == REFERENCE), None)
+    if last is None or not last.result.get("curve_measured") or last.recorded_file_id is not None:
+        return []
+    return [one for one in VnaSessionRepository(uow.session).items(last.session_id, last.run_id) if one.group_id == last.group_id]
+
+
 def control_of(uow, row, now, mode: str) -> Control:
     """The appointed adapter and its curve for a run of this kind, or why it cannot be begun — in the words the window shows
     before the button is pressed (14.2.3)."""
@@ -524,7 +541,8 @@ def control_of(uow, row, now, mode: str) -> Control:
                        or VnaCheckRepository(uow.session).reference_basis(row.instrument_id, now)[1]):
             raise Refusal("no_basis", f"Эталонную кривую снять нельзя: {problem}")
     elif curve is None:
-        raise Refusal("no_reference", f"У контрольного перехода {card.inventory_number} нет эталонной кривой — снимите её")
+        raise Refusal("no_reference", f"Эталонная кривая перехода {card.inventory_number} снята и ждёт утверждения в карточке ВАЦ"
+                      if waiting_series(uow, standard, None) else f"У контрольного перехода {card.inventory_number} нет эталонной кривой — снимите её")
     elif problem := planes_problem([Plane(curve.port1_connector, curve.port1_card_id), Plane(curve.port2_connector, curve.port2_card_id)],
                                    planes):
         raise Refusal("other_planes", f"Эталонная кривая к этому стенду не подходит: {problem}. Верните прежние разъёмы или снимите новую кривую")
@@ -748,7 +766,7 @@ def _control(uow, repository, row, command, artifact, item, data, now):
          dict(check_id=str(record_row.id), check_passed=record_row.passed, temperatures=temperatures,
               **weekly_values(record_row), result_text=weekly_text(record_row)), now)
     return {} if record_row.passed else dict(
-        error="Контрольная мера вне U — замеры остановить, проверить калибровку и кабели (СТО разд. 14)")
+        error="Контрольный переход вне U — замеры остановить, проверить калибровку и кабели (СТО разд. 14)")
 
 
 WEEKLY_VALUES = ("vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db")

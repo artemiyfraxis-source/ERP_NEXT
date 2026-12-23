@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, type ProductionInstrument, type VnaAgent, type VswrTaskOverview } from "./api";
-import { formatMoment, formatNumber, glueUnits, toNumber } from "./format";
-import { formatServerClock } from "./serverTime";
+import { formatDay, formatMoment, formatNumber, glueUnits, toNumber } from "./format";
+import { formatServerClock, viewerDay } from "./serverTime";
 import { VswrChart } from "./VswrChart";
 import { ArinstPartialChart } from "./vnaCapture";
 import { CalibrationProgress, InstrumentCheckLine, TaskTiles, nextSerial, otkTarget } from "./VnaWizard";
@@ -10,6 +10,7 @@ import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
+import { vnaControlApi, type VnaBenchControl } from "./vnaControlApi";
 import { RecentMeasures, ReplaceMenu, ReplaceTable, VnaStandChain } from "./VnaStand";
 import { VnaStatusStrip } from "./VnaStatusStrip";
 import { BenchFailure, STOP_LABEL, StopWindow } from "./VnaBenchFailure";
@@ -17,8 +18,8 @@ import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { MonthlyCheck } from "./VnaCheckWork";
-import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { MonthlyCheck, WeeklyCheck } from "./VnaCheckWork";
+import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -104,11 +105,11 @@ export const BENCH_POWER_DBM = -5;
 const dbm = (value: number) => `${value < 0 ? "−" : ""}${formatNumber(Math.abs(value))} дБм`;
 /** Что такое «Проверки ВАЦ» — одной строкой для оператора (владелец 01.12.2026). */
 // Номера мер — из данных (метка фазы с сервера, карточки реестра): после перенумерации СИ → ВО (04.12.2026) их в тексте нет.
-export const CHECKS_WHAT = "Проверка самого прибора между поверками: раз в неделю контрольный переход ADP1A, раз в месяц меры 6650F27.";
+export const CHECKS_WHAT = "Проверка самого прибора между поверками: раз в неделю — контрольным переходом, раз в месяц — мерами 6650F27.";
 
 /* Шевеление кабелей отменено владельцем 26.11.2026: его больше не запускают, название — для уже сделанных. */
 const CHECKS: { kind: VnaBenchCheckKind; title: string; what: string }[] = [
-  { kind: "weekly", title: "Еженедельная — контрольный переход ADP1A", what: "Контрольный переход ADP1A сравнивается с эталонной кривой из его карточки: отклонение КСВН и S21 не больше U." },
+  { kind: "weekly", title: "Еженедельная — контрольный переход", what: "Одно подключение: КСВН и S21 перехода отличаются от его эталонной кривой не больше погрешности ВАЦ." },
   { kind: "monthly", title: "Ежемесячная — меры 6650F27", what: `ХХ, КЗ и СН на каждом порту и перемычка: ${dbm(BENCH_POWER_DBM)}, ПЧ 1 кГц, три подключения с поворотом на 120°.` },
 ];
 const CHECK_TITLES = { flex: "Шевеление кабелей", ...Object.fromEntries(CHECKS.map((check) => [check.kind, check.title])) } as Record<VnaBenchCheckKind, string>;
@@ -2034,44 +2035,73 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
   </div>;
 }
 
+/** Контрольный переход ВАЦ и почему проверку им не начать — перечитывается с состоянием прибора, пока команды нет. null — ещё не прочитан или
+ *  прежний сервер его не знает: проверку тогда решает сам сервер. */
+function useVnaControl(state: VnaBenchState, waits: boolean): VnaBenchControl | null {
+  const [control, setControl] = useState<VnaBenchControl | null>(null);
+  useEffect(() => {
+    if (waits) return;
+    let active = true;
+    // Обрыв связи не мешает: на экране — последнее известное, а об обрыве говорит само состояние прибора.
+    vnaControlApi.bench().then((next) => { if (active) setControl(next); }, () => undefined);
+    return () => { active = false; };
+  }, [state, waits]);
+  return control;
+}
+
+interface CheckRow {
+  key: string; title: string; what: string; due: { text: string; tone: string }; dueLabel: string; last?: VnaBenchCheck;
+  action: string; start: () => void; problem?: string;
+}
+
 function ChecksPanel({ state, session, canEdit, busy, act }: {
   state: VnaBenchState; session: VnaBenchSession; canEdit: boolean; busy: boolean; act: Act;
 }) {
-  const working = workingCheck(session);
+  const control = useVnaControl(state, Boolean(session.command)), adapter = control?.adapter, curve = control?.curve;
+  const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
+  const working = workingCheck(session, dueOf("weekly"), adapter?.number);
   const goesOn = working?.status === "pending" || working?.status === "running";
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.
-  const lastOf = (kind: VnaBenchCheckKind) => [...session.checks].reverse()
-    .find((check) => check.kind === kind && (check !== working || check.finished_at || !(byPiece || goesOn)));
+  const inBlock = (check: VnaBenchCheck) => check === working && !check.finished_at && (byPiece || goesOn || Boolean(check.mode));
+  const lastOf = (kind: VnaBenchCheckKind, curveRun = false) => [...session.checks].reverse()
+    .find((check) => check.kind === kind && isCurveRun(check) === curveRun && !inBlock(check));
   const stepsDone = calibrationDone(session);
   const canStart = stepsDone && state.calibration.valid && !goesOn;
-  const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
-  const start = (kind: VnaBenchCheckKind) => void act(`check:${kind}`, () => vnaBenchApi.startCheck(session.id, session.version, { kind }));
+  const start = (kind: VnaBenchCheckKind, mode?: "reference") => void act(mode ? "check:curve" : `check:${kind}`,
+    () => vnaBenchApi.startCheck(session.id, session.version, { kind, ...(mode && { mode }) }));
+  const shared = { session, calibration: state.calibration, canEdit, busy, act };
+  const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
+    action: "Начать", start: () => start(kind), ...(kind === "weekly" && control && {
+      title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
+  if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: "Снять кривую",
+    what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
+    due: control.waiting ? { text: "ждёт утверждения", tone: "tone-warn" } : curve ? { text: `от ${formatDay(viewerDay(curve.measured_at ?? curve.approved_at))}`, tone: "tone-ok" }
+      : { text: "ещё не снята", tone: "tone-warn" },
+    last: lastOf("weekly", true), start: () => start("weekly", "reference"), problem: control.reference_problem });
   return <div className="vna-bench-checks">
-    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} session={session} calibration={state.calibration} due={dueOf("monthly")} canEdit={canEdit} busy={busy}
-      act={act} startAnew={() => start("monthly")} />
-      : goesOn && <ActiveCheck check={working} session={session} canEdit={canEdit} busy={busy} act={act} />)}
+    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => start("monthly")} {...shared} />
+      : working.mode ? <WeeklyCheck key={working.id} check={working} due={dueOf("weekly")} control={control} vna={state.device.instrument_number}
+        start={(mode) => start("weekly", mode)} {...shared} />
+        : goesOn && <ActiveCheck check={working} session={session} canEdit={canEdit} busy={busy} act={act} />)}
     {!stepsDone && <p className="tone-warn">Сначала выполните калибровку АКМ.</p>}
     <table className="vna-bench-check-list" aria-label="Проверки ВАЦ">
       <thead><tr><th scope="col">Проверка</th><th scope="col">Что и критерий</th><th scope="col">Срок</th><th scope="col">В этом сеансе</th><th scope="col" aria-label="Действие" /></tr></thead>
-      <tbody>{CHECKS.map((check) => {
-        const due = dueText(dueOf(check.kind));
-        const last = lastOf(check.kind);
-        return <tr key={check.kind}>
-          <td><strong>{check.title}</strong></td>
-          <td className="wrap">{check.what}</td>
-          <td className={due.tone} data-label="Срок">{due.text}</td>
-          <td className="result" data-label="В этом сеансе" data-empty={last ? undefined : ""}>{last ? <><Chip status={last.status} /> {last.result_text && <span className="num">{last.result_text}</span>}
-            {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
-          <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !canStart}
-            onClick={() => start(check.kind)}>Начать</button>}</td>
-        </tr>;
-      })}</tbody>
+      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: begin, problem }) => <tr key={key}>
+        <td><strong>{title}</strong></td>
+        <td className="wrap">{what}{canEdit && !goesOn && problem && <span className="tone-warn vna-check-problem">{problem}.</span>}</td>
+        <td className={due.tone} data-label={dueLabel}>{due.text}</td>
+        <td className="result" data-label="В этом сеансе" data-empty={last ? undefined : ""}>{last ? <>
+          {/* «Годен» — о приборе; снятая кривая ещё ждёт решения, о ней говорят слова. */}
+          {!(isCurveRun(last) && last.finished_at) && <><Chip status={last.status} />{" "}</>}{last.result_text && <span className="num">{last.result_text}</span>}
+          {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
+        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !canStart || Boolean(problem)} onClick={begin}>{action}</button>}</td>
+      </tr>)}</tbody>
     </table>
   </div>;
 }
 
-/** Проверка списком фаз: еженедельная, изгиб прежнего сеанса и ежемесячная от прежнего сервера, который меры по местам не называет. */
+/** Проверка списком фаз: изгиб прежнего сеанса и проверки прежнего сервера, который не называет ни мер по местам, ни чисел сравнения. */
 function ActiveCheck({ check, session, canEdit, busy, act }: {
   check: VnaBenchCheck; session: VnaBenchSession; canEdit: boolean; busy: boolean; act: Act;
 }) {
