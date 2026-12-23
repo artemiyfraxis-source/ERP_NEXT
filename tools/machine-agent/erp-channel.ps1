@@ -52,7 +52,7 @@ function Get-ChannelAuthorization([byte[]]$Key, [string]$Path, [byte[]]$Body, [l
 
 # ERP's time from a rightly signed answer to the request $Nonce, -1 for any other answer.
 function Get-SignedTime([byte[]]$Key, [string]$Path, [string]$Nonce, $Answer) {
-    if ([string]$Answer['signature'] -notmatch '^(\d{1,12})\.([0-9a-f]{64})$') { return -1L }
+    if (-not ([string]$Answer['signature'] -match '^(\d{1,12})\.([0-9a-f]{64})$')) { return -1L }
     $time = $Matches[1]; $mac = $Matches[2]
     $right = Get-ChannelMac $Key @('answer', $Path, $Nonce, [string][int]$Answer['code'], $time, (ConvertTo-Hex (Get-Sha256 ([byte[]]$Answer['body']))))
     if ($mac -cne $right) { return -1L }
