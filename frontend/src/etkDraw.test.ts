@@ -165,6 +165,21 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     expect(common["Диаметр жилы"]).toEqual([["0,12 мм² (26 AWG)", "0,41 мм"], ["0,5 мм² (20 AWG)", "0,81 мм"]]);
   });
 
+  it("different wires in one contact: the diameters of each, by its name (23.12.2026)", () => {
+    const joint = (section: string, wires: Array<Record<string, unknown>>) => Object.fromEntries(etkParams({ type: "prsTerm", side: "A", fields: {
+      wires, crimpEnds: [{ ends: ["A"], art: "НВИ 2,5-4", wire: "НВ4", section, applicator: "M32", crimpHeight: "", pullForce: "200", strip: "5–6" }] },
+    }).common.map(([label, value, rows]) => [label, rows ?? value]));
+    const red = { art: "НВ4 1,5 красный", outerDiameter: 2.5, conductorDiameter: 1.29 }, black = { art: "НВ4 0,75 черный", outerDiameter: 2.1, conductorDiameter: 1.02 };
+    for (const section of ["2,25 мм² (два провода)", ""]) { // the section of a joint; unknown — the card does not say who meets whom
+      expect(joint(section, [red, black])).toMatchObject({
+        "Внешний диаметр": [["НВ4 1,5 красный", "2,5 мм"], ["НВ4 0,75 черный", "2,1 мм"]],
+        "Диаметр жилы": [["НВ4 1,5 красный", "1,29 мм"], ["НВ4 0,75 черный", "1,02 мм"]] });
+    }
+    // Colours of one size: one value, as before; a wire the base has no diameter of is not hidden behind the other.
+    expect(joint("3 мм² (два провода)", [red, { ...red, art: "НВ4 1,5 синий" }])).toMatchObject({ "Внешний диаметр": "2,5 мм", "Диаметр жилы": "1,29 мм" });
+    expect(joint("3 мм² (два провода)", [red, { art: "НВ4 1,5 синий" }])["Внешний диаметр"]).toEqual([["НВ4 1,5 красный", "2,5 мм"], ["НВ4 1,5 синий", "—"]]);
+  });
+
   it("a norm calculated outside the maker's table says so beside the value (owner 10.12.2026, 713К.4 КБ1)", () => {
     const note = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
     const fields = {
