@@ -5,8 +5,12 @@ set -uo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 stubs=$(cd "$(dirname "$0")/stubs" && pwd)
 work=$(mktemp -d)
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+unix=$work; work=$(native "$work")   # PATH needs the first form, everything the scripts compare the second
 trap 'rm -rf "$work"' EXIT
 passed=0 failed=0
+# shellcheck source=test/deploy/python.sh
+. "$repo/test/deploy/python.sh" || exit
 
 # update.sh waits 15 s before it repeats a build or a fetch: a no-op `sleep` for the cases that fail there.
 mkdir -p "$work/nosleep" && printf '#!/usr/bin/env bash\nexit 0\n' > "$work/nosleep/sleep" && chmod +x "$work/nosleep/sleep"
@@ -25,14 +29,14 @@ setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.n
   cp -R "$repo/deploy" "$home/app/deploy"; echo old1234 > "$home/app/REVISION"
   cp -R "$repo/deploy" "$home/app.new/deploy"; echo new5678 > "$home/app.new/REVISION"
   : > "$home/config/.env"
-  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"
+  printf '%s\n' "$2" > "$home/stub/db_rev"; echo old > "$home/stub/image_latest"; echo old > "$home/stub/image_of_api"
   : > "$home/docker.log"
   unset STUB_REHEARSAL_MIGRATE_RC STUB_PROD_MIGRATE_RC STUB_PROD_MIGRATE_COMMITS STUB_HEALTH_RC STUB_BUILD_RC
   unset STUB_IMAGE_MISSING STUB_PULL_RC
   export ERP_HOME=$home STUB_STATE=$home/stub STUB_LOG=$home/docker.log STUB_PLAN=$3
   export STUB_HEAD
   STUB_HEAD=$(printf '%s\n' "$3" | awk '$1 == "head" { print $2 }')
-  export ERP_MIN_FREE_PCT=0 ERP_HEALTH_TRIES=1
+  export ERP_MIN_FREE_PCT=0 ERP_HEALTH_SECONDS=0 ERP_DB_SECONDS=0
   # Never the units of the machine the tests run on: the own CI runners live on the server.
   mkdir -p "$home/units"; export ERP_LAN_UNIT_DIR=$home/units ERP_LAN_TRIES=1
 }
@@ -40,7 +44,7 @@ run_update() {
   # The script text is passed with -c ($0 = its path, as when run from a file): Windows refuses to move app.new while
   # bash holds the file open; on the Linux server the plain `bash app.new/deploy/update.sh` behaves the same.
   local script=$ERP_HOME/app.new/deploy/update.sh
-  PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" > "$ERP_HOME/out.log" 2>&1
+  PATH="$pybin:$stubs:$PATH" bash -c "$(cat "$script")" "$script" > "$ERP_HOME/out.log" 2>&1
   rc=$?
 }
 log() { cat "$ERP_HOME/docker.log"; }
@@ -77,8 +81,8 @@ check "rehearsal skipped" hasnt "erp-rehearsal"
 check "api and worker not stopped" prod_hasnt "stop api worker"
 check "no migration run" prod_hasnt "api sh -s"
 check "no final dump" no_dump "-final"
-check "candidate promoted to latest" has "tag erp-next:candidate erp-next:latest"
-check "running image kept as previous" before "tag old erp-next:previous" "tag erp-next:candidate erp-next:latest"
+check "candidate promoted to latest" has "tag new erp-next:latest"
+check "running image kept as previous" before "tag old erp-next:previous" "tag new erp-next:latest"
 check "stack restarted" prod_has "up -d"
 check "code switched" rev_is app new5678
 check "previous code kept" rev_is app.prev old1234
@@ -107,7 +111,7 @@ check "an image already here is not asked for again" hasnt "pull"
 case_name="an image cannot be fetched"
 setup nopull 0088_x "head 0088_x"
 export STUB_IMAGE_MISSING=1 STUB_PULL_RC=1
-PATH="$work/nosleep:$PATH" run_update
+PATH="$unix/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
 check "result step images" result_has '"step": "images"'
 check "nothing of the production touched" [ -z "$(prod_calls)" ]
@@ -136,7 +140,7 @@ template1 2.36 2.41" "unknown-image:STUB_LIBC="; do
   check "no rehearsal, no migration" hasnt "api sh -s"
   check "api and worker not stopped" prod_hasnt "stop api worker"
   check "no container recreated" bash -c "! grep -q -E '(^| )up -d$' '$ERP_HOME/docker.log'"
-  check "the image not replaced" hasnt "tag erp-next:candidate erp-next:latest"
+  check "the image not replaced" hasnt "tag new erp-next:latest"
   check "code not switched" rev_is app old1234
   check "a copy was taken" dump_ok "[0-9]"
 done
@@ -154,9 +158,9 @@ check "result ok:true" result_has '"ok": true, "step": "finished"'
 
 case_name="late before the production is touched"
 setup late 0088_x "head 0088_x"
-ERP_UPDATE_STARTED=$(($(date +%s) - 26 * 60)); export ERP_UPDATE_STARTED
+ERP_RUN_STARTED=$(($(date +%s) - 31 * 60)); export ERP_RUN_STARTED
 run_update
-unset ERP_UPDATE_STARTED
+unset ERP_RUN_STARTED
 check "exit 1" [ "$rc" = 1 ]
 check "result step time" result_has '"step": "time"'
 check "nothing of the production touched" [ -z "$(prod_calls)" ]
@@ -165,7 +169,7 @@ check "code not switched" rev_is app old1234
 case_name="late after the rehearsal"
 setup late-rehearsal 0088_x $'head 0089_y\npending 0089_y 0'
 export STUB_CLOCK_JUMP=1
-PATH="$work/late:$PATH" run_update
+PATH="$unix/late:$PATH" run_update
 unset STUB_CLOCK_JUMP
 check "exit 1" [ "$rc" = 1 ]
 check "the rehearsal ran" has "-p erp-rehearsal"
@@ -204,7 +208,7 @@ check "rehearsal project removed with volumes" bash -c "grep -F -- '-p erp-rehea
 check "prod api/worker never stopped" prod_hasnt "stop api worker"
 check "prod migration never run" prod_hasnt "api sh -s"
 check "prod never restarted" bash -c "! grep -v -- '-p erp-rehearsal' '$ERP_HOME/docker.log' | grep -E '(^| )up -d$'"
-check "candidate not promoted" hasnt "tag erp-next:candidate erp-next:latest"
+check "candidate not promoted" hasnt "tag new erp-next:latest"
 check "code not switched" rev_is app old1234
 check "result ok:false, step rehearsal, names the failed step" \
   bash -c "grep -q '\"ok\": false' '$ERP_HOME/status/update-result.json' && grep -q '\"step\": \"rehearsal\"' '$ERP_HOME/status/update-result.json' && grep -q 'compare' '$ERP_HOME/status/update-result.json'"
@@ -224,7 +228,7 @@ check "exit 1" [ "$rc" = 1 ]
 check "pre-update backup taken" dump_ok "[0-9]"
 check "rehearsal not run" hasnt "erp-rehearsal"
 check "prod untouched" prod_hasnt "stop api worker"
-check "candidate not promoted" hasnt "tag erp-next:candidate erp-next:latest"
+check "candidate not promoted" hasnt "tag new erp-next:latest"
 check "code not switched" rev_is app old1234
 check "result asks for the owner's approval" result_has "нужна отмашка владельца"
 check "result names the revision to approve" result_has '"approve": "0089_y"'
@@ -240,7 +244,7 @@ check "rehearsal before stopping prod" before "-p erp-rehearsal" "stop api worke
 check "final dump while api is stopped" before "stop api worker" "-final"
 check "final dump taken" dump_ok "-final"
 check "migration after the final dump" before "-final" "INTEGRITY_DIR=/integrity api sh -s"
-check "candidate promoted before the migration" before "tag erp-next:candidate erp-next:latest" "INTEGRITY_DIR=/integrity api sh -s"
+check "candidate promoted before the migration" before "tag new erp-next:latest" "INTEGRITY_DIR=/integrity api sh -s"
 check "started after the migration" bash -c "grep -n -E '(^| )up -d$' '$ERP_HOME/docker.log' | tail -1 | cut -d: -f1 | { read -r up; [ \"\$up\" -gt $(line_of "INTEGRITY_DIR=/integrity api sh -s") ]; }"
 check "result ok:true" result_has '"ok": true'
 
@@ -265,7 +269,9 @@ export STUB_PROD_MIGRATE_RC=22
 run_update
 check "exit 1" [ "$rc" = 1 ]
 check "previous image back as latest" has "tag old erp-next:latest"
-check "old api/worker started again" prod_has "start api worker"
+check "the previous version started again" bash -c "grep -q -E '(^| )up -d$' '$ERP_HOME/docker.log'"
+check "its code is back" rev_is app old1234
+check "no mark, but HOLD: nothing is installed by the timer" bash -c "[ ! -e '$ERP_HOME/status/update-switch' ] && [ -s '$ERP_HOME/status/update-hold' ]"
 check "result step migrate" result_has '"step": "migrate"'
 
 case_name="prod check failed after the migration committed"
@@ -275,29 +281,29 @@ run_update
 check "exit 1" [ "$rc" = 1 ]
 check "api/worker stay stopped" prod_hasnt "start api worker"
 check "previous image not restored over the migrated database" hasnt "tag old erp-next:latest"
-check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'recover.sh --accept, вернуть копию — recover.sh --restore' '$ERP_HOME/status/update-result.json'"
-
-check "the wait for the owner is marked, with the dump to go back to" bash -c "grep -q -E '^hold new5678 0089_y old1234 0088_x [^ ]+ old1234 0088_x [^ ]+-final.dump [^ ]+ 0 0$' '$ERP_HOME/status/update-switch'"
+check "result step compare, tells how to restore" bash -c "grep -q '\"step\": \"compare\"' '$ERP_HOME/status/update-result.json' && grep -q 'recover.sh --restore или recover.sh --accept' '$ERP_HOME/status/update-result.json'"
+mark_is() { "$pybin/python3" -c 'import json, sys; m = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(not eval(sys.argv[2]))' "$(native "$ERP_HOME/status/update-switch")" "$1"; }
+check "the wait for the owner is marked, with the way back" mark_is 'm["state"] == "red" and (m["rev"], m["head"], m["image"]) == ("new5678", "0089_y", "new") and (m["old"], m["was"], m["old_image"]) == ("old1234", "0088_x", "old") and m["dump"].endswith("-final.dump")'
 
 case_name="prod check gave no answer after the migration committed"
 setup noanswer 0088_x $'head 0089_y\npending 0089_y 0'
 export STUB_PROD_MIGRATE_RC=23 STUB_PROD_MIGRATE_COMMITS=1
 run_update
 check "exit 1" [ "$rc" = 1 ]
-check "api/worker stay stopped" prod_hasnt "start api worker"
-check "recover.sh is left to ask again" bash -c "grep -q '^switching new5678 ' '$ERP_HOME/status/update-switch'"
+check "api/worker stay stopped" bash -c "! grep -v -- '-p erp-rehearsal' '$ERP_HOME/docker.log' | grep -E '(^| )up -d$'"
+check "without an answer it is red: the owner decides" mark_is 'm["state"] == "red"'
 
 case_name="an earlier update is not in order"
-for state in switching hold; do
+for state in switching red restoring; do
   setup "unfinished-$state" 0088_x "head 0088_x"
-  echo "$state old1234 0088_x older 0087_w - older 0087_w - - 0 0" > "$ERP_HOME/status/update-switch"
+  echo "{\"state\": \"$state\", \"rev\": \"old1234\", \"old\": \"older\", \"from\": \"older\"}" > "$ERP_HOME/status/update-switch"
   run_update
   check "$state: exit 1" [ "$rc" = 1 ]
   check "$state: nothing of the production touched" [ -z "$(prod_calls)" ]
-  check "$state: its mark is not erased" bash -c "grep -q '^$state old1234' '$ERP_HOME/status/update-switch'"
+  check "$state: its mark is not erased" mark_is "m['state'] == '$state'"
 done
 setup unfinished-other 0088_x "head 0088_x"
-echo "hold other99 0088_x older 0087_w - older 0087_w - - 0 0" > "$ERP_HOME/status/update-switch"
+echo '{"state": "red", "rev": "other99", "old": "older"}' > "$ERP_HOME/status/update-switch"
 run_update
 check "a mark about code that is no longer here does not stop it" [ "$rc" = 0 ]
 check "and is gone" [ ! -e "$ERP_HOME/status/update-switch" ]
@@ -315,7 +321,7 @@ setup unknown 0090_z $'head 0088_x\nunknown 0090_z'
 run_update
 check "exit 1" [ "$rc" = 1 ]
 check "rehearsal not run" hasnt "erp-rehearsal"
-check "candidate not promoted" hasnt "tag erp-next:candidate erp-next:latest"
+check "candidate not promoted" hasnt "tag new erp-next:latest"
 check "code not switched" rev_is app old1234
 
 case_name="low disk"
@@ -351,13 +357,13 @@ check "the build still runs, write-version.mjs replaces ? with the build time" \
 case_name="image build fails twice"
 setup buildfail 0088_x "head 0088_x"
 export STUB_BUILD_RC=1
-PATH="$work/nosleep:$PATH" run_update
+PATH="$unix/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
 check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]
 check "result step build" result_has '"step": "build"'
 check "no backup" no_dump ""
 check "code not switched" rev_is app old1234
-check "candidate not promoted" hasnt "tag erp-next:candidate erp-next:latest"
+check "candidate not promoted" hasnt "tag new erp-next:latest"
 
 case_name="Caddyfile changed"
 setup caddy 0088_x "head 0088_x"
@@ -385,7 +391,7 @@ lan_installed() {  # units of this ERP_HOME, a certificate, a running container
 case_name="LAN variables set, listener not installed"
 setup lanvars 0088_x "head 0088_x"
 lan_vars
-PATH="$work/lanbin:$PATH" run_update
+PATH="$unix/lanbin:$PATH" run_update
 check "exit 0" [ "$rc" = 0 ]
 check "nothing started" hasnt "docker-compose.lan.yml"
 check "message without a note" result_has '"message": "установлена new5678; новых миграций нет", '
@@ -395,7 +401,7 @@ setup lanok 0088_x "head 0088_x"
 lan_vars; lan_installed
 printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile"
 printf '# new route\n' >> "$ERP_HOME/app.new/deploy/Caddyfile.lan"
-PATH="$work/lanbin:$PATH" run_update
+PATH="$unix/lanbin:$PATH" run_update
 check "exit 0" [ "$rc" = 0 ]
 check "config validated after the main Caddy step" before "up -d --force-recreate --no-deps caddy" "caddy validate"
 check "the changed Caddyfile.lan recreates the container" before "caddy validate" "docker-compose.lan.yml up -d --force-recreate"
@@ -406,7 +412,7 @@ for broken in STUB_LAN_VALIDATE_RC STUB_LAN_UP_RC; do
   setup "lanfail-$broken" 0088_x $'head 0089_y\npending 0089_y 0'
   lan_vars; lan_installed
   export "$broken=1"
-  PATH="$work/lanbin:$PATH" run_update
+  PATH="$unix/lanbin:$PATH" run_update
   unset "$broken"
   check "the release does not fail" [ "$rc" = 0 ]
   check "not rolled back" bash -c "! grep -q -F 'tag old erp-next:latest' '$ERP_HOME/docker.log'"

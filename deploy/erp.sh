@@ -12,7 +12,7 @@ compose=(docker compose --env-file "$ERP_HOME/config/.env" -f docker-compose.yml
 # A data check that is red after a migration waits for the owner: `up -d` of anything pulls the API up with it (Caddy depends
 # on it), and the check would be accepted by accident. The database alone may be started.
 case "${1:-}" in up | start | restart | unpause)
-  if [ -z "${ERP_HOLD_OK:-}" ] && grep -qs '^hold' "$ERP_HOME/status/update-switch"; then
+  if [ -z "${ERP_HOLD_OK:-}" ] && grep -qsE '"state": "(red|restoring)"' "$ERP_HOME/status/update-switch"; then
     alone=0
     for word in "${@:2}"; do case "$word" in -*) ;; db | backup) alone=1 ;; *) alone=0; break ;; esac; done
     if [ "$alone" = 0 ]; then

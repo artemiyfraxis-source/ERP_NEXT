@@ -2,7 +2,7 @@
 # Restore the database from a dump — into a NEW database first; production switches over only after the checks:
 #   deploy/restore.sh /opt/erp/backups/daily/erp_2026-10-10_030001.dump
 #   deploy/restore.sh /opt/erp/backups/pre-update/erp_2026-10-06_020013-final.dump   # state right before a migration
-#  1. flock backups/.lock: no nightly/pre-update dump and no rotation runs meanwhile, a second restore waits
+#  1. flock status/update.lock: no update runs meanwhile; flock backups/.lock: no nightly/pre-update dump and no rotation runs meanwhile, a second restore waits
 #     (ERP_RESTORE_LOCK_WAIT, 900 s);
 #  2. the dump's .sha256 must match (a dump without one — taken before 10.10.2026 — is pinned by its hash now);
 #     pg_restore --list must read it; its alembic revision and row count per table are read from the dump itself;
@@ -25,6 +25,8 @@ dump=${1:?usage: restore.sh <file.dump>}
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 export ERP_HOLD_OK=1   # a restore by hand is the owner's decision too (erp.sh)
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=deploy/common.sh
+. "$here/common.sh"
 cd "$here"
 erp=./erp.sh
 backups=$ERP_HOME/backups
@@ -44,14 +46,15 @@ case "$dump" in *"/../"* | *"/./"*) echo "путь к копии без /../ и 
 if [ ! -f "$dump" ] || [ ! -s "$dump" ]; then echo "нет файла копии $dump" >&2; exit 2; fi
 rel=${dump#"$backups/"}
 
+# No update, 2-minute timer or recover.sh beside it. recover.sh --restore holds the lock itself and hands it over.
+mkdir -p "$status_dir"
+if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ] && ! take_update_lock "$lock_wait" "restore.sh"; then
+  echo "сервер занят дольше $((lock_wait / 60)) мин — ничего не сделано, повторить позже" >&2; exit 1
+fi
+
 step=start created=0 stopped=0 switched=0 finished=0 pinned="" dump_rev=""
 mkdir -p "$work"
 
-json_str() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/}; s=${s//$'\t'/ }
-  printf '"%s"' "$s"
-}
 write_result() {  # ok message
   local tmp=$result.tmp
   {

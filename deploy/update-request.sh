@@ -12,13 +12,10 @@ key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
 github_api=${ERP_GITHUB_API:-https://api.github.com}
-# An update cut off half-way is put in order within 2 minutes, not at the next scheduled run, and the banner says what
-# happened; one that waits for the owner («hold») is only asked whether the site has been started by hand. Never beside a
-# running update, and short: a scheduled run or the button waits for this lock.
-if [ -s "$ERP_HOME/status/update-switch" ]; then
-  ( flock -n 9 || exit 0
-    ERP_RECOVER_SECONDS=${ERP_RECOVER_SECONDS:-10} ERP_HEALTH_SECONDS=${ERP_HEALTH_SECONDS:-120} \
-      bash "$(cd "$(dirname "$0")" && pwd)/recover.sh" ) 9>>"$ERP_HOME/status/auto-update.lock"
+# Something an update has left unfinished is put in order within 2 minutes, not at the next scheduled run, and the banner says
+# what happened. Never beside a running update or the owner's command, and short: they wait for the same lock.
+if [ -e "$marker" ]; then
+  ERP_LOOK_SECONDS=10 ERP_START_SECONDS=120 bash "$(cd "$(dirname "$0")" && pwd)/recover.sh"
 fi
 # A request nobody has answered yet: its unit found the server busy, or was stopped by a power cut.
 if [ -f "$ERP_HOME/update-now" ]; then systemctl start --no-block erp-update-now.service; fi
