@@ -215,15 +215,19 @@ Crimps = Mapping[str, tuple[str, str, str]]  # «SYM-001T-P0.6, 24 AWG» → cri
 
 def _crimps(operation: Mapping[str, Any]) -> Crimps:
     """The norm of every crimp of an operation as the sheet prints it: by the contact and the section of its wires, or the wire
-    when its section is unknown. A sheet built before the ends were on it — by its rows per section, else by its one norm."""
+    when its section is unknown; of one contact and section with other norms — by the end too, then by their order: none of them
+    stands in for another. A sheet built before the ends were on it — by its rows per section, else by its one norm."""
     fields = operation.get("fields") if isinstance(operation.get("fields"), Mapping) else {}
     found: dict[str, tuple[str, str, str]] = {}
     whole = [fields] if any(str(fields.get(key) or "").strip() for key in ("crimpHeight", "pullForce")) else []
-    for end in _rows(fields.get("crimpEnds")) or _rows(fields.get("crimpBySection")) or whole:
+    rows = _rows(fields.get("crimpEnds")) or _rows(fields.get("crimpBySection")) or whole
+    for end in rows:
         name = ", ".join(part for part in (str(end.get("art") or "").strip(),
                                            str(end.get("section") or end.get("wire") or "").strip() or "сечение не определено") if part)
         norm = tuple(str(end.get(key) or "").strip() for key in ("crimpHeight", "pullForce", "applicator"))
-        found[name if found.get(name, norm) == norm else f"{name} (конец {'/'.join(map(str, end.get('ends') or []))})"] = norm
+        ends = "/".join(map(str, end.get("ends") or []))
+        names = [name, *([f"{name} (конец {ends})"] if ends else []), *(f"{name} (обжим {number})" for number in range(3 if ends else 2, len(rows) + 3))]
+        found[next(free for free in names if found.get(free, norm) == norm)] = norm
     return found
 
 

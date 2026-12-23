@@ -548,15 +548,20 @@ def test_a_reason_named_for_the_first_time_is_told_without_a_revision(base, monk
     assert text in etk_derive.open_warnings(row.document)  # the plate of the card, «Проверить нормы обжима» of the home page
     [revision] = _revisions(base)
     assert revision.document == before  # the issued revision is as it was
-    with SqlAlchemyTechcardsUnitOfWork(base) as uow:
-        [event] = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_norm_reasons_told")).all()
-        assert event.details == {"revision": 1, "reason": text} and event.actor_name == etk_refresh.ACTOR_NAME
-        uow.commit()
+
+    def journal() -> list[tuple[str, str, dict]]:
+        with SqlAlchemyTechcardsUnitOfWork(base) as uow:
+            return [(event.event_type, event.actor_name, event.details)
+                    for event in uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type.like("techcards.%")).order_by(AuditEventRow.id))]
+    written = journal()
+    assert [event for event in written if event[0] == "techcards.project_norm_reasons_told"] == [
+        ("techcards.project_norm_reasons_told", etk_refresh.ACTOR_NAME, {"revision": 1, "reason": text})]
 
     version = row.version
     again = run_refresh(base, now=T1, everything=True)
     assert "на проверку технологу 0, без изменений 1, пропущено 0" in again.text() and "впервые" not in again.text()
-    assert _row(base).version == version
+    assert _row(base).version == version and _row(base).document == row.document
+    assert journal() == written  # told once: the second run adds nothing to the journal
 
 
 @pytest.mark.parametrize("text", [NO_SECTION, UNCONFIRMED, PINOUT, SIMILAR_WIRE])

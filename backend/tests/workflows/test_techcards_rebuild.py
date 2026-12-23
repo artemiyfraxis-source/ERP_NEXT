@@ -855,6 +855,21 @@ def test_a_lost_or_another_norm_number_is_named_with_the_old_one_and_holds_the_c
     assert tool._crimps({"fields": {"applicator": "S11"}}) == tool._crimps({}) == {}
 
 
+@pytest.mark.parametrize(("ends", "second", "third"), [(["A"], "конец A", "обжим 3"), ([], "обжим 2", "обжим 3")])
+def test_every_norm_of_one_contact_section_and_end_is_compared(ends, second, third):
+    """A third one overwrote the second, and its loss was not named (review of #1622, round 4)."""
+    def card(*heights: str) -> dict[str, Any]:
+        rows = [{"ends": ends, "art": "ПР-Т", "section": "24 AWG", "applicator": "S11", "crimpHeight": height, "pullForce": ""} for height in heights]
+        return {"operations": [{"code": "PRS_X", "opKey": "a", "fields": {"crimpEnds" if ends else "crimpBySection": rows}}], "warnings": []}
+    was = card("0,85", "0,90", "0,95")
+    assert list(tool._crimps(was["operations"][0])) == ["ПР-Т, 24 AWG", f"ПР-Т, 24 AWG ({second})", f"ПР-Т, 24 AWG ({third})"]
+    assert tool.difference(tool.sheet(was), tool.sheet(card("0,85", "0,95"))).norms == (
+        f"операция 1: ПР-Т, 24 AWG ({second}): высота обжима 0,90 → 0,95",
+        f"операция 1: ПР-Т, 24 AWG ({third}): обжима больше нет — было: высота обжима 0,95, аппликатор S11")
+    same = card("0,85", "0,90", "0,85", "0,95", "0,90")  # said twice, it is one norm
+    assert tool.difference(tool.sheet(was), tool.sheet(same)).norms == ()
+
+
 def _length(recipe: dict[str, Any]) -> None:
     for wire in [*recipe["wires"], *(wire for item in recipe["ops"] for wire in item.get("wires") or ())]:
         wire["length"] = 510

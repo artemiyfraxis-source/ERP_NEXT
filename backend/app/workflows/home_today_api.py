@@ -544,9 +544,10 @@ def _techcards(principal: Principal, projects: list[_Project], cards: list, toda
                           date_value=card.deadline, today=today) for card in drafts],
              params=_place("project", (card.project for card in drafts), {"card": str(drafts[0].id)} if drafts else None)),
         _row("etk_norms", G_TECHCARDS, "Проверить нормы обжима", CARDS, "techcards", "Проверить", count=len(asked),
-             hint=_first(f"{card.project} · {card.item_index}" for card, _found in asked),
-             items=[_item(_join(card.project, card.item_index), "techcards", {"card": str(card.id)}, detail=_norm_state(found))
-                    for card, found in asked],
+             date_value=_earliest(card.deadline for card, _found in asked), date_label="срок",
+             hint=_first(f"{card.project} · {card.item_index}" for card, _found in asked), today=today,
+             items=[_item(_join(card.project, card.item_index), "techcards", {"card": str(card.id)}, detail=_norm_state(found),
+                          date_value=card.deadline, today=today) for card, found in asked],
              params=_place("project", (card.project for card, _found in asked), {"card": str(asked[0][0].id)} if asked else None)),
         _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Собрать", count=len(without),
              date_value=_earliest(item.deadline for item in without), date_label="дедлайн",
