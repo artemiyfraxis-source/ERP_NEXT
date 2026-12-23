@@ -913,7 +913,7 @@ function typeCell(key: ColumnKey, text: string, pinned: boolean) {
 }
 
 /** A position's value from its lots: the one they agree on, else «N разн.» with every value in the tooltip. */
-/** «Принято»: the day the lot was accepted, as the server reads it (Moscow day — never the browser's zone). A lot carried over
+/** «Принято»: the day the lot was accepted, as the server reads it (the shop's day — never the browser's zone). A lot carried over
  *  from the old system has no such day: an empty cell that says why; a lot without a record — an empty cell. */
 function receivedCell(key: ColumnKey, lots: WarehouseLot[], pinned: boolean) {
   const shown = agreeing(lots.map((lot) => shortDate(lot.received_on)));
