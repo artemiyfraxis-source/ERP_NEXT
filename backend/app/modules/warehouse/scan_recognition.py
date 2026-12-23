@@ -125,19 +125,18 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
             lines.append({**line, "upd_name": line.get("name", ""), "original": original,
                           "source_line_key": f"line:{matches[0][0]}" if matched else f"registry:{index}"})
         note = "Найден УПД в документах закупки — шапка и строки взяты из него"
-    # Both are about the rows of the scan: the registry's rows are the document's own.
-    checks, missing = (reading.checks, reading.missing) if not lines else ((), "")
     if not lines and reading.lines:
         read = snap_articles(list(reading.lines), known_articles(sources.warehouse, sources.purchasing,
                                                                   sources.references))
         lines = [{**line_answer(line), "original": line_answer(raw)} for line, raw in zip(read, reading.lines)]
         read_note = OCR_LINES.format(count=len(lines))
         note = f"Шапка не распознана — заполните вручную. {read_note}" if note == NO_TEXT else note or read_note
-    for remark in ((reading.warning, inn.remark) if document is None else ()) + checks:
-        if remark:
-            note = f"{note}. {remark}" if note else remark
+    if document is None:
+        for remark in (reading.warning, inn.remark):
+            if remark:
+                note = f"{note}. {remark}" if note else remark
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
-                                      "source_supplier": source_supplier, "note": note, "missing": missing})
+                                      "source_supplier": source_supplier, "note": note})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:

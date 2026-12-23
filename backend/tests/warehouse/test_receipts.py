@@ -809,7 +809,7 @@ def test_scan_merge_glues_stored_sheets_into_one_pdf(stand, monkeypatch):
     job = response.json()
     assert (job["status"], job["recognising"]) == ("done", False), "the sheets' readings combined at once"
     body = job["result"]
-    assert set(body) == {"scan_file", "recognised", "source_supplier", "lines", "note", "missing"} and body["scan_file"] == job["scan_file"]
+    assert set(body) == {"scan_file", "recognised", "source_supplier", "lines", "note"} and body["scan_file"] == job["scan_file"]
     assert body["scan_file"] not in (first["scan_file"], second["scan_file"])
     served = client.get(body["scan_file"])
     assert served.headers["content-type"] == "application/pdf"

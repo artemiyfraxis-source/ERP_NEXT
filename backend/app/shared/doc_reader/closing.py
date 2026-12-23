@@ -191,12 +191,6 @@ class LineMoney:
     gross: float | None
 
 
-QUANTITY_PRICE = "кол-во × цена ≠ без НДС"
-NET_FROM_PRICE = "без НДС = кол-во × цена"
-PRICE_FROM_NET = "цена = без НДС / кол-во"
-VAT_RATES = (5.0, 7.0, 10.0, 18.0, 20.0, 22.0)  # tried when the row does not say its own
-
-
 def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[LineMoney, list[str], list[str]]:
     """Fills and swaps a line's sums where it is unambiguous → (line, fixes, issues). `price_may_include_vat`: an act
     may print prices with VAT («в том числе НДС»); in УПД, СФ and ТОРГ-12 the price column is net by the form."""
@@ -223,7 +217,7 @@ def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[L
         fixes.append("цена указана с НДС")
     if l.net is None and l.qty is not None and l.price is not None:
         l.net = _round2(l.qty * l.price)
-        fixes.append(NET_FROM_PRICE)
+        fixes.append("без НДС = кол-во × цена")
     if l.net is None and l.gross is not None and l.vat is not None:
         l.net = _round2(l.gross - l.vat)
         fixes.append("без НДС = с НДС − НДС")
@@ -242,10 +236,10 @@ def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[L
         fixes.append("с НДС = без НДС + НДС")
     if l.price is None and l.net is not None and l.qty:
         l.price = _round2(l.net / l.qty)
-        fixes.append(PRICE_FROM_NET)
+        fixes.append("цена = без НДС / кол-во")
 
     if l.qty is not None and l.price is not None and l.net is not None and not _close(l.qty * l.price, l.net):
-        issues.append(QUANTITY_PRICE)
+        issues.append("кол-во × цена ≠ без НДС")
     if r is not None and r > 0 and l.net is not None and l.vat is not None and not _close(l.net * r / 100, l.vat):
         issues.append(f"НДС не равен ставке {_plain(r)}%")
     if l.net is not None and l.vat is not None and l.gross is not None and not _close(l.net + l.vat, l.gross):
@@ -290,26 +284,6 @@ class ParsedLine:
     short_name: str = ""
 
 
-def quantity_doubtful(line: ParsedLine) -> bool:
-    """Whether quantity × price is NOT any sum the row prints — so one of the three was misread, maybe the quantity.
-    Stricter than the registry's remark (1 %: «1250» for «1259» passes it) and blind to what is no mistake: the price or
-    the sum with VAT where the form wants it without, and the kopeck a printed price is rounded to (½ kopeck a piece).
-    A sum worked out from the quantity itself proves nothing and is not compared."""
-    if not line.qty or line.price is None or PRICE_FROM_NET in line.fixes:
-        return False
-    sums = [value for value in (None if NET_FROM_PRICE in line.fixes else line.net, line.gross) if value is not None]
-    if NET_FROM_PRICE in line.fixes and "с НДС = без НДС + НДС" in line.fixes:
-        sums = []
-    try:
-        rates = (float(line.vat_rate.replace(",", ".")),)
-    except ValueError:
-        rates = () if line.vat_rate else VAT_RATES  # «без НДС» — none
-    factors = [1.0, *(factor for rate in rates if rate for factor in (1 + rate / 100, 1 / (1 + rate / 100)))]
-    return bool(sums) and not any(
-        abs(line.qty * line.price * factor - total) <= 0.011 + line.qty * 0.005 * factor
-        for factor in factors for total in sums)
-
-
 @dataclass
 class ParsedDoc:
     kind: str  # UPD | INVOICE | TORG12_INVOICE | TORG12 | ACT | M15 | CORRECTION | OTHER
@@ -327,8 +301,6 @@ class ParsedDoc:
     file_amount: float | None
     lines: list[ParsedLine] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
-    rows_gross: float | None = None  # the rows with VAT added up; None — a row has no sum
-    rows_total_differs: bool = False  # `rows_gross` is not the document's total: a row is missing or misread
     fixes: int = 0
 
     @property
@@ -447,11 +419,10 @@ def normalize(raw: dict | None, tag: str, file_name: str, *, keep_lines: bool = 
 
     grosses = [line.gross for line in doc.lines]
     if doc.lines and all(gross is not None for gross in grosses):
-        sum_gross = doc.rows_gross = _round2(sum(grosses))
+        sum_gross = _round2(sum(grosses))
         if doc.total_gross is None:
             doc.total_gross = sum_gross
         elif abs(sum_gross - doc.total_gross) > max(1, doc.total_gross * 0.005):
-            doc.rows_total_differs = True
             doc.issues.append(f"сумма строк {_plain(sum_gross)} ≠ итог документа {_plain(doc.total_gross)}")
     if doc.file_amount is not None and doc.total_gross is not None and abs(doc.file_amount - doc.total_gross) > 1:
         doc.issues.append(f"сумма в имени файла {_plain(doc.file_amount)} ≠ итог {_plain(doc.total_gross)}")

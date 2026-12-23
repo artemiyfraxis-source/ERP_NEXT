@@ -92,7 +92,6 @@ class UpdRow:
     invoice_quantity: Decimal | None = None
     invoice_unit: str = ""
     supplier_code: str = ""
-    check: str = ""  # the reader's doubt about the quantity (`upd_lines.CHECK_QUANTITY`): not a number to accept by
 
     @property
     def title(self) -> str:
@@ -167,7 +166,6 @@ class LineProposal:
     unit_ok: bool = True
     quantity_known: bool = True
     warnings: list[str] = field(default_factory=list)
-    check: bool = False  # the quantity is doubtful: shown as read, typed or confirmed by the storekeeper
 
     @property
     def line(self) -> ReceivingLine:
@@ -379,10 +377,6 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
             if quantity is None:
                 proposal.quantity_known = False
                 _warn(proposal, f"Количество в УПД не прочитано (строка {row.index + 1}) — укажите по УПД")
-            if row.check:
-                proposal.check = True
-                if quantity is not None:
-                    _warn(proposal, "кол-во × цена ≠ сумма")
             if not unit_ok:
                 proposal.unit_ok = False
                 _warn(proposal, f"В УПД {_quantity(quantity or Decimal(0), row.unit)}, в заказе {item.line.unit} — "
@@ -551,7 +545,6 @@ def rows_from(lines: Sequence[Mapping[str, object]]) -> list[UpdRow]:
             invoice_quantity=decimal_or_none(line.get("invoice_quantity")),
             invoice_unit=str(line.get("invoice_unit") or "").strip(),
             supplier_code=str(line.get("supplier_code") or "").strip(),
-            check=str(line.get("check") or "").strip(),
         )
         for index, line in enumerate(lines)
     ]
@@ -569,10 +562,7 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
             {
                 "line": line_view(item.line),
                 "ticked": item.ticked,
-                # A doubtful quantity is not «По УПД»: it comes beside, for the storekeeper to confirm.
-                "document_quantity": number_text(item.document_quantity) if item.rows and not item.check else "",
-                "check": item.check,
-                "read_quantity": number_text(item.document_quantity) if item.rows and item.check else "",
+                "document_quantity": number_text(item.document_quantity) if item.rows else "",
                 "confidence": item.confidence,
                 "by_invoice": item.candidate.by_invoice,
                 "rows": [{"index": index, "quantity": number_text(quantity)} for index, quantity in item.rows],
@@ -585,7 +575,6 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
                 "index": row.index, "article": row.article, "name": row.name, "upd_name": row.upd_name,
                 "quantity": number_text(row.quantity), "unit": row.unit,
                 "invoice_quantity": number_text(row.invoice_quantity), "invoice_unit": row.invoice_unit,
-                "check": bool(row.check),
                 "lines": [str(line_id) for line_id in proposal.row_lines.get(row.index, [])],
                 "confidence": CONFIDENCE.get(proposal.row_tiers.get(row.index, 0), ""),
             }

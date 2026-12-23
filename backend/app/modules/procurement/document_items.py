@@ -28,9 +28,9 @@ from xml.etree import ElementTree
 from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
-from app.shared.invoice_reading import unread_issue, untrusted
+from app.shared.invoice_reading import beside_layout, unread_issue, untrusted
 from app.shared.pdf_layout import PdfLayout, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
 
 from .invoice_file import normalize_invoice_text, parse_invoice_text
 from .kp import KpFileError, _csv_grid, _xlsx_grid
@@ -148,16 +148,20 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
         except PdfLimitExceeded:
             return SupplierDocument(hint=TOO_HEAVY)
         layout = pdf_layout(content)
+        text = beside_layout(layout, text)
         # Nothing of the page was laid out, but every code has its character: the small reader has read it all.
         partly = bool(layout.text.strip()) or untrusted(layout, text)
         remark = "; ".join(unread_issue(layout, text)).capitalize() if partly else ""
         # pypdf opens what the small reader does not (an empty user password); no number from a text with codes without
         # a known character.
-        if not text.strip() or untrusted(layout, text):
+        laid_out = bool(text.strip()) and untrusted(layout, text)
+        if not text.strip():
             text = layout.text
+        elif laid_out:
+            text = layout.lines
         if not text.strip():
             return SupplierDocument(hint=UNREADABLE, remark=remark)
-        return replace(parse_document_pdf(text, layout, kind), remark=remark)
+        return replace(parse_document_pdf(text, layout, kind, laid_out=laid_out), remark=remark)
     if content[:2] == b"PK":
         try:
             archive = open_archive(content, MAX_UNPACKED_BYTES)
@@ -626,21 +630,22 @@ def parse_document_text(
     return _finish(raws, layout, tail, "\n".join(lines), kind, found_table=bool(header) or bool(raws))
 
 
-def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice") -> SupplierDocument:
+def parse_document_pdf(text: str, layout: PdfLayout, kind: str = "invoice", *, laid_out: bool = False) -> SupplierDocument:
     """A PDF with a text layer: Roller_Buyer's reader first — the header (№, date, seller, INN, the total in words) and
     the table by word positions; ERP's reading of the text when it finds no table. Whether the prices carry НДС is
-    decided the ERP way (row columns, headers, totals), the invoice's total in words first."""
+    decided the ERP way (row columns, headers, totals), the invoice's total in words first. `laid_out` — `text` is the
+    layout reader's own: the number and the date in its title «Счёт № … от …» go before any other «№» of an offer."""
     header = read_invoice_header(layout.text if layout.text.strip() else text)
     total = Decimal(header.total) / 100 if header.total is not None else None
     table = parse_invoice_table(layout.pages) if layout.pages else None
     document = parse_document_text(text, kind, table=table, invoice_total=total)
     number = document.number
-    if kind == "invoice" and header.number:
+    if (kind == "invoice" or laid_out) and header.number:
         number = header.number
     elif not number and header.number:
         number = header.number
     day = document.date
-    if header.date and (kind == "invoice" or not day):
+    if header.date and (kind == "invoice" or laid_out or not day):
         year, month, dom = header.date.split("-")
         day = f"{dom}.{month}.{year}"
     return replace(
@@ -850,6 +855,8 @@ def _line_amount(line: str) -> Decimal | None:
 def _totals(lines: list[str]) -> _Totals:
     totals = _Totals()
     for line in lines:
+        if has_unread(line):  # what is left of it may be another number: «НДС 10 …» is not 10 roubles of VAT
+            continue
         low = re.sub(r"[\s.]+", " ", _norm(line))
         if "наименован" in low:
             continue

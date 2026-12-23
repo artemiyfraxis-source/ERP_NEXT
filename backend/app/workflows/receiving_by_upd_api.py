@@ -8,8 +8,7 @@ Every route is the receiving edit right (ID-6: a view-only «Приёмка» is
   scan-merge` `{files}` («+ Страница»);
 - `POST /api/receiving/upd/proposal` `{recognised, lines, warehouse?, supplier?}` (the scan's answer; `supplier` — the
   «Ожидаются» group it was started from) → the delivery pre-filled: `{warehouse, other_warehouses, invoice_numbers,
-  lines: [{line, ticked, document_quantity, confidence, by_invoice, rows, warnings,
-  check, read_quantity}], rows, unmatched, matched, orders}`.
+  lines: [{line, ticked, document_quantity, confidence, by_invoice, rows, warnings}], rows, unmatched, matched, orders}`.
   Read-only;
 - `POST /api/receiving/upd/accept` — «Провести поставку» (`/api/receiving/deliveries` payload) plus `scan_file` (the
   scan's link) and `recognised`: the scanned file becomes the УПД file of the accepted lines, the lines go through
@@ -129,7 +128,6 @@ class UpdLineInput(BaseModel):
     invoice_quantity: str | None = Field(default="", max_length=64)
     invoice_unit: str | None = Field(default="", max_length=32)
     supplier_code: str | None = Field(default="", max_length=128)
-    check: str | None = Field(default="", max_length=255)
 
 
 class ProposalInput(BaseModel):
@@ -154,9 +152,6 @@ def _proposal(request: Request, payload: ProposalInput, receiving: Callable) -> 
 async def proposal(payload: ProposalInput, request: Request, _principal: Editor, receiving: ReceivingFactory) -> dict:
     """The recognised УПД laid over the waiting list: which delivery it is, pre-filled."""
     return await run_in_threadpool(_proposal, request, payload, receiving)
-
-
-NO_QUANTITY = "Укажите количество по УПД у каждой строки: сверьте его с документом"
 
 
 class UpdAcceptInput(DeliveryPayload):
@@ -185,9 +180,6 @@ def _scan_copy(request: Request, payload: UpdAcceptInput, principal: Principal, 
 
 def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now: datetime,
             receiving: Callable) -> dict:
-    if any(item.document_quantity is None for item in payload.lines):
-        # Without a number the line would be booked as ordered: a quantity the reader doubted would pass unseen.
-        raise HTTPException(status_code=422, detail=NO_QUANTITY)
     header = header_from(payload.recognised.model_dump())
     with receiving() as uow:
         texts = []

@@ -35,13 +35,14 @@ import io
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pypdf
 from pypdf import PdfReader
+from pypdf.constants import FontFlags
 from pypdf.errors import PdfReadError
-from pypdf.generic import ContentStream
+from pypdf.generic import ContentStream, DictionaryObject, IndirectObject
 
 from .invoice_lines import PdfWord
 from .pdf_text import UNREAD, glyph_character
@@ -66,6 +67,7 @@ NEGATIVE_SPACE = -0.2
 SPACE_IN_FLOW_MIN = 0.102
 SPACE_IN_FLOW_MAX = 0.6
 VERTICAL_SHIFT = 0.25
+SAME_LINE = 0.5  # points between the baselines of one line, as in `pdf_text`
 GLYPH_WIDTH_MAX = 0.7  # of the size: a digit's or a letter's width when the font's own is not known
 # Predefined CMaps whose codec pypdf knows and whose codes are characters of a national charset.
 _NATIONAL_CMAPS = frozenset({f"/{name}-{way}" for way in "HV" for name in (
@@ -76,7 +78,8 @@ _NO_XREF_TAIL = b"\nstartxref\n0\n%%EOF\n"
 
 @dataclass(frozen=True)
 class PdfLayout:
-    # The items of a page joined by spaces, a line per page — what the header parsers read.
+    # The items of a page joined by spaces, a line per page — what the header parsers read. UNREAD stands where an item
+    # was left out, so that no label takes the number behind the gap.
     text: str = ""
     # Each page's items with their positions, for reading tables.
     pages: list[list[PdfWord]] = field(default_factory=list)
@@ -85,6 +88,7 @@ class PdfLayout:
     # Those of them where a code has no known character: no reader of the text layer can be trusted with their digits.
     unmapped: tuple[int, ...] = ()
     whole: bool = False  # every page of the file was looked at (not only the first `max_pages`)
+    lines: str = ""  # the same text with a line per baseline, as `pdf_text` gives it
 
     @property
     def complete(self) -> bool:
@@ -97,8 +101,7 @@ class _Items:
 
     def __init__(self, view: tuple[float, float, float, float]) -> None:
         self.view = view
-        self.words: list[PdfWord] = []
-        self.texts: list[str] = []
+        self.items: list[PdfWord] = []  # UNREAD — an item that was left out
         self.parts: list[str] = []
         self.initialized = False
         self.x = self.y = 0.0
@@ -111,7 +114,7 @@ class _Items:
         self.unread = False  # an item was left out: a part of it was not read
         # Items that touch each other (a font change splits a number into several) are read together or not at all.
         self.holes: list[tuple[float, float, float, float]] = []  # unread strings: x from, x to, y, size on the page
-        self.chain = 0  # where in `words` the items touching the current one begin
+        self.chain = 0  # where in `items` the ones touching the current one begin
         self.chain_unread = False
 
     # twoLastChars: a real space glyph between two words.
@@ -135,11 +138,11 @@ class _Items:
         text = "".join(self.parts)
         if UNREAD in text or (self.chain_unread and text.strip()):
             self.unread = self.chain_unread = True
-            del self.words[self.chain:], self.texts[self.chain:]
+            del self.items[self.chain:]
+            self.items.append(PdfWord(UNREAD, self.x, self.y))
         elif text.strip():
             end = self.last[0] if self.last is not None else self.x
-            self.words.append(PdfWord(text, self.x, self.y, end - self.x))
-            self.texts.append(text)
+            self.items.append(PdfWord(text, self.x, self.y, end - self.x))
         self.initialized = False
         self.parts = []
 
@@ -149,12 +152,29 @@ class _Items:
     def drop_numbers_at_holes(self) -> None:
         """A number next to an unread string on the same line may be a part of one number with it, whatever font it is in
         and in whatever order they are drawn («1 2» unread, «50,00» read): left out too."""
-        kept = [index for index, word in enumerate(self.words) if not (any(char.isdigit() for char in word.s) and any(
-            abs(word.y - y) <= size * VERTICAL_SHIFT * 2 and word.x <= right + SPACE_IN_FLOW_MAX * size
-            and word.x + (word.w or 0.0) >= left - SPACE_IN_FLOW_MAX * size for left, right, y, size in self.holes))]
-        if len(kept) < len(self.words):
-            self.unread = True
-            self.words, self.texts = [self.words[index] for index in kept], [self.texts[index] for index in kept]
+        for index, word in enumerate(self.items):
+            if any(char.isdigit() for char in word.s) and any(
+                    abs(word.y - y) <= size * VERTICAL_SHIFT * 2 and word.x <= right + SPACE_IN_FLOW_MAX * size
+                    and word.x + (word.w or 0.0) >= left - SPACE_IN_FLOW_MAX * size for left, right, y, size in self.holes):
+                self.unread = True
+                self.items[index] = PdfWord(UNREAD, word.x, word.y)
+
+    def result(self) -> tuple[list[PdfWord], str, str]:
+        """The words, their text in one line, their text with a line per baseline."""
+        words = [word for word in self.items if word.s != UNREAD]
+        if not words:
+            return [], "", ""
+        texts: list[str] = []
+        lines = ""
+        before: PdfWord | None = None
+        for word in self.items:
+            same = before is not None and abs(word.y - before.y) <= SAME_LINE
+            if same and word.s == before.s == UNREAD:
+                continue
+            texts.append(word.s)
+            lines += (" " if same else "\n") * (before is not None) + word.s
+            before = word
+        return words, " ".join(texts), lines
 
     def glyph(self, x: float, y: float, width: float, text: str, size: float, scale: float, height: float) -> None:
         """A visible glyph starting at (x, y), `width` user units wide."""
@@ -189,7 +209,7 @@ class _Items:
         if not self.initialized:
             if last is None or not (NEGATIVE_SPACE * size <= (x - last[0]) / (scale or 1.0) <= SPACE_IN_FLOW_MAX * size
                                     and abs(y - last[1]) <= height * VERTICAL_SHIFT):
-                self.chain, self.chain_unread = len(self.words), False
+                self.chain, self.chain_unread = len(self.items), False
             self.initialized = True
             self.parts = []
             self.x, self.y = x, y
@@ -209,6 +229,38 @@ def incomplete_font(font: Any) -> bool:
     descendants = font.get("/DescendantFonts")
     descendants = descendants.get_object() if descendants is not None else None
     return not (isinstance(descendants, list) and descendants and isinstance(descendants[0].get_object(), dict))
+
+
+def numbers_in_place(font: Any) -> None:
+    """Numbers and names of a font that the file keeps as separate objects («/DW 12 0 R») are written into the font:
+    pypdf passes over a default width or a first code given that way, and every gap between glyphs is then measured
+    from a made-up width — «С ч е т» instead of «Счет»."""
+    descendants = font.get("/DescendantFonts")
+    descendants = descendants.get_object() if descendants is not None else None
+    parts = [font]
+    if isinstance(descendants, list):
+        parts += [part for part in (item.get_object() for item in descendants) if isinstance(part, DictionaryObject)]
+    for part in list(parts):
+        descriptor = part.get("/FontDescriptor")
+        descriptor = descriptor.get_object() if descriptor is not None else None
+        if isinstance(descriptor, DictionaryObject):
+            parts.append(descriptor)
+    for part in parts:
+        for key in list(part):
+            if isinstance(part.raw_get(key), IndirectObject):
+                value = part[key]
+                if isinstance(value, (int, float, str)):
+                    part[key] = value
+
+
+def _space_width(font: Any) -> float:
+    """The width of the font's space code: its own, else a half of the default width the FONT states (pypdf takes a half
+    of a default it worked out before it read the stated one)."""
+    own = font.character_widths.get(font.space_char, 0)
+    if own != 0:
+        return own
+    default = font.character_widths["default"]
+    return default if font.font_descriptor.flags & FontFlags.FIXED_PITCH else default // 2
 
 
 def codes_are_characters(font: Any) -> bool:
@@ -318,7 +370,9 @@ class _Page:
             obj = table[name].get_object()
             key = id(obj)
             if key not in self.font_cache:
+                numbers_in_place(obj)
                 font = self.font_type.from_font_resource(obj)
+                font = replace(font, space_width=_space_width(font))
                 if isinstance(font.encoding, str):
                     codecs.lookup(font.encoding)  # LookupError here, not in the middle of the page
                 self.font_cache[key] = font
@@ -478,9 +532,9 @@ class _Page:
             self.pop()
 
 
-def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWord], str, bool, bool]], int]:
+def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWord], str, bool, bool, str]], int]:
     """Each of the first pages: its words, its text, whether text on it was not read, whether because a code has no known
-    character. And how many pages the file has."""
+    character, its text by lines. And how many pages the file has."""
     try:
         reader = PdfReader(io.BytesIO(content))
     except PdfReadError:
@@ -513,7 +567,10 @@ def _pypdf_pages(content: bytes, max_pages: int) -> tuple[list[tuple[list[PdfWor
         unread = runner.unread or runner.items.unread
         if unread:
             log.warning("PDF layout: page %d has text that was not read", len(out) + 1)
-        out.append((runner.items.words, " ".join(runner.items.texts + runner.rotated), unread, runner.unmapped))
+        words, text, lines = runner.items.result()
+        rotated = runner.rotated
+        out.append((words, " ".join([text] * bool(text) + rotated), unread, runner.unmapped,
+                    "\n".join([lines] * bool(lines) + rotated)))
     return out, len(reader.pages)
 
 
@@ -529,4 +586,5 @@ def pdf_layout(content: bytes, max_pages: int = MAX_PAGES) -> PdfLayout:
     whole = len(pages) == total
     return PdfLayout("".join(page[1] + "\n" for page in pages), [page[0] for page in pages],
                      tuple(number for number, page in enumerate(pages, start=1) if page[2]),
-                     tuple(number for number, page in enumerate(pages, start=1) if page[3]), whole)
+                     tuple(number for number, page in enumerate(pages, start=1) if page[3]), whole,
+                     "\n".join(page[4] for page in pages))

@@ -98,7 +98,8 @@ def fpdf_pages_pdf(pages: list[list[tuple[float, float, str]]]) -> bytes:
 
 
 def composite_fonts_pdf(fonts: dict[str, dict], shows: list[tuple[str, int, int, list[str]]]) -> bytes:
-    """Composite (Type0) fonts, every glyph 500/1000 wide, code = the character's own code + 1 (never the character).
+    """Composite (Type0) fonts, every glyph 500/1000 wide (`width` — another width; `apart` — the file keeps it as an
+    object of its own), code = the character's own code + 1 (never the character).
     A font: `descendant` False — no glyph widths, `unicode` None — no ToUnicode, else the characters it maps,
     `encoding` — the CMap name. A show: font, x, y (0, 0 — goes on after the text before it) and the strings of its TJ."""
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", b"", b""]
@@ -106,7 +107,11 @@ def composite_fonts_pdf(fonts: dict[str, dict], shows: list[tuple[str, int, int,
     for name, font in fonts.items():
         parts = b"<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /%s" % font.get("encoding", "Identity-H").encode()
         if font.get("descendant", True):
-            objects.append(b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /DW 500 >>")
+            width = b"%d" % font.get("width", 500)
+            if font.get("apart"):
+                objects.append(width)
+                width = b"%d 0 R" % len(objects)
+            objects.append(b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /DW " + width + b" >>")
             parts += b" /DescendantFonts [%d 0 R]" % len(objects)
         if font.get("unicode") is not None:
             pairs = b"".join(b"<%04X> <%04X>\n" % (ord(char) + 1, ord(char)) for char in sorted(set(font["unicode"])))

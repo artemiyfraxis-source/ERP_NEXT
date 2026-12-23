@@ -10,7 +10,9 @@ Identity-H fonts of Cyrillic PDFs) and single-byte fonts read as cp1251 (their /
 joined in content-stream order, one output line per baseline. Encrypted or damaged files give ''.
 
 A code without a known character is UNREAD (U+FFFD), never skipped: «25,000» without its «2» would be «5,000». A caller
-takes no number from a text that `has_unread`: it reads the document another way or says that it was not read.
+takes no number from a text that `has_unread`: it reads the document another way or says that it was not read. The text
+of a form XObject (a block drawn by `Do`: a stamp, sometimes the whole table) is not read here: the page gets a line
+FORM in its place, unread as well.
 
 Reading is budgeted (audit F05, 10.10): a 20 MB upload of compressed zeros must not unpack into gigabytes. Each Flate
 stream unpacks to at most STREAM_LIMIT bytes, a document to DOCUMENT_LIMIT in all, at most OBJECT_LIMIT objects and
@@ -33,6 +35,10 @@ _ENCODING_REF = re.compile(rb"/Encoding\s+(\d+)\s+\d+\s+R")
 _DIFFERENCES = re.compile(rb"/Differences\s*\[(.*?)\]", re.S)
 _CP1251 = {code: bytes([code]).decode("cp1251", "replace") for code in range(256)}
 UNREAD = "\ufffd"  # a code without a known character
+FORM = "\ufffc" + UNREAD  # the text of a form XObject, on a line of its own
+FORM_DEPTH = 4  # forms inside forms looked into; deeper — taken as text
+_SHOWS_TEXT = re.compile(rb"(?:[)>\]]|\s)\s*(?:Tj|TJ|['\"])(?![A-Za-z0-9])")
+_DO = re.compile(rb"/([^\s/<>\[\]()]+)\s+Do(?![A-Za-z0-9])")
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
 MAX_TEXT = 200_000
@@ -49,6 +55,11 @@ class PdfLimitExceeded(ValueError):
 def has_unread(text: str) -> bool:
     """The text has codes without a known character: its numbers may miss digits or have others."""
     return UNREAD in text
+
+
+def without_forms(text: str) -> str:
+    """The text without its FORM lines — for a caller that has read the forms themselves (`pdf_layout`)."""
+    return "\n".join(line for line in text.split("\n") if line != FORM)
 
 
 def glyph_character(name: str) -> str:
@@ -117,6 +128,10 @@ def _extract(data: bytes, budget: _Budget) -> str:
             if stream:
                 start = len(lines)
                 _show(stream, names, fonts, lines)
+                drawn = set(_DO.findall(stream))
+                forms = _forms(page, objects) if drawn else {}
+                if any(_form_shows_text(forms.get(name), objects) for name in drawn):
+                    lines.append(f"\n{FORM}\n")
                 size += sum(len(part) for part in lines[start:])
         if size > MAX_TEXT:
             break  # the rest would be cut off anyway
@@ -187,20 +202,20 @@ def _fonts(objects: dict[int, bytes], budget: _Budget) -> dict:
         if re.search(rb"/Subtype\s*/Type0", head):
             fonts[number] = _Font(width, table, bool(named and re.search(rb"UCS2|UTF16", named.group(1))))
         else:
-            fonts[number] = _Font(1, {**_simple_codes(head, objects, bool(cmap_ref), bool(named)), **table})
+            fonts[number] = _Font(1, {**_simple_codes(head, objects, bool(cmap_ref)), **table})
     for body in objects.values():
         fonts["*"].update(_font_names(body, objects))
     return fonts
 
 
-def _simple_codes(head: bytes, objects: dict[int, bytes], mapped: bool, named: bool) -> dict[int, str]:
+def _simple_codes(head: bytes, objects: dict[int, bytes], mapped: bool) -> dict[int, str]:
     """What a single-byte font's codes say without its ToUnicode: cp1251 (1С names no encoding for it). With a ToUnicode
-    — only the ASCII of a named encoding; with neither in an embedded subset — nothing but the space. /Differences say
+    — only the ASCII of its /Encoding (a name, or the base of its /Differences); with neither in an embedded subset — nothing but the space. /Differences say
     the rest by glyph names."""
     ref = _ENCODING_REF.search(head)
     encoding = _head(objects.get(int(ref.group(1)), b"")) if ref else head
     if mapped:
-        codes = {code: _CP1251[code] for code in range(32, 127)} if named else {32: " "}
+        codes = {code: _CP1251[code] for code in range(32, 127)} if b"/Encoding" in head else {32: " "}
     elif _BASE_FONT.search(head) and b"/Encoding" not in head:
         codes = {32: " "}
     else:
@@ -227,6 +242,38 @@ def _font_names(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
         return {}
     table = _head(objects.get(int(font.group(2)), b"")) if font.group(2) else font.group(1)
     return {name: int(ref) for name, ref in _NAMED_REF.findall(table)}
+
+
+def _forms(body: bytes, objects: dict[int, bytes]) -> dict[bytes, int]:
+    """`/X1 7 0 R` entries of the /XObject dictionary of a page's (or a form's) resources that are forms, not pictures."""
+    head = _head(body)
+    resources = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R", head)
+    scope = _head(objects.get(int(resources.group(1)), b"")) if resources else head
+    if b"/Resources" not in head:  # inherited from the page tree: every named XObject of the file
+        scope = b" ".join(_head(item) for item in objects.values() if b"/XObject" in item)
+    found = {}
+    for table in re.finditer(rb"/XObject\s*(<<.*?>>|(\d+)\s+\d+\s+R)", scope, re.S):
+        entries = _head(objects.get(int(table.group(2)), b"")) if table.group(2) else table.group(1)
+        found |= {name: int(ref) for name, ref in _NAMED_REF.findall(entries)}
+    return {name: ref for name, ref in found.items() if re.search(rb"/Subtype\s*/Form\b", _head(objects.get(ref, b"")))}
+
+
+def _form_shows_text(number: int | None, objects: dict[int, bytes], depth: int = 1) -> bool:
+    """Whether a form (or a form in it) shows text: a drawn logo or a frame loses nothing. A form that does not unpack
+    within a budget of its own is taken as text; it never spends the budget of the page."""
+    if number is None:
+        return False
+    if depth > FORM_DEPTH:
+        return True
+    body = objects.get(number, b"")
+    try:
+        stream = _stream(body, _Budget())
+    except (PdfLimitExceeded, zlib.error):
+        return True
+    if _SHOWS_TEXT.search(stream) or (not stream and b"/Filter" in _head(body)):  # or packed in a way not read here
+        return True
+    inner = _forms(body, objects)
+    return any(_form_shows_text(inner.get(name), objects, depth + 1) for name in set(_DO.findall(stream)))
 
 
 def _content_refs(page: bytes) -> list[int]:

@@ -27,8 +27,9 @@ from sqlalchemy import or_, select
 from app.shared.article_maker import split_article_maker
 from app.shared.clock import shop_today
 from app.shared.identity import Actor
-from app.shared.pdf_layout import incomplete_font, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
+from app.shared.invoice_lines import PdfWord
+from app.shared.pdf_layout import incomplete_font, numbers_in_place, pdf_layout
+from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text, without_forms
 from app.workflows.article_key import code_key
 
 from . import items as items_repo
@@ -40,6 +41,8 @@ log = logging.getLogger(__name__)
 
 PDF_LIMIT = 20 * 1024 * 1024
 LAYOUT_PAGES = 10  # a quote is a page or two; a 300-page catalogue is not read to the end
+NAME_ITEM = 12  # characters: an item of the page this long is a name, not a quantity with its unit
+MAX_ITEMS = 3_000  # items of a page looked at one by one; a dense offer page has hundreds
 MAX_PDF_TEXT = 400_000
 Refused = rfq_service.Refused
 
@@ -603,13 +606,26 @@ class UnreadText(Refused):
     """The text layer is there, but a part of its characters is not known."""
 
 
-def _incomplete_fonts(page) -> bool:
+def _fonts(page) -> list:
     resources = page.get("/Resources")
     fonts = resources.get_object().get("/Font") if resources is not None else None
-    return fonts is not None and any(incomplete_font(font.get_object()) for font in fonts.get_object().values())
+    return [font.get_object() for font in fonts.get_object().values()] if fonts is not None else []
 
 
-def _layout_text(content: bytes) -> str:
+def _whole_items(text: str, words: list[PdfWord]) -> str:
+    """The laid out page with one space inside what is one item on it: a line drawn in pieces («… 12000 шт.» and «##»)
+    has a gap of a space between them, but the columns of the laid out text are counted in characters, and it may come
+    out as two cells there. Only names: a short item («2 шт», «1 142,00») may as well be two cells of another row."""
+    if len(words) > MAX_ITEMS:
+        return text
+    for item in sorted({" ".join(word.s.split()) for word in words}):
+        if len(item) >= NAME_ITEM and " " in item and _LETTERS.search(item):
+            loose = " +".join(map(re.escape, item.split(" ")))
+            text = re.sub(rf"(?<!\S){loose}(?!\S)", lambda _, item=item: item, text)
+    return text
+
+
+def _layout_text(content: bytes, words: Sequence[list[PdfWord]] = ()) -> str:
     """The text layer laid out as on the page (pypdf «layout», like `pdftotext -layout`): a table row is one line,
     its columns are runs of spaces. Reads what the small extractor cannot — FPDF's single-byte fonts with a
     /Differences table of glyph names, protected «against editing» with an empty user password, which opens without one
@@ -619,10 +635,14 @@ def _layout_text(content: bytes) -> str:
         if reader.is_encrypted and not reader.decrypt(""):
             return ""  # a real password: nothing to read
         pages = []
-        for page in reader.pages[:LAYOUT_PAGES]:
-            if _incomplete_fonts(page):  # its columns cannot be laid out: the small extractor's text is used
+        for number, page in enumerate(reader.pages[:LAYOUT_PAGES]):
+            fonts = _fonts(page)
+            if any(map(incomplete_font, fonts)):  # its columns cannot be laid out: the small extractor's text is used
                 return ""
-            pages.append(page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or "")
+            for font in fonts:
+                numbers_in_place(font)
+            text = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or ""
+            pages.append(_whole_items(text, words[number]) if number < len(words) else text)
     except Exception:  # a damaged or exotic file: the small extractor's text, if any, is used instead
         log.info("quote PDF: layout text failed", exc_info=True)
         return ""
@@ -641,9 +661,10 @@ def text_layer(content: bytes) -> str:
     except PdfLimitExceeded as error:
         raise Refused("PDF слишком сложный для чтения — вставьте текст КП или введите строки вручную") from error
     layout = pdf_layout(content, LAYOUT_PAGES)
+    plain = without_forms(plain) if layout.complete else plain
     if layout.unmapped or (has_unread(plain) and not layout.complete):
         raise UnreadText("Часть символов файла не читается — нужен разбор по картинке.")
-    text = _layout_text(content)
+    text = _layout_text(content, layout.pages)
     return text if text.strip() else plain
 
 

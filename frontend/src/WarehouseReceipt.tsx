@@ -108,7 +108,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [printing, setPrinting] = useState<ReadonlySet<string>>(() => new Set());
   // the delivery-wide line under «Категория ГРН для всех строк» (owner 10.12): what the scan said about the lines
   const [scanNote, setScanNote] = useState("");
-  const [scanMissing, setScanMissing] = useState("");
   /** One «Принять» at a time: the delivery is created by the first one, every next row joins it (never a second one). */
   const chain = useRef<Promise<void>>(Promise.resolve());
   /** The delivery as the queue sees it NOW: a queued «Принять» reads it when it runs, not from the render it was clicked
@@ -492,7 +491,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setLines(linesRef.current);
     setScanFile(result.scan_file);
     setScanNote(result.note || `Распознано строк: ${next.added}`);
-    setScanMissing(result.missing ?? "");
     next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
   }
 
@@ -955,7 +953,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setScanEdo(false);
     setExpected(null);
     setScanNote("");
-    setScanMissing("");
     setNote("");
     setError("");
     setPlaceRow(null);
@@ -967,8 +964,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   function control(row: number, key: LineKey, line: ReceiptLine, state: RowState) {
     const label = LABEL_OF[key];
     const muted = line.auto.includes(key) || line.model.includes(key);
-    const check = key === "quantity" && state.kind === "problem" && Boolean(state.problem.check);
-    const bad = !check && cellBad(state, key);
+    const bad = cellBad(state, key);
     const common = {
       "data-cell": `${row}:${key}`,
       "aria-label": `${label}, строка ${row + 1}`,
@@ -978,7 +974,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       "aria-invalid": bad ? true : undefined,
       // the lot may already be on stock (the answer did not arrive): the row goes again exactly as it went
       disabled: rowLocked(line) || undefined,
-      className: [bad ? "rg-bad" : "", check ? "wr-check" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
+      className: [bad ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
       onKeyDown: (event: KeyboardEvent) => onKeyDown(event, row, key),
       onPaste: (event: ClipboardEvent) => onPaste(event, row, key),
     };
@@ -1018,7 +1014,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return <input
       {...common}
       inputMode={key === "quantity" ? "decimal" : undefined}
-      placeholder={check && line.read_quantity ? `${line.read_quantity}?` : isBlankLine(line) ? undefined : key === "purpose" ? header.purpose.trim() || DEFAULT_PURPOSE : undefined}
+      placeholder={isBlankLine(line) ? undefined : key === "purpose" ? header.purpose.trim() || DEFAULT_PURPOSE : undefined}
       value={value}
       onChange={(event) => set(event.target.value)}
     />;
@@ -1111,12 +1107,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     let head: ReactNode = null;
     if (state.kind === "problem" && state.header) {
       head = <span className="wr-status-wait">{state.problem.text.startsWith("Приложите") ? "ждёт скан УПД" : "ждёт № УПД"}</span>;
-    } else if (state.kind === "problem" && state.problem.check) {
-      head = <>
-        <span className="wr-status-warn">{state.problem.text}</span>
-        {line.read_quantity && <button type="button" className="secondary small" disabled={rowLocked(line)} aria-label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
-          onClick={() => setCell(row, "quantity", line.read_quantity ?? "")}>Верно: {line.read_quantity} {line.unit}</button>}
-      </>;
     } else if (state.kind === "problem") {
       head = <>
         <span className="wr-status-bad">{state.problem.text}</span>
@@ -1299,7 +1289,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               <button type="button" className="primary small" disabled={busy || inFlight.size > 0} onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
             </p>
           )}
-          {scanMissing && <p className="warning-inline wr-expected" role="status">{scanMissing}</p>}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
@@ -1326,7 +1315,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                     const state = states[row];
                     const done = line.accepted;
                     return <Fragment key={row}>
-                      <tr className={[state.kind === "problem" && !state.header && !state.problem.check ? "rg-row-bad" : "", done ? "wr-done" : ""].filter(Boolean).join(" ") || undefined}
+                      <tr className={[state.kind === "problem" && !state.header ? "rg-row-bad" : "", done ? "wr-done" : ""].filter(Boolean).join(" ") || undefined}
                         title={lineTitle(line)}>
                         <td className="rg-no wr-stick wr-stick-no">{row + 1}</td>
                         {shownKeys.map((key) => <td key={key} className={`wr-col-${key}${key === "article" ? " wr-stick wr-stick-article" : ""}`}>

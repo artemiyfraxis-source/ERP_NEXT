@@ -1,12 +1,16 @@
 """Слова PDF с координатами (как pdf.js в Roller_Buyer) и полный разбор счёта: шапка, деньги, позиции, замечания."""
 
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+from app.modules.procurement.document_items import parse_document_text
+from app.modules.purchasing.quote_import import read_header, read_rows, text_layer
+from app.shared.invoice_header import parse_invoice_text
 from app.shared.invoice_reading import MAX_BYTES, NO_LINES, NO_SELLER, NO_TOTAL, read_invoice
 from app.shared.pdf_layout import pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 from tests.pdf_samples import _pdf, _stream, composite_fonts_pdf, flate_bomb_pdf, identity_pdf
 
 _CODES = [code for code in range(32, 256) if code != 0x98]
@@ -184,6 +188,35 @@ def test_a_composite_font_and_a_simple_one_are_read_with_their_widths():
         assert word.w == pytest.approx(ruler.get_string_width(word.s), abs=0.1), word.s
     simple = pdf_layout(cells_pdf([(40, 700, "Счёт № 5")]))
     assert (simple.text, simple.unread) == ("Счёт № 5\n", ())
+
+
+@pytest.mark.parametrize("width", [1000, 700, 500])
+def test_a_width_kept_as_an_object_of_its_own_counts_like_one_written_in_place(width):
+    """Every glyph is drawn by itself: with a made-up width each gap between them would become a space."""
+    shows = [("F1", 20 + round(at * width / 100), 700 - 20 * row, [char])
+             for row, line in enumerate(INVOICE) for at, char in enumerate(line)]
+    fonts = {"F1": {"unicode": "".join(INVOICE), "width": width}}
+    plain, apart = (composite_fonts_pdf({"F1": fonts["F1"] | {"apart": way}}, shows) for way in (False, True))
+    assert read_invoice(apart) == read_invoice(plain) and pdf_layout(apart) == pdf_layout(plain)
+    assert pdf_layout(apart).text == " ".join(INVOICE) + "\n" and read_invoice(apart).header.number == "45"
+    assert text_layer(apart) == text_layer(plain)
+
+
+def test_a_simple_fonts_numbers_kept_as_objects_count_too():
+    cells = [(20 + 5 * at, 700, char) for at, char in enumerate("Итого1142,00")]
+    content = cells_pdf(cells, wrap=False)
+    apart = content.replace(b"/FirstChar 32 ", b"/FirstChar 7 0 R ").replace(b"\ntrailer", b"\n7 0 obj\n32\nendobj\ntrailer")
+    assert apart != content and words(apart) == words(content) == [("Итого1142,00", 20, 700, 60)]
+
+
+def test_blank_lines_and_trailing_spaces_change_nothing_in_the_reading():
+    text = pdf_text(cells_pdf(INVOICE_CELLS))
+    loose = "\n \n" + "".join(f"{line}   \n\n  \n" for line in text.split("\n"))
+    assert parse_invoice_text(loose) == parse_invoice_text(text) and parse_invoice_text(text).number == "12"
+    for kind in ("invoice", "kp"):
+        assert parse_document_text(loose, kind) == parse_document_text(text, kind)
+    assert read_rows(loose) == read_rows(text)
+    assert read_header(loose, date(2026, 10, 21)) == read_header(text, date(2026, 10, 21))
 
 
 def test_a_page_whose_text_was_not_decoded_is_named_not_returned_empty(monkeypatch, caplog):

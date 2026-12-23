@@ -88,6 +88,9 @@ def simple_font_pdf(font: bytes, shown: bytes, cmap: bytes | None = None) -> byt
     (b"/Subtype /TrueType /BaseFont /Arial /ToUnicode 6 0 R", b"<31> <0031>\n<35> <0038>\n<37> <0037>", "18 7"),
     # …with a named encoding it is.
     (b"/Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 6 0 R", b"<31> <0031>", "15 7"),
+    # …and so is the base of an encoding with /Differences: only the letters are named there, the digits are its own.
+    (b"/Subtype /TrueType /BaseFont /Arial /ToUnicode 6 0 R /Encoding << /BaseEncoding /WinAnsiEncoding "
+     b"/Differences [192 /afii10017] >>", b"<C0> <0410>", "15 7"),
     # Glyph names: known ones — whatever code they stand at, private ones — unread.
     (b"/Subtype /TrueType /BaseFont /Arial /Encoding << /Differences [49 /two 53 /uni0036 55 /afii10017] >>", None, "26 А"),
     (b"/Subtype /TrueType /BaseFont /Arial /Encoding << /Differences [53 /g48] >>", None, None),
@@ -137,7 +140,7 @@ def test_the_model_gets_the_pages_of_such_a_upd_not_its_text(monkeypatch):
 
 def test_a_row_with_an_unread_part_has_no_quantity():
     [row] = parse_upd_lines(f"1 Контакт {UNREAD}HF-001T 796 шт 25,000")
-    assert row.quantity is None and row.invoice_quantity is None and row.check == "проверьте количество по документу"
+    assert row.quantity is None and row.invoice_quantity is None
 
 
 # --- invoices, suppliers' documents, КП -----------------------------------------------------------------------------
@@ -170,6 +173,23 @@ def test_a_suppliers_document_with_unread_codes_shows_no_number_of_theirs(monkey
         assert found.hint and found.remark.endswith("— сверьте с файлом")
 
 
+def test_no_total_is_taken_from_the_number_behind_a_gap():
+    known = {"unicode": "Счетнаогплу№т.ч.вИНДСО: 0123456789,.%КПрежя"}
+    lost = {**known, "unicode": ""}
+    rows = [("F1", 700, "Счет № 451 от 01.10.2026", ""), ("F1", 680, "Итого:", "1 220,00"), ("F1", 660, "в т.ч. НДС:", "220,00"),
+            ("F1", 640, "№ 9", "")]
+    shows = [show for font, y, label, amount in rows for show in (
+        (font, 40, y, [label]), *([("F2", 300, y, [amount]), ("F1", 400, y, ["10"])] if amount else []))]
+    content = composite_fonts_pdf({"F1": known, "F2": lost}, shows)
+    layout = pdf_layout.pdf_layout(content)
+    assert layout.lines == f"Счет № 451 от 01.10.2026\nИтого: {UNREAD} 10\nв т.ч. НДС: {UNREAD} 10\n№ 9"
+    assert layout.text == layout.lines.replace("\n", " ") + "\n" and layout.unread == (1,)
+    for kind in ("invoice", "kp"):
+        found = read_supplier_document("счёт.pdf", content, kind)
+        assert (found.number, found.date) == ("451", "01.10.2026")
+        assert (found.totals.sum, found.totals.vat, found.totals.sum_with_vat) == (None, None, None) and found.remark
+
+
 def test_a_quote_with_unread_codes_is_not_read_by_its_text(monkeypatch):
     assert "250" in qi.text_layer(document(INVOICE))
     for prepare in (lambda: None, lambda: broken_layout(monkeypatch)):
@@ -198,3 +218,59 @@ def test_a_number_beside_an_unread_string_is_left_out_whatever_its_place_and_ord
     for order in (shows, shows[::-1]):
         layout = pdf_layout.pdf_layout(composite_fonts_pdf({"F1": known, "F2": lost}, order))
         assert sorted(word.s for word in layout.pages[0]) == ["77", "Цена"] and layout.unread == (1,)
+
+
+# --- text inside a form XObject (a block drawn by `Do`) --------------------------------------------------------------
+
+
+def with_form(content: bytes, form: bytes, resources: bytes = b"") -> bytes:
+    """`document(…)` whose page also draws the form `form`; the page's own text stays."""
+    numbers = content.count(b" 0 obj\n")
+    parts = [b"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842]" + resources + b" /Length %d >>\nstream\n" % len(form)
+             + form + b"\nendstream", _stream(b"/Fm Do")]
+    objects = b"".join(b"%d 0 obj\n" % (numbers + n) + part + b"\nendobj\n" for n, part in enumerate(parts, start=1))
+    content = content.replace(b"/Contents 4 0 R", b"/Contents [4 0 R %d 0 R]" % (numbers + 2))
+    content = content.replace(b"/Resources <<", b"/Resources << /XObject << /Fm %d 0 R >>" % (numbers + 1), 1)
+    return content.replace(b"trailer\n", objects + b"trailer\n")
+
+
+LOGO = b"q 10 0 0 10 40 40 cm 0 0 m 1 1 l S Q"
+FONT = b" /Resources << /Font << /F9 << /Type /Font /Subtype /TrueType /BaseFont /Arial >> >> >>"
+ROW = b"BT /F9 10 Tf 40 500 Td (3 XHP-4 300,000) Tj ET"
+
+
+def test_the_text_of_a_form_is_a_gap_of_the_text_and_a_drawing_is_none():
+    whole = pdf_text(document(UPD))
+    assert pdf_text(with_form(document(UPD), LOGO)) == whole
+    text = pdf_text(with_form(document(UPD), ROW, FONT))
+    assert has_unread(text) and text.replace("\ufffc" + UNREAD, "").strip() == whole
+    # A form in a form, and one packed in a way the small reader does not unpack.
+    inner = with_form(document(UPD), b"/Fm Do", b" /Resources << /XObject << /Fm 8 0 R >> >>")
+    assert has_unread(pdf_text(inner)), "a form drawing itself without end is not looked into for ever"
+    assert has_unread(pdf_text(with_form(document(UPD), b"~", b" /Filter /LZWDecode")))
+
+
+def test_a_upd_with_text_in_a_form_is_read_as_a_scan(monkeypatch):
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: "\n".join(UPD))
+    assert read_scan(with_form(document(UPD), LOGO), "application/pdf", None).engine == "текст PDF"
+    assert read_scan(with_form(document(UPD), ROW, FONT), "application/pdf", None).engine == "tesseract"
+    assert doc_reader.text_layer(with_form(document(UPD), LOGO)) and not doc_reader.text_layer(with_form(document(UPD), ROW, FONT))
+
+
+def test_an_invoice_with_text_in_a_form_loses_nothing_the_layout_reader_reads_forms():
+    """A stamp or an electronic signature is often a form: the invoice is read as before, without a remark."""
+    plain, stamped = document(INVOICE), with_form(document(INVOICE), b"BT /F9 8 Tf 40 60 Td (signed 7F3A) Tj ET", FONT)
+    before, after = recognise_invoice_file(plain), recognise_invoice_file(stamped)
+    assert (after.info, after.hint, after.reading.header, after.reading.lines) == (
+        before.info, before.hint, before.reading.header, before.reading.lines)
+    assert after.reading.issues == before.reading.issues and "signed 7F3A" in after.reading.text
+    first, second = (read_supplier_document("счёт.pdf", content) for content in (plain, stamped))
+    assert (second.items, second.number, second.totals, second.remark) == (first.items, first.number, first.totals, "")
+    assert "250" in qi.text_layer(stamped)
+
+
+def test_a_form_the_layout_reader_did_not_reach_is_said(monkeypatch):
+    broken_layout(monkeypatch)
+    stamped = with_form(document(INVOICE), ROW, FONT)
+    assert recognise_invoice_file(stamped).reading.issues[-1] == invoice_reading.UNREAD_CODES
+    assert read_supplier_document("счёт.pdf", stamped).remark == "Часть символов файла не прочитана — сверьте с файлом"

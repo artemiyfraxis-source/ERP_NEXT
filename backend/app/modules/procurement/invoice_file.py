@@ -18,7 +18,7 @@ from datetime import date
 
 from app.shared.invoice_header import parse_invoice_title
 from app.shared.invoice_reading import InvoiceReading, read_invoice
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, without_forms
 
 # SUPPLYMAP sets no limit (Drive takes anything); ERP keeps the file in the database — 20 MB, as УПД.
 INVOICE_FILE_LIMIT = 20 * 1024 * 1024
@@ -151,7 +151,7 @@ def recognise_invoice_file(content: bytes) -> InvoiceRecognition:
         text = pdf_text(content)
     except PdfLimitExceeded:
         return InvoiceRecognition(InvoiceInfo(), TOO_HEAVY_HINT)
-    info = parse_invoice_text(text)
+    info = parse_invoice_text(without_forms(text))
     # Roller_Buyer's title reader (26.10) when it finds both: «Счет-оферта 696419Z от 31.10.2025», «СЧЕТ - ДОГОВОР № …».
     number, day = parse_invoice_title(re.sub(r"\s+", " ", normalize_invoice_text(text)))
     if number and day:

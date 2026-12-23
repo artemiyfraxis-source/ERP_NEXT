@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 from app.modules.purchasing import quote_import as qi
 from app.modules.purchasing.infrastructure import ItemAliasRow
-from tests.pdf_samples import composite_fonts_pdf, identity_pdf
+from app.shared.pdf_layout import pdf_layout
+from tests.pdf_samples import composite_fonts_pdf, fpdf_pages_pdf, identity_pdf
 from tests.purchasing.test_rfq_api import BASE, _rfq, _supplier, rfq_api  # noqa: F401 — the fixture
 
 LINE = uuid4()
@@ -134,6 +135,19 @@ def test_a_pdf_protected_with_an_empty_password_is_read_laid_out():
     assert pdf_text(content) == ""
     [read] = qi.read_text_lines(qi.text_of_pdf(content))[0]
     assert (read.source_article, read.qty, read.price) == ("0029110063", 25, Decimal("111.55"))
+
+
+def test_a_name_drawn_in_pieces_stays_one_cell_and_the_next_column_stays_another():
+    name = "Электроэлемент 0430300002@MOLEX упаковка 12000 шт."
+    end = 20 + 97.9  # mm: where the name ends at 9 pt
+    row = [(20, 30, name), (end + 1, 30, "##"), (135, 30, "2 рд"), (150, 30, "1"), (160, 30, "30 064,20"), (185, 30, "30 064,20")]
+    content = fpdf_pages_pdf([[*row, (20, 40, "2"), (40, 40, "шт")]])
+    layout = pdf_layout(content)
+    assert f"{name} ##" in [word.s for word in layout.pages[0]], "one item on the page"
+    assert not qi._whole_items("2          шт\n", layout.pages[0]).startswith("2 шт"), "short items are left as they are"
+    assert qi._whole_items(f"{name}      ##     2 рд", layout.pages[0]) == f"{name} ##     2 рд"
+    [read] = qi.read_text_lines(qi.text_of_pdf(content))[0]
+    assert (read.source_name, read.qty, read.price, read.lead_days) == (f"{name} ##", 1, Decimal("30064.20"), 3)
 
 
 def test_a_font_without_its_widths_leaves_the_pdf_to_the_small_extractor():

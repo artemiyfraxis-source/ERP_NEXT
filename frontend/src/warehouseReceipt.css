@@ -77,8 +77,6 @@
 
 .wr-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 12px; line-height: 1.35; padding: 4px 0; }
 .wr-status .rg-link { padding: 0; }
-.wr-window .wr-table input.wr-check { background: var(--bg-orange-4); box-shadow: inset 0 0 0 1px var(--tone-warn); }
-.wr-window .wr-table input.wr-check::placeholder { color: var(--tone-warn); opacity: 1; }
 .wr-status-ok, .wr-accepted { color: var(--tone-ok); font-weight: 600; }
 .wr-accepted { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums slashed-zero; }
 .wr-status-bad { color: var(--tone-danger); }

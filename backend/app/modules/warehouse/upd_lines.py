@@ -129,12 +129,6 @@ class UpdLine:
     short_name: str = ""
     item_type: str = ""
     manufacturer: str = ""
-    check: str = ""  # what the storekeeper checks on this row before accepting it (`CHECK_QUANTITY`)
-
-
-# Quantity × price is not the row's sum (one of the three was misread), or a part of the row was not read at all: the
-# number is shown to the storekeeper, never put into the quantity by itself.
-CHECK_QUANTITY = "проверьте количество по документу"
 
 
 def number_text(value: Decimal | None) -> str:
@@ -342,11 +336,10 @@ def parse_upd_lines(text: str) -> list[UpdLine]:
             index += 1
             if _LETTER.search(line):
                 parts.append(_wrapped_part(line))
-        line = item_line(
+        found.append(item_line(
             _glue(parts), quantity, _unit(row["unit"], row.groupdict().get("okei")), supplier_code=row["code"] or "",
             number=row["no"],
-        )
-        found.append(line if quantity is not None else replace(line, check=CHECK_QUANTITY))
+        ))
     return found
 
 
@@ -385,14 +378,6 @@ def line_from_item(name: str, code: str, unit_word: str, okei: str, quantity: De
     line = item_line(name, quantity, _unit(unit_word, okei), supplier_code=code, **model)
     article = line.article or (code[:64] if _is_code(code) else "")
     return replace(line, article=article, source="файл ЭДО")
-
-
-def expected_rows(lines: list[UpdLine]) -> int | None:
-    """How many rows the document has by its «№ п/п», when more than were read; None — all of them, or the numbers do
-    not say (a misread number far from the count is no evidence)."""
-    numbers = [int(line.number) for line in lines if line.number.isdigit()]
-    last = max(numbers, default=0)
-    return last if len(lines) < last <= len(lines) + max(3, len(lines) // 2) else None
 
 
 def quantity_of(text: str | None) -> Decimal | None:
@@ -441,5 +426,5 @@ def line_answer(line: UpdLine) -> dict:
         "quantity": number_text(line.quantity), "unit": line.unit,
         "invoice_quantity": number_text(line.invoice_quantity), "invoice_unit": line.invoice_unit,
         "packs": number_text(line.packs), "pack": line.pack, "pack_kind": line.pack_kind,
-        "supplier_code": line.supplier_code, "source": line.source, "number": line.number, "check": line.check,
+        "supplier_code": line.supplier_code, "source": line.source, "number": line.number,
     }

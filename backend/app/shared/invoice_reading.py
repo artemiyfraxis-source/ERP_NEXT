@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from .invoice_header import InvoiceHeader, parse_invoice_text
 from .invoice_lines import InvoiceLine, parse_invoice_lines
 from .pdf_layout import PdfLayout, pdf_layout
-from .pdf_text import PdfLimitExceeded, has_unread, pdf_text
+from .pdf_text import UNREAD, PdfLimitExceeded, has_unread, pdf_text, without_forms
 
 # Bumped when the reading learns something (RB kaiten.ts PARSER_VERSION was 3 when it was ported).
 PARSER_VERSION = "rb3"
@@ -74,6 +74,12 @@ def reading_issues(header: InvoiceHeader, lines: tuple[InvoiceLine, ...] | list[
     return tuple(issues)
 
 
+def beside_layout(layout: PdfLayout, plain: str) -> str:
+    """The plain text next to the layout reader's: when that one has read the whole file, forms included, a form is no
+    gap of the plain text."""
+    return without_forms(plain) if layout.complete else plain
+
+
 def unread_issue(layout: PdfLayout, plain: str) -> tuple[str, ...]:
     """The remark on text that was not read: the pages the layout reader names, or codes without a known character in
     the plain text (`plain`) of a file the layout reader did not read whole (it looks at the first pages, or failed)."""
@@ -95,10 +101,11 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     if plain is None:
         plain = pdf_text(content)
     layout = pdf_layout(content)
+    plain = beside_layout(layout, plain)
     text, pages, unread, unmapped = layout.text, layout.pages, unread_issue(layout, plain), untrusted(layout, plain)
     if not unmapped and len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
         text, pages, unread = plain, [], ()  # the other reader has read every code of it
-    if len(text.strip()) < SCAN_TEXT:
+    if len(text.replace(UNREAD, "").strip()) < SCAN_TEXT:
         return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()) + unread,
                               unmapped=unmapped)
     header = parse_invoice_text(text)
