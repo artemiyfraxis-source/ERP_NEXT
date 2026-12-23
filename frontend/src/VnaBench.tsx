@@ -969,7 +969,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const setTarget = (next: VnaBenchTarget | null) => { targetNow.current = next; showTarget(next); };
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // Прочитанный план, экран которого на ВАЦ ещё не отправлен: прибор был занят.
-  const [planned, setPlanned] = useState<{ target: VnaBenchTarget } | null>(null);
+  const [planned, setPlanned] = useState<{ target: VnaBenchTarget; request: number } | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
   // Набор убрали со схемы, а его сеанс открыт: окно снова ждёт изделие, сеанс и калибровка на месте.
@@ -1034,7 +1034,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   function restoreLinks() {
     const lost = session?.failure?.target;
     if (!lost || !target) return;
-    ownLinks.current.delete(benchTargetKey(lost));
+    ownLinks.current.delete(benchTargetKey(lost)); setChainNotice("");
     void show(withLinks(target, lost));
   }
   // Только последний запрос плана: ответ на устаревший (сменили оснастку, объект, сеанс) отбрасывается.
@@ -1052,6 +1052,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Занятость — на момент ответа плана, а не его вопроса: пока он считался, прибор могли занять или отпустить.
   const occupied = useRef(busy);
   occupied.current = busy;
+  const shownSession = useRef(session);
+  shownSession.current = session;
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
   async function loadPlan(asked: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
     const newest = after ?? latest.current ?? state, live = newest.session?.status === "open" ? newest.session : session;
@@ -1101,10 +1103,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы. Сервер узнаёт из
       // этого и что теперь на кабелях (прежнее изделие с них снято), поэтому запрос уходит и с отказом плана; прибор занят — когда
       // освободится. По одному на прочитанный план: ответ план не перечитывает (#1626).
-      const later = () => { if (request === planRequest.current) setPlanned({ target: next }); };
+      const later = () => { if (request === planRequest.current) setPlanned({ target: next, request }); };
       // Версия — нынешняя: пока план считался, сеанс ушёл вперёд, и по прежней сервер ответил бы 409.
       const now = [after, latest.current].map((one) => one?.session).filter((one) => one?.id === sid).sort((a, b) => b!.version - a!.version)[0] ?? live;
-      if (ready && canEdit && !occupied.current && now && now.owned !== false && !unlikeLost(next, now)) void sendPreview(now, next).then((sent) => { if (!sent) later(); });
+      if (ready && canEdit && !occupied.current && now && now.owned !== false && !unlikeLost(next, now)
+        // Потеря, которой экран ещё не показал: сначала на схему встают её переходы — решит отложенный экран.
+        && (!now.failure?.target || shownSession.current?.version === now.version)) void sendPreview(now, next).then((sent) => { if (!sent) later(); });
       else later();
       return result;
     } catch (reason) {
@@ -1160,15 +1164,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     else await loadPlan(next);
   }
 
-  // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
-  useEffect(() => {
-    if (!planned || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false || unlikeLost(planned.target, session) || planOld) return;   // стенд сменился — экран уйдёт с новым планом
-    setPlanned(null);
-    void sendPreview(session, planned.target);
-  }, [planned, planSession, ready, canEdit, busy, session]);
   // Новый сеанс — новые замеры: форма и причина повторного замера остались в прежнем.
   const reasonSession = useRef(sessionId);
   useEffect(() => { if (reasonSession.current !== sessionId) { reasonSession.current = sessionId; setRemeasureAsked(false); setRemeasureReason(""); } }, [sessionId]);
+  // Сеанс сменился (открыт заново на нужной сетке) — план пересчитывается по новой калибровке.
   // Паре сервер переходы не подбирает: после смены сеанса она меряется через то, что стоит сейчас.
   useEffect(() => {
     if (!target) return;
@@ -1186,6 +1185,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!lost || !target || target.kind !== "instrument" && linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
     void show(withLinks(target, lost));
   }, [lostStep]);
+  // Отложенный экран выбранного — прибор был занят. После `lostStep`: он мог только что начать план заново, с переходами потерянного.
+  useEffect(() => {
+    if (!planned || planned.request !== planRequest.current || !session || planSession !== session.id || !ready || !canEdit || busy || session.owned === false || unlikeLost(planned.target, session) || planOld) return;   // стенд сменился — экран уйдёт с новым планом
+    setPlanned(null);
+    void sendPreview(session, planned.target);
+  }, [planned, planSession, ready, canEdit, busy, session]);
   // Поставленное до потери о портах уже ничего не говорит: шаг мог идти через другие переходы — их назвал он сам.
   useEffect(() => ownLinks.current.clear(), [lostStep]);
   const instrumentSelected = target?.kind === "instrument";
@@ -1351,7 +1356,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const next = { ...target };
     delete next.chain_confirmed;
     if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
-    ownLinks.current.set(benchTargetKey(next), next);
+    ownLinks.current.set(benchTargetKey(next), next); setChainNotice("");
     void show(next);
   }
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
@@ -1365,6 +1370,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Набор отсканировали в открытом сеансе изделий — чаще всего случайно: главное тогда убрать его, а не закрыть сеанс.
   const kitOver = kitMode && Boolean(session) && !kitSession;
   const fixturesInUse = kitDefaultFixtures(kitView, kitFixtures);
+  /** Отметку на странице стенд не подтвердил: сторону снова говорит он, снимает — оператор. Прав оператор — стенд правят на схеме, а
+   *  она открыта без набора. */
+  const kitTurned = (text: string) => { setKitReversed([null, null]); setChainNotice(`${text}. Если на кабеле оснастка стоит не так, как на стенде, — нажмите «Убрать набор» и разверните её на схеме`); };
   // Сторона оснастки: как отметил оператор, иначе как она стоит на стенде; никто не сказал — в запросе её нет.
   const kitSides = fixturesInUse.map((id, slot) => id ? kitReversed[slot] ?? standSide(state, slot + 1, id) : null) as KitReversed;
   const suggestedGhz = plan && !plan.refusal ? plan.band_mhz[1] / 1000 : null;
@@ -1374,7 +1382,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const chainPending = target?.kind === "adhoc" && (target.chain1 != null || target.chain2 != null) && !plan?.chain?.manual;
   const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null,
     checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null, clear: () => void pick(null),
-    turned: (text, after) => { if (kitMode) { setKitReversed([null, null]); setChainNotice(text); } else void reread(text, after, true); },
+    turned: (text, after) => { if (kitMode) kitTurned(text); else void reread(text, after, true); },
     // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
     planning: Boolean(sessionId && target && !kitMode && !plan && !planError && !error) };
   // Потеряно одно, на схеме другое: «Повторить» не главная — главное снова то, что делают с выбранным.
@@ -1407,8 +1415,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         try { return await vnaBenchApi.kitCapture(session.id, session.version, capture); }
         catch (reason) { turned = sideDiffers(reason); if (!turned) throw reason; return vnaBenchApi.state(); }
       });
-      // Отметку на странице стенд не подтвердил: сторону снова говорит он, снимает — оператор.
-      if (turned) { setKitReversed([null, null]); setChainNotice(turned); return; }
+      if (turned) { kitTurned(turned); return; }
       if (action.pieceId && action.pieceId === kitSelected) setKitSelected(null);
       return;
     }

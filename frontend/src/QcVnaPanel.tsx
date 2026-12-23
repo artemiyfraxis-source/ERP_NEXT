@@ -4,7 +4,7 @@ import { formatMoment, formatNumber } from "./format";
 import { connectionPrompt } from "./VnaBench";
 import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
-import { REFUSAL_FALLBACK, chainChanged, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { REFUSAL_FALLBACK, chainChanged, refusalText, standRefused, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { useConfirm } from "./useConfirm";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
@@ -110,8 +110,8 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       setError((detail && typeof detail.code === "string"
         ? refusalText({ code: detail.code, message: typeof detail.message === "string" ? detail.message : "" })
         : failureText(reason, "")) || REFUSAL_FALLBACK);
-      // Цепочка плана изменилась: замер не начат, план читается заново — повторяет оператор.
-      if (chainChanged(reason)) setPlanTick((value) => value + 1);
+      // Цепочка плана изменилась или на стенде собрано другое: замер не начат, план читается заново — повторяет оператор.
+      if (chainChanged(reason) || standRefused(reason)) setPlanTick((value) => value + 1);
       setTick((value) => value + 1);
     } finally {
       setBusy("");

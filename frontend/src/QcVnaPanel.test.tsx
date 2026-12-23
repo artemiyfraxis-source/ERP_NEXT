@@ -76,7 +76,8 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
 });
 
 it.each([["chain_changed", "Состав переходов изменился после показа плана: порт 1: СИ.050 → СИ.055", ""],
-  ["stand_side_differs", "Переход СИ.055 на стенде стоит стороной 2 к порту 1, а на странице — стороной 1", ": обновите страницу"]])("%s since the plan: the server's sentence, a new plan, and no repeat by itself (VNA-T4c)", async (code, text, tail) => {
+  ["stand_side_differs", "Переход СИ.055 на стенде стоит стороной 2 к порту 1, а на странице — стороной 1", ": обновите страницу"],
+  ["not_mating", "СИ.055 на стенде стоит стороной 2 (SMA розетка) к порту 1 — разверните переход и отметьте это на стенде", ""]])("%s since the plan: the server's sentence, a new plan, and no repeat by itself (VNA-T4c)", async (code, text, tail) => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([]));
   const planned = vi.mocked(vnaBenchApi.plan).mockResolvedValueOnce({ ...plan, chain_token: "old" }).mockResolvedValue({ ...plan, chain_token: "new" });
   const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(new ApiError(text, 409, { code, message: text + tail })).mockResolvedValue(bench([done()]));

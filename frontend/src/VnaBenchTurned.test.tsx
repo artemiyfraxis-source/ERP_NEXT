@@ -36,6 +36,8 @@ function bench(port: 1 | 2, extra: Partial<VnaBenchSession> = {}) {
       resource_limit: 500, control_due: null, problem: null, ...view(), ...now.link }] })) },
   }) as unknown as VnaBenchState;
   const named = (target: VnaBenchTarget) => target.kind === "instrument" ? fixtureChain(target[key])[0]?.reversed ?? null : null;
+  /** Отказ плана сервер раскладывает по причинам и называет переход и порт каждой. */
+  const explained = (one: { code: string; message: string }) => ({ ...one, problems: [{ code: one.code, port, instrument_id: "a7", text: one.message }] });
   const token = () => `[a7:${now.reversed}].слова`;
   const differs = (target: VnaBenchTarget | null, mark?: string | null) => {
     const page = target ? named(target) : null, planned = mark ? mark.startsWith("[a7:true]") : null;
@@ -45,9 +47,10 @@ function bench(port: 1 | 2, extra: Partial<VnaBenchSession> = {}) {
   const check = (target: VnaBenchTarget | null, mark?: string | null) => { const text = differs(target, mark); if (text) throw new ApiError(text, 409, refusal(text)); };
   const plan = async (_id: string, target: VnaBenchTarget): Promise<VnaBenchPlan> => {
     const wrong = target.kind === "instrument" ? differs(target) : "";
-    const chain = target.kind !== "instrument" || named(target) !== null || fixtureChain(target[key]).length ? [{ end, instrument_id: "a7", number: "СИ.077", name: "Переход", text: FACES, characterized: !wrong, ...view(), reversed: now.reversed ?? false }] : [];
+    const chain = target.kind !== "instrument" || named(target) !== null || fixtureChain(target[key]).length ? [{ end, instrument_id: "a7", number: "СИ.077", name: "", characterized: !wrong,
+      text: target.kind === "assembly" ? "a7.s2p" : FACES, reversed: now.reversed ?? false, side_to_port: side(port, now.reversed ?? false), turnable: true }] : [];   // план сторону говорит всегда, стенд — только названную
     return { screen_name: "Экран", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [], norm_vswr: 1.35, norm_source: "ЭТК", uncertainty: 0.01, connection_hint: "",
-      refusal: wrong ? refusal(wrong) : null, chain_token: wrong ? null : token(), adapters: chain, adapter_choices: { port1: [], port2: [] },
+      refusal: wrong ? explained(refusal(wrong)) : null, chain_token: wrong ? null : token(), adapters: chain, adapter_choices: { port1: [], port2: [] },
       ...(target.kind === "instrument" && !target.pair_with && target.left === undefined && target.right === undefined ? { fixture_suggestion: { left: [], right: [], choices: { left: [], right: [] }, [key]: [{ instrument_id: "a7", reversed: now.reversed }] } } : {}),
       ...now.plan } as unknown as VnaBenchPlan;
   };
@@ -58,8 +61,11 @@ function bench(port: 1 | 2, extra: Partial<VnaBenchSession> = {}) {
     measure: vi.spyOn(vnaBenchApi, "measure").mockImplementation(async (_id, _version, target, shown) => { check(target, shown?.chain_token); return state(); }),
     retry: vi.spyOn(vnaBenchApi, "retry").mockImplementation(async (_id, _version, chosen) => { check(chosen?.target ?? null, chosen?.chain_token); return state(); }),
   };
-  const turned = (reversed = !now.reversed) => { now.reversed = reversed; now.version += 1; };
-  return { now, spies, turned, state, key };
+  const turned = (reversed = !now.reversed) => { now.reversed = reversed; now.version += 1;
+    // Запись стенда закрывает потерянный шаг (`repository.leave`): сеанс снова готов, повторять нечего.
+    now.session = { ...now.session, state: "ready", can_retry: false, failure: null };
+  };
+  return { now, spies, turned, state, key, explained };
 }
 beforeEach(() => {
   vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
@@ -156,32 +162,92 @@ it("/preview refuses again on the same stand: the reason is said, the plan is no
 const lost = (target: VnaBenchTarget, chain_token: string | null = null): Partial<VnaBenchSession> => ({ state: "recovery_required", can_retry: true,
   failure: { text: "Замер не выполнен. Нажмите «Повторить».", detail: null, go_on: true, name: "изделие А", target, through: "через СИ.077", chain_token } as unknown as VnaBenchSession["failure"] });
 
-it.each([1, 2] as const)("/retry of a КБ refused for the side (port %s): the plan is read again, nothing is repeated by itself, the next press goes with the new plan", async (port) => {
-  const { spies, turned } = bench(port, lost(kb));
+/** Потерянное изделие, каким его называет сервер: у СИ — со стороной перехода, у КБ переходы говорит только отметка цепочки. */
+const lostThrough = (target: VnaBenchTarget, port: 1 | 2, reversed: boolean) => lost(target.kind === "instrument"
+  ? { ...target, left: null, right: null, [port === 1 ? "left" : "right"]: [{ instrument_id: "a7", reversed }] } as VnaBenchTarget : target, `[a7:${reversed}].слова`);
+const LOST = [["КБ", kb, 1], ["КБ", kb, 2], ["СИ", si, 1], ["СИ", si, 2]] as const;
+
+it.each(LOST)("/retry of a %s refused for the side (port %3$s): the turn has closed the lost step — «Повторить» is gone, the plan is new, «Измерить» waits for the operator", async (_name, target, port) => {
+  const { spies, turned, key: end } = bench(port, lostThrough(target, port, false));
   render(<VnaBench canEdit />);
   await waitFor(() => expect(key("Повторить: изделие А")).toBeEnabled());
-  await waitFor(() => expect(spies.plan).toHaveBeenCalled());
   turned();
   fireEvent.click(key("Повторить: изделие А"));
-  await waitFor(() => expect(page()).toHaveTextContent(`${said(port, true, false)}${SHOWN}`));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Повторить: изделие А" })).not.toBeInTheDocument());
+  await waitFor(() => expect(key("Измерить")).toBeEnabled());
+  expect(page()).toHaveTextContent(`${said(port, true, false)}${SHOWN}`);
   expect(spies.retry).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(key("Повторить: изделие А")).toBeEnabled());
-  fireEvent.click(key("Повторить: изделие А"));
-  await waitFor(() => expect(spies.retry).toHaveBeenCalledTimes(2));
-  expect(spies.retry.mock.calls[1][2]).toMatchObject({ target: { serial: "FRX.990К.КБ2.3" }, chain_token: "[a7:true].слова" });
+  expect(spies.measure).not.toHaveBeenCalled();
+  fireEvent.click(key("Измерить"));
+  await waitFor(() => expect(spies.measure).toHaveBeenCalledTimes(1));
+  expect(spies.measure.mock.calls[0][3]).toMatchObject({ chain_token: "[a7:true].слова" });
+  if (target.kind === "instrument") expect(spies.measure.mock.calls[0][2]).toMatchObject({ [end]: [{ instrument_id: "a7", reversed: true }] });
 });
 
-it.each([1, 2] as const)("/retry of a СИ refused for the side (port %s): its own adapters stay, only the side is corrected, and the lost sweep is no longer the one on the screen", async (port) => {
-  const end = port === 1 ? "left" : "right", target = { ...si, left: null, right: null, [end]: [{ instrument_id: "a7", reversed: false }] } as VnaBenchTarget;
-  const { spies, turned } = bench(port, lost(target, "[a7:false].слова"));
+it.each(LOST)("/retry of a %s (port %3$s): the other tab turned it, measured and lost the sweep too — the lost step stands the new way, and «Повторить» repeats that one", async (_name, target, port) => {
+  const { now, spies, turned, key: end } = bench(port, lostThrough(target, port, false));
   render(<VnaBench canEdit />);
   await waitFor(() => expect(key("Повторить: изделие А")).toBeEnabled());
   turned();
+  now.session = lostThrough(target, port, true);
   fireEvent.click(key("Повторить: изделие А"));
-  await waitFor(() => expect(spies.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ instrument_id: "x1", [end]: [{ instrument_id: "a7", reversed: true }] })));
-  await waitFor(() => expect(page()).toHaveTextContent(said(port, true, false)));
+  await waitFor(() => expect(page()).toHaveTextContent(`${said(port, true, false)}${SHOWN}`));
+  await waitFor(() => expect(key("Повторить: изделие А")).toBeEnabled());
   expect(spies.retry).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(key("Повторить: изделие А")).toBeDisabled());
+  fireEvent.click(key("Повторить: изделие А"));
+  await waitFor(() => expect(spies.retry).toHaveBeenCalledTimes(2));
+  await expect(spies.retry.mock.results[1].value).resolves.toBeTruthy();
+  expect(spies.retry.mock.calls[1][2]).toMatchObject({ chain_token: "[a7:true].слова", target: target.kind === "instrument" ? { [end]: [{ instrument_id: "a7", reversed: true }] } : { serial: "FRX.990К.КБ2.3" } });
+});
+
+it("`not_mating` on «Измерить»: another adapter was put on the port in another tab — the plan of the КБ is read again and says it itself", async () => {
+  const { now, spies, explained } = bench(1), text = "СИ.077 на стенде стоит стороной 1 (SMA розетка) к порту 1 — обычный SMA на прецизионный разъём не ставят";
+  render(<VnaBench canEdit />);
+  await choose(kb);
+  await waitFor(() => expect(key("Измерить")).toBeEnabled());
+  const read = spies.plan.mock.calls.length;
+  now.plan = { refusal: explained({ code: "not_mating", message: text }), chain_token: null };
+  spies.measure.mockRejectedValueOnce(new ApiError(text, 409, { code: "not_mating", message: text }));
+  fireEvent.click(key("Измерить"));
+  await waitFor(() => expect(spies.plan).toHaveBeenCalledTimes(read + 1));
+  await waitFor(() => expect(document.querySelector(".vb-lamp")).toHaveTextContent("Замер невозможен"));
+  expect(key("Измерить")).toBeDisabled();
+  expect(spies.measure).toHaveBeenCalledTimes(1);
+});
+
+it("«Вернуть автоподбор» here, the sweep through a hand chain is lost in another tab: the screen of the automatic one does not go out — the lost connection stays the one on the cables", async () => {
+  const own = { kind: "adhoc", connector_a: "SMA-1", connector_b: "SMA-2", cable: "RG-174", length_mm: 1000, name: "Сборка", chain1: ["a7"], chain2: [] } as unknown as VnaBenchTarget;
+  const { now, spies } = bench(1), auto = { ...own } as { chain1?: unknown; chain2?: unknown };
+  delete auto.chain1; delete auto.chain2;
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] } as never);
+  const answer = spies.plan.getMockImplementation()!;
+  spies.plan.mockImplementation(async (id, target) => ({ ...await answer(id, target), chain: { manual: target.kind === "adhoc" && target.chain1 != null, warnings: [], ports: [1, 2].map((port) => ({ port, side: port === 1 ? "left" : "right",
+    end: port === 1 ? "A" : "B", manual: false, plane: "СИ.006", item: "сторона", add_options: [], adapters: [] })) } }) as unknown as VnaBenchPlan);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(own);
+    await waitFor(() => expect(spies.preview).toHaveBeenCalled());
+    const back = await screen.findByRole("button", { name: "Вернуть автоподбор" });
+    await waitFor(() => expect(back).toBeEnabled());
+    spies.preview.mockClear();
+    // Прибор занят другой вкладкой, пока план считается: экран автоподбора откладывается.
+    let answered = () => {};
+    spies.plan.mockImplementationOnce((id, target) => new Promise((resolve) => { const later = answer(id, target); answered = () => resolve(later); }));
+    fireEvent.click(back);
+    now.version += 1; now.session = { state: "acquiring_dut", command: { label: "развёртка", state: "running", since: "2026-12-21T12:00:00+01:00" } } as never;
+    await vi.advanceTimersByTimeAsync(12000);
+    await waitFor(() => expect(page()).toHaveTextContent("Выполняется"));
+    answered();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(spies.preview).not.toHaveBeenCalled();
+    now.version += 1; now.session = lost(own, "[a7:false].слова");
+    await vi.advanceTimersByTimeAsync(12000);
+    await waitFor(() => expect(spies.plan).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain1: ["a7"] })));   // на схеме снова переходы потерянного
+    await waitFor(() => expect(spies.preview).toHaveBeenCalled());
+    await waitFor(() => expect(key("Повторить: изделие А")).toBeEnabled());
+  } finally { vi.useRealTimers(); }
+  expect(spies.preview.mock.calls.filter((call) => (call[2] as { chain1?: unknown }).chain1 == null)).toEqual([]);
 });
 
 it.each([1, 2] as const)("a КБ whose adapter was turned in another tab (port %s): the next reading of the stand plans it again, once", async (port) => {
@@ -213,11 +279,11 @@ it("the server keeps answering another side than the stand says: one extra readi
 });
 
 it("a КБ whose turned adapter does not go onto the port (`not_mating`): the adapter is red with its reason and can be turned back; no hole to fill is named", async () => {
-  const { now, spies } = bench(2);
+  const { now, spies, explained } = bench(2);
   const text = "СИ.077 на стенде стоит стороной 1 (SMA розетка) к порту 2 (СИ.101, 3,5 мм вилка) — обычный SMA на прецизионный разъём не ставят: разверните переход и отметьте это на стенде";
   now.reversed = true;
   now.link = { text: "SMA розетка – 3,5 мм розетка", status: { ...good, faces: ["SMA розетка", "3,5 мм розетка"] } as VnaStandLink["status"] };
-  now.plan = { refusal: { code: "not_mating", message: text }, chain_token: null };
+  now.plan = { refusal: explained({ code: "not_mating", message: text }), chain_token: null };
   const stand = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async () => { now.reversed = false; now.version += 1; now.plan = {}; return vnaBenchApi.state(); });
   render(<VnaBench canEdit />);
   await choose(kb);

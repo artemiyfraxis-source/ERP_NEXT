@@ -191,7 +191,8 @@ it("the side of the fixture is the stand's until ticked here; refused for the si
   now = opened(false);
   captured.mockRejectedValueOnce(new ApiError(text, 409, { code: "stand_side_differs", message: `${text}: обновите страницу` }));
   fireEvent.click(screen.getByRole("button", { name: "Снять OPEN-M" }));
-  expect(await within(panel).findByRole("alert")).toHaveTextContent(`${text}. Проверьте, как стоит переход, и повторите`);
+  expect(await within(panel).findByRole("alert")).toHaveTextContent(`${text}. Проверьте, как стоит переход, и повторите. Если на кабеле оснастка стоит не так, как на стенде, — нажмите «Убрать набор» и разверните её на схеме`);
+  expect(screen.getByRole("button", { name: /^Убрать набор/ })).toBeEnabled();
   expect(captured).toHaveBeenLastCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: true }] });
   expect(captured).toHaveBeenCalledTimes(2);
   expect(tick().checked).toBe(false);

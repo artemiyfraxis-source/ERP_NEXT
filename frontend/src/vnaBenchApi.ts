@@ -925,7 +925,7 @@ export function standRefusal(reason: unknown): StandRefusal | null {
  *  "" — отказ другой: его показывает общая полоса. */
 export function standRefused(reason: unknown): string {
   const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
-  return (detail?.code === "no_adapter" || detail?.code === "pair_invalid") && typeof detail.message === "string" ? detail.message : "";
+  return (detail?.code === "no_adapter" || detail?.code === "pair_invalid" || detail?.code === "not_mating") && typeof detail.message === "string" ? detail.message : "";
 }
 /** Сторона перехода на странице — не та, что на стенде; "" — отказ другой. */
 export function sideDiffers(reason: unknown): string {
