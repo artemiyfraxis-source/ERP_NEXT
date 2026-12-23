@@ -56,6 +56,7 @@ ANSWER_HEADER = "X-ERP-Answer"
 PROTOCOL = "erp-machine-1"
 WINDOW = 30  # seconds between the agent's time (corrected by ERP's) and ERP's
 SIGNED_ONLY_ENV = "ERP_MACHINE_SIGNED_ONLY"
+INVALID_TOKEN = "Токен API недействителен"
 
 EVENT = "production.machine_channel"
 SNAPSHOTS, COMMANDS = "snapshots", "commands"  # the two programs on the PC of ОБ.019 exchange on their own
@@ -146,7 +147,7 @@ def _verify(request: Request, credential: str, body: bytes, now: datetime) -> Pr
         # From here the agent is known: every answer, a refusal too, is signed for this nonce.
         request.state.machine_channel = (key, nonce, clock)
         if not live:
-            raise HTTPException(401, "Токен API недействителен")
+            raise HTTPException(401, INVALID_TOKEN)
         if abs(time - clock) > WINDOW:
             raise HTTPException(401, "Часы ПК станка расходятся с сервером — запрос повторяется по времени сервера")
         if not _first_use(time, nonce, clock):
@@ -236,6 +237,11 @@ def warn_unknown_names() -> None:
 warn_unknown_names()  # once per API process, at import
 
 
+def replaced_token() -> HTTPException:
+    """A token `rebind` replaced is answered word for word like a revoked one (identity/middleware.py)."""
+    return HTTPException(401, INVALID_TOKEN, headers={"WWW-Authenticate": "Bearer"})
+
+
 def refuse_token_form(uow, inventory: str, part: str, form: str, actor, now: datetime) -> None:
     """403 for the token form of a machine named in the switch. The machine's own token is noted first, so its card says
     what its agent does now; another token leaves no trace."""
@@ -246,6 +252,8 @@ def refuse_token_form(uow, inventory: str, part: str, form: str, actor, now: dat
     if link is not None and link.token_id == actor.id:
         note_form(uow, link, part, form, actor, now)
         uow.commit()
+    elif rules.token_replaced(uow.session, actor.id):
+        raise replaced_token()
     raise HTTPException(403, f"{inventory}: принимается только подписанный обмен — обновите агент на ПК станка")
 
 
