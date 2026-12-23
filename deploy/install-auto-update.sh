@@ -24,7 +24,7 @@ Wants=network-online.target
 Type=oneshot
 Environment=ERP_HOME=$ERP_HOME
 ExecStart=/bin/bash $ERP_HOME/app/deploy/auto-update.sh
-TimeoutStartSec=45min
+TimeoutStartSec=60min
 UNIT
 cat > /etc/systemd/system/erp-auto-update.timer <<UNIT
 [Unit]

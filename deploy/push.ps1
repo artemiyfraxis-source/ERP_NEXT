@@ -51,10 +51,13 @@ set -e
 mkdir -p /opt/erp/supplymap
 if [ -f /tmp/supplymap.tar.gz ]; then rm -rf /opt/erp/supplymap/*; tar -xzf /tmp/supplymap.tar.gz -C /opt/erp/supplymap; fi
 if [ -d /opt/erp/app ]; then
+  # Before the new code is unpacked: an automatic update uses the same folder (common.sh, update.lock).
+  mkdir -p /opt/erp/status; exec 8>>/opt/erp/status/update.lock
+  flock -w 60 8 || { echo 'идёт другое обновление — повторите позже' >&2; exit 1; }
   rm -rf /opt/erp/app.new; mkdir -p /opt/erp/app.new; tar -xzf /tmp/app.tar.gz -C /opt/erp/app.new
   echo $rev > /opt/erp/app.new/REVISION
   if [ "$prep" = 1 ]; then bash /opt/erp/app.new/deploy/prepare-host.sh; fi
-  bash /opt/erp/app.new/deploy/update.sh
+  ERP_UPDATE_LOCK_HELD=1 bash /opt/erp/app.new/deploy/update.sh
 else
   mkdir -p /opt/erp/app; tar -xzf /tmp/app.tar.gz -C /opt/erp/app
   echo $rev > /opt/erp/app/REVISION

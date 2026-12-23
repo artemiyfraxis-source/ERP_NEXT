@@ -15,17 +15,17 @@
 #     snapshot → alembic upgrade head → snapshot → compare on production (rehearse.sh migrate-script);
 #  6. candidate becomes erp-next:latest, `up -d`, /api/health?db=1 must name the head revision;
 #     then the LAN HTTPS listener if it is installed (lan.sh up; its failure is only a note in the result);
-# Time: systemd stops the whole run after 45 minutes (install-auto-update.sh). Past 25 it refuses to begin anything that
-# touches the production (step «time»): the update is red, the production untouched, the next run is faster.
+# Time: systemd stops the whole run after 60 minutes (install-auto-update.sh). Past 25 of its own it refuses to begin anything that
+# touches the production (step «time»), and from step 5 on status/update-switch says how far it got: an update cut off all
+# the same is finished or taken back by recover.sh.
 #  7. status/update-result.json {ok, step, message, revision, …} for the banner; exit 1 on any stop.
 # The API never migrates on start (backend/docker-entrypoint.sh): it refuses a database that is not at its head.
 set -euo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 unset ERP_AUTO_MIGRATE   # compose default 0: production never auto-migrates on start
 new=$(cd "$(dirname "$0")/.." && pwd)
-prod=$ERP_HOME/app
-status_dir=$ERP_HOME/status
-result=$status_dir/update-result.json
+# shellcheck source=deploy/common.sh
+. "$new/deploy/common.sh"
 approved_file=$status_dir/migration-approved
 pre_dir=$ERP_HOME/backups/pre-update
 candidate=erp-next:candidate latest=erp-next:latest previous=erp-next:previous
@@ -38,37 +38,28 @@ migrate_sh=$(bash "$new/deploy/rehearse.sh" migrate-script)
 health_py=$(bash "$new/deploy/rehearse.sh" health-script)
 rehearse="$new/deploy/rehearse.sh"
 
-started=${ERP_UPDATE_STARTED:-$(date +%s)}   # auto-update.sh: its own start, the fetch counts too
-step=start head="" db_rev="" approve="" finished=0
+started=${ERP_UPDATE_STARTED:-$(date +%s)}   # auto-update.sh: just before this script
+step=start head="" db_rev="" approve="" finished=0 old_rev=- final_dump=-
 mkdir -p "$status_dir"
+# Held to the end: recover.sh never touches a running update. auto-update.sh and push.ps1 take it before they unpack the new
+# code and hand it over open (ERP_UPDATE_LOCK_HELD=1).
+if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ] && command -v flock >/dev/null 2>&1; then
+  exec 8>>"$status_dir/update.lock"
+  flock -w 60 8 || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): уже идёт другое обновление" >&2; exit 1; }
+fi
 
-json_str() {  # a JSON string literal of $1
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\r'/}; s=${s//$'\t'/ }
-  printf '"%s"' "$s"
-}
-write_result() {  # ok(true|false) message
-  local tmp=$result.tmp
-  {
-    printf '{"ok": %s, "step": %s, "message": %s, "revision": %s' "$1" "$(json_str "$step")" "$(json_str "$2")" \
-      "$(json_str "$code_rev")"
-    printf ', "migration": %s, "db_revision": %s, "approve": %s' "$(json_str "$head")" \
-      "$(json_str "$db_rev")" "$(json_str "$approve")"
-    # The button workflow (update-server.yml) waits for a finished_at later than its own start: UTC ISO 8601.
-    printf ', "finished_at": %s}\n' "$(json_str "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
-  } > "$tmp"
-  chmod 644 "$tmp"; mv "$tmp" "$result"
-}
-fail() {  # message — the last line of the log is the banner's reason (auto-update.sh)
+result_is() { write_result "$1" "$step" "$2" "$code_rev" "$head" "$db_rev" "$approve"; }   # ok(true|false) message
+fail() {  # message — the last line of the log is the banner's reason (auto-update.sh). The mark stays: after the switch
+          # recover.sh puts things in order by it (auto-update.sh at once, the 2-minute timer after push.ps1)
   finished=1
-  write_result false "$1"
+  result_is false "$1"
   echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО ($step): $1" >&2
   exit 1
 }
 on_exit() {
   local code=$?
   if [ "$finished" = 0 ] && [ "$code" != 0 ]; then
-    write_result false "сбой на шаге $step (код $code), журнал: $status_dir/update-last.log"
+    result_is false "сбой на шаге $step (код $code), журнал: $status_dir/update-last.log"
     echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО ($step): сбой (код $code)" >&2
   fi
 }
@@ -114,6 +105,15 @@ healthy() {  # erp.sh head → 0 when /api/health?db=1 names the head (3 minutes
 
 echo "== $(date -Is) обновление до $code_rev (протокол: копия → репетиция → сверка → прод)"
 [ -f "$prod/deploy/erp.sh" ] || fail "нет $prod — первая установка идёт через bootstrap.sh"
+
+# An update before this one left the code switched and recover.sh could not put it in order (the database is down), or its
+# data waits for the owner. A mark about other code is out of date: somebody has moved the code since.
+if [ -f "$marker" ]; then
+  read -r state marked _ < "$marker" || true
+  if [ "$state" != started ] && [ "$marked" = "$(cat "$prod/REVISION" 2>/dev/null)" ]; then
+    fail "обновление до $marked не закончено — сначала на сервере: bash $prod/deploy/recover.sh"
+  fi
+fi
 
 # 1. Disk.
 step=disk
@@ -240,10 +240,12 @@ fi
 # 5. Code switch (from here production changes).
 in_time "переключение"
 step=switch
+[ "$new" = "$prod" ] || old_rev=$(cat "$prod/REVISION" 2>/dev/null || echo "?")
+mark switching "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
 if [ "$new" != "$prod" ]; then
+  exchange "$prod" "$new" || fail "код не переключается"
   rm -rf "$ERP_HOME/app.prev"
-  mv "$prod" "$ERP_HOME/app.prev"
-  mv "$new" "$prod"
+  mv "$new" "$ERP_HOME/app.prev"
 fi
 cd "$prod/deploy"
 erp=./erp.sh
@@ -266,12 +268,15 @@ if [ "$migrate" = 1 ]; then
     fail "вторая копия базы (перед миграцией) не снята — миграции не начаты, работает прежняя версия"
   fi
   final_dump=$pre_dir/erp_${stamp}-final.dump
+  mark switching "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
   step=migrate
   promote
   mkdir -p "$status_dir/integrity"
   chown 10001 "$status_dir/integrity" 2>/dev/null || true
+  rm -f "$status_dir/integrity/before.json" "$status_dir/integrity/after.json"
+  docker rm -f erp-migrate >/dev/null 2>&1 || true
   code=0
-  printf '%s\n' "$migrate_sh" | "$erp" run --rm --no-deps -T -v "$status_dir/integrity:/integrity" \
+  printf '%s\n' "$migrate_sh" | "$erp" run --rm --no-deps -T --name erp-migrate -v "$status_dir/integrity:/integrity" \
     -e INTEGRITY_DIR=/integrity api sh -s || code=$?
   if [ "$code" != 0 ]; then
     case "$code" in 20) step=integrity-missing ;; 21) step=snapshot-before ;; 23) step=snapshot-after ;; 24) step=compare ;; esac
@@ -281,7 +286,12 @@ if [ "$migrate" = 1 ]; then
       "$erp" start api worker || true
       fail "миграции на сервере не прошли (код $code); база не изменилась ($db_rev), работает прежняя версия"
     fi
-    fail "база уже изменена ($now_rev), но проверка после миграции не прошла (код $code). API и worker остановлены. Восстановить: cd $prod/deploy && ./restore.sh $final_dump, затем откат кода (deploy/README.md)"
+    if [ "$code" = 24 ]; then
+      mark hold "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"
+      fail "база обновлена до $now_rev, но сверка данных не прошла. API и worker остановлены. Решает владелец, на сервере: поднять новую — recover.sh --accept, вернуть копию — recover.sh --restore (deploy/README.md)"
+    fi
+    # The check never gave its answer: recover.sh finishes the migration and asks once more.
+    fail "база обновлена до $now_rev, но проверка после миграции не закончена (код $code). API и worker остановлены, recover.sh повторит её"
   fi
   echo "== миграции на сервере применены, сверка без расхождений (снимки: $status_dir/integrity)"
 else
@@ -296,60 +306,18 @@ if ! "$erp" up -d || ! healthy "$erp" "$head"; then
     "$erp" up -d || true
     fail "новая версия не ответила /api/health?db=1 — вернул прежний образ, база не менялась"
   fi
-  fail "новая версия не ответила /api/health?db=1 после миграции; база на $head. Журнал: ./erp.sh logs api. Восстановить базу: ./restore.sh $final_dump"
+  fail "новая версия не ответила /api/health?db=1 после миграции; база на $head. Журнал: ./erp.sh logs api. Вернуть копию базы и прежнюю версию, на сервере: recover.sh --restore"
 fi
 
-# Caddy mounts the single file ./Caddyfile: after the code switch it still reads the previous copy, and `up -d` does
-# not recreate it. A changed Caddyfile → recreate Caddy (a second or two without the site).
-if ! cmp -s "$prod/deploy/Caddyfile" "$ERP_HOME/app.prev/deploy/Caddyfile"; then
-  "$erp" up -d --force-recreate --no-deps caddy || echo "Caddy не пересоздан: новый Caddyfile не подхвачен" >&2
-fi
-
-# HTTPS в сети цеха — отдельный контейнер (deploy/lan.sh); не установлен → ничего не делает. Его сбой — только пометка в
-# итоге: сайт на порту 80 и снаружи работает. Итог публичный, поэтому без подробностей — они в журнале.
-lan_note=""
-if ! timeout 400 bash "$prod/deploy/lan.sh" up; then
-  lan_note="; LAN-вход не обновлён, причина в журнале"
-  echo "LAN-вход не обновлён" >&2
-fi
-
-# То, чего нет в SUPPLYMAP: шаблоны карт ERP и правки справочников (идемпотентно, ручные правки не трогает).
+mark started "$code_rev" "$db_rev" "$head" "$old_rev" "$final_dump"   # cut off from here on, recover.sh repeats the rest
 step=post
-"$erp" cli python -m app.modules.techcards.seed_library --erp-only || echo "Шаблоны карт ERP не записаны" >&2
-"$erp" cli python -m app.modules.references.erp_corrections || echo "Правки справочников не записаны" >&2
-"$erp" cli python -m app.modules.references.load_cables || echo "Структурная база кабелей не записана" >&2
-# ЭТК после выкладки: правки справочников и правил сборки → новые ревизии карт. Пока ETK_AUTO_REVISION не 1 в
-# config/.env — только пробный запуск (в журнале видно, что изменилось бы), ничего не выпускается.
-if [ "${ETK_AUTO_REVISION:-}" = 1 ] || grep -qs '^ETK_AUTO_REVISION=1' "$ERP_HOME/config/.env"; then
-  "$erp" cli python -m app.workflows.etk_refresh --all || echo "Ревизии ЭТК не выпущены" >&2
-else
-  "$erp" cli python -m app.workflows.etk_refresh --all --dry-run || echo "Пробный запуск ревизий ЭТК не прошёл" >&2
-fi
-# Списки выданных паролей и перенесённая локальная база лежат в config/ (только root), а не в import/, которую читает API:
-# папку списков видит лишь разовый контейнер, который их пишет (его пользователь — 10001).
-logins=$ERP_HOME/config/logins
-mkdir -p "$logins"; chmod 700 "$logins"; chown 10001 "$logins" 2>/dev/null || true
-for file in "$ERP_HOME"/import/logins*.csv "$ERP_HOME"/import/real.db*; do
-  # import/ belongs to the container's user: a link there is not followed, and modes change only in root's own folder.
-  { [ -f "$file" ] && [ ! -L "$file" ]; } || continue
-  name=$(basename "$file") own=$ERP_HOME/config/.moving-$stamp
-  case "$name" in *.csv) to=$logins/$name ;; *) to=$ERP_HOME/config/$name ;; esac
-  [ ! -e "$to" ] || to=${to%.*}-$stamp.${to##*.}
-  if ! { mv -n -- "$file" "$own" && [ -f "$own" ] && [ ! -L "$own" ] && chmod 600 "$own" && mv -n -- "$own" "$to"; }; then
-    echo "не перенесён из import/: $name" >&2
-    [ ! -L "$own" ] || rm -f -- "$own"
-  fi
-done
-"$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv || echo "Логины не выданы" >&2
-# The auto-update timer and command come from this repo too: refresh them when they are installed.
-if [ -f /etc/systemd/system/erp-auto-update.timer ]; then
-  bash "$prod/deploy/install-auto-update.sh" >/dev/null || echo "Таймер автообновления не обновлён" >&2
-fi
+post_steps "$erp"
 step=finished
 finished=1
+rm -f "$marker"
 if [ "$migrate" = 1 ]; then
-  write_result true "установлена $code_rev; миграции до $head прошли репетицию и сверку$lan_note"
+  result_is true "установлена $code_rev; миграции до $head прошли репетицию и сверку$lan_note"
 else
-  write_result true "установлена $code_rev; новых миграций нет$lan_note"
+  result_is true "установлена $code_rev; новых миграций нет$lan_note"
 fi
 echo "OK: $code_rev"
