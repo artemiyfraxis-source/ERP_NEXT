@@ -1110,6 +1110,15 @@ it("L16: the row offers «Удалить» only when the server says the card is
   expect(within(rows[2]).queryByRole("button")).toBeNull();
 });
 
+it("with no held card the action column keeps its fixed 150 px", async () => {
+  listOf(summary({ ...card, id: "free", project: "33МФ.2", item_index: "КБ1" }, { delete_holds: [] }));
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  const cell = (await screen.findByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" })).closest("td")!;
+  expect(cell).not.toHaveClass("grow");
+  expect(screen.getByRole("table").querySelector('th[data-col="__delete"]')).toHaveStyle({ width: "150px" });
+});
+
 it("the hold reason is whole: every holder in the cell text and in its title, nothing clips it", async () => {
   const long = "готовая продукция по заданию не принята ОТК, остаток 12 шт";
   listOf(
@@ -1120,6 +1129,8 @@ it("the hold reason is whole: every holder in the cell text and in its title, no
   render(<TechcardsPage principal={engineer} view="projects" />);
   const reason = await screen.findByText(`держит: ${long}`);
   expect(reason).toHaveClass("tc-hold");
+  // The column takes the table's spare width first (`grow`) and only then wraps.
+  expect(reason.closest("td")).toHaveClass("grow");
   expect(reason).toHaveAttribute("title", `Удалить нельзя — держит: ${long}`);
   expect(screen.getByText("держит: план проекта, заявка, готовая продукция, отгрузка")).toBeInTheDocument();
   const techcardsCss = readFileSync(`${(globalThis as unknown as { process: { cwd(): string } }).process.cwd()}/src/techcards.css`, "utf8") as string;
