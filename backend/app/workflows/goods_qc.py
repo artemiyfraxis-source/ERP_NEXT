@@ -33,11 +33,18 @@ class OtkFacts:
     def pieces(self) -> int:
         return self.accepted + self.rework + self.rejected + self.undecided
 
-    def defects_taken(self, taken: Decimal, made: Decimal) -> bool:
-        """Среди `taken` штук, взятых складом от цеха, точно есть доработка или брак: остальных изделий КБ меньше.
-        `made` — сколько штук КБ сделано или делается по заданиям; изделий с номерами бывает больше."""
+    def excess(self, taken: Decimal, made: Decimal) -> Decimal:
+        """На сколько принятое складом от цеха (`taken`) больше годных: столько штук на доработке или в браке точно среди
+        принятого; 0 — не доказано. `made` — сделано или делается по заданиям (штуки могут быть и без номеров). Принято
+        больше, чем изделий с номерами, — часть сделана мимо них, сколько именно, ERP не знает: счёт ничего не доказывает."""
         defective = self.rework + self.rejected
-        return defective > 0 and taken > max(made, Decimal(self.pieces)) - defective
+        if not defective or taken > self.pieces:
+            return Decimal(0)
+        return max(taken - (max(made, Decimal(self.pieces)) - defective), Decimal(0))
+
+    def outside(self, taken: Decimal, made: Decimal) -> Decimal:
+        """Сколько принятых штук точно сделано вне заданий ERP: их больше, чем заданий и изделий с номерами."""
+        return max(taken - max(made, Decimal(self.pieces)), Decimal(0))
 
 
 def otk_verdict(status: str, in_box: bool, review_state: str | None, disposition: str | None) -> str:

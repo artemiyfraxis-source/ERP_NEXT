@@ -19,8 +19,9 @@ export interface IntakeAct extends GrnPassport {
   corrections?: ItemCorrectionNote[];
 }
 
-/** Решения ОТК по изделиям КБ, штук. `defects_taken` — среди принятого складом точно есть доработка или брак. */
-export interface OtkFacts { accepted: number; rework: number; rejected: number; undecided: number; defects_taken: boolean }
+/** Решения ОТК по изделиям КБ, штук. `excess` — на сколько принятое складом больше годных («0» — не доказано), `outside` —
+ *  сколько принято вне заданий ERP. */
+export interface OtkFacts { accepted: number; rework: number; rejected: number; undecided: number; excess: string; outside: string }
 
 export interface IntakeRow {
   project: string;

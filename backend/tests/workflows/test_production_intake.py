@@ -510,8 +510,8 @@ def _seed_pieces(engine, number: str, *pieces: tuple) -> None:
         session.commit()
 
 
-def _facts(accepted=0, rework=0, rejected=0, undecided=0, defects_taken=False) -> dict:
-    return {"accepted": accepted, "rework": rework, "rejected": rejected, "undecided": undecided, "defects_taken": defects_taken}
+def _facts(accepted=0, rework=0, rejected=0, undecided=0, excess="0", outside="0") -> dict:
+    return {"accepted": accepted, "rework": rework, "rejected": rejected, "undecided": undecided, "excess": excess, "outside": outside}
 
 
 @pytest.mark.parametrize(("piece", "expected"), [
@@ -586,25 +586,53 @@ def test_accepted_beyond_the_good_pieces_is_marked_and_nothing_is_refused(intake
     accept("k-q1", "3")
     assert _otk(client, "КБ10") == _facts(**counts)
     accept("k-q2", "1")
-    assert _otk(client, "КБ10") == _facts(**counts, defects_taken=True)
+    assert _otk(client, "КБ10") == _facts(**counts, excess="1")
 
 
-@pytest.mark.parametrize(("facts", "taken", "made", "marked"), [
-    ({"accepted": 10}, 12, 10, False),                          # штуки сверх тиража без брака — не предупреждение
-    ({"accepted": 9, "rejected": 1}, 9, 10, False),
-    ({"accepted": 9, "rejected": 1}, 10, 10, True),
-    ({"accepted": 9, "rework": 1}, 12, 10, True),               # принято больше тиража, одна на доработке
-    ({"accepted": 9, "rejected": 1}, 10, 12, False),            # цех сдал сверх тиража: годных хватает
-    ({"accepted": 11, "rejected": 1}, 10, 10, False),           # изделий больше тиража: годных 11
-    ({"undecided": 10}, 10, 10, False),                         # решения нет — не брак
-    ({"rejected": 1}, 0, 1, False),
+@pytest.mark.parametrize(("facts", "taken", "made", "excess", "outside"), [
+    ({"accepted": 9, "rejected": 1}, 9, 10, 0, 0),
+    ({"accepted": 9, "rejected": 1}, 10, 10, 1, 0),
+    ({"accepted": 5, "rework": 3, "rejected": 2}, 8, 10, 3, 0),
+    ({"undecided": 10}, 10, 10, 0, 0),                          # решения нет — не брак
+    ({"rejected": 1}, 0, 1, 0, 0),
+    # Принято больше, чем изделий с номерами: часть сделана мимо заданий, брак на складе не доказан — называем её штуки.
+    ({"accepted": 9, "rejected": 1}, 11, 10, 0, 1),
+    ({"accepted": 7, "rework": 1}, 20, 8, 0, 12),
+    ({"accepted": 10}, 12, 10, 0, 2),
+    # Задание есть, а номеров у его штук нет: ни брак, ни «вне заданий» не доказаны.
+    ({"accepted": 4, "rejected": 1}, 8, 10, 0, 0),
+    ({"accepted": 4, "rejected": 1}, 5, 10, 0, 0),
+    ({"accepted": 9, "rejected": 1}, 10, 12, 0, 0),             # цех сдал сверх тиража: годных хватает
+    ({"accepted": 9, "rejected": 1}, 12, 12, 0, 0),
+    ({"accepted": 11, "rejected": 1}, 10, 10, 0, 0),            # изделий больше тиража: годных 11
 ])
-def test_defects_are_named_only_when_the_count_proves_them(facts, taken, made, marked):
+def test_defects_are_named_only_when_numbered_pieces_prove_them(facts, taken, made, excess, outside):
     from app.workflows.goods_qc import OtkFacts
-    assert OtkFacts(**facts).defects_taken(Decimal(taken), Decimal(made)) is marked
+    value = OtkFacts(**facts)
+    assert (value.excess(Decimal(taken), Decimal(made)), value.outside(Decimal(taken), Decimal(made))) == (excess, outside)
 
 
-def test_pieces_from_stock_do_not_prove_defects_taken_and_surplus_lots_do():
+def test_kb_partly_made_outside_erp_tasks_stays_neutral(intake_api):
+    """КБ1: заказ 50, номера только у 50 штук задания, одна — брак. Принято 50 — брак точно на складе; ещё 3 сделаны мимо
+    заданий — уже не доказано: строка нейтральна и называет их."""
+    from app.modules.shipping.infrastructure import FinishedGoodRow
+    client, engine = intake_api
+    _seed_pieces(engine, "ПЗ-1", *[("Принято ОТК", True, ())] * 49, ("Брак", True, ()))
+
+    def accepted(ordered: int, quantity: str, key: str) -> dict:
+        with Session(engine) as session:
+            session.query(FinishedGoodRow).filter_by(project="708К.4", item_index="КБ1").update({"ordered": Decimal(ordered)})
+            session.commit()
+        answer = client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": key}, json={
+            "lines": [{"project": "708К.4", "item_index": "КБ1", "quantity": quantity, "confirm_beyond_tasks": True}]})
+        assert answer.status_code == 200, answer.text
+        return _otk(client, "КБ1")
+
+    assert accepted(50, "50", "k-o1") == _facts(accepted=49, rejected=1, excess="1")
+    assert accepted(53, "3", "k-o2") == _facts(accepted=49, rejected=1, outside="3")
+
+
+def test_pieces_from_stock_do_not_prove_defects_in_stock_and_surplus_lots_do():
     from app.workflows.goods_qc import OtkFacts
     kb = KbProduction(
         key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(10), delivered=Decimal(10),
@@ -613,11 +641,11 @@ def test_pieces_from_stock_do_not_prove_defects_taken_and_surplus_lots_do():
     good = _good("КБ1", 10, accepted=10)
     facts = IntakeFacts(projects=(PlanProjectSnapshot(project="720К.1"),), goods=(good,), production={kb.key: kb},
                         otk={kb.key: OtkFacts(accepted=9, rejected=1)})
-    assert intake_rows(facts)[0].otk_defects_taken
+    assert intake_rows(facts)[0].otk_excess == 1
     from_stock = replace(good, transferred=Decimal(4))  # 4 из 10 — из запаса без заказа, от цеха 6
-    assert not intake_rows(replace(facts, goods=(from_stock,)))[0].otk_defects_taken
+    assert intake_rows(replace(facts, goods=(from_stock,)))[0].otk_excess == 0
     [row] = intake_rows(replace(facts, goods=(from_stock,), surplus={good.id: Decimal(4)}))
-    assert row.taken_from_shop == 10 and row.otk_defects_taken
+    assert (row.taken_from_shop, row.otk_excess) == (10, 1)
 
 
 def test_otk_facts_take_two_queries_for_the_whole_list(intake_api):

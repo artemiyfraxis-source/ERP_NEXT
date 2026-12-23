@@ -10,7 +10,7 @@ const plain = (node: HTMLElement) => node.textContent?.replace(/\u00a0/g, " ");
 
 const act = (over: Partial<IntakeAct> = {}): IntakeAct => ({ grn: "FRX.26.000014", quantity: "10", received_at: "2026-12-20T09:00:00", location: "A1", grn_contract_version: 1,
   quality_state: "RELEASED", quality_basis: "Приёмка из производства", ...over });
-const otk = (over: Partial<OtkFacts> = {}): OtkFacts => ({ accepted: 8, rework: 1, rejected: 1, undecided: 0, defects_taken: false, ...over });
+const otk = (over: Partial<OtkFacts> = {}): OtkFacts => ({ accepted: 8, rework: 1, rejected: 1, undecided: 0, excess: "0", outside: "0", ...over });
 const row = (over: Partial<IntakeRow> = {}) => ({ project: "814К.2", customer: "Заказчик", deadline: null, item_index: "КБ1", name: "Жгут", unit: "шт", stage: "Готово",
   project_stage: "Готово", needed: "10", launched: "10", delivered: "10", accepted: "10", packed: "0", sent: "0", remaining: "5", good_id: "g", good_version: 1, grn: null,
   location: "", pack_permission_remaining: "0", tasks: [], acts: [act()], ...over }) as IntakeRow;
@@ -38,10 +38,16 @@ it("карточка: КБ без изделий в ERP — нейтрально
 });
 
 it("карточка: брак точно среди принятого — янтарная строка с объяснением", () => {
-  const [cell] = openCard(row({ otk: otk({ defects_taken: true }) }));
-  const line = within(cell).getByTitle("Среди принятого складом есть изделия на доработке или с браком ОТК");
+  const [cell] = openCard(row({ otk: otk({ excess: "1" }) }));
+  const line = within(cell).getByTitle(/^Среди принятого складом есть изделия на доработке или с браком ОТК/);
   expect(line).toHaveClass("tone-warn");
-  expect(plain(line)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0");
+  expect(plain(line)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0 · принято складом на 1 больше, чем годных");
+});
+
+it("карточка: часть КБ сделана вне заданий ERP — строка нейтральна и называет эти штуки", () => {
+  const [cell] = openCard(row({ otk: otk({ outside: "3" }) }));
+  expect(plain(cell)).toBe("принято 8 · на доработке 1 · брак 1 · без решения 0 · 3 шт вне заданий ERP");
+  expect(cell.querySelector(".tone-warn, [title]")).toBeNull();
 });
 
 it("ответ старого сервера без `otk`: окна открываются, про ОТК — «—», а не «не ведётся»", () => {
@@ -53,7 +59,7 @@ it("ответ старого сервера без `otk`: окна открыв
 });
 
 it("акт приёмки: «Принято складом» и строка ОТК вместо «ГОДЕН ✓»; исторический акт без состояния — без чипа", () => {
-  const view = render(<RollbackActWindow row={row({ otk: otk({ defects_taken: true }) })} act={act()} onStock={10} close={vi.fn()} onDone={vi.fn()} />);
+  const view = render(<RollbackActWindow row={row({ otk: otk({ excess: "1" }) })} act={act()} onStock={10} close={vi.fn()} onDone={vi.fn()} />);
   expect(screen.queryByText(/ГОДЕН/)).toBeNull();
   expect(screen.getByText("Принято складом")).toHaveAttribute("data-tone", "neutral");
   expect(screen.getByText(/брак 1/)).toHaveClass("tone-warn");
@@ -63,7 +69,7 @@ it("акт приёмки: «Принято складом» и строка О�
 });
 
 it("окно приёмки: решения ОТК видны до приёмки и ничего не запрещают", () => {
-  render(<IntakeWindow rows={[row({ otk: otk({ defects_taken: true }) }), row({ item_index: "КБ2", otk: null })]} close={vi.fn()} onDone={vi.fn()} />);
+  render(<IntakeWindow rows={[row({ otk: otk({ excess: "1" }) }), row({ item_index: "КБ2", otk: null })]} close={vi.fn()} onDone={vi.fn()} />);
   expect(screen.getByRole("columnheader", { name: "ОТК" })).toBeInTheDocument();
   expect(screen.getByText(/брак 1/)).toHaveClass("tone-warn");
   expect(screen.getByText("в ERP не ведётся")).toHaveClass("muted");

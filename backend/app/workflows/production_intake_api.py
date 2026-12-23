@@ -96,11 +96,11 @@ def list_intake(
         "remaining": _number(row.remaining),
         "good_id": str(row.good.id) if row.good else None, "good_version": row.good.version if row.good else None,
         "grn": row.good.grn if row.good else None, "location": row.location,
-        # Решения ОТК по изделиям КБ, штук; null — изделий в ERP нет (ОТК ведут вне ERP). `defects_taken` — среди
-        # принятого складом точно есть доработка или брак. Только справка: приёмку ничего из этого не запрещает.
+        # Решения ОТК по изделиям КБ, штук; null — изделий в ERP нет (ОТК ведут вне ERP). `excess` — на сколько
+        # принятое складом больше годных, `outside` — сколько принято вне заданий ERP. Только справка, ничего не запрещает.
         "otk": {
             "accepted": row.otk.accepted, "rework": row.otk.rework, "rejected": row.otk.rejected,
-            "undecided": row.otk.undecided, "defects_taken": row.otk_defects_taken,
+            "undecided": row.otk.undecided, "excess": _number(row.otk_excess), "outside": _number(row.otk_outside),
         } if row.otk else None,
         "acts": [{
             **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
