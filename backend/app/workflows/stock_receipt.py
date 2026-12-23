@@ -25,7 +25,6 @@ from decimal import Decimal
 from sqlalchemy import distinct, or_, select
 
 from app.modules.procurement.infrastructure import ProcurementLineRow as PL
-from app.modules.purchasing import upd_doubts
 from app.modules.purchasing.doc_refs import norm_doc_number
 from app.modules.purchasing.infrastructure import ItemRow, UpdDocumentRow, UpdLineRow
 from app.modules.purchasing.upd_sellers import seller_name_key
@@ -33,9 +32,6 @@ from app.modules.receiving.domain import ReceivingStatus
 from app.modules.receiving.infrastructure import ReceivingLineRow as RC
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.modules.warehouse.infrastructure import StockLotRow
-from app.modules.warehouse.scan_reading import missing_text, with_money_note
-from app.modules.warehouse.upd_lines import check_answer
-from app.shared.doc_reader import closing
 from app.workflows.article_key import code_key
 
 OPEN_RECEIVING = (ReceivingStatus.IN_TRANSIT.value, ReceivingStatus.WAITING.value)
@@ -185,25 +181,11 @@ def _quantity(value: Decimal | None) -> str:
     return text
 
 
-def _missing(row: UpdDocumentRow, lines: list[UpdLineRow]) -> str:
-    """What the scan has and its reading does not: rows, money."""
-    grosses = [line.gross for line in lines]
-    text = missing_text([str(line.seq) for line in lines], _rubles(row.total_gross),
-                        _rubles(sum(grosses)) if grosses and None not in grosses else None)
-    form = next((code for code, label in closing.KIND_LABELS.items() if label == row.kind), "")
-    return with_money_note(text, closing.money_unread(form, upd_doubts.as_read(lines)))
-
-
-def _rubles(kopecks: int | None) -> float | None:
-    return kopecks / 100 if kopecks is not None else None
-
-
 def upd_document(
     purchasing_factory: Callable | None, *, number: str, day: date | None, inn: str, seller: str,
 ) -> dict | None:
     """The УПД purchasing holds under this number — dated within ±3 days, or of the same seller (ИНН or name). Its
-    header (the buyer's corrections win) and lines (corrected ones when there are any); rows it was read into carry the
-    doubt about their quantity (`check`), and `missing` says that the scan had more rows."""
+    header (the buyer's corrections win) and lines (corrected ones when there are any)."""
     wanted = norm_doc_number(number)
     if purchasing_factory is None or not wanted or not (day or inn or seller_name_key(seller)):
         return None
@@ -243,11 +225,7 @@ def upd_document(
                 select(UpdLineRow).where(UpdLineRow.document_id == row.id).order_by(UpdLineRow.seq)
             ))
             manual = [line for line in lines if line.source == "manual"]
-            checks = {key: check_answer(check.text, check.fits) for key, check in upd_doubts.doubts(row.origin, lines).items()}
             return {
-                "id": row.id,
-                # A document typed by the buyer or sent by ЭДО has all its rows; one read off a scan may miss some.
-                "missing": "" if manual or row.origin == "edo" else _missing(row, lines),
                 "supplier": str(header["seller_name"] or ""),
                 "inn": str(header["seller_inn"] or ""),
                 "upd_number": str(header["number"] or ""),
@@ -255,7 +233,7 @@ def upd_document(
                 "basis": row.basis or "",
                 "lines": [
                     {"article": line.article or "", "name": line.name or "", "quantity": _quantity(line.quantity),
-                     "unit": line.unit or "", **checks.get(line.id, {})}
+                     "unit": line.unit or ""}
                     for line in (manual or lines) if not line.is_service
                 ],
             }

@@ -570,7 +570,6 @@ const EVENT_NAMES: Record<string, string> = {
   "purchasing.upd_pdf_parsed": "PDF УПД разобран",
   "purchasing.upd_project_set": "Проект УПД назначен",
   "purchasing.upd_scan_imported": "Скан УПД загружен",
-  "purchasing.upd_scan_quantities_confirmed": "Количество по УПД подтвердил кладовщик",
   "purchasing.upd_verified": "УПД проверен",
   "purchasing.upd_unverified": "Проверка УПД снята",
   "references.crimp_link_changed": "Связь обжима изменена",

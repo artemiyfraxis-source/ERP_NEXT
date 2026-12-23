@@ -38,7 +38,6 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from . import suppliers as supplier_repo
-from . import upd_doubts
 from .infrastructure import (
     DocumentFileRow,
     InvoiceFileRow,
@@ -331,8 +330,6 @@ class Importer:
         has_manual = self.session.scalar(
             select(UpdLineRow.id).where(UpdLineRow.document_id == doc_id, UpdLineRow.source == "manual").limit(1)
         ) is not None
-        origin = self.session.scalar(select(UpdDocumentRow.origin).where(UpdDocumentRow.id == doc_id)) or ""
-        before = upd_doubts.snapshot(self.session, doc_id, origin)
         for source, rows in by_source.items():
             if source == "manual" and has_manual:
                 continue  # corrected in ERP: kept
@@ -357,8 +354,6 @@ class Importer:
             if values:
                 self.session.execute(insert(UpdLineRow.__table__), values)
             self.report.add("УПД: строки", len(values))
-        # A doubtful quantity stays in doubt and a confirmed one stays the storekeeper's.
-        upd_doubts.settle(self.session, doc_id, origin, before)
 
     # ---- invoices ------------------------------------------------------------------------------------------------
 

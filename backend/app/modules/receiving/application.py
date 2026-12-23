@@ -1104,7 +1104,7 @@ class AcceptDeliveryCommand:
     # aliases («Элитан» and «ООО «Элитан»» on two orders). Empty — one exact supplier text, as before.
     supplier_aliases: frozenset[str] = frozenset()
     quality_authorized: bool = False
-    # What a recognised document said of a line's quantity and whose word it was accepted by — for the journal only.
+    # What the storekeeper answered in the window about a quantity the reader doubted — for the journal only.
     readings: dict[UUID, dict] = field(default_factory=dict)
 
 

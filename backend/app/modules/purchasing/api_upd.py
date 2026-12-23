@@ -79,7 +79,6 @@ class ManualIn(BaseModel):
     # What the card was opened on: a newer parse or another saved version refuses the save.
     parser_updated: str
     manual_saved_at: str | None = None
-    confirmed_version: str | None = Field(default=None, max_length=32)
 
 
 class VerifiedIn(BaseModel):
@@ -245,7 +244,7 @@ def _write(make_uow: Callable, document_id: str, change: Callable[[Any], Any]) -
 def save_manual(document_id: DocumentId, payload: ManualIn, principal: Editor, make_uow: Uow, now: Now) -> dict:
     return _write(make_uow, document_id, lambda uow: repo.save_manual(
         uow, document_id, payload.header.model_dump(), [line.model_dump() for line in payload.lines],
-        payload.parser_updated, payload.manual_saved_at, principal.actor, now, payload.confirmed_version,
+        payload.parser_updated, payload.manual_saved_at, principal.actor, now,
     ))
 
 

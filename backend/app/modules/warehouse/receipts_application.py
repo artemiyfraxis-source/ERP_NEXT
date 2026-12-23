@@ -366,7 +366,7 @@ class AcceptLineCommand:
     now: datetime
     acceptance_id: UUID | None = None
     learning: receipt_learning.LearningChoice | None = None
-    reading: dict | None = None  # what the УПД said of a doubtful quantity and whose word it was accepted by
+    reading: dict | None = None  # what the storekeeper answered about a doubtful quantity: for the journal only
 
 
 @dataclass(frozen=True)

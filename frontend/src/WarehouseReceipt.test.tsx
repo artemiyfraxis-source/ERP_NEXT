@@ -1445,8 +1445,7 @@ it("a doubtful quantity of the УПД waits beside the empty cell: the row goes 
   acceptAll();
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(3));
   expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => [call.body!.article, call.body!.quantity])).toEqual([["A-1", "20"], ["B-2", "20"], ["C-3", "2"]]);
-  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.upd_row)).toEqual([
-    { source_line_key: "", read_quantity: "20", confirmed: true }, undefined, { source_line_key: "", read_quantity: "20", confirmed: true }]);
+  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.read_quantity)).toEqual(["20", undefined, "20"]); // for the journal
 });
 
 it("«+ Страница»: a row of the first sheet the whole document makes doubtful asks for its number; a typed one stays", async () => {
@@ -1472,22 +1471,4 @@ it("«+ Страница»: a row of the first sheet the whole document makes do
   expect(fireEvent.keyDown(sure, { key: "Enter" })).toBe(false);
   fireEvent.click(sure);
   expect(cellOf("Кол-во", 1)).toHaveValue("20");
-});
-
-it("a row the server doubts always gets «Верно»: retyping is not the only way out", async () => {
-  let asked = 0;
-  const calls = mockApi({
-    "POST /api/stock/receipts/r1/accept": (call) => ++asked === 1
-      ? json({ detail: { code: "quantity_check", message: "Количество 20 под сомнением", read_quantity: "20" } }, 422)
-      : json({ lot: { ...lot, storage_location: String(call.body?.storage_location) }, label_job_id: null, label_error: "" }),
-  });
-  await openSupply();
-  type("Артикул", "A");
-  type("Кол-во", "20");
-  chooseCategories();
-  fireEvent.click(rowAccept(1));
-  fireEvent.click(await screen.findByRole("button", { name: "Верно, 20 шт, строка 1" }));
-  fireEvent.click(rowAccept(1));
-  await waitFor(() => expect(asked).toBe(2));
-  expect(calls.filter((call) => call.path.endsWith("/accept"))[1].body).toMatchObject({ quantity: "20", upd_row: { read_quantity: "20", confirmed: true } });
 });

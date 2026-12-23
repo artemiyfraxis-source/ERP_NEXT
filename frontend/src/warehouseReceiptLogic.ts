@@ -674,9 +674,7 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
     grn_category: line.grn_category, grn_context: line.grn_context ?? {}, expiry_required: line.expiry_required ?? false,
     ...(line.learning ? { learning: line.learning } : {}),
     // the cell of a doubtful quantity starts empty: what stands in it now was typed or confirmed
-    ...(line.read_quantity !== undefined ? { upd_row: {
-      ...(line.learning ? { file_id: line.learning.file_id } : {}), source_line_key: line.learning?.source_line_key ?? "",
-      read_quantity: line.read_quantity, confirmed: true } } : {}),
+    ...(line.read_quantity !== undefined ? { read_quantity: line.read_quantity } : {}), // for the journal
     article: line.article.trim(),
     quantity: String(parseDecimal(line.quantity) ?? line.quantity.trim().replace(",", ".")),
     // one spelling of a known unit; no «шт» for an empty one (#1297): the server refuses the row by name

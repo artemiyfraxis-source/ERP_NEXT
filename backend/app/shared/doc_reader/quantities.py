@@ -6,7 +6,10 @@ then in the whole document. So a row that fits only such a reading is accepted w
 too, and is doubtful when it stands alone: «100 × 10 = 1000, with VAT 1050» read as 105 equals the sum with VAT by
 mistake, not by the form.
 
-Pure; used for a fresh reading (`closing.ParsedLine`), for tesseract's rows and for the rows «Реестр УПД» keeps."""
+The doubt is advice of the acceptance window: it lives in the scan's answer, the server refuses nothing by it and writes
+it nowhere.
+
+Pure; used for a fresh reading (`closing.ParsedLine`) and for the rows read off plain text."""
 
 from __future__ import annotations
 
@@ -140,3 +143,9 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
         else:
             found.append(RowCheck(CHECK_QUANTITY))
     return found
+
+
+def window_answer(read: str | None, accepted: str) -> dict | None:
+    """The journal's note of a doubtful quantity answered in the window: the number read, the number accepted. None — the
+    window asked nothing (or an API request said nothing): the event is as it always was."""
+    return None if read is None else {"read": read.strip() or "не прочитано", "accepted": accepted, "answer": "подтверждено в окне"}

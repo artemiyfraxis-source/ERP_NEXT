@@ -500,8 +500,8 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
 }
 
 export interface WarehouseReceiptAccept extends GrnInput {
-  /** the УПД row of a line whose quantity was doubtful: what was read, and that the storekeeper gave his word */
-  upd_row?: { file_id?: string; source_line_key: string; read_quantity: string; confirmed: boolean };
+  /** the doubtful quantity as the УПД was read, answered in the window — for the journal */
+  read_quantity?: string;
   acceptance_id?: string;
   learning?: WarehouseReceiptLearningChoice;
   article: string;
@@ -4404,11 +4404,9 @@ export interface DeliveryLinePayload extends GrnInput {
   deviation_quantity?: string;
   expiry_date?: string;
 }
-/** A line of «Принять по УПД»: the УПД rows it takes, what was read of a doubtful quantity and the storekeeper's word. */
+/** A line of «Принять по УПД»; `read_quantity` — the doubtful quantity as it was read, answered in the window: for the journal. */
 export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
-  upd_rows?: { index: number; quantity: string }[];
   read_quantity?: string;
-  confirmed?: boolean;
 }
 
 export interface DeliveryPayload {
@@ -4468,8 +4466,6 @@ export interface UpdProposal {
 
 export interface UpdAcceptPayload extends DeliveryPayload {
   scan_file: string;
-  /** the УПД rows the storekeeper took off this delivery («— не принимать —») */
-  unlinked_rows?: number[];
   recognised: WarehouseReceiptScan["recognised"];
 }
 

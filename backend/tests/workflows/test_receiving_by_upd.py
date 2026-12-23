@@ -435,24 +435,19 @@ def test_acceptance_is_all_or_nothing_and_strangers_on_one_upd_are_refused(stand
     scan = _scan(sessions)
 
     stale = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "id": str(other), "version": 7, "document_quantity": "10"}], "scan_file": scan,
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}, {"grn_category": "PPM", "id": str(other), "version": 7}], "scan_file": scan,
         "recognised": RECOGNISED, "document_number": "771"})
     assert stale.status_code == 409
     mixed = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "id": str(other), "version": 1, "document_quantity": "10"}], "scan_file": scan,
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}, {"grn_category": "PPM", "id": str(other), "version": 1}], "scan_file": scan,
         "recognised": RECOGNISED, "document_number": "771"})
     assert mixed.status_code == 422 and "разных поставщиков" in mixed.json()["detail"]
     assert {row.status for row in _lines(sessions).values()} == {"В пути"}
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(UpdDocumentRow)) == 0
 
-    # Past the screen too: a line without a number is not booked as ordered.
-    silent = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "upd_rows": [{"index": 0}]}], "scan_file": scan,
-        "recognised": RECOGNISED})
-    assert silent.status_code == 422 and "укажите количество по УПД" in silent.json()["detail"]
     missing = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1, "document_quantity": "10"}], "scan_file": "/api/stock/receipts/files/" + str(uuid4()),
+        "lines": [{"grn_category": "PPM", "id": str(first), "version": 1}], "scan_file": "/api/stock/receipts/files/" + str(uuid4()),
         "recognised": RECOGNISED})
     assert missing.status_code == 422 and "Скан УПД не найден" in missing.json()["detail"]
 
@@ -465,7 +460,7 @@ def test_two_texts_of_one_supplier_are_accepted_together(stand):  # noqa: F811
     second = _waiting(sessions, 2, article="PH-3", supplier="ООО «Элитан»", order="З-2")
 
     accepted = client.post("/api/receiving/upd/accept", json={
-        "lines": [{"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(first), "version": 1, "document_quantity": "10"}, {"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(second), "version": 1, "document_quantity": "10"}], "recognised": RECOGNISED,
+        "lines": [{"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(first), "version": 1}, {"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(second), "version": 1}], "recognised": RECOGNISED,
         "document_number": "771", "document_date": "2026-10-20"})
 
     assert accepted.status_code == 200, accepted.text

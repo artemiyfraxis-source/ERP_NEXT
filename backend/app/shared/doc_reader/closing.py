@@ -295,7 +295,7 @@ class ParsedLine:
 
 
 def row_money(line: Any) -> RowMoney:
-    """The numbers of a row (a reading's or the registry's, sums in rubles) as they were read: one worked out from the
+    """The numbers of a row as they were read: one worked out from the
     quantity by `repair_line` proves nothing about it."""
     price = line.price
     if PRICE_FROM_NET in line.fixes and PRICE_WITH_VAT not in line.fixes:

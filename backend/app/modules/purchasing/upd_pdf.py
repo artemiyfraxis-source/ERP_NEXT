@@ -22,7 +22,7 @@ from sqlalchemy import delete, select, update
 from app.shared.clock import elapsed
 from app.shared.identity import Actor
 
-from . import upd_doubts, upd_parse
+from . import upd_parse
 from .infrastructure import DocumentFileRow, UpdDocumentRow, UpdLineRow
 from .upd_registry import UpdError, _audit, _cut, _line_row, _stored_file, get_document, relink_documents
 
@@ -150,14 +150,11 @@ def store_parse(uow, document_id: str, doc: upd_parse.ParsedDoc, model: str, act
     row.parser_updated = _cut(f"erp|{model}|{now.isoformat()}", 128)
     row.synced_at = now
     session.flush()
-    before = upd_doubts.snapshot(session, document_id, ORIGIN)
     session.execute(delete(UpdLineRow).where(UpdLineRow.document_id == document_id, UpdLineRow.source == "google"))
     for line in doc.lines:
         session.add(_line_row(document_id, "google", **upd_parse.line_values(line)))
-    upd_doubts.settle(session, document_id, ORIGIN, before)
     session.flush()
     relink_documents(session, now)
-    upd_doubts.settle_copies(session, row)
     _audit(uow, document_id, "pdf_parsed", actor, now, status=doc.status, model=model, lines=len(doc.lines),
            issues=len(doc.issues))
     return doc.status

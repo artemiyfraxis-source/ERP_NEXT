@@ -6,7 +6,7 @@ import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseL
 import { knownUnit, plural, UNIT_CHOICES } from "./format";
 import { formatServerClock, formatServerMoment, shopNow } from "./serverTime";
 import { CloseDeliveryWindow, closeDeliveryApi } from "./CloseDeliveryWindow";
-import { ConfirmQuantity, quantityAsked } from "./ConfirmQuantity";
+import { ConfirmQuantity } from "./ConfirmQuantity";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -877,11 +877,6 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             } else {
               const text = failureText(reason, "Не удалось принять строку");
               const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
-              // the server doubts the quantity whatever the table shows: the row asks for the number, «Верно» beside it
-              const asked = quantityAsked(reason);
-              if (asked) {
-                patchById(id, (current) => ({ ...current, read_quantity: asked.read, quantity: "", error: "", problem: undefined, expected_conflict: false, unknown: false, sent: undefined }));
-              } else
               patchById(id, (current) => ({ ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited, unknown: false, sent: undefined }));
             }
           }

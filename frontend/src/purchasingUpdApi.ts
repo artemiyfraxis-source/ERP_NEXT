@@ -83,8 +83,6 @@ export interface UpdBrief {
 export interface UpdDetail extends UpdCard {
   folder: string; tag: string; model: string; basis: string; payment_doc: string; file_amount: number | null;
   dup_of: string | null; drive_url: string; parser_updated: string; synced_at: string | null; verified_at: string | null;
-  /** changes when a storekeeper confirms a quantity: a card opened before that does not write over his number */
-  confirmed_version?: string;
   manual_saved_at: string | null; header: UpdHeader; parser_header: UpdHeader; lines: UpdLine[]; parser_lines: UpdLine[];
   twins: { main: UpdBrief | null; copies: UpdBrief[] };
   file: { name: string; size: number; kind: "pdf" | "xml" | "file" } | null;
@@ -94,7 +92,7 @@ export type UpdLineInput = {
   seq: number; name: string; article: string; unit: string; quantity: string | null; price: string | null;
   net: number | null; vat_rate: string; vat: number | null; gross: number | null; is_service: boolean;
 };
-export type UpdManualInput = { header: UpdHeader; lines: UpdLineInput[]; parser_updated: string; manual_saved_at: string | null; confirmed_version?: string };
+export type UpdManualInput = { header: UpdHeader; lines: UpdLineInput[]; parser_updated: string; manual_saved_at: string | null };
 
 export type EdoStatus = "created" | "updated" | "unchanged" | "twin" | "skipped" | "error";
 export const EDO_STATUS_LABELS: Record<EdoStatus, string> = {
