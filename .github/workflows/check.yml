@@ -227,7 +227,7 @@ jobs:
           python -m pytest tests/procurement/test_stock_cover_postgres.py tests/procurement/test_stock_versions_postgres.py \
             tests/test_api_workers.py tests/production/test_resource_claims_postgres.py \
             tests/warehouse/test_grn_allocator.py tests/production/test_factory_number_postgres.py \
-            tests/warehouse/test_instrument_label_queue_postgres.py \
+            tests/warehouse/test_instrument_label_queue_postgres.py tests/warehouse/test_switch_nights_postgres.py \
             tests/production/test_read_uow_postgres.py tests/workflows/test_production_registry_postgres.py \
             tests/workflows/test_production_registry_items_postgres.py \
             tests/workflows/test_vna_queue_postgres.py tests/production/test_vna_failures_postgres.py \
@@ -242,7 +242,8 @@ jobs:
             tests/references/test_record_archive_postgres.py \
             tests/references/test_etk_pass_refdata_1222.py \
             tests/techcards/test_card_delete_postgres.py tests/test_database_timezone_postgres.py \
-            tests/workflows/test_techcards_rebuild_postgres.py \
+            tests/workflows/test_techcards_rebuild_postgres.py tests/workflows/test_machine_rebind_postgres.py \
+            tests/warehouse/test_scan_agent_install_postgres.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |

@@ -168,6 +168,10 @@ it("reads the admin events as a sentence: old → new, who, which token", () => 
   expect(auditDetails({ name: "Проверка чтения базы", scopes: "refs:read", expires_at: "2027-01-20T12:00:00+00:00" }, "identity.api_token_created"))
     .toBe("токен: Проверка чтения базы · области: Чтение базы данных · до 20.01.2027");
   expect(auditDetails({ name: "Проверка чтения базы" }, "identity.api_token_revoked")).toBe("токен: Проверка чтения базы");
+  const recovered = (details: Record<string, unknown>) => auditDetails({ pc: "OTK-1", key_kind: "old_form", ...details }, "warehouse.agent_bench_key_recovered");
+  expect(recovered({ key_state: "expired" })).toBe("ПК: OTK-1 · выдан ключ прежнего вида, без права стенда · прежний ключ: истёк");
+  expect(recovered({ key_state: "ending", days_left: 9 })).toContain("прежний ключ: кончался (осталось дней: 9)");
+  for (const key_state of ["revoked", "issuer_closed", "none", "not_arrived"]) expect(recovered({ key_state })).not.toContain(key_state);
 });
 
 it("tells «как у уровня» from «закрыт» in a person's access exceptions, and keeps «ФИО» for staff only", () => {

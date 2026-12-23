@@ -67,10 +67,13 @@ it("SHELL-03: after «Сессия истекла» and a sign-in the screen und
   expect(new Headers(staffCall?.[1]?.headers).get("X-ERP-User")).toBe(admin.user.id);
 });
 
-function serve(person: () => Principal, unread: (init?: RequestInit) => Response = () => json({ unread: 0 })) {
+function serve(person: () => Principal | null, unread: (init?: RequestInit) => Response = () => json({ unread: 0 })) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/auth/me") return json(person());
+    if (path === "/api/auth/me") {
+      const who = person();
+      return who ? json(who) : json({ detail: "Требуется вход в ERP" }, 401);
+    }
     if (path === "/api/notifications/unread") return unread(init);
     if (path === "/api/auth/ui-settings") return json({ views: {} });
     return json({}, 404);
@@ -96,11 +99,16 @@ it("SHELL-04: a refused request shows who signed in in another tab, and «Про
 });
 
 it("SHELL-04: the same person signed in again in another tab closes the expiry dialog by itself", async () => {
-  serve(() => staffer);
+  let session: Principal | null = staffer;
+  serve(() => session);
   render(<App />);
   await screen.findByText("Добрый день, Сотрудник");
+  // Пока сессии нет, «кто вошёл» отвечает 401: любая проверка до входа (сообщение другой вкладки — в тестах и другого
+  // файла: BroadcastChannel общий на потоки, — фокус окна) иначе закрывала диалог раньше, чем тест его увидел.
+  session = null;
   act(() => { window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT)); });
   expect(await screen.findByRole("heading", { name: "Сессия истекла" })).toBeInTheDocument();
+  session = staffer;
   act(() => { window.dispatchEvent(new Event(SESSION_CHECK_EVENT)); });
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Сессия истекла" })).not.toBeInTheDocument());
   expect(screen.getByText("Добрый день, Сотрудник")).toBeInTheDocument();

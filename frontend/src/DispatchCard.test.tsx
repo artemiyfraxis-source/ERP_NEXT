@@ -219,9 +219,9 @@ describe("Данные отправки", () => {
     fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" }));
     const permissions = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 591К.3" }));
     expect(await permissions.findByLabelText("Изменить КБ1")).not.toBeChecked();
-    expect(permissions.getByRole("button", { name: "Сохранить разрешения · 0 КБ" })).toBeDisabled();
+    expect(permissions.getByRole("button", { name: "Разрешить" })).toBeDisabled();
     fireEvent.change(permissions.getByLabelText("Разрешить ещё КБ1"), { target: { value: "6" } });
-    fireEvent.click(permissions.getByRole("button", { name: "Сохранить разрешения · 1 КБ" }));
+    fireEvent.click(permissions.getByRole("button", { name: /^(Разрешить|Сохранить разрешения) / }));
     await permissions.findByText("Разрешения упаковки сохранены");
     expect(calls.find((call) => call.url === "/api/shipping/project-pack-permissions" && call.method === "POST")?.body).toEqual({ project: "591К.3", lines: [{ item_index: "КБ1", quantity: "6", version: 4 }] });
     expect(calls.some((call) => call.url.endsWith("/project-pack-decision"))).toBe(false);
@@ -242,11 +242,12 @@ describe("Данные отправки", () => {
     fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" }));
     const permissions = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 591К.3" }));
     fireEvent.change(await permissions.findByLabelText("Разрешить ещё КБ1"), { target: { value: "6" } });
-    fireEvent.click(permissions.getByRole("button", { name: "Сохранить разрешения · 1 КБ" }));
+    fireEvent.click(permissions.getByRole("button", { name: /^(Разрешить|Сохранить разрешения) / }));
     await permissions.findByText(/Разрешения изменились/);
     expect(permissions.getByLabelText("Разрешить ещё КБ1")).toHaveValue("6");
     expect(onSaved).not.toHaveBeenCalled();
-    fireEvent.click(permissions.getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(permissions.getByRole("button", { name: "Закрыть окно" }));
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
     expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 123-45-67");
     expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));

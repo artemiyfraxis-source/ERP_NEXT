@@ -169,7 +169,9 @@ describe("кто что вносит: роли, а не имена", () => {
   it("оба права (руководитель): оба блока «Менеджер · внести» и «Склад», кнопка — первое по порядку дело", () => {
     const card = packed({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки"] });
     const view = todoView(card, both);
-    expect(view.blocks).toEqual([{ role: "manager", title: "Менеджер · внести", items: ["адрес"] }, { role: "warehouse", title: "Склад", items: ["сформировать DN"] }]);
+    // Кнопка «Сформировать DN» уже называет дело склада — блок его не повторяет.
+    expect(card.action).toMatchObject({ id: "make-dn" });
+    expect(view.blocks).toEqual([{ role: "manager", title: "Менеджер · внести", items: ["адрес"] }]);
     expect(view.waiting).toEqual([]);
     expect(card.action).toEqual({ id: "make-dn", label: "Сформировать DN" });
   });
@@ -185,7 +187,7 @@ describe("кто что вносит: роли, а не имена", () => {
 
   it("только склад: свой блок и кнопка, чужое — «ждём менеджера: …»", () => {
     const card = packed({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки", "тип УПД"] }, warehouse);
-    expect(todoView(card, warehouse)).toEqual({ blocks: [{ role: "warehouse", title: "Склад", items: ["сформировать DN"] }], waiting: ["ждём менеджера: адрес, тип УПД"], ready: false });
+    expect(todoView(card, warehouse)).toEqual({ blocks: [], waiting: ["ждём менеджера: адрес, тип УПД"], ready: false });
     expect(card.action).toEqual({ id: "make-dn", label: "Сформировать DN" });
     // Склад уже сделал своё: остались данные менеджера — кнопки нет.
     expect(packed({ missing_ship: ["адрес доставки"] }, warehouse).action).toBeNull();
@@ -204,13 +206,15 @@ describe("кто что вносит: роли, а не имена", () => {
     const accepted = (rights: BoardRights) => buildBoard({ rows, shipments: [], addressees: [], rights, now }).filter((card) => card.column === "accepted")[0];
     const asWarehouse = accepted(warehouse);
     expect(asWarehouse.action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
-    expect(asWarehouse.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…" }]);
+    expect(asWarehouse.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…", items: ["КБ2"] }]);
     expect(asWarehouse.blocker).toEqual({ text: "КБ2: нет разрешения упаковки", who: "даёт менеджер" });
     expect(asWarehouse.kbRows.map((kb) => [kb.index, kb.qty.replace(/\s/g, " "), kb.pill?.text])).toEqual([["КБ1", "5 шт", "можно упаковать"], ["КБ2", "5 шт", "нет разрешения"]]);
-    expect(todoView(asWarehouse, warehouse).waiting).toEqual(["ждём менеджера: разрешить упаковку КБ2"]);
+    // Что не так — пилюля «нет разрешения» у КБ2; строка ниже говорит только, кого ждать.
+    expect(todoView(asWarehouse, warehouse).waiting).toEqual(["ждём менеджера"]);
     const asManager = accepted(manager);
-    expect(asManager.action).toEqual({ id: "permit", label: "Разрешить упаковку…" });
-    expect(todoView(asManager, manager).blocks).toEqual([{ role: "manager", title: "Менеджер", items: ["разрешить упаковку КБ2"] }]);
+    expect(asManager.action).toEqual({ id: "permit", label: "Разрешить упаковку…", items: ["КБ2"] });
+    expect(todoView(asManager, manager)).toEqual({ blocks: [], waiting: [], ready: false });
+    expect(todoView(accepted(both), both)).toEqual({ blocks: [], waiting: [], ready: false });
     expect(accepted(both).action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
   });
 });
@@ -457,5 +461,21 @@ describe("строка КБ «Производства» = числа окна �
     delete old.delivered; delete old.accepted;
     const { row: line } = only(old as unknown as IntakeRow);
     expect([plain(line.qty), line.pill?.text]).toEqual(["заказано 40", "можно принять"]);
+  });
+});
+
+describe("карточка не повторяет одно и то же (пилюля, блок, кнопка)", () => {
+  const view = (todo: { manager: string[]; warehouse: string[] }, action: { id: string; label: string; disabled?: boolean } | null) =>
+    todoView({ todo, shipReady: false, action } as never, { canManage: true, canWarehouse: true }).blocks.map((block) => block.items);
+  it("один пробел, названный кнопкой, — только кнопка; два пробела остаются списком", () => {
+    expect(view({ manager: ["файл УПД"], warehouse: [] }, { id: "enter-upd-file", label: "Загрузить УПД…" })).toEqual([]);
+    expect(view({ manager: ["№ УПД", "файл УПД"], warehouse: [] }, { id: "enter-upd-number", label: "Вписать № УПД…" })).toEqual([["№ УПД", "файл УПД"]]);
+    expect(view({ manager: [], warehouse: ["трек-номер"] }, { id: "enter-track", label: "Вписать трек…" })).toEqual([]);
+  });
+  it("кнопка про другое, выключенная или отсутствующая блок не убирает", () => {
+    expect(view({ manager: ["адрес"], warehouse: [] }, { id: "fill", label: "Внести данные…" })).toEqual([["адрес"]]);
+    expect(view({ manager: [], warehouse: ["трек-номер"] }, { id: "enter-track", label: "Вписать трек…", disabled: true })).toEqual([["трек-номер"]]);
+    expect(view({ manager: [], warehouse: ["набрать позиции"] }, { id: "pack", label: "Открыть упаковку…" })).toEqual([["набрать позиции"]]);
+    expect(view({ manager: [], warehouse: ["сформировать PL"] }, null)).toEqual([["сформировать PL"]]);
   });
 });

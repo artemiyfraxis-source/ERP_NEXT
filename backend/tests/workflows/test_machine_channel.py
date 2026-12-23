@@ -377,9 +377,7 @@ def test_an_unknown_name_in_the_switch_is_said_at_start_and_in_the_list(machine,
         assert _token_report(bearer, seq=1).status_code == 200  # the machine itself stays open, and that is said
 
 
-def test_the_token_change_in_the_order_of_the_rollout(machine):
-    """docs/feature-flags.md: revoke the old token, release, install with the new one — the running old agent cannot
-    take the binding back in between."""
+def test_a_revoked_token_does_not_take_a_released_machine_back(machine):
     sessions, clock, admin, _ob019, secret, bearer = machine
     old = Agent(secret, clock)
     assert old.report().status_code == 200

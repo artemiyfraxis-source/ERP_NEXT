@@ -39,7 +39,7 @@ from app.modules.warehouse.printer_commands import (
     request_clear,
 )
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import shop_now
+from app.shared.clock import elapsed, shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal, production_edit_principal, require_section, section_allowed
@@ -88,12 +88,6 @@ def print_state(job):
     if not receipt.get("tracked"):
         return "untracked"
     return receipt.get("print_state") or "queued"
-
-
-def _moment(value):
-    if isinstance(value, str):
-        value = datetime.fromisoformat(value)
-    return value.replace(tzinfo=None) if value is not None and value.tzinfo else value
 
 
 def digest(value):
@@ -205,8 +199,7 @@ def machines(_principal: ReadUser, factory: Factory, now: Now):
             item["profiles"].append(profile_view(profile, times=times))
         printers, peel = [], {}
         for printer, pc in uow.session.execute(select(PrinterRow, ScanAgentRow).join(ScanAgentRow)):
-            seen = printer.last_seen.replace(tzinfo=now.tzinfo) if printer.last_seen.tzinfo is None else printer.last_seen
-            online = printer.present and seen >= now - LIVE_FOR
+            online = printer.present and elapsed(printer.last_seen, now) <= LIVE_FOR
             hold = printer.hold if online else ""
             if printer.kind == "gdi_png" and not hold and not agent_executes_commands(pc.version):
                 if pc.machine_id not in peel:
@@ -717,10 +710,10 @@ def batch_view(batch, session, now=None):
     # «Принтер ждёт»: nothing finished for a few minutes while tracked labels still sit in the printer's queue.
     stuck = False
     if now is not None and counts["queued"]:
-        marks = [_moment((job.receipt or {}).get("print_state_at")) for job in jobs if states[job.id] == "printed"]
-        marks += [_moment(job.finished_at) for job in jobs if states[job.id] in ("queued", "error") and job.finished_at]
-        last = max((mark for mark in marks if mark), default=None)
-        stuck = last is not None and _moment(now) - last > STUCK_AFTER
+        printed = [(job.receipt or {}).get("print_state_at") for job in jobs if states[job.id] == "printed"]
+        marks = [datetime.fromisoformat(mark) for mark in printed if mark]
+        marks += [job.finished_at for job in jobs if states[job.id] in ("queued", "error") and job.finished_at]
+        stuck = bool(marks) and min(elapsed(mark, now) for mark in marks) > STUCK_AFTER
     progress = f"Напечатано {counts['printed']} из {batch.total - withdrawn} · в очереди {counts['queued'] + counts['error']}"
     if withdrawn:
         progress += f" · отменено {withdrawn}"

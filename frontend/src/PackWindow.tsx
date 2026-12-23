@@ -17,6 +17,9 @@ import { StatusChip } from "./StatusChip";
 import { formatNumber, plural } from "./format";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
+import { kbCompact } from "./intakeBoard";
+import { PackingPermissionWindow } from "./PackingPermissionWindow";
+import { useConfirm } from "./useConfirm";
 
 /* Окно «Упаковка» (владелец 02.12.2026): четыре шага сверху вниз — что упаковать, короба, данные отправки, упаковано и ждёт
    отгрузки. Одна кнопка «Упаковать»: отправка → короба → данные отправки → PL → DN. «—» в данных значит «данных нет,
@@ -73,18 +76,22 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   const candidates = rows.filter((row) => packable(row) > 0 && row.good_id);
   const open = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status)).sort(compareShipments);
   const dataShipment = shipments.find((shipment) => shipment.id === dataFor) ?? null;
+  // Набранное в форме упаковки: Esc и × спрашивают, прежде чем его выбросить.
+  const [dirty, setDirty] = useState(false);
+  // Паковать нечего — считает форма (она знает про начатую упаковку); окно только прячет подсказку и нумерует шаги.
+  const [nothing, setNothing] = useState(false);
 
-  return <PageWindow label={`Упаковка ${project}`} close={close} size="table">
+  return <PageWindow label={`Упаковка ${project}`} close={close} size="table" dirty={dirty}>
     <section className="panel intake-window intake-pack">
       <header className="page-head"><div><h2>Упаковка · {project}</h2>
-        <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p></div>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        {!nothing && <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p>}</div>
+        <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <Banners error={error} notice={notice === dismissed ? "" : notice} />
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} />
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} />
         : <div className="empty">Принятого и не упакованного по проекту нет.</div>}
-      {open.length > 0 && <PackedTable shipments={open} rights={rights} busy={busy} mutate={mutate} reload={reload} openData={setDataFor} />}
+      {open.length > 0 && <PackedTable no={nothing ? 2 : 4} shipments={open} rights={rights} busy={busy} mutate={mutate} reload={reload} openData={setDataFor} />}
     </section>
   </PageWindow>;
 }
@@ -95,9 +102,9 @@ function Step({ no, title, children }: { no: number; title: string; children?: R
 
 type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
-  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void;
+  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void; onNothing: (nothing: boolean) => void;
 }) {
   const [qty, setQty] = useState<Record<string, string>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
@@ -130,6 +137,15 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const groups = deliveryGroups(destinations.filter((item) => candidates.some((row) => row.item_index === item.item_index)));
   const chosenGroups = deliveryGroups(destinations.filter((item) => chosen.some((row) => row.item_index === item.item_index)));
   const canEdit = rights.canEdit;
+  const typed = Object.values(qty).some((text) => text.trim()) || boxesDraft !== null || Object.keys(edits).length > 0;
+  useEffect(() => { onDirty(typed); return () => onDirty(false); }, [typed, onDirty]);
+  // Паковать нечего (нет разрешения или разрешённое уже упаковано): коробов и данных отправки заполнять не из чего.
+  // Начатую упаковку («Повторить: шаг») это не прячет.
+  const nothing = !pending && !candidates.some(canPack);
+  useEffect(() => { onNothing(nothing); return () => onNothing(false); }, [nothing, onNothing]);
+  const waiting = candidates.filter((row) => !packAllowed(row));
+  const used = candidates.filter((row) => packAllowed(row) && !canPack(row));
+  const [permit, setPermit] = useState(false);
 
   // Короба: пока человек не трогал раскладку, это один короб со всем отмеченным.
   const boxes: BoxDraft[] = boxesDraft ?? [{ ...blankBox(), q: Object.fromEntries(totals.map((item) => [item.index, fmt(item.qty)])) }];
@@ -299,7 +315,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         return <tr key={key} className={allowed ? undefined : "pw-off"}>
           <td><input type="checkbox" aria-label={`Упаковать ${row.item_index}`} disabled={!allowed} checked={allowed && Boolean(marked[key])} onChange={(event) => setMarked({ ...marked, [key]: event.target.checked })} /></td>
           <td><strong>{row.project !== project ? `${row.project} · ` : ""}{row.item_index}</strong></td>
-          <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
+          <td className="grow">{row.name}</td>
           <td>{grns.length ? grns.map((grn, at) => <span key={grn}>{at > 0 && ", "}{onPrintLabel
             ? <button type="button" className="pw-grn" title="Печать этикетки ГРН" onClick={() => onPrintLabel(grn)}>{grn}</button> : grn}</span>) : <span className="muted">—</span>}</td>
           <td className="num">{row.needed} {row.unit}</td>
@@ -318,7 +334,16 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       })}</tbody>
     </table></div>
 
-    {canEdit && <>
+    {nothing && <div className="pw-nothing">
+      <span className="tone-warn" role="status">Упаковать сейчас нечего: {[
+        waiting.length ? `${kbCompact(waiting)} — нет разрешения менеджера` : "",
+        used.length ? `${kbCompact(used)} — разрешённое уже упаковано` : "",
+      ].filter(Boolean).join("; ")}.</span>
+      {canEdit && <button type="button" className="primary" onClick={() => setPermit(true)}>Разрешить упаковку…</button>}
+    </div>}
+    {permit && <PackingPermissionWindow project={project} items={candidates.filter((row) => !canPack(row)).map((row) => row.item_index)} editable={canEdit} replace close={() => setPermit(false)} saved={async () => { await reload(); }} />}
+
+    {canEdit && !nothing && <>
       <Step no={2} title="Короба">{target && targetPlaces > 0
         && <span className="pw-hint">{`— в ${docName(target)} уже ${placesText(targetPlaces)}, новые добавятся следом`}</span>}</Step>
       <div className="table-scroll"><table className="pw-table">
@@ -378,18 +403,20 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   </>;
 }
 
-function PackedTable({ shipments, rights, busy, mutate, reload, openData }: {
-  shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: (id: string) => void;
+function PackedTable({ no, shipments, rights, busy, mutate, reload, openData }: {
+  no: number; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: (id: string) => void;
 }) {
   const [layout, setLayout] = useState<string | null>(null);
+  const [confirm, confirmWindow] = useConfirm();
   const layoutShipment = shipments.find((shipment) => shipment.id === layout) ?? null;
   return <>
-    <Step no={4} title="Упаковано, ждёт отгрузки" />
+    <Step no={no} title="Упаковано, ждёт отгрузки" />
     <div className="table-scroll"><table className="pw-table">
       <thead><tr><th>PL</th><th>DN</th><th>КБ</th><th className="num">Кол-во</th><th className="num">Мест</th><th>Не хватает</th><th>Печать</th><th /></tr></thead>
       <tbody>{shipments.map((shipment) => <PackedRow key={`${shipment.id}:${shipment.version}`} shipment={shipment} rights={rights} busy={busy} mutate={mutate} reload={reload}
-        openData={() => openData(shipment.id)} reissue={() => setLayout(shipment.id)} mergeInto={mergeTargets(shipment, shipments)} />)}</tbody>
+        openData={() => openData(shipment.id)} reissue={() => setLayout(shipment.id)} mergeInto={mergeTargets(shipment, shipments)} confirm={confirm} />)}</tbody>
     </table></div>
+    {confirmWindow}
     {layoutShipment && <BoxesEditor key={`${layoutShipment.id}:${layoutShipment.version}`} shipment={layoutShipment} busy={busy} mutate={mutate} onDone={() => setLayout(null)} />}
   </>;
 }
@@ -409,9 +436,9 @@ function updKey(shipment: DispatchShipment): string {
   return number ? `${number}|${shipment.upd_date ?? ""}|${approved}` : `|${cmp(shipment.upd_url)}|${approved}`;
 }
 
-function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, mergeInto }: {
+function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, mergeInto, confirm }: {
   shipment: DispatchShipment; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: () => void; reissue: () => void;
-  mergeInto: DispatchShipment[];
+  mergeInto: DispatchShipment[]; confirm: ReturnType<typeof useConfirm>[0];
 }) {
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
   const picked = shipment.lines.filter((line) => num(line.picked) > 0);
@@ -427,24 +454,25 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, 
     try { await saveShipment(shipment, { track_number: track }); await reload(); }
     catch (reason) { throw new Error(failureText((reason as { cause?: unknown }).cause ?? reason, "Не удалось сохранить трек-номер")); }
   };
-  const ship = () => {
-    if (!window.confirm(`Отгрузить ${title}? Позиций: ${picked.length}, штук: ${pieces}. Откатить отгрузку может только руководитель.`)) return;
+  const ship = async () => {
+    if (!await confirm({ title: `Отгрузить ${title}?`, text: `Позиций: ${picked.length}, штук: ${formatNumber(pieces)}. Откатить отгрузку может только руководитель.`, action: `Отгрузить ${formatNumber(pieces)} шт` })) return;
     void mutate(`ship:${shipment.id}`, () => shippingApi.action(shipment.id, "ship", shipment.version), `Отгружено: ${title}`);
   };
-  const giveBack = () => {
+  const giveBack = async () => {
     if (rights.canWarehouse && ["Новая", "Собрана"].includes(shipment.status)) {
-      if (!window.confirm(`Вернуть набранное по ${title} на склад?`)) return;
+      if (!await confirm({ title: `Вернуть набранное по ${title} на склад?`, action: "Вернуть на склад" })) return;
       void mutate(`unpick:${shipment.id}`, async () => {
         let version = shipment.version;
         for (const line of picked) version = (await shippingApi.unpick(shipment.id, version, line.id)).shipment.version;
       }, `Возвращено на склад: ${title}`);
-    } else if (window.confirm(`Вернуть на склад и отменить заявку ${title}? Набранное вернётся на склад.`)) {
+    } else if (await confirm({ title: `Отменить заявку ${title}?`, text: "Набранное вернётся на склад.", action: "Вернуть и отменить", danger: true })) {
       void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), `Возвращено на склад: ${title}`);
     }
   };
-  const merge = (into: DispatchShipment) => {
+  const merge = async (into: DispatchShipment) => {
     const other = docName(into);
-    if (!window.confirm(`Объединить ${title} с ${other}? Всё из ${title} (КБ, ГРН, места) перейдёт в ${other}, ${title} будет отменена. PL/DN и этикетки ${other} нужно будет перепечатать.`)) return;
+    if (!await confirm({ title: `Объединить ${title} с ${other}?`, action: "Объединить",
+      text: `Всё из ${title} (КБ, ГРН, места) перейдёт в ${other}, ${title} будет отменена. PL/DN и этикетки ${other} нужно будет перепечатать.` })) return;
     void mutate(`merge:${shipment.id}`, () => shippingApi.merge(shipment.id, shipment.version, into.id, into.version),
       `Объединено в ${other}. Перепечатайте PL, DN и этикетки коробов.`);
   };
@@ -469,12 +497,12 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, 
     </span></td>
     <td><span className="pw-acts">
       {canShip && <button type="button" className="primary small" disabled={Boolean(busy) || !readyToShip(shipment)}
-        title={readyToShip(shipment) ? undefined : `Отгрузить можно, когда есть всё. Не хватает: ${shipment.missing_ship.join(", ") || "данных"}`} onClick={ship}>Отгрузить</button>}
+        title={readyToShip(shipment) ? undefined : `Отгрузить можно, когда есть всё. Не хватает: ${shipment.missing_ship.join(", ") || "данных"}`} onClick={() => void ship()}>Отгрузить</button>}
       {(rights.canEdit || canReturn) && <details className="ship-menu"><summary className="secondary small" aria-label={`Действия ${title}`}>⋯</summary>
         <div className="ship-menu-list">
           {rights.canEdit && picked.length > 0 && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={reissue}>{shipment.pl_number ? "Перевыпустить PL/DN" : "Сформировать PL/DN"}</button>}
-          {rights.canEdit && mergeInto.map((into) => <button key={into.id} type="button" className="secondary" disabled={Boolean(busy)} onClick={() => merge(into)}>{`Объединить с ${docName(into)}`}</button>)}
-          {canReturn && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={giveBack}>Вернуть на склад</button>}
+          {rights.canEdit && mergeInto.map((into) => <button key={into.id} type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void merge(into)}>{`Объединить с ${docName(into)}`}</button>)}
+          {canReturn && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void giveBack()}>Вернуть на склад</button>}
         </div></details>}
     </span></td>
   </tr>;
