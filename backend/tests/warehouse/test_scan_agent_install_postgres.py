@@ -81,6 +81,33 @@ def _redeemed(sessions, machine):
     return redeem_install(SqlAlchemyWarehouseUnitOfWork(sessions), secret, machine, "PC", NOW)
 
 
+def test_one_command_repeated_at_once_gives_one_key(sessions):
+    """The same machine asks twice at the same moment: one key is bound, the other request is told to ask again."""
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.warehouse.scan_jobs import InstallAlreadySpent, key_of_install
+
+    install, tokens = _redeemed(sessions, "m-1"), [_token(sessions), _token(sessions)]
+
+    def give(token_id):
+        def arm(session):
+            session.execute(update(IdentityApiTokenRow).where(IdentityApiTokenRow.id == token_id).values(token_hash="a" * 64))
+        try:
+            return enroll_agent(SqlAlchemyWarehouseUnitOfWork(sessions), token_id, "m-1", lambda _id: None,
+                                install_id=install.id, may_replace=True, arm=arm)
+        except (InstallAlreadySpent, IntegrityError) as spent:
+            return spent
+
+    answers = _race(*[lambda token=token: give(token) for token in tokens])
+    assert answers.count(None) == 1 and isinstance(next(answer for answer in answers if answer), InstallAlreadySpent)
+    winner = tokens[answers.index(None)]
+    assert key_of_install(SqlAlchemyWarehouseUnitOfWork(sessions), winner, "m-1") == (winner, True)
+    with sessions() as session:
+        assert [row.id for row in session.query(IdentityApiTokenRow).filter_by(token_hash="a" * 64)] == [winner]
+        assert session.query(AgentTokenRow).count() == 1
+
+
 def test_one_command_pressed_twice_at_once_is_spent_once(sessions):
     secret, _ = issue_install(SqlAlchemyWarehouseUnitOfWork(sessions), created_by=uuid4(), created_by_name="Кладовщик",
                               pc_name="PC", now=NOW)

@@ -28,6 +28,8 @@ export type PrintResult = { status: "queued" | "printed" | "saved" | "failed"; r
 export type AgentStatus = {
   last_seen: string | null; host: string; printer: string; queue: number; last_error: string;
   last_job: { status: string; finished_at: string | null; error: string } | null;
+  /** Почему сервер не принимает ключ агента этого ПК; нет поля — принимает (или прежний сервер). */
+  key_problem?: "expired" | "revoked" | "issuer_closed";
 };
 type SettingsAnswer = { settings: PrintSettings; code_types: Record<LabelCodeType, string>; copies_max: number };
 
@@ -299,6 +301,8 @@ export function PrinterSettingsCard({ readOnly = false, onSettings }: { readOnly
   </section>;
 }
 
+const KEY_PROBLEM = { expired: "ключ истёк", revoked: "ключ отозван", issuer_closed: "ключ не принимается" };
+
 /** «Агент печати»: is the warehouse PC's agent alive, its printer and queue; when it never came — how to install it, for
  *  the administrator who can (`useInstallsAgents`, the server's own rule), one line for everyone else. */
 function AgentBlock() {
@@ -325,7 +329,7 @@ function AgentBlock() {
   const tone = minutes >= 10 ? "tone-danger" : minutes >= 1 ? "tone-warn" : "tone-ok";
   const where = `${status.host ? `ПК ${status.host}` : "ПК склада"}${status.printer ? `, принтер ${status.printer}` : ""}`;
   return <div className={`agent-block ${tone}`} role="status" aria-label="Агент печати">
-    <p><b>Агент печати:</b> {minutes < 1 ? `на связи · ${where}, был только что` : `не на связи ${minutes} мин · ${where}`}</p>
+    <p><b>Агент печати:</b> {minutes < 1 ? `на связи · ${where}, был только что` : `не на связи ${minutes} мин · ${where}${status.key_problem ? ` — ${KEY_PROBLEM[status.key_problem]}, позовите администратора` : ""}`}</p>
     <p>В очереди: {status.queue}</p>
     {status.last_error && <p className="tone-danger">Ошибка агента: {status.last_error}</p>}
   </div>;

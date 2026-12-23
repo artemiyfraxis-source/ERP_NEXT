@@ -31,7 +31,7 @@ it("nothing is issued on opening; the command is asked for the named PC and drop
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
 
-const PC: AgentPc = { pc: "SKLAD-1", version: "2.16.0", live: true, last_seen: "2026-12-23T10:00:00+01:00", bench: false, old_key: false,
+const PC: AgentPc = { pc: "SKLAD-1", version: "2.16.0", live: true, last_seen: "2026-12-23T10:00:00+01:00", bench: false, old_key: false, unused: false, reinstall: true,
   key_state: "active", expires_at: "2027-03-23T09:00:00+00:00", days_left: 90 };
 const list = (pcs: Partial<AgentPc>[], bench_ready = true) =>
   vi.spyOn(warehouseApi, "agentPcs").mockResolvedValue({ pcs: pcs.map((pc) => ({ ...PC, ...pc })), bench_ready });
@@ -55,7 +55,7 @@ it("the administrator sees which PCs keep an old key, fills the name from the ro
 
 it("before the bench right exists the bench PC is offered no reinstall and no mark", async () => {
   level("superadmin");
-  list([{ pc: "OTK-1", old_key: true, bench: true }, {}], false);
+  list([{ pc: "OTK-1", old_key: true, bench: true, reinstall: false }, {}], false);
   render(<AgentInstall />);
   const bench = await row("OTK-1");
   expect(bench).toHaveTextContent("ПК стенда ВАЦ: переустановка — после включения права");
@@ -86,6 +86,36 @@ it("a key near its end is marked from two weeks, a dead one says why the PC is s
   for (const pc of ["EXPIRED", "REVOKED", "NO-ISSUER", "NO-KEY"]) expect(await row(pc)).not.toHaveTextContent("действует");
 });
 
+it("a bench PC whose key has failed is offered the way back even before the right; another name drops the mark", async () => {
+  level("superadmin");
+  list([{ pc: "OTK-1", bench: true, live: false, key_state: "expired", days_left: null }], false);
+  const token = vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ ...ISSUED, pc_name: "OTK-1" });
+  render(<AgentInstall />);
+  fireEvent.click(within(await row("OTK-1")).getByRole("button", { name: "Переустановить на OTK-1" })); issue();
+  await waitFor(() => expect(token).toHaveBeenLastCalledWith("OTK-1", true));
+  fireEvent.change(name(), { target: { value: "SKLAD-1" } }); issue();
+  await waitFor(() => expect(token).toHaveBeenLastCalledWith("SKLAD-1", false));
+});
+
+it("a key the PC has not come with says what to do", async () => {
+  level("superadmin");
+  list([{ pc: "NEW-1", live: false, unused: true, version: "", last_seen: null }, { pc: "SWITCHING", live: true, unused: true }]);
+  render(<AgentInstall />);
+  expect(await row("NEW-1")).toHaveTextContent("ключ выдан, агент не выходил на связь — повторите команду на ПК");
+  expect(await row("SWITCHING")).toHaveTextContent("действует");
+});
+
+it.each([["a 500", new ApiError("Ошибка сервера", 500)], ["no network", new TypeError("Failed to fetch")]])(
+  "%s in the PC list is an error with «Повторить», not an empty list", async (_case, reason) => {
+    level("superadmin");
+    const pcs = vi.spyOn(warehouseApi, "agentPcs").mockRejectedValueOnce(reason).mockResolvedValueOnce({ pcs: [PC], bench_ready: false });
+    render(<AgentInstall />);
+    fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Повторить" }));
+    expect(await row("SKLAD-1")).toHaveTextContent("действует");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pcs).toHaveBeenCalledTimes(2);
+  });
+
 it("a server without the PC list leaves the window working", async () => {
   level("superadmin");
   vi.spyOn(warehouseApi, "agentPcs").mockRejectedValue(new ApiError("Not Found", 404));
@@ -99,8 +129,11 @@ it("a server without the PC list leaves the window working", async () => {
 
 it("a refusal says why in the server's words", async () => {
   level("storekeeper");
-  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new ApiError("Агент устанавливается только по https", 409));
+  const token = vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new ApiError("Агент устанавливается только по https", 409));
   render(<AgentInstall />);
   fireEvent.change(name(), { target: { value: "SKLAD-1" } }); fireEvent.keyDown(name(), { key: "Enter" });
   expect(await screen.findByRole("alert")).toHaveTextContent("только по https");
+  token.mockRejectedValue(new ApiError("Это ПК стенда ВАЦ — команду выпускает суперадминистратор", 403));
+  fireEvent.change(name(), { target: { value: "OTK-1" } }); issue();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Это ПК стенда ВАЦ — команду выпускает суперадминистратор");
 });

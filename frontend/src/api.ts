@@ -571,10 +571,11 @@ export type WarehouseScanJobStatus = "pending" | "claimed" | "done" | "failed";
 export type ScanAgentScanner = string | { id: string; name: string };
 export interface ScanAgentInfo { id: string; pc: string; scanners: ScanAgentScanner[]; version: string; live?: boolean; last_seen?: string }
 /** ПК с агентом: `old_key` — ключ выпущен до команд на один ПК, работает до переустановки или своего срока; `bench` — ПК
- *  стенда ВАЦ; `key_state` — почему сервер откажет ключу (`active` — не откажет), `days_left` — целых дней у живого. */
+ *  стенда ВАЦ; `key_state` — почему сервер откажет ключу (`active` — не откажет), `days_left` — целых дней у живого;
+ *  `unused` — ключ выдан, ПК с ним ещё не приходил; `reinstall` — можно ли сейчас выпустить команду на этот ПК. */
 export type AgentKeyState = "active" | "expired" | "revoked" | "issuer_closed" | "none";
 export interface AgentPc {
-  pc: string; version: string; live: boolean; last_seen: string; bench: boolean; old_key: boolean;
+  pc: string; version: string; live: boolean; last_seen: string | null; bench: boolean; old_key: boolean; unused: boolean; reinstall: boolean;
   key_state: AgentKeyState; expires_at: string | null; days_left: number | null;
 }
 export interface AgentInstallCommand { command: string; expires_at: string; valid_minutes: number; pc_name?: string }

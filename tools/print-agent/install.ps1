@@ -80,34 +80,57 @@ function Save-AgentFile {
     }
 }
 
+# Обмен: сервер получает только отпечаток ключа и привязывает его к этому ПК. Ответ потерялся - та же просьба ещё раз
+# получает тот же ответ, поэтому сначала повторяем сами.
 function Invoke-AgentEnroll {
-    param([string]$Base, [string]$Secret, [string]$MachineId)
-    $body = @{ install_token = $Secret.Trim(); machine_id = $MachineId; pc_name = [string]$env:COMPUTERNAME } | ConvertTo-Json -Compress
-    try {
-        $reply = Invoke-RestMethod -Method Post -Uri "$Base/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
-            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
-    } catch {
-        if ($_.Exception.Response) { throw "Сервер не принял команду установки: $(Get-ServerRefusal $_)" }
-        # Ответа нет: сервер мог успеть заменить ключ - повторять эту команду бесполезно.
-        throw "Сервер не ответил на обмен ключа ($($_.Exception.Message)). Если агент не выйдет на связь, выпустите в ERP новую команду."
+    param([string]$Base, [string]$Secret, [string]$MachineId, [string]$KeyHash)
+    $body = @{ install_token = $Secret.Trim(); machine_id = $MachineId; pc_name = [string]$env:COMPUTERNAME; key_hash = $KeyHash } | ConvertTo-Json -Compress
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            [void](Invoke-RestMethod -Method Post -Uri "$Base/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
+                -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30)
+            return
+        } catch {
+            $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($status -gt 0 -and $status -lt 500) { throw "Сервер не принял команду установки: $(Get-ServerRefusal $_)" }
+            if ($attempt -ge 3) {
+                throw "Сервер не ответил на обмен ключа ($(Get-ServerRefusal $_)). Выполните ту же команду ещё раз: ключ этого ПК сохранён, установка продолжится с ним. Команда действует 15 минут."
+            }
+        }
+        Start-Sleep -Seconds 5
     }
-    if (-not $reply.token) { throw 'Сервер не прислал ключ агента. Выпустите в ERP новую команду.' }
-    return [string]$reply.token
 }
 
-# Отпечаток команды: по нему повтор той же команды узнаёт уже полученный ключ. Сам токен установки не хранится.
-function Get-CommandId {
-    param([string]$Secret)
+# SHA-256 строки: отпечаток ключа для сервера и отпечаток команды, по которому её повтор узнаёт свой ключ.
+function Get-TextHash {
+    param([string]$Text)
     $sha = [Security.Cryptography.SHA256]::Create()
-    return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Secret.Trim()))).Replace('-', '').ToLower()
+    return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text.Trim()))).Replace('-', '').ToLower()
 }
 
-# Ключ, полученный этой же командой раньше; '' - его нет или его не прочесть этому пользователю Windows.
-function Get-SavedKey {
-    param($Old, [string]$CommandId)
-    if (-not $Old -or -not $CommandId -or [string]$Old.installId -cne $CommandId -or -not $Old.tokenProtected) { return '' }
-    try { [void](ConvertTo-SecureString -String ([string]$Old.tokenProtected) -ErrorAction Stop) } catch { return '' }
-    return [string]$Old.tokenProtected
+# Ключ агента делается на этом ПК и никуда с него не уходит: 32 случайных байта в виде, который ждёт сервер.
+function New-AgentKey {
+    $bytes = New-Object byte[] 32
+    $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $random.GetBytes($bytes) } finally { $random.Dispose() }
+    return 'erp_' + [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# DPAPI: прочтёт только этот пользователь Windows на этом ПК. '' - не прочесть.
+function Protect-Key { param([string]$Key) return ConvertFrom-SecureString (ConvertTo-SecureString -String $Key -AsPlainText -Force) }
+function Unprotect-Key {
+    param([string]$Protected)
+    if (-not $Protected) { return '' }
+    try { return (New-Object Net.NetworkCredential('', (ConvertTo-SecureString -String $Protected -ErrorAction Stop))).Password } catch { return '' }
+}
+
+# Ключ и номер ПК этой команды - одной записью (install-pending.json) ДО обмена: что бы ни оборвалось дальше, повтор той же
+# команды берёт их отсюда. accepted - сервер ключ уже принял, обмен не нужен. Чужая, битая или нечитаемая запись - $null.
+function Get-PendingInstall {
+    param([string]$Path, [string]$CommandId)
+    try { $saved = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
+    if (-not $saved -or [string]$saved.installId -cne $CommandId -or -not $saved.machineId -or -not (Unprotect-Key $saved.tokenProtected)) { return $null }
+    return @{ installId = $CommandId; tokenProtected = [string]$saved.tokenProtected; machineId = [string]$saved.machineId; accepted = [bool]$saved.accepted }
 }
 
 # Прежние настройки целиком (сканер по сети, МФУ, SumatraPDF, Arinst и всё, о чём установщик не знает) и поверх - свои.
@@ -118,6 +141,17 @@ function Merge-AgentConfig {
     if ($Old) { foreach ($entry in $Old.PSObject.Properties) { if ($entry.Name -ne 'token') { $merged[$entry.Name] = $entry.Value } } }
     foreach ($name in $Own.Keys) { $merged[$name] = $Own[$name] }
     return $merged
+}
+
+# Битый config.json - не повод потерять настройки: называем файл, команда не потрачена.
+function Read-OldConfig {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try { $old = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { $old = $null }
+    if ($old -isnot [Management.Automation.PSCustomObject]) {
+        throw "Файл настроек $Path повреждён. Переименуйте его и повторите команду - она не потрачена. Принтеры и сканер после этого проверьте заново."
+    }
+    return $old
 }
 
 # Запись целиком или никак: обрыв посередине не оставит ПК без настроек.
@@ -279,16 +313,12 @@ function Get-MachineId {
     return ([string]$env:COMPUTERNAME).ToLower()
 }
 
-# ПК-клон с чужим MachineGuid: свой постоянный номер выбирается один раз; пишется на диск только вместе с новым ключом.
-$idPath = Join-Path $Dir 'machine-id.txt'
-$ownId = if ($NewMachineId -and -not (Test-Path -LiteralPath $idPath)) { [guid]::NewGuid().ToString() } else { '' }
-$machineId = if ($ownId) { $ownId } else { Get-MachineId }
-
 # Preserve explicitly configured routes on reinstall, including UTF-8 queue names on zh-CN Windows.
+$idPath = Join-Path $Dir 'machine-id.txt'
 $cfgPath = Join-Path $Dir 'config.json'
-$oldConfig = $null
-if (Test-Path -LiteralPath $cfgPath) {
-    $oldConfig = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+$pendingPath = Join-Path $Dir 'install-pending.json'
+$oldConfig = Read-OldConfig $cfgPath
+if ($oldConfig) {
     if (-not $PSBoundParameters.ContainsKey('Printer')) { $Printer = [string]$oldConfig.printer }
     if (-not $PSBoundParameters.ContainsKey('MarkingPrinter')) { $MarkingPrinter = [string]$oldConfig.markingPrinter }
 }
@@ -311,31 +341,44 @@ try {
     } else { Save-AgentFile $Server $agentReady }
 } catch { throw "Файл агента не получен: $($_.Exception.Message). Команда не потрачена - повторите её." }
 
+# Ключ и номер ПК этой команды: сохранённые прошлой попыткой или новые - на диске раньше, чем о них узнает сервер.
+# ПК-клон с чужим MachineGuid (-NewMachineId): свой номер выбирается один раз.
+$commandId = if ($InstallToken) { Get-TextHash $InstallToken } else { '' }
+$pending = if ($commandId) { Get-PendingInstall $pendingPath $commandId } else { $null }
+if (-not $pending) {
+    $ownId = if ($NewMachineId -and -not (Test-Path -LiteralPath $idPath)) { [guid]::NewGuid().ToString() } else { Get-MachineId }
+    $newKey = if ($InstallToken) { New-AgentKey } else { $Token }
+    $pending = @{ installId = $commandId; tokenProtected = (Protect-Key $newKey); machineId = $ownId; accepted = -not $InstallToken }
+    try { if ($InstallToken) { Save-AgentConfig $pendingPath $pending } }
+    catch { throw "Ключ этого ПК не сохранён ($($_.Exception.Message)). Проверьте место на диске и доступ к папке $Dir и повторите команду - она не потрачена." }
+}
+
 # Переустановка: прежний агент останавливается до замены ключа, иначе он продолжит работать со старым. Не вышло что-то
-# дальше - он запускается снова (новый ключ, если уже получен, лежит в настройках).
-$keyReceived = $false
+# дальше - он запускается снова.
+$keyReady = $false
 $installed = $false
 try {
     Assert-AgentVnaIdle
     if (Stop-Agent) { Write-Host 'Прежний агент остановлен' }
     Confirm-AgentStopped
 
-    # Обмен - последним: сервер гасит команду и прежний ключ сразу. Новый ключ пишется первым делом после ответа. Та же
-    # команда ещё раз (установка оборвалась после обмена) продолжает с сохранённым ключом.
-    $commandId = if ($InstallToken) { Get-CommandId $InstallToken } else { '' }
-    $protected = if ($commandId) { Get-SavedKey $oldConfig $commandId } else { '' }
-    if (-not $protected) {
-        if ($InstallToken) { $Token = Invoke-AgentEnroll $Server $InstallToken $machineId }
-        # Токен защищён DPAPI: читается только этим пользователем Windows на этом ПК.
-        $protected = ConvertFrom-SecureString (ConvertTo-SecureString -String $Token -AsPlainText -Force)
+    if (-not $pending.accepted) {
+        Invoke-AgentEnroll $Server $InstallToken $pending.machineId (Get-TextHash (Unprotect-Key $pending.tokenProtected))
+        $pending.accepted = $true
+        try { Save-AgentConfig $pendingPath $pending } catch {}   # не записалось - повтор спросит сервер ещё раз
     }
-    $own = [ordered]@{ server = $Server; printer = $Printer; markingPrinter = $MarkingPrinter; tokenProtected = $protected; installId = $commandId }
+    $own = [ordered]@{ server = $Server; printer = $Printer; markingPrinter = $MarkingPrinter; tokenProtected = $pending.tokenProtected }
     if ($Scanner) { $own['scanner'] = $Scanner.Trim() }
     $cfg = Merge-AgentConfig $oldConfig $own
-    Save-AgentConfig $cfgPath $cfg
-    $keyReceived = $true
-    if ($ownId) { [IO.File]::WriteAllText($idPath, $ownId, (New-Object Text.UTF8Encoding $false)) }
-    if ($NewMachineId) { Write-Host "Номер ПК для ERP: $machineId" }
+    try {
+        if ($pending.machineId -cne (Get-MachineId)) { [IO.File]::WriteAllText($idPath, $pending.machineId, (New-Object Text.UTF8Encoding $false)) }
+        Save-AgentConfig $cfgPath $cfg
+    } catch {
+        $what = if ($InstallToken) { "Новый ключ сохранён в $pendingPath и принят сервером - выполните ту же команду ещё раз" } else { 'Токен не сохранён - повторите установку' }
+        throw "Настройки не записаны ($($_.Exception.Message)). Проверьте место на диске и доступ к папке $Dir. $what."
+    }
+    $keyReady = $true
+    if ($NewMachineId) { Write-Host "Номер ПК для ERP: $($pending.machineId)" }
     Move-Item -LiteralPath $agentReady -Destination $agentTarget -Force
 
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -350,8 +393,9 @@ try {
     $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $watch) -Settings $settings -Principal $principal -Force | Out-Null
     $installed = $true
+    Remove-Item -LiteralPath $pendingPath -Force -ErrorAction SilentlyContinue
 } catch {
-    if ($keyReceived) { throw "Установка не закончена: $($_.Exception.Message). Новый ключ сохранён - выполните ту же команду ещё раз." }
+    if ($keyReady) { throw "Установка не закончена: $($_.Exception.Message). Новый ключ сохранён - выполните ту же команду ещё раз." }
     throw
 } finally {
     Exit-AgentLifecycle

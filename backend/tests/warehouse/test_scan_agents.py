@@ -3,6 +3,7 @@ the old agent without an id, the one-time install token and the files the server
 
 import hashlib
 import re
+import secrets
 from datetime import timedelta
 from pathlib import Path
 
@@ -212,11 +213,12 @@ def test_the_install_token_is_issued_by_whoever_may_scan_and_spent_once(stand):
         stored = session.query(scan_agents.ScanAgentInstallRow).one()
     assert secret not in stored.token_hash, "only the hash is kept"
 
-    body = {"install_token": secret, "machine_id": "m-9", "pc_name": "NEW-PC"}
+    token = "erp_" + secrets.token_urlsafe(32)  # made on the PC: the server gets its hash alone
+    body = {"install_token": secret, "machine_id": "m-9", "pc_name": "NEW-PC",
+            "key_hash": hashlib.sha256(token.encode()).hexdigest()}
     first = TestClient(app).post("/api/stock/scan/agent/enroll", json=body)
     assert first.status_code == 200, first.text
-    token = first.json()["token"]
-    assert token.startswith("erp_") and first.json()["server"] == "https://testserver"
+    assert first.json() == {"ok": True, "server": "https://testserver"}
     # Enrollment is already bound: neither heartbeat nor a VNA claim may pick another PC.
     assert TestClient(app).post(BEAT, json={"machine_id": "other"}, headers=_bearer(token)).status_code == 403
     assert TestClient(app).post(CLAIM, json={"machine_id": "other", "kinds": ["vna"]}, headers=_bearer(token)).status_code == 403
@@ -240,7 +242,7 @@ def test_an_install_token_dies_in_minutes(stand):
     assert issued["valid_minutes"] <= 15
     clock.now += scan_agents.INSTALL_TTL + timedelta(seconds=1)
     refused = TestClient(app).post("/api/stock/scan/agent/enroll",
-                                   json={"install_token": secret, "machine_id": "m", "pc_name": "PC"})
+                                   json={"install_token": secret, "machine_id": "m", "pc_name": "PC", "key_hash": "0" * 64})
     assert refused.status_code == 403
 
 

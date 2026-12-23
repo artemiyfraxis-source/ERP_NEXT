@@ -3,6 +3,8 @@ key, its term moved by the heartbeat, and the bench right of the VNA PC."""
 
 import re
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from secrets import token_urlsafe
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -45,15 +47,22 @@ def _secret(command: str) -> str:
     return re.search(r"-InstallToken '([^']+)'", command)[1]
 
 
-def _enroll(secret: str, machine="m-1", pc="SKLAD-1", client=None):
-    return (client or TestClient(app)).post(
-        f"{BASE}/enroll", json={"install_token": secret, "machine_id": machine, "pc_name": pc})
+def _key() -> str:
+    return "erp_" + token_urlsafe(32)
+
+
+def _enroll(secret: str, machine="m-1", pc="SKLAD-1", key=None):
+    return TestClient(app).post(f"{BASE}/enroll", json={
+        "install_token": secret, "machine_id": machine, "pc_name": pc,
+        "key_hash": sha256((key or _key()).encode()).hexdigest()})
 
 
 def _install(person, machine="m-1", pc="SKLAD-1", **wish) -> dict:
-    response = _enroll(_secret(_command(person, pc, **wish)), machine, pc)
+    key = _key()
+    response = _enroll(_secret(_command(person, pc, **wish)), machine, pc, key)
     assert response.status_code == 200, response.text
-    return _bearer(response.json()["token"])
+    assert key not in response.text
+    return _bearer(key)
 
 
 def _beat(key, machine="m-1", pc="SKLAD-1"):
@@ -127,12 +136,92 @@ def test_neither_the_command_nor_the_key_goes_over_plain_http(tokens_api):  # no
     lan = {"Host": "192.0.2.10:8080"}
     refused = admin.post(f"{BASE}/install-token", json={"pc_name": "SKLAD-1"}, headers={**_csrf(admin), **lan})
     assert refused.status_code == 409 and "https" in refused.json()["detail"]
-    body = {"install_token": secret, "machine_id": "m-1", "pc_name": "SKLAD-1"}
+    body = {"install_token": secret, "machine_id": "m-1", "pc_name": "SKLAD-1", "key_hash": "0" * 64}
     assert TestClient(app).post(f"{BASE}/enroll", json=body, headers=lan).status_code == 409
     assert TestClient(app).post(f"{BASE}/enroll", json=body).status_code == 200, "not spent by the refusal"
     local = admin.post(f"{BASE}/install-token", json={"pc_name": "SKLAD-1"},
                        headers={**_csrf(admin), "Host": "127.0.0.1:8274"})
     assert "-Server 'http://127.0.0.1:8274'" in local.json()["command"], "the demo stand on this computer"
+
+
+# --- the exchange: the key is made on the PC, a lost answer is asked again --------------------------------------------
+
+
+@pytest.mark.parametrize("level", ["storekeeper", "admin"])
+def test_a_lost_answer_is_asked_again_with_the_same_command(tokens_api, level):  # noqa: F811
+    sessions, clock = tokens_api
+    admin = _login("admin")
+    person = admin if level == "admin" else _person(sessions, "scanner", level)
+    if level == "admin":
+        _install(admin)  # a PC with a working key; otherwise a new one: after the first exchange it is a known PC
+    secret, key = _secret(_command(person)), _key()
+    first = _enroll(secret, key=key)
+    clock.now += INSTALL_TTL - timedelta(minutes=1)
+    again = _enroll(secret, key=key)
+    assert (first.status_code, again.status_code) == (200, 200) and first.json() == again.json()
+    with sessions() as session:
+        assert [row.retired for row in session.query(AgentTokenRow)].count(False) == 1
+        assert session.query(IdentityApiTokenRow).filter_by(revoked_at=None).count() == 1
+    waiting = _pcs(admin)["SKLAD-1"]
+    assert (waiting["unused"], waiting["key_state"], waiting["live"]) == (True, "active", False)
+
+    # The command never gives a second key, nor the key to another machine; a key in use is past repeating.
+    assert _enroll(secret).status_code == 403
+    assert _enroll(secret, machine="m-2", key=key).status_code == 403
+    assert _beat(_bearer(key)).status_code == 200
+    assert _pcs(admin)["SKLAD-1"]["unused"] is False
+    used = _enroll(secret, key=key)
+    assert used.status_code == 403 and "уже использована" in used.json()["detail"]
+    assert _beat(_bearer(key)).status_code == 200
+
+
+def test_a_repeat_after_the_command_has_expired_is_refused(tokens_api):  # noqa: F811
+    _sessions, clock = tokens_api
+    secret, key = _secret(_command(_login("admin"))), _key()
+    assert _enroll(secret, key=key).status_code == 200
+    clock.now += INSTALL_TTL + timedelta(seconds=1)
+    assert _enroll(secret, key=key).status_code == 403
+
+
+@pytest.mark.parametrize("step", ["issue_api_token", "enroll_agent"])
+def test_an_exchange_broken_in_the_middle_is_finished_by_the_repeat(tokens_api, monkeypatch, step):  # noqa: F811
+    sessions, _ = tokens_api
+    admin = _login("admin")
+    old = _install(admin)
+    secret, key = _secret(_command(admin)), _key()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("питание")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"app.workflows.scan_agent_install.{step}", broken)
+        with pytest.raises(RuntimeError):
+            _enroll(secret, key=key)
+    assert _beat(old).status_code == 200, "nothing is replaced yet"
+    assert _enroll(secret, key=key).status_code == 200
+    assert _beat(_bearer(key)).status_code == 200 and _beat(old).status_code == 401
+    with sessions() as session:
+        assert [row.retired for row in session.query(AgentTokenRow)].count(False) == 1
+
+
+@pytest.mark.parametrize("key_hash", [None, "", "abc", "G" * 64, "A" * 64])
+def test_an_installer_that_sends_no_key_hash_spends_nothing(tokens_api, key_hash):  # noqa: F811
+    secret = _secret(_command(_login("admin")))
+    body = {"install_token": secret, "machine_id": "m-1", "pc_name": "SKLAD-1", **({"key_hash": key_hash} if key_hash is not None else {})}
+    refused = TestClient(app).post(f"{BASE}/enroll", json=body)
+    assert refused.status_code == 422 and "Установщик устарел" in refused.json()["detail"]
+    assert _enroll(secret).status_code == 200
+
+
+def test_a_key_hash_in_use_elsewhere_binds_nothing(tokens_api):  # noqa: F811
+    sessions, _ = tokens_api
+    admin, key = _login("admin"), _key()
+    assert _enroll(_secret(_command(admin)), key=key).status_code == 200
+    taken = _enroll(_secret(_command(admin, "OFFICE-1")), "m-2", "OFFICE-1", key)
+    assert taken.status_code == 503
+    with sessions() as session:
+        assert [row.machine_id for row in session.query(AgentTokenRow)] == ["m-1"]
+    assert _beat(_bearer(key)).status_code == 200
 
 
 # --- who may re-key a PC --------------------------------------------------------------------------------------------
@@ -149,8 +238,8 @@ def test_a_right_to_scan_installs_a_new_pc_and_never_replaces_a_known_one(tokens
     assert _beat(key).status_code == 200, "the working key is untouched"
     with sessions() as session:
         [bound] = session.query(AgentTokenRow).all()
-        spare = [row for row in session.query(IdentityApiTokenRow) if row.id != bound.token_id]
-        assert not bound.retired and len(spare) == 1 and spare[0].revoked_at is not None
+        assert not bound.retired
+        assert [row.id for row in session.query(IdentityApiTokenRow)] == [bound.token_id], "no key was made for nothing"
     replaced = _install(admin)
     assert _beat(key).status_code == 401 and _beat(replaced).status_code == 200
 
@@ -362,16 +451,104 @@ def test_a_key_without_the_bench_right_gets_no_command_and_its_answer_is_refused
         assert session.query(VnaControlRow).filter_by(machine_id="pc-1").count() == 0, "no session is routed here"
 
 
-def test_before_the_right_the_bench_pc_is_not_offered_a_reinstall(env, monkeypatch):  # noqa: F811
-    admin, old, *_ = env
+@pytest.fixture()
+def no_bench_scope(monkeypatch):
     monkeypatch.delitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, raising=False)
+
+
+def _bench_token(sessions):
+    with sessions() as session:
+        return session.query(AgentTokenRow).filter_by(machine_id="pc-1", retired=False).one().token_id
+
+
+def test_before_the_right_the_bench_pc_with_a_working_key_is_not_reinstalled(env, no_bench_scope):  # noqa: F811
+    admin, old, _clock, sessions, *_ = env
     answer = admin.get(f"{BASE}/pcs").json()
     assert answer["bench_ready"] is False
-    assert [pc["bench"] for pc in answer["pcs"] if pc["pc"] == "pc-1"] == [True]
+    assert [(pc["bench"], pc["reinstall"]) for pc in answer["pcs"] if pc["pc"] == "pc-1"] == [(True, False)]
     for wish in ({}, {"vna_control": True}):
         refused = admin.post(f"{BASE}/install-token", json={"pc_name": "PC-1", **wish}, headers=_csrf(admin))
         assert refused.status_code == 409 and "после включения права" in refused.json()["detail"]
     control_heartbeat(old)
+
+
+@pytest.mark.parametrize("trouble", ["expired", "revoked", "issuer_closed", "dying", "never arrived"])
+def test_before_the_right_a_bench_pc_whose_key_fails_gets_a_key_of_the_previous_form(env, no_bench_scope, trouble):  # noqa: F811
+    admin, old, clock, sessions, *_ = env
+    with sessions() as session:
+        token = session.get(IdentityApiTokenRow, _bench_token(sessions))
+        if trouble == "expired":
+            token.expires_at = as_utc(clock.now) - timedelta(days=1)
+        elif trouble == "dying":
+            token.expires_at = as_utc(clock.now) + timedelta(days=14)
+        elif trouble == "revoked":
+            token.revoked_at = as_utc(clock.now)
+        elif trouble == "never arrived":
+            token.last_used_at = None
+        else:
+            token.created_by = None
+        session.commit()
+    storekeeper = _person(sessions, "scanner", "storekeeper")
+    asked = storekeeper.post(f"{BASE}/install-token", json={"pc_name": "PC-1"}, headers=_csrf(storekeeper))
+    assert asked.status_code == 403 and "суперадминистратор" in asked.json()["detail"]
+
+    secret, key = _secret(_command(admin, "PC-1", vna_control=True)), _key()
+    assert _enroll(secret, "pc-1", "PC-1", key).status_code == 200
+    assert _enroll(secret, "pc-1", "PC-1", key).status_code == 200, "its lost answer is asked again as well"
+    assert _enroll(secret, "pc-1", "PC-1").status_code == 403, "one key per command"
+    fresh = (admin, _bearer(key), *env[2:])
+    control_heartbeat(fresh[1])
+    _waiting_command(fresh)
+    assert poll(fresh).json()["job"], "the bench works on"
+    listed = _pcs(admin)["pc-1"]
+    assert (listed["old_key"], listed["key_state"], listed["reinstall"], listed["days_left"]) == (True, "active", False, AGENT_TOKEN_DAYS)
+    clock.now += timedelta(days=2)
+    control_heartbeat(fresh[1])
+    assert _pcs(_login("admin"))["pc-1"]["days_left"] == AGENT_TOKEN_DAYS - 2, "the previous form is not renewed"
+
+
+def test_a_recovery_command_makes_no_bench_of_another_pc(env, no_bench_scope, monkeypatch):  # noqa: F811
+    admin, _old, clock, sessions, *_ = env
+    with sessions() as session:
+        session.get(IdentityApiTokenRow, _bench_token(sessions)).expires_at = as_utc(clock.now) - timedelta(days=1)
+        session.commit()
+    refused = _enroll(_secret(_command(admin, "PC-1", vna_control=True)), "pc-7", "PC-1")
+    assert refused.status_code == 403 and "не закреплён ВАЦ" in refused.json()["detail"]
+    late = _secret(_command(admin, "PC-1", vna_control=True))
+    monkeypatch.setitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, "ВАЦ")
+    refused = _enroll(late, "pc-1", "PC-1")
+    assert refused.status_code == 403 and "с отметкой" in refused.json()["detail"], "the right is here: no more previous form"
+
+
+def test_the_storekeeper_learns_that_it_is_the_bench_pc(env, bench_scope):  # noqa: F811
+    _admin, _old, _clock, sessions, *_ = env
+    storekeeper = _person(sessions, "scanner", "storekeeper")
+    asked = storekeeper.post(f"{BASE}/install-token", json={"pc_name": "PC-1"}, headers=_csrf(storekeeper))
+    refused = _enroll(_secret(_command(storekeeper, "PC-9")), "pc-1", "PC-9")
+    for answer in (asked, refused):
+        assert answer.status_code == 403
+        assert answer.json()["detail"] == "Это ПК стенда ВАЦ — команду выпускает суперадминистратор"
+
+
+@pytest.mark.parametrize("problem", ["", "expired", "revoked", "issuer_closed"])
+def test_the_print_status_says_why_the_key_of_that_pc_is_refused(tokens_api, problem):  # noqa: F811
+    sessions, clock = tokens_api
+    admin = _login("admin")
+    key = _install(admin)
+    assert _beat(key).status_code == 200
+    claimed = TestClient(app).post("/api/stock/labels/agent/claim", json={"printer": "TSC", "host": "SKLAD-1"}, headers=key)
+    assert claimed.status_code == 200, claimed.text
+    with sessions() as session:
+        token = session.query(IdentityApiTokenRow).one()
+        if problem == "expired":
+            token.expires_at = as_utc(clock.now) - timedelta(seconds=1)
+        elif problem == "revoked":
+            token.revoked_at = as_utc(clock.now)
+        elif problem:
+            token.created_by = None
+        session.commit()
+    status = admin.get("/api/stock/labels/agent/status").json()
+    assert status["host"] == "SKLAD-1" and status.get("key_problem", "") == problem
 
 
 def test_the_bench_follows_the_transfer_of_the_instrument(env):  # noqa: F811

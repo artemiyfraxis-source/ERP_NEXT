@@ -11,7 +11,7 @@ PC. Incomplete legacy jobs expire without being claimed; no new untargeted scan 
 Install tokens (`issue_install` / `redeem_install`): a one-time secret for ONE named PC, valid INSTALL_TTL. The stored
 SHA-256 covers the secret, the PC name and whether the key may drive the VNA bench, so another PC name finds no row and
 the bench right cannot be added later. The install script redeems it once — the conditional UPDATE lets exactly one
-caller win — and gets the agent's API token from the caller (workflows/scan_agent_install.py).
+machine win — and the agent's key is bound by the caller (workflows/scan_agent_install.py).
 
 The two forms of an agent's key: enrollment gives the spent install row the id of the key it produced
 (`scan_jobs.enroll_agent`), so a key with an install row of its own id is a current one; any other bound key was made
@@ -26,9 +26,9 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, literal, select, update
+from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.clock import as_utc
@@ -116,12 +116,12 @@ class InstallRefused(Exception):
 
 @dataclass(frozen=True)
 class Install:
-    """A redeemed install token: who issued it and whether the key may drive the VNA bench."""
+    """A redeemed install token: who issued it and what key it makes."""
 
     id: UUID
     created_by: UUID
     created_by_name: str
-    vna_control: bool
+    kind: str  # INSTALL_KINDS
 
 
 def pc_key(name: str) -> str:
@@ -274,7 +274,7 @@ class AgentPc:
     pc: str
     version: str
     live: bool
-    last_seen: datetime
+    last_seen: datetime | None  # None — a key was given out, the PC has never reported
     token_id: UUID | None  # the key bound to the PC; None — it has none
     old_key: bool  # bound before the install tokens named the PC: works until the PC is reinstalled
     bench: bool  # the VNA bench (`bench_pc`)
@@ -288,18 +288,9 @@ def bench_pc(session: Session, machine_id: str) -> bool:
     return session.scalar(select(VnaBindingRow.serial).where(VnaBindingRow.machine_id == machine_id).limit(1)) is not None
 
 
-def bench_pc_named(uow, pc_name: str) -> bool:
-    """Is this the name of a VNA bench PC (as Windows reports it)."""
-    from .devices import VnaBindingRow
-
-    with uow:
-        names = _session(uow).scalars(select(ScanAgentRow.pc_name).join(
-            VnaBindingRow, VnaBindingRow.machine_id == ScanAgentRow.machine_id))
-        return pc_key(pc_name) in {pc_key(name) for name in names}
-
-
 def agent_list(uow, *, now: datetime) -> list[AgentPc]:
-    """Every PC with the agent — live first, then by name."""
+    """Every PC with the agent — live first, then by name — and every PC whose key was given out but which has never
+    reported (no name and no report here: the caller knows the key's)."""
     from .devices import VnaBindingRow
     from .scan_jobs import AgentTokenRow
 
@@ -318,52 +309,84 @@ def agent_list(uow, *, now: datetime) -> list[AgentPc]:
                          last_seen=row.last_seen, token_id=token_id, bench=row.machine_id in benches,
                          old_key=token_id is not None and install_id is None)
                  for row, token_id, install_id in rows]
+        silent = session.execute(
+            select(AgentTokenRow.token_id, ScanAgentInstallRow.id)
+            .outerjoin(ScanAgentRow, ScanAgentRow.machine_id == AgentTokenRow.machine_id)
+            .outerjoin(ScanAgentInstallRow, ScanAgentInstallRow.id == AgentTokenRow.token_id)
+            .where(AgentTokenRow.retired.is_(False), ScanAgentRow.machine_id.is_(None)))
+        found += [AgentPc(pc="", version="", live=False, last_seen=None, token_id=token_id, bench=False,
+                          old_key=install_id is None) for token_id, install_id in silent]
     return sorted(found, key=lambda agent: not agent.live)
 
 
-def _install_hash(secret: str, pc: str, vna_control: bool) -> str:
-    text = "\n".join((secret, pc, "vna" if vna_control else "pc"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def named_pc_key(uow, pc_name: str) -> UUID | None:
+    """The key bound to the PC of this name — the one that reported last, when two carry the name."""
+    from .scan_jobs import AgentTokenRow
+
+    with uow:
+        return _session(uow).scalar(
+            select(AgentTokenRow.token_id).join(ScanAgentRow, ScanAgentRow.machine_id == AgentTokenRow.machine_id)
+            .where(ScanAgentRow.pc_name == pc_name, ScanAgentRow.legacy.is_(False), AgentTokenRow.retired.is_(False))
+            .order_by(ScanAgentRow.last_seen.desc()).limit(1))
 
 
-def issue_install(uow, *, created_by: UUID, created_by_name: str, pc_name: str, vna_control: bool = False,
+# What a command makes: an agent of an ordinary PC; of the VNA bench (a key with the bench right); or — only while that
+# right does not exist — the bench PC's previous form of a key again, when its key is dead or about to be.
+PC_KIND, BENCH_KIND, BENCH_OLD_KIND = "pc", "vna", "vna-old"
+INSTALL_KINDS = (PC_KIND, BENCH_KIND, BENCH_OLD_KIND)
+_OLD_FORM = UUID("8d3a1d1e-5a0f-4d0b-9f0c-2f6f0b7a9c11")
+
+
+def install_mark(token_id: UUID, kind: str) -> UUID:
+    """The id the spent install row takes: the key's own (a current key), or one derived from it — then the key is of the
+    previous form, and the command is still known to be spent on it."""
+    return uuid5(_OLD_FORM, str(token_id)) if kind == BENCH_OLD_KIND else token_id
+
+
+def _install_hash(secret: str, pc: str, kind: str) -> str:
+    return hashlib.sha256("\n".join((secret, pc, kind)).encode("utf-8")).hexdigest()
+
+
+def issue_install(uow, *, created_by: UUID, created_by_name: str, pc_name: str, kind: str = PC_KIND,
                   now: datetime) -> tuple[str, datetime]:
     """A fresh one-time install secret for the PC `pc_name` and when it dies."""
     pc = pc_key(pc_name)
-    if not pc:
-        raise ValueError("Нужно имя ПК")
+    if not pc or kind not in INSTALL_KINDS:
+        raise ValueError("Нужны имя ПК и вид ключа")
     secret = INSTALL_PREFIX + secrets.token_urlsafe(24)
     now = as_utc(now)  # a term is an instant: the shop's wall clock jumps twice a year
     expires = now + INSTALL_TTL
     with uow:
         _session(uow).add(ScanAgentInstallRow(
-            id=uuid4(), token_hash=_install_hash(secret, pc, vna_control), created_by=created_by,
+            id=uuid4(), token_hash=_install_hash(secret, pc, kind), created_by=created_by,
             created_by_name=created_by_name[:255] or "—", created_at=now, expires_at=expires))
         uow.commit()
     return secret, expires
 
 
 def redeem_install(uow, secret: str, machine_id: str, pc_name: str, now: datetime) -> Install:
-    """Spends the secret once (the conditional UPDATE: a second caller finds it used). InstallRefused — unknown, used,
-    expired or issued for another PC name."""
+    """Takes the secret for ONE machine (the conditional UPDATE: a second machine finds it taken). The same machine may
+    ask again until the command expires — its answer may have been lost (`scan_jobs.enroll_agent` gives one key per
+    command). InstallRefused — unknown, taken by another machine, expired or issued for another PC name."""
     machine_id = _clean(machine_id, MACHINE_ID_MAX)
     if not machine_id or not secret.startswith(INSTALL_PREFIX) or len(secret) > 200:
         raise InstallRefused("Токен установки недействителен")
     now = as_utc(now)
-    bench, plain = (_install_hash(secret, pc_key(pc_name), kind) for kind in (True, False))
+    kinds = {_install_hash(secret, pc_key(pc_name), kind): kind for kind in INSTALL_KINDS}
     with uow:
         session = _session(uow)
-        taken = session.execute(
+        session.execute(
             update(ScanAgentInstallRow).where(
-                ScanAgentInstallRow.token_hash.in_((bench, plain)), ScanAgentInstallRow.used_at.is_(None),
+                ScanAgentInstallRow.token_hash.in_(kinds), ScanAgentInstallRow.used_at.is_(None),
                 ScanAgentInstallRow.expires_at > now)
             .values(used_at=now, used_by_machine=machine_id).execution_options(synchronize_session=False))
-        if taken.rowcount != 1:
+        row = session.execute(select(
+            ScanAgentInstallRow.id, ScanAgentInstallRow.token_hash, ScanAgentInstallRow.created_by,
+            ScanAgentInstallRow.created_by_name).where(
+            ScanAgentInstallRow.token_hash.in_(kinds), ScanAgentInstallRow.used_by_machine == machine_id,
+            ScanAgentInstallRow.expires_at > now)).one_or_none()
+        if row is None:
             raise InstallRefused("Команда установки выпущена для другого ПК, уже использована или истекла — "
                                  "выпустите новую в ERP")
-        row = session.execute(select(
-            ScanAgentInstallRow.id, ScanAgentInstallRow.created_by, ScanAgentInstallRow.created_by_name,
-            (ScanAgentInstallRow.token_hash == literal(bench)).label("vna_control")).where(
-            ScanAgentInstallRow.token_hash.in_((bench, plain)))).one()
         uow.commit()
-    return Install(row.id, row.created_by, row.created_by_name, bool(row.vna_control))
+    return Install(row.id, row.created_by, row.created_by_name, kinds[row.token_hash])

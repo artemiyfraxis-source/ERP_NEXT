@@ -173,7 +173,14 @@ it("the agent block: connected, silent for minutes, never connected", async () =
 
   shown = await show({ last_seen: ago(12) });
   expect(shown.block).toHaveClass("tone-danger");
+  expect(shown.block).not.toHaveTextContent("администратора");
   shown.done();
+
+  for (const [key_problem, text] of [["expired", "ключ истёк"], ["revoked", "ключ отозван"], ["issuer_closed", "ключ не принимается"]]) {
+    shown = await show({ last_seen: ago(12), key_problem });
+    expect(shown.block).toHaveTextContent(`не на связи 12 мин · ПК SKLAD-PC, принтер TSC MB341 — ${text}, позовите администратора`);
+    shown.done();
+  }
 
   shown = await show({ last_seen: null, host: "", printer: "" });
   expect(shown.block).toHaveTextContent("ещё не подключался");

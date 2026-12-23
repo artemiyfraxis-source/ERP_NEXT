@@ -93,7 +93,7 @@ it("server invalidation reopens choice and preserves scanner ids on the next req
 });
 it("no scanner opens installation; missing permission points to an administrator", async () => {
   vi.mocked(warehouseApi.scanAgents).mockResolvedValue({ agents: [] });
-  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new ApiError("Только администратору.", 403));
+  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new ApiError("Сканирование документов вам не открыто.", 403));
   render(<Harness start={vi.fn()} />); fireEvent.click(screen.getByText("Сканировать"));
   fireEvent.change(await screen.findByLabelText(/Имя ПК/), { target: { value: "SKLAD-1" } }); fireEvent.click(screen.getByText("Выпустить команду"));
   expect(await screen.findByText(/попросите его/)).toBeTruthy();
