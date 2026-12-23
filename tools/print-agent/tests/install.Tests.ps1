@@ -6,13 +6,39 @@ $installPath = Join-Path $here '..\install.ps1'
 $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $installPath).Path, [ref]$null, [ref]$parseErrors)
 $TaskName = 'Fraxis — печать этикеток'
-$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Get-AgentProcess', 'Stop-Agent', 'Assert-AgentVnaIdle', 'Assert-AgentPrintIdle', 'Confirm-AgentStopped', 'Exit-AgentLifecycle', 'Resolve-AgentPrinters' }, $true)
+$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Get-AgentProcess', 'Stop-Agent', 'Assert-AgentVnaIdle', 'Assert-AgentPrintIdle', 'Confirm-AgentStopped', 'Exit-AgentLifecycle', 'Resolve-AgentPrinters', 'Test-SafeServer', 'Assert-PcName', 'Get-ServerRefusal' }, $true)
 foreach ($function in $functions) { . ([scriptblock]::Create($function.Extent.Text)) }
 
 Describe 'install.ps1' {
     It 'разбирается без ошибок и содержит Stop-Agent' {
         @($parseErrors).Count | Should Be 0
-        @($functions).Count | Should Be 7
+        @($functions).Count | Should Be 10
+    }
+}
+
+Describe 'Команда установки' {
+    It 'токен идёт только по https; http - лишь на этом же ПК' {
+        foreach ($address in 'https://erp.example', 'https://erp.example:8443', 'http://localhost:8274', 'http://127.0.0.1:8274/') { Test-SafeServer $address | Should Be $true }
+        foreach ($address in 'http://erp.example', 'http://192.0.2.10:8080', 'http://localhost.example', 'http://127.0.0.1.example', 'ftp://x') { Test-SafeServer $address | Should Be $false }
+    }
+    It 'команда на другой ПК останавливается до обращения к серверу' {
+        { Assert-PcName 'SKLAD-1' 'OFFICE-3' } | Should Throw 'OFFICE-3'
+        Assert-PcName 'sklad-1' 'SKLAD-1'
+        Assert-PcName '' 'SKLAD-1'
+    }
+    It 'отказ сервера показан его словами, без ответа - ошибка связи' {
+        $refused = New-Object Management.Automation.ErrorRecord ((New-Object Exception '(403) Forbidden'), 'x', 'NotSpecified', $null)
+        $refused.ErrorDetails = New-Object Management.Automation.ErrorDetails '{"detail":"переустановку выдаёт администратор"}'
+        Get-ServerRefusal $refused | Should Be 'переустановку выдаёт администратор'
+        $lost = New-Object Management.Automation.ErrorRecord ((New-Object Exception 'нет связи'), 'x', 'NotSpecified', $null)
+        Get-ServerRefusal $lost | Should Be 'нет связи'
+    }
+    It 'команда тратится после проверок этого ПК и до остановки прежнего агента' {
+        $text = $ast.Extent.Text
+        $enroll = $text.IndexOf('/api/stock/scan/agent/enroll')
+        $text.IndexOf('$targets = Resolve-AgentPrinters') | Should BeLessThan $enroll
+        $text.IndexOf('Assert-PcName $Pc') | Should BeLessThan $enroll
+        $enroll | Should BeLessThan $text.IndexOf('if (Stop-Agent)')
     }
 }
 

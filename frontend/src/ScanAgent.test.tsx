@@ -94,7 +94,9 @@ it("server invalidation reopens choice and preserves scanner ids on the next req
 it("no scanner opens installation; missing permission points to an administrator", async () => {
   vi.mocked(warehouseApi.scanAgents).mockResolvedValue({ agents: [] });
   vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new ApiError("Только администратору.", 403));
-  render(<Harness start={vi.fn()} />); fireEvent.click(screen.getByText("Сканировать")); expect(await screen.findByText(/попросите его/)).toBeTruthy();
+  render(<Harness start={vi.fn()} />); fireEvent.click(screen.getByText("Сканировать"));
+  fireEvent.change(await screen.findByLabelText(/Имя ПК/), { target: { value: "SKLAD-1" } }); fireEvent.click(screen.getByText("Выпустить команду"));
+  expect(await screen.findByText(/попросите его/)).toBeTruthy();
 });
 it("without scan rights the line is hidden", () => {
   const principal = (permissions: Record<string, "view" | "edit" | "none">) =>
@@ -129,19 +131,25 @@ it("a reset during initial account loading wins over the old remote preference",
 
 it("server no_agent opens the guide, copies the command and rechecks on Проверить", async () => {
   account({ agent_id: "m-1", scanner_id: "s-2" });
-  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-install-command", expires_at: "", valid_minutes: 60 });
+  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-install-command", expires_at: "", valid_minutes: 15 });
   const writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const start = vi.fn().mockResolvedValueOnce({ status: "no_agent", idle: [] }).mockResolvedValueOnce({ id: "j3", status: "pending" });
   const onJob = vi.fn(); render(<Harness start={start} onJob={onJob} />); fireEvent.click(screen.getByText("Сканировать"));
+  fireEvent.change(await screen.findByLabelText(/Имя ПК/), { target: { value: "SKLAD-1" } }); fireEvent.click(screen.getByText("Выпустить команду"));
   expect(await screen.findByTestId("scan-agent-command")).toHaveTextContent("test-install-command");
   fireEvent.click(screen.getByText("Копировать")); await waitFor(() => expect(writeText).toHaveBeenCalledWith("test-install-command"));
   fireEvent.click(screen.getByText("Проверить")); await waitFor(() => expect(onJob).toHaveBeenCalledWith("j3"));
   expect(start).toHaveBeenLastCalledWith("m-1", "s-2");
 });
 
+it("«Сменить сканер» leads to the installation too, whatever is already in the network", async () => {
+  render(<ScanDeviceLine />); fireEvent.click(await screen.findByText("Сменить сканер"));
+  fireEvent.click(await screen.findByText("Установить агент на ПК со сканером"));
+  expect(await screen.findByRole("dialog", { name: "Установка агента на ПК" })).toBeTruthy();
+});
+
 it("the explicit scanner chooser can open installation for a new PC", async () => {
-  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-command", expires_at: "", valid_minutes: 60 });
   render(<Harness start={vi.fn()} />); fireEvent.click(screen.getByText("Сканировать"));
   fireEvent.click(await screen.findByText("Установить агент на ПК со сканером")); expect(await screen.findByRole("dialog", { name: "Установка сканера" })).toBeTruthy();
 });

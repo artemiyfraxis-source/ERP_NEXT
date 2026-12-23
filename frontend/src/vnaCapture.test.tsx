@@ -195,10 +195,11 @@ it.each([
   ["arinst", "ВАЦ СИ.001 не в сети: запустите агент ERP на ПК с Arinst Virtual Lab"],
 ])("offers the source-specific install guide for %s", async (id, message) => {
   vi.mocked(vnaCaptureApi.start).mockResolvedValue({ status: "no_agent", message });
-  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-install", valid_minutes: 60, expires_at: "2026-11-12T12:00:00" });
+  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-install", valid_minutes: 15, expires_at: "2026-11-12T12:00:00" });
   render(<VnaCapture instruments={instruments} onFile={() => {}} onBusy={() => {}} />); chooseInstrument(id);
   expect(await screen.findByText(message)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Получить команду установки" }));
+  fireEvent.change(screen.getByLabelText(/Имя ПК/), { target: { value: "OTK-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Выпустить команду" }));
   expect(await screen.findByText("test-install")).toBeInTheDocument();
 });
 

@@ -1,10 +1,11 @@
 ﻿<#
  Установка агента Fraxis (сканер УПД и печать этикеток) на ЛЮБОЙ ПК с Windows - под тем пользователем, который работает за ПК.
  Права администратора Windows не нужны. Один раз, дальше агент стартует при входе в Windows, сам находит сканер и сам обновляется.
- Обычный путь - одна команда из окна «Установить сканер» в ERP (администратор ERP выпускает одноразовый токен установки):
-   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '<сервер>/api/stock/scan/agent/install.ps1'))) -Server '<сервер>' -InstallToken '<токен>'"
+ Обычный путь - одна команда из ERP («Установить агент»). Она выпускается на один названный ПК, действует 15 минут и один раз;
+ переустановку на ПК, который ERP уже знает, выпускает администратор ERP:
+   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '<сервер>/api/stock/scan/agent/install.ps1'))) -Server '<сервер>' -Pc '<имя ПК>' -InstallToken '<токен>'"
  Из папки с файлами (старый способ, токен API со scopes labels:print и scan:upload):
-   .\install.ps1 -Token <токен ERP> [-Scanner <IP сканера>] [-Printer <очередь>]
+   .\install.ps1 [-Scanner <IP сканера>] [-Printer <очередь>]   - токен спросит сам, в команду его не пишут
  Принтер этикеток необязателен: без него (и если очереди с 'TSC' нет) ПК только сканирует.
  Удаление: .\install.ps1 -Uninstall   (или uninstall.ps1)
 #>
@@ -13,6 +14,7 @@
 param(
     [string]$Server = 'https://erp-server.tail811f20.ts.net',
     [string]$Token,
+    [string]$Pc,
     [string]$InstallToken,
     [string]$Printer,
     [string]$MarkingPrinter,
@@ -35,6 +37,36 @@ function Resolve-AgentPrinters {
     }
     if ($PrinterName -and $PrinterName -eq $MarkingPrinterName) { throw 'Очереди TSC и маркировки должны различаться' }
     return @{ printer = $PrinterName; markingPrinter = $MarkingPrinterName }
+}
+
+# Токен агента не ходит открытым текстом: только https, http - лишь на этом же ПК (проверочный стенд).
+function Test-SafeServer {
+    param([string]$Address)
+    return $Address -match '^https://[^\s/]+' -or $Address -match '^http://(localhost|127\.\d+\.\d+\.\d+)(:\d+)?/?$'
+}
+
+# Команда выпущена на другой ПК - говорим об этом до обращения к серверу. Windows хранит первые 15 знаков имени.
+function Assert-PcName {
+    param([string]$Wanted, [string]$Actual)
+    if ($Wanted -and $Wanted.Trim() -ne $Actual) {
+        throw "Команда выпущена для ПК «$($Wanted.Trim())», а этот ПК - «$Actual». Выпустите команду на имя «$Actual»."
+    }
+}
+
+# Почему сервер отказал - его словами; ответа нет - текст ошибки связи.
+function Get-ServerRefusal {
+    param($ErrorRecord)
+    $body = [string]$ErrorRecord.ErrorDetails.Message
+    if (-not $body -and $ErrorRecord.Exception.Response) {
+        try {
+            $stream = $ErrorRecord.Exception.Response.GetResponseStream()
+            if ($stream.CanSeek) { $stream.Position = 0 }
+            $body = (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd()
+        } catch {}
+    }
+    try { $detail = [string]($body | ConvertFrom-Json).detail } catch { $detail = '' }
+    if ($detail) { return $detail }
+    return [string]$ErrorRecord.Exception.Message
 }
 
 function Get-AgentProcess {
@@ -150,13 +182,18 @@ function Remove-Agent {
 if ($Uninstall) { Remove-Agent; return }
 Assert-AgentVnaIdle
 
+# Долгий токен не пишется в командной строке (она остаётся в истории PowerShell): без -InstallToken он спрашивается.
 if (-not $Token -and -not $InstallToken) {
-    throw 'Нужен -InstallToken (одноразовая команда из окна «Установить сканер» в ERP) или -Token (токен ERP со scopes labels:print и scan:upload).'
+    $typed = Read-Host 'Токен ERP (scopes labels:print и scan:upload); обычный путь - команда «Установить агент» из ERP' -AsSecureString
+    $Token = (New-Object Net.NetworkCredential('', $typed)).Password.Trim()
+    if (-not $Token) { throw 'Токен не введён. Обычный путь - одноразовая команда «Установить агент» в ERP.' }
 }
 # A chat client turns a pasted link into «https://host (https://host/)»: keep the first word only.
 $Server = ($Server.Trim() -split '\s+')[0]
 if ($Server -notmatch '^https?://[^\s/]+') { throw "Адрес сервера должен начинаться с https:// — получено «$Server»." }
+if (-not (Test-SafeServer $Server)) { throw "Агент ставится только по https - получено «$Server»." }
 $Server = $Server.TrimEnd('/')
+Assert-PcName $Pc ([string]$env:COMPUTERNAME)
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 $ProgressPreference = 'SilentlyContinue'
 
@@ -187,18 +224,6 @@ if ($NewMachineId) {
     Write-Host "Номер ПК для ERP: $(Get-MachineId)"
 }
 
-# Одноразовый токен установки меняется на токен API агента (сервер гасит токен установки при первом обмене).
-if ($InstallToken) {
-    $body = @{ install_token = $InstallToken.Trim(); machine_id = (Get-MachineId); pc_name = [string]$env:COMPUTERNAME } | ConvertTo-Json -Compress
-    try {
-        $reply = Invoke-RestMethod -Method Post -Uri "$Server/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
-            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
-    } catch {
-        throw "Сервер не принял токен установки: $($_.Exception.Message). Он одноразовый и живёт час - выпустите новую команду в ERP."
-    }
-    $Token = [string]$reply.token
-}
-
 # Preserve explicitly configured routes on reinstall, including UTF-8 queue names on zh-CN Windows.
 $previous = Join-Path $Dir 'config.json'
 if (Test-Path -LiteralPath $previous) {
@@ -209,6 +234,19 @@ if (Test-Path -LiteralPath $previous) {
 $targets = Resolve-AgentPrinters -PrinterName $Printer -MarkingPrinterName $MarkingPrinter
 $Printer = $targets.printer
 $MarkingPrinter = $targets.markingPrinter
+
+# Одноразовый токен установки меняется на токен API агента (сервер гасит токен установки при первом обмене). Проверки
+# этого ПК - выше: их ошибка не тратит команду. Отказ сервера не трогает прежний агент - он ещё работает.
+if ($InstallToken) {
+    $body = @{ install_token = $InstallToken.Trim(); machine_id = (Get-MachineId); pc_name = [string]$env:COMPUTERNAME } | ConvertTo-Json -Compress
+    try {
+        $reply = Invoke-RestMethod -Method Post -Uri "$Server/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
+            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+    } catch {
+        throw "Сервер не принял команду установки: $(Get-ServerRefusal $_)"
+    }
+    $Token = [string]$reply.token
+}
 
 # Переустановка: прежний агент (со старым токеном) останавливается до записи нового, иначе он продолжит работать.
 Assert-AgentVnaIdle

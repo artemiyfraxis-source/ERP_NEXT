@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./labelPrint.css";
+import { AgentInstallWindow } from "./AgentInstall";
 import { ApiError, api, failureText, type WarehouseJournal } from "./api";
 import { RepeatConfirm, repeatAsk, type PrintSource, type RepeatAsk } from "./LabelRepeat";
+import { useInstallsAgents } from "./rights";
 
 /* «Печать этикеток ГРН», ported from Roller_Buyer `components/LabelPrint.tsx`: the printer settings card, a lot's label
    (preview exactly as the printer gets it, copies, «Печать») and the labels of what receiving has just put on stock.
@@ -296,19 +298,26 @@ export function PrinterSettingsCard({ readOnly = false, onSettings }: { readOnly
   </section>;
 }
 
-/** «Агент печати»: is the warehouse PC's agent alive, its printer and queue; how to install it when it never came. */
+/** «Агент печати»: is the warehouse PC's agent alive, its printer and queue; when it never came — how to install it, for
+ *  the administrator who can (`useInstallsAgents`, the server's own rule), one line for everyone else. */
 function AgentBlock() {
   const { status, failed } = useAgentStatus();
+  const administrator = useInstallsAgents();
+  const [installing, setInstalling] = useState(false);
   if (!status) return <p className="page-sub">{failed ? "Агент печати: состояние не загрузилось" : "Агент печати: загрузка…"}</p>;
   const minutes = minutesSince(status.last_seen);
   if (minutes === null) {
     return <div className="agent-block tone-warn" role="status" aria-label="Агент печати">
-      <p><b>Агент печати:</b> ещё не подключался — установите агент (<a href={AGENT_DOCS} target="_blank" rel="noreferrer">инструкция</a>)</p>
-      <ol className="agent-howto">
-        <li>Скачайте папку <code>tools/print-agent</code> из репозитория ERP на ПК склада, к которому подключён принтер.</li>
-        <li>В «Доступы → Токены» выпустите токен «Печать этикеток» с областью «Печать этикеток (агент склада)».</li>
-        <li>Запустите <code>install.ps1</code> в PowerShell и вставьте токен.</li>
-      </ol>
+      {administrator ? <>
+        <p><b>Агент печати:</b> ещё не подключался — установите агент (<a href={AGENT_DOCS} target="_blank" rel="noreferrer">инструкция</a>)</p>
+        <ol className="agent-howto">
+          <li>Подключите принтер TSC к ПК и поставьте его драйвер: принтер виден в «Принтеры и сканеры» Windows.</li>
+          <li>Нажмите «Установить агент» и выпустите команду на этот ПК.</li>
+          <li>Выполните её в PowerShell на том ПК — принтер агент найдёт сам.</li>
+        </ol>
+        <p><button type="button" className="secondary small" onClick={() => setInstalling(true)}>Установить агент</button></p>
+        {installing && <AgentInstallWindow close={() => setInstalling(false)} />}
+      </> : <p><b>Агент печати:</b> ещё не подключался. Установку агента печати выполняет администратор</p>}
       {status.queue > 0 && <p>В очереди: {status.queue}</p>}
     </div>;
   }

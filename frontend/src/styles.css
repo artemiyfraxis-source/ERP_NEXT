@@ -606,6 +606,17 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .scan-device b { color: var(--foreground); font-weight: 600; }
 .scan-agent-list { display: grid; gap: 6px; }
 .scan-agent-list button { text-align: left; }
+/* Команда установки агента (AgentInstall.tsx): имя ПК и кнопка — одна строка, на телефоне — друг под другом. */
+.panel.scan-agent > h2:first-child { padding: 0; }
+.agent-install { display: grid; gap: 10px; min-width: 0; margin: 10px 0 0; font-size: 14px; }
+.agent-install p { margin: 0; }
+.agent-install p.muted { font-size: 13px; }
+.agent-install table { width: 100%; }
+.agent-install td:first-child { white-space: nowrap; }
+.agent-install-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.agent-install-fields label { flex: 1 1 240px; }
+.agent-install label.agent-install-bench { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.agent-install-bench input { width: auto; margin: 0; }
 .scan-agent-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
 /* «Переместить» (SUPPLYMAP wh05Move): a modal over the stock list, opened from a lot card or the toolbar. */
 .dialog-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(0, 26, 24, .35); }

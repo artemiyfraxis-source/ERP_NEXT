@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ApiError, failureText, vnaCaptureApi, warehouseApi, type ProductionInstrument, type VnaAgent, type VnaCaptureSettings, type VnaTransfer, type VswrNorm } from "./api";
+import { failureText, vnaCaptureApi, type ProductionInstrument, type VnaAgent, type VnaCaptureSettings, type VnaTransfer, type VswrNorm } from "./api";
+import { AgentInstall } from "./AgentInstall";
 import { formatNumber } from "./format";
 import { isUsable } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
@@ -167,8 +168,6 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
   const [agentId, setAgentId] = useState("");
   const [pc, setPc] = useState("");
   const [guide, setGuide] = useState(false);
-  const [command, setCommand] = useState("");
-  const [installing, setInstalling] = useState(false);
   const run = useRef<AbortController | null>(null);
   const jobId = useRef("");
   const mounted = useRef(true);
@@ -275,15 +274,6 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
     } finally { if (mounted.current) setTransferring(false); }
   }
 
-  async function install() {
-    setInstalling(true); setError("");
-    try { const issued = await warehouseApi.scanAgentInstallToken(); if (mounted.current) setCommand(issued.command); }
-    catch (reason) { if (mounted.current) setError(reason instanceof ApiError && reason.status === 403
-      ? "Попросите администратора ERP выдать команду установки агента для этого ПК."
-      : failureText(reason, "Не удалось получить команду установки")); }
-    finally { if (mounted.current) setInstalling(false); }
-  }
-
   return <div className="vna-capture">
     <div className="form-actions">
       {children}
@@ -319,9 +309,8 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
         {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.vna?.name || "Arinst VNA-DL"} · {agent.pc}{instrument?.vna_app === "S2VNA" ? ` · ${readiness(agent.vna)}` : ""}</option>)}
       </select></label>}
       {guide && <div className="scan-agent">
-        <p>Попросите администратора проверить агент на ПК с прибором. Команду установки выполните в PowerShell на ПК с ВАЦ.</p>
-        {command && <code className="scan-agent-cmd">{command}</code>}
-        <button type="button" className="secondary" disabled={installing} onClick={() => void install()}>{installing ? "Готовим команду…" : "Получить команду установки"}</button>
+        <p>Попросите администратора проверить агент на ПК с прибором.</p>
+        <AgentInstall />
       </div>}
       <div className="form-actions">
         <button type="button" className="secondary" onClick={close}>{busy ? "Отменить снятие" : "Отмена"}</button>
