@@ -21,7 +21,7 @@ from typing import Any
 
 from app.modules.production.instrument_norms import spread_text
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import item_band_of, repeat_spread
+from app.modules.production.vswr import repeat_spread
 from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
 from app.workflows.passport_sheet import (  # noqa: F401 — общий лист паспорта; имена — и для прежних импортов отсюда
@@ -717,20 +717,20 @@ _legal = legal
 
 
 def measured_band(check: Mapping[str, Any]) -> tuple[float, float] | None:
-    """Полоса, которую замер действительно покрыл: первая и последняя точки кривых КСВН внутри полосы замера; кривых
-    нет — None. Файл хранит только полосу изделия (`item_band_of`) — его первая и последняя точки, как записано."""
-    if held := item_band_of((check.get("measurement") or {}).get("file_meta")):
-        return held["from_hz"] / 1e6, held["to_hz"] / 1e6
+    """Полоса, которую замер действительно покрыл, — по файлу (`judged`, `coax_vswr_api._judged_curves`); своя сборка и
+    паспорта, выданные раньше, — первая и последняя точки кривых КСВН внутри полосы замера; кривых нет — None."""
+    if judged := (check.get("measurement") or {}).get("judged"):
+        return judged["band_mhz"][0], judged["band_mhz"][1]
     frequencies = [mhz for _label, points in vswr_series(check) for mhz, _value in points]
     return (min(frequencies), max(frequencies)) if frequencies else None
 
 
 def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = None) -> tuple[str, int | None]:
     """(полоса для строки «Средство измерений», точек в ней или None — как записано в замере) — QUALITY-02: печатается
-    измеренная полоса, а не полоса нормы. Файл покрыл полосу замера — она («10 МГц – 6 ГГц»); замер до предела стенда —
-    «1 ГГц – 18 ГГц; выше 18 ГГц не проверяется — предел стенда» (`stand_note_of`, #1261); файл короче полосы —
-    «замер 1 ГГц – 18 ГГц из полосы нормы 1 ГГц – 26,5 ГГц» и число точек внутри неё; файл с поправкой в полосе изделия —
-    что в нём есть: «1 МГц – 10,998 ГГц» и число его точек."""
+    измеренная полоса, а не полоса нормы. Файл покрыл полосу замера — она («10 МГц – 6 ГГц»); его последняя точка чуть
+    ниже края — она («1 МГц – 10,998 ГГц»); замер до предела стенда — «1 ГГц – 18 ГГц; выше 18 ГГц не проверяется —
+    предел стенда» (`stand_note_of`, #1261); файл короче полосы — «замер 1 ГГц – 18 ГГц из полосы нормы 1 ГГц – 26,5 ГГц»
+    и число точек внутри неё."""
     measurement = check.get("measurement") or {}
     judged = measurement.get("band_mhz")
     stand = stand_note_of(measurement.get("file_meta"))
@@ -738,14 +738,13 @@ def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = 
     whole = band_text(judged)
     if found is None or not whole:
         return (f"{whole}; {stand}" if whole and stand else whole), None
-    if held := item_band_of(measurement.get("file_meta")):
-        return "; ".join(filter(None, (band_text(found), stand))), held["points"]
     low, high = float(judged[0]), float(judged[1])
+    counted = measurement.get("judged")   # по файлу; без него — по кривым
     short = found[0] > low * (1 + BAND_TOLERANCE) or found[1] < high * (1 - BAND_TOLERANCE)
+    shown = band_text(found) if short or counted else whole
     if not short:
-        return (f"{whole}; {stand}" if stand else whole), None
-    shown = band_text(found)
-    points = max((len(points) for _label, points in vswr_series(check)), default=0) or None
+        return (f"{shown}; {stand}" if stand else shown), counted["points"] if counted else None
+    points = counted["points"] if counted else max((len(points) for _label, points in vswr_series(check)), default=0) or None
     if stand:
         return f"{shown}; {stand}", points
     reference = band_text(norm_band) if norm_band and band_text(norm_band) else whole

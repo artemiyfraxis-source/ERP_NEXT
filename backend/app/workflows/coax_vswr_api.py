@@ -31,6 +31,7 @@ from app.modules.production.api import production_uow_factory, shipped_task_ids,
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.instrument_validity import day_text
 from app.modules.production.traceability import SerialStatus
+from app.modules.production.vna_files import VnaFileError, parse_vna_traces
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import (
     AFTER_REWORK_GAP,
@@ -45,7 +46,9 @@ from app.modules.production.vswr import (
     VswrMeasurement,
     VswrFileInput,
     VswrVerdict,
-    item_band_of,
+    covered_band,
+    downsample,
+    judged_points,
     list_vswr_for_serial,
     list_vswr_for_task,
     record_vswr,
@@ -1023,9 +1026,11 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
             instrument = _instrument_result(uow.instruments.get(latest.instrument_id))
             calibration, power, points = _calibration(uow, latest.file_meta)
             head = otk_head(uow)
+            judged = _judged_curves(uow, latest)
         measurement = _measurement_result(latest, trace=True)
         if points:
             measurement["points"] = points
+        measurement.update(judged)
         check = {
             "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.outcome.value,
             "verdict_name": verdict_name(latest), "vswr_verdict": latest.verdict.value,
@@ -1102,15 +1107,51 @@ def _with_loss(check: dict[str, Any], loss_norm: Mapping[str, Any]) -> None:
     check["loss"] = {"peak_db": round(found[1], 3), "peak_mhz": found[0], "norm_db": limit, "verdict": None}
 
 
+def _judged_curves(uow, item: VswrMeasurement) -> dict[str, Any]:
+    """Кривые паспорта и что по ним судили — из файла замера, а не из его картинки. `trace` записи — не больше 500 точек
+    на всю развёртку (`vswr.TRACE_LIMIT`): первая её точка в полосе — не первая точка файла, последняя может лежать выше
+    полосы. Здесь — только точки, по которым судили; `judged` — сколько их и какую часть полосы замера покрыл файл. Файла не
+    прочитать — пусто: паспорт строится по картинке, как раньше."""
+    curves = uow.vswr.samples(item.id) or _file_curves(uow, item.id)
+    low, high = item.band_from_mhz, item.band_to_mhz
+    inside = {name: judged_points(points, low, high) for name, points in curves.items()}
+    ends = sorted(name for name in curves if name.endswith(("S11", "S22")) and inside[name])
+    if not ends:
+        return {}
+    summary = (item.file_meta or {}).get("summary_trace")
+    points = max(len(inside[name]) for name in ends)
+    return {
+        "points": points, "judged": {"points": points, "band_mhz": covered_band([curves[name] for name in ends], low, high)},
+        "trace": _drawn(inside[summary if summary in ends else ends[0]], "vswr"),
+        "traces": [{"name": row.name, "quantity": row.quantity, "points": row.points,
+                    "trace": _drawn(inside.get(row.name, ()), "value", lowest=row.quantity == "magnitude")} for row in item.traces],
+    }
+
+
+def _file_curves(uow, measurement_id: UUID) -> dict[str, Any]:
+    """Кривые из самого файла: у решения контролёра и у записи до 0182 своих нет."""
+    stored = uow.vswr.file(measurement_id)
+    try:
+        return {trace.name: trace.points for trace in parse_vna_traces(stored[1], stored[0])} if stored else {}
+    except VnaFileError:
+        return {}
+
+
+def _drawn(points, value: str, *, lowest: bool = False) -> list[dict[str, float]]:
+    """Кривая для графика: не больше 500 точек, среди них первая, последняя и худшая."""
+    worst = (min if lowest else max)(range(len(points)), key=lambda index: points[index][1], default=0)
+    return [{"mhz": round(hz / 1e6, 6), value: round(found, 4)}
+            for hz, found in downsample(points, keep=(0, worst, len(points) - 1), lowest=lowest)]
+
+
 def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, float | None, int | None]:
     """(калибровка, мощность, точки) замера со стенда ВАЦ: сеанс из `capture_settings.session_id` — АКМ (карточка СИ
-    и заводской №) и дата калибровки сеанса, мощность и число точек профиля (файл хранит только полосу изделия,
-    `item_band_of` — точек в нём). Замер из файла — (None, None, None)."""
+    и заводской №) и дата калибровки сеанса, мощность и число точек профиля. Замер из файла — (None, None, None)."""
     settings = (file_meta or {}).get("capture_settings") or {}
     if not isinstance(settings, Mapping):
         return None, None, None
     power = settings.get("power_dbm")
-    points = (item_band_of(file_meta) or settings).get("points")
+    points = settings.get("points")
     calibration = None
     try:
         session = uow.session.get(VnaSessionRow, UUID(str(settings.get("session_id")))) if settings.get("session_id") else None

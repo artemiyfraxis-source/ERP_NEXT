@@ -277,6 +277,7 @@ class VswrRepository(Protocol):
     def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]: ...
     def list_for_serial(self, serial_id: UUID) -> Sequence[VswrMeasurement]: ...
     def latest_for_serial(self, serial_id: UUID) -> VswrMeasurement | None: ...
+    def samples(self, measurement_id: UUID) -> Mapping[str, Sequence[VswrPoint]]: ...
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None: ...
 
 
@@ -402,6 +403,22 @@ def peak_index(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal)
             f"В файле нет точек в полосе {_mhz_text(low_mhz)}–{_mhz_text(high_mhz)} МГц — проверьте полосу или файл",
         )
     return best
+
+
+def judged_points(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal) -> list[VswrPoint]:
+    """The points of a curve a record is judged by: inside its band, the edges included (`peak_index`)."""
+    low_hz, high_hz = float(low_mhz) * 1e6 - _EDGE_HZ, float(high_mhz) * 1e6 + _EDGE_HZ
+    return [point for point in points if low_hz <= point[0] <= high_hz]
+
+
+def covered_band(curves: Sequence[Sequence[VswrPoint]], low_mhz: Decimal, high_mhz: Decimal) -> list[float]:
+    """The part of the band these curves cover, МГц: an edge of it where they have a point at the edge or beyond it, else
+    their first (last) point inside."""
+    frequencies = [hz for points in curves for hz, _value in points]
+    inside = [hz for points in curves for hz, _value in judged_points(points, low_mhz, high_mhz)]
+    low, high = float(low_mhz), float(high_mhz)
+    return [low if min(frequencies) <= low * 1e6 + _EDGE_HZ else round(min(inside) / 1e6, 6),
+            high if max(frequencies) >= high * 1e6 - _EDGE_HZ else round(max(inside) / 1e6, 6)]
 
 
 def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = (),
