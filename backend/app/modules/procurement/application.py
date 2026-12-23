@@ -3237,6 +3237,8 @@ def recognise_order_document(command: RecogniseOrderDocumentCommand, uow: UnitOf
     with uow:
         _document_lines(reference, command.actor, uow)
     document = read_supplier_document(command.file_name, command.content, kind)
+    if document.too_large:
+        raise ProcurementValidationError(document.hint)
     with uow:
         lines = _document_lines(reference, command.actor, uow)
         first = lines[0]

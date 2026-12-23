@@ -192,6 +192,8 @@ export type ImportedQuoteLine = {
 export type QuoteImport = {
   source: "paste" | "file"; vat_included: boolean; default_vat_rate: string; lines: ImportedQuoteLine[];
   unmatched: ImportedQuoteLine[]; unread: string[]; header?: ImportHeader;
+  /** codes of the PDF without a character: its digits are to be compared with the document */
+  remark?: string;
   /** «text» — read from the text / text layer; «model» — a scan or photo read by the vision model */
   reader?: "text" | "model"; model?: string;
 };
