@@ -5,6 +5,7 @@ alone, then the bench itself with the stub agent, from what today's window sends
 from datetime import timedelta
 import re
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from sqlalchemy import func, select, update
@@ -23,6 +24,7 @@ from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
                                                 env, matings, measure, post, production_api, session_path, state, straight,
                                                 tokens_api)
+from tests.warehouse.test_vna_jobs import S2_INSTRUMENT
 from tests.workflows.test_vna_bench_api_more import _port_adapters
 
 def plane(connector: str | None, series: str = "3.5mm", number: str = "ВО.001") -> PortPlane:
@@ -422,6 +424,81 @@ def test_a_piece_connected_wrong_is_taken_once_more_before_the_next_one(monthly)
     assert check_of(monthly)["status"] == "passed"
     [(passed, note)] = journal(monthly)   # one check, one row: the repeated series decides, the first one is named
     assert passed and "(повтор, первая серия " in note and note.count("не затянул ключом") == 1
+
+
+def told(env, event_type):  # noqa: F811
+    """The events of the VNA's audit: by whom, and what they say besides the ids of the session and the check."""
+    with env["sessions"]() as session:
+        found = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == event_type)
+                                .order_by(AuditEventRow.occurred_at)).all()
+        assert {row.aggregate_id for row in found} <= {UUID(S2_INSTRUMENT)}
+        return [(row.actor_name, {key: value for key, value in row.details.items() if not key.endswith("_id")}) for row in found]
+
+
+def test_every_repeat_asked_for_is_kept_and_journaled_at_once_even_if_it_is_never_finished(monthly):
+    """23.12.2026: the reason and its author lived in the session alone, and a second repeat of the check, under a new calibration,
+    took the place of the first."""
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=3)
+    repeat(monthly, "open_p1", "грязь на разъёме")
+    asked = ("Admin", {"piece": "ХХ розетка, 6650F27-KF, порт 1", "reason": "грязь на разъёме"})
+    assert told(monthly, "production.vna_check_repeat_asked") == [asked]   # before a single connection of it
+    press(monthly, times=1)
+    recalibrate(monthly)
+    assert check_of(monthly)["repeated"] is None
+    press(monthly, wrong={"open_p1"}, times=3)
+    repeat(monthly, "open_p1", "мера стояла не до конца")
+    check = check_of(monthly)
+    assert check["repeated"]["reason"] == "мера стояла не до конца"   # the one in force
+    assert told(monthly, "production.vna_check_repeat_asked") == [asked, (asked[0], {**asked[1], "reason": "мера стояла не до конца"})]
+    with monthly["sessions"]() as session:
+        kept = session.scalars(select(VnaSessionRow)).one().snapshot["kit_repeats"][check["id"]]
+    assert [one["reason"] for one in kept] == ["грязь на разъёме", "мера стояла не до конца"]
+    assert len({one["check_id"] for one in kept}) == 2   # each of its own calibration
+
+
+def test_two_windows_ask_for_a_repeat_and_the_second_answers_an_old_screen(monthly):
+    begin(monthly)
+    press(monthly, wrong={"open_p1"}, times=3)
+    seen = state(monthly)
+    check = seen["session"]["checks"][-1]
+    ask = {"version": seen["session"]["version"], "measure": "open_p1"}
+    post(monthly, session_path(seen, f"/checks/{check['id']}/repeat"), {**ask, "reason": "грязь на разъёме"})
+    refusal = post(monthly, session_path(seen, f"/checks/{check['id']}/repeat"), {**ask, "reason": "не та мера"}, 409)
+    assert refusal["detail"]["code"] == "stale"
+    assert check_of(monthly)["repeated"]["reason"] == "грязь на разъёме"
+    assert [said["reason"] for _who, said in told(monthly, "production.vna_check_repeat_asked")] == ["грязь на разъёме"]
+
+
+def test_a_check_left_for_a_new_one_is_journaled_with_what_was_out_and_its_rows_stay(monthly):
+    """Two pieces out: the check cannot pass any more. The operator begins anew under the same calibration."""
+    begin(monthly)
+    begin(monthly)
+    assert told(monthly, "production.vna_check_abandoned") == []   # nothing was connected in the first one
+    press(monthly, wrong={"open_p1", "short_p1"}, times=5)
+    left = check_of(monthly)["id"]
+    begin(monthly)
+    [(who, said)] = told(monthly, "production.vna_check_abandoned")
+    assert (who, said["made"]) == ("Admin", 5)
+    assert [re.sub(r"\d+(?:,\d+)?(?= дБ)", "N", one) for one in said["out"]] == [
+        "ХХ п.1 — Δ отражения N дБ при пределе N дБ", "КЗ п.1 — Δ отражения N дБ при пределе N дБ"]   # the short by two connections of three
+    with monthly["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(left))) == 5
+    press(monthly)
+    assert check_of(monthly)["status"] == "passed"
+    assert len(left_out(journal(monthly)[-1][1])) == 2   # and the row of the new one names them
+    begin(monthly)
+    assert len(told(monthly, "production.vna_check_abandoned")) == 1   # a check that is over is left behind by nobody
+
+
+def test_a_repeat_left_for_a_new_check_is_journaled_the_failed_check_is_already_in_the_journal(monthly):
+    begin(monthly)
+    press(monthly, wrong={"thru"})
+    repeat(monthly, "thru")
+    press(monthly, times=2)
+    begin(monthly)
+    assert told(monthly, "production.vna_check_abandoned") == [("Admin", {"made": 2, "out": []})]
+    assert [passed for passed, _note in journal(monthly)] == [False]
 
 
 def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
