@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction, benchTargetKey, openCheck, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey, openCheck, otherLinks, retriesChosen, retrySaid, saidLinks, withLinks, type BenchChosen } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -144,6 +144,7 @@ it("«Повторить» belongs to the chosen object only when it is the lost
   expect(retriesChosen({ ...failure, target: own }, chosen({ ...own, factory_number: null }))).toBe(false);
   // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
   expect(retriesChosen({ ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } }, chosen(null, piece))).toBe(true);
+  expect(retriesChosen({ ...failure, capture: piece }, { target: null, capture: { ...piece, fixtures: [{ instrument_id: "fa" }] } })).toBe(true);   // сторону не называли — её знает стенд
   for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
     expect(retriesChosen({ ...failure, capture: piece }, chosen(null, other))).toBe(false);
   }
@@ -203,4 +204,11 @@ it("the check the screen is in: the last one that has not finished, a lost sweep
   const at = (...checks: ReturnType<typeof check>[]) => openCheck({ checks } as unknown as Parameters<typeof openCheck>[0])?.id ?? null;
   expect([at(), at(check("a", "passed", "x")), at(check("a", "passed", "x"), check("b", "refused", null)), at(check("b", "pending", null))]).toEqual([null, null, "b", "b"]);
   expect(openCheck(null)).toBeNull();
+});
+
+it("a side the server answers as `null` is left out of the request, never sent as null", () => {
+  expect(saidLinks([{ instrument_id: "a", reversed: null }, { instrument_id: "b", reversed: false }, { instrument_id: "c", reversed: true }])).toEqual([{ instrument_id: "a" }, { instrument_id: "b", reversed: false }, { instrument_id: "c", reversed: true }]);
+  expect([saidLinks([]), saidLinks(null), saidLinks(undefined)]).toEqual([null, null, null]);
+  const si = { kind: "instrument", instrument_id: "i", number: "", name: "", serial_number: null } as unknown as VnaBenchTarget;
+  expect(withLinks(si, { ...si, left: [{ instrument_id: "a", reversed: null }] } as VnaBenchTarget)).toEqual({ ...si, left: [{ instrument_id: "a" }], right: null });
 });

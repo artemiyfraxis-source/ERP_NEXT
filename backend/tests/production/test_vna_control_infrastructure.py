@@ -572,6 +572,7 @@ def committed(engine):
             yield stand
     finally:
         with engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL session_replication_role = replica")   # 0273 guards what CASCADE reaches
             connection.exec_driver_sql("TRUNCATE production_instruments, identity_users CASCADE")
 
 
