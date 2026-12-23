@@ -200,7 +200,8 @@ export function restoreFromSnapshot(components: Comp[], seed: GenState, snap: Ge
   const posOf = (oldPos: number) => (oldActive[oldPos] === undefined ? -1 : newActive.indexOf(oldActive[oldPos]));
   const posList = (list: number[] | null) => (list === null ? null : list.map(posOf).filter((pos) => pos >= 0));
   S = {
-    ...S, wires, nextWireIdx, endpoints, nextEndpointId,
+    // «Длина взята из состава» у формы снимается, когда её набрали руками, — поля нет, и засев его не возвращает.
+    ...S, coaxLenFrom: snap.S.coaxLenFrom, wires, nextWireIdx, endpoints, nextEndpointId,
     ...(S.rework ? { rework: { ...S.rework, compId: keep(S.rework.compId) } } : {}),
     branches: S.branches?.filter((b) => live(b.main) && live(b.extra)),
     splices: S.splices?.map((sp) => ({ ...sp, ends: sp.ends.filter((e) => live(e.idx)) })).filter((sp) => sp.ends.length),

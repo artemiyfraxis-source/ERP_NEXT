@@ -74,6 +74,9 @@ it("a long not-restored list is shown in full, never «и ещё N»", async () 
 });
 
 const TO_CHECK = "Форма восстановлена из выданной ЭТК. Проверьте перед выпуском: операция «Операция демо 1» не повторяется.";
+const WAIT = "Восстанавливаю форму из выданной ЭТК…";
+/** Пока форма подбирается — одна эта строка, без полей. Смотрится сразу обо всём: после ожидания подгонка уже могла кончиться. */
+const waiting = (text = WAIT) => waitFor(() => { screen.getByText(text); expect(screen.queryByLabelText("Длина кабеля 1")).toBeNull(); });
 
 it("what to check stays under the draft of the form, and «Отбросить» returns the form of the card — until the revision is issued", async () => {
   mockApi();
@@ -86,8 +89,11 @@ it("what to check stays under the draft of the form, and «Отбросить» 
   first.unmount();
 
   // Вкладку переключили: форма открывается из черновика — с тем же «проверьте».
+  // Форма карты подбирается и под черновиком (до 4 с): это видно, а не выглядит зависшим экраном.
   const second = render(view(issued));
+  await waiting();
   expect(await screen.findByLabelText("Длина кабеля 1")).toHaveValue("500");
+  expect(screen.queryByText(WAIT)).not.toBeInTheDocument();
   expect(await screen.findByText(TO_CHECK)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Отбросить" }));
   expect(screen.getByLabelText("Длина кабеля 1")).toHaveValue("420");
@@ -105,6 +111,7 @@ it("a draft sheet built from the restored form remembers what to check; the issu
   const cards = codes.map((code) => ({ id: code, title: `${code} | ${code}`, category: code.startsWith("PRS") ? "Опрессовка наконечников" : "Резка" }));
   const config = withExtra(formConfig({ ...data, templates: cards }, issuedForm())!, 1), BUILT = TO_CHECK.replace("выданной", "собранной");
   const first = render(<TcGenerator card={card(config, DRAFT)} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kit} />);
+  await waiting(WAIT.replace("выданной", "собранной"));
   expect(await screen.findByText(BUILT)).toBeInTheDocument();
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
   toCheck();

@@ -75,6 +75,24 @@ it.each([["another mode", async () => pick("Каждое изделие")], ["th
     expect(await built(onBuild, /^Выпустить ревизию 3$/)).toEqual({ mode: "none", every: null });
   });
 
+it("a draft keeps the coax block as it was left; «Отбросить» returns the card's own — the added norm goes, the reason is back", async () => {
+  mockApi();
+  const open = () => render(<TcGenerator card={issued()} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit("P-1")} userId="u1" />);
+  const NORM = "Норма заказчика: КСВН не более", first = open();
+  await screen.findByText(`причина: ${REASON}`);
+  await pick("Каждое изделие");
+  fireEvent.change(screen.getByLabelText(NORM), { target: { value: "1,3" } });
+  first.unmount();
+
+  open();
+  expect(await screen.findByLabelText(NORM)).toHaveValue("1,3");
+  expect(screen.queryByText(/^причина:/)).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Отбросить" }));
+  expect(await screen.findByText(`причина: ${REASON}`)).toBeInTheDocument();
+  await pick("Каждое изделие");
+  expect(screen.getByLabelText(NORM)).toHaveValue("");
+});
+
 it("«Взять настройки» takes the mode, not the reason: that was decided for the other card", async () => {
   const empty = { ...issued(), id: "40000000-0000-0000-0000-000000000042", project: "P-2", status: "Черновик", revision: 0, document: null, issued_at: null } as ProjectTechcard;
   mockApi([issued(), empty]);

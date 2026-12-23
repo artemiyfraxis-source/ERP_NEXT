@@ -155,6 +155,7 @@ import { setCustomColors } from "./wireColors";
 import { GEN_STATE_KEY, genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromConfig, snapshotKitMatch, type GenSnapshot } from "./genBuildState";
 import { copyMatchText, copySources } from "./genCopySource";
 import { formConfig, rulesFromConfig, restorable, restoreCheck, restoreDistance, restoreNote, stateFromConfig } from "./genConfigRestore";
+import { readDraft, writeDraft } from "./genDraft";
 import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
 import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
@@ -524,7 +525,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   dirtyReport.current = onDirtyChange;
   const draft = useGeneratorDraft({ user: userId, project: card.project, index: card.item_index, document: card.document, value: draftValue,
     validate: (value) => draftUsable(D, value),
-    apply: (value) => { setS((current) => ({ ...value.S, coax: restoreCoaxState(current.coax, value.S.coax) })); setManual(value.manual); setTerEdits(value.terEdits); setCoaxAdd(value.coaxAdd); setComplexTopology(value.complexTopology); setAccepted(value.accepted ?? {}); } });
+    format: { write: writeDraft, read: readDraft },
+    apply: (value) => { setS(value.S); setManual(value.manual); setTerEdits(value.terEdits); setCoaxAdd(value.coaxAdd); setComplexTopology(value.complexTopology); setAccepted(value.accepted ?? {}); } });
 
   useEffect(() => { dirtyReport.current?.(draft.status.kind === "error"); }, [draft.status.kind]);
 
@@ -631,8 +633,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const saved = acceptedFromDocument(card.document);
     const seedOf = (S0: GenState) => ({ S: S0, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {},
       complexTopology: undefined as PhysicalTopology | undefined, accepted: saved.accepted as Accepted });
-    const apply = (form: typeof draftValue, from: GenState) => {
-      const next = ensureSeparateLengths({ ...form.S, coax: restoreCoaxState(from.coax, form.S.coax) });
+    const apply = (form: typeof draftValue) => {
+      const next = ensureSeparateLengths({ ...form.S, coax: restoreCoaxState(form.S.coax, form.S.coax) });
       setComplexTopology(form.complexTopology);
       setAccepted(form.accepted ?? {}); setStamps(saved.stamps); setStep("input"); setFailure(null); setIssueAsk(null);
       setManual(form.manual); setS(next); setTerEdits(form.terEdits); setCoaxAdd(form.coaxAdd);
@@ -640,7 +642,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     };
     // Несохранённый черновик поверх текущей сборки возвращается вместо засева.
     const form = draft.open(seedOf(legacy));
-    const opened = apply(form, legacy);
+    const opened = apply(form);
     setStatus({ text: back?.note || "", error: false });
     setSeededCard(card.id);
     const job = ++restoreJob.current;
@@ -660,7 +662,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // по ней; что не сошлось — строкой на «Исходных данных». Подгонка тяжёлая (сотни сборок конфигурации) — после первой
     // отрисовки, под строкой «Восстанавливаю форму…»; ничего не пишется: только форма в браузере. Под черновиком она подбирается тоже: из неё — что
     // проверить перед выпуском и форма, к которой возвращает «Отбросить».
-    if (own) setRestoring(card.id);
+    setRestoring(card.id);
     window.setTimeout(() => {
       if (job !== restoreJob.current) return;
       const started = performance.now();
@@ -673,8 +675,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const from = fromCfg ? fromCfg.S : legacy, lost = fromCfg ? fromCfg.lost : restoreCheck(formConfig(D, legacy), config);
       if (!own && draft.reseed(seedOf(ensureSeparateLengths(from)))) { restoredAs(lost); return; }
       // Черновик, пришедший с сервера за время подгонки, открывается вместо формы (open читает его из браузера).
-      const again = fromCfg ? draft.open(seedOf(from)) : form;
-      const shown = fromCfg ? apply(again, from) : opened;
+      const again = fromCfg ? draft.open(seedOf(from), seedOf(legacy)) : form;
+      const shown = fromCfg ? apply(again) : opened;
       restoredAs(lost, again.S === from ? shown : undefined);
     }, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1745,7 +1747,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     </div>;
   }
   if (!refs || !kit) return <div className="tcgen"><div className="empty">Читаю состав {card.item_index}…</div></div>;
-  if (restoring === card.id) return <div className="tcgen"><div className="empty" role="status">Восстанавливаю форму из выданной ЭТК…</div></div>;
+  if (restoring === card.id) return <div className="tcgen"><div className="empty" role="status">Восстанавливаю форму из {issuedCard ? "выданной" : "собранной"} ЭТК…</div></div>;
 
   const wrapOpts = gen.wrapCandidates().list;
   const capTubes = gen.capTubes();
