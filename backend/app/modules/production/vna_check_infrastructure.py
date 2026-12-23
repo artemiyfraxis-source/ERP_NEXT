@@ -15,7 +15,7 @@ from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .infrastructure import SqlAlchemyInstrumentRepository
 from .vna_checks import due_items, KIND_LABELS, PERIODIC
-from .vna_control_standard import kit_check_problem, REASON_MAX
+from .vna_control_standard import decision_reason, kit_check_problem, REASON_MAX
 
 # Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
 # through a new one.
@@ -63,7 +63,7 @@ VALUE_FIELDS = ("confidence_passed", "confidence_tx_dev_db", "confidence_rx_dev_
                 "kit_ratio")
 NO_REFERENCE = "Еженедельная проверка не записана: у этого ВАЦ нет контрольного перехода с эталонной кривой"
 OLD_REFERENCE = "Еженедельная проверка не записана: эталонную кривую заменили, пока шла проверка, — повторите проверку"
-ANNULMENT_REASON_MIN = 10
+BENCH_SOURCE = "erp-vna-bench:"   # + the command whose result the row holds: a row of the bench is of one command of one session
 ONLY_THE_STOP = ("Аннулируют только проверку, которая останавливает замеры этого ВАЦ: последнюю непройденную еженедельную или "
                  "ежемесячную")
 
@@ -213,9 +213,7 @@ class VnaCheckRepository:
     def annul(self, instrument_id: UUID, check_id: UUID, *, reason: str, actor: Actor, now: datetime) -> VnaCheckRow:
         """«Аннулировать»: the failed check that stops this VNA stops it no longer; the check itself stays as it was. Asked here
         in words, under the lock every weekly row and every curve takes: the keys that hold the same speak at COMMIT only."""
-        reason = " ".join(reason.split())
-        if not ANNULMENT_REASON_MIN <= len(reason) <= REASON_MAX:
-            raise ProductionValidationError(f"Укажите причину — от {ANNULMENT_REASON_MIN} до {REASON_MAX} знаков")
+        reason = decision_reason(reason)
         SqlAlchemyInstrumentRepository(self.session).lock_tree()
         check = self.session.get(VnaCheckRow, check_id)
         if check is None or check.instrument_id != instrument_id:

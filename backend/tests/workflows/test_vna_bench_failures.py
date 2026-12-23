@@ -15,9 +15,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
-from app.modules.production.vna_check_infrastructure import NO_REFERENCE
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
@@ -25,7 +23,8 @@ from app.workflows.vna_bench_checks import KIT_AGENT
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, URL, _events, _legacy_border_assembly,  # noqa: F401
                                                 _legacy_border_item, assembly_session, calibrate, capture, connect_next,
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
-                                                second_cable, session_path, state, straight_bench, tokens_api)
+                                                second_cable, session_path, state, straight_bench, tokens_api,
+                                                weekly_ready)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -681,12 +680,7 @@ def test_a_lost_own_assembly_is_known_by_its_number(env, monkeypatch):  # noqa: 
 
 def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F811
     calibrate(env)
-    with env["sessions"]() as session:
-        row = session.scalar(select(VnaSessionRow))
-        session.add(ProductionInstrumentFileRow(
-            id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
-            content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
-        session.commit()
+    weekly_ready(env)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
     env["stub"].drive()
@@ -698,11 +692,11 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     heal(env)
     view = state(env)
     failure = view["session"]["failure"]
-    assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера СИ.009", check, None)
+    assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера ВО.009", check, None)
     lost = view["session"]["checks"][0]   # what the screen takes for the check it is in
     assert (lost["status"], lost["finished_at"], failure["through"]) == ("refused", None, None)
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
-        code="other_target", message="«Повторить» относится к проверке «контрольная мера СИ.009», а на экране выбрано СИ.035 — измерьте "
+        code="other_target", message="«Повторить» относится к проверке «контрольная мера ВО.009», а на экране выбрано СИ.035 — измерьте "
                                      "выбранное или начните проверку заново")
     # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
     both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
@@ -710,9 +704,7 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     assert retry(env, view, 409, capture=dict(standard_id=str(uuid4())), check_id=check)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
-    # Swept and judged: what refuses now is the journal, not the lost sweep. Once C4 names the curve (0270) — «passed» again.
-    repeated = state(env)["session"]["checks"][0]
-    assert (repeated["status"], repeated["refusal"]["message"]) == ("refused", NO_REFERENCE)
+    assert state(env)["session"]["checks"][0]["status"] == "passed"
 
 
 def test_an_old_check_without_a_card_has_a_name(env):  # noqa: F811
@@ -1196,12 +1188,7 @@ def test_a_refused_phase_of_a_check_has_worn_its_own_port(env, kind, port, ends)
     other; the control standard stands between both."""
     calibrate(env)
     if kind == "weekly":
-        with env["sessions"]() as session:
-            row = session.scalar(select(VnaSessionRow))
-            session.add(ProductionInstrumentFileRow(
-                id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
-                content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
-            session.commit()
+        weekly_ready(env)
     control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
     post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": kind})
@@ -1258,12 +1245,7 @@ def test_what_takes_the_item_off_the_cables_ends_its_connection(env, between):  
     elif between == "another item":
         measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
     elif between == "a check":   # begun and given up before its first sweep: its measure was asked for
-        with env["sessions"]() as session:
-            row = session.scalar(select(VnaSessionRow))
-            session.add(ProductionInstrumentFileRow(
-                id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
-                content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
-            session.commit()
+        weekly_ready(env)
         post(env, session_path(view, "/checks"), {**version, "kind": "weekly"})
     else:
         post(env, session_path(view, "/ports"), {**version, "port1": None, "port2": None})

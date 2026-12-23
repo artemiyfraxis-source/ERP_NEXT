@@ -74,7 +74,7 @@ from app.modules.production.traceability import (InstrumentFile, InstrumentFileK
                                                  factory_number_key, instrument_number_key,
                                                  normalize_instrument_number)
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
-from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
+from app.modules.production.vna_check_infrastructure import BENCH_SOURCE, VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
 from app.modules.production.vna_characterization import is_characterization_file
 from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT, confidence_from_receipt, expected_verdict,
                                                journal_number, load_vswr)
@@ -684,7 +684,7 @@ def _calibration_step(uow, row, commands, calibration, indexes) -> dict:
         # The judgement cut the calibration short (e.g. a grid the ACM cannot cover), or the ACM is still to connect.
         status = "failed" if final is None else "pending"
     else:
-        accepted = VnaCheckRepository(uow.session).by_source(f"erp-vna-bench:{last.id}") is not None
+        accepted = VnaCheckRepository(uow.session).by_source(f"{BENCH_SOURCE}{last.id}") is not None
         status = "passed" if accepted else "failed"
         if accepted and row.calibration_check_id is None:
             status = "pending"   # dropped since (another characterization pass): the next one waits for the click
@@ -6670,7 +6670,7 @@ def _journal(uow, repository, row, command, kind, values: dict, temperatures: di
     payload = dict(kind=kind, session=str(row.id), command=str(command.id), values=values, note=note)
     record_row = VnaCheckRepository(uow.session).add(VnaCheckRow(
         id=uuid4(), instrument_id=row.instrument_id, kind=kind, passed=passed, performed_at=now, recorded_at=now,
-        source=f"erp-vna-bench:{command.id}", payload_hash=hashlib.sha256(
+        source=f"{BENCH_SOURCE}{command.id}", payload_hash=hashlib.sha256(
             json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest(),
         operator=row.snapshot["operator"]["name"], actor=row.snapshot["operator"]["name"],
         calibration_id=str(calibration[-1].id) if calibration else "", acm_serial=row.snapshot["acm"]["serial"],

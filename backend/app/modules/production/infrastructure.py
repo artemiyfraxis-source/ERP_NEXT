@@ -2733,6 +2733,13 @@ class SqlAlchemyInstrumentRepository:
             row = self.session.get(ProductionInstrumentRow, owner)
         return self._domain(row) if row is not None else None
 
+    def control_adapter_number(self, instrument_id: UUID) -> str | None:
+        """The adapter that checks this VNA now (0270): a key holds the VNA's card to its program as long as it does."""
+        from .vna_control_infrastructure import VnaControlRepository   # it imports this module
+        standard = VnaControlRepository(self.session).active(instrument_id)
+        card = self.session.get(ProductionInstrumentRow, standard.adapter_id) if standard is not None else None
+        return card.inventory_number if card is not None else None
+
     def retired_numbers(self) -> list[str]:
         return instrument_number_history.retired_numbers(self.session)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,7 +22,7 @@ from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from app.modules.production.vna_check_api import ANNULS
-from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRow
+from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
@@ -40,6 +41,7 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
+from app.workflows import vna_bench_checks as checks
 from app.workflows.vna_bench_checks import KIT_AGENT
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
@@ -393,6 +395,22 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
     target = target or dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target, "reason": reason},
                 expect)
+
+
+def weekly_ready(env) -> UUID:
+    """A weekly check can be begun in this session: ВО.009, 3,5 мм розетка – розетка, is appointed and has a curve in force, taken
+    at the connectors the stand has now, yesterday. How both come about — `test_vna_control_api`."""
+    with env["sessions"]() as session:
+        row, now, key = session.scalar(select(VnaSessionRow)), env["clock"].now - timedelta(days=1), uuid4()
+        session.add(ProductionInstrumentRow(id=key, version=1, inventory_number="ВО.009", name="Переход коаксиальный ADP1A", instrument_type="Оснастка",
+                                            kind="Принадлежность", status="Действует", serial_number="T-009"))
+        session.flush()
+        RfRepository(session).save(key, RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35"))
+        faces = [plane.interface.label for plane in checks._session_planes(SimpleNamespace(session=session), row)]
+        stored_curve(session, row, key, (env["ids"]["cable1"], env["ids"]["cable2"]), now, connectors=(faces[0], faces[1]),
+                     content=env["stub"].sweep(row.snapshot["profile"]))
+        session.commit()
+    return key
 
 
 def annul(env, kind, reason):
@@ -1257,15 +1275,9 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
         stub.drive()
     check = state(env)["session"]["checks"][0]
     assert check["status"] == "passed", check
-    # Weekly: СИ.009 against its reference curve, measured on the same grid.
+    # Weekly: the control adapter against its curve in force, on the same grid.
     stub.connected = None
-    with env["sessions"]() as session:
-        profile = session.scalar(select(VnaSessionRow)).snapshot["profile"]
-        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее",
-                    file_name="Замер ВАЦ S50180, калибровка АКМ, 16.11.2026, зав. N8B140.s2p", content=stub.sweep(profile),
-                    uploaded_at=env["clock"].now, uploaded_by=session.scalar(select(VnaSessionRow.operator_id)),
-                    is_reference=True))
-        session.commit()
+    weekly_ready(env)
     view = state(env)
     view = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
     stub.drive()
@@ -1273,10 +1285,8 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     view = state(env)
     post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
     stub.drive()
-    # 0270: the journal takes a weekly row only with the curve of the appointed control adapter. The bench compares with
-    # the marked file until it takes that curve itself (task C4): it says why nothing was recorded and the session goes on.
-    refused = state(env)["session"]["checks"][1]
-    assert (refused["status"], refused["refusal"]["message"]) == ("refused", NO_REFERENCE)
+    check = state(env)["session"]["checks"][1]
+    assert (check["status"], check["result_text"]) == ("passed", "КСВН 0 при U 0,0156; S21 0 дБ при U 0,1 дБ")
     # Monthly: 6650F27 read from S2VNA, each standard three times.
     control_heartbeat(env["agent"], version=KIT_AGENT)
     view = state(env)
@@ -1294,30 +1304,11 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     assert check["status"] == "passed", check
     with env["sessions"]() as session:
         kinds = [(r.kind, r.passed) for r in session.scalars(select(VnaCheckRow).order_by(VnaCheckRow.recorded_at))]
-        assert kinds == [("session", True), ("flex", True), ("kit_standards", True)]
+        # The first of the monthly rows is of the fixture, a day older: what the curve in force rests on.
+        assert kinds == [("kit_standards", True), ("session", True), ("flex", True), ("control_standard", True), ("kit_standards", True)]
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(
             VnaBenchItemRow.kind == "kit_standards")) == 21
-    assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "due"), ("monthly", "ok")]
-
-
-@pytest.mark.skip(reason="C4: вернуть — еженедельная проверка на рабочем месте проходит и пишет строку журнала. До C4 "
-                         "рабочее место не знает кривой назначенного перехода и отвечает отказом (0270, PR #1591)")
-def test_a_weekly_check_passes_against_the_curve_in_force_and_is_journaled(env):
-    """What `test_old_flex_weekly_and_monthly_checks_write_the_journal` proved before 0270. C4 appoints the control adapter,
-    takes its curve and compares with it; then this runs with «Снять эталонную кривую» instead of the marked file."""
-    view = calibrate(env)
-    env["stub"].connected = None
-    post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
-    env["stub"].drive()
-    view = state(env)
-    check = view["session"]["checks"][0]
-    post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
-    env["stub"].drive()
-    assert state(env)["session"]["checks"][0]["status"] == "passed"
-    with env["sessions"]() as session:
-        row = session.scalar(select(VnaCheckRow).where(VnaCheckRow.kind == "control_standard"))
-        assert row.passed and row.reference_id is not None
-    assert state(env)["due"][0]["status"] == "ok"
+    assert [(d["kind"], d["status"]) for d in state(env)["due"]] == [("weekly", "ok"), ("monthly", "ok")]
 
 
 def test_abort_returns_the_device_and_frees_the_lease(env):

@@ -19,7 +19,8 @@ from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_bench_protocol import ApplyScreenArgs, screen_hash
 from app.modules.production.vna_checks import (KitStandard, KitTolerance, confidence,
                                                confidence_from_receipt, control_standard, flex, journal_number,
-                                               kit_response, kit_standard, load_vswr, table_tx_u, table_vswr_u)
+                                               kit_response, kit_standard, load_vswr, mean_curve, table_tx_u,
+                                               table_vswr_u)
 from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, from_t, invert, multiply, read_touchstone,
                                             remove_fixtures, select_band, summary, to_t, write_touchstone)
 from app.modules.production.vna_screens import (SCREENS, ItemLimits, Line, item_limits, norm_top_pdiv, number_text,
@@ -127,6 +128,20 @@ def test_confidence_flex_and_control_standard_match_tool():
         for field, key in (("vswr_dev", "VswrDev"), ("vswr_limit", "VswrLimit"), ("s21_dev_db", "S21DevDb"),
                            ("s21_limit_db", "S21LimitDb")):
             assert close(getattr(result, field), num(expected[key])), field
+
+
+def test_the_reference_curve_is_the_mean_of_two_connections_as_complex_values():
+    """14.3.2. Two connections with opposite phase have a КСВН of their own each and none in the mean: averaging the КСВН instead
+    would give a curve no adapter has."""
+    grid = (1e9, 2e9)
+
+    def sweep(reflection):
+        return TwoPort.from_traces(grid, {"S11": [reflection] * 2, "S22": [reflection * 1j] * 2, "S21": [0.98 + 0j] * 2, "S12": [0.96 + 0j] * 2})
+    mean = mean_curve(sweep(0.02 + 0j), sweep(-0.02 + 0.01j))
+    assert [mean.trace(name)[0] for name in TRACES] == pytest.approx([{"S11": 0.005j, "S22": -0.005, "S21": 0.98, "S12": 0.96}[name] for name in TRACES])
+    other = TwoPort.from_traces((1e9, 3e9), {name: [0j, 0j] for name in TRACES})
+    with pytest.raises(ProductionValidationError, match="Эталонная кривая"):
+        mean_curve(sweep(0.02 + 0j), other)
 
 
 def test_kit_models_and_comparison_match_tool():

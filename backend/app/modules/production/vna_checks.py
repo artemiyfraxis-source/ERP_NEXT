@@ -263,6 +263,14 @@ def control_standard(measured: TwoPort, reference: TwoPort, vswr_u: VswrU | None
     return ControlStandard(vswr_dev, vswr_limit, s21_dev, s21_limit, vswr_dev <= vswr_limit and s21_dev <= s21_limit)
 
 
+def mean_curve(first: TwoPort, second: TwoPort) -> TwoPort:
+    """14.3.2: the reference curve — the mean of two connections of the control adapter: of the complex S-parameters at each
+    frequency."""
+    same_grid(first, second, "Эталонная кривая")
+    return TwoPort.from_traces(first.frequencies, {
+        name: [(one + other) / 2 for one, other in zip(first.trace(name), second.trace(name))] for name in TRACES})
+
+
 # ---- 6650F27 kit standards (14, monthly; МП п. 10.6, метод 4) --------------------------------------------------------
 
 KIT_TYPES = ("OPEN", "SHORT", "LOAD", "THRU")

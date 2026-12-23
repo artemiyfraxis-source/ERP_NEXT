@@ -6,8 +6,9 @@ from uuid import uuid4
 
 import pytest
 
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_control_standard import (Plane, calibration_problem, eligibility_problems,
+from app.modules.production.vna_control_standard import (Plane, decision_reason, eligibility_problems,
                                                          kit_check_problem, planes_problem)
 from app.modules.production.vna_port_adapters import port_adapter_sides
 
@@ -74,15 +75,11 @@ def test_a_new_curve_needs_a_fresh_passed_kit_check_and_after_a_failure_one_made
     assert kit_check_problem(kit, weekly, NOW) == problem
 
 
-@pytest.mark.parametrize(("snapshot", "own"), [
-    ({}, True),   # every session before #1587, part 2
-    ({"kept_calibration": None}, True),
-    ({"kept_calibration": {"continued": False}}, True),   # kept for the next session, made in this one
-    ({"kept_calibration": {"continued": True}}, False),
-])
-def test_a_curve_is_never_taken_under_a_calibration_made_in_another_session(snapshot, own):
-    assert calibration_problem(snapshot) == (
-        "" if own else "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново")
+def test_the_reason_of_a_decision_is_kept_as_one_line_and_is_no_formality():
+    assert decision_reason("  переход упал,\n мерами  проверен ") == "переход упал, мерами проверен"
+    for said in ("", " " * 20, "к о р", "слишком…", "п" * 501):
+        with pytest.raises(ProductionValidationError, match="Укажите причину — от 10 до 500 знаков"):
+            decision_reason(said)
 
 
 def test_a_curve_applies_only_at_the_connectors_it_was_taken_at():

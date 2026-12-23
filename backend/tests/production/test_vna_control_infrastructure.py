@@ -28,13 +28,13 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.mating_infrastructure import MatingRepository
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_REFERENCE, ONLY_THE_STOP, VnaCheckAnnulmentRow,
-                                                             VnaCheckRepository, VnaCheckRow)
+from app.modules.production.vna_check_infrastructure import (BENCH_SOURCE, NO_REFERENCE, OLD_REFERENCE, ONLY_THE_STOP,
+                                                             VnaCheckAnnulmentRow, VnaCheckRepository, VnaCheckRow)
 from app.modules.production.vna_checks import ControlStandard
 from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
                                                                VnaControlUseRow, VnaReferenceCurveRow)
-from app.modules.production.vna_control_standard import FIRST_CURVE, Plane
-from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.production.vna_control_standard import FIRST_CURVE, OTHER_SESSION, Plane
+from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
 
@@ -91,8 +91,11 @@ class Stand:
         self.port_adapters = [self.adapter(number, True, parent=cable)
                               for number, cable in zip(("ВО.001", "ВО.002"), self.cables)]
         self.spare, self.best = self.adapter("ВО.003"), self.adapter("ВО.004")
-        self.calibration = self.check("session")
+        command = uuid4()   # the journal names the command of a calibration, the command — its session
+        self.calibration = self.check("session", source=f"{BENCH_SOURCE}{command}")
         self.bench = self.session_row()
+        self.add(VnaCommandRow(id=command, session_id=self.bench, expected_version=1, expected_step=0, op="device_status", args={},
+                               status="done", result={}, created_at=NOW))
 
     def person(self, name: str) -> Actor:
         user = IdentityUserRow(id=uuid4(), login=f"qc-{uuid4()}", email=f"{uuid4()}@example.test", name=name,
@@ -178,18 +181,18 @@ class Stand:
             row.standard_id == standard.id).order_by(row.version))))
 
 
-def stored_curve(session: Session, bench: VnaSessionRow, adapter_id: UUID, port_cards: tuple[UUID, UUID],
-                 now: datetime) -> UUID:
+def stored_curve(session: Session, bench: VnaSessionRow, adapter_id: UUID, port_cards: tuple[UUID, UUID], now: datetime, *,
+                 connectors: tuple[str, str] = (MALE_35, MALE_35), content: bytes = b"# HZ S RI R 50\n") -> UUID:
     """The curve in force of an appointed adapter, written straight into the tables with the passed kit check it rests on:
-    for the tests of other modules that need a weekly journal row."""
+    for the tests of other modules that need a weekly check or its row. `content` — what the bench compares with."""
     who, kit, file = dict(vna_id=bench.instrument_id, adapter_id=adapter_id), uuid4(), uuid4()
     session.add(VnaCheckRow(
         id=kit, instrument_id=bench.instrument_id, kind="kit_standards", passed=True, performed_at=now, recorded_at=now,
         source=f"kit-{kit}", payload_hash="0" * 64, operator="", actor="Контролёр", calibration_id="", acm_serial="",
         profile="", reference="", note="", standard_inventory="СИ.003", kit_ratio=0.5))
     session.add(ProductionInstrumentFileRow(
-        id=file, instrument_id=adapter_id, kind="Прочее", file_name="Замер ВАЦ S50180, эталонная кривая.s2p",
-        content=b"# HZ S RI R 50\n", uploaded_at=now, uploaded_by=bench.operator_id))
+        id=file, instrument_id=adapter_id, kind="Прочее", file_name="Эталонная кривая ВАЦ S50180, ВО.004.s2p",
+        content=content, uploaded_at=now, uploaded_by=bench.operator_id))
     standard = VnaControlStandardRow(id=uuid4(), version=1, **who, stand_use="shared", appointed_at=now,
                                      appointed_by=bench.operator_id, appointed_by_name="Контролёр", reason="СТО, табл. 3")
     session.add(standard)
@@ -197,8 +200,8 @@ def stored_curve(session: Session, bench: VnaSessionRow, adapter_id: UUID, port_
     session.add(VnaControlUseRow(standard_id=standard.id, version=1, stand_use="shared", set_at=now,
                                  set_by=bench.operator_id, set_by_name="Контролёр", reason="СТО, табл. 3"))
     curve = VnaReferenceCurveRow(
-        id=uuid4(), standard_id=standard.id, **who, file_id=file, file_sha256="0" * 64, port1_connector=MALE_35,
-        port1_card_id=port_cards[0], port2_connector=MALE_35, port2_card_id=port_cards[1], session_id=bench.id,
+        id=uuid4(), standard_id=standard.id, **who, file_id=file, file_sha256=hashlib.sha256(content).hexdigest(),
+        port1_connector=connectors[0], port1_card_id=port_cards[0], port2_connector=connectors[1], port2_card_id=port_cards[1], session_id=bench.id,
         calibration_check_id=bench.calibration_check_id, kit_check_id=kit, vswr_dev=0.004, vswr_limit=0.015,
         s21_dev_db=0.01, s21_limit_db=0.1, reason=FIRST_CURVE, taken_at=now, taken_by=bench.operator_id,
         taken_by_name="Контролёр")
@@ -342,9 +345,8 @@ def test_a_refused_curve_leaves_the_old_one_in_force(stand):
     refusals = [(dict(agreement=apart), "Подключения 1 и 2 расходятся больше погрешности ВАЦ"),
                 (dict(session_id=stand.session_row(second)), "снимают в сеансе того же ВАЦ"),
                 (dict(session_id=uuid4()), "снимают в сеансе того же ВАЦ"),
-                (dict(calibration_check_id=stand.check("session")), "Калибровка сеанса сменилась"),
-                (dict(session_id=stand.session_row(snapshot={"kept_calibration": {"continued": True}})),
-                 "снять нельзя: нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново"),
+                (dict(calibration_check_id=stand.check("session")), f"снять нельзя: {OTHER_SESSION}"),
+                (dict(session_id=stand.session_row()), f"снять нельзя: {OTHER_SESSION}"),   # it goes on under one kept from the first
                 (dict(file_id=stand.file(stand.spare)), "не из карточки контрольного перехода"),
                 (dict(file_id=uuid4()), "не из карточки контрольного перехода"),
                 (dict(now=NOW + timedelta(days=40)), "мерами 6650F27 просрочена")]
@@ -358,6 +360,35 @@ def test_a_refused_curve_leaves_the_old_one_in_force(stand):
     with pytest.raises(ProductionValidationError, match="6650F27 не пройдена"):
         stand.take(standard, reason="проверка")
     assert stand.control.reference(standard.id) is curve and stand.count(VnaReferenceCurveRow) == 1
+
+
+def test_a_session_calibrated_again_or_over_by_now_still_gives_the_curve_it_measured(stand):
+    """Approved hours later: what was swept under the session's own calibration does not change with the next one."""
+    stand.check("kit_standards")
+    bench = stand.session.get(VnaSessionRow, stand.bench)
+    bench.calibration_check_id = stand.check("session")
+    stand.session.flush()
+    curve = stand.take(stand.appoint())
+    assert (curve.session_id, curve.calibration_check_id) == (stand.bench, stand.calibration)
+
+
+def test_an_appointed_adapter_says_what_keeps_it_from_checking_the_vna_now(stand):
+    standard = stand.appoint()
+    assert stand.control.problems(standard) == ()
+    stand.session.get(ProductionInstrumentRow, stand.best).status = "Не используется"
+    stand.session.flush()
+    assert stand.control.problems(standard) == ("статус «Не используется»",)
+    assert stand.control.active(stand.vna) is standard   # the appointment stands until another one
+
+
+def test_what_gave_way_is_listed_with_who_closed_it_and_why(stand):
+    stand.check("kit_standards")
+    first = stand.appoint()
+    old, new = stand.take(first), stand.take(first, reason="переход упал", now=NOW + timedelta(hours=1))
+    assert stand.control.closed(stand.vna) == ([], [old])
+    stand.appoint(stand.spare, current=_seen(first), reason="куплен второй переход", now=NOW + timedelta(hours=2))
+    standards, curves = stand.control.closed(stand.vna)
+    assert (standards, curves) == ([first], [new, old]) and first.retired_reason == "куплен второй переход"
 
 
 def test_no_curve_without_a_kit_check_or_for_a_replaced_adapter(stand):
@@ -624,17 +655,6 @@ def test_a_weekly_row_written_first_keeps_the_curve_it_was_compared_with(engine,
                            lambda two: two.take(standard, reason="переход упал"))
     assert answer == "записано" and _in_force(stand) == (1, 1)
     assert stand.session.scalar(select(VnaCheckRow.reference_id).where(VnaCheckRow.kind == "control_standard")) == curve.id
-
-
-def test_no_curve_is_taken_over_a_calibration_that_just_changed(engine, in_use):
-    stand, standard, curve = in_use
-
-    def recalibrate(one: Stand) -> None:
-        one.session.execute(update(VnaSessionRow).where(VnaSessionRow.id == one.bench).values(
-            calibration_check_id=one.check("session")))
-    answer = _second_waits(engine, stand, recalibrate, lambda two: two.take(standard, reason="переход упал"))
-    assert answer == "Калибровка сеанса сменилась, пока снимали кривую, — начните съёмку заново"
-    assert _in_force(stand) == (1, 1) and stand.control.reference(standard.id).id == curve.id
 
 
 def test_without_any_lock_the_key_still_stops_a_curve_over_a_closed_appointment(engine, in_use):

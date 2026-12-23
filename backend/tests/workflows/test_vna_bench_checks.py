@@ -5,14 +5,12 @@ alone, then the bench itself with the stub agent, from what today's window sends
 from datetime import timedelta
 import re
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, update
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow
 from app.modules.production.rf_interfaces import RfInterface
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
@@ -24,7 +22,7 @@ from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, annul, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
                                                 env, matings, measure, post, production_api, session_path, state, straight,
-                                                tokens_api)
+                                                tokens_api, weekly_ready)
 from tests.workflows.test_vna_bench_api_more import _port_adapters
 
 def plane(connector: str | None, series: str = "3.5mm", number: str = "ВО.001") -> PortPlane:
@@ -570,12 +568,7 @@ def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
     press(monthly, times=1)
     stub = monthly["stub"]
     stub.connected = None
-    with monthly["sessions"]() as session:   # something to begin the weekly check with
-        row = session.scalars(select(VnaSessionRow)).one()
-        session.add(ProductionInstrumentFileRow(
-            id=uuid4(), instrument_id=monthly["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
-            content=stub.sweep(row.snapshot["profile"]), uploaded_at=monthly["clock"].now, uploaded_by=row.operator_id))
-        session.commit()
+    weekly_ready(monthly)   # something to begin the weekly check with
     view = state(monthly)
     post(monthly, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly"})
     stub.drive()
@@ -591,7 +584,7 @@ def test_a_check_opened_by_the_repeat_goes_on_after_another_run(monthly):
         post(monthly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
         stub.drive()
     assert of_the_month()["status"] == "passed"
-    assert [passed for passed, _note in journal(monthly)] == [False, True]
+    assert [passed for passed, _note in journal(monthly)] == [True, False, True]   # the first is what the curve of the weekly check rests on
 
 
 def test_what_may_not_be_repeated(monthly):

@@ -16,7 +16,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared.clock import as_utc, shop_now
 from app.shared.events import AuditEvent
-from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_full_access
+from app.shared.http_auth import (is_superadministrator, Principal, production_overview_principal, production_quality_principal,
+                                  require_superadministrator)
 from .api import production_uow_factory
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
@@ -34,21 +35,7 @@ Viewer = Annotated[Principal, Depends(production_overview_principal)]
 Now = Annotated[datetime, Depends(shop_now)]
 
 
-def may_annul(principal: Principal) -> bool:
-    """The superadministrator («Режим админа» is not one), himself: no API token and no «смотреть как». How he signed in is not
-    looked at: PIN sign-in ends for these levels in #1594, which is released first."""
-    return principal.level == "superadmin" and not principal.service and principal.viewer is None
-
-
-annulment_gate = require_full_access(ANNULS)
-
-
-def annulment_principal(principal: Annotated[Principal, Depends(annulment_gate)]) -> Principal:
-    if not may_annul(principal):
-        raise HTTPException(403, ANNULS)
-    return principal
-
-
+annulment_principal = require_superadministrator(ANNULS)
 Superadministrator = Annotated[Principal, Depends(annulment_principal)]
 REPLAY_MISMATCH = "Эта проверка уже записана с другими результатами"
 CONFLICT = "Журнал проверок ВАЦ изменён другим пользователем — повторите отправку"
@@ -105,11 +92,22 @@ def _snapshot(uow, instrument_id: UUID, now: datetime, principal: Principal) -> 
 def _annulments_offered(repository: VnaCheckRepository, instrument_id: UUID, principal: Principal) -> dict[str, dict]:
     """By the check that stops the VNA: may this person annul it and does the VNA measure then (`lifts`: another failed one may
     stand behind it). An administrator sees whom to ask, everybody else — nothing."""
-    if not (may_annul(principal) or principal.full_access and not principal.service and principal.viewer is None):
+    offer = offered(principal, ANNULS)
+    if offer is None:
         return {}
-    return {str(stop.id): {"allowed": may_annul(principal), "refusal": "" if may_annul(principal) else ANNULS,
+    return {str(stop.id): {**offer,
                            "lifts": not repository.stops(instrument_id, without=stop.id)}
             for stop in repository.stops(instrument_id)}
+
+
+def offered(principal: Principal, refusal: str) -> dict | None:
+    """A superadministrator's key in the VNA's card: his — open, an administrator's — closed, with whom to ask; None — nobody
+    else sees it."""
+    if is_superadministrator(principal):
+        return {"allowed": True, "refusal": ""}
+    if principal.full_access and not principal.service and principal.viewer is None:
+        return {"allowed": False, "refusal": refusal}
+    return None
 
 
 def _vna_by_serial(uow, serial: str):

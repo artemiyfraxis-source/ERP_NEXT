@@ -9,12 +9,13 @@ connectors it applies. Pure; the rows live in `vna_control_infrastructure`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
 from app.shared.clock import as_utc
+from .domain import ProductionValidationError
 from .matings import resource_problem
 from .rf_interfaces import RfDetails
 from .traceability import InstrumentStatus
@@ -23,9 +24,18 @@ from .vna_checks import due_after
 # `control_only` — the adapter is never a link of the stand; `shared` — it is one too, until a second piece is bought.
 STAND_USES = ("control_only", "shared")
 VNA_APP = "S2VNA"   # «Программа ВАЦ» of the card: the checks of разд. 14 run on this VNA only (Arinst VL — not commissioned)
-REASON_MAX = 500
+REASON_MIN, REASON_MAX = 10, 500
 FIRST_CURVE = "первая эталонная кривая этого назначения"   # the reason of a curve that replaces nothing
+OTHER_SESSION = "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново"   # 14.3.2
 FEMALE_35 = ("3.5mm", "розетка", "гнездо")
+
+
+def decision_reason(value: str) -> str:
+    """The reason of a superadministrator's decision about the checks of a VNA, as it is kept: one line, never a formality."""
+    reason = " ".join(value.split())
+    if not REASON_MIN <= len(reason) <= REASON_MAX:
+        raise ProductionValidationError(f"Укажите причину — от {REASON_MIN} до {REASON_MAX} знаков")
+    return reason
 
 
 def is_control_shape(rf: RfDetails) -> bool:
@@ -71,15 +81,6 @@ def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime,
     return ""
 
 
-def calibration_problem(snapshot: Mapping) -> str:
-    """Why no new reference curve may be taken under the calibration of the session with this snapshot; '' — it may.
-
-    СТО ФРАК-002-2026 изм. 3, 14.3.2: the calibration is made in the same session. A session that goes on under one kept
-    from another session says so (`kept_calibration.continued`, #1587, part 2); it may measure, but not take the curve."""
-    continued = (snapshot.get("kept_calibration") or {}).get("continued")
-    return "нужна калибровка АКМ, выполненная в этом же сеансе, — откалибруйте АКМ заново" if continued else ""
-
-
 @dataclass(frozen=True)
 class Plane:
     """The calibration plane of one port: its connector (`RfInterface.label`) and the card it belongs to — a permanent
@@ -88,13 +89,14 @@ class Plane:
     card_id: UUID
 
 
-def _shown(connector: str) -> str:
+def shown(connector: str) -> str:
+    """A connector as people write it: «3,5 мм вилка, штырь»."""
     return connector.replace("3.5mm", "3,5 мм")
 
 
 def planes_problem(taken: Sequence[Plane], current: Sequence[Plane]) -> str:
     """Why a curve does not apply at the planes of ports 1 and 2; '' — it does. The connectors decide: another cable or
     port adapter with the same connector keeps the curve."""
-    return "; ".join(f"порт {port}: кривая снята на {_shown(then.connector)}, сейчас {_shown(now.connector)}"
+    return "; ".join(f"порт {port}: кривая снята на {shown(then.connector)}, сейчас {shown(now.connector)}"
                      for port, (then, now) in enumerate(zip(taken, current, strict=True), start=1)
                      if then.connector != now.connector)

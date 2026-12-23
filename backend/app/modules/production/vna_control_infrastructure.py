@@ -24,9 +24,9 @@ from .mating_infrastructure import MatingRepository
 from .rf_infrastructure import RfRepository
 from .rf_interfaces import RfDetails
 from .vna_checks import ControlStandard, journal_number
-from .vna_control_standard import (FIRST_CURVE, REASON_MAX, STAND_USES, VNA_APP, Plane, calibration_problem,
+from .vna_control_standard import (FIRST_CURVE, OTHER_SESSION, REASON_MAX, STAND_USES, VNA_APP, Plane,
                                    eligibility_problems, is_control_shape)
-from .vna_session_infrastructure import VnaSessionRow
+from .vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 
 STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_control_uses",
                            "production_vna_reference_curves")
@@ -231,6 +231,33 @@ class VnaControlRepository:
                                      .order_by(ProductionInstrumentRow.inventory_number)).all()
         return self._judged(vna_id, cards, details)
 
+    def problems(self, standard: VnaControlStandardRow) -> tuple[str, ...]:
+        """Why the appointed adapter may not check its VNA now: its card has changed since, or its resource is used up. The
+        appointment stands all the same — another one closes it."""
+        card = self.session.get(ProductionInstrumentRow, standard.adapter_id)
+        (_, problems), = self._judged(standard.vna_id, [card], {card.id: RfRepository(self.session).get(card.id)})
+        return problems
+
+    def closed(self, vna_id: UUID) -> tuple[list[VnaControlStandardRow], list[VnaReferenceCurveRow]]:
+        """What this VNA was checked with before: its appointments and its curves that gave way, the latest first."""
+        standard, curve = VnaControlStandardRow, VnaReferenceCurveRow
+        return (list(self.session.scalars(select(standard).where(standard.vna_id == vna_id, standard.retired_at.is_not(None))
+                                          .order_by(standard.retired_at.desc()))),
+                list(self.session.scalars(select(curve).where(curve.vna_id == vna_id, curve.superseded_at.is_not(None))
+                                          .order_by(curve.superseded_at.desc()))))
+
+    def calibration_problem(self, session_id: UUID, check_id: UUID | None) -> str:
+        """Why no curve may be taken under this calibration in this session; '' — it may. 14.3.2 wants one made in the same
+        session: the journal names the command of a calibration, and a command is of one session. So a calibration kept from
+        another session is not this one's, and one that was replaced afterwards still is."""
+        check = self.session.get(journal.VnaCheckRow, check_id) if check_id is not None else None
+        try:
+            command = UUID(check.source.removeprefix(journal.BENCH_SOURCE)) if check is not None else None
+        except ValueError:   # written by the program, not by the bench
+            command = None
+        made = self.session.get(VnaCommandRow, command) if command is not None else None
+        return "" if made is not None and made.session_id == session_id else OTHER_SESSION
+
     def _judged(self, vna_id: UUID, cards: Sequence[ProductionInstrumentRow],
                 details: dict[UUID, RfDetails]) -> list[tuple[ProductionInstrumentRow, tuple[str, ...]]]:
         usage = MatingRepository(self.session).usage([card.id for card in cards], {card.id: card for card in cards}, details)
@@ -307,24 +334,20 @@ class VnaControlRepository:
     def take_reference(self, standard_id: UUID, *, file_id: UUID, ports: Sequence[Plane], session_id: UUID,
                        calibration_check_id: UUID, agreement: ControlStandard, reason: str, actor: Actor,
                        now: datetime) -> VnaReferenceCurveRow:
-        """«Снять эталонную кривую» — the only way a curve appears or gives way to another one. `file_id` — the mean of two
-        connections, already on the adapter's card; `calibration_check_id` — the calibration they were swept under;
-        `agreement` — connection 2 against connection 1; `ports` — the planes of ports 1 and 2. A curve that replaces another
-        one needs its reason. Any refusal leaves the old curve in force."""
-        # The session first, as the bench takes them. That the calibration is this session's own can only be asked now: a
-        # session goes on to the next calibration, and a key to its present one would forbid that after a curve was taken.
-        bench = self.session.scalar(select(VnaSessionRow).where(VnaSessionRow.id == session_id).with_for_update()
-                                    .execution_options(populate_existing=True))
+        """The only way a curve comes into force or gives way to another one. `file_id` — the mean of two connections, already on
+        the adapter's card; `calibration_check_id` — the calibration they were swept under; `agreement` — connection 2 against
+        connection 1; `ports` — the planes of ports 1 and 2 then. A curve that replaces another one needs its reason. Any
+        refusal leaves the old curve in force. The session may be over by now, or calibrated again: nothing of that changes
+        what was measured in it."""
         self._lock()
+        bench = self.session.get(VnaSessionRow, session_id)
         standard = self._appointment(VnaControlStandardRow.id == standard_id)
         if standard is None:
             raise ProductionValidationError("Контрольный переход заменён, пока снимали кривую, — начните съёмку заново")
         if bench is None or bench.instrument_id != standard.vna_id:
             raise ProductionValidationError("Эталонную кривую снимают в сеансе того же ВАЦ")
-        if bench.calibration_check_id != calibration_check_id:
-            raise ProductionValidationError("Калибровка сеанса сменилась, пока снимали кривую, — начните съёмку заново")
         kit, kit_problem = journal.VnaCheckRepository(self.session).reference_basis(standard.vna_id, now)
-        if problem := calibration_problem(bench.snapshot) or kit_problem:
+        if problem := self.calibration_problem(session_id, calibration_check_id) or kit_problem:
             raise ProductionValidationError(f"Эталонную кривую снять нельзя: {problem}")
         if not agreement.passed:
             raise ProductionValidationError("Подключения 1 и 2 расходятся больше погрешности ВАЦ — эталонная кривая не записана")

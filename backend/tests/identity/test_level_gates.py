@@ -26,7 +26,7 @@ from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
 from app.workflows import project_drawings_print
-from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, goods_item_correction_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api, otk_passport_print
+from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, goods_item_correction_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_control_api, vna_screens_api, otk_passport_print
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -72,7 +72,10 @@ DEPENDENCIES = {
     # «Допустить с отклонением» (0227, 01.12.2026): the owner's decision against a norm — the administrator only.
     "instrument_concession": instrument_concessions_api.instrument_concession_principal,
     # «Аннулировать…» непройденную проверку ВАЦ (23.12.2026): the administrator's gate, narrowed inside to the superadministrator.
-    "vna_check_annulment": vna_check_api.annulment_gate,
+    "vna_check_annulment": vna_check_api.annulment_principal.gate,
+    # «Назначить…» контрольный переход ВАЦ и «Утвердить…» его эталонную кривую (C4b, 23.12.2026): the same narrowing.
+    "vna_control_appointment": vna_control_api.appointment_principal.gate,
+    "vna_control_approval": vna_control_api.approval_principal.gate,
     # «Паспорта» и печать паспорта качества (01.12.2026): просмотр «Производства» или «ОТК», без права правки.
     "passports_view": coax_vswr_api.passport_print_principal,
     # «Обновить норму ОТК» задания (0228, 02.12.2026): мастер или ОТК — правка «Производства» или «ОТК».
@@ -151,13 +154,16 @@ def test_shipping_history_gate_is_full_access_only_regardless_of_section_rights(
 
 
 @pytest.mark.parametrize("level", (*ACCESS_LEVELS, domain.ADMIN_MODE_LEVEL))
-def test_only_the_superadministrator_himself_annuls_a_failed_vna_check(level):
-    """An administrator may do everything else: this one lets a stopped VNA measure again. Not a token, not «смотреть как»."""
+def test_only_the_superadministrator_himself_decides_what_a_vna_is_checked_by(level):
+    """An administrator may do everything else: these let a stopped VNA measure again, name the adapter that checks it and put its
+    curve in force. Not a token, not «смотреть как»."""
+    decisions = (vna_check_api.annulment_principal, vna_control_api.appointment_principal, vna_control_api.approval_principal)
     for permissions in _permission_sets():
         principal = _principal(level, permissions)
-        assert _passes(vna_check_api.annulment_principal, principal) == (level == "superadmin")
-        for other in (replace(principal, service=True), replace(principal, viewer=principal.actor)):
-            assert not _passes(vna_check_api.annulment_principal, other)
+        for decision in decisions:
+            assert _passes(decision, principal) == (level == "superadmin")
+            for other in (replace(principal, service=True), replace(principal, viewer=principal.actor)):
+                assert not _passes(decision, other)
 
 
 def _walk(dependant):

@@ -1,0 +1,398 @@
+"""The weekly check of the VNA from end to end (СТО ФРАК-002-2026, проект изм. 3, 14.1, 14.3, 14.4): a superadministrator appoints the
+control adapter in the VNA's card, whoever works at the bench measures the reference curve, the superadministrator approves it, and
+from then on the bench compares with it — with the stub agent and the sign-in of the bench tests."""
+
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select, update
+
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.rf_infrastructure import RfInterfaceRow, RfRepository
+from app.modules.production.rf_interfaces import RfDetails
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRow
+from app.modules.production.vna_control_infrastructure import VnaControlStandardRow, VnaReferenceCurveRow
+from app.modules.production.vna_control_standard import FIRST_CURVE, OTHER_SESSION
+from app.modules.production.vna_dsp import read_touchstone
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.shared.persistence import AuditEventRow
+from app.workflows import vna_control_api as control
+from app.workflows.vna_bench_checks import LIMITS_NOTE, REFERENCE
+from tests.workflows.test_vna_bench_api import (S2_INSTRUMENT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
+                                                env, matings, measure, port, post, production_api, session_path, state, tokens_api)
+from tests.workflows.test_vna_bench_checks import plugs
+from tests.identity.test_api_tokens import _csrf
+
+CARD = f"/api/production/instruments/{S2_INSTRUMENT}"
+BENCH = "/api/production/vna-bench/control"
+APPOINTED, APPROVED = "СТО ФРАК-002, таблица 3", "переход проверен мерами 6650F27"
+
+
+def ask(env, address, expect=200):  # noqa: F811
+    response = env["admin"].get(address)
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def send(env, address, body, expect=200):  # noqa: F811
+    response = env["admin"].post(address, json=body, headers=_csrf(env["admin"]))
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def level(env, access_level):  # noqa: F811
+    """The same person in the sign-in he has, at another level."""
+    with env["sessions"]() as session:
+        session.execute(update(IdentityUserRow).where(IdentityUserRow.login == "admin").values(access_level=access_level))
+        session.commit()
+
+
+def later(env, **passed):  # noqa: F811
+    """Time goes on and the agent of the PC goes on reporting."""
+    env["clock"].now += timedelta(**passed)
+    control_heartbeat(env["agent"])
+
+
+def adapter(env, number, *ends, **changes) -> UUID:  # noqa: F811
+    """A card of the registry; розетка – розетка 3,5 мм by default."""
+    key = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(**{**dict(
+            id=key, version=1, inventory_number=number, name="Переход коаксиальный ADP1A", instrument_type="Оснастка", kind="Принадлежность",
+            status="Действует", serial_number=f"T-{number}"), **changes}))
+        session.flush()
+        RfRepository(session).save(key, RfDetails(ends or (port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35"))
+        session.commit()
+    return key
+
+
+def kit_passed(env, passed=True):  # noqa: F811
+    """The row of a monthly check as the bench writes it: its 21 connections are measured elsewhere (`test_vna_bench_checks`)."""
+    with env["sessions"]() as session:
+        session.add(VnaCheckRow(
+            id=uuid4(), instrument_id=UUID(S2_INSTRUMENT), kind="kit_standards", passed=passed, performed_at=env["clock"].now, recorded_at=env["clock"].now,
+            source=f"erp-vna-bench:{uuid4()}", payload_hash="0" * 64, operator="", actor="", calibration_id="", acm_serial="", profile="",
+            standard_inventory="СИ.003", reference="", kit_ratio=0.5 if passed else 1.31, note=""))
+        session.commit()
+
+
+@pytest.fixture()
+def weekly(env):  # noqa: F811
+    """A calibrated bench with the shop's cables (a plug on both ports), ВО.004 for the control adapter, a superadministrator."""
+    plugs(env)
+    env["ids"]["control"] = adapter(env, "ВО.004")
+    level(env, "superadmin")
+    calibrate(env)
+    return env
+
+
+def appoint(env, key="control", reason=APPOINTED, current=None, expect=200):  # noqa: F811
+    return send(env, f"{CARD}/control-adapter", {"adapter_id": str(env["ids"].get(key, key)), "reason": reason, "current": current}, expect)
+
+
+def begin(env, mode, expect=200, **more):  # noqa: F811
+    view = state(env)
+    answer = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly", "mode": mode, **more}, expect)
+    if expect == 200:
+        env["stub"].drive()
+    return answer
+
+
+def connect(env, *vswrs, expect=200):  # noqa: F811
+    """«Измерить» once for each value: the КСВН the control adapter shows in this connection."""
+    for value in vswrs:
+        env["stub"].connected, env["stub"].dut_vswr = None, value
+        view = state(env)
+        check = view["session"]["checks"][-1]
+        answer = post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, expect)
+        if expect != 200:
+            return answer
+        env["stub"].drive()
+    return state(env)["session"]["checks"][-1]
+
+
+def take(env, *vswrs):  # noqa: F811
+    begin(env, REFERENCE)
+    return connect(env, *(vswrs or (1.020, 1.022, 1.021)))
+
+
+def approve(env, reason=APPROVED, expect=200, **changes):  # noqa: F811
+    card = ask(env, f"{CARD}/control-adapter")
+    body = {"series": (card["waiting"] or {}).get("series") or str(uuid4()), "reason": reason, "current": card["curve"] and card["curve"]["id"], **changes}
+    return send(env, f"{CARD}/reference-curve", body, expect)
+
+
+def journal(env):  # noqa: F811
+    with env["sessions"]() as session:
+        return [(row.passed, row.reference_id, row.note) for row in session.scalars(select(VnaCheckRow).where(
+            VnaCheckRow.kind == "control_standard").order_by(VnaCheckRow.recorded_at))]
+
+
+def test_from_the_appointment_to_a_weekly_check_in_the_journal(weekly):
+    card = ask(weekly, f"{CARD}/control-adapter")
+    assert (card["applicable"], card["adapter"], card["curve"], card["waiting"]) == (True, None, None, None)
+    assert card["appoint"] == {"allowed": True, "refusal": ""}
+    card = appoint(weekly)
+    assert card == ask(weekly, f"{CARD}/control-adapter")   # the card shows the answer without asking again
+    assert (card["adapter"]["number"], card["adapter"]["appointed_by"], card["adapter"]["reason"], card["adapter"]["problems"]) == (
+        "ВО.004", "Admin", APPOINTED, [])
+    kit_passed(weekly)
+    before = matings(weekly, weekly["ids"]["control"])
+
+    check = take(weekly)
+    assert [(p["status"], p["connection_no"], p["vswr_dev"]) for p in check["phases"]] == [
+        ("passed", 1, None), ("passed", 2, pytest.approx(0.002)), ("passed", 3, pytest.approx(0, abs=1e-6))]
+    assert (check["status"], check["mode"], check["number"], check["approved"], check["limits_note"]) == ("passed", REFERENCE, "ВО.004", False, LIMITS_NOTE)
+    assert check["result_text"] == "кривая снята — ждёт утверждения суперадминистратора в карточке ВАЦ"
+    assert matings(weekly, weekly["ids"]["control"]) == before + 6   # three connections, both ends
+    assert journal(weekly) == [] and state(weekly)["due"][0]["status"] == "due"   # nothing is in force yet
+
+    waiting = ask(weekly, f"{CARD}/control-adapter")["waiting"]
+    assert (waiting["measured_by"], waiting["problem"], waiting["change"]) == ("Admin", "", None)
+    assert waiting["second"]["vswr_dev"] == pytest.approx(0.002) and waiting["third"]["vswr_dev"] == pytest.approx(0, abs=1e-6)
+    later(weekly, hours=2)
+    card = approve(weekly)
+    curve = card["curve"]
+    assert (curve["approved_by"], curve["reason"], curve["measured_by"], card["waiting"], card["approve"]) == ("Admin", APPROVED, "Admin", None, None)
+    assert curve["ports"] == ["SMA вилка, штырь (СИ.100)", "SMA вилка, штырь (СИ.101)"] and curve["vswr_dev"] == pytest.approx(0.002)
+    assert state(weekly)["session"]["checks"][-1]["approved"] is True
+    [(passed, reference, note)] = journal(weekly)   # the third connection is the first weekly check by this curve
+    assert (passed, str(reference), note) == (True, curve["id"], control.FIRST_ROW_NOTE)
+    with weekly["sessions"]() as session:
+        row = session.scalar(select(VnaCheckRow).where(VnaCheckRow.kind == "control_standard"))
+        assert row.performed_at == weekly["clock"].now - timedelta(hours=2) or row.performed_at < row.recorded_at
+        file = session.get(ProductionInstrumentFileRow, UUID(curve["file"]["id"]))
+        assert file.instrument_id == weekly["ids"]["control"] and file.file_name.startswith("Эталонная кривая ВАЦ S50180, ")
+        mean = read_touchstone(file.content, file.file_name)
+        assert abs(mean.s11[0]) == pytest.approx((0.020 / 2.020 + 0.022 / 2.022) / 2)   # of the complex values, not of the КСВН
+        events = [(e.event_type, e.details.get("reason")) for e in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type.in_(("production.vna_control_adapter_appointed", "production.vna_reference_curve_approved"))).order_by(AuditEventRow.occurred_at))]
+        assert events == [("production.vna_control_adapter_appointed", APPOINTED), ("production.vna_reference_curve_approved", APPROVED)]
+    assert state(weekly)["due"][0]["status"] == "ok"
+
+    begin(weekly, "compare")   # a week later the bench compares with it by itself
+    check = connect(weekly, 1.023)
+    assert (check["status"], check["mode"], check["phases"][0]["vswr_dev"]) == ("passed", "compare", pytest.approx(0.002, abs=1e-5))
+    assert [(passed, str(reference)) for passed, reference, _note in journal(weekly)] == [(True, curve["id"])] * 2
+
+
+def test_a_drifted_vna_fails_the_weekly_check_and_stops(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    begin(weekly, "compare")
+    check = connect(weekly, 1.06)
+    assert check["status"] == "failed" and "при U" in check["result_text"]
+    assert [passed for passed, *_rest in journal(weekly)] == [True, False]
+    assert state(weekly)["due"][0]["status"] == "failed"
+    assert measure(weekly, state(weekly), expect=409)["detail"]["code"] == "control_failed"
+    # the VNA is not made right by taking its curve again: first the measures of the kit, after the failure (14.3.1)
+    refused = begin(weekly, REFERENCE, 409)["detail"]
+    assert refused["message"] == "Эталонную кривую снять нельзя: после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"
+    later(weekly, minutes=5)
+    kit_passed(weekly)
+    take(weekly, 1.060, 1.061, 1.0605)
+    card = ask(weekly, f"{CARD}/control-adapter")
+    assert card["waiting"]["change"]["vswr_dev"] == pytest.approx(0.0395, abs=2e-4)   # how far the new curve is from the one in force
+    card = approve(weekly, "переход упал, ВАЦ проверен мерами")
+    assert state(weekly)["due"][0]["status"] == "ok"   # its third connection lifts the stop (14.5.3)
+    [old] = card["history"]
+    assert (old["what"], old["number"], old["reason"], old["closed_by"]) == ("curve", "ВО.004", APPROVED, "Admin")
+
+
+@pytest.mark.parametrize(("vswrs", "number", "with_what"), [
+    ((1.02, 1.06), 2, "первого"), ((1.02, 1.021, 1.06), 3, "среднего первых двух")])
+def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs, number, with_what):
+    appoint(weekly)
+    kit_passed(weekly)
+    check = take(weekly, *vswrs)
+    assert (check["status"], check["approved"]) == ("failed", None)
+    assert check["result_text"] == f"кривая не снята: подключение {number} отличается от {with_what} больше погрешности ВАЦ"
+    view = state(weekly)
+    assert post(weekly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, 409)["detail"]["message"] == (
+        "Проверка уже завершена")
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"] is None and journal(weekly) == []
+    assert "уже не ждёт утверждения" in approve(weekly, expect=409)["detail"]
+    assert view["due"][0]["status"] == "due"
+    assert measure(weekly, state(weekly), expect=409)["detail"]["code"] == "no_adapter"   # what the СИ of the stand lacks here, not a stop
+
+
+def test_a_new_attempt_takes_the_place_of_the_one_that_waited(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    seen = ask(weekly, f"{CARD}/control-adapter")["waiting"]["series"]
+    take(weekly, 1.02)   # begun again: whatever it comes to, the first one is not to be trusted any more
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"] is None
+    assert approve(weekly, expect=409, series=seen)["detail"] == control.NOT_WAITING
+    connect(weekly, 1.021, 1.0205)
+    assert approve(weekly, expect=409, series=seen)["detail"] == control.NOT_WAITING   # not the one he looked at
+    approve(weekly)
+    assert approve(weekly, expect=409)["detail"] == control.NOT_WAITING
+    with weekly["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(VnaReferenceCurveRow)) == 1
+
+
+def test_a_calibration_in_the_middle_begins_the_curve_again_and_one_after_it_changes_nothing(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly, 1.020, 1.021)
+    later(weekly, minutes=5)
+    calibrate_from_waiting(weekly, state(weekly))
+    check = state(weekly)["session"]["checks"][-1]
+    assert [p["status"] for p in check["phases"]] == ["pending"] * 3   # one calibration for all three (14.3.3)
+    connect(weekly, 1.020, 1.021, 1.0205)
+    later(weekly, minutes=5)
+    calibrate_from_waiting(weekly, state(weekly))
+    assert state(weekly)["session"]["checks"][-1]["status"] == "passed"
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"]["problem"] == ""
+    approve(weekly)
+    assert state(weekly)["due"][0]["status"] == "ok"
+
+
+def test_no_curve_under_a_calibration_kept_from_another_session(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    with weekly["sessions"]() as session:   # as if the session went on under one made before it (#1630)
+        session.execute(update(VnaCheckRow).where(VnaCheckRow.kind == "session").values(source=f"erp-vna-bench:{uuid4()}"))
+        session.commit()
+    assert begin(weekly, REFERENCE, 409)["detail"]["message"] == f"Эталонную кривую снять нельзя: {OTHER_SESSION}"
+    assert ask(weekly, BENCH)["reference_problem"] == f"Эталонную кривую снять нельзя: {OTHER_SESSION}"
+
+
+def test_the_window_says_before_the_button_why_a_check_cannot_begin(weekly):
+    def problems():
+        found = ask(weekly, BENCH)
+        return found["compare_problem"], found["reference_problem"]
+    nobody = "Контрольный переход этого ВАЦ не назначен — его назначает суперадминистратор в карточке ВАЦ"
+    assert problems() == (nobody, nobody)
+    appoint(weekly)
+    no_curve = "У контрольного перехода ВО.004 нет эталонной кривой — снимите её"
+    assert problems() == (no_curve, "Эталонную кривую снять нельзя: ежемесячная проверка ВАЦ мерами 6650F27 ещё не проводилась")
+    kit_passed(weekly)
+    assert problems() == (no_curve, "")
+    assert begin(weekly, "compare", 409)["detail"] == {"code": "no_reference", "message": no_curve}   # the same words after it
+    take(weekly)
+    approve(weekly)
+    assert problems() == ("", "")
+    assert begin(weekly, "compare", 409, instrument_id=str(weekly["ids"]["standard"]))["detail"]["message"] == (
+        "Контрольный переход этого ВАЦ — ВО.004: другим проверку не проводят")
+    with weekly["sessions"]() as session:   # another connector on port 2: the curve is of the old one (14.3.4)
+        end = session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == weekly["ids"]["cable2"], RfInterfaceRow.series != "N"))
+        end.series = "3.5mm"
+        session.commit()
+    assert problems()[0] == ("Эталонная кривая к этому стенду не подходит: порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм вилка, штырь. "
+                             "Верните прежние разъёмы или снимите новую кривую")
+    with weekly["sessions"]() as session:
+        end = session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == weekly["ids"]["cable2"], RfInterfaceRow.series != "N"))
+        end.body, end.center = "розетка", "гнездо"
+        session.get(ProductionInstrumentRow, weekly["ids"]["control"]).status = "Не используется"
+        session.commit()
+    assert problems()[0] == "Контрольный переход ВО.004: статус «Не используется» — назначьте другой в карточке ВАЦ"
+    with weekly["sessions"]() as session:
+        session.get(ProductionInstrumentRow, weekly["ids"]["control"]).status = "Действует"
+        session.commit()
+    assert "порт 2: кривая снята на SMA вилка, штырь, сейчас 3,5 мм розетка, гнездо" in problems()[0]
+    assert problems()[1] == "Порт 2: у СИ.101 3,5 мм розетка, гнездо — контрольный переход розетка – розетка ставят на вилку 3,5 мм или SMA"
+
+
+def test_only_the_superadministrator_decides_and_an_administrator_learns_whom_to_ask(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    level(weekly, "admin")
+    take(weekly)   # the bench is anybody's who works there
+    card = ask(weekly, f"{CARD}/control-adapter")
+    assert (card["appoint"], card["approve"]) == ({"allowed": False, "refusal": control.APPOINTS}, {"allowed": False, "refusal": control.APPROVES})
+    assert appoint(weekly, expect=403)["detail"] == control.APPOINTS
+    assert approve(weekly, expect=403)["detail"] == control.APPROVES
+    ask(weekly, f"{CARD}/control-adapter/candidates", 403)
+    level(weekly, "superadmin")
+    assert ask(weekly, f"{CARD}/control-adapter")["approve"] == {"allowed": True, "refusal": ""}
+
+
+def test_an_appointment_is_refused_in_words_and_nothing_is_written(weekly):
+    adapter(weekly, "ВО.007", serial_number="")
+    plug = adapter(weekly, "ВО.001", port(), port(male=False))
+    [first, second] = ask(weekly, f"{CARD}/control-adapter/candidates")["candidates"]   # розетка – розетка only
+    assert ((first["number"], first["problems"]), (second["number"], second["problems"])) == (("ВО.004", []), ("ВО.007", ["нет зав. №"]))
+    for body, status, words in (
+            (dict(reason="мало"), 422, "Укажите причину — от 10 до 500 знаков"),
+            (dict(key=plug), 422, "ВО.001 нельзя назначить контрольным переходом: не переход 3,5 мм розетка – розетка"),
+            (dict(key=second["id"]), 422, "ВО.007 нельзя назначить контрольным переходом: нет зав. №"),
+            (dict(key=str(uuid4())), 404, "СИ не найдено"),
+            (dict(current={"id": str(uuid4()), "version": 1}), 409, "Контрольный переход изменён другим пользователем — обновите экран")):
+        assert appoint(weekly, expect=status, **body)["detail"] == words
+    assert send(weekly, f"/api/production/instruments/{uuid4()}/control-adapter", {"adapter_id": str(plug), "reason": APPOINTED, "current": None}, 404)
+    with weekly["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(VnaControlStandardRow)) == 0
+        assert session.scalar(select(func.count()).select_from(AuditEventRow).where(AuditEventRow.event_type == "production.vna_control_adapter_appointed")) == 0
+
+
+def test_another_adapter_closes_the_first_one_with_its_curve(weekly):
+    spare = adapter(weekly, "ВО.008")
+    first = appoint(weekly)["adapter"]
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    seen = {"id": first["appointment"], "version": first["version"]}
+    assert appoint(weekly, reason="то же самое ещё раз", current=seen)["adapter"] == first   # the same one: nothing to decide
+    begin(weekly, "compare")   # begun by the old curve, swept after it gave way: the journal does not take it
+    card = appoint(weekly, spare, "куплен второй переход", seen)
+    assert (card["adapter"]["number"], card["curve"], card["waiting"]) == ("ВО.008", None, None)
+    assert [(row["what"], row["number"], row["closed_reason"]) for row in card["history"]] in (
+        [("adapter", "ВО.004", "куплен второй переход"), ("curve", "ВО.004", None)], [("curve", "ВО.004", None), ("adapter", "ВО.004", "куплен второй переход")])
+    check = connect(weekly, 1.021)
+    assert check["status"] == "refused" and "эталонную кривую заменили" in check["refusal"]["message"]
+    assert len(journal(weekly)) == 1
+    assert "нет эталонной кривой" in ask(weekly, BENCH)["compare_problem"]
+
+
+def test_a_check_begun_before_the_release_is_refused_by_the_journal_and_the_session_goes_on(weekly):
+    """The run in the session was made by the marked file (before C4b): it names no curve in force."""
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    begin(weekly, "compare")
+    with weekly["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow)).one()
+        row.steps = [{**step, "item": {key: value for key, value in (step.get("item") or {}).items() if key not in ("mode", "curve_id")} or None}
+                     for step in row.steps]
+        session.commit()
+    check = connect(weekly, 1.021)
+    assert (check["status"], check["mode"], check["refusal"]["message"]) == ("refused", "compare", NO_REFERENCE)
+    begin(weekly, "compare")
+    assert connect(weekly, 1.021)["status"] == "passed"
+
+
+def test_the_first_curve_needs_a_reason_like_any_other(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    assert approve(weekly, reason="  ", expect=422)["detail"] == "Укажите причину — от 10 до 500 знаков"
+    assert approve(weekly)["curve"]["reason"] != FIRST_CURVE
+    with weekly["sessions"]() as session:
+        third = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.connection_no == 3)).one()
+        assert third.recorded_file_id is not None
+
+
+def test_the_cards_say_why_what_the_checks_stand_on_does_not_change(weekly):
+    """The keys of 0270 hold it whoever writes; the card says it in words and not «изменил другой пользователь»."""
+    def edit(changes, expect=200):
+        with weekly["sessions"]() as session:
+            version = session.get(ProductionInstrumentRow, UUID(S2_INSTRUMENT)).version
+        response = weekly["admin"].patch(CARD, json={"version": version, **changes}, headers=_csrf(weekly["admin"]))
+        assert response.status_code == expect, response.text
+        return response.json()
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    curve = approve(weekly)["curve"]
+    assert edit({"vna_app": ""}, 422)["detail"] == "Этому ВАЦ назначен контрольный переход ВО.004: пока он назначен, «Программу ВАЦ» не меняют"
+    assert edit({"notes": "на стенде ОТК"})["instrument"]["notes"] == "на стенде ОТК"   # the rest of the card is as it was
+    address = f"/api/production/instruments/{weekly['ids']['control']}/files/{curve['file']['id']}"
+    refused = weekly["admin"].delete(address, headers=_csrf(weekly["admin"]))
+    assert refused.status_code == 422 and "запись журнала" in refused.json()["detail"]
