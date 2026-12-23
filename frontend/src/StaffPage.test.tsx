@@ -777,7 +777,9 @@ it("hides the credentials by «Скрыть», after copying and after two minut
   }) as typeof window.setTimeout);
   await create();
   expect(screen.getByText(/Qx7mK2pLw9Zt/)).toBeInTheDocument();
-  expect(clocks.length).toBeGreaterThan(0);
+  // Два таймера по 120 с: срок ответа на запись (api.ts) и плашки. Плашку заводит эффект уже после её отрисовки —
+  // без ожидания иногда пойман только первый, и прокручивать нечего.
+  await waitFor(() => expect(clocks.length).toBe(2));
   act(() => clocks.forEach((clock) => clock.run()));
   expect(screen.queryByText(/Qx7mK2pLw9Zt/)).toBeNull();
   spy.mockRestore();
