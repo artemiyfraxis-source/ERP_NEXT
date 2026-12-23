@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { failureText, vnaCaptureApi, type VnaAgent, type VnaCaptureFile } from "./api";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineRow, Tone } from "./machinesApi";
@@ -7,6 +7,10 @@ import { PageWindow } from "./PageWindow";
 import { ArinstBench, VnaBench } from "./VnaBench";
 import { VnaJournal } from "./VnaJournal";
 import type { VnaBenchDevice } from "./vnaBenchApi";
+import { chosenVnaWindow, keepVnaWindow, type VnaWindow } from "./vnaWindowChoice";
+
+/** Старое окно стенда — временно, до проверки нового на приборе; грузится, только когда его выбрали. */
+const VnaClassic = lazy(() => import("./vnaClassic/VnaClassic"));
 
 /* Карточка анализатора цепей в «Оборудовании» (владелец 20.11.2026: «зачем ВАЦ в ОТК, если карточка оборудования в
    оборудовании и вся работа должна быть там»; «нужно делать связку и второго векторника»). Работа — по тому, что
@@ -211,8 +215,12 @@ export function ArinstWork({ row, canQuality }: { row: MachineRow; canQuality: b
 function PlanarWork({ row, canQuality, otkSerial, close, onJournal }: {
   row: MachineRow | null; canQuality: boolean; otkSerial?: string; close: () => void; onJournal: () => void;
 }) {
-  return <VnaBench canEdit={canQuality} otkSerial={otkSerial} close={close} onJournal={onJournal}
-    connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />;
+  const [shown, setShown] = useState<VnaWindow>(chosenVnaWindow);
+  const choose = (next: VnaWindow) => { keepVnaWindow(next); setShown(next); };
+  const bench = { canEdit: canQuality, otkSerial, close, onJournal,
+    connection: row ? (device: VnaBenchDevice) => <AnalyserConnection row={row} device={device} embedded /> : undefined };
+  return shown === "classic" ? <Suspense fallback={<p className="empty" role="status">Загрузка…</p>}><VnaClassic {...bench} onNew={() => choose("new")} /></Suspense>
+    : <VnaBench {...bench} onClassic={() => choose("classic")} />;
 }
 
 export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }: {

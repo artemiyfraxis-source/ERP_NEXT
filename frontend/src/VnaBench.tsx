@@ -491,10 +491,12 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
 }
 
 /** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
-export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
+export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onClassic }: {
   canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string;
   /** Карточка прибора отдаёт шапку рабочему месту (владелец 04.12.2026): «Журнал замеров» и «Закрыть» — в одной строке. */
   close?: () => void; onJournal?: () => void;
+  /** Временно, до проверки этого окна на приборе: открыть старое (`vnaClassic`). */
+  onClassic?: () => void;
 }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
   const [error, setError] = useState("");
@@ -682,6 +684,15 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     if (!screen) return;
     void showScreen(screen.id).then(setMenuError);
   };
+  /** Старое окно стенда не ведёт: переходы, поставленные на этой схеме, оно не сменит — об этом до перехода. */
+  const toClassic = async () => {
+    const put = (state.stand?.links ?? []).some((entry) => entry.links.length > 0);
+    if (put && !await ask({ title: "Перейти в старое окно?", action: "Перейти в старое окно", text: <>
+      <p>Перед переходом снимите переходы со схемы («Снять») — старое окно не умеет менять переходы, поставленные здесь.</p>
+      <p>Заменить там переход у КБ не получится: сервер откажет. Отказ из-за стороны перехода оно только покажет словами, план заново не прочитает.</p>
+    </> })) return;
+    onClassic?.();
+  };
   const head = (scan: ReactNode) => <BenchHead state={state} scan={scan} session={session} close={close} onJournal={onJournal}
     menu={<>
       <button type="button" onClick={() => setPanel("method")}>Методика проверки</button>
@@ -692,6 +703,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       {session && canAct && screenFor(screens, "flex") && <button type="button" disabled={Boolean(busy) || Boolean(session.command) || !state.calibration.valid}
         onClick={() => rare("flex")}>Проверка кабелей (шевеление)</button>}
       <button type="button" onClick={() => setPanel("info")}>Справка: подключение и прибор</button>
+      {onClassic && <button type="button" onClick={() => void toClassic()}>Старое окно</button>}
       {session && canRecover && (session.command ? session.state !== "aborting" : stuck && session.can_retry) && <button type="button" className="danger-text"
         disabled={Boolean(busy)} onClick={abortCommand}>{STOP_LABEL}</button>}
       {stuck && session?.can_retry && canEdit && session.can_release_unrestored && <button type="button" className="danger-text" disabled={Boolean(busy)}

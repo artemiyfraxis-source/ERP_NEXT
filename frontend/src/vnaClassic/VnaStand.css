@@ -1,0 +1,173 @@
+/* Окно ВАЦ как стенд (VNA-T1, docs/design/vna-bench-2026-12-21, концепция A; VNA-T1b — бюджет высоты). Токены — из styles.css,
+   своих цветов нет. Порядок сверху вниз: строка состояния · «Что меряем» одной строкой · схема · строка действия (или итог
+   с графиком) — всё без прокрутки на 1536×864 и 1366×768. */
+
+/* ---- одна строка состояния ---- */
+:where(.vna-classic) .vna-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 40px; padding: 4px 4px; border-bottom: 1px solid var(--border); }
+:where(.vna-classic) .vna-strip-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--muted-foreground); }
+:where(.vna-classic) .vna-strip-text { font-size: 16px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+:where(.vna-classic) .vna-strip[data-tone="ok"] .vna-strip-dot { background: var(--tone-ok); }
+:where(.vna-classic) .vna-strip[data-tone="ok"] .vna-strip-text { color: var(--tone-ok); }
+:where(.vna-classic) .vna-strip[data-tone="warn"] .vna-strip-dot { background: var(--tone-warn); }
+:where(.vna-classic) .vna-strip[data-tone="warn"] .vna-strip-text { color: var(--tone-warn); }
+:where(.vna-classic) .vna-strip[data-tone="danger"] .vna-strip-dot { background: var(--tone-danger); }
+:where(.vna-classic) .vna-strip[data-tone="danger"] .vna-strip-text { color: var(--tone-danger); }
+:where(.vna-classic) .vna-strip-side { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+:where(.vna-classic) .vna-strip-side b { color: var(--foreground); }
+:where(.vna-classic) .vna-strip-calibration { display: inline-flex; align-items: center; gap: 6px; }
+:where(.vna-classic) .vna-strip-bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--seg-bg); overflow: hidden; }
+:where(.vna-classic) .vna-strip-bar i { display: block; height: 100%; background: var(--primary); }
+:where(.vna-classic) .vna-strip-due .link-button { padding: 0; min-height: 0; font-size: 13px; }
+
+/* ---- «Что меряем»: вкладки и скан всегда на месте; выбранное — одной строкой ---- */
+:where(.vna-classic) .vna-bench-body > .vna-config { gap: 6px; padding: 8px 12px; }
+:where(.vna-classic) .vna-bench-body > .vna-config .vna-config-head h3 { font-size: 14px; }
+:where(.vna-classic) .vna-bench-body > .vna-config .vna-config-scan input { width: 280px; height: 36px; }
+:where(.vna-classic) .vna-bench-body > .vna-config .vna-config-profile { gap: 4px 14px; }
+:where(.vna-classic) .vna-bench-body > .vna-config .vna-config-line { font-size: 14px; }
+:where(.vna-classic) .vna-bench-body > .vna-config .vna-config-profile select { min-width: 0; }
+:where(.vna-classic) .vna-config .vna-config-change { margin-left: auto; }
+:where(.vna-classic) .vna-config-number { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+:where(.vna-classic) .vna-config-number input { width: 170px; height: 36px; font-size: 14px; color: var(--foreground); }
+
+/* ---- схема стенда ---- */
+/* Окно стенда всегда одной ширины (схеме нужно место): не прыгает, когда сканируют изделие. */
+:where(.vna-classic) .page-window[data-size="table"]:has(.vna-stand) { width: min(96vw, 1760px); max-height: calc(100vh - 16px); }
+:where(.vna-classic) .vna-stand { display: grid; gap: 4px; padding: 8px 12px 10px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
+:where(.vna-classic) .vna-stand-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; }
+:where(.vna-classic) .vna-stand-head b { font-size: 14px; }
+:where(.vna-classic) .vna-stand-swap { margin-left: auto; padding: 0; min-height: 0; font-size: 13px; }
+/* В одну строку: порт 1 с переходами · изделие · переходы с портом 2 — без переноса (ширины не хватает — столбики, ниже). */
+:where(.vna-classic) .vna-stand-chain { display: flex; flex-wrap: nowrap; align-items: stretch; min-width: 0; padding-top: 16px; }
+:where(.vna-classic) .vna-stand-side { display: flex; flex-wrap: nowrap; align-items: stretch; flex: 0 1 auto; min-width: 0; }
+:where(.vna-classic) .vna-stand-mid { display: flex; align-items: flex-start; flex: 1 1 240px; min-width: 200px; }
+:where(.vna-classic) .vna-stand-port { display: grid; align-content: start; gap: 4px; flex: 0 0 196px; min-width: 0; padding: 7px 10px; border-radius: 6px;
+  background: var(--foreground); color: var(--card); font-size: 12px; line-height: 1.3; }
+:where(.vna-classic) .vna-stand-port-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+:where(.vna-classic) .vna-stand-port-head > b { font-size: 15px; }
+:where(.vna-classic) .vna-stand-part { display: grid; gap: 0; }
+:where(.vna-classic) .vna-stand-port .vna-stand-kind, :where(.vna-classic) .vna-stand-port .vna-stand-ident, :where(.vna-classic) .vna-stand-port .vna-stand-article { color: inherit; opacity: .85; }
+:where(.vna-classic) .vna-stand-port .vna-stand-number { font-size: 13px; }
+:where(.vna-classic) .vna-stand-calib { font-weight: 700; font-size: 12px; color: var(--primary); }
+:where(.vna-classic) .vna-stand-plane { position: relative; flex: none; width: 12px; border-left: 2px dashed var(--muted-foreground); margin: 0 5px; }
+:where(.vna-classic) .vna-stand-plane i { position: absolute; top: -16px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-style: normal; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-stand-arrow { display: flex; align-items: flex-start; align-self: flex-start; flex: none; padding: 18px 3px 0; color: var(--muted-foreground); font-size: 16px; }
+:where(.vna-classic) .vna-stand-slot { display: flex; align-items: stretch; flex: 1 1 150px; min-width: 132px; }
+:where(.vna-classic) .vna-stand-mid .vna-stand-slot { min-width: 0; flex: 1 1 auto; }
+:where(.vna-classic) .vna-stand-cell { display: grid; align-content: start; gap: 2px; flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--card); font-size: 13px; line-height: 1.3; }
+:where(.vna-classic) .vna-stand-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-stand-cue { color: var(--primary); text-decoration: underline; white-space: nowrap; }
+/* Строки звена: имя (номер, артикул), «зав. № · ГРН», серия. Номер и артикул не режутся: артикул различает переходы. */
+:where(.vna-classic) .vna-stand-lines { display: grid; gap: 1px; min-width: 0; }
+:where(.vna-classic) .vna-stand-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
+:where(.vna-classic) .vna-stand-number { font-size: 15px; overflow-wrap: break-word; }
+:where(.vna-classic) .vna-stand-article { font-size: 13px; overflow-wrap: break-word; }
+:where(.vna-classic) .vna-stand-idents { display: flex; flex-wrap: wrap; gap: 0 8px; }
+:where(.vna-classic) .vna-stand-pair { white-space: nowrap; }
+:where(.vna-classic) .vna-stand-ident { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-stand-quiet { font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-stand-quiet a { color: var(--primary); }
+:where(.vna-classic) .vna-stand-text { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+:where(.vna-classic) .vna-bench .vna-stand-title { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+:where(.vna-classic) .vna-stand-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
+:where(.vna-classic) .vna-stand-empty { border: 2px dashed var(--primary); background: none; }
+:where(.vna-classic) .vna-stand-direct { border: 1px dashed var(--border); background: none; }
+/* Жёлтое — место ещё не заполнено; красное — звено, из-за которого мерить нельзя (причина на нём самом). */
+:where(.vna-classic) .vna-stand-missing { border: 2px dashed var(--warn-border); background: var(--warn-soft); }
+:where(.vna-classic) .vna-stand-missing .vna-stand-label > span:first-child, :where(.vna-classic) .vna-stand-missing-text { color: var(--tone-warn); font-weight: 600; }
+:where(.vna-classic) .vna-stand-missing-text { font-size: 13px; }
+:where(.vna-classic) .vna-stand-cell[data-fault] { border: 2px solid var(--tone-danger); background: var(--bg-red-5); }
+:where(.vna-classic) .vna-stand-fault { font-size: 13px; font-weight: 600; color: var(--tone-danger); }
+/* Вся карточка звена — место нажатия «заменить» (≥ 44 px, без наведения); подходящие — таблицей под ней. */
+:where(.vna-classic) .vna-stand-pick { position: relative; padding: 0; }
+:where(.vna-classic) .vna-stand-pick > summary { display: grid; align-content: start; gap: 2px; min-height: 44px; height: 100%; padding: 7px 10px; list-style: none; cursor: pointer; border-radius: 6px; }
+:where(.vna-classic) .vna-stand-pick > summary::-webkit-details-marker { display: none; }
+:where(.vna-classic) .vna-stand-pick > summary:hover { background: var(--bg-green-3); }
+:where(.vna-classic) .vna-stand-pick > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+:where(.vna-classic) .vna-stand-pick[open] > summary { background: var(--bg-green-3); }
+:where(.vna-classic) .vna-stand-pick .vna-replace-menu { left: 0; }
+:where(.vna-classic) .vna-stand-side-2 .vna-stand-pick .vna-replace-menu { left: auto; right: 0; }
+:where(.vna-classic) .vna-replace-table { border-collapse: collapse; font-size: 13px; }
+:where(.vna-classic) .vna-replace-table th { padding: 2px 8px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+:where(.vna-classic) .vna-replace-table td { padding: 4px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; vertical-align: middle; }
+:where(.vna-classic) .vna-replace-table tr.on td { background: var(--bg-green-3); }
+:where(.vna-classic) .vna-replace-table button { min-height: 44px; min-width: 96px; }
+
+/* Столбиками: три перехода на сторону или узкий экран — порт 1 | изделие | порт 2, переходы под своим портом сверху вниз. */
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; padding-top: 0; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-side { flex-direction: column; align-items: stretch; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-side-2 { flex-direction: column-reverse; justify-content: flex-end; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-port { flex: none; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-mid { align-self: center; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-mid > .vna-stand-arrow { display: none; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-arrow { align-self: center; padding: 0; line-height: 18px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-side-1 .vna-stand-arrow { transform: rotate(90deg); }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-side-2 .vna-stand-arrow { transform: rotate(-90deg); }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-plane { width: auto; margin: 4px 0 0; border-left: 0; border-top: 2px dashed var(--muted-foreground); }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { transform: none; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-side .vna-stand-slot { flex: none; min-width: 0; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-mid .vna-stand-slot { flex: 1 1 0; }
+/* Карточка перехода в столбике — две строки: «номер артикул · зав. № · ГРН» и серия; «заменить ▾» — справа во второй строке. */
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-link { position: relative; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label { position: absolute; bottom: 7px; right: 10px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label > span:first-child { display: none; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-lines { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-text { flex-basis: 100%; padding-right: 84px; }
+/* Порт в столбике: кабель и постоянный переход — по одной строке «номер артикул · зав. № · ГРН»: блок не выше карточки перехода. */
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-port { gap: 2px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-part { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-plane { height: 8px; margin-top: 4px; }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { top: -9px; left: auto; right: 0; padding-left: 6px; background: var(--panel-soft); }
+:where(.vna-classic) .vna-stand-chain[data-layout="stacked"] .vna-stand-arrow { font-size: 14px; line-height: 14px; }
+
+/* ---- строка действия и итог прямо под схемой ---- */
+:where(.vna-classic) .vna-bench-body > .vna-act { padding: 8px 12px; gap: 6px 16px; }
+:where(.vna-classic) .vna-bench-body > .vna-act .vna-act-why { flex-basis: 320px; }
+:where(.vna-classic) .vna-act-reason { font-weight: 600; color: var(--tone-danger); }
+:where(.vna-classic) .vna-act-reason[data-tone="warn"] { color: var(--tone-warn); }
+:where(.vna-classic) .vna-swap { display: grid; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-red-9); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vna-swap h3 { margin: 0; font-size: 14px; }
+:where(.vna-classic) .vna-result[data-up] .vna-outcome { grid-template-columns: minmax(360px, 480px) minmax(0, 1fr); }
+:where(.vna-classic) .vna-result[data-up] .vna-outcome-card { padding: 12px 16px; gap: 6px; }
+:where(.vna-classic) .vna-result[data-up] .vna-outcome-chart { padding: 8px 12px; }
+:where(.vna-classic) .vna-result[data-up] .vna-chart-empty { min-height: 200px; }
+:where(.vna-classic) .vna-outcome-next { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: stretch; }
+:where(.vna-classic) .vna-outcome-slot { display: contents; }
+/* Главная и вторая кнопки — в один ряд: длинная надпись переносится внутри кнопки, а не уводит вторую под низ окна. */
+:where(.vna-classic) .vna-bench .vna-outcome-next button.vna-big { width: auto; flex: 1 1 auto; min-width: 0; min-height: 52px; padding: 4px 16px; font-size: 16px; line-height: 1.2;
+  white-space: normal; overflow-wrap: normal; }
+:where(.vna-classic) .vna-bench .vna-outcome-next button.vna-big.primary { flex-grow: 2; }
+:where(.vna-classic) .vna-outcome-next .vna-confirm, :where(.vna-classic) .vna-outcome-next form { flex-basis: 100%; }
+:where(.vna-classic) .vna-outcome-links { flex-basis: 100%; }
+:where(.vna-classic) .vna-bench-unrecorded { margin: 0; font-size: 13px; color: var(--tone-warn); }
+
+/* ---- низ окна: слева последние замеры (потом очередь), справа итог и график ---- */
+:where(.vna-classic) .vna-stand-lower { display: grid; grid-template-columns: minmax(300px, 0.34fr) minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
+:where(.vna-classic) .vna-stand-lower > * { min-width: 0; }
+:where(.vna-classic) .vna-stand-lower-main { display: grid; gap: 12px; min-width: 0; }
+:where(.vna-classic) .vna-recent { display: grid; gap: 6px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vna-recent h3 { margin: 0; font-size: 15px; }
+:where(.vna-classic) .vna-recent-note { margin: 0; font-size: 13px; }
+:where(.vna-classic) .vna-recent-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+:where(.vna-classic) .vna-recent-table th { padding: 2px 6px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); }
+:where(.vna-classic) .vna-recent-table td { padding: 4px 6px; border-top: 1px solid var(--sheet-line); }
+:where(.vna-classic) .vna-recent-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+:where(.vna-classic) .vna-recent-table th.num { text-align: right; }
+:where(.vna-classic) .vna-recent-name { font-weight: 700; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.vna-classic) .vna-result-idle { display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+:where(.vna-classic) .vna-result-idle .vna-chart-empty { min-height: 96px; }
+
+/* 16" 1366×768: «Что меряем» одной строкой и итог крупно, но ниже — чтобы кнопки остались на экране. */
+@media (max-width: 1440px) {
+  :where(.vna-classic) .vna-bench-body > .vna-config .vna-config-line { font-size: 13px; }
+  :where(.vna-classic) .vna-bench-body > .vna-config .vna-config-inline { font-size: 0; gap: 0; }
+  :where(.vna-classic) .vna-bench-body > .vna-config .vna-config-scan input { width: 220px; }
+  :where(.vna-classic) .vna-bench-body > .vna-config .vna-config-profile select { max-width: 250px; }
+  :where(.vna-classic) .vna-result[data-up] .vna-outcome-card .vna-verdict-word { font-size: 44px; }
+  :where(.vna-classic) .vna-bench .vna-head { padding-bottom: 8px; }
+}
+@media (max-width: 1100px) {
+  :where(.vna-classic) .vna-stand-lower { grid-template-columns: 1fr; }
+  :where(.vna-classic) .vna-result[data-up] .vna-outcome { grid-template-columns: 1fr; }
+}
