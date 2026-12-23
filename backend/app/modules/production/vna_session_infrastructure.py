@@ -595,17 +595,18 @@ class VnaSessionRepository:
             count += 1
         return count
 
-    def leave(self, row, now, *, error: str = "", instead: list | None = None, own_version: bool = True):
+    def leave(self, row, now, *, error: str = "", instead: list | None = None, own_version: bool = True, **more):
         """Bench: the failed step is over and stays in the history with its mark (`bench.last_screen_hash`); its unsent rest
         is dropped. The session is ready again — the calibration as it was — or goes on with `instead`.
-        `own_version=False` — part of the operator's next action, in one transaction and under the version he saw."""
+        `own_version=False` — part of the operator's next action, in one transaction and under the version he saw; `more` —
+        other fields of the session that change with it."""
         last = bench.failed_command(row)
         if last is None:
             raise domain.SessionConflict("Сеанс изменился — обновите шаг")
         became = failures.outcome((last.result or {}).get("error"))
         steps = [*row.steps[:row.step], {**row.steps[row.step], "left": became}, *(instead or [])]
         values = dict(steps=steps, step=row.step + 1, error=error[:2000],
-                      state=self._executing(row, instead[0]["op"]) if instead else "ready")
+                      state=self._executing(row, instead[0]["op"]) if instead else "ready", **more)
         if own_version:
             self._change(row, now, **values)
         else:

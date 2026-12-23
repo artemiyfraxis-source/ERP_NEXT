@@ -323,12 +323,13 @@ def release_step(hash_: str | None) -> dict:
     return step("release", dict(screen_hash=hash_), item=dict(kind="close"))
 
 
-def calibration_steps(snapshot: dict, *, acm_connected: bool = False, done: list | tuple = ()) -> list[dict]:
+def calibration_steps(snapshot: dict, *, acm_connected: bool = False, done: list | tuple = (), store: dict | None = None) -> list[dict]:
     """11.2: the ACM calibration on the session profile, «Кор» checked, then the device read once more — its accepted
     reading (ready, the same ACM, «Кор» on every trace, readable temperatures) makes the calibration valid and gives the
     temperatures it holds. The confidence test and LOAD on each port were dropped by the owner (26.11.2026).
     `acm_connected` — the operator's click already says the ACM is on the cables (no separate confirmation); `done` — the
-    steps of the session so far: after an item's screen the profile is written again first (`profile_overlaid`)."""
+    steps of the session so far: after an item's screen the profile is written again first (`profile_overlaid`); `store` —
+    the agent keeps the calibration in a file (`workflows/vna_kept_calibration.py`)."""
     profile, acm = Profile.model_validate(snapshot["profile"]), snapshot["acm"]
     calibration = run("calibration")
     standard = Standard(kind="ACM", ports=[1, 2], label="Подключите АКМ", kit_ports=[1, 2])
@@ -338,7 +339,7 @@ def calibration_steps(snapshot: dict, *, acm_connected: bool = False, done: list
                                        standards=[standard], orientation="both"), item=calibration),
         step("acm_calibrate", dict(ports=[1, 2], kit_ports=[1, 2], module_serial=acm["serial"], start_hz=profile.start_hz,
                                    stop_hz=profile.stop_hz), human=not acm_connected, label=connect_acm_text(snapshot), item=calibration),
-        step("save_calibration", dict(method="acm", traces=profile.traces), item=calibration),
+        step("save_calibration", dict(method="acm", traces=profile.traces, store=store), item=calibration),
         step("device_status", item=calibration),
     ]
 

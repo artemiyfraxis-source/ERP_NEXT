@@ -60,6 +60,12 @@ export interface VnaBenchCalibration {
   /** Почему недействительна: «прошло 4 ч», «температура ВАЦ ушла на 1,3 °C», «коррекция К?» … */
   reason: string | null;
   temperatures: VnaBenchTemperatures | null;
+  /** Калибровка лежит файлом на ПК ВАЦ и переживёт остановку и закрытие сеанса; поля нет — не хранится. */
+  kept?: { calibrated_at: string; valid_until: string };
+  /** Сделана в другом сеансе и продолжена в этом. */
+  continued?: { session_id: string; operator: string | null };
+  /** Прошлая калибровка ещё не истекла, но не подошла: почему. */
+  not_continued?: { calibrated_at: string; reason: string };
 }
 
 /** Срок еженедельной и ежемесячной проверки (шевеление кабелей отменено 26.11.2026 и в сроках не бывает). */

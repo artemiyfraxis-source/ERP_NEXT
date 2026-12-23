@@ -16,8 +16,9 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, Field, field_validator, model_validator
 
 from .vna_deembed import DEEMBED_FILE, deembed_hash
-from .vna_sessions import (ARGS, ARTIFACT_LIMIT, OPS, RESULTS, Artifact, CaptureArgs, Captured, Digest, EmptyArgs,
-                           Profile, Result, StrictModel, Trace, fingerprint, validate_result)
+from .vna_sessions import (ARGS, ARTIFACT_LIMIT, OPS, RESULTS, Applied, ApplyArgs, Artifact, CalibrationSaved, CaptureArgs,
+                           Captured, Digest, EmptyArgs, Profile, Result, SaveArgs, StrictModel, Trace, fingerprint,
+                           validate_result)
 
 PROTOCOL_VERSIONS = (1, 2, 3)
 V2_OPS = ("device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit")
@@ -205,6 +206,58 @@ class AcmStatus(StrictModel):
         return self
 
 
+# ---- a calibration kept on the VNA's PC (agent ≥ 2.17.0, `workflows/vna_kept_calibration.py`) -----------------------------------
+
+COEFFICIENT_TOLERANCE = 1e-6   # of one number of the error coefficients read back against the file (agent.ps1 holds the same)
+
+
+class CalibrationStore(StrictModel):
+    """`store` of save_calibration: keep the accepted calibration in a file, one per instrument and profile, `keep_s` long."""
+
+    profile_hash: Digest
+    part_hash: Digest      # the cables and permanent port adapters it was made with
+    keep_s: int = Field(ge=60, le=86_400)
+
+
+class CalibrationFile(StrictModel):
+    """What was kept: the channel state with the calibration, every error coefficient read back over COM, the ACM definition
+    of the station it was made with — each by its SHA-256, never by a path."""
+
+    state_sha256: Digest
+    coefficients_sha256: Digest
+    definition_hash: Digest
+
+
+class KeptCalibration(CalibrationFile):
+    """`calibration` of apply_profile: bring this one back together with its profile."""
+
+    profile_hash: Digest
+    part_hash: Digest
+
+
+class CalibrationReturned(CalibrationFile):
+    loaded: bool
+    largest_difference: float | None = Field(default=None, ge=0)   # of one number of the coefficients against the file
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class SaveArgsV2(SaveArgs):
+    store: CalibrationStore | None = None
+
+
+class CalibrationSavedV2(CalibrationSaved):
+    stored: CalibrationFile | None = None
+    store_warning: str | None = Field(default=None, max_length=500)   # why there is no file; the calibration is good
+
+
+class ApplyArgsV2(ApplyArgs):
+    calibration: KeptCalibration | None = None
+
+
+class AppliedV2(Applied):
+    calibration: CalibrationReturned | None = None
+
+
 class DeviceStatus(Result):
     name: str = Field(min_length=1, max_length=500)
     ready: bool
@@ -289,10 +342,10 @@ class CapturedV2(Captured):
     deembed_warning: str | None = Field(default=None, max_length=500)
 
 
-ARGS_V2 = {**ARGS, "capture": CaptureArgsV2, "device_status": EmptyArgs, "apply_screen": ApplyScreenArgs,
+ARGS_V2 = {**ARGS, "apply_profile": ApplyArgsV2, "save_calibration": SaveArgsV2, "capture": CaptureArgsV2, "device_status": EmptyArgs, "apply_screen": ApplyScreenArgs,
            "acm_confidence": AcmConfidenceArgs, "store_memory": StoreMemoryArgs, "release": ReleaseArgs,
            "read_kit": ReadKitArgs}
-RESULTS_V2 = {**RESULTS, "capture": CapturedV2, "device_status": DeviceStatus, "apply_screen": ScreenApplied,
+RESULTS_V2 = {**RESULTS, "apply_profile": AppliedV2, "save_calibration": CalibrationSavedV2, "capture": CapturedV2, "device_status": DeviceStatus, "apply_screen": ScreenApplied,
               "acm_confidence": AcmConfidence, "store_memory": MemoryStored, "release": Released, "read_kit": KitRead}
 
 
@@ -304,7 +357,29 @@ def command_args(protocol: int, op: str, raw: dict) -> dict:
     args = table[op].model_validate(raw).model_dump(mode="json")
     if protocol == 2 and args.get("deembed", ...) is None:
         args.pop("deembed")   # no de-embedding asked: the args stay as before 2.14.0
+    if protocol == 2 and op in CALIBRATION_ASKS and args[CALIBRATION_ASKS[op]] is None:
+        args.pop(CALIBRATION_ASKS[op])   # nothing asked about a kept calibration: the args stay as before 2.17.0
     return args
+
+
+# What a command asks about a calibration file, and what of its receipt answers that.
+CALIBRATION_ASKS = {"save_calibration": "store", "apply_profile": "calibration"}
+CALIBRATION_ANSWERS = {"save_calibration": ("stored", "store_warning"), "apply_profile": ("calibration",)}
+
+
+def _calibration_answer(op: str, args: dict, serial: str, raw: dict):
+    """The v1 rules of the op on the v1 part of its receipt, plus the answer about the file — only when it was asked for."""
+    asked, keys = args.get(CALIBRATION_ASKS[op]), CALIBRATION_ANSWERS[op]
+    result = RESULTS_V2[op].model_validate(raw)
+    saved, artifacts = validate_result(op, {k: v for k, v in args.items() if k != CALIBRATION_ASKS[op]}, serial,
+                                       {k: v for k, v in raw.items() if k not in keys})
+    answered = {k: v for k, v in result.model_dump(mode="json", include=set(keys)).items() if v is not None}
+    if answered and not asked:
+        raise ValueError("Сохранение или возврат калибровки не запрашивались")
+    if op == "apply_profile" and asked and (back := answered.get("calibration")) and any(
+            back[name] != asked[name] for name in CalibrationFile.model_fields):
+        raise ValueError("Возвращена не та калибровка")
+    return {**saved, **answered}, artifacts
 
 
 def _deembedded(args: dict, result: CapturedV2) -> Artifact | None:
@@ -332,6 +407,8 @@ def validate_result_v2(op: str, args: dict, serial: str, raw: dict):
     """Protocol v2 receipt check; v1 ops other than capture keep their v1 rules unchanged."""
     if op not in RESULTS_V2:
         raise ValueError(f"Операция {op!r} не входит в протокол vna_control версии 2")
+    if op in CALIBRATION_ASKS:
+        return _calibration_answer(op, args, serial, raw)
     if op in OPS and op != "capture":
         return validate_result(op, args, serial, raw)
     result = RESULTS_V2[op].model_validate(raw)

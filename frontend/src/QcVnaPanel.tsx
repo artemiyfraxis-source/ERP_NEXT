@@ -18,7 +18,8 @@ const vswr = (value: number | null | undefined) => (value == null ? "—" : form
 export function sessionLosses(state: VnaBenchState, session: VnaBenchSession, info?: QcVnaSessionInfo | null): string[] {
   const losses: string[] = [];
   const calibrated = session.steps.some((step) => step.key === "calibration" && step.status === "passed");
-  if (calibrated || (state.calibration.valid && state.session?.id === session.id)) {
+  // Калибровка лежит на ПК ВАЦ до конца своего срока — закрытие сеанса её не теряет (22.12.2026).
+  if (!state.calibration.kept && (calibrated || (state.calibration.valid && state.session?.id === session.id))) {
     losses.push(`калибровка АКМ${state.calibration.calibrated_at ? ` от ${formatMoment(state.calibration.calibrated_at)}` : ""}`);
   }
   for (const kind of new Set(session.checks.map((check) => check.kind))) losses.push(CHECK_NAMES[kind] ?? "проверка ВАЦ");
@@ -31,7 +32,9 @@ export function sessionLosses(state: VnaBenchState, session: VnaBenchSession, in
 
 /** Сеанс можно закрыть без следа: не откалиброван, без замеров и проверок. */
 const untouched = (state: VnaBenchState, session: VnaBenchSession) => !session.items.length && !session.checks.length
-  && !session.steps.some((step) => step.status === "passed" || step.status === "running") && !session.command && sessionLosses(state, session).length === 0;
+  // Калибровка, продолженная из прошлого сеанса, — не работа этого: он ничего не сделал и ничего не теряет.
+  && !session.steps.some((step) => (step.status === "passed" && !state.calibration.continued) || step.status === "running")
+  && !session.command && sessionLosses(state, session).length === 0;
 
 /** ВАЦ в карточке задания ОТК (владелец 01.12: «заходишь в карточку — векторник настраивается под это задание, и по
  *  очереди выбираешь, что меряешь»). Прибор один на цех, поэтому сеанс сам не открывается (из офиса его не перехватить):

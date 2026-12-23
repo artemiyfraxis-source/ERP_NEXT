@@ -49,6 +49,11 @@
  на прибор не отправлялась, — ERP отдаст её снова.
  S2VNA, занятая своим окном, спрашивается ещё дважды (экран, чтение прибора, профиль, подготовка, возврат настроек). Квитанция
  остановки сообщает, осталась ли калибровка на приборе, — раньше всегда «стёрта».
+ ВАЦ, калибровка не теряется вместе с сеансом (2.17.0, 22.12.2026): S2VNA держит калибровку АКМ только в своей памяти — возврат
+ настроек оператора, перезапуск S2VNA или другая калибровка стирали её насовсем (СИ.002: ей было 46 минут из 4 часов). По просьбе ERP
+ агент сохраняет её файлом состояния S2VNA (одна на прибор и профиль, по истечении срока удаляется) и возвращает вместе с профилем:
+ файлы, прибор, сетка и описание АКМ те же, «Кор» на всех трассах, каждый коэффициент прочитан с прибора и равен сохранённому.
+ Не сошлось — коррекция выключается, профиль ставится обычным порядком, причина уходит в ERP. Без просьбы ERP всё как в 2.16.0.
 #>
 [CmdletBinding()]
 param(
@@ -73,7 +78,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.16.0'
+$script:AgentVersion = '2.17.0'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -2255,6 +2260,7 @@ function Start-AgentLoop {
         if ((Get-Date) -ge $nextBeat -or $fullDue -or ($lastBeatWasLightweight -and -not $controlActive)) {
             try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -ScannerAddress $ScannerAddress -Lightweight:$lightweight -MarkingPrinterName $MarkingPrinterName }
             catch { Write-Log "Отчёт серверу не ушёл: $($_.Exception.Message)" }
+            try { Remove-VnaExpiredCalibrations } catch { Write-Log "ВАЦ: сохранённые калибровки не проверены: $($_.Exception.Message)" }
             $lastBeat = Get-Date; $lastBeatWasLightweight = $lightweight
             if (-not $lightweight) { $lastFullBeat = $lastBeat }
             $nextBeat = $lastBeat.AddSeconds($beatEvery)
@@ -4715,6 +4721,177 @@ function Get-S2NoCorrection {
     # $true — no correction is active on the instrument; $null — it could not be read (the stop itself is done).
     try { return -not (Test-S2On (Invoke-S2Io $Scpi 'SENSe(1).CORRection.STATe')) } catch { return $null }
 }
+# ---------------------------------------------------------------- 2.17.0: калибровка АКМ в файле на ПК ВАЦ
+# S2VNA holds an ACM calibration in its memory only: `restore`, a restart of S2VNA or another calibration took it away for good
+# (СИ.002, 22.12.2026). When ERP asks (`store` of save_calibration) the agent saves the channel state WITH the calibration — the CDST
+# file `restore` already relies on — and every error coefficient read back over COM (help-s2/senscorrcoef.html):
+#   SENSe<Ch>:CORRection:COEFficient[:DATA] <term>,<rcvport>,<srcport>   ES/ER/ED per port, EL/ET/EX per direction
+# apply_profile brings it back when ERP asks (`calibration`). It counts only when the files, the instrument, the grid and the ACM
+# definition are the same, S2VNA says «Кор» on every graph and every coefficient reads back as it was saved. Anything else: the
+# correction is switched off, the profile is written as ever, the reason goes to ERP. ERP never takes the agent's «yes» alone: it
+# compares the hashes with the receipt of the calibration it accepted, then reads the device.
+# One calibration per instrument and profile: a newer one replaces it, an expired one is deleted (`keep_s` is ERP's rule, 4 h).
+$script:S2CalibrationTerms = @('ES 1 1','ER 1 1','ED 1 1','ES 2 2','ER 2 2','ED 2 2','EL 2 1','ET 2 1','EX 2 1','EL 1 2','ET 1 2','EX 1 2')
+$script:S2CoefficientTolerance = 1e-6   # the state file may round to single precision; a millionth is −120 dB
+$script:VnaCalibrationFiles = @('.json','.sta','.coef')   # the description first: files without it are nobody's
+function Get-VnaCalibrationRoot { return (Join-Path (Get-VnaControlRoot) 'calibrations') }
+function Get-VnaCalibrationPath {
+    param([string]$Serial, [string]$ProfileHash, [string]$Extension)
+    if ($ProfileHash -cnotmatch '^[0-9a-f]{64}$') { throw 'ВАЦ: неверный отпечаток профиля калибровки' }
+    $folder = if ($Serial -cmatch '^[0-9A-Za-z_-]{1,64}$') { $Serial } else { Get-VnaDigest $Serial }
+    $directory = Join-Path (Get-VnaCalibrationRoot) $folder
+    [void][IO.Directory]::CreateDirectory($directory)
+    return (Join-Path $directory ($ProfileHash + $Extension))
+}
+function Remove-VnaCalibration {
+    param([string]$Description)
+    foreach ($extension in $script:VnaCalibrationFiles) {
+        $path = [IO.Path]::ChangeExtension($Description, $extension)
+        Invoke-VnaFileRetry { [IO.File]::Delete($path) }
+    }
+}
+function Remove-VnaExpiredCalibrations {
+    # With every report to ERP, and before one is stored or brought back.
+    $root = Get-VnaCalibrationRoot
+    if (-not [IO.Directory]::Exists($root)) { return }
+    $now = [DateTime]::UtcNow
+    foreach ($file in [IO.Directory]::GetFiles($root, '*', 'AllDirectories')) {
+        $description = [IO.Path]::ChangeExtension($file, '.json')
+        if ($file -ceq $description) {
+            # Unreadable is not expired: the other process may be writing it. A day later nobody is.
+            $until = [IO.File]::GetLastWriteTimeUtc($file).AddDays(1)
+            try { $until = [DateTime]::Parse([string](Read-VnaJson $file).expires_at).ToUniversalTime() } catch {}
+            if ($until -le $now) { Remove-VnaCalibration $file; Write-Log 'ВАЦ: срок сохранённой калибровки истёк — файл удалён' }
+        } elseif (-not [IO.File]::Exists($description) -and [IO.File]::GetLastWriteTimeUtc($file).AddHours(1) -le $now) {
+            [IO.File]::Delete($file)   # left by a process stopped while storing
+        }
+    }
+}
+function Read-S2CalibrationTerm {
+    param($Scpi, [string]$Term, [int]$Receive, [int]$Source)
+    if ($script:S2ComTracePath) { try { [IO.File]::WriteAllText($script:S2ComTracePath, "get SENSe(1).CORRection.COEFficient.DATA($Term,$Receive,$Source)") } catch {} }
+    return $Scpi.SENSe(1).CORRection.COEFficient.DATA($Term, $Receive, $Source)
+}
+function Read-S2Coefficients {
+    param($Scpi, [int]$Points)
+    # Every term in one array, re/im per point. Isolation (EX) is not measured by every calibration: absent — zeros.
+    $all = New-Object 'Collections.Generic.List[double]'
+    foreach ($name in $script:S2CalibrationTerms) {
+        $term, $receive, $source = $name.Split(' ')
+        $values = $null
+        try { $values = [double[]]@(Read-S2CalibrationTerm $Scpi $term ([int]$receive) ([int]$source)) }
+        catch { if ($term -cne 'EX' -or (Test-S2Busy $_.Exception)) { throw } }
+        if ($null -eq $values -or ($term -ceq 'EX' -and -not $values.Length)) { $values = New-Object double[] (2 * $Points) }
+        if ($values.Length -ne 2 * $Points) { throw "ВАЦ: коэффициенты калибровки $term прочитаны не полностью" }
+        $sum = [Linq.Enumerable]::Sum($values)   # not a number, or an infinite one, anywhere makes the sum such
+        if ([double]::IsNaN($sum) -or [double]::IsInfinity($sum)) { throw "ВАЦ: недопустимое число в коэффициентах калибровки $term" }
+        # The tracking terms of a calibration are never all zero: nothing to keep, nothing to go on with.
+        if ($term -cin @('ER','ET') -and [Linq.Enumerable]::Max($values) -eq 0 -and [Linq.Enumerable]::Min($values) -eq 0) { throw 'ВАЦ: на приборе нет калибровки' }
+        $all.AddRange($values)
+    }
+    return ,$all.ToArray()
+}
+function ConvertTo-S2CoefficientBytes {
+    param([double[]]$Values)
+    $bytes = New-Object byte[] ($Values.Length * 8)
+    [Buffer]::BlockCopy($Values, 0, $bytes, 0, $bytes.Length)
+    return ,$bytes
+}
+function Compare-S2Coefficients {
+    param([double[]]$Actual, [byte[]]$SavedBytes)
+    # → the largest difference of one number.
+    if ($SavedBytes.Length -ne $Actual.Length * 8) { throw 'ВАЦ: число коэффициентов калибровки другое' }
+    $saved = New-Object double[] $Actual.Length
+    [Buffer]::BlockCopy($SavedBytes, 0, $saved, 0, $SavedBytes.Length)
+    $worst = 0.0
+    for ($i = 0; $i -lt $saved.Length; $i++) { $delta = [Math]::Abs($saved[$i] - $Actual[$i]); if ($delta -gt $worst) { $worst = $delta } }
+    return $worst
+}
+function Get-VnaFileSha256 { param([string]$Path) return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Get-VnaReason {
+    param([string]$Text)
+    while ($Text.StartsWith('ВАЦ: ')) { $Text = $Text.Substring(5) }
+    return $Text.Substring(0, [Math]::Min(500, $Text.Length))
+}
+function Save-S2Calibration {
+    param($Scpi, $Owner, $Store)
+    # Inside the hold of save_calibration, after «Кор» was read on every graph. → what ERP keeps to ask for this very calibration.
+    $serial = [string]$Owner.serial; $profileHash = [string]$Store.profile_hash; $keep = 0
+    if (-not [int]::TryParse([string]$Store.keep_s, [ref]$keep) -or $keep -lt 60 -or $keep -gt 86400) { throw 'ВАЦ: неверный срок хранения калибровки' }
+    Remove-VnaExpiredCalibrations
+    $values = Read-S2Coefficients $Scpi ([int]$Owner.profile.points)
+    $newState = Get-VnaCalibrationPath $serial $profileHash '.new.sta'; $newCoefficients = Get-VnaCalibrationPath $serial $profileHash '.new.coef'
+    foreach ($path in $newState, $newCoefficients) { [IO.File]::Delete($path) }
+    $type = Invoke-S2Io $Scpi 'MMEMory.STORe.STYPe'
+    try {
+        Set-S2Checked $Scpi 'MMEMory.STORe.STYPe' 'CDST'
+        Invoke-S2Io $Scpi 'MMEMory.STORe.STATe' set $newState
+    } finally { Set-S2Checked $Scpi 'MMEMory.STORe.STYPe' $type }
+    if (-not [IO.File]::Exists($newState) -or (Get-Item -LiteralPath $newState).Length -eq 0) { throw 'ВАЦ: файл калибровки не записан' }
+    [IO.File]::WriteAllBytes($newCoefficients, (ConvertTo-S2CoefficientBytes $values))
+    $stored = [ordered]@{ state_sha256 = (Get-VnaFileSha256 $newState); coefficients_sha256 = (Get-VnaFileSha256 $newCoefficients)
+        definition_hash = [string]$Owner.definition_hash }
+    # The old one goes with its description first: a description never stands beside the files of another calibration.
+    $description = Get-VnaCalibrationPath $serial $profileHash '.json'
+    Remove-VnaCalibration $description
+    Invoke-VnaFileRetry { [IO.File]::Move($newState, [IO.Path]::ChangeExtension($description, '.sta')) }
+    Invoke-VnaFileRetry { [IO.File]::Move($newCoefficients, [IO.Path]::ChangeExtension($description, '.coef')) }
+    $now = [DateTime]::UtcNow
+    Write-VnaJson $description @{ serial = $serial; profile_hash = $profileHash; part_hash = [string]$Store.part_hash; session_id = $Owner.session_id
+        profile = $Owner.profile; calibration = $Owner.calibration; stored = $stored; temperatures = (Get-S2Temperatures $Scpi)
+        saved_at = $now.ToString('o'); expires_at = $now.AddSeconds($keep).ToString('o') }
+    return $stored
+}
+function Get-VnaStoredCalibration {
+    param($Wanted, $Profile, [string]$Serial)
+    # Everything that can be refused without the instrument is refused here, before the first write. → the description.
+    $path = Get-VnaCalibrationPath $Serial ([string]$Wanted.profile_hash) '.json'
+    $saved = Read-VnaJson $path
+    if (-not $saved) { throw 'ВАЦ: файла калибровки нет на ПК ВАЦ' }
+    if ($saved.serial -cne $Serial) { throw 'ВАЦ: калибровка сделана на другом приборе' }
+    if ([DateTime]::Parse([string]$saved.expires_at).ToUniversalTime() -le [DateTime]::UtcNow) { throw 'ВАЦ: срок сохранённой калибровки истёк' }
+    if ((ConvertTo-VnaCanonical $saved.profile) -cne (ConvertTo-VnaCanonical $Profile)) { throw 'ВАЦ: калибровка сделана на другой сетке частот' }
+    if ([string]$saved.part_hash -cne [string]$Wanted.part_hash) { throw 'ВАЦ: калибровка сделана с другими кабелями или переходами портов' }
+    foreach ($name in 'state_sha256','coefficients_sha256','definition_hash') {
+        if ([string]$saved.stored.$name -cne [string]$Wanted.$name) { throw 'ВАЦ: файл калибровки не тот, что приняла ERP' }
+    }
+    foreach ($pair in @(@('.sta','state_sha256'),@('.coef','coefficients_sha256'))) {
+        $file = [IO.Path]::ChangeExtension($path, $pair[0])
+        if (-not [IO.File]::Exists($file) -or (Get-VnaFileSha256 $file) -cne [string]$Wanted.($pair[1])) { throw 'ВАЦ: файл калибровки изменён или утерян' }
+    }
+    $manifest = Get-VnaManifest
+    $kits = @($manifest.kits | Where-Object { $_.kit_id -ceq $saved.calibration.kit_id -and $_.method -ceq 'acm' })
+    if ($kits.Count -ne 1 -or (Get-VnaDigest (ConvertTo-VnaCanonical $kits[0].definition)) -cne [string]$Wanted.definition_hash) {
+        throw 'ВАЦ: описание АКМ на станции с тех пор изменилось' }
+    return $saved
+}
+function Restore-S2Calibration {
+    param($Scpi, $Wanted, $Profile, [string]$Serial)
+    # Inside the hold of apply_profile. → @{ saved; difference } of a proven calibration, or @{ reason }: the caller writes the profile.
+    $loading = $false
+    try {
+        Remove-VnaExpiredCalibrations
+        $saved = Get-VnaStoredCalibration $Wanted $Profile $Serial
+        $state = Get-VnaCalibrationPath $Serial ([string]$Wanted.profile_hash) '.sta'
+        $loading = $true
+        Invoke-S2Io $Scpi 'MMEMory.LOAD.STATe' set $state
+        Set-S2Hold $Scpi 'INT'   # the sweep trigger is not in the file (2.12.1); held whatever the load did to it
+        # The state of the calibration's moment is back whole. It is read, not written: a sweep setting written again may cost the correction.
+        Assert-S2Profile $Scpi $Profile
+        Assert-S2Grid ([double[]]@(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')) $Profile
+        [void](Get-S2Correction $Scpi $Profile.traces)
+        $difference = Compare-S2Coefficients (Read-S2Coefficients $Scpi ([int]$Profile.points)) ([IO.File]::ReadAllBytes([IO.Path]::ChangeExtension($state, '.coef')))
+        if ($difference -gt $script:S2CoefficientTolerance) { throw "ВАЦ: коэффициенты на приборе не совпали с сохранёнными (расхождение $difference)" }
+        return @{ saved = $saved; difference = $difference }
+    } catch {
+        if (Test-S2Busy $_.Exception) { throw }   # not a refusal: the whole operation is repeated (Invoke-S2CommandPatiently)
+        $reason = Get-VnaReason $_.Exception.Message
+        Write-Log "ВАЦ: сохранённая калибровка не возвращена: $reason"
+        # Loaded and not proven, or loaded by half: it must not read «Кор» on the instrument.
+        if ($loading) { Set-S2Checked $Scpi 'SENSe(1).CORRection.STATe' $false }
+        return @{ reason = $reason }
+    }
+}
 function Invoke-S2Command {
     param($Application, $Command, $Status, [string]$OwnerPath, [hashtable]$Preparation)
     # A pre-existing owner/fence means missing files do not prove an untouched instrument.
@@ -4798,12 +4975,24 @@ function Invoke-S2Command {
         'apply_profile' {
             # 2.13.6: the grid is written held; the operator's trigger mode (continuous) comes back after it.
             Assert-S2Profile $scpi $argsValue.profile -CheckOnly   # an impossible profile is refused before ABORt
-            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false; $wanted = $argsValue.calibration; $kept = $null
             # 2.14.0: the profile switches the fixture simulator off — ERP's de-embedding is taken back first.
-            try { Clear-S2Deembed $scpi $owner $OwnerPath; Assert-S2Profile $scpi $argsValue.profile -Apply; $done = $true }
-            finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
-            $owner.profile = $argsValue.profile; Write-VnaJson $OwnerPath $owner
+            try {
+                Clear-S2Deembed $scpi $owner $OwnerPath
+                # 2.17.0: a kept calibration comes back with its own profile. Its refusal never fails the profile.
+                if ($wanted) { $kept = Restore-S2Calibration $scpi $wanted $argsValue.profile $serial }
+                if (-not $kept -or $kept.reason) { Assert-S2Profile $scpi $argsValue.profile -Apply }
+                $done = $true
+            } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
+            $owner.profile = $argsValue.profile
+            if ($kept -and -not $kept.reason) { $owner.calibration = $kept.saved.calibration; $owner.definition_hash = [string]$wanted.definition_hash }
+            Write-VnaJson $OwnerPath $owner
             $result.profile = $argsValue.profile
+            if ($wanted) {
+                $result.calibration = [ordered]@{ loaded = -not $kept.reason; state_sha256 = [string]$wanted.state_sha256
+                    coefficients_sha256 = [string]$wanted.coefficients_sha256; definition_hash = [string]$wanted.definition_hash }
+                if ($kept.reason) { $result.calibration.reason = $kept.reason } else { $result.calibration.largest_difference = $kept.difference }
+            }
         }
         'begin_calibration' {
             $manifest = Get-VnaManifest
@@ -4905,6 +5094,14 @@ function Invoke-S2Command {
                 Assert-S2Profile $scpi $owner.profile
                 Assert-VnaEqual @($argsValue.traces) @($owner.profile.traces) 'трассы калибровки'
                 if ($argsValue.method -cne 'acm') { Invoke-S2Io $scpi "$collect.SAVE" call }
+                # 2.17.0: the file is an extra — a good calibration is never refused because it could not be kept.
+                if ($argsValue.store -and $argsValue.method -ceq 'acm') {
+                    try { [void](Get-S2Correction $scpi $argsValue.traces); $result.stored = Save-S2Calibration $scpi $owner $argsValue.store }
+                    catch {
+                        $result.store_warning = Get-VnaReason $_.Exception.Message
+                        Write-Log "ВАЦ: калибровка не сохранена в файл: $($result.store_warning)"
+                    }
+                }
                 $done = $true
             } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $result.method = $argsValue.method; $result.correction = Get-S2Correction $scpi $argsValue.traces
@@ -5342,7 +5539,9 @@ function Get-VnaWorkerLimitSec {
     # 2.14.0: a screen with adapter networks may first download them (≤ 2 × 30 s, review #1112).
     if ([string]$Command.op -ceq 'apply_screen' -and $Command.args -and $Command.args.deembed -and
         @($Command.args.deembed.ports | Where-Object { $null -ne $_ }).Count) { return 120 }
-    if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
+    # 2.17.0: a calibration written to a file or brought back from it takes longer than a setting.
+    $keeps = $Command.args -and ($Command.args.store -or $Command.args.calibration)
+    if ([string]$Command.op -cin $script:VnaQuickOps -and -not $keeps) { return 45 }
     # 2.14.3 (СТО ФРАК-002-2026 ред. 3, прил. А.2): калибровка и развёртка КБ на своей полосе (до максимума ВАЦ) дольше —
     # ERP присылает срок сеанса `limit_s` (120 с × точки / 4001); без него, меньше 120 или больше часа — 120 с.
     $limit = 0

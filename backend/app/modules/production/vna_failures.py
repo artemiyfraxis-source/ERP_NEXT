@@ -125,9 +125,10 @@ def reason(error: str | None) -> str:
     return re.sub(r"\s*(?:и|,)?\s*нажмите «[^»]+»$", "", _sentence(error)).rstrip(" ,;—") or "прибор вернул ошибку"
 
 
-def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = False, retry: bool = False) -> str:
+def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = False, retry: bool = False, kept: bool = False) -> str:
     """What happened and what to do, in the operator's words. `step` — the step's name on the screen; `calibrated` — the
-    session holds a valid calibration; `retry` — «Повторить» is offered. Never the raw text (`operator_detail`)."""
+    session holds a valid calibration; `retry` — «Повторить» is offered; `kept` — the calibration also lies in a file of the VNA's
+    PC and comes back by itself. Never the raw text (`operator_detail`)."""
     result = outcome(error)
     press = " Нажмите «Повторить»." if retry else ""
     if result == UNSENT:
@@ -136,7 +137,7 @@ def operator_text(op: str, error: str | None, step: str, *, calibrated: bool = F
     if result == RESTART:
         return f"S2VNA не закончила прежнюю операцию. Перезапустите S2VNA, затем нажмите {STOP_BUTTON}."
     if result == UNKNOWN:
-        hold = " Калибровка сохранится, если она цела на приборе." if calibrated and retry else ""
+        hold = "" if not (calibrated and retry) else " Калибровка сохранится." if kept else " Калибровка сохранится, если она цела на приборе."
         # In words why no sweep started: the simulator holds the adapters' correction, over an unknown one it could be wrong.
         lost = (" Неизвестно, какой экран на приборе и включена ли поправка на переходы, поэтому замер не начат — ERP сначала "
                 "выставит их заново." if op == SCREEN else "")

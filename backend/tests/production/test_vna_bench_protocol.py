@@ -44,7 +44,9 @@ def capture_result(args):
 def test_v2_extends_v1_tables_without_changing_them():
     assert OPS_V2 == OPS + V2_OPS and set(ARGS_V2) == set(RESULTS_V2) == set(OPS_V2)
     assert set(ARGS) == set(RESULTS) == set(OPS) and not set(V2_OPS) & set(OPS)
-    assert all(ARGS_V2[op] is ARGS[op] and RESULTS_V2[op] is RESULTS[op] for op in OPS if op != "capture")
+    # `capture` names its screen; `save_calibration` and `apply_profile` may ask about a kept calibration (22.12.2026).
+    assert all(ARGS_V2[op] is ARGS[op] and RESULTS_V2[op] is RESULTS[op] for op in OPS
+               if op not in ("capture", "save_calibration", "apply_profile"))
     # The heartbeat (warehouse) spells the same op list without importing production.
     assert VNA_CONTROL_V2_OPS == V2_OPS
 
@@ -160,6 +162,53 @@ def test_v1_contract_is_unchanged():
     prepared = dict(serial=SERIAL, ready=True, backup_id="6f1c1c39-6d43-4f7c-9a9d-8a2c3f1f9e10",
                     state_saved=True, kit_assignments_saved=True)
     assert validate_result_v2("prepare", {}, SERIAL, prepared) == validate_result("prepare", {}, SERIAL, prepared)
+
+
+STORE = dict(profile_hash="a" * 64, part_hash="b" * 64, keep_s=14_400)
+KEPT = dict(state_sha256="1" * 64, coefficients_sha256="2" * 64, definition_hash="3" * 64)
+
+
+def test_a_kept_calibration_changes_nothing_that_did_not_ask_for_it():
+    """Agent ≥ 2.17.0 (`vna_kept_calibration`): without the question a command, its receipt and their stored form are v1's."""
+    steps = {s["op"]: s["args"] for s in steps_for("acm")}
+    for op, asks, receipt in (
+            ("save_calibration", "store", dict(serial=SERIAL, method="acm", correction={t: "COR" for t in steps["save_calibration"]["traces"]})),
+            ("apply_profile", "calibration", dict(serial=SERIAL, profile=steps["apply_profile"]["profile"]))):
+        plain = command_args(1, op, steps[op])
+        assert command_args(2, op, steps[op]) == command_args(2, op, {**steps[op], asks: None}) == plain and asks not in plain
+        assert validate_result_v2(op, plain, SERIAL, receipt) == validate_result(op, plain, SERIAL, receipt)
+        with pytest.raises(ValidationError):   # the session of one measurement (v1) knows nothing of it
+            command_args(1, op, {**steps[op], asks: STORE})
+    # An answer nobody asked for is refused.
+    save, saved = command_args(2, "save_calibration", steps["save_calibration"]), dict(
+        serial=SERIAL, method="acm", correction={t: "COR" for t in steps["save_calibration"]["traces"]}, stored=KEPT)
+    with pytest.raises(ValueError, match="не запрашивались"):
+        validate_result_v2("save_calibration", save, SERIAL, saved)
+
+
+def test_a_calibration_is_kept_and_comes_back_by_its_hashes():
+    steps = {s["op"]: s["args"] for s in steps_for("acm")}
+    save = command_args(2, "save_calibration", {**steps["save_calibration"], "store": STORE})
+    receipt = dict(serial=SERIAL, method="acm", correction={t: "COR" for t in save["traces"]})
+    assert validate_result_v2("save_calibration", save, SERIAL, {**receipt, "stored": KEPT})[0]["stored"] == KEPT
+    # Not written: the calibration is good all the same; an agent that says nothing keeps nothing.
+    warned = validate_result_v2("save_calibration", save, SERIAL, {**receipt, "store_warning": "диск полон"})[0]
+    assert warned == {**receipt, "store_warning": "диск полон"}
+    assert validate_result_v2("save_calibration", save, SERIAL, receipt)[0] == receipt
+    for broken in ({**STORE, "keep_s": 59}, {**STORE, "keep_s": 86_401}, {**STORE, "part_hash": "b"}, {**STORE, "path": "C:/x"}):
+        with pytest.raises(ValidationError):
+            command_args(2, "save_calibration", {**steps["save_calibration"], "store": broken})
+    wanted = dict(profile_hash=STORE["profile_hash"], part_hash=STORE["part_hash"], **KEPT)
+    apply = command_args(2, "apply_profile", {**steps["apply_profile"], "calibration": wanted})
+    applied = dict(serial=SERIAL, profile=apply["profile"])
+    back = {**KEPT, "loaded": True, "largest_difference": 2e-9}
+    assert validate_result_v2("apply_profile", apply, SERIAL, {**applied, "calibration": back})[0]["calibration"]["loaded"] is True
+    refused = validate_result_v2("apply_profile", apply, SERIAL, {**applied, "calibration": {**KEPT, "loaded": False, "reason": "файл изменён"}})[0]
+    assert refused["calibration"]["loaded"] is False and refused["profile"] == apply["profile"]
+    with pytest.raises(ValueError, match="не та калибровка"):
+        validate_result_v2("apply_profile", apply, SERIAL, {**applied, "calibration": {**back, "state_sha256": "9" * 64}})
+    with pytest.raises(ValueError):   # the profile itself is still checked by the rules of v1
+        validate_result_v2("apply_profile", apply, SERIAL, {**applied, "profile": {**apply["profile"], "points": 5}, "calibration": back})
 
 
 def test_v2_capture_requires_temperatures_and_unchanged_screen():
