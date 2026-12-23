@@ -37,10 +37,13 @@ from app.modules.identity.infrastructure import (
     IdentityLeaveSignatureRow, IdentityUserRow, SqlAlchemyIdentityUnitOfWork,
 )
 from app.modules.identity.staff import StaffConflict, remove_employee
-from app.modules.production.application import LaunchProductionCommand, launch_production
+from app.modules.production.application import (
+    AssignProductionCommand, LaunchProductionCommand, assign_production, launch_production,
+)
 from app.modules.production.baseline_infrastructure import ProductionPlanBaselineLineRow, ProductionPlanBaselineRow
 from app.modules.production.cutting_application import restructure_reason
 from app.modules.production.domain import ProductionOperation, ProductionValidationError
+from app.modules.production.execution import StartWorkCommand, SubmitWorkCommand, start_work, submit_work
 from app.modules.production.infrastructure import (
     ProductionBoxRow, ProductionInstrumentRow, ProductionPlanEventRow, ProductionQcInspectionRow, ProductionQcReviewRow,
     ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow, ProductionWorkSessionRow, ProductionWorkTimeLogRow,
@@ -54,7 +57,7 @@ from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.shared.clock import SHOP_TZ
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, Base, purge_allowed
-from app.workflows import autoplan_rollback, test_rollback
+from app.workflows import autoplan_rollback, purge_project_tails as purge_command, test_rollback
 from app.workflows.project_kitset import purge_project_tails
 from app.workflows.rename_project import rename_project
 from tests.evidence_guards import evidence_migration, evidence_unlocked
@@ -111,13 +114,14 @@ def _postgres_url():
 
 @contextmanager
 def _postgres_schema():
-    """The address of an empty schema of its own, dropped afterwards."""
+    """The address of an empty schema of its own, dropped afterwards. Its sessions speak UTC, as on the CI runner: a moment
+    written without a zone would otherwise be right on a PC in Berlin only."""
     url, name = _postgres_url(), f"erp_evidence_{uuid4().hex}"
     admin = create_engine(url, poolclass=NullPool)
     with admin.begin() as connection:
         connection.execute(CreateSchema(name))
     try:
-        yield url.update_query_dict({"options": f"-csearch_path={name}"}).render_as_string(hide_password=False)
+        yield url.update_query_dict({"options": f"-csearch_path={name} -ctimezone=UTC"}).render_as_string(hide_password=False)
     finally:
         with admin.begin() as connection:
             connection.execute(DropSchema(name, cascade=True))
@@ -439,7 +443,7 @@ def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path):
 
 # --- who deletes a parent of such rows --------------------------------------------------------------------------------
 
-NOW = datetime(2026, 12, 23, 9, 0)
+NOW = datetime(2026, 12, 23, 9, 0, tzinfo=SHOP_TZ)   # as the application stamps it (`shop_now`)
 ACTOR = Actor(id=uuid4(), name="Технолог", department="Производство")
 EVIDENCE = "по изделиям есть замер, проверка ОТК или сеанс ВАЦ"   # why a task stays
 _numbers = count(101)
@@ -575,6 +579,17 @@ class Shop:
             uow.commit()
             return stored.id
 
+    def stage_moved(self, project: str, at: datetime):
+        """The stage of КБ1 changed by hand on «Проекты»: a journal row and its audit event."""
+        with self.production() as uow:
+            stored = uow.plan_events.add(PlanEvent(project=project, occurred_at=at, who=ACTOR.name, kind="Этап КБ", item_index="КБ1",
+                                                   text="В работе → ОТК", value="ОТК", from_value="В работе"))
+            uow.commit()
+        self.add(AuditEventRow(id=uuid4(), aggregate_id=stored.id, event_type="production.stage_changed", actor_id=ACTOR.id,
+                               actor_name=ACTOR.name, actor_department="", occurred_at=at,
+                               details={"project": project, "value": "ОТК", "changes": ["КБ1: В работе → ОТК"]}))
+        return stored.id
+
     def worked(self, task, by: Actor = ACTOR):
         """A finished work session with its line in the time log."""
         session_id, operation = uuid4(), task.operations[0]
@@ -621,6 +636,15 @@ def test_an_old_row_is_made_with_the_guards_off_one_table(shop):
     _refused(shop.engine, REFUSALS["audit_events"][1], "DELETE FROM audit_events")
 
 
+def _refused_by_hand(shop, project: str, *tables: str) -> None:
+    """The very rows a command is about to delete: without it the database gives none of them away."""
+    with shop.engine.connect() as connection:
+        for table in tables:
+            assert connection.scalar(text(f"SELECT count(*) FROM {table} WHERE project = '{project}'")), f"no row in {table}"
+    for table in tables:
+        _refused(shop.engine, REFUSALS[table][1], f"DELETE FROM {table} WHERE project = '{project}'")
+
+
 def _lines_of(shop, task) -> int:
     return shop.count(ProductionPlanBaselineLineRow, ProductionPlanBaselineLineRow.task_id == task.id)
 
@@ -649,6 +673,24 @@ def test_a_purged_project_leaves_measured_and_inspected_tasks_and_says_why(shop)
     if shop.engine.dialect.name == "postgresql":   # by the cascade of the key; SQLite does not enforce keys here
         assert [_lines_of(shop, task) for task in (free, *held)] == [0, 1, 1, 1, 1]
     assert shop.count(AuditEventRow) == journal + 2   # the journal rows and the task are named, nothing was taken away
+
+
+def test_the_purge_command_takes_the_history_of_a_deleted_project(shop):
+    """`python -m app.workflows.purge_project_tails <№> --yes`, past its arguments: the card is gone, the tails are not."""
+    project = _project()
+    task = shop.task(project)
+    shop.in_baseline(task)
+    shop.note(project)
+    _refused_by_hand(shop, project, "production_plan_events", "production_plan_baseline_lines")
+
+    state = SimpleNamespace(production_uow_factory=shop.production, techcards_uow_factory=lambda: SqlAlchemyTechcardsUnitOfWork(shop.sessions))
+    report, code = purge_command.run([project], state, ACTOR, NOW, apply=True)
+
+    assert code == 0 and f"удалено: {task.number} · КБ1" in report
+    assert shop.count(ProductionPlanEventRow, ProductionPlanEventRow.project == project) == 0
+    assert shop.count(ProductionTaskRow, ProductionTaskRow.id == task.id) == 0
+    if shop.engine.dialect.name == "postgresql":   # by the cascade of the key; SQLite does not enforce keys here
+        assert _lines_of(shop, task) == 0
 
 
 def test_a_measurement_being_recorded_is_waited_for_and_keeps_its_task(shop):
@@ -710,9 +752,9 @@ def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
                            details={"created": [free.number, measured.number], "tasks": []}),
              AuditEventRow(id=uuid4(), aggregate_id=note, event_type=autoplan_rollback.PLAN_EVENT_ADDED, actor_id=ACTOR.id,
                            actor_name=ACTOR.name, actor_department="", occurred_at=applied, details={}))
-    window = dict(since=NOW.replace(tzinfo=SHOP_TZ), until=(NOW + timedelta(hours=1)).replace(tzinfo=SHOP_TZ))
+    _refused_by_hand(shop, project, "production_plan_events", "production_plan_baseline_lines")
 
-    report, code = autoplan_rollback.run(shop.sessions, **window, apply=True, now=NOW + timedelta(hours=2))
+    report, code = autoplan_rollback.run(shop.sessions, since=NOW, until=NOW + timedelta(hours=1), apply=True, now=NOW + timedelta(hours=2))
 
     assert code == 0
     assert f"{measured.number} ({project} · КБ2): не удаляется — по его изделиям есть замер, проверка ОТК или сеанс ВАЦ" in report
@@ -722,17 +764,30 @@ def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
 
 
 def test_a_test_rollback_takes_its_time_log_and_journal_rows(shop):
-    project = _project()
+    """The tester worked for an employee and moved the stage of the КБ by hand; the employee's own work and a note stay."""
+    project, employee, minute = _project(), shop.person("Монтажник"), timedelta(minutes=1)
     task = shop.task(project)
-    tried, real = shop.worked(task), shop.worked(task)
-    pressed, note = shop.note(project), shop.note(project)
-    scope = test_rollback.Scope(since=NOW, until=NOW, actor_ids=frozenset({ACTOR.id}), actor_names=ACTOR.name)
-    with shop.sessions() as session:
-        test_rollback.execute(session, test_rollback.Plan(session_ids={tried}, plan_event_ids={pressed}), scope, NOW)
-        session.commit()
-    log = ProductionWorkTimeLogRow
-    assert [shop.count(log, log.session_id == item) for item in (tried, real)] == [0, 1]
-    assert [shop.count(ProductionPlanEventRow, ProductionPlanEventRow.id == item) for item in (pressed, note)] == [0, 1]
+    real, note = shop.worked(task, employee), shop.note(project)
+    task, _ = assign_production(AssignProductionCommand(
+        task_id=task.id, expected_version=task.version, operation_id=task.operations[0].id, operator_ids=(employee.id,),
+        requested_start=NOW, actor=ACTOR, now=NOW), shop.production())
+    tried = start_work(StartWorkCommand(
+        task_id=task.id, operation_id=task.operations[0].id, box_numbers=(), actor=ACTOR, now=NOW + 5 * minute, performer=employee,
+    ), shop.production()).id
+    submit_work(SubmitWorkCommand(
+        session_id=tried, actor=ACTOR, now=NOW + 9 * minute, good_quantity=Decimal(1), defect_quantity=Decimal(0),
+        defect_character="", defect_description="", performer=employee), shop.production())
+    moved = shop.stage_moved(project, NOW + 10 * minute)
+    log, events = ProductionWorkTimeLogRow, ProductionPlanEventRow
+    assert shop.count(log, log.session_id == tried) == 2   # started, handed in
+    _refused_by_hand(shop, project, "production_plan_events", "production_work_time_log")
+
+    report, code = test_rollback.run(shop.sessions, since=NOW + minute, until=NOW + 60 * minute, actor=str(ACTOR.id), employee=None,
+                                     apply=True, now=NOW + 90 * minute)
+
+    assert code == 0, report
+    assert [shop.count(log, log.session_id == item) for item in (tried, real)] == [0, 1], report
+    assert [shop.count(events, events.id == item) for item in (moved, note)] == [0, 1], report
 
 
 def test_a_renamed_project_keeps_its_history_rows_under_their_keys(shop):
@@ -745,7 +800,7 @@ def test_a_renamed_project_keeps_its_history_rows_under_their_keys(shop):
                                 created_at=NOW, assemblies=(KitAssembly(index="КБ1", name="Жгут", run=Decimal(1)),)))
         uow.commit()
 
-    rename_project(shop.engine, old, new, apply=True, now=NOW.replace(tzinfo=SHOP_TZ))
+    rename_project(shop.engine, old, new, apply=True, now=NOW)
 
     with shop.sessions() as session:
         assert session.get(ProductionPlanEventRow, note).project == new
