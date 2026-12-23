@@ -22,7 +22,7 @@ from app.modules.production.norm_fact import (
     template_medians,
 )
 from app.shared.clock import shop_now
-from app.shared.persistence import purge_allowed
+from tests.evidence_guards import evidence_unlocked
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
 pytestmark = pytest.mark.usefixtures("stats_from_start")
@@ -242,7 +242,7 @@ def test_submissions_made_before_the_log_are_read_from_the_session_output(produc
     _work_with_pause(client, task)
     # Сдача до журнала (0105): строки журнала нет, есть сдача сессии с началом, концом и паузами.
     with app.state.production_uow_factory() as uow:
-        with purge_allowed(uow.session, "журнала ещё не было"):
+        with evidence_unlocked(uow.session, "production_work_time_log"):
             uow.session.execute(delete(ProductionWorkTimeLogRow))
         uow.commit()
 

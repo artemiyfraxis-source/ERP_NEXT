@@ -9,6 +9,7 @@ from app.main import app
 from app.modules.references.domain import CABLE_TABS
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardRevision
 from app.shared.http_auth import Principal, authenticated_principal
+from tests.evidence_guards import evidence_unlocked
 from tests.factories import Actor
 from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.production.test_job_flow_api import OPS
@@ -792,7 +793,8 @@ def _legacy_border(measurement: dict, reason: str = "На границе доп�
 
     with app.state.production_uow_factory() as uow:
         row = uow.session.get(ProductionVswrMeasurementRow, UUID(measurement["id"]))
-        row.verdict, row.verdict_reason = "border", reason
+        with evidence_unlocked(uow.session, "production_vswr_measurements"):
+            row.verdict, row.verdict_reason = "border", reason
         uow.commit()
     return {**measurement, "verdict": "border"}
 
@@ -917,7 +919,8 @@ def _hold(task, position=1):
         serial = uow.serials.by_position(UUID(task["id"]), position)
         row = uow.session.scalar(select(ProductionVswrMeasurementRow).where(
             ProductionVswrMeasurementRow.serial_id == serial.id).order_by(ProductionVswrMeasurementRow.attempt.desc()))
-        row.file_meta = {**row.file_meta, "confirmation_required": "замер через переход СИ.054 без подтверждённых данных"}
+        with evidence_unlocked(uow.session, "production_vswr_measurements"):
+            row.file_meta = {**row.file_meta, "confirmation_required": "замер через переход СИ.054 без подтверждённых данных"}
         uow.session.commit()
         return serial.id, row.id
 

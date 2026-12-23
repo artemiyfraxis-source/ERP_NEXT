@@ -9,7 +9,6 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-import importlib.util
 from itertools import count
 import logging
 import os
@@ -53,13 +52,11 @@ from app.shared.persistence import AuditEventRow, Base, purge_allowed
 from app.workflows import autoplan_rollback, test_rollback
 from app.workflows.project_kitset import purge_project_tails
 from app.workflows.rename_project import rename_project
+from tests.evidence_guards import evidence_migration, evidence_unlocked
 from tests.migrations.seed_any_revision import seed
 
 BACKEND = Path(__file__).parents[2]
-[PATH] = (BACKEND / "migrations" / "versions").glob("*_evidence_rows_immutable.py")
-_SPEC = importlib.util.spec_from_file_location("evidence_rows_immutable", PATH)
-MIGRATION = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(MIGRATION)
+MIGRATION = evidence_migration()
 AFTER, BEFORE = MIGRATION.revision, MIGRATION.down_revision
 ENGINES = ("sqlite", "postgresql")
 
@@ -371,10 +368,17 @@ def test_the_head_still_has_every_guard(sqlite_before, tmp_path):
 
 
 def test_a_schema_built_from_the_models_has_the_same_guards():
-    """`tests/conftest.py`: otherwise most suites would pass without the guards production has."""
+    """`tests/evidence_guards.py`: otherwise most suites would pass without the guards production has. A test that makes
+    an old row takes them off one table and gets them back."""
     engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    assert sorted(_guards(engine).values()) == sorted(MIGRATION.statements("sqlite"))
+    whole = _guards(engine)
+    assert sorted(whole.values()) == sorted(MIGRATION.statements("sqlite"))
+    with Session(engine) as session:
+        with evidence_unlocked(session, "audit_events"):
+            assert whole.keys() - _guards(engine).keys() == {("trigger", "audit_events_no_update"), ("trigger", "audit_events_no_delete")}
+        session.commit()
+    assert _guards(engine) == whole
     engine.dispose()
 
 

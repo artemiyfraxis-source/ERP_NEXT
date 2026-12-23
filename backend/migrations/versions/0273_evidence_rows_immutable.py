@@ -25,7 +25,7 @@
 
 Миграция, которой нужно дописать колонку в эти строки, снимает триггер и возвращает тем же текстом (образец — 0271). Пересборка
 таблицы в SQLite (batch_alter_table) её триггеры теряет: такая миграция создаёт их заново. Тексты триггеров — только здесь;
-`tests/conftest.py` ставит их же на схемы, построенные из моделей. Другое правило — новая миграция, не правка этой.
+`tests/evidence_guards.py` ставит их же на схемы, построенные из моделей. Другое правило — новая миграция, не правка этой.
 
 DESTRUCTIVE = False: добавляются только триггеры, строки не меняются. Откат снимает ровно их и функцию отказа; прежние запреты
 изменения (0101, 0105, 0118, 0226, 0236) остаются.
@@ -116,6 +116,12 @@ def statements(dialect: str, table: str | None = None) -> list[str]:
     return [FUNCTION, *texts] if texts and dialect == "postgresql" else texts
 
 
+def removals(dialect: str, table: str | None = None) -> list[str]:
+    """Тексты, снимающие ту же защиту: со всех таблиц или с одной."""
+    return [f"DROP TRIGGER IF EXISTS {_name(guarded, event)}" + (f" ON {guarded}" if dialect == "postgresql" else "")
+            for guarded, event, *_ in _guards(dialect) if table in (None, guarded)]
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     for statement in statements(bind.dialect.name):
@@ -124,8 +130,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
-    postgres = bind.dialect.name == "postgresql"
-    for table, event, *_ in _guards(bind.dialect.name):
-        bind.exec_driver_sql(f"DROP TRIGGER IF EXISTS {_name(table, event)}" + (f" ON {table}" if postgres else ""))
-    if postgres:
+    for statement in removals(bind.dialect.name):
+        bind.exec_driver_sql(statement)
+    if bind.dialect.name == "postgresql":
         bind.exec_driver_sql(f"DROP FUNCTION IF EXISTS {REFUSE}()")

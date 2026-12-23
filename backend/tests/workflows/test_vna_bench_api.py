@@ -39,6 +39,7 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
+from tests.evidence_guards import evidence_unlocked
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import CLAIM, HEARTBEAT, NAME, S2_INSTRUMENT, capture  # noqa: F401
@@ -1755,7 +1756,8 @@ def _legacy_border_assembly(env):
             VnaBenchItemRow.created_at.desc(), VnaBenchItemRow.connection_no.desc())).first()
         row.verdict = "border"
         measurement = session.get(ProductionVswrMeasurementRow, row.vswr_measurement_id)
-        measurement.verdict, measurement.verdict_reason, measurement.repeat_set = "border", "На границе допуска", None
+        with evidence_unlocked(session, "production_vswr_measurements"):
+            measurement.verdict, measurement.verdict_reason, measurement.repeat_set = "border", "На границе допуска", None
         session.commit()
 
 
