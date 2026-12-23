@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { formatNumber } from "./format";
+import { countLabel, formatNumber } from "./format";
 import { REMEASURE_PRESETS, RemeasureReasonForm, type RemeasureWords } from "./RemeasureReason";
 import { refusalText, vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
 import { checkPieces, isMeasured, piecesOut, type CheckPiece } from "./vnaBenchWorkflow";
@@ -7,6 +7,8 @@ import "./VnaCheckWork.css";
 
 /* Ежемесячная проверка ВАЦ мерами 6650F27 в окне «Проверки ВАЦ» (СТО ФРАК-002, проект изм. 3, 14.8): слева — что подключить сейчас и одна
    кнопка, справа — ход по мерам: доля допуска каждого подключения. Меру вне допуска, которую подключили неверно, повторяют один раз. */
+
+type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>;
 
 const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", once: true,
   presets: [...REMEASURE_PRESETS.slice(0, 2), { label: "Не та мера", text: "Подключена не та мера" }] };
@@ -25,6 +27,26 @@ export function connectHint(phase: VnaBenchCheckPhase): string {
   return `${phase.key === "thru" ? "Освободите оба порта и соедините их перемычкой" : "Освободите порт и наверните меру"}: корпус держите, крутите только гайку.${key}`;
 }
 
+/** «Измерить». Нажатие отпускает фокус, удержанная клавиша не повторяется: следующее подключение снимает только новое нажатие, сделанное после
+ *  того, как меру переставили. Скан в этом окне клавиш не нажимает (`scanRefusal` окна). */
+function MeasureKey({ check, session, closed, act }: { check: VnaBenchCheck; session: VnaBenchSession; closed: boolean; act: Act }) {
+  return <button type="button" className="primary vna-big" disabled={closed} onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }}
+    onClick={(event) => { event.currentTarget.blur(); void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version)); }}>
+    {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>;
+}
+
+/** Подключения незаконченной проверки, которых нет в журнале: новая проверка их не возьмёт. */
+const unwritten = (check: VnaBenchCheck): number => check.phases.filter((phase) => isMeasured(phase) && (!check.journaled || phase.again)).length;
+/** Незаконченная ежемесячная проверка, вместо которой можно начать новую: в ней уже что-то сняли или решили повторить меру. */
+export const canLeave = (check: VnaBenchCheck | null): check is VnaBenchCheck => Boolean(check && check.kind === "monthly" && !check.finished_at
+  && (check.journaled || unwritten(check) > 0));
+/** Что пропадёт, если начать новую, не закончив эту. */
+export function leaveWords(check: VnaBenchCheck): string {
+  const made = unwritten(check), said = countLabel(made, ["подключение", "подключения", "подключений"]), out = piecesOut(checkPieces(check.phases));
+  if (check.journaled) return `Повтор меры останется незаконченным${made ? ` — ${said} не в счёт` : ""}. Прежняя проверка — в журнале, она не пройдена. Калибровка останется.`;
+  return `Всё снятое — ${said} из ${check.phases.length} — в новую проверку не войдёт. ${out.length ? `Вне допуска: ${out.join("; ")}; это назовёт журнал новой проверки. ` : ""}Калибровка останется.`;
+}
+
 function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBenchCheckPhase | null }) {
   /** Само подключение вне допуска; состояние третьего — вердикт всей серии. */
   const over = (phase: VnaBenchCheckPhase) => phase.share != null ? phase.share > 1 : phase.status === "failed";
@@ -39,13 +61,15 @@ function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBe
       <th scope="col" className="num">3-е</th><th scope="col" className="worst">Худшее и предел</th><th scope="col">Итог</th></tr></thead>
     <tbody>{pieces.map((piece) => {
       const measured = piece.phases.filter(isMeasured), last = measured.at(-1), out = measured.some((phase) => phase.status === "failed");
+      const replaced = !piece.again && pieces.some((one) => one.again && one.key === piece.key);   // решает повтор: красным — только он
       return <tr key={`${piece.key}${piece.again ? ":again" : ""}`} className={piece.phases.includes(current as VnaBenchCheckPhase) ? "current" : ""}>
         <th scope="row"><strong>{piece.piece}</strong>{piece.again && " — повтор"} <span className="muted-text">{piece.mark}<span className="place">, {piece.place}</span></span></th>
         <td className="where">{piece.place}</td>
         {piece.phases.map((phase) => <td key={phase.connection_no} className="num" data-step={isMeasured(phase) ? undefined : phase === current ? "now" : "later"}
-          aria-current={phase === current ? "step" : undefined}><span className={isMeasured(phase) && over(phase) ? "tone-danger" : undefined}>{cell(phase)}</span></td>)}
+          aria-current={phase === current ? "step" : undefined}><span className={isMeasured(phase) && over(phase) && !replaced ? "tone-danger" : undefined}>{cell(phase)}</span></td>)}
         <td className="worst num">{last?.worst?.text ?? last?.result_text ?? ""}</td>
-        <td>{measured.length === piece.phases.length && <span className={out ? "tone-danger" : undefined}>{out ? "вне допуска" : "в допуске"}</span>}</td>
+        <td>{replaced ? <span className="muted-text replaced">заменена повтором</span>
+          : measured.length === piece.phases.length && <span className={out ? "tone-danger" : undefined}>{out ? "вне допуска" : "в допуске"}</span>}</td>
       </tr>;
     })}</tbody>
   </table>;
@@ -53,7 +77,7 @@ function PiecesTable({ pieces, current }: { pieces: CheckPiece[]; current: VnaBe
 
 export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, act, startAnew }: {
   check: VnaBenchCheck; session: VnaBenchSession; calibration: VnaBenchState["calibration"]; due?: VnaBenchDue; canEdit: boolean; busy: boolean;
-  act: (key: string, operation: () => Promise<VnaBenchState>) => Promise<boolean>; startAnew: () => void;
+  act: Act; startAnew: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState("");
@@ -67,8 +91,16 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
   const repeat = (calibration.valid && !annulled && check.can_repeat) || null, twice = (repeat?.places.length ?? 0) > 1;
   const answering = asking && repeat !== null;   // форма открыта: другие кнопки ждут ответа
   const interrupted = check.refusal?.code === "stopped";
-  const noCalibration = !calibration.valid && <p className="tone-warn">Калибровка недействительна. Закройте это окно и откалибруйте АКМ{
-    !failed && " — проверка начнётся с первой меры"}.</p>;
+  const noCalibration = !calibration.valid && <p className="tone-warn">Калибровка недействительна. Закройте это окно и откалибруйте АКМ{failed ? "."
+    : check.journaled ? ". Повтор на этом закончится: проверка останется непройденной, и её проводят заново." : " — проверка начнётся с первой меры."}</p>;
+  // Повтор «сейчас» — только там, где мера уже вышла; на другой порт её ещё поставят, а второго повтора не будет.
+  const mark = repeat && pieces.find((piece) => piece.key === repeat.measure)?.mark;
+  const ahead = repeat && pieces.find((piece) => piece.mark === mark && !repeat.places.includes(piece.key) && !piece.phases.every(isMeasured));
+  /** Почему незаконченной проверке уже не пройти. */
+  const lost = repeat ? "" : out.length > 1 ? "Повторить можно только одну меру" : out.length && check.repeated ? "Повтор за проверку один, и он уже был" : "";
+  const anew = (main: boolean) => canEdit && !answering && <button type="button" className={`${main ? "primary" : "secondary"} vna-big`} disabled={closed} onClick={startAnew}>Провести проверку заново</button>;
+  const dropped = (check.dropped ?? []).map((one) => <p key={one.at} className="muted-text">Повтор не в счёт — калибровку сменили: <Whole text={one.label} />, снято {one.made} из {
+    one.places.length * 3}. Причина была: {one.reason}.</p>);
 
   const repeatKey = repeat && canEdit && (answering
     ? <RemeasureReasonForm words={REPEAT_WORDS} reason={reason} onReason={setReason} busy={busy} disabled={closed} onCancel={() => setAsking(false)}
@@ -83,8 +115,9 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
       : <p>{check.repeated ? "Меру уже повторяли." : out.length > 1 ? "Повторить можно только одну меру." : ""} Почистите разъёмы, проверьте кабели и проведите проверку заново.</p>}
     {noCalibration}
     {repeatKey}
-    {canEdit && !answering && <button type="button" className={repeat ? "secondary vna-big" : "primary vna-big"} disabled={closed} onClick={startAnew}>Провести проверку заново</button>}
+    {anew(!repeat)}
     {!repeat && due?.status === "failed" && <p className="muted-text">Неверна сама проверка — её аннулирует суперадминистратор в карточке ВАЦ.</p>}
+    {dropped}
   </section>;
 
   const step = !failed && current && <section className="vna-check-now" aria-label="Что подключить">
@@ -98,13 +131,16 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
     {interrupted ? <p className="tone-warn">Проверку прервали — её можно продолжить с этого шага.</p>
       : check.refusal && <div className="error-banner" role="alert">{refusalText(check.refusal)}</div>}
     {noCalibration}
-    {canEdit && !answering && <button type="button" className="primary vna-big" disabled={closed} onClick={() => void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version))}>
-      {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>}
+    {canEdit && !answering && <MeasureKey check={check} session={session} closed={closed} act={act} />}
     {repeat ? <div className="vna-check-out">
-      <p><strong className="tone-danger">Вне допуска: <Whole text={repeat.label} />.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.</p>
+      <p><strong className="tone-danger">Вне допуска: <Whole text={repeat.label} />.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.{
+        ahead && ` Эту же меру ещё ставят на ${ahead.place}: если выйдет за допуск и там, поможет только повтор в конце.`}</p>
       {repeatKey}
-    </div> : out.length > 1 ? <p className="vna-check-out"><strong className="tone-danger">Вне допуска: <Whole text={out.join("; ")} />.</strong> Повторить можно только одну меру — эта проверка уже не пройдёт.</p>
-      : null}
+    </div> : lost && <div className="vna-check-out">
+      <p><strong className="tone-danger">Вне допуска: <Whole text={out.join("; ")} />.</strong> {lost} — эта проверка уже не пройдёт. Можно закончить её, чтобы проверить остальные меры, или начать заново.</p>
+      {anew(false)}
+    </div>}
+    {dropped}
   </section>;
 
   return <div className="vna-check-work" role="group" aria-label="Ежемесячная проверка">

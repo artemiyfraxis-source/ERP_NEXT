@@ -15,6 +15,7 @@
 .vna-checks-window :is(.vna-bench-check-list, .vna-check-pieces) thead th { font-size: var(--c-note); }
 .vna-checks-window .vna-bench-check-list td { white-space: normal; }
 .vna-checks-window .vna-bench-check-list td.wrap { min-width: 0; }
+.vna-checks-window .vna-bench-check-list td:last-child { white-space: nowrap; }
 .vna-check-work { display: grid; grid-template-columns: minmax(300px, var(--c-now)) minmax(0, 1fr); gap: 16px 24px; align-items: start; }
 .vna-check-now { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border-left: 3px solid var(--primary); border-radius: 4px; background: var(--accent); font-size: var(--c-text); line-height: 1.45; }
 .vna-check-now[data-tone="danger"] { border-left-color: var(--tone-danger); }
@@ -54,6 +55,7 @@
   .vna-check-pieces tbody th strong { display: block; }
   .vna-bench .vna-check-pieces :is(th, td) { padding-right: 8px; }
   .vna-check-pieces td.num { min-width: 40px; }
+  .vna-bench .vna-check-pieces td:has(> .replaced) { white-space: normal; }
   .vna-bench .vna-check-now button.vna-big { max-width: none; }
   /* Две проверки — карточками: подпись колонки перед значением, пустое не показывается. */
   .vna-checks-window .vna-bench-check-list :is(tbody, tr) { display: grid; gap: 4px; }
