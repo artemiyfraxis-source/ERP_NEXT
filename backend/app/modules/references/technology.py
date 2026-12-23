@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import log
 import re
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -353,13 +353,31 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
-def matching_terminal_records(
-    records: Iterable[TerminalRecord], article: str,
-) -> tuple[TerminalRecord, ...]:
-    """The rows of a terminal by its REEL or BAG article: exact, then without spaces . / ( ) _ - and case, then
-    without a leading manufacturer word. The stored articles keep their spelling (owner 12.10.2026)."""
-    records = tuple(records)
+def _decimal_article(value: str) -> str:
+    """An article by its numbers: the sign between two digits stays, comma and dot alike, and so does the boundary between two numbers.
+    «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», and «X1, 2», a list, is not «X1.2»."""
+    text = re.sub(r"(?<=\d)[.,](?=\d)", "·", str(value or ""))
+    return _normalized_article(re.sub(r"(?<=\d)[\s./()_-]+(?=\d)", "|", text))
 
+
+def matching_terminal_records(
+    records: Iterable[TerminalRecord], article: str, *, any_sign: bool = False,
+) -> tuple[TerminalRecord, ...]:
+    """The rows of a terminal by its REEL or BAG article (`_terminal_records_by`). `any_sign` — an article no row has is asked once
+    more by its decimal sign: a card writes «2,5» where the base has «2.5», and the other way round (coordinator 22–23.12.2026); rows
+    of several articles are none, whose terminal it is nobody can say. An article that is found without it is found as before. Only for
+    one wire in one contact (`techcard_build._one_wire_per_contact`): the lookup knows no other norm."""
+    records = tuple(records)
+    found = _terminal_records_by(_normalized_article, records, article)
+    if found or not any_sign:
+        return found
+    found = _terminal_records_by(_decimal_article, records, article)
+    return found if len({record.article.casefold().strip() for record in found}) == 1 else ()
+
+
+def _terminal_records_by(key: Callable[[str], str], records: tuple[TerminalRecord, ...], article: str) -> tuple[TerminalRecord, ...]:
+    """Exact, then by the key — without spaces . / ( ) _ - and case —, then without a leading manufacturer word. The stored articles
+    keep their spelling (owner 12.10.2026)."""
     def articles(item: TerminalRecord) -> tuple[str, ...]:
         return tuple(value for value in (item.article, item.article_bag) if value)
 
@@ -367,32 +385,30 @@ def matching_terminal_records(
     matches = tuple(item for item in records if any(value.casefold().strip() == exact for value in articles(item)))
     if matches:
         return matches
-    normalized = _normalized_article(article)
+    normalized = key(article)
     if len(normalized) >= 3:
-        matches = tuple(item for item in records if any(_normalized_article(value) == normalized
-                                                         for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == normalized for value in articles(item)))
         if matches:
             return matches
     # JST «SYM-001T-P0.6(N)»: «(N)» — внутренняя пометка JST об изменении количества на катушке, контакт тот же
     # (в документации JST артикул без суффикса; 394К.10, 26.10.2026).
-    reel_free = _normalized_article(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
+    reel_free = key(re.sub(r"\(\s*n\s*\)\s*$", "", str(article or "").strip(), flags=re.IGNORECASE))
     if len(reel_free) >= 3 and reel_free != normalized:
-        matches = tuple(item for item in records if any(_normalized_article(value) == reel_free for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == reel_free for value in articles(item)))
         if matches:
             return matches
     words = str(article or "").strip().split()
-    without_manufacturer = _normalized_article(" ".join(words[1:])) if len(words) > 1 else ""
+    without_manufacturer = key(" ".join(words[1:])) if len(words) > 1 else ""
     if len(without_manufacturer) >= 3:
-        matches = tuple(item for item in records if any(_normalized_article(value) == without_manufacturer
-                                                        for value in articles(item)))
+        matches = tuple(item for item in records if any(key(value) == without_manufacturer for value in articles(item)))
         if matches:
             return matches
     # Complete the documented SYM reel alias for a JST-prefixed article only after every existing path misses.
     # https://www.jst.com/resources/faq/ — (N) on SYM-001T-P0.6 changes the reel quantity, not the contact.
     if words and words[0].casefold() == "jst" and re.search(r"\(\s*n\s*\)\s*$", article, re.IGNORECASE):
-        base = _normalized_article(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
-        if base == "sym001tp06":
-            return tuple(item for item in records if any(_normalized_article(value) == base for value in articles(item)))
+        base = key(re.sub(r"\(\s*n\s*\)\s*$", "", " ".join(words[1:]), flags=re.IGNORECASE))
+        if base == key("SYM-001T-P0.6"):
+            return tuple(item for item in records if any(key(value) == base for value in articles(item)))
     return ()
 
 
@@ -592,9 +608,11 @@ def resolve_terminal(
     records: Iterable[TerminalRecord],
     article: str,
     sections: Iterable[WireSection],
+    *,
+    any_sign: bool = False,
 ) -> TerminalResolution:
     records = tuple(records)
-    candidates = matching_terminal_records(records, article)
+    candidates = matching_terminal_records(records, article, any_sign=any_sign)
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:
@@ -1083,27 +1101,56 @@ def terminal_card_fields(fields: Mapping[str, str]) -> dict[str, str]:
     return card
 
 
-_FORCE_UNITS = re.compile(r"\s*(?<![^\W\d_])(kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*)\b\.?", re.IGNORECASE)
-_FORCE_NUMBER = re.compile(r"(?<![\w,.])(\d+(?:[.,]\d+)?)(?![\d,.])(?!\s*(?:[-–—]\s*\d+\s*)?awg)", re.IGNORECASE)
+_KGF_LBF = r"(?<![^\W\d_])(?:kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*(?:-сил\w*)?)\b"
+_JOINT = r"\s*[-–+/&xх×]\s*"  # «28–24», «22+20», «2 x 22», «2/0»
+_GAUGES, _MM2 = rf"\d{{1,2}}(?:{_JOINT}\d{{1,2}}){{0,3}}", r"[мm]{2}\s*[2²](?!\w)"  # an AWG is a whole number: «2,26 AWG» is «2», then «26 AWG»
+_SECTIONS = rf"\d+(?:[.,]\d+)?(?:{_JOINT}\d+(?:[.,]\d+)?){{0,3}}"
+_FORCE_NUMBER = r"\d{1,5}(?:[.,]\d\d?)?(?![.,]?\d)"  # «1,000 lbf» may be a thousand: not read
+# The only numbers read in a pull force cell written in kgf or lbf: a wire's size (with its unit, or bare right before the colon of its entry), a
+# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire. Not «5 кгс/см²», not «5 lb·in».
+_FORCE_CELL = re.compile(
+    rf"(?P<size>AWG\s*(?:{_GAUGES}(?=\s*:)|\d{{1,2}}(?![.,]?\d))"
+    rf"|(?:{_GAUGES}\s*AWG(?!\w)|{_SECTIONS}\s*{_MM2})(?:\s*\((?:\s*\d+(?:[.,]\d+)?\s*{_MM2}|\s*\d{{1,2}}\s*AWG)\s*\))?|^\s*{_SECTIONS}\s*(?=:))"
+    rf"|(?P<glued>AWG\s*\d+(?:[.,]\d+)*)"
+    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?"
+    rf"\s*(?:(?P<unit>{_KGF_LBF})\.?+(?!\s*(?:[/·⋅*-]\s*[^\W\d_]|(?:in|ft|[cсmм]?[mм])\b))|[НN]\b)"
+    rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d+(?:[.,]\d+)*|{_KGF_LBF})", re.IGNORECASE)
+
+
+class PullForceUnread(ValueError):
+    """A pull force cell in kgf or lbf that cannot be brought to newtons without a guess; the text of the error — what is in the way («2»)."""
 
 
 def pull_force_newtons(value: object) -> str:
-    """A pull force in N (protocol v5.2): a profile written in kgf is ×9.8, in lbf ×4.448, rounded to 0,1 N with a
-    decimal comma; the unit is dropped. AWG labels are not numbers of force; a text without such units is untouched."""
-    text = str(value or "")
+    """A pull force in N (protocol v5.2): the number at «кгс» / kgf ×9.8, at lbf ×4.448, with the other end of its range or its tolerance, rounded to
+    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without these units is untouched. `PullForceUnread` — an entry
+    (a line, or up to «;») has a number `_FORCE_CELL` does not know, a second size, or a size without its force («28 AWG: 2; 26 AWG: 3 кгс», «28 AWG: 2,26 AWG: 3 кгс»,
+    «5 кгс за 10 с»): what is in kgf there the text does not say."""
+    text = str(value or "").strip()
+    if not re.search(_KGF_LBF, text, re.IGNORECASE):
+        return text
+
+    def newtons(number: Decimal, unit: str) -> str:
+        factor = Decimal("9.8") if unit.casefold().startswith(("kg", "кг")) else Decimal("4.448")
+        return format((number * factor).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP).normalize(), "f").replace(".", ",")
     parts = re.split(r"(\n|;)", text)
-    for number, part in enumerate(parts):
-        unit = _FORCE_UNITS.search(part)
-        if not unit:
-            continue
-        factor = Decimal("9.8") if unit.group(1).casefold().startswith(("kg", "кг")) else Decimal("4.448")
-
-        def newtons(match: re.Match[str]) -> str:
-            force = (Decimal(match.group(1).replace(",", ".")) * factor).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-            return format(force.normalize(), "f").replace(".", ",")
-
-        parts[number] = _FORCE_NUMBER.sub(newtons, _FORCE_UNITS.sub("", part))
-    return "".join(parts).strip()
+    for at, part in enumerate(parts):
+        written, end, size, forced = "", 0, "", False  # `size` — of this entry, `forced` — it has its force
+        for found in _FORCE_CELL.finditer(part):
+            # A size is the first number of its entry, before the colon: in «22 AWG: 5-20 AWG: 7 кгс» 5 is a force without its unit.
+            if found["glued"] or found["unread"] or found["size"] and (size or forced or ":" in part[:found.start()]):
+                raise PullForceUnread(found[0].strip())
+            size, forced = size or (found["size"] or "").strip(), forced or bool(found["low"])
+            if unit := found["unit"]:
+                low, high = (Decimal((found[name] or "0").replace(",", ".")) for name in ("low", "high"))
+                if found["high"] and not (high < low if "±" in found["to"] else low < high <= 5 * low):  # «22-5 кгс», «0,5-5 кгс»: a size and its force
+                    raise PullForceUnread(f"{found['low']}{found['to']}{found['high']}")
+                written += part[end:found.start()] + newtons(low, unit) + (found["to"] + newtons(high, unit) if found["high"] else "")
+                end = found.end()
+        if size and not forced and not re.search(r"[-–—]\s*$", part):  # «28 AWG: —» has none
+            raise PullForceUnread(size)
+        parts[at] = written + part[end:]
+    return "".join(parts)
 
 
 # БД.ОП fields the sheet never had: kept under their schema keys, edited in the operations table and the .xlsx roundtrip.

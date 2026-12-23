@@ -21,11 +21,18 @@
   останавливает замеры ВАЦ; кто, когда и почему так решил. Сама проверка остаётся в журнале без изменений. На проверку —
   одна строка (первичный ключ). Пройденную проверку, проверку другого ВАЦ и другого вида не пускает составной ключ: вид и
   «не пройдена» — столбцы под CHECK. Кому можно аннулировать (суперадминистратору), спрашивает команда, а не база.
-- Все четыре таблицы — записи, их не переписывают (триггеры, как в 0218 и 0220). Строки истории не меняются и не удаляются.
-  Назначение и кривую можно только закрыть, один раз; закрытую строку не меняют и не открывают снова. Применение
-  меняется только вместе со следующей версией — вернуться к прежней нельзя, — и строка истории не появляется раньше этой
-  смены. Пересборка этих таблиц в SQLite (batch_alter_table) триггеры теряет: их нужно создать заново, а
-  `vna_control_uses_insert` перед пересборкой назначений — снять (он их читает).
+- Журнал проверок `production_vna_checks` и эти четыре таблицы — записи, база не даёт их переписать: функция отказа и
+  правило — из 0273. Строка журнала пишется один раз, вместе с вердиктом, и больше не меняется: повтор меры — новая строка,
+  аннулирование — строка своей таблицы. История применения и аннулирования не меняются. Назначение и кривую можно только
+  закрыть, один раз; закрытую строку не меняют и не открывают снова. Применение меняется только вместе со следующей
+  версией — вернуться к прежней нельзя, — и строка истории не появляется раньше этой смены. Не удаляется ничего из этого.
+- Подключения проверок в `production_vna_bench_items` (и нагрузки прежней калибровки) тоже не удаляются: по ним записаны
+  вердикт и событие о брошенной проверке. Замеры СИ и КБ в той же таблице запрет не держит; меняются все, как прежде.
+- В PostgreSQL рядом с каждым запретом удаления — запрет TRUNCATE на всю команду: он срабатывает и на пустой таблице, и
+  когда до неё доходит CASCADE от родителя. Каскадных ключей к этим таблицам нет. Триггеров в PostgreSQL 18 (17 отказов и
+  «история не раньше смены»), в SQLite 12. Тексты — только здесь, их же ставит на схемы из моделей
+  `tests/evidence_guards.py`. Пересборка таблицы в SQLite (batch_alter_table) её триггеры теряет: такая миграция создаёт их
+  заново, а перед пересборкой назначений снимает `production_vna_control_uses_not_ahead` (он их читает).
 - `production_vna_sessions` — UNIQUE (id, instrument_id): цель ключа «сеанс этого же ВАЦ». Столбцы сеансов прежние.
 - `production_vna_checks.reference_id` — кривая, с которой сравнивали: у еженедельной проверки всегда, у остальных
   никогда; кривая — этого же ВАЦ. Что в новой строке названа действующая кривая, базе не выразить: строка остаётся в
@@ -41,6 +48,10 @@ ON`, как здесь. Столбец `production_instrument_files.is_reference
 DESTRUCTIVE = False. Откат отказывает, пока есть назначения, кривые, аннулированные проверки или замеры контрольного
 перехода, которых прежние правила не допускают: это записи о точности измерений (СТО п. 15.4).
 """
+
+from __future__ import annotations
+
+from collections.abc import Iterator
 
 from alembic import op
 import sqlalchemy as sa
@@ -109,13 +120,20 @@ TAKEN = ("id", "standard_id", "vna_id", "adapter_id", "file_id", "file_sha256", 
          "port2_connector", "port2_card_id", "session_id", "calibration_check_id", "calibration_check_kind", "kit_check_id",
          "kit_check_kind", "checks_passed", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db", "reason", "taken_at",
          "taken_by", "taken_by_name")
-REFUSE, AHEAD = "vna_control_refuse", "vna_control_use_ahead"
-USE_KEPT = "История применения контрольного перехода не меняется (0274)"
+REFUSE, AHEAD = "evidence_row_refuse", "vna_control_use_ahead"   # the first one is 0273's: its argument is what the refusal says
 USE_AHEAD = "Запись о применении контрольного перехода появляется только вместе с его сменой (0274)"
-STANDARD_KEPT = ("Назначение контрольного перехода не переписывают: его только закрывают, а применение меняют следующей "
-                 "версией (0274)")
-CURVE_KEPT = "Эталонную кривую не переписывают и не удаляют — её заменяют новой (0274)"
-ANNULMENT_KEPT = "Запись об аннулированной проверке ВАЦ не меняется и не удаляется (0274)"
+# The words of a refused UPDATE and, when it says something else, of a refused DELETE or TRUNCATE.
+KEPT = {
+    JOURNAL: ("Журнал проверок ВАЦ только дополняется: запись не меняется и не удаляется (0274)",),
+    USES: ("История применения контрольного перехода не меняется и не удаляется (0274)",),
+    STANDARDS: ("Назначение контрольного перехода не переписывают: его только закрывают, а применение меняют следующей "
+                "версией (0274)", "Назначение контрольного перехода не удаляется: его закрывают (0274)"),
+    CURVES: ("Эталонную кривую не переписывают и не удаляют — её заменяют новой (0274)",),
+    ANNULMENTS: ("Запись об аннулированной проверке ВАЦ не меняется и не удаляется (0274)",),
+}
+# What was connected in a check; the other rows of the table are measurements of instruments and assemblies.
+OF_A_CHECK = "OLD.kind IN ('load','flex','control_standard','kit_standards')"
+CONNECTION_STAYS = "Подключение проверки ВАЦ не удаляется: по нему записаны вердикт и событие о брошенной проверке (0274)"
 # The rules of 0205 / 0223, word for word: the downgrade puts back exactly what they made.
 OLD_ITEM_CHECKS = {
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
@@ -127,8 +145,12 @@ NEW_ITEM_CHECKS = {
 }
 
 
+def _dialect() -> str:
+    return op.get_bind().dialect.name
+
+
 def _postgresql() -> bool:
-    return op.get_bind().dialect.name == "postgresql"
+    return _dialect() == "postgresql"
 
 
 def _key(name: str, table: str, *, nullable: bool = False, **options) -> sa.Column:
@@ -151,34 +173,71 @@ def _item_checks(rules: dict[str, str]) -> None:
             batch.create_check_constraint(name, rule)
 
 
-def _guard(table: str, event: str, message: str, *conditions: str) -> None:
-    """Refuse the statement on a row when one of the conditions holds; without conditions — always."""
-    head = f"CREATE TRIGGER {table.removeprefix('production_')}_{event.lower()} BEFORE {event} ON {table}"
-    when = f" WHEN ({' OR '.join(conditions)})" if conditions else ""
-    op.execute(f"{head} FOR EACH ROW{when} EXECUTE FUNCTION {REFUSE}('{message}')" if _postgresql() else
-               f"{head}{when} BEGIN SELECT RAISE(ABORT, '{message}'); END")
+def _rewritten(dialect: str, table: str) -> str | None:
+    """When an UPDATE of the row is refused; None — always. An appointment and a curve take one change, their closing, and an
+    appointment moves to the next version of its use."""
+    if table not in (STANDARDS, CURVES):
+        return None
+    differs = "IS DISTINCT FROM" if dialect == "postgresql" else "IS NOT"
+    said, moves = (TAKEN, ()) if table == CURVES else (APPOINTED, (
+        "NEW.version NOT IN (OLD.version, OLD.version + 1)", "(NEW.version = OLD.version AND NEW.stand_use <> OLD.stand_use)"))
+    return " OR ".join(("OLD.in_force IS NULL", *(f"NEW.{name} {differs} OLD.{name}" for name in said), *moves))
 
 
-def _keep_the_records() -> None:
-    differs = "IS DISTINCT FROM" if _postgresql() else "IS NOT"
-    closed, ahead = "OLD.in_force IS NULL", f"NEW.version > (SELECT version FROM {STANDARDS} WHERE id = NEW.standard_id)"
-    if _postgresql():
-        op.execute(f"CREATE FUNCTION {REFUSE}() RETURNS trigger LANGUAGE plpgsql AS $$ "
-                   "BEGIN RAISE EXCEPTION USING MESSAGE = TG_ARGV[0]; END; $$")
-        op.execute(f"CREATE FUNCTION {AHEAD}() RETURNS trigger LANGUAGE plpgsql AS $$ "   # no subquery in WHEN there
-                   f"BEGIN IF {ahead} THEN RAISE EXCEPTION '{USE_AHEAD}'; END IF; RETURN NEW; END; $$")
-        op.execute(f"CREATE TRIGGER vna_control_uses_insert BEFORE INSERT ON {USES} FOR EACH ROW EXECUTE FUNCTION {AHEAD}()")
-    else:
-        _guard(USES, "INSERT", USE_AHEAD, ahead)
-    _guard(USES, "UPDATE", USE_KEPT)
-    _guard(USES, "DELETE", USE_KEPT)
-    _guard(STANDARDS, "UPDATE", STANDARD_KEPT, closed, *(f"NEW.{name} {differs} OLD.{name}" for name in APPOINTED),
-           "NEW.version NOT IN (OLD.version, OLD.version + 1)",
-           "(NEW.version = OLD.version AND NEW.stand_use <> OLD.stand_use)")
-    _guard(CURVES, "UPDATE", CURVE_KEPT, closed, *(f"NEW.{name} {differs} OLD.{name}" for name in TAKEN))
-    _guard(CURVES, "DELETE", CURVE_KEPT)
-    _guard(ANNULMENTS, "UPDATE", ANNULMENT_KEPT)
-    _guard(ANNULMENTS, "DELETE", ANNULMENT_KEPT)
+def _row_guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
+    """(table, event, when it is refused — None: always, the words)."""
+    for table, words in KEPT.items():
+        yield table, "UPDATE", _rewritten(dialect, table), words[0]
+        yield table, "DELETE", None, words[-1]
+    yield ITEMS, "DELETE", OF_A_CHECK, CONNECTION_STAYS
+
+
+def _guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
+    """The refusals row by row and, in PostgreSQL, one to TRUNCATE beside every one to DELETE: it shows no rows to ask about."""
+    for table, event, condition, message in _row_guards(dialect):
+        yield table, event, condition, message
+        if event == "DELETE" and dialect == "postgresql":
+            yield table, "TRUNCATE", None, message
+
+
+def _name(table: str, event: str) -> str:
+    return f"{table}_no_{event.lower()}"
+
+
+def _text(dialect: str, table: str, event: str, condition: str | None, message: str) -> str:
+    head = f"CREATE TRIGGER {_name(table, event)} BEFORE {event} ON {table}"
+    when = f" WHEN ({condition})" if condition else ""
+    if dialect == "postgresql":
+        level = "STATEMENT" if event == "TRUNCATE" else "ROW"
+        return f"{head} FOR EACH {level}{when} EXECUTE FUNCTION {REFUSE}('{message}')"
+    return f"{head}{when} BEGIN SELECT RAISE(ABORT, '{message}'); END"
+
+
+NOT_AHEAD = f"{USES}_not_ahead"
+
+
+def _not_ahead(dialect: str) -> list[str]:
+    """The history of the use never runs ahead of the use itself."""
+    ahead = f"NEW.version > (SELECT version FROM {STANDARDS} WHERE id = NEW.standard_id)"
+    head = f"CREATE TRIGGER {NOT_AHEAD} BEFORE INSERT ON {USES}"
+    if dialect == "postgresql":   # no subquery in WHEN there: the function asks
+        return [f"CREATE OR REPLACE FUNCTION {AHEAD}() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                f"BEGIN IF {ahead} THEN RAISE EXCEPTION '{USE_AHEAD}'; END IF; RETURN NEW; END; $$",
+                f"{head} FOR EACH ROW EXECUTE FUNCTION {AHEAD}()"]
+    return [f"{head} WHEN ({ahead}) BEGIN SELECT RAISE(ABORT, '{USE_AHEAD}'); END"]
+
+
+def statements(dialect: str, table: str | None = None) -> list[str]:
+    """The texts of the guards for this database: of every table or of one. PostgreSQL has the function of 0273 already."""
+    return [*(_text(dialect, *guard) for guard in _guards(dialect) if table in (None, guard[0])),
+            *(_not_ahead(dialect) if table in (None, USES) else [])]
+
+
+def removals(dialect: str, table: str | None = None) -> list[str]:
+    """The texts that take the same guards away; the functions stay."""
+    names = [(guarded, _name(guarded, event)) for guarded, event, *_ in _guards(dialect)] + [(USES, NOT_AHEAD)]
+    return [f"DROP TRIGGER IF EXISTS {name}" + (f" ON {guarded}" if dialect == "postgresql" else "")
+            for guarded, name in names if table in (None, guarded)]
 
 
 def upgrade() -> None:
@@ -279,7 +338,6 @@ def upgrade() -> None:
     )
     for name, table, column, where in IN_FORCE:
         op.create_index(name, table, [column], unique=True, sqlite_where=sa.text(where), postgresql_where=sa.text(where))
-    _keep_the_records()
     if _postgresql():
         op.add_column(JOURNAL, sa.Column("reference_id", sa.Uuid(), nullable=True))
         op.create_foreign_key(REFERENCE_FK, JOURNAL, CURVES, ["reference_id", "instrument_id"], ["id", "vna_id"],
@@ -297,6 +355,8 @@ def upgrade() -> None:
         finally:
             op.execute(sa.text("PRAGMA ignore_check_constraints = OFF"))
     _item_checks(NEW_ITEM_CHECKS)
+    for statement in statements(_dialect()):   # last: a table rebuilt on SQLite would lose them
+        op.get_bind().exec_driver_sql(statement)
 
 
 def downgrade() -> None:
@@ -312,6 +372,8 @@ def downgrade() -> None:
         raise RuntimeError("0274 откат: есть записи о проверках ВАЦ ("
                            + ", ".join(f"{what} {count}" for what, count in kept.items())
                            + ") — это записи о точности измерений (СТО ФРАК-002-2026, п. 15.4), откат их потерял бы")
+    for statement in removals(_dialect()):   # the journal outlives the tables below; 0273 keeps its triggers and its function
+        bind.exec_driver_sql(statement)
     _item_checks(OLD_ITEM_CHECKS)
     op.drop_table(ANNULMENTS)
     with op.batch_alter_table(JOURNAL) as batch:
@@ -323,8 +385,8 @@ def downgrade() -> None:
         op.drop_constraint(USE_FK, STANDARDS, type_="foreignkey")
     op.drop_table(USES)
     op.drop_table(STANDARDS)
-    if _postgresql():   # the triggers went with their tables
-        op.execute(f"DROP FUNCTION {REFUSE}(), {AHEAD}()")
+    if _postgresql():
+        op.execute(f"DROP FUNCTION {AHEAD}()")
     op.drop_index(VNA_CARD, table_name=INSTRUMENTS)
     op.drop_index(JOURNAL_OWNER, table_name=JOURNAL)
     with op.batch_alter_table(SESSIONS) as batch:
