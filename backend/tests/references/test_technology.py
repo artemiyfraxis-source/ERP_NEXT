@@ -674,9 +674,11 @@ def test_a_cell_only_for_several_wires_gives_one_wire_nothing(cell, listed):
         assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("", "", False)
     # What is left without them are words alone («Одиночный провод:», and under it nothing): no value of one wire.
     assert _joint(replace(BOTH, crimp_height=f"{cell}\nОдиночный провод:"), "НВ4 0,5").found is False
-    # Beside a value for one wire: that value alone.
+    # Beside a value for one wire: that value alone, for a wire of unknown section too.
     both = replace(BOTH, crimp_height="", pull_force_min=f"60; {cell}", pull_force_max=f"{cell}; 75")
     assert _joint(both, "НВ4 0,5").pull_force == "60 - 75"
+    unknown = resolve_terminal((replace(both, crimp_height=f"0,85; {cell}"),), both.article, (WireSection(),))
+    assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("0,85", "60 - 75", True)
 
 
 @pytest.mark.parametrize("cell", [
@@ -686,6 +688,7 @@ def test_a_cell_only_for_several_wires_gives_one_wire_nothing(cell, listed):
     "24 AWG: 0,85 Сдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20", "2 провода: 22 AWG: 1,10, 20 AWG: 1,20\nОдиночный провод:\n24 AWG: 0,85",
     "24 AWG: 0,85\nСдвоенный провод\n(справочно)\n22 AWG: 1,10\n20 AWG: 1,20",
     "Одиночный провод:\n24 AWG: 0,85 Двойной обжим: 2 провода по 22 AWG: 1,10\n2 x 20 AWG: 1,20",
+    "Обжим: 2 провода 22 AWG: 1,10; 2 провода 20 AWG: 1,20; 24 AWG: 0,85",  # the words of an entry of its own head no list
 ])
 def test_words_on_a_line_of_their_own_are_said_of_the_entries_under_them(cell):
     for record in _as_written_and_as_saved(cell):
@@ -728,10 +731,17 @@ def test_an_entry_with_other_words_is_not_taken_for_a_joint(label):
         assert (row.crimp_height, row.found, row.reason) == ("", False, NO_ENTRY)
         assert _joint(record, "UL1007 26AWG", "UL1007 28AWG").crimp_height == "0,85"  # 0,21 мм²: the entry that says only a size
         assert _joint(record, "UL1007 22AWG").reason == NO_ENTRY  # one wire: by its AWG alone, as before
-    # The same in a row of that one section: its text is no value without a list.
-    one = replace(BOTH, awg_from="22", awg_to="22", mm2_from="", mm2_to="", crimp_height=f"{label}: 1,10")
-    assert _joint(one, "UL1007 26AWG", "UL1007 24AWG").reason == NO_ENTRY
-    assert _joint(one, "UL1007 22AWG").crimp_height == f"{label}: 1,10"  # one wire: the whole text, as before
+    # The same in a row of that one section: its text is no value without a list («AWG 22 (TXL)» — TE 1418884-1 of the mirror).
+    for text in (f"{label}: 1,10", "AWG 22 (TXL): 1,10"):
+        one = replace(BOTH, awg_from="22", awg_to="22", mm2_from="", mm2_to="", crimp_height=text)
+        assert _joint(one, "UL1007 26AWG", "UL1007 24AWG").reason == NO_ENTRY
+        assert _joint(one, "UL1007 22AWG").crimp_height == text  # one wire: the whole text, as before
+
+
+def test_a_height_and_a_width_are_no_number_of_wires():
+    record = replace(BOTH, crimp_height="24 AWG: 0,85 x 2; 22 AWG: 2 x 1,8")
+    assert [_joint(record, name).crimp_height for name in ("UL1007 24AWG", "UL1007 22AWG")] == ["0,85 x 2", "2 x 1,8"]
+    assert _joint(record, "UL1007 26AWG", "UL1007 24AWG").crimp_height == "2 x 1,8"
 
 
 def test_a_joint_takes_the_nearest_of_two_sections_within_ten_percent():
@@ -755,6 +765,8 @@ def test_a_joint_takes_the_nearest_of_two_sections_within_ten_percent():
     # The same of the wires listed together, and of a force in a cell of its own.
     pairs = replace(PAIRS, crimp_height="0,22+0,22 мм²: 0,9; 0,25+0,25 мм²: 1,0", pull_force_min="0,25+0,25 мм²: 60; 0,22+0,22 мм²: 50")
     assert (_joint(pairs, "НВ4 0,24", "НВ4 0,24").crimp_height, _joint(pairs, "НВ4 0,24", "НВ4 0,24").pull_force) == ("1,0", "60")
+    # Two wires are as far as the farther of them: 0,24+0,5 is nearer to 0,25+0,52 (4 %) than to 0,22+0,5 (9 % by one wire).
+    assert _joint(replace(pairs, crimp_height="0,22+0,5 мм²: 0,9; 0,25+0,52 мм²: 1,0"), "НВ4 0,24", "НВ4 0,5").crimp_height == "1,0"
     # The nearest says «—»: there is no norm, and the neighbour's is not taken instead.
     dash = _joint(replace(fine, crimp_height="0,22 мм2: 0,93 - 0,99; 0,25 мм2: —"), "НВ4 0,12", "НВ4 0,12")
     assert (dash.crimp_height, dash.reason) == ("", NO_ENTRY)
