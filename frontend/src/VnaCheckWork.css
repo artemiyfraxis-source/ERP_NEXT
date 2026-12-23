@@ -13,7 +13,7 @@
 .vna-check-now { display: grid; gap: 8px; min-width: 0; padding: 12px 16px; border-left: 3px solid var(--primary); border-radius: 4px; background: var(--accent); font-size: 14px; line-height: 1.45; }
 .vna-check-now[data-tone="danger"] { border-left-color: var(--tone-danger); }
 .vna-bench .vna-check-now :is(h3, p) { margin: 0; overflow-wrap: anywhere; }
-.vna-bench .vna-check-now h3 { font-size: 22px; font-weight: 600; line-height: 1.25; }
+.vna-bench .vna-check-now h3 { font-size: 22px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
 .vna-check-now > [role="status"] { display: grid; gap: 4px; }
 .vna-check-now .error-banner { margin: 0; }
 .vna-check-now a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
