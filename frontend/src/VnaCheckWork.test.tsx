@@ -75,7 +75,7 @@ it("one bad connection puts the piece out, and only that connection is red: the 
 it("a piece out in the middle of the check is repeated with a reason, now or at the end; the key «Измерить» waits for the answer", () => {
   const repeat = vi.spyOn(vnaBenchApi, "repeatMeasure").mockResolvedValue({} as VnaBenchState);
   show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD }), can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1") }));
-  expect(screen.getByText("Вне допуска: КЗ розетка, 6650F27-DF, порт 1.")).toBeInTheDocument();
+  expect(screen.getByText(/^Вне допуска:/)).toHaveTextContent("Вне допуска: КЗ розетка, 6650F27-DF, порт 1.");
   expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "Повторить меру…" }));
   const form = screen.getByRole("form", { name: "Повтор меры" });

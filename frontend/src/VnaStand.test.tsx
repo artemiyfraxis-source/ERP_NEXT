@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { VnaStand } from "./VnaStand";
-import { RecentMeasures, checkNotice } from "./VnaConsole";
+import { RecentMeasures, VnaCheckNotice, checkNotice } from "./VnaConsole";
 import { VnaPlot, plotScale } from "./VnaPlot";
 import { buildStandChain } from "./vnaStandModel";
 import { vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
@@ -97,6 +97,19 @@ it("an overdue check says which, since when, the last one and whether it stops t
   const never = { ...due, status: "due" as const, due_at: null, last_at: null };
   expect(checkNotice(never)).toEqual({ head: "Еженедельная проверка ВАЦ ещё не выполнялась", rest: "замеры не остановлены", failed: false });
   expect(checkNotice({ ...never, annulled: true })).toEqual({ head: "Еженедельная проверка ВАЦ аннулирована", rest: "нужна новая, замеры не остановлены", failed: false });
+});
+
+it("next to a check that has stopped the measurements no other line says they are not stopped", () => {
+  const due = [{ kind: "weekly" as const, due_at: "2026-12-20T22:00:00+01:00", last_at: "2026-12-14T08:00:00+01:00", status: "overdue" as const },
+    { kind: "monthly" as const, due_at: null, last_at: "2026-12-22T08:00:00+01:00", status: "failed" as const }];
+  const { container, rerender } = render(<VnaCheckNotice state={{ due } as VnaBenchState} />);
+  const lines = () => [...container.querySelectorAll("p")].map((line) => line.textContent);
+  expect(lines()).toEqual(["Ежемесячная проверка ВАЦ не пройдена замеры остановлены, пока её не пройдут", "Еженедельная проверка ВАЦ просрочена с 20.12 последняя 14.12"]);
+  expect(container.querySelector(".vb-notice")).toHaveAttribute("data-tone", "danger");
+  rerender(<VnaCheckNotice state={{ due: [{ ...due[0], due_at: null, last_at: null, status: "due" }, due[1]] } as VnaBenchState} />);
+  expect(lines()[1]).toBe("Еженедельная проверка ВАЦ ещё не выполнялась");
+  rerender(<VnaCheckNotice state={{ due: [due[0]] } as VnaBenchState} />);
+  expect(lines()).toEqual(["Еженедельная проверка ВАЦ просрочена с 20.12 последняя 14.12, замеры не остановлены"]);
 });
 
 it("the chart has a scale with numbers, the norm, the tolerance and the worst point; earlier pieces are named", () => {

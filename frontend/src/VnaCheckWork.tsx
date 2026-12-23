@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { formatNumber } from "./format";
 import { REMEASURE_PRESETS, RemeasureReasonForm, type RemeasureWords } from "./RemeasureReason";
 import { refusalText, vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
@@ -13,6 +13,9 @@ const REPEAT_WORDS: RemeasureWords = { title: "Повтор меры", label: "�
 
 /** Доля допуска; у самого предела — с третьим знаком: 1,004 — уже вне его. */
 export const shareText = (value: number) => formatNumber(value, { digits: Math.abs(value - 1) < 0.01 && value !== 1 ? 3 : 2, minDigits: 2 });
+
+/** «КЗ розетка, 6650F27-DF, порт 1» переносится только после запятой: обозначение меры не рвётся по дефису. */
+const Whole = ({ text }: { text: string }) => <>{text.split(/(?<=[,;]) /).map((part, index) => <Fragment key={index}>{index > 0 && " "}<span className="nowrap">{part}</span></Fragment>)}</>;
 
 /** Куда ставить и что сделать руками перед этим подключением. */
 const whereTo = (phase: VnaBenchCheckPhase) => { const port = /_p([12])$/.exec(phase.key)?.[1]; return port ? `на порт ${port}` : "между портами 1 и 2"; };
@@ -74,7 +77,7 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
 
   const result = failed && <section className="vna-check-now" data-tone="danger" aria-label="Итог проверки">
     <h3>Проверка не пройдена</h3>
-    {out.length > 0 && <p>Вне допуска: <strong>{out.join("; ")}</strong>.</p>}
+    {out.length > 0 && <p>Вне допуска: <strong><Whole text={out.join("; ")} /></strong>.</p>}
     {due?.status === "failed" && <p>Замеры этим ВАЦ остановлены.</p>}
     {annulled ? <p>Результат аннулирован: замеры разрешены, но проверку нужно провести заново.</p> : repeat ? <p>Меру подключили неверно? Повторите её: три подключения{twice && " на каждом порту"} вместо всей проверки. Один раз за проверку.</p>
       : <p>{check.repeated ? "Меру уже повторяли." : out.length > 1 ? "Повторить можно только одну меру." : ""} Почистите разъёмы, проверьте кабели и проведите проверку заново.</p>}
@@ -98,9 +101,9 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
     {canEdit && !answering && <button type="button" className="primary vna-big" disabled={closed} onClick={() => void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version))}>
       {session.command || check.status === "running" ? "Выполняется…" : "Измерить"}</button>}
     {repeat ? <div className="vna-check-out">
-      <p><strong className="tone-danger">Вне допуска: {repeat.label}.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.</p>
+      <p><strong className="tone-danger">Вне допуска: <Whole text={repeat.label} />.</strong> Меру подключили неверно? Повторите её сейчас или в конце: три подключения{twice && " на каждом порту"}, один раз за проверку.</p>
       {repeatKey}
-    </div> : out.length > 1 ? <p className="vna-check-out"><strong className="tone-danger">Вне допуска: {out.join("; ")}.</strong> Повторить можно только одну меру — эта проверка уже не пройдёт.</p>
+    </div> : out.length > 1 ? <p className="vna-check-out"><strong className="tone-danger">Вне допуска: <Whole text={out.join("; ")} />.</strong> Повторить можно только одну меру — эта проверка уже не пройдёт.</p>
       : null}
   </section>;
 
