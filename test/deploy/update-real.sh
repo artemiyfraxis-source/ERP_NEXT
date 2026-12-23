@@ -9,6 +9,7 @@
 #   4. a version whose migration and check are green but whose API does not start; then its first fix, stopped before the
 #      switch, and its second one, which does not start either: `--restore` still brings back the version that worked — code,
 #      image, containers and database; the timer installs nothing again, the button does.
+#   5. the button puts in what is on main; 6. an old dump restored by hand: the timer leaves it alone, the button migrates it.
 # Needs root, Docker, ports 80 and 8443 and the image built by image-start.sh; the compose project is `erp`, as in
 # production — run by .github/workflows/image.yml, never on the shop's server.
 #   sudo bash test/deploy/update-real.sh
@@ -183,6 +184,24 @@ expect "стоит то, что на main" code_is "$(git -C "$main" rev-parse -
 expect "HOLD снят" [ ! -e "$home/status/update-hold" ]
 expect "плашки нет" [ ! -e "$home/status/update-status.json" ]
 expect "просьба выполнена" [ ! -e "$home/update-now" ]
+
+step "6. старая копия восстановлена руками: код её не понимает"
+older=$(find "$home/backups/pre-update" -name '*-final.dump' | sort | head -1)
+code=0; bash "$home/app/deploy/restore.sh" "$older" > "$home/update.log" 2>&1 || code=$?
+expect "код 3" [ "$code" = 3 ]
+expect "в базе прежняя ревизия" [ "$(sql 'SELECT version_num FROM alembic_version')" = "$base" ]
+expect "HOLD стоит" held
+expect "отметка есть" grep -q '"state": "by-hand"' "$home/status/update-switch"
+expect "копию не заберёт ротация" grep -qxF "pre-update/$(basename "$older")" "$home/backups/.protected"
+code=0; ERP_GIT_REPO="$main" bash "$home/app/deploy/auto-update.sh" || code=$?
+expect "запуск по расписанию ничего не поставил" [ "$(sql 'SELECT version_num FROM alembic_version')" = "$base" ]
+expect "и сказал, чего ждёт" grep -q 'база восстановлена из копии вручную (ревизия' "$home/status/update-status.json"
+touch "$home/update-now"
+ERP_GIT_REPO="$main" bash "$home/app/deploy/auto-update.sh" --asked || { tail -40 "$home/status/update-last.log" >&2; exit 1; }
+expect "кнопка обновила базу по протоколу" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9998_update_test ]
+expect "сайт отвечает" site 200
+expect "строки копии на месте" [ "$(sql 'SELECT count(*) FROM zz_update_test')" = 5 ]
+expect "HOLD снят" [ ! -e "$home/status/update-hold" ]
 
 step "разовая команда рядом с работающим API"
 api=$(erp ps -q api)

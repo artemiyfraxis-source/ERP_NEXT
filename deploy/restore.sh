@@ -2,7 +2,10 @@
 # Restore the database from a dump — into a NEW database first; production switches over only after the checks:
 #   deploy/restore.sh /opt/erp/backups/daily/erp_2026-10-10_030001.dump
 #   deploy/restore.sh /opt/erp/backups/pre-update/erp_2026-10-06_020013-final.dump   # state right before a migration
-#  1. flock status/update.lock: no update runs meanwhile; flock backups/.lock: no nightly/pre-update dump and no rotation runs meanwhile, a second restore waits
+#  0. typed by a person: flock status/update.lock (no update meanwhile), then serverstate.py `restore_by_hand` — HOLD on disk, this
+#     script again for the work, and what its end means: 0 or 1 → HOLD off again if this run has set it, 3 or cut off → HOLD stays
+#     and nothing is installed by the timer. Over an unfinished update it refuses, unless the 2nd word is --over-update;
+#  1. flock backups/.lock: no nightly/pre-update dump and no rotation runs meanwhile, a second restore waits
 #     (ERP_RESTORE_LOCK_WAIT, 900 s);
 #  2. the dump's .sha256 must match (a dump without one — taken before 10.10.2026 — is pinned by its hash now);
 #     pg_restore --list must read it; its alembic revision and row count per table are read from the dump itself;
@@ -21,7 +24,7 @@
 # 2 usage; 3 restored, api/worker stopped (revision ≠ code); 4 rollback of the switch failed — read the message.
 # Result: status/restore-result.json; files of the run: status/restore/<ts>/. deploy/README.md «Ручное восстановление».
 set -euo pipefail
-dump=${1:?usage: restore.sh <file.dump>}
+dump=${1:?usage: restore.sh <file.dump> [--over-update]}
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 export ERP_HOLD_OK=1   # a restore by hand is the owner's decision too (erp.sh)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,8 +39,6 @@ prev_db=erp_prev_$ts
 work=$ERP_HOME/status/restore/$ts
 result=$ERP_HOME/status/restore-result.json
 lock_wait=${ERP_RESTORE_LOCK_WAIT:-900}
-health_py=$(bash "$here/rehearse.sh" health-script)
-
 case "$dump" in
   "$backups/"*) ;;
   *) echo "копия должна лежать в $backups" >&2; exit 2 ;;
@@ -46,12 +47,15 @@ case "$dump" in *"/../"* | *"/./"*) echo "путь к копии без /../ и 
 if [ ! -f "$dump" ] || [ ! -s "$dump" ]; then echo "нет файла копии $dump" >&2; exit 2; fi
 rel=${dump#"$backups/"}
 
-# No update, 2-minute timer or recover.sh beside it. recover.sh --restore holds the lock itself and hands it over.
-mkdir -p "$status_dir"
-if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ] && ! take_update_lock "$lock_wait" "restore.sh"; then
-  echo "сервер занят дольше $((lock_wait / 60)) мин — ничего не сделано, повторить позже" >&2; exit 1
+if [ -z "${ERP_RESTORING:-}" ]; then
+  case "${2:-}" in '' | --over-update) ;; *) echo "usage: restore.sh <file.dump> [--over-update]" >&2; exit 2 ;; esac
+  mkdir -p "$status_dir"
+  find_python || exit 1
+  take_update_lock "$lock_wait" "restore.sh" || { echo "сервер занят дольше $((lock_wait / 60)) мин — ничего не сделано, повторить позже" >&2; exit 1; }
+  exec "$python" "$here/serverstate.py" restore-by-hand "$dump" ${2:+"$2"}
 fi
 
+health_py=$(bash "$here/rehearse.sh" health-script)
 step=start created=0 stopped=0 switched=0 finished=0 pinned="" dump_rev=""
 mkdir -p "$work"
 
@@ -77,9 +81,12 @@ drop_restore_db() {
     "DROP DATABASE IF EXISTS $restore_db" >/dev/null 2>&1 \
     && created=0 || echo "не удалена временная база $restore_db — удалить: ./erp.sh exec db dropdb -U erp $restore_db" >&2
 }
+start_again() {  # ERP_KEEP_STOPPED=1: the site was waiting for a decision, serverstate.py starts it or not
+  [ "${ERP_KEEP_STOPPED:-0}" = 1 ] || "$erp" start api worker || echo "api/worker не запустились: ./erp.sh up -d" >&2
+}
 undo() {  # before the switch: production as it was
   drop_restore_db
-  if [ "$stopped" = 1 ]; then "$erp" start api worker || echo "api/worker не запустились: ./erp.sh up -d" >&2; stopped=0; fi
+  if [ "$stopped" = 1 ]; then start_again; stopped=0; fi
 }
 fail() {  # message — production as before the restore
   finished=1
@@ -253,7 +260,8 @@ if [ -z "$head" ] || [ "$now_rev" != "$head" ]; then
   write_result false "база восстановлена на ревизии $now_rev, код на ревизии ${head:-?}: API и worker не запущены"
   echo "База восстановлена из $dump на ревизии ${now_rev:-?}, а код на ревизии ${head:-?}: API и worker НЕ запущены." >&2
   echo "Вернуть код той версии, что была при копии (push.ps1 -Ref <коммит из app.prev/REVISION>)," >&2
-  echo "или накатить миграции по протоколу (копия → репетиция → сверка): bash $ERP_HOME/app/deploy/update.sh" >&2
+  echo "или поставить main с миграциями по протоколу (копия → репетиция → сверка): кнопка «Обновить сервер»." >&2
+  echo "По расписанию до этого ничего не ставится." >&2
   echo "Прежняя база — $prev_db (вернуть её: deploy/README.md «Ручное восстановление»)." >&2
   exit 3
 fi
@@ -276,7 +284,7 @@ echo "восстановленная база не поднялась (/api/heal
 "$erp" stop api worker || true
 if rename_pair erp "$restore_db" "$prev_db" erp; then
   switched=0 finished=1
-  "$erp" start api worker || true
+  start_again
   write_result false "API не поднялся на восстановленной базе — вернул прежнюю; восстановленная оставлена как $restore_db"
   echo "ВОССТАНОВЛЕНИЕ ОТМЕНЕНО: API не ответил на восстановленной базе, работает прежняя. Восстановленная — $restore_db (./erp.sh exec db dropdb -U erp $restore_db)." >&2
   exit 1

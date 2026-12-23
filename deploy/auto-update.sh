@@ -21,7 +21,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 key=$ERP_HOME/config/github-deploy-key
 mkdir -p "$status_dir"; chmod 755 "$status_dir"
 [ -f "$key" ] || { echo "нет ключа $key — автообновление не настроено (install-auto-update.sh)"; exit 0; }
-find_python || exit 1
+if ! find_python; then
+  write_status update "на сервере нет Python 3.12 или новее — ничего не изменено" "на сервере: apt-get install -y python3"
+  exit 1
+fi
 
 # --asked: one run for every request. One that comes while a run is on gets a run of its own right after it.
 if [ "${1:-}" = --asked ]; then

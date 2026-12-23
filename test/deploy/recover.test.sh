@@ -114,11 +114,11 @@ check "the banner names both" banner "recover.sh --restore или recover.sh --a
 for command in "up -d" "up -d caddy" "start api worker" "restart" "up -d --force-recreate db api"; do
   : > "$home/docker.log"
   # shellcheck disable=SC2086 # words of a command
-  PATH="$stubs:$PATH" bash "$home/app/deploy/erp.sh" $command > "$home/out.log" 2>&1; rc=$?
+  PATH="$pybin:$stubs:$PATH" bash "$home/app/deploy/erp.sh" $command > "$home/out.log" 2>&1; rc=$?
   check "erp.sh $command is refused" [ "$rc" = 3 ]
   check "erp.sh $command: docker is not asked" [ ! -s "$home/docker.log" ]
 done
-PATH="$stubs:$PATH" bash "$home/app/deploy/erp.sh" up -d db > "$home/out.log" 2>&1; rc=$?
+PATH="$pybin:$stubs:$PATH" bash "$home/app/deploy/erp.sh" up -d db > "$home/out.log" 2>&1; rc=$?
 check "the database alone may be started" [ "$rc" = 0 ]
 version fix9999 "head 0089_y" newer
 check "another update is refused before its build" [ "$rc" = 1 ]
@@ -132,6 +132,47 @@ check "nothing waits any more, HOLD is off" [ -z "$(state)$(cat "$home/status/up
 check "the result says who decided" result "красную сверку принял владелец"
 recover --accept
 check "a second --accept has nothing to do: exit 1" [ "$rc" = 1 ]
+
+case_name="a site started around a red data check"
+setup around; red; echo up > "$home/stub/site"; recover
+check "it is on disk that people may have worked" grep -q '"answered": 1' "$home/status/update-switch"
+echo down > "$home/stub/site"; restores 0; recover --restore
+check "--restore says so, though the site is down by now" grep -q 'уже работала: всё, что записали за ' "$home/out.log"
+
+case_name="docker does not name an image"
+setup noinspect; export STUB_INSPECT_RC=1; version new5678 "$migration" new; unset STUB_INSPECT_RC
+check "refused" grep -q '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (switch): docker не называет образ работающей версии — ничего не начато' "$home/out.log"
+check "the code is the same" rev_is app old1234
+check "nothing was stopped" hasnt "stop api worker"
+check "no mark, no HOLD" [ ! -e "$home/status/update-hold" ]
+
+case_name="docker does not tag the new image"
+setup notag; export STUB_TAG_RC=1; version new5678 "head 0088_x" new; unset STUB_TAG_RC
+check "the update is red" [ "$rc" = 1 ]
+check "nothing says «установлена»" bash -c "! grep -q '\"ok\": true' '$home/status/update-result.json'"
+check "HOLD" held
+recover
+check "the version before it is back" rev_is app old1234
+check "with its image" image_is old
+check "no mark" [ -z "$(state)" ]
+
+case_name="the containers of the previous version go on"
+setup keeps; export STUB_UP_KEEPS=1; version new5678 "head 0088_x" new; unset STUB_UP_KEEPS
+check "the site answers, but nothing says «установлена»" bash -c "[ $rc = 1 ] && ! grep -q '\"ok\": true' '$home/status/update-result.json'"
+check "HOLD" held
+
+case_name="a mark nobody can read"
+for text in "" '{"state": "red", "rev' '{"state": "paused", "rev": "old1234"}'; do
+  setup "unreadable-${#text}"; echo down > "$home/stub/site"; printf '%s' "$text" > "$home/status/update-switch"; recover
+  check "«$text»: exit 2" [ "$rc" = 2 ]
+  check "«$text»: nothing is started" hasnt "up -d"
+  check "«$text»: HOLD" held
+  check "«$text»: the mark stays" [ "$(cat "$home/status/update-switch")" = "$text" ]
+  check "«$text»: the banner names the way out" banner "README.md «Отметка не читается», затем удалить status/update-switch"
+done
+setup norevision; red; rm "$home/app/REVISION"; recover
+check "app/REVISION is gone: the red check is not forgotten" [ "$(state)" = red ]
+check "nothing is started" hasnt "up -d"
 
 case_name="«вернуть копию»"
 setup back; red; restores 0; recover --restore

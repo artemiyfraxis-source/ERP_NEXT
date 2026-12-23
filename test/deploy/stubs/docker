@@ -6,24 +6,21 @@
 # alembic_version), STUB_HEALTH_RC. The production database revision lives in $STUB_STATE/db_rev.
 # The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
 # = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
-# recover.test.sh: STUB_KILL_AT (a pattern of the call after which update.sh, whose pid is in $STUB_STATE/pid, is killed);
-# $STUB_STATE/site = «down» from `stop api worker` until `up -d` (STUB_UP_FAILS — for good); image_<tag> = the image a tag
-# points at (STUB_BUILD_ID — what the next build makes). STUB_MIGRATION_WAITS: the migration container ends when this file is there.
+# recover.test.sh: $STUB_STATE/site = «down» from `stop api worker` until `up -d` (STUB_UP_FAILS — for good); image_<tag> = the image a tag
+# points at (STUB_BUILD_ID — what the next build makes). STUB_UP_KEEPS: `up -d` leaves the old containers. STUB_TAG_RC, STUB_INSPECT_RC: docker does not do that. STUB_MIGRATION_WAITS: the migration container ends when this file is there.
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
-die_here() {  # compose arguments — kill -9 of update.sh, after the call has done its work
-  # shellcheck disable=SC2053 # a pattern on purpose
-  if [ -n "${STUB_KILL_AT:-}" ] && [[ "$*" == $STUB_KILL_AT ]]; then kill -9 "$(cat "$STUB_STATE/pid")"; sleep 1; fi
-}
 case "${1:-}" in
   info) exit 0 ;;
   build) echo "${STUB_BUILD_ID:-new}" > "$STUB_STATE/image_candidate"; exit "${STUB_BUILD_RC:-0}" ;;
-  image) if [ "${2:-}" = rm ]; then for tag in "${@:3}"; do rm -f "$STUB_STATE/image_${tag#*:}"; done; exit 0; fi
+  image) [ -z "${STUB_INSPECT_RC:-}" ] || [ "${2:-}" = rm ] || exit "$STUB_INSPECT_RC"
+    if [ "${2:-}" = rm ]; then for tag in "${@:3}"; do rm -f "$STUB_STATE/image_${tag#*:}"; done; exit 0; fi
     if [ -e "$STUB_STATE/pruned" ] && [ "${5:-}" = "$(cat "$STUB_STATE/pruned")" ]; then exit 1; fi   # an image cleaned up
     case "${3:-}" in --format) case "$5" in erp-next:*) cat "$STUB_STATE/image_${5#*:}" 2>/dev/null; exit $? ;; *) echo "$5"; exit 0 ;; esac ;; *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
   inspect) cat "$STUB_STATE/image_of_api" 2>/dev/null; exit 0 ;;   # the image the API container was made from
   pull) exit "${STUB_PULL_RC:-0}" ;;
-  tag) case "$2" in erp-next:*) cp "$STUB_STATE/image_${2#*:}" "$STUB_STATE/image_${3#*:}" 2>/dev/null ;; *) echo "$2" > "$STUB_STATE/image_${3#*:}" ;; esac
+  tag) [ -z "${STUB_TAG_RC:-}" ] || exit "$STUB_TAG_RC"
+    case "$2" in erp-next:*) cp "$STUB_STATE/image_${2#*:}" "$STUB_STATE/image_${3#*:}" 2>/dev/null ;; *) echo "$2" > "$STUB_STATE/image_${3#*:}" ;; esac
     exit 0 ;;
   run) case "$*" in *" --entrypoint getconf "*) [ -z "${STUB_LIBC-2.41}" ] || echo "glibc ${STUB_LIBC-2.41}"; exit 0 ;; esac
     cat > /dev/null; printf '%s\n' "${STUB_PLAN:-}"; exit 0 ;;   # the plan helper: docker run -i <image> python -
@@ -65,11 +62,10 @@ if [ "$project" = erp-lan ]; then
   esac
   exit 0
 fi
-trap 'die_here "$*"' EXIT
 case "$*" in
   "stop api worker") [ ! -e "$STUB_STATE/site" ] || echo down > "$STUB_STATE/site" ;;
   "up -d")
-    cp "$STUB_STATE/image_latest" "$STUB_STATE/image_of_api" 2>/dev/null
+    [ -n "${STUB_UP_KEEPS:-}" ] || cp "$STUB_STATE/image_latest" "$STUB_STATE/image_of_api" 2>/dev/null
     if [ -e "$STUB_STATE/site" ]; then if [ -z "${STUB_UP_FAILS:-}" ]; then echo up; else echo down; fi > "$STUB_STATE/site"; fi ;;
   "ps -q api") echo c0ffee; exit 0 ;;
   "exec -T caddy cat "*) cat "$ERP_HOME/app.prev/deploy/Caddyfile"; exit 0 ;;   # what it was started with

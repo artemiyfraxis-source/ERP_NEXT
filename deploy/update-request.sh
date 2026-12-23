@@ -12,10 +12,11 @@ key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
 github_api=${ERP_GITHUB_API:-https://api.github.com}
-# Something an update has left unfinished is put in order within 2 minutes, not at the next scheduled run, and the banner says
+# What an update or a restore has left unfinished (serverstate.py `next`) is put in order within 2 minutes, not at the next scheduled run, and the banner says
 # what happened. Never beside a running update or the owner's command, and short: they wait for the same lock.
-if [ -e "$marker" ]; then
-  ERP_LOOK_SECONDS=10 ERP_START_SECONDS=120 bash "$(cd "$(dirname "$0")" && pwd)/recover.sh"
+here=$(cd "$(dirname "$0")" && pwd)
+if find_python && [ "$("$python" "$here/serverstate.py" next)" = recover ]; then
+  ERP_LOOK_SECONDS=10 ERP_START_SECONDS=120 bash "$here/recover.sh"
 fi
 # A request nobody has answered yet: its unit found the server busy, or was stopped by a power cut.
 if [ -f "$ERP_HOME/update-now" ]; then systemctl start --no-block erp-update-now.service; fi

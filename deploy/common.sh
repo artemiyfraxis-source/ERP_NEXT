@@ -1,8 +1,7 @@
 # shellcheck shell=bash disable=SC2034 # the paths are read by the scripts that source this
-# Sourced by update.sh, auto-update.sh, update-request.sh and recover.sh: the paths, the lock, the public files. Needs ERP_HOME.
+# Sourced by every script here that changes the server: the paths, the lock, the public files. Needs ERP_HOME.
 status_dir=$ERP_HOME/status
 prod=$ERP_HOME/app
-marker=$status_dir/update-switch   # something unfinished (serverstate.py)
 public_status=$status_dir/update-status.json
 approved_file=$status_dir/migration-approved   # the DESTRUCTIVE revision the owner has allowed (take_approval)
 
@@ -14,15 +13,14 @@ save() {  # file text
   sync "$(dirname "$1")" 2>/dev/null || true
 }
 
-# One change of the production at a time: update.sh, recover.sh and push.ps1 hold status/update.lock (fd 8).
+# One change of the production at a time: update.sh, recover.sh, restore.sh and push-apply.sh hold status/update.lock (fd 8).
 take_update_lock() {  # seconds-to-wait who-I-am → 1 when it stays busy
-  if command -v flock >/dev/null 2>&1; then
-    exec 8>>"$status_dir/update.lock"
-    if ! flock -n 8; then
-      [ "$1" -gt 0 ] || return 1
-      echo "сервер занят: $(cat "$status_dir/update.who" 2>/dev/null || echo "неизвестно чем") — жду до $(($1 / 60)) мин"
-      flock -w "$1" 8 || return 1
-    fi
+  command -v flock >/dev/null 2>&1 || { echo "нет flock (util-linux): без блокировки ничего не делаю" >&2; return 1; }
+  exec 8>>"$status_dir/update.lock"
+  if ! flock -n 8; then
+    [ "$1" -gt 0 ] || return 1
+    echo "сервер занят: $(cat "$status_dir/update.who" 2>/dev/null || echo "неизвестно чем") — жду до $(($1 / 60)) мин"
+    flock -w "$1" 8 || return 1
   fi
   echo "$2, PID $$, с $(date '+%H:%M:%S')" > "$status_dir/update.who"
 }

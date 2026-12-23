@@ -11,6 +11,9 @@ fi
 py=$(command -v "$py")   # by path: the stub below is called python3 itself
 pybin=$(cygpath -u "$work" 2>/dev/null || echo "$work")/pybin; mkdir -p "$pybin"
 printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$py" > "$pybin/python3"; chmod +x "$pybin/python3"
+if ! command -v flock >/dev/null 2>&1; then   # Git Bash: who waits for whom is locks.test.sh, in CI with the real one
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$pybin/flock"; chmod +x "$pybin/flock"
+fi
 export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
 # A Windows Python starts scripts only through a bash it can find itself.
 if command -v cygpath >/dev/null 2>&1; then ERP_BASH=$(cygpath -m "$(command -v bash).exe"); export ERP_BASH; fi

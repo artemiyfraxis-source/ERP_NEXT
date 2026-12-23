@@ -31,16 +31,20 @@ done
 [ -n "$py" ] || { echo "restore-drill.test.sh: no Python with alembic and psycopg" >&2; exit 1; }
 mkdir -p "$work/bin"
 printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$py" > "$work/bin/python"
-chmod +x "$work/bin/python"
+cp "$work/bin/python" "$work/bin/python3"   # serverstate.py
+chmod +x "$work/bin"/*
+export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+if command -v cygpath >/dev/null 2>&1; then ERP_BASH=$(cygpath -m "$(command -v bash).exe"); export ERP_BASH; fi
 if ! command -v flock >/dev/null 2>&1; then   # Git Bash on Windows; the lock is covered by backup.test.sh on CI
   printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/flock"; chmod +x "$work/bin/flock"
 fi
 export PATH="$stubs:$work/bin:$PATH"
 export DRILL_BACKEND=$repo/backend DRILL_URL_BASE="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:${PGPORT:-5432}"
 export ERP_HOME=$work/home STUB_STATE=$work/home/stub STUB_LOG=$work/home/docker.log
-export ERP_HEALTH_TRIES=3 BACKUP_MIN_FREE_MB=0 BACKUP_LOCK_WAIT=5 ERP_RESTORE_LOCK_WAIT=5
+export ERP_HEALTH_TRIES=3 ERP_HEALTH_SECONDS=3 ERP_DB_SECONDS=3 BACKUP_MIN_FREE_MB=0 BACKUP_LOCK_WAIT=5 ERP_RESTORE_LOCK_WAIT=5
 mkdir -p "$ERP_HOME/app" "$ERP_HOME/config" "$ERP_HOME/status" "$ERP_HOME/backups" "$STUB_STATE"
 cp -R "$repo/deploy" "$ERP_HOME/app/deploy"
+echo code123 > "$ERP_HOME/app/REVISION"
 : > "$ERP_HOME/config/.env"; : > "$STUB_LOG"; echo running > "$STUB_STATE/api"
 
 q() { psql -X -q -v ON_ERROR_STOP=1 -tA -d "$@" | tr -d '\r'; }
@@ -156,6 +160,7 @@ check "revision $previous" [ "$(revision erp)" = "$previous" ]
 check "newer database kept at $head" [ "$(revision "$(prev_db)")" = "$head" ]
 check "no temporary database left" bash -c "! printf '%s' '$(databases)' | grep -q erp_restore_"
 check "api stopped" [ "$(cat "$STUB_STATE/api")" = stopped ]
+check "HOLD and the mark: no scheduled update over it" bash -c "[ -s '$ERP_HOME/status/update-hold' ] && grep -q by-hand '$ERP_HOME/status/update-switch'"
 check "source dump keeps its checksum" [ "$(hash_of "$dump_old")" = "$hash_old" ]
 (cd "$repo/backend" && ERP_DATABASE_URL="$DRILL_URL_BASE/erp" python -m app.db_integrity snapshot --out "$work/before.json" >/dev/null)
 alembic upgrade head >/dev/null 2>&1; up=$?

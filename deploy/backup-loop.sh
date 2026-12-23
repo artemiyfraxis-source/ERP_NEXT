@@ -86,11 +86,13 @@ write_status() {  # ok kind result code — keeps the last-success fields unless
   } > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_file"
 }
 
+# $root/.protected (serverstate.py `protect`): the dumps an unfinished update or HOLD names — the way back, whatever their age.
 keep_newest() {  # dir count [protected file]: delete all but the newest <count> dumps (and their .sha256)
   local f
   # shellcheck disable=SC2012  # names are our own erp_<stamp>.dump, no spaces or newlines
   ls -1t "$1"/*.dump 2>/dev/null | tail -n +$(($2 + 1)) | while IFS= read -r f; do
     if [ -n "${3:-}" ] && [ "$f" -ef "$3" ]; then continue; fi
+    if grep -qsxF -- "${f#"$root/"}" "$root/.protected"; then continue; fi
     rm -f -- "$f" "$f.sha256"
   done
 }

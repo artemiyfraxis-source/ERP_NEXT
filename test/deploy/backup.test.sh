@@ -178,6 +178,24 @@ check "status says it exists" grep -q 'уже есть' "$root/backup-status.jso
 run --pre-update 'bad/name'
 check "bad name refused" [ "$rc" = 2 ]
 
+case_name="the dumps an unfinished update names are not rotated away"
+setup protected
+mkdir -p "$root/pre-update" "$root/daily"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  for kind in pre-update daily; do
+    f=$root/$kind/erp_2026-01-$i.dump; echo old > "$f"; echo x > "$f.sha256"; touch -d "2026-01-$i" "$f"
+  done
+done
+printf 'pre-update/erp_2026-01-01.dump\ndaily/erp_2026-01-02.dump\n' > "$root/.protected"
+run --pre-update 2026-10-10_020000
+check "exit 0" [ "$rc" = 0 ]
+check "the way back stays" [ -e "$root/pre-update/erp_2026-01-01.dump" ]
+check "with its .sha256" [ -e "$root/pre-update/erp_2026-01-01.dump.sha256" ]
+check "the others go as before" [ "$(count pre-update)" = 11 ]
+run --now
+check "a daily one too" [ -e "$root/daily/erp_2026-01-02.dump" ]
+check "the other daily ones go" [ "$(count daily)" = 8 ]
+
 case_name="pre-restore rotation spares the dump being restored"
 setup prerestore
 mkdir -p "$root/pre-restore"

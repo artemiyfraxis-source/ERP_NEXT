@@ -9,18 +9,14 @@ set -euo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 cd "$(dirname "$0")"
 compose=(docker compose --env-file "$ERP_HOME/config/.env" -f docker-compose.yml)
-# A data check that is red after a migration waits for the owner: `up -d` of anything pulls the API up with it (Caddy depends
-# on it), and the check would be accepted by accident. The database alone may be started.
+# While something waits for the owner's decision nothing is started: serverstate.py `may_start` knows. ERP_HOLD_OK=1 — do not ask
+# (the scripts that have decided already; by hand — when python3 itself is broken).
 case "${1:-}" in up | start | restart | unpause)
-  if [ -z "${ERP_HOLD_OK:-}" ] && grep -qsE '"state": "(red|restoring)"' "$ERP_HOME/status/update-switch"; then
-    alone=0
-    for word in "${@:2}"; do case "$word" in -*) ;; db | backup) alone=1 ;; *) alone=0; break ;; esac; done
-    if [ "$alone" = 0 ]; then
-      echo "НЕ ЗАПУСКАЮ: сверка данных после миграции красная, решает владелец (status/update-last.log):" >&2
-      echo "  поднять новую версию — bash $PWD/recover.sh --accept" >&2
-      echo "  вернуть копию базы и прежнюю версию — bash $PWD/recover.sh --restore" >&2
-      exit 3
-    fi
+  if [ -z "${ERP_HOLD_OK:-}" ]; then
+    # shellcheck source=deploy/common.sh
+    . ./common.sh
+    find_python || exit 3
+    "$python" ./serverstate.py may-start "$@" >&2 || exit 3
   fi ;;
 esac
 case "${1:-}" in

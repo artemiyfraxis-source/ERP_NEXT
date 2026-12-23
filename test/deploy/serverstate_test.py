@@ -14,13 +14,19 @@ graph of states, transitions are RUN. After every step the invariants are assert
         when he said so (that restore.sh dumps the replaced database first is its own test, restore.test.sh);
     I4  code, image and database belong to one version, or there is a mark that says what to repeat;
     I5  an approval of a destructive migration is never used by the timer and never outlives a run that was asked for;
-    I6  rows lost by a migration are never accepted without --accept.
+    I6  rows lost by a migration are never accepted without --accept;
+    I7  success is recorded only when the database is at the migration of the version installed and its own image runs;
+    I8  whenever the API runs, its container was made from the image of the code in app/ (after a cut: two minutes later);
+    I9  a dump that the mark or HOLD names is there: no rotation takes it;
+    I10 after a restore by hand that did not end well HOLD stands until a person has resolved it.
 """
 
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
+import inspect
 import json
 import multiprocessing
 import os
@@ -32,9 +38,9 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
 import serverstate  # noqa: E402
-from serverstate import ACCEPT, BUTTON, KEEP_OLD, LATEST, RESTORE, Machine, Refused  # noqa: E402
+from serverstate import ACCEPT, BUTTON, BY_HAND, KEEP_OLD, LATEST, RESTORE, UNREADABLE, Machine, Refused, Server  # noqa: E402
 
-FOLDERS = ("app", "app.kept", "app.prev", "app.failed", "app.new")
+FOLDERS = ("app", "app.kept", "app.prev", "app.failed", "app.new", "app.push")
 FILES = ("update-switch", "update-hold", "auto-update.state")
 # A commit on main: does it bring a migration, does its API answer, does its data check turn red, is it DESTRUCTIVE.
 COMMITS = {
@@ -44,8 +50,10 @@ COMMITS = {
 }
 
 
-class PowerCut(Exception):
-    pass
+@functools.lru_cache(100_000)
+def loaded(text):
+    """For reading only."""
+    return json.loads(text)
 
 
 class Lab:
@@ -54,7 +62,7 @@ class Lab:
     def __init__(self):
         self.versions = {"a000000": (0, True)}  # revision → (the last migration it knows, does it answer)
         self.chain = [(False, False)]  # migrations: (loses rows, destructive)
-        self.main = "a000000"
+        self.main = self.pushed = "a000000"
         self.folders = dict.fromkeys(FOLDERS) | {"app": "a000000"}
         self.tags = {LATEST: "a000000"}  # an image is named by the version it was built from
         self.images = {"a000000"}
@@ -69,25 +77,43 @@ class Lab:
         # read from HOLD: while it is true HOLD must be there after every event (assert_step), and it begins as true where HOLD is.
         self.open = False
         # The run in progress.
-        self.cut_at = self.steps = 0
+        self.cuts = None  # the server as a power cut would leave it, one for every step
         self.log, self.github, self.stops, self.restore_fails, self.numbers = [], True, False, False, 0
+        self.tag_fails = self.inspect_fails = self.blind = False  # docker; app/REVISION
+        self.protected, self.by_hand = (), False
         self.room = None  # how many files can still be written; None — the disk is not full
 
     # -- the lab itself
     def step(self):
-        self.steps += 1
-        if self.steps == self.cut_at:
-            raise PowerCut
+        """Nothing the code does later can change what is on disk now: a power cut here leaves exactly this."""
+        if self.cuts is not None:
+            self.cuts.append(self.copy())
 
-    def clone(self):
+    def copy(self):
         other = copy.copy(self)
         for name in ("versions", "folders", "tags", "files"):
             setattr(other, name, dict(getattr(self, name)))
         other.chain, other.images, other.apps, other.db = list(self.chain), set(self.images), list(self.apps), list(self.db)
-        other.dumps = {path: list(dump) for path, dump in self.dumps.items()}
-        other.log, other.cut_at, other.steps = [], 0, 0
-        other.github, other.stops, other.restore_fails, other.room = True, False, False, None
+        other.dumps, other.log, other.cuts = {path: list(dump) for path, dump in self.dumps.items()}, list(self.log), None
         return other
+
+    def clone(self):  # before the next event
+        other = self.copy()
+        other.log, other.github, other.stops, other.restore_fails, other.room = [], True, False, False, None
+        other.tag_fails = other.inspect_fails = other.blind = other.by_hand = False
+        return other
+
+    def forget_main(self):
+        """While HOLD stands only the button looks at main, and «button: …» puts there whatever may be there. So a commit that is not
+        in place anywhere is forgotten: main is what is in app/."""
+        mark = loaded(self.files["update-switch"] or "{}")
+        inner = [mark.get(field) or {} for field in ("under", "by_hand", "hand")]
+        needed = {self.folders["app"], *(one.get(field) for one in (mark, *inner) for field in ("rev", "from", "old"))} - {None}
+        self.dumps = {path: dump for path, dump in self.dumps.items() if path in self.protected}  # nothing names the others
+        if self.files["update-hold"] is not None and self.main not in needed:
+            self.main = self.folders["app"]
+            top = max(self.db[0], *(self.versions[one][0] for one in needed), *(dump[0] for dump in self.dumps.values()), 0)
+            del self.chain[top + 1:]
 
     def serves(self):
         image, running = self.apps
@@ -98,11 +124,20 @@ class Lab:
         refers to is left out: a folder or an image that neither the mark nor app/ names is the same as none, containers that
         do not run are made anew before they start, the snapshot is read only for a mark «switching», a migration already applied
         is only a number, and the image of what main has is built before it is used. Attempts are counted for the timer, which HOLD stops before it looks at them."""
-        names, mark = {}, json.loads(self.files["update-switch"]) if self.files["update-switch"] else {}
+        names, mark = {}, loaded(self.files["update-switch"]) if self.files["update-switch"] else {}
+        if mark.get("state") == "paused":  # nobody can read it, so nothing but a person will ever move it
+            return hashlib.blake2b(repr(("unreadable", self.serves())).encode(), digest_size=12).digest()
         # What the update came from is read only until its data is checked; `head` is only for the result.
         mark = {field: value for field, value in mark.items() if field != "head"
-                and (mark["state"] == "switching" or field not in ("from", "from_db", "from_image", "prior"))}
-        needed = {self.folders["app"], *(mark.get(field) for field in ("rev", "from", "old"))} - {None}
+                and (mark["state"] == "switching" or field not in ("from", "from_db", "from_image", "by_hand", "prior"))}
+        mark["hold_after"] = bool(mark.get("hold_after"))
+        for field in ("under", "by_hand", "hand"):  # what is of use in them: the way back, and which question was open
+            if mark.get(field):
+                inner = mark.pop(field)
+                mark |= {f"{field}.{key}": inner.get(key) for key in ("over", "answered", "worked")} | {f"{field}.under": bool(inner.get("under"))}
+                for key in ("rev", "image", "old", "was", "dump", "old_image"):
+                    mark.setdefault(key, inner.get(key)) if field != "under" else mark.update({f"under.{key}": inner.get(key)})
+        needed = {self.folders["app"], *(mark.get(field) for field in ("rev", "from", "old", "under.old"))} - {None}
 
         def name(revision):
             return None if revision is None else names.setdefault(revision, len(names))
@@ -110,23 +145,25 @@ class Lab:
         seen = [name(self.folders["app"]), name(self.tags.get(LATEST)), name(self.apps[0]) if self.apps[1] else None, name(self.main)]
         for field in sorted(mark):
             value = mark[field]
-            seen.append((field, name(value) if value in self.versions else "dump" if field == "dump" and value else
-                         "m" if field in ("head", "was", "from_db") else value))
+            seen.append((field, name(value) if value in self.versions else "dump" if field.endswith("dump") and value else
+                         "m" if field in ("head", "was", "from_db", "under.was") and value else value))
         places = tuple(sorted({names[revision] for folder, revision in self.folders.items() if folder != "app" and revision in needed}))
-        dump = self.dumps.get(mark.get("dump"))
-        levels = {"db": self.db[0], **({"dump": dump[0]} if dump else {})}
-        levels |= {field: int(mark[field][1:]) for field in ("head", "was", "from_db") if mark.get(field)}
+        dump, under = self.dumps.get(mark.get("dump")), self.dumps.get(mark.get("under.dump"))
+        if mark.get("state") == "by-hand" and dump and (not mark["over"] or mark.get("under.old")):
+            dump = [0, False, False]  # nothing will ask for this one again
+        levels = {**({"dump": dump[0]} if dump else {}), **({"under.dump": under[0]} if under else {})}
+        levels |= {field: int(mark[field][1:]) for field in ("was", "from_db", "under.was") if mark.get(field)}
         levels |= {number: self.versions[revision][0] for revision, number in names.items()}
-        order = sorted(set(levels.values()))
+        ahead = sorted({level for level in levels.values() if level > self.db[0]})
         between = tuple((any(lost for lost, _ in self.chain[low + 1:high + 1]), any(destroys for _, destroys in self.chain[low + 1:high + 1]))
-                        for low, high in zip(order, order[1:]) if low >= self.db[0])
-        attempts = json.loads(self.files["auto-update.state"]) if self.files["auto-update.state"] else {}
+                        for low, high in zip([self.db[0], *ahead], ahead))
+        heights = tuple(sorted((str(field), ahead.index(level) + 1 if level > self.db[0] else -(level < self.db[0])) for field, level in levels.items()))
+        attempts = loaded(self.files["auto-update.state"]) if self.files["auto-update.state"] else {}
         tried = min(attempts.get("attempts", 0), 3) if attempts.get("revision") == self.main else 0
-        state = (tuple(seen), places, tuple(sorted((str(field), order.index(level)) for field, level in levels.items())), between,
+        state = (tuple(seen), places, heights, between,
                 tuple(self.versions[revision][1] for revision in names), tuple(revision in self.images for revision in names if revision != self.main or revision in needed),
-                self.tags.get(KEEP_OLD) == mark.get("old") if mark else None, self.db[1], tuple(dump[1:]) if dump else None,
-                self.snapshot if mark.get("state") == "switching" else None, self.files["update-hold"] is not None, tried if self.files["update-hold"] is None else None,
-                getattr(self, "accepted", False))
+                self.tags.get(KEEP_OLD) == mark.get("old") if mark else None, self.db[1], tuple(dump[1:]) if dump else None, tuple(under[1:]) if under else None,
+                self.snapshot if mark.get("state") == "switching" else None, self.files["update-hold"] is not None, tried if self.files["update-hold"] is None else None)
         return hashlib.blake2b(repr(state).encode(), digest_size=12).digest()
 
     # -- files
@@ -147,7 +184,7 @@ class Lab:
         self.files[name] = None
 
     def revision(self, folder):
-        return self.folders[folder]
+        return "?" if self.blind and folder == "app" else self.folders[folder]
 
     def exchange(self, one, two):
         self.step()
@@ -166,6 +203,14 @@ class Lab:
         self.step()
         self.folders[folder] = None
 
+    def knows_hold(self, folder):
+        return True  # a version without serverstate.py: test/deploy/push-apply.test.sh
+
+    def protect(self, dumps):
+        if tuple(dumps) != self.protected:
+            self.step()
+            self.protected = tuple(dumps)
+
     def dump_ok(self, path):
         return path in self.dumps
 
@@ -174,13 +219,20 @@ class Lab:
 
     # -- images
     def image_id(self, name):
+        if self.inspect_fails:
+            return None
         image = self.tags.get(name, name)
         return image if image in self.images else None
 
     def tag(self, image, name):
         self.step()
-        if self.image_id(image):
-            self.tags[name] = self.image_id(image)
+        image = self.tags.get(image, image)
+        if self.tag_fails or image not in self.images:
+            raise OSError("docker tag")
+        self.tags[name] = image
+
+    def image_head(self):
+        return f"m{self.versions[self.tags[LATEST]][0]}"
 
     def keep(self, image, name):
         if image:
@@ -207,6 +259,8 @@ class Lab:
         return True
 
     def running_image(self):
+        if self.inspect_fails:
+            raise OSError("docker inspect")
         return self.apps[0] if self.apps[1] else None
 
     def recreate_apps(self):
@@ -222,8 +276,8 @@ class Lab:
     def db_revision(self, wait=False):
         return f"m{self.db[0]}"
 
-    def answers(self, seconds):
-        return self.serves()
+    def answers(self, seconds, head=None):
+        return self.serves() and head in (None, self.db_revision())
 
     def wait_dumps(self):
         pass
@@ -257,17 +311,37 @@ class Lab:
         self.step()  # committed, and nobody has heard of it
         return 24 if part != "upgrade" and self.db[1] else 0
 
-    def restore(self, path):
+    def restore(self, path, stays_down=True):
+        """restore.sh: its steps and its exit codes."""
         assert path in self.dumps, "I3: restored from a dump that is not verified"
         assert "owner" in self.log, "I3: the database is replaced without the owner's command"
-        assert not self.dumps[path][2] or "sure" in self.log or "again" in self.log, "I3: work since the dump is lost without a word"
+        assert not self.dumps[path][2] or self.by_hand or "sure" in self.log or "again" in self.log, "I3: work since the dump is lost without a word"
         self.step()
-        if self.restore_fails:
+        if self.restore_fails == "early":
             return 1
-        self.db = self.dumps[path][:2]
+        self.apps[1] = False
         self.step()
-        self.apps[1] = True  # restore.sh starts them itself
+        if self.restore_fails == "late":
+            self.apps[1] = not stays_down
+            self.step()
+            return 1
+        before, self.db, was_open = self.db, self.dumps[path][:2], self.open
+        self.open = True
         self.step()
+        if self.db_revision() != self.image_head():
+            return 3
+        self.apps[1] = True  # `start`: the containers that are there
+        self.step()
+        if not self.serves():
+            self.apps[1] = False
+            self.step()
+            self.db = before
+            self.step()
+            self.apps[1] = not stays_down
+            self.step()
+            self.open = was_open
+            return 1
+        self.open = was_open
         return 0
 
     def after_update(self):
@@ -291,7 +365,11 @@ class Lab:
         self.step()
         self.banner = None
 
-    def result(self, *_):
+    def result(self, ok, step, text, mark, revision=None):
+        if ok:
+            head, image = (mark["head"], mark["image"]) if mark else (self.db_revision(), self.folders["app"])
+            assert self.serves() and self.db_revision() == head and self.apps[0] == image == self.folders["app"], \
+                f"I7: «{text}» with containers of {self.apps}, database {self.db}, code {self.folders['app']}"
         self.step()
 
     # -- a run of the automatic update
@@ -310,6 +388,8 @@ class Lab:
         return "" if self.github else "сервер не достучался до GitHub"
 
     def main_head(self):
+        if "timer" not in self.log:  # what was unfinished is in order by now, and a person is there
+            self.open = False
         return self.main
 
     def unpack(self, revision):
@@ -321,6 +401,9 @@ class Lab:
         self.folders["app.new"] = revision
 
     def update(self, revision, approval):
+        return self.update_sh(revision, approval)
+
+    def update_sh(self, revision, approval, pinned=False):
         """update.sh: build, dump, rehearse — then the switch by the same `Machine`."""
         machine = Machine(self)
         try:
@@ -331,12 +414,14 @@ class Lab:
         self.images.add(revision)
         self.tags[serverstate.CANDIDATE] = revision
         head = self.versions[revision][0]
+        if head < self.db[0]:
+            return False, "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (plan): база новее кода"
         if self.stops:
             return False, "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (rehearsal): копия"
         if any(destroys for _, destroys in self.chain[self.db[0] + 1:head + 1]) and not approval:
             return False, "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (approval): нужна отмашка"
         try:
-            installed, step, text = machine.install(revision, f"m{self.db[0]}", f"m{head}", head > self.db[0])
+            installed, step, text = machine.install(revision, f"m{self.db[0]}", f"m{head}", head > self.db[0], pinned=pinned)
         except Refused as refused:
             return False, str(refused)
         return installed, f"ОБНОВЛЕНИЕ ОСТАНОВЛЕНО ({step}): {text}"
@@ -371,16 +456,52 @@ def timer_then_button(lab):
     button(lab)
 
 
-def two_minutes(lab):
+def two_minutes(lab):  # update-request.sh, then recover.sh
     lab.log.append("timer")
     machine = Machine(lab)
-    site = machine.recover(look=0)
-    if site.text or not site.up:
-        machine.banner(site, "", quiet=True)
+    if machine.next_step() == "recover":
+        machine.tick(look=0)
+
+
+def push(lab):  # push.ps1 -Ref: push-apply.sh, then update.sh of that version
+    lab.log.append("owner")
+    machine = Machine(lab)
+    lab.folders["app.push"] = lab.pushed
+    machine.place("app.push")
+    installed, _ = lab.update_sh(lab.pushed, "", pinned=True)
+    assert not installed or lab.files["update-hold"] is not None, "I2: the night run would replace the version a person has chosen"
+
+
+def choose(lab, kind):  # a version that is not main's
+    main = lab.main
+    commit(lab, kind)
+    lab.pushed, lab.main = lab.main, main
+
+
+def by_hand(lab, older, *words):  # restore.sh <dump>: of this very database, or one migration older
+    lab.log += ["owner", "hand"]
+    path = next((word for word in words if word in lab.dumps), None) or f"hand{lab.numbers}"
+    lab.numbers += 1
+    lab.dumps.setdefault(path, [max(lab.db[0] - older, 0), lab.db[1] and not older, False])
+    lab.by_hand = True
+    machine = Machine(lab)
+    code, site = machine.restore_by_hand(path, over="over" in words)
+    assert code == 0 or lab.files["update-hold"] is not None or lab.serves(), "I10: a restore that did not end well has left no HOLD"
+    machine.after_command(site)
+
+
+def newer_state(lab):  # a version from the future has written the mark
+    lab.files["update-switch"] = json.dumps({"state": "paused", "rev": lab.folders["app"]})
+    lab.files["update-hold"] = lab.files["update-hold"] or ""
+
+
+def rotation(lab):  # backup-loop.sh `keep_newest` on many days in a row
+    for path in set(lab.dumps) - set(lab.protected):
+        del lab.dumps[path]
 
 
 def owner(lab, command, *words):
-    lab.log += ["owner", *words]
+    lab.log += ["owner", command, *words]
     machine = Machine(lab)
     mark = machine.mark()
     if mark and mark["state"] == "restoring":
@@ -390,8 +511,7 @@ def owner(lab, command, *words):
     except Refused as refused:
         assert command != "accept" or not mark or mark["state"] != "restoring" or RESTORE in str(refused), "I1: --accept over a half-done --restore does not say to repeat it"
         raise
-    if site.text or not site.up:
-        machine.banner(site, "")
+    machine.after_command(site)
 
 
 def events():
@@ -411,7 +531,23 @@ def events():
     table[ACCEPT] = (None, lambda lab: owner(lab, "accept"))
     table[RESTORE] = (None, lambda lab: owner(lab, "restore"))
     table[f"{RESTORE}, sure"] = (None, lambda lab: owner(lab, "restore", "sure"))
-    table[f"{RESTORE}, the dump does not restore"] = (lambda lab: setattr(lab, "restore_fails", True), lambda lab: owner(lab, "restore", "sure"))
+    for when in ("early", "late"):
+        table[f"{RESTORE}, the dump does not restore ({when})"] = (lambda lab, when=when: setattr(lab, "restore_fails", when), lambda lab: owner(lab, "restore", "sure"))
+        table[f"{BY_HAND} by hand does not restore ({when})"] = (lambda lab, when=when: setattr(lab, "restore_fails", when), lambda lab: by_hand(lab, 0, "over"))
+    for older, what in ((0, "a dump of this migration"), (1, "an older dump")):
+        table[f"{BY_HAND} by hand: {what}"] = (None, lambda lab, older=older: by_hand(lab, older))
+        table[f"{BY_HAND} by hand --over-update: {what}"] = (None, lambda lab, older=older: by_hand(lab, older, "over"))
+    for kind in ("good", "silent+migration"):
+        table[f"push: {kind}"] = (lambda lab, kind=kind: choose(lab, kind), push)
+    for flag, what in (("tag_fails", "docker tag fails"), ("inspect_fails", "docker inspect fails"), ("blind", "app/REVISION cannot be read")):
+        fails = lambda lab, flag=flag: setattr(lab, flag, True)
+        for name, run in (("timer", timer), ("button", button)):
+            table[f"{name}: {what}"] = (lambda lab, fails=fails: (commit(lab, "good"), fails(lab)), run)
+        table[f"2-minute timer: {what}"] = (fails, two_minutes)
+        table[f"{RESTORE}: {what}"] = (fails, lambda lab: owner(lab, "restore", "sure"))
+        table[f"{ACCEPT}: {what}"] = (fails, lambda lab: owner(lab, "accept"))
+    table["a state of a newer version"] = (None, newer_state)
+    table["dumps are rotated"] = (None, rotation)
     table[f"{RESTORE} and {ACCEPT} at once"] = (None, lambda lab: (attempt(lab, "restore", "sure"), attempt(lab, "accept")))
     for room, when in ((0, "the disk is full"), (1, "the disk is full after one file")):
         for name, run in (("timer", timer), ("button", button)):
@@ -436,26 +572,31 @@ def build_again(lab):
         lab.tags[KEEP_OLD] = mark["old"]
 
 
-def play(before, prepare, event, cut_at=0):
+def play(before, prepare, event, cuts=False):
+    """→ the server after the event, the same after a power cut at each of its steps, the refusal."""
     lab = before.clone()
     if prepare:
         prepare(lab)
-    lab.cut_at, refused, lab.open = cut_at, None, lab.files["update-hold"] is not None
+    lab.open, lab.cuts, refused = lab.files["update-hold"] is not None, [] if cuts else None, None
     try:
         event(lab)
     except Refused as error:
         refused = str(error)
-    except PowerCut:
-        lab.cut_at = 0  # Docker starts again what was running
-    except OSError:  # a full disk: serverstate.py main() says so and ends
-        refused = "disk"
-    steps, lab.cut_at, lab.steps = lab.steps, 0, 0
-    if cut_at:
-        lab.approval = False  # an hour later it is worth nothing
-    if lab.serves():  # people work
-        for dump in lab.dumps.values():
-            dump[2] = True
-    return lab, steps, refused
+    except OSError as error:  # a full disk, docker: serverstate.py main() says so and ends
+        refused = "broke"
+        Machine(lab).broke(error)
+    cut_off, lab.cuts = lab.cuts or [], None
+    for one in cut_off:  # Docker starts again what was running; an hour later an approval is worth nothing
+        one.approval = False
+    for one in (lab, *cut_off):
+        if one.db[1] and {"accept", "hand"} & set(one.log):
+            left = Machine(one).mark() or {}
+            if left.get("state") in (None, "started") or left["state"] == "by-hand" and not left["over"]:
+                one.db[1] = False  # the owner has looked: from here on these rows are not «lost»
+        if one.serves():  # people work
+            for dump in one.dumps.values():
+                dump[2] = True
+    return lab, cut_off, refused
 
 
 # ── Invariants ───────────────────────────────────────────────────────────────────────────────────
@@ -466,7 +607,7 @@ def assert_step(before, after, name, cut):
     assert not after.open or after.files["update-hold"] is not None, "I2: no HOLD after a switch that did not end in an answer"
     if timer_started and before.files["update-hold"] is not None:
         assert "install" not in after.log, "I2: the timer installs while HOLD stands"
-        known = {before.folders["app"], *(json.loads(before.files["update-switch"] or "{}").get(key) for key in ("rev", "from", "old"))}
+        known = {before.folders["app"], *(loaded(before.files["update-switch"] or "{}").get(key) for key in ("rev", "from", "old"))}
         assert after.folders["app"] in known, "I2: the timer has put a version in place that was not"
         assert before.files["update-switch"] or "migrate" not in after.log, "I2: the timer migrates while HOLD stands"
     if name.startswith("button") and not cut:
@@ -474,36 +615,53 @@ def assert_step(before, after, name, cut):
     if timer_started and before.main == after.main or timer_started and "approval" not in name:
         lost = [destroys for _, destroys in after.chain[before.db[0] + 1:after.db[0] + 1]]
         assert not any(lost) or before.files["update-switch"], "I5: the timer has run a destructive migration"
-    mark = json.loads(after.files["update-switch"] or "null")
+    mark = loaded(after.files["update-switch"] or "null")
     if mark is None:
         code, image = after.folders["app"], after.tags[LATEST]
         assert code == image and after.versions[code][0] == after.db[0], f"I4: no mark, but code {code}, image {image}, database {after.db}"
-    if after.db[1] and not before.db[1] or (after.db[1] and not getattr(after, "accepted", False)):
-        assert mark and mark["state"] in ("switching", "red", "restoring") or ACCEPT in name or getattr(before, "accepted", False), \
-            "I6: lost rows are accepted without --accept"
+        assert not after.apps[1] or after.apps[0] == code, f"I8: code {code}, but the API runs from {after.apps[0]}"
+    for file in ("update-switch", "update-hold"):
+        for path in Machine(after)._dumps(Machine(after)._json(file)):
+            assert path is None or path in after.dumps, f"I9: {file} names a dump that is gone"
+    if after.db[1]:
+        assert mark and mark["state"] in ("switching", "red", "restoring", "by-hand", "paused"), "I6: lost rows are accepted without --accept"
 
 
 def assert_way_out(state):
-    """I1, two minutes later: the site is up, or the banner names what brings it up, and it does."""
+    """I1, two minutes later: the site is up, or the banner names what brings it up, and it does — by itself or by the next words
+    of the banner (where it names two, the owner chooses: the second one after the first has not helped). I8 as well."""
     lab, _, _ = play(state, None, two_minutes)
-    if lab.serves():
-        return
-    assert lab.banner, "I1: the site is down and the banner is empty"
-    ways = []
-    if RESTORE in lab.banner:
-        ways.append(lambda: owner_way(lab, "restore", "sure"))
-    if ACCEPT in lab.banner:
-        ways.append(lambda: owner_way(lab, "accept"))
-    if BUTTON in lab.banner:
-        ways.append(lambda: play(lab, lambda now: commit(now, "good"), button)[0])
-    assert ways, f"I1: the site is down and the banner names nothing to do: {lab.banner}"
-    assert ways[0]().serves(), f"I1: the banner names a command that does not bring the site up: {lab.banner}"
+    named, tried = [], []
+    for _ in range(8):
+        mark = loaded(lab.files["update-switch"] or "null")
+        if mark and mark["state"] == "paused":
+            assert UNREADABLE in (lab.banner or ""), f"I1: nobody can read the mark, and the banner does not say what to do: {lab.banner}"
+            return
+        assert not lab.apps[1] or lab.apps[0] == lab.folders["app"], f"I8: code {lab.folders['app']}, but the API runs from {lab.apps[0]}"
+        if lab.serves():
+            return
+        assert lab.banner, "I1: the site is down and the banner is empty"
+        named.append(lab.banner)
+        ways = [way for way in (f"{BY_HAND} ", RESTORE, ACCEPT, BUTTON) if way in lab.banner]
+        way = min(ways, key=tried.count, default=None)
+        tried.append(way)
+        if way == f"{BY_HAND} ":
+            lab = owner_way(lab, lambda now: by_hand(now, 0, "over", (Machine(now).mark() or {})["dump"]))
+        elif way == RESTORE:
+            lab = owner_way(lab, lambda now: owner(now, "restore", "sure"))
+        elif way == ACCEPT:
+            lab = owner_way(lab, lambda now: owner(now, "accept"))
+        elif way == BUTTON:
+            lab = play(lab, lambda now: (commit(now, "good"), setattr(now, "approval", True)), button)[0]
+        else:
+            raise AssertionError(f"I1: the site is down and the banner names nothing to do: {lab.banner}")
+    raise AssertionError("I1: the commands the banner names do not bring the site up: " + " → ".join(named))
 
 
-def owner_way(lab, *words):
-    after, _, refused = play(lab, None, lambda now: owner(now, *words))
+def owner_way(lab, event):
+    after, _, refused = play(lab, None, event)
     if refused and "docker build" in refused:  # the image of the old version is gone: it says how to make it, then once more
-        after, _, refused = play(play(lab, None, build_again)[0], None, lambda now: owner(now, *words))
+        after, _, refused = play(play(lab, None, build_again)[0], None, event)
     assert not refused, f"I1: the command the banner names is refused: {refused}"
     return after
 
@@ -512,7 +670,7 @@ def owner_way(lab, *words):
 
 
 def named(lab):
-    mark = json.loads(lab.files["update-switch"] or "{}")
+    mark = loaded(lab.files["update-switch"] or "{}")
     state = mark.get("state", "clean") + (", answered" if mark.get("state") == "started" and mark.get("answered") else "")
     return state + (" + HOLD" if lab.files["update-hold"] is not None else "")
 
@@ -521,23 +679,21 @@ def every_event(before):
     """All events from one state, each of them whole and cut off at every step → its edges, the states they lead to, counts."""
     edges, reached, runs = Counter(), {}, Counter()
     for name, (prepare, event) in events().items():
-        cut, steps = 0, None
-        while steps is None or cut <= steps:
-            what = name + (f" [cut at {cut} of {steps}]" if cut else "")
-            try:
-                after, taken, _ = play(before, prepare, event, cut)
-                steps = taken if steps is None else steps
-                after.accepted = bool(after.db[1] and (getattr(before, "accepted", False) or ACCEPT in name))
+        cut, after = 0, before
+        try:
+            whole, cut_off, _ = play(before, prepare, event, cuts=True)
+            for cut, after in enumerate((whole, *cut_off)):
                 assert_step(before, after, name, cut)
+                after.forget_main()
                 key = after.key()
                 if key not in reached:
                     assert_way_out(after)
-            except AssertionError as error:
-                return f"{error}\n  event: {what}\n  banner: {after.banner}\n  files: {after.files}", reached, runs
-            runs["power cut" if cut else "whole"] += 1
-            edges[key] += 1
-            reached.setdefault(key, (after, what))
-            cut += 1
+                    reached[key] = (after, name + (f" [cut at {cut} of {len(cut_off)}]" if cut else ""))
+                runs["power cut" if cut else "whole"] += 1
+                edges[key] += 1
+        except (AssertionError, LookupError, TypeError) as error:
+            what = name + (f" [cut at {cut}]" if cut else "")
+            return f"{error!r}\n  event: {what}\n  banner: {after.banner}\n  files: {after.files}", reached, runs
     return edges, reached, runs
 
 
@@ -575,20 +731,31 @@ def walk(depth, workers, limit):
 LIMIT = int(os.environ.get("ERP_WALK_LIMIT", "60"))
 
 
+def same_as_server():
+    """The lab answers to the same calls as the real server: a method or a parameter only one of them has is a model that has drifted."""
+    for name, real in inspect.getmembers(Server, inspect.isfunction):
+        if not name.startswith("_") and name != "load":
+            ours = getattr(Lab, name, None)
+            assert ours, f"Server.{name} is not in the lab"
+            if name not in ("result",):
+                assert len(inspect.signature(ours).parameters) == len(inspect.signature(real).parameters), f"Server.{name} takes something else than the lab's"
+
+
 def main():
+    same_as_server()
     depth, began = int(sys.argv[1]) if len(sys.argv) > 1 else 5, time.monotonic()
     states, edges, runs, names, total, longest = walk(depth, min(os.cpu_count() or 2, 12), LIMIT)
     assert len(edges) == len(states) or LIMIT < 60, "the walk was cut off before every state was tried"
-    for wanted in ("clean", "clean + HOLD", "started + HOLD", "red + HOLD", "restoring + HOLD", "switching + HOLD"):
+    for wanted in ("clean", "clean + HOLD", "started + HOLD", "red + HOLD", "restoring + HOLD", "switching + HOLD", "by-hand + HOLD", "paused + HOLD"):
         assert names[wanted], f"state «{wanted}» was never met"
     if len(edges) < len(states):
         print(f"serverstate_test.py: only the {len(edges)} states nearest to a clean server, {runs['whole'] + runs['power cut']} transitions; "
-              f"{time.monotonic() - began:.0f} s; invariants I1–I6 hold there")
+              f"{time.monotonic() - began:.0f} s; invariants I1–I10 hold there")
         return
     print("states: " + ", ".join(f"{name} {count}" for name, count in sorted(names.items())))
     print(f"serverstate_test.py: {len(states)} states (the farthest is {longest} events away), {len(events())} events; "
           f"{runs['whole']} transitions run whole and {runs['power cut']} with a power cut; "
-          f"{total:,} sequences of up to {depth} events from every state; {time.monotonic() - began:.0f} s; invariants I1–I6 hold")
+          f"{total:,} sequences of up to {depth} events from every state; {time.monotonic() - began:.0f} s; invariants I1–I10 hold")
 
 
 if __name__ == "__main__":

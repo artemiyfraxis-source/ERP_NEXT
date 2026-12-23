@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Roll out a new code snapshot on the live server under the owner's rule
 #   бэкап → прогон на копии → сверка количеств строк → только потом прод.
-# auto-update.sh / push.ps1 unpack the new tree into $ERP_HOME/app.new and run this script from there.
+# auto-update.sh / push-apply.sh unpack the new tree into $ERP_HOME/app.new and run this script from there.
 #  1. free disk ≥ ERP_MIN_FREE_PCT (20%) for backups and Docker, else refuse;
 #  2. build the new image as erp-next:candidate (production keeps running erp-next:latest); fetch the images the new
 #     compose files name by digest and the server does not have yet — before anything is stopped;
@@ -38,12 +38,12 @@ rehearse="$new/deploy/rehearse.sh"
 started=${ERP_RUN_STARTED:-$(date +%s)}   # auto-update.sh: its own start, before it waited for anything
 step=start head="" db_rev="" approve="" finished=0
 mkdir -p "$status_dir"
-# Held to the end: recover.sh never touches a running update. auto-update.sh and push.ps1 take it before they unpack the new
+find_python || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): на сервере нет python3 3.12 или новее — apt-get install -y python3" >&2; exit 1; }
+# Held to the end: recover.sh never touches a running update. auto-update.sh and push-apply.sh take it before they unpack the new
 # code and hand it over open (ERP_UPDATE_LOCK_HELD=1).
 if [ -z "${ERP_UPDATE_LOCK_HELD:-}" ]; then
   take_update_lock 60 "обновление до $code_rev" || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): уже идёт другое обновление" >&2; exit 1; }
 fi
-find_python || { echo "ОБНОВЛЕНИЕ ОСТАНОВЛЕНО (start): на сервере нет python3 3.12 или новее — apt-get install -y python3" >&2; exit 1; }
 
 result_is() { write_result "$1" "$step" "$2" "$code_rev" "$head" "$db_rev" "$approve"; }   # ok(true|false) message
 fail() {  # message — this line of the log is the banner's reason (serverstate.py `update`)
@@ -227,5 +227,5 @@ export ERP_UPDATE_STAMP=$stamp
 moved=1; [ "$new" != "$prod" ] || moved=0
 # It writes the result and the last words itself, and from here on this script has nothing to add.
 finished=1
-"$python" "$new/deploy/serverstate.py" install "$code_rev" "$db_rev" "$head" "$migrate" "$moved" || exit 1
+"$python" "$new/deploy/serverstate.py" install "$code_rev" "$db_rev" "$head" "$migrate" "$moved" "${ERP_PINNED:-0}" || exit 1
 echo "OK: $code_rev"
