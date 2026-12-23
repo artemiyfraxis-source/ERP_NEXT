@@ -8,11 +8,13 @@ from sqlalchemy import (Boolean, CheckConstraint, DateTime, Float, ForeignKey, F
                         Uuid, false, func, select)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.shared.identity import Actor
 from app.shared.persistence import Base
 from . import vna_control_infrastructure as control   # owns the table `reference_id` points at
+from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .infrastructure import SqlAlchemyInstrumentRepository
-from .vna_checks import due_items, KIND_LABELS
+from .vna_checks import due_items, KIND_LABELS, PERIODIC
 from .vna_control_standard import kit_check_problem, REASON_MAX
 
 # Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
@@ -61,6 +63,9 @@ VALUE_FIELDS = ("confidence_passed", "confidence_tx_dev_db", "confidence_rx_dev_
                 "kit_ratio")
 NO_REFERENCE = "Еженедельная проверка не записана: у этого ВАЦ нет контрольного перехода с эталонной кривой"
 OLD_REFERENCE = "Еженедельная проверка не записана: эталонную кривую заменили, пока шла проверка, — повторите проверку"
+ANNULMENT_REASON_MIN = 10
+ONLY_THE_STOP = ("Аннулируют только проверку, которая останавливает замеры этого ВАЦ: последнюю непройденную еженедельную или "
+                 "ежемесячную")
 
 
 class VnaCheckRow(Base):
@@ -108,7 +113,7 @@ class VnaCheckRow(Base):
 
 class VnaCheckAnnulmentRow(Base):
     """A failed weekly or monthly check that no longer stops its VNA: who decided so, when and why. One row a check (the key), never
-    changed or deleted (0270: triggers). The table does not know who may decide — the command asks it (C4: a superadministrator)."""
+    changed or deleted (0270: triggers). The table does not know who may decide — the route asks it (`vna_check_api`)."""
 
     __tablename__ = "production_vna_check_annulments"
     __table_args__ = (
@@ -173,37 +178,69 @@ class VnaCheckRepository:
     def has_records(self, instrument_id: UUID) -> bool:
         return self.session.scalar(select(VnaCheckRow.id).where(VnaCheckRow.instrument_id == instrument_id).limit(1)) is not None
 
-    def due(self, instrument_id: UUID, now: datetime) -> list[dict]:
-        """The weekly and the monthly check of the VNA now. The last one decides, and an annulled failure does not count: the check
-        before it speaks again — and stops the VNA if it failed too."""
+    def _last(self, instrument_id: UUID, kind: str, *counts) -> VnaCheckRow | None:
+        row = VnaCheckRow
+        return self.session.scalar(select(row).where(row.instrument_id == instrument_id, row.kind == kind, *counts)
+                                   .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1))
+
+    def deciding(self, instrument_id: UUID, kind: str, without: UUID | None = None) -> VnaCheckRow | None:
+        """The check of this kind that decides now: the last one, annulled failures aside — the check before one speaks again.
+        `without` — as if this one were annulled too."""
         row, annulled = VnaCheckRow, VnaCheckAnnulmentRow
-        counts = ~select(annulled.check_id).where(annulled.check_id == row.id).exists()
-        latest = {}
-        for kind in ("control_standard", "kit_standards"):
-            last = self.session.execute(select(row.performed_at, row.passed).where(
-                row.instrument_id == instrument_id, row.kind == kind, counts)
-                .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1)).first()
-            if last is None:
+        return self._last(instrument_id, kind, ~select(annulled.check_id).where(annulled.check_id == row.id).exists(),
+                          *([row.id != without] if without else []))
+
+    def stops(self, instrument_id: UUID, without: UUID | None = None) -> list[VnaCheckRow]:
+        """The failed checks that stop the measurements of this VNA now, one a kind at most."""
+        found = (self.deciding(instrument_id, kind, without) for kind in PERIODIC)
+        return [check for check in found if check is not None and not check.passed]
+
+    def due(self, instrument_id: UUID, now: datetime) -> list[dict]:
+        """The weekly and the monthly check of the VNA now, each by the one that decides (`deciding`)."""
+        row = VnaCheckRow
+        latest, annulled = {}, set()
+        for kind in PERIODIC:
+            decides, last = self.deciding(instrument_id, kind), self._last(instrument_id, kind)
+            if last is not decides:   # one object a row in a session
+                annulled.add(kind)
+            if decides is None:
                 continue
             last_pass = self.session.scalar(select(func.max(row.performed_at)).where(
                 row.instrument_id == instrument_id, row.kind == kind, row.passed.is_(True)))
-            latest[kind] = (last.performed_at, bool(last.passed), last_pass)
-        return due_items(latest, now)
+            latest[kind] = (decides.performed_at, bool(decides.passed), last_pass)
+        return due_items(latest, now, annulled)
+
+    def annul(self, instrument_id: UUID, check_id: UUID, *, reason: str, actor: Actor, now: datetime) -> VnaCheckRow:
+        """«Аннулировать»: the failed check that stops this VNA stops it no longer; the check itself stays as it was. Asked here
+        in words, under the lock every weekly row and every curve takes: the keys that hold the same speak at COMMIT only."""
+        reason = " ".join(reason.split())
+        if not ANNULMENT_REASON_MIN <= len(reason) <= REASON_MAX:
+            raise ProductionValidationError(f"Укажите причину — от {ANNULMENT_REASON_MIN} до {REASON_MAX} знаков")
+        SqlAlchemyInstrumentRepository(self.session).lock_tree()
+        check = self.session.get(VnaCheckRow, check_id)
+        if check is None or check.instrument_id != instrument_id:
+            raise KeyError("Проверка не найдена в журнале этого ВАЦ")
+        if (before := self.session.get(VnaCheckAnnulmentRow, check_id)) is not None:
+            raise ConcurrentProductionUpdate(f"Эта проверка уже аннулирована — решение: {before.annulled_by_name}. Обновите журнал")
+        if check.id not in {stop.id for stop in self.stops(instrument_id)}:
+            raise ProductionValidationError(ONLY_THE_STOP)
+        self.session.add(VnaCheckAnnulmentRow(check_id=check.id, instrument_id=instrument_id, kind=check.kind, annulled_at=now,
+                                              annulled_by=actor.id, annulled_by_name=actor.name, reason=reason))
+        self.session.flush()
+        return check
 
     def reference_basis(self, instrument_id: UUID, now: datetime) -> tuple[VnaCheckRow | None, str]:
         """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does). An annulled failure counts
         here as any other: it stops nothing any more, but the VNA is not proven by it."""
-        row = VnaCheckRow
-
-        def last(kind: str) -> VnaCheckRow | None:
-            return self.session.scalar(select(row).where(row.instrument_id == instrument_id, row.kind == kind)
-                                       .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(1))
-        kit, weekly = last("kit_standards"), last("control_standard")
+        kit, weekly = self._last(instrument_id, "kit_standards"), self._last(instrument_id, "control_standard")
         return kit, kit_check_problem(kit and (kit.performed_at, kit.passed),
                                       weekly and (weekly.performed_at, weekly.passed), now)
 
     def journal(self, instrument_id: UUID, limit: int = 200) -> list[dict]:
-        row = VnaCheckRow
+        """The rows, the latest first; an annulled one says by whom, when and why, and is the failed row it was."""
+        row, annulled = VnaCheckRow, VnaCheckAnnulmentRow
         rows = self.session.scalars(select(row).where(row.instrument_id == instrument_id)
-                                    .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(limit))
-        return [record_result(item) for item in rows]
+                                    .order_by(row.performed_at.desc(), row.recorded_at.desc()).limit(limit)).all()
+        decisions = {one.check_id: dict(by=one.annulled_by_name, at=one.annulled_at, reason=one.reason)
+                     for one in self.session.scalars(select(annulled).where(annulled.instrument_id == instrument_id))}
+        return [{**record_result(item), "annulment": decisions.get(item.id)} for item in rows]

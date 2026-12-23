@@ -341,6 +341,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_bench_remeasure": "Повторное измерение на стенде КСВН",
   "production.vna_bench_restored_locally": "Стенд КСВН восстановлен на месте",
   "production.vna_check_recorded": "Проверка КСВН записана",
+  "production.vna_check_annulled": "Непройденная проверка ВАЦ аннулирована",
   "production.vna_screen_shown": "Экран КСВН показан",
   "production.vswr_border_decided": "Решение по границе КСВН",
   "production.vswr_pass_confirmed": "КСВН подтверждён",

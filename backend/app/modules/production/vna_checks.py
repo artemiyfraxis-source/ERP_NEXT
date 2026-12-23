@@ -15,7 +15,7 @@ from __future__ import annotations
 import cmath
 import math
 from calendar import monthrange
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -43,6 +43,7 @@ DUE_STATUS_LABELS = {
     "never": "Контроль просрочен — ещё не выполнялся",
     "failed": "Последняя проверка не пройдена — замеры остановить",
 }
+ANNULLED_LABEL = "Последняя проверка аннулирована — нужна новая"   # nothing counts, but «ещё не выполнялся» would be untrue
 
 
 def add_month(moment: datetime) -> datetime:
@@ -88,8 +89,9 @@ def expected_verdict(kind: str, values: dict) -> bool:
     raise ProductionValidationError("Неизвестный вид проверки ВАЦ")
 
 
-def due_items(latest: dict[str, tuple[datetime, bool, datetime | None]], now: datetime) -> list[dict]:
-    """Weekly and monthly control state from the latest record of each kind and the latest passed one."""
+def due_items(latest: dict[str, tuple[datetime, bool, datetime | None]], now: datetime, annulled: Collection[str] = ()) -> list[dict]:
+    """Weekly and monthly control state from the latest record of each kind and the latest passed one. `annulled` — the kinds
+    whose very last check was annulled: `latest` then holds the one before it, or nothing."""
     items = []
     for kind in PERIODIC:
         last_at, last_passed, last_pass_at = latest.get(kind, (None, None, None))
@@ -101,7 +103,8 @@ def due_items(latest: dict[str, tuple[datetime, bool, datetime | None]], now: da
             due_at = due_after(kind, as_utc(last_pass_at))
             status = "overdue" if as_utc(now) > due_at else "ok"
         items.append({"kind": kind, "label": KIND_LABELS[kind], "last_at": as_utc(last_at) if last_at else None, "last_passed": last_passed,
-                      "due_at": due_at, "status": status, "status_label": DUE_STATUS_LABELS[status]})
+                      "due_at": due_at, "status": status, "annulled": kind in annulled,
+                      "status_label": ANNULLED_LABEL if status == "never" and kind in annulled else DUE_STATUS_LABELS[status]})
     return items
 
 

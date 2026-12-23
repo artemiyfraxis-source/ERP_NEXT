@@ -1,7 +1,7 @@
 """«Журнал проверок ВАЦ»: records from the VNA program (idempotent per source) and the card's journal with due dates.
 
 The weekly and the monthly check decide whether this VNA may measure at all, so only the bench writes them, from the
-sweeps it judged itself."""
+sweeps it judged itself. A failed one stops the VNA until a passed one — or until the superadministrator annuls it."""
 
 from datetime import datetime, timedelta
 import hashlib
@@ -16,20 +16,40 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared.clock import as_utc, shop_now
 from app.shared.events import AuditEvent
-from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
+from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_full_access
 from .api import production_uow_factory
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .infrastructure import ProductionInstrumentRow
 from .rf_infrastructure import RfRepository
-from .vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow, record_result
-from .vna_checks import PERIODIC, expected_verdict
+from .vna_check_infrastructure import (VALUE_FIELDS, VnaCheckAnnulmentRow, VnaCheckRepository, VnaCheckRow,
+                                       record_result)
+from .vna_checks import KIND_LABELS, PERIODIC, expected_verdict
 
 router = APIRouter(prefix="/api/production", tags=["production"])
+ANNULS = "Аннулирует суперадминистратор"
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Editor = Annotated[Principal, Depends(production_quality_principal)]
 Viewer = Annotated[Principal, Depends(production_overview_principal)]
 Now = Annotated[datetime, Depends(shop_now)]
+
+
+def may_annul(principal: Principal) -> bool:
+    """The checks of `require_full_access` — signed in with a password, no token — narrowed to the superadministrator («Режим
+    админа» is not one), and himself, not «смотреть как»."""
+    return principal.level == "superadmin" and not principal.service and principal.viewer is None
+
+
+annulment_gate = require_full_access(ANNULS)
+
+
+def annulment_principal(principal: Annotated[Principal, Depends(annulment_gate)]) -> Principal:
+    if not may_annul(principal):
+        raise HTTPException(403, ANNULS)
+    return principal
+
+
+Superadministrator = Annotated[Principal, Depends(annulment_principal)]
 REPLAY_MISMATCH = "Эта проверка уже записана с другими результатами"
 CONFLICT = "Журнал проверок ВАЦ изменён другим пользователем — повторите отправку"
 ONLY_BENCH = "Еженедельную и ежемесячную проверки записывает только рабочее место ВАЦ в ERP — выполните проверку на нём"
@@ -67,13 +87,29 @@ class VnaCheckPayload(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
-def _snapshot(uow, instrument_id: UUID, now: datetime) -> dict:
+class AnnulmentPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(max_length=2000)   # how long it must be is said by the journal in words
+
+
+def _snapshot(uow, instrument_id: UUID, now: datetime, principal: Principal) -> dict:
     repository = VnaCheckRepository(uow.session)
     rf = RfRepository(uow.session).get(instrument_id)
     row = uow.session.get(ProductionInstrumentRow, instrument_id)
     applicable = rf.role == "vna" or bool(row is not None and row.vna_app) or repository.has_records(instrument_id)
-    return {"instrument_id": str(instrument_id), "applicable": applicable,
-            "due": repository.due(instrument_id, now), "records": repository.journal(instrument_id)}
+    offers = _annulments_offered(repository, instrument_id, principal)
+    return {"instrument_id": str(instrument_id), "applicable": applicable, "due": repository.due(instrument_id, now),
+            "records": [{**record, "annul": offers.get(record["id"])} for record in repository.journal(instrument_id)]}
+
+
+def _annulments_offered(repository: VnaCheckRepository, instrument_id: UUID, principal: Principal) -> dict[str, dict]:
+    """By the check that stops the VNA: may this person annul it and does the VNA measure then (`lifts`: another failed one may
+    stand behind it). An administrator sees whom to ask, everybody else — nothing."""
+    if not (may_annul(principal) or principal.full_access and not principal.service and principal.viewer is None):
+        return {}
+    return {str(stop.id): {"allowed": may_annul(principal), "refusal": "" if may_annul(principal) else ANNULS,
+                           "lifts": not repository.stops(instrument_id, without=stop.id)}
+            for stop in repository.stops(instrument_id)}
 
 
 def _vna_by_serial(uow, serial: str):
@@ -85,21 +121,49 @@ def _vna_by_serial(uow, serial: str):
 
 
 @router.get("/instruments/{instrument_id}/vna-checks")
-def get_vna_checks(instrument_id: UUID, _principal: Viewer, factory: Factory, now: Now):
+def get_vna_checks(instrument_id: UUID, principal: Viewer, factory: Factory, now: Now):
     with factory() as uow:
         if uow.instruments.get(instrument_id) is None:
             raise HTTPException(404, "СИ не найдено")
-        return _snapshot(uow, instrument_id, now)
+        return _snapshot(uow, instrument_id, now, principal)
 
 
 @router.get("/vna-checks/by-serial/{serial}")
-def get_vna_checks_by_serial(serial: str, _principal: Viewer, factory: Factory, now: Now):
+def get_vna_checks_by_serial(serial: str, principal: Viewer, factory: Factory, now: Now):
     """The VNA program's reminder: weekly and monthly control state of the connected VNA."""
     with factory() as uow:
         instrument_id = _vna_by_serial(uow, serial)
-        snapshot = _snapshot(uow, instrument_id, now)
+        snapshot = _snapshot(uow, instrument_id, now, principal)
         snapshot["records"] = snapshot["records"][:20]
         return snapshot
+
+
+@router.post("/instruments/{instrument_id}/vna-checks/{check_id}/annulment")
+def annul_vna_check(instrument_id: UUID, check_id: UUID, payload: AnnulmentPayload, principal: Superadministrator, factory: Factory,
+                    now: Now):
+    """«Аннулировать…» in the card's journal: the way out of a stop when the check itself was wrong — its limits, its procedure.
+    The VNA is not proven by it: the due date does not move and a new reference curve still needs a passed check."""
+    try:
+        with factory() as uow:
+            card = uow.session.get(ProductionInstrumentRow, instrument_id)
+            if card is None:
+                raise HTTPException(404, "СИ не найдено")
+            check = VnaCheckRepository(uow.session).annul(instrument_id, check_id, reason=payload.reason, actor=principal.actor, now=now)
+            reason = uow.session.get(VnaCheckAnnulmentRow, check_id).reason
+            uow.audit.add(AuditEvent(
+                id=uuid4(), aggregate_id=instrument_id, event_type="production.vna_check_annulled", actor=principal.actor,
+                occurred_at=now, details={"check_id": str(check.id), "kind": check.kind, "reason": reason, "message":
+                    f"{card.inventory_number}: непройденная проверка «{KIND_LABELS[check.kind]}» аннулирована — {reason}"}))
+            uow.commit()   # the keys of the annulment are checked here in PostgreSQL
+            return _snapshot(uow, instrument_id, now, principal)
+    except KeyError as error:
+        raise HTTPException(404, str(error.args[0])) from error
+    except ProductionValidationError as error:
+        raise HTTPException(422, str(error)) from error
+    except ConcurrentProductionUpdate as error:
+        raise HTTPException(409, str(error)) from error
+    except IntegrityError as error:
+        raise HTTPException(409, "Журнал проверок ВАЦ изменён другим пользователем — обновите его") from error
 
 
 @router.post("/vna-checks")

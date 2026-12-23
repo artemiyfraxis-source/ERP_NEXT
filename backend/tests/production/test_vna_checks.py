@@ -8,18 +8,24 @@ from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.vna_check_api import ONLY_BENCH, VnaCheckPayload
-from app.modules.production.vna_check_infrastructure import VnaCheckRow
+from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.vna_check_api import ANNULS, ONLY_BENCH, VnaCheckPayload
+from app.modules.production.vna_check_infrastructure import ONLY_THE_STOP, VnaCheckRow
 from app.modules.production.vna_checks import add_month, due_items, expected_verdict
+from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.identity import Actor
+from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_box_luhn_migration import _config
-from tests.production.test_instruments_api import PENDING, _as
+from tests.production.test_instruments_api import MASTER_ID, PENDING, _as
 
 SERIAL = "26030095"
+REASON = "предел перемычки не учитывал её потерь"
 NOW = datetime(2026, 9, 22, 8, tzinfo=UTC)  # the production_api fixture clock is 22.09.2026 09:00
 
 
@@ -153,6 +159,102 @@ def test_due_status_by_serial_follows_last_record(production_api):
         "control_standard": "overdue", "kit_standards": "ok"}
     assert due_after(periodic("control_standard", now - timedelta(hours=1), passed=False))["control_standard"] == "failed"
     assert due_after(periodic("control_standard", now))["control_standard"] == "ok"
+
+
+def sign_in(level, **changes):
+    """A person of this level with every section open: only the level may tell them apart."""
+    person = Principal(actor=Actor(id=MASTER_ID, name="Руководитель", department="Дирекция"), email="boss@example.test",
+                       roles=frozenset({level}), permissions={"production": "edit", "quality": "edit"}, **changes)
+    app.dependency_overrides[authenticated_principal] = lambda: person
+
+
+@pytest.fixture()
+def stopped(production_api):
+    """A VNA stopped by its failed monthly check: (client, the journal's address, the check, what this person sees at its row)."""
+    client, _ = production_api
+    vna = create_vna(client)
+    failed = bench_row(periodic("kit_standards", NOW - timedelta(days=1), passed=False), vna)
+    with app.state.production_uow_factory().session_factory() as session:
+        session.add(failed)
+        session.commit()
+    url = f"/api/production/instruments/{vna}/vna-checks"
+    seen = lambda: next(record for record in client.get(url).json()["records"] if record["id"] == str(failed.id))   # noqa: E731
+    return client, url, f"{url}/{failed.id}/annulment", seen
+
+
+def test_the_superadministrator_annuls_the_check_that_stops_the_vna(stopped):
+    client, url, command_url, seen = stopped
+    sign_in("superadmin")
+    assert (seen()["annul"], seen()["annulment"]) == ({"allowed": True, "refusal": "", "lifts": True}, None)
+    answer = client.post(command_url, json={"reason": f"  {REASON} "})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == client.get(url).json()   # the card shows the answer without asking again
+    record = seen()
+    assert record["passed"] is False and record["annul"] is None
+    assert (record["annulment"]["by"], record["annulment"]["reason"]) == ("Руководитель", REASON)
+    monthly = answer.json()["due"][1]
+    assert (monthly["status"], monthly["annulled"], monthly["status_label"]) == (
+        "never", True, "Последняя проверка аннулирована — нужна новая")
+    with app.state.production_uow_factory().session_factory() as session:
+        [event] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.vna_check_annulled"))
+        assert (event.details["reason"], event.details["check_id"], event.details["kind"]) == (REASON, record["id"], "kit_standards")
+        assert event.details["message"] == f"СИ.002: непройденная проверка «Меры 6650F27 (ежемесячно)» аннулирована — {REASON}"
+    again = client.post(command_url, json={"reason": REASON})
+    assert again.status_code == 409 and "уже аннулирована — решение: Руководитель" in again.json()["detail"]
+
+
+def test_an_administrator_sees_whom_to_ask_and_nobody_else_annuls(stopped):
+    client, _url, command_url, seen = stopped
+    for person, offer in ((lambda: sign_in("admin"), {"allowed": False, "refusal": ANNULS, "lifts": True}),
+                          (lambda: sign_in("tech_lead"), None), (lambda: _as({"quality": "edit", "production": "view"}), None)):
+        person()
+        assert seen()["annul"] == offer
+        refused = client.post(command_url, json={"reason": REASON})
+        assert (refused.status_code, refused.json()["detail"]) == (403, ANNULS)
+    for changes in (dict(service=True), dict(viewer=Actor(id=MASTER_ID, name="Руководитель", department=""))):   # a token, «смотреть как»
+        sign_in("superadmin", **changes)
+        assert client.post(command_url, json={"reason": REASON}).status_code == 403
+    assert seen()["annulment"] is None and seen()["annul"] is None
+
+
+def test_an_annulment_says_when_the_vna_stays_stopped(stopped):
+    client, url, command_url, seen = stopped
+    with app.state.production_uow_factory().session_factory() as session:
+        weekly = bench_row(periodic("control_standard", NOW, passed=False), url.split("/")[4])
+        session.add(weekly)
+        session.commit()
+        weekly_id = str(weekly.id)
+    sign_in("superadmin")
+    assert {record["id"]: record["annul"]["lifts"] for record in client.get(url).json()["records"]} == {
+        weekly_id: False, seen()["id"]: False}   # each leaves the other one standing
+    client.post(command_url, json={"reason": REASON})
+    left = next(record for record in client.get(url).json()["records"] if record["id"] == weekly_id)
+    assert left["annul"]["lifts"] is True
+
+
+def test_a_refused_annulment_says_why_and_writes_nothing(stopped, monkeypatch):
+    client, url, command_url, seen = stopped
+    sign_in("superadmin")
+    base = url.rsplit("/", 2)[0]
+    for address, reason, status, words in (
+            (command_url, "мало", 422, "Укажите причину — от 10 до 500 знаков"),
+            (f"{url}/{uuid4()}/annulment", REASON, 404, "Проверка не найдена в журнале этого ВАЦ"),
+            (f"{base}/{uuid4()}/vna-checks/{seen()['id']}/annulment", REASON, 404, "СИ не найдено")):
+        refused = client.post(address, json={"reason": reason})
+        assert (refused.status_code, refused.json()["detail"]) == (status, words)
+    with monkeypatch.context() as patch:   # PostgreSQL asks the keys at COMMIT: a journal changed meanwhile answers there
+
+        def broken(_uow):
+            raise IntegrityError("COMMIT", {}, Exception("fk_vna_check_annulments_check"))
+        patch.setattr(SqlAlchemyProductionUnitOfWork, "commit", broken)
+        refused = client.post(command_url, json={"reason": REASON})
+        assert refused.status_code == 409 and "изменён другим пользователем" in refused.json()["detail"]
+    assert seen()["annulment"] is None and seen()["annul"]["allowed"]
+    with app.state.production_uow_factory().session_factory() as session:   # a newer passed check: nothing stops the VNA any more
+        session.add(bench_row(periodic("kit_standards", NOW), url.split("/")[4]))
+        session.commit()
+    refused = client.post(command_url, json={"reason": REASON})
+    assert (refused.status_code, refused.json()["detail"]) == (422, ONLY_THE_STOP) and seen()["annul"] is None
 
 
 @pytest.mark.parametrize("passed", [True, False])

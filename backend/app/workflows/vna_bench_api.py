@@ -573,7 +573,8 @@ def _due(uow, vna, row, now):
         return []
     # The weekly and monthly controls only: the bend check after every calibration was dropped by the owner (26.11.2026).
     statuses = {"ok": "ok", "overdue": "overdue", "never": "due", "failed": "failed"}
-    return [dict(kind=CHECK_NAMES[d["kind"]], due_at=d["due_at"], last_at=d["last_at"], status=statuses[d["status"]])
+    return [dict(kind=CHECK_NAMES[d["kind"]], due_at=d["due_at"], last_at=d["last_at"], status=statuses[d["status"]],
+                 annulled=d["annulled"])
             for d in VnaCheckRepository(uow.session).due(vna.id, now)]
 
 

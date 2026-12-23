@@ -17,7 +17,7 @@ from app.modules.identity import domain
 from app.modules.identity.domain import ACCESS_LEVELS, FULL_ACCESS_LEVELS, LEVEL_SECTION_LABELS
 from app.modules.identity.level_migration import GATES, OLD_SECTIONS, passes_after
 from app.modules.equipment_setup import api as equipment_setup_api
-from app.modules.production import api as production_api
+from app.modules.production import api as production_api, vna_check_api
 from app.modules.references.add_rights import references_add_principal
 from app.modules.references.api import _map_rights, references_archive_principal
 from app.modules.shipping import api as shipping_api
@@ -71,6 +71,8 @@ DEPENDENCIES = {
     "factory_numbers": factory_numbers_api.factory_numbers_principal,
     # «Допустить с отклонением» (0227, 01.12.2026): the owner's decision against a norm — the administrator only.
     "instrument_concession": instrument_concessions_api.instrument_concession_principal,
+    # «Аннулировать…» непройденную проверку ВАЦ (23.12.2026): the administrator's gate, narrowed inside to the superadministrator.
+    "vna_check_annulment": vna_check_api.annulment_gate,
     # «Паспорта» и печать паспорта качества (01.12.2026): просмотр «Производства» или «ОТК», без права правки.
     "passports_view": coax_vswr_api.passport_print_principal,
     # «Обновить норму ОТК» задания (0228, 02.12.2026): мастер или ОТК — правка «Производства» или «ОТК».
@@ -146,6 +148,16 @@ def test_shipping_history_gate_is_full_access_only_regardless_of_section_rights(
         principal = replace(_principal(level, permissions), service=service)
         for gate in ("shipping_history", "shipping_item_correction"):
             assert _passes(DEPENDENCIES[gate], principal) == (level in FULL_ACCESS_LEVELS and not service), gate
+
+
+@pytest.mark.parametrize("level", (*ACCESS_LEVELS, domain.ADMIN_MODE_LEVEL))
+def test_only_the_superadministrator_himself_annuls_a_failed_vna_check(level):
+    """An administrator may do everything else: this one lets a stopped VNA measure again. Not a token, not «смотреть как»."""
+    for permissions in _permission_sets():
+        principal = _principal(level, permissions)
+        assert _passes(vna_check_api.annulment_principal, principal) == (level == "superadmin")
+        for other in (replace(principal, service=True), replace(principal, viewer=principal.actor)):
+            assert not _passes(vna_check_api.annulment_principal, other)
 
 
 def _walk(dependant):

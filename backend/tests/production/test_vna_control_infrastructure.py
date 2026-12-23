@@ -28,7 +28,7 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.mating_infrastructure import MatingRepository
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_REFERENCE, VnaCheckAnnulmentRow,
+from app.modules.production.vna_check_infrastructure import (NO_REFERENCE, OLD_REFERENCE, ONLY_THE_STOP, VnaCheckAnnulmentRow,
                                                              VnaCheckRepository, VnaCheckRow)
 from app.modules.production.vna_checks import ControlStandard
 from app.modules.production.vna_control_infrastructure import (CHANGED, VnaControlRepository, VnaControlStandardRow,
@@ -144,15 +144,14 @@ class Stand:
     def check(self, kind: str, **changes) -> UUID:
         return self.add(self.check_row(kind, **changes))
 
-    def annul(self, check: UUID, reason: str = "мера была грязной") -> None:
-        failed = self.session.get(VnaCheckRow, check)
-        self.session.add(VnaCheckAnnulmentRow(check_id=check, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=NOW,
-                                              annulled_by=self.actor.id, annulled_by_name=self.actor.name, reason=reason))
-        self.session.flush()
+    def annul(self, check: UUID, reason: str = "мера была грязной", vna: UUID | None = None) -> VnaCheckRow:
+        return self.journal.annul(vna or self.vna, check, reason=reason, actor=self.actor, now=NOW)
 
     def stops(self, vna: UUID | None = None) -> list[str]:
         """The kinds of checks that stop the measurements of the VNA now, as `_gates` of the bench asks it."""
-        return [item["kind"] for item in self.journal.due(vna or self.vna, NOW) if item["status"] == "failed"]
+        stops = [item["kind"] for item in self.journal.due(vna or self.vna, NOW) if item["status"] == "failed"]
+        assert [check.kind for check in self.journal.stops(vna or self.vna)] == stops   # one rule for the gate and the command
+        return stops
 
     def file(self, card: UUID | None = None, content: bytes = b"# HZ S RI R 50\n") -> UUID:
         return self.add(ProductionInstrumentFileRow(
@@ -419,6 +418,50 @@ def test_an_annulled_failure_with_nothing_before_it_only_warns_and_stays_with_it
     assert stand.stops(second) == ["kit_standards"]
 
 
+def test_only_the_check_that_stops_the_vna_is_annulled_once_and_with_a_reason(stand):
+    second = stand.card("СИ.001", kind="Средство измерений", status="Поверка не подтверждена", vna_app="S2VNA")
+    settled = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=9))
+    passed = stand.check("kit_standards", at=NOW - timedelta(days=8))
+    older = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=2))
+    stop = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=1))
+    for check in (settled, passed, older, stand.calibration, stand.check("session", passed=False, confidence_passed=False,
+                                                                            confidence_tx_dev_db=0.5)):
+        with pytest.raises(ProductionValidationError, match=ONLY_THE_STOP):   # settled by a passed one, passed, not yet its turn,
+            stand.annul(check)                                               # a calibration: it stops nothing
+    for wrong in (dict(check=uuid4()), dict(check=stop, vna=second)):
+        with pytest.raises(KeyError, match="Проверка не найдена в журнале этого ВАЦ"):
+            stand.annul(**wrong)
+    for reason in ("", " " * 20, "слишком…", "к о р", "п" * 501):
+        with pytest.raises(ProductionValidationError, match="Укажите причину — от 10 до 500 знаков"):
+            stand.annul(stop, reason)
+    assert stand.count(VnaCheckAnnulmentRow) == 0
+    assert stand.annul(stop, "  предел перемычки\n не учитывал  её потерь ").id == stop
+    row = stand.session.get(VnaCheckAnnulmentRow, stop)
+    assert (row.reason, row.annulled_by, row.annulled_by_name, row.kind) == (
+        "предел перемычки не учитывал её потерь", stand.actor.id, "Контролёр", "kit_standards")
+    with pytest.raises(ConcurrentProductionUpdate, match="уже аннулирована — решение: Контролёр"):
+        stand.annul(stop)
+    assert stand.stops() == ["kit_standards"] and stand.annul(older).id == older   # its turn now
+    assert stand.stops() == [] and stand.count(VnaCheckAnnulmentRow) == 2
+
+
+def test_the_journal_says_who_annulled_a_check_and_never_calls_it_passed(stand):
+    failed = stand.check("kit_standards", passed=False, at=NOW - timedelta(days=1))
+    stand.annul(failed, "предел перемычки не учитывал её потерь")
+    record = next(item for item in stand.journal.journal(stand.vna) if item["id"] == str(failed))
+    assert record["passed"] is False and record["annulment"]["at"] is not None
+    assert (record["annulment"]["by"], record["annulment"]["reason"]) == ("Контролёр", "предел перемычки не учитывал её потерь")
+    assert [item["annulment"] for item in stand.journal.journal(stand.vna) if item["id"] != str(failed)] == [None]
+    monthly = stand.journal.due(stand.vna, NOW)[1]
+    assert (monthly["status"], monthly["annulled"], monthly["status_label"]) == (
+        "never", True, "Последняя проверка аннулирована — нужна новая")   # not «ещё не выполнялся» above a failed row
+    stand.check("kit_standards", at=NOW - timedelta(days=3))   # one that passed before it speaks again, and is not the last
+    monthly = stand.journal.due(stand.vna, NOW)[1]
+    assert (monthly["status"], monthly["annulled"], monthly["status_label"]) == ("ok", True, "В срок")
+    stand.check("kit_standards")
+    assert stand.journal.due(stand.vna, NOW)[1]["annulled"] is False
+
+
 def test_an_annulment_lifts_the_stop_but_proves_nothing_for_a_new_curve(stand):
     """A curve rests on a passed check made after the failure: else a drifted VNA would become its own reference."""
     stand.check("kit_standards", at=NOW - timedelta(days=3))
@@ -587,6 +630,17 @@ def test_without_any_lock_the_key_still_stops_a_curve_over_a_closed_appointment(
             vna_app=None))
     answer = _second_waits(engine, stand, close, lambda two: two.add(VnaReferenceCurveRow(**{**values, "id": uuid4()})))
     assert answer == "fk_vna_reference_curves_in_force" and _in_force(stand) == (0, 0)
+
+
+def test_two_people_annulling_at_once_leave_one_decision(engine, committed):
+    stand = committed
+    failed = stand.check("kit_standards", passed=False)
+    stand.session.commit()
+    answer = _second_waits(engine, stand, lambda one: one.annul(failed, "первая причина, подробно"),
+                           lambda two: two.annul(failed, "вторая причина, подробно"))
+    assert answer == "Эта проверка уже аннулирована — решение: Контролёр. Обновите журнал"
+    stand.session.rollback()
+    assert stand.session.scalars(select(VnaCheckAnnulmentRow.reason)).all() == ["первая причина, подробно"]
 
 
 def test_two_people_appointing_at_once_leave_one_control_adapter(engine, committed):
