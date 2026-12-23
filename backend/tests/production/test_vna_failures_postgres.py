@@ -8,7 +8,7 @@ On a SQLite file in the ordinary run; with `ERP_TEST_POSTGRES_URL` on PostgreSQL
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import os
 from threading import Barrier
 import time
@@ -30,6 +30,7 @@ from app.modules.production.vna_session_infrastructure import (
     VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow,
 )
 from app.modules.production.vna_sessions import SessionConflict
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.persistence import Base
 from app.workflows import vna_bench_api as api
 
@@ -214,3 +215,22 @@ def test_two_refused_presses_at_once_wear_the_cables_once(sessions, monkeypatch)
     assert [len(entries) for entries in counted] == [2]
     with sessions() as session:
         assert session.get(VnaSessionRow, row_id).snapshot[api.REFUSED_BOOKED] == "the same object"
+
+
+@pytest.mark.parametrize("now", (datetime(2027, 3, 28, 10, tzinfo=SHOP_TZ), datetime(2027, 10, 31, 10, tzinfo=SHOP_TZ)),
+                         ids=("to-summer", "to-winter"))
+def test_an_idle_bench_session_lives_twelve_real_hours_on_the_switch_nights(sessions, now):
+    row_id, _command = bench_session(sessions, answered=True)
+    limit = as_utc(now) - timedelta(hours=12)
+
+    def idle_since(moment):
+        with sessions.begin() as session:
+            row = session.get(VnaSessionRow, row_id)
+            row.state, row.updated_at = "ready", moment.astimezone(SHOP_TZ)
+        with sessions.begin() as session:
+            repository = VnaSessionRepository(session)
+            due = repository.expiry_due(now)
+            repository.expire(now)
+            return due, repository.get(row_id).state
+    assert idle_since(limit + timedelta(minutes=1)) == (False, "ready")
+    assert idle_since(limit - timedelta(minutes=1)) == (True, "aborted")

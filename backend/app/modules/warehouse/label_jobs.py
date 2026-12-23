@@ -31,6 +31,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 
 COPIES_MAX = 50
@@ -216,7 +217,7 @@ def _claimable(now: datetime):
 
 
 def _expired_instrument(now: datetime):
-    return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < now - WAITING_MAX)
+    return and_(LabelJobRow.kind == "instrument", _claimable(now), LabelJobRow.created_at < shop_ago(now, WAITING_MAX))
 
 
 def open_instrument_jobs(session: Session, job_ids, now: datetime) -> tuple[list[tuple[UUID, bytes]], list[tuple[UUID, bytes]]]:
@@ -243,7 +244,7 @@ def retire_printing(session: Session, job_ids: list[UUID], now: datetime) -> Non
     if job_ids:
         session.execute(update(LabelJobRow).where(LabelJobRow.id.in_(job_ids), LabelJobRow.kind == "instrument",
                                                   LabelJobRow.status == TAKEN)
-                        .values(created_at=now - WAITING_MAX - timedelta(seconds=1))
+                        .values(created_at=shop_ago(now, WAITING_MAX + timedelta(seconds=1)))
                         .execution_options(synchronize_session=False))
 
 

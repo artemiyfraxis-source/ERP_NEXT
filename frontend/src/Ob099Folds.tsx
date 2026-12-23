@@ -60,6 +60,7 @@ function Connection({ card }: { card: Ob099MachineCard }) {
   return <Fold title="Подключение" summary={`${head || "нет данных"}${raw ? " · есть ошибка агента" : ""}`}>
     <Facts title="Подключение" facts={[
       ["ПК", plain(card.pc)], ["Адрес", plain(card.ip)], ["Агент", plain(card.bridge_version)],
+      ...(card.channel ? [["Обмен с сервером", card.channel.text] as Fact] : []),
       ["Связь с ПЛК", plain(card.service_version)], ["Номер оборудования", plain(card.live?.job.equipment_no)],
       ["Сигнал ПК", card.reported_at ? formatMoment(card.reported_at) : "ещё не было"],
     ]} />
