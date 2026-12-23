@@ -25,6 +25,8 @@ else
   done
 fi
 for t in "$here"/*.test.sh; do
-  bash "$t" || status=1
+  code=0; timeout -k 10 900 bash "$t" || code=$?
+  [ "$code" != 124 ] && [ "$code" != 137 ] || echo "FAIL ${t##*/}: hangs, stopped after 15 minutes"
+  [ "$code" = 0 ] || status=1
 done
 exit "$status"
