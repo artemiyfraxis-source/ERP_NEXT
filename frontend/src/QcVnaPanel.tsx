@@ -235,7 +235,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     {session && !ours && !foreign && <p className="warning-inline" role="status">Ваш сеанс ВАЦ открыт не под это задание — настройте прибор на полосу его ЭТК.</p>}
     {ours && calibrationStep?.status === "running" && session?.command ? <CalibrationProgress since={session.command.since} />
       : session?.command && <p className="qc-vna-command" role="status">Выполняется: {session.command.label}{session.command.state === "queued" ? " — ждёт агента" : ""}</p>}
-    {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
+    {plan?.band_mhz && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">

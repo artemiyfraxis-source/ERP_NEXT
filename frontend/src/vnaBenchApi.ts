@@ -149,10 +149,11 @@ export interface VnaBenchPlan {
   resource_warnings?: VnaResourceWarning[];
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
-  band_mhz: [number, number];
-  points: number;
-  ifbw_hz: number;
-  power_dbm: number;
+  /** null — в плане до сеанса, который не составлен: станция не описана или задание не готово. */
+  band_mhz: [number, number] | null;
+  points: number | null;
+  ifbw_hz: number | null;
+  power_dbm: number | null;
   traces: VnaBenchPlanTrace[];
   /** Норма КСВН; null — нормы нет, вердикт «не оценивается». */
   norm_vswr: number | null;

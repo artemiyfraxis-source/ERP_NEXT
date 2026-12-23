@@ -227,22 +227,30 @@ const pairAhead = (target) => target?.pair_with ? { ...pairPlan, pair_choices: p
 const noFile = "Переход ВО.915: файл снят до 5 000 МГц, норма изделия — до 6 000 МГц: не покрыто 5–6 ГГц";
 const byPorts = (_target, opens) => opens?.without_port_adapter?.includes(2) ? plan([turnedTo(ff1, 1)]) : { ...aheadKb, refusal: { code: "adapter_uncharacterized", message: noFile, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: noFile }] } };
 const offline = { ...device, agent_online: false, vna_online: false, s2vna_ready: null, acm: null, temperatures: null };
+/** Оба порта уже закрыты «розетка – розетка», стороне TNC нужен ещё один переход — и он снят: пара не нужна. */
+const [toItem, toPort] = [{ ...turnedTo(ff1, 1) }, { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }], tncEnd = { ...closing("ВО.973", true), end: "B", characterized: true, corrected: true, side_to_port: 1, turnable: false };
+const addPlan = (target) => { const right = target?.right?.map((one) => one.instrument_id) ?? [], sides = { pair_series: "TNC", pair_choices: partners };
+  if (!target?.left) return { ...no("Стороны изделия не стыкуются с портами", side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false)), ...sides, adapters: null, fixture_suggestion: { ...siPlan.fixture_suggestion } };
+  if (right.includes("ВО.973")) return { ...pairPlan, ...sides, adapters: [toItem, toPort, tncEnd], stand: { can_build: true, reason: "", ports: [side(1, "SMA вилка", "ВО.914", "3,5 мм розетка", true), side(2, "TNC вилка", "ВО.973", "TNC розетка", true)] } };
+  return { ...refusedSide(sideSaid, [closing("ВО.973", true)]), ...sides, adapters: [toItem, toPort].map((one) => ({ ...one, characterized: false, corrected: undefined })) }; };
 Object.assign(scenes, {
   "ahead-off": { state: { ...before, device: offline }, scan: kb, plan: aheadKb, closed: { code: "agent_offline", message: "Агент на ПК прибора не отвечает: проверьте, что ПК включён" } },
   "ahead-ready": { state: before, scan: kb, plan: aheadKb },
   "ahead-busy": { state: before, scan: kb, plan: aheadKb, closed: { code: "device_busy", message: "ВАЦ занят: идёт запись трассы с карточки прибора" } },
   "ahead-uncal": { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: kb, plan: aheadKb },
+  "ahead-uncal-pair": { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: tnc, plan: pairAhead },
+  "ahead-expired": { state: { session: withEarlier(), calibration: { ...noCalibration, reason: "Истекли 10 часов" }, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: kb, plan: aheadKb, below: true },
   "ahead-bare": { state: before, scan: kb, plan: plan([]) },
   "ahead-si": { state: before, scan: si, plan: (target) => ({ ...siPlan, adapters: target?.left ? [turnedTo(ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }] : [] }) },
-  "ahead-add": { state: before, scan: tnc, plan: (target) => target?.right?.length ? { ...pairPlan, pair_series: null, pair_choices: null, adapters: [{ ...turnedTo(ff1, 2), ...choice(closing("ВО.973", true)), end: "B" }] }
-    : { ...no(sideSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, sideSaid, [closing("ВО.973", true)])), pair_series: null, pair_choices: null } },
+  "ahead-add": { state: before, scan: tnc, plan: addPlan },
+  "ahead-add-taken": { state: before, scan: tnc, plan: addPlan, steps: ["Поставить переход на порт 2", "Поставить ВО.973"] },
   "ahead-pair": { state: before, scan: tnc, plan: pairAhead },
   "ahead-pair-list": { state: before, scan: tnc, plan: pairAhead, press: "Выбрать парный переход" },
   "ahead-pair-taken": { state: before, scan: tnc, plan: pairAhead, steps: ["Выбрать парный переход", "Взять в пару ВО.975"] },
   "ahead-other": { state: before, scan: kb, plan: aheadKb, press: "Другой вместо ВО.914" },
   "ahead-nofile": { state: before, scan: kb, plan: (target) => byPorts(target, {}) },
   "ahead-ports": { state: before, scan: kb, plan: byPorts },
-  "ahead-noetk": { state: before, scan: kb, plan: { ...refused("no_norm", "План замера КБ не готов: в ЭТК нет нормы КСВН"), adapters: [] } },
+  "ahead-noetk": { state: before, scan: kb, noNorm: true, plan: { ...refused("no_norm", "План замера КБ не готов: в ЭТК нет нормы КСВН"), adapters: [], band_mhz: null, points: null, ifbw_hz: null, power_dbm: null } },
   "ahead-lost": { state: before, scan: kb, planFails: true },
   "queue-empty": { state: before, queue: { generated_at: at("14:40"), waiting_total: 0, tasks: [], instruments: [] } },
 });
@@ -276,7 +284,8 @@ for (const [width, height] of sizes) {
       return json(route, { targets: [], screens: [["assembly", "ОТК — кабельная сборка"], ["adapter", "ОТК — переход"], ["one_port", "Один порт"], ["engineer", "Инженер"]].map(([purpose, name]) => ({ id: purpose, name, purpose, active: true, is_default: true, version: 1 })) });
     });
     await page.route("**/api/production/vswr/tasks/**", (route) => { const found = overview(scene.count ?? 2, name === "fail");
-      if (scene.gap) Object.assign(found.serials[scene.gap - 1], { vswr_gap: "нужен новый замер после доработки", passport_available: false }); return json(route, found); });
+      if (scene.gap) Object.assign(found.serials[scene.gap - 1], { vswr_gap: "нужен новый замер после доработки", passport_available: false });
+      if (scene.noNorm) { found.norm = { ...found.norm, status: "undefined", reason: "в ЭТК нет нормы КСВН", vswr_max: null, band_mhz: null }; found.serials.forEach((one) => { one.latest = null; }); } return json(route, found); });
     await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: [{ id: "si-tnc", inventory_number: "ВО.935", name: tnc.name, article: "SMA-TNC-MM", serial_number: "TST-935", warehouse_grn: "FRX.26.900935", files: [] }] }) : route.fallback());
     await page.route("**/api/production/instruments/*/rf-interfaces", (route) => { const own = FACES[decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2))];
       return own ? json(route, { rf: { version: 1, role: "adapter", interfaces: own.map(([series, body]) => ({ series, body, center: "", impedance_ohm: 50, f_max_ghz: 18, f_confirmed: true, f_source: "" })) } }) : json(route, { detail: "нет" }, 404); });
@@ -296,7 +305,7 @@ for (const [width, height] of sizes) {
     await page.waitForTimeout(400);
     if (process.env.SCROLL) await page.evaluate((top) => { const box = document.querySelector(".page-window:has(.vb)"); box.scrollTop = Number(top); }, process.env.SCROLL);
     await page.screenshot({ path: path.join(OUT, `${name}-${width}.png`) });
-    const seen = await page.evaluate(() => {
+    const seen = await page.evaluate((below) => {   // `below` — график стоит под планом, до него прокручивают
       const bench = document.querySelector(".vna-bench"), scheme = document.querySelector(".vb-scheme"), scroll = document.querySelector(".vb-scroll");
       const key = document.querySelector(".vb-keys button")?.getBoundingClientRect(), chart = document.querySelector(".vb-plot")?.getBoundingClientRect(), stand = document.querySelector(".vb-stand");
       const small = [...document.querySelectorAll(".vb-stand *")].filter((node) => node.childNodes.length && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim()) && parseFloat(getComputedStyle(node).fontSize) < 13).length;
@@ -306,8 +315,8 @@ for (const [width, height] of sizes) {
       const over = [...bench.querySelectorAll("*")].filter((node) => !node.closest("svg *, .vb-scroll *, .vb-list, .visually-hidden-text") && node.getBoundingClientRect().right > bench.getBoundingClientRect().right + 1).slice(0, 4).map((node) => node.className || node.tagName);
       return { out, over, list: list ? list.scrollWidth - list.clientWidth : 0, tight: [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent), sideways: Math.max(bench.scrollWidth - bench.clientWidth, scroll ? scroll.scrollWidth - scroll.clientWidth : 0), junk: (bench.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length, small, low, fold: scheme?.dataset.fold,
         cut: [...document.querySelectorAll(".vb-scheme .c")].filter((cell) => cell.scrollWidth > cell.clientWidth + 1).map((cell) => cell.textContent), stand: stand ? Math.round(stand.getBoundingClientRect().height) : 0, chart: chart ? Math.round(chart.height) : 0,
-        chartSeen: !chart || chart.bottom <= innerHeight, keySeen: !key || key.bottom <= innerHeight, main: document.querySelectorAll(".vb-keys button.primary:not(:disabled)").length };
-    });
+        chartSeen: !chart || chart.bottom <= innerHeight || below, keySeen: !key || key.bottom <= innerHeight, main: document.querySelectorAll(".vb-keys button.primary:not(:disabled)").length };
+    }, Boolean(scene.below));
     console.log(name, width, JSON.stringify(seen));
     if (seen.out.length || seen.junk || seen.small || seen.low || seen.main > 1 || (width > 1180 && (seen.sideways > 1 || seen.list > 1 || seen.tight.length || !seen.keySeen || !seen.chartSeen))) { bad += 1; console.log("  ^ check"); }
     await page.close();

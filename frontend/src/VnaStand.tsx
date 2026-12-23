@@ -208,7 +208,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && (ahead || !view.rows.some((row) => row.index === null)) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
       onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > (named ? 14.2 : 12.1) * size.row ? named ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
@@ -225,8 +225,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
     <div className="vb-scroll"><div ref={box} className="vb-scheme" role="group" aria-label={ahead ? "Цепочка замера" : "Цепочка подключения"} data-stage={chain.stage} data-fold={fold} data-one={chain.onePort || undefined}
       style={{ gridTemplateColumns: names.map((name) => name === "item" ? "minmax(0, 1fr)" : `${n(widthOf(name))}px`).join(" "), minWidth: size.width ? n(columns.needs) : undefined, ["--rows" as string]: rows }}>
       {known && ([1, 2] as const).map((port) => <div key={`z${port}`} className="zone" data-port={port} style={at(zoneOf(port).from, 1, last, zoneOf(port).wide)} />)}
-      {known && calibrated && fold < 2 && ([1, 2] as const).map((port) => { const { from, wide: span } = zoneOf(port), tall = rows === 7;
-        return <div key={`i${port}`} className="inside" data-port={port} style={at(from, tall ? 8 : last, tall ? 2 : 1, span)}><span>{chain.onePort && port === 2 ? "порт 2 свободен" : "внутри калибровки"}</span>{(!bare(port) || columns.cable > 142 * size.row / 13) && <span>плоскость калибровки</span>}</div>; })}
+      {known && calibrated && fold < 2 && ([1, 2] as const).map((port) => { const { from, wide: span } = zoneOf(port), tall = rows >= 5;
+        return <div key={`i${port}`} className="inside" data-port={port} style={at(from, tall ? rows + 1 : last, tall ? 2 : 1, span)}><span>{chain.onePort && port === 2 ? "порт 2 свободен" : "внутри калибровки"}</span>{(!bare(port) || columns.cable > 142 * size.row / 13) && <span>плоскость калибровки</span>}</div>; })}
       {!calibrated && known && ([1, 2] as const).filter((port) => !off(port)).map((port) => <div key={`s${port}`} className="lab soft" data-port={port} style={at("item", 5)}>плоскость калибровки</div>)}
       {(ahead ? AHEAD : LABELS).slice(0, rows).map((text, index) => <div key={text} className="lab" style={at("label", index + 3)}>{text}</div>)}
       {known && ([1, 2] as const).map((port) => <i key={`p${port}`} className="plane" data-soft={!calibrated || undefined} title="плоскость калибровки" style={off(port) ? { ...at(`adapter${port}`, 1, last), justifySelf: port === 1 ? "start" : "end" } : at(`plane${port}`, 1, last)} />)}
@@ -257,10 +257,10 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
       {one.map((row, index) => linkCells(row, `a${index}`, placed[1][index]))}{two.map((row, index) => linkCells(row, `b${index}`, placed[2][index]))}
       {item && calibrated ? <>{itemFaces ? ends("item", itemFaces[0], itemFaces[1]) : roomy && <div className="ends" style={at("item", 1)}><span>сторона {marks[0]}</span><span>сторона {marks[1]}</span></div>}
         <h3 className="visually-hidden-text">{item.title}</h3>
-        {item.kind === "instrument" ? <div className="c" style={at("item", 3)}>{item.article}</div>
+        {item.kind === "instrument" ? <div className="c" style={at("item", 3)}>{item.article || (item.known ? "—" : "")}</div>
           : roomy ? <div className="c pair" style={at("item", 3)}>{item.ends.map((article, index) => <span key={index}>{article}</span>)}</div>
             : item.ends.map((article, index) => article && <div key={index} className="c" style={at("item", 3 + index)} title={`сторона ${marks[index]}: ${article}`}>{article}</div>)}
-        {item.kind === "instrument" && [<div key="s" className="c" style={at("item", 4)}>{item.serial_number || ""}</div>, <div key="g" className="c" style={at("item", 5)}>{item.grn || ""}</div>]}</>
+        {item.kind === "instrument" && [<div key="s" className="c" style={at("item", 4)}>{item.serial_number || (item.known ? "—" : "")}</div>, <div key="g" className="c" style={at("item", 5)}>{item.known ? <Grn value={item.grn} /> : item.grn || ""}</div>]}</>
         : calibrated ? <div className="c middle" style={at("item", 3, 2)}>ещё не выбрано</div> : <div className="ends middle" style={at("item", 1)}><span>{acm ? `${acm}, ` : ""}к обоим портам</span></div>}
       {pair && (pair.partner ? [<div key="mf" className="frame" data-state={pair.fault || pair.open ? "unfit" : "kept"} data-fault={pair.fault || pair.open || undefined} style={at("mate", 1, last)} />, ends("mate", mateFaces[0], mateFaces[1]),
         cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...(ahead ? [] : mateFacts(pair.partner))]),

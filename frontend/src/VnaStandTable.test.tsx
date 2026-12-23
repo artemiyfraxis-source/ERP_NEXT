@@ -734,7 +734,7 @@ it("«Не годен» and the plan could not be read: the reason is under the 
   const planned = vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new ApiError("Сервер не ответил", 503));
   render(<VnaBench canEdit />);
   await lamp("Не годен");
-  await waitFor(() => expect(console_()).toHaveTextContent("Перемерить пока нельзя. План замера не прочитан: Сервер не ответил"));
+  await waitFor(() => expect(console_()).toHaveTextContent("Перемерить пока нельзя. План замера не прочитан: сервер не ответил"));
   expect(mainKeys()).toEqual(["Повторить чтение плана"]);
   planned.mockResolvedValue(plan);
   fireEvent.click(screen.getByRole("button", { name: "Повторить чтение плана" }));
@@ -778,7 +778,7 @@ it("not calibrated and the plan could not be read: the lamp is about the calibra
   planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
   fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
-  await waitFor(() => expect(screen.getByRole("region", { name: "План замера" })).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
+  await waitFor(() => expect(screen.getByRole("region", { name: "План замера" })).toHaveTextContent("План замера не прочитан: сервер не ответил"));
   await lamp("Нужна калибровка");
   expect(mainKeys()).toEqual(["Откалибровать АКМ"]);
   expect(screen.getByRole("button", { name: "Повторить" })).toHaveClass("secondary");
@@ -863,7 +863,7 @@ it("the re-measure form is open, a view step is lost and the plan could not be r
   planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
   const top = screen.getByLabelText(/^Верхняя частота/);
   fireEvent.change(top, { target: { value: "5" } }); fireEvent.blur(top);   // the plan is read again
-  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
+  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: сервер не ответил"));
   expect(mainKeys()).toEqual(["Повторить"]);
 });
 

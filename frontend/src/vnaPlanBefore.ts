@@ -91,6 +91,9 @@ export function withChosen(target: VnaBenchTarget, plan: VnaBenchPlan | null, po
   return { ...target, left: port === 1 ? own : target.left ?? null, right: port === 2 ? own : target.right ?? null };
 }
 
+/** «План замера не прочитан: сервер не ответил»: после двоеточия — со строчной, «ERP» и «ВАЦ» — как есть. */
+export const planLost = (reason: string): string => `План замера не прочитан: ${/^[А-ЯЁA-Z][а-яёa-z]/u.test(reason) ? reason.charAt(0).toLowerCase() + reason.slice(1) : reason}`;
+
 export interface AheadWords { text: string; tone?: "warn" | "danger" }
 /** Поправка на переходы, когда о ней есть что сказать: «с поправкой» у каждого перехода уже стоит на схеме. */
 export function correctionAhead(target: VnaBenchTarget, plan: VnaBenchPlan, numberOf: (id: string) => string): AheadWords | null {

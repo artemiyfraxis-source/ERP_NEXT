@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { refusalText, type VnaBenchAdapter, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
-import { correctionAhead, type AheadWords } from "./vnaPlanBefore";
-import type { StandChain } from "./vnaStandModel";
+import { correctionAhead, planLost, type AheadWords } from "./vnaPlanBefore";
+import { aheadDrawn, type StandChain } from "./vnaStandModel";
 
 /** Замер, который впереди: под схемой калибровки — та же схема, но с переходами плана и изделием, ниже — поправка и что мешает. Стоит на
  *  месте графика: до калибровки рисовать на нём нечего. */
@@ -15,13 +15,13 @@ export function VnaPlanAhead({ target, plan, chain, scheme, error, numberOf, not
 }) {
   const empty = !chain.drawn[1].length && !chain.drawn[2].length, refusal = plan?.refusal ?? null, stops = refusal ? refusalText(refusal) : "";
   const pair = chain.pair, first = plan?.adapter_to_measure ?? null;
-  // Отказ не про переходы (нет ЭТК, нормы, карточки): рисовать замер, которого не будет, не из чего.
-  const drawn = Boolean(plan) && !(refusal && empty && !pair && refusal.code !== "no_adapter");
+  const drawn = aheadDrawn(plan, chain);
+  if (plan && !drawn && !error) return null;   // причину говорит пульт, рядом с клавишей; рисовать нечего
   const correction: AheadWords | null = plan && !pair?.gap ? correctionAhead(target, plan, numberOf) : null;
   const line = (name: string, words: AheadWords, act?: ReactNode) => <div key={name} data-tone={words.tone}><dt>{name}</dt><dd><span>{words.text}</span>{act}</dd></div>;
   return <section className="vb-ahead" aria-label="План замера" aria-busy={!plan && !error || undefined}>
     <h3>Замер <span>{!plan || !drawn ? "" : refusal || pair?.gap ? "что понадобится на портах" : empty && !pair?.partner ? "на порты ставится само изделие" : "поставить после калибровки, приготовьте заранее"}</span></h3>
-    {error ? <p className="vb-ahead-line tone-warn" role="alert">План замера не прочитан: {error} {retry && <button type="button" className="secondary" onClick={retry}>Повторить</button>}</p>
+    {error ? <p className="vb-ahead-line tone-warn" role="alert">{planLost(error)} {retry && <button type="button" className="secondary" onClick={retry}>Повторить</button>}</p>
       : !plan ? <p className="vb-ahead-line empty" role="status">Считаю план замера…</p> : null}
     {drawn && scheme}
     {plan && <dl>

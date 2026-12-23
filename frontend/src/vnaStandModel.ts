@@ -76,6 +76,8 @@ export interface StandCandidate extends VnaBenchIdent { id: string; number: stri
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
 export interface StandItem extends VnaBenchIdent { title: string; kind: "instrument" | "assembly" | "adhoc";
   /** Артикулы разъёмов сторон А и Б (или 1 и 2 у СИ); неизвестен — "". */
+  /** Карточка СИ прочитана: пустые поля — «не задано», а не «ещё не пришли». */
+  known?: boolean;
   ends: [string, string] ; number?: string; /** Концы СИ: сторона 1, сторона 2. */ faces?: [Face, Face] | null }
 export interface StandChain {
   source: "session" | "card" | "none";
@@ -495,7 +497,7 @@ export function buildStandChain(input: StandInput): StandChain {
     ends: target.kind === "adhoc" ? [target.connector_a, target.connector_b] : input.ends ?? ["", ""],
     ...(target.kind === "instrument" ? { article: input.targetCard?.article || fixtures?.find((card) => card.id === target.instrument_id)?.article || "",
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
-      serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null } : {}),
+      serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null, known: Boolean(input.targetCard || fixtures) } : {}),
   } : null;
   const pair = pairOf(input, base.ports, { 1: both[0].rows, 2: both[1].rows }, drawnOf, nameOf, portOf);
   const wanted = ([1, 2] as const).filter((port) => (portOf(port)?.fits === false || port === 2 && Boolean(pair?.open)) && !(pair?.gap && pair.side === port));
@@ -512,14 +514,20 @@ export function aheadStand(input: StandInput, choice: StandPortChoice | null): S
   const clean = state?.stand ? { ...state, stand: { ...state.stand, links: undefined, ports: session ? state.stand.ports : state.stand.ports?.map((entry) => ({ ...entry, permanent: permanent(entry.port === 2 ? 2 : 1, entry.permanent) })) } } : state;
   const chain = buildStandChain({ ...input, state: clean as VnaBenchState | null | undefined });
   const told = (row: StandRow): StandRow => { const one = plan?.adapters?.find((entry) => entry.instrument_id === row.id && entry.end === (row.port === 1 ? "A" : "B"));
-    return { ...row, ...(one ? { number: one.number || row.number, article: one.article || row.article, serial_number: one.serial_number || row.serial_number, grn: one.grn || row.grn } : {}), facing: one?.side_to_port ?? null, corrected: plan?.refusal ? null : one ? one.corrected ?? one.characterized : input.target?.kind === "instrument" ? true : null }; };   // СИ без файла перехода сервер не меряет: это был бы отказ
+    return { ...row, ...(one ? { number: one.number || row.number, article: one.article || row.article, serial_number: one.serial_number || row.serial_number, grn: one.grn || row.grn } : {}), facing: one?.side_to_port ?? null, corrected: plan?.refusal ? null : one ? one.corrected ?? one.characterized : null }; };
   const drawn = { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) };
-  const view = (port: 1 | 2): StandPortView => ({ port, line: "", rows: drawn[port], links: [], proposal: null });
+  const view = (port: 1 | 2): StandPortView => ({ port, line: "", rows: drawn[port], proposal: null,
+    links: drawn[port].map((row) => withSide({ instrument_id: row.id, source: "picked" as const }, row.reversed)) });   // дополняют цепочку плана, а не ставят вместо неё
   // Уже занятые планом — не предлагаются: один переход на два места не поставить.
   const taken = (port: 1 | 2, id: string) => drawn[port].some((row) => row.id === id) ? "в плане" : drawn[port === 1 ? 2 : 1].some((row) => row.id === id) ? `по плану на порту ${3 - port}` : "";
-  const candidates: StandChain["candidates"] = (port, index, replacing) => chain.candidates(port, index, replacing)?.map((one) => ({ ...one, standing: taken(port, one.id) })) ?? null;
-  return { ...chain, drawn, candidates, views: [view(1), view(2)], stage: "calibrated", ahead: true };
+  const candidates: StandChain["candidates"] = (port, index, replacing) => chain.candidates(port, replacing ? index : 0, replacing)?.map((one) => ({ ...one, standing: taken(port, one.id) })) ?? null;
+  // Пара «если захотите» — забота после калибровки; до неё на схеме только нужное: пара, без которой не измерить, и выбранная.
+  const pair = chain.pair && (chain.pair.gap || chain.pair.partner) ? chain.pair : null;
+  return { ...chain, pair, drawn, candidates, views: [view(1), view(2)], stage: "calibrated", ahead: true };
 }
+
+/** Есть ли что рисовать: отказ не про переходы (нет ЭТК, нормы, карточки) — замера не будет, и схемы тоже. */
+export const aheadDrawn = (plan: VnaBenchPlan | null, chain: StandChain | null): boolean => Boolean(plan && chain) && !(plan!.refusal && plan!.refusal.code !== "no_adapter" && !chain!.pair && !chain!.drawn[1].length && !chain!.drawn[2].length);
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
 /** `other` — подтверждён в этом сеансе, но для другого изделия: паре его молча не берём. */
