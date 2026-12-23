@@ -27,7 +27,8 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import PdfLimitExceeded, has_unread, pdf_text
+from app.shared.pdf_layout import known_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 
 from . import receipt_llm, receipt_ocr
 from .item_types import ITEM_TYPES_CANON
@@ -107,10 +108,8 @@ def check_note(rows: Iterable[str]) -> str:
 
 def _text_layer(content: bytes) -> ScanReading | None:
     try:
-        text = pdf_text(content)
+        text = known_text(content, pdf_text(content))  # '' — its numbers may miss digits: the file is read as a scan
     except PdfLimitExceeded:
-        return None
-    if has_unread(text):  # its numbers may miss digits: the file is read as a scan
         return None
     found = parse_upd_text(text)
     if found.empty:

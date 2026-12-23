@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 
 from .invoice_header import InvoiceHeader, parse_invoice_text
 from .invoice_lines import InvoiceLine, parse_invoice_lines
-from .pdf_layout import PdfLayout, pdf_layout
-from .pdf_text import UNREAD, PdfLimitExceeded, has_unread, pdf_text, without_forms
+from .pdf_layout import KNOWN_PAGES, PdfLayout, pdf_layout
+from .pdf_text import FORM, UNREAD, PdfLimitExceeded, has_unread, pdf_text, without_forms
 
 # Bumped when the reading learns something (RB kaiten.ts PARSER_VERSION was 3 when it was ported).
 PARSER_VERSION = "rb3"
@@ -74,9 +74,11 @@ def reading_issues(header: InvoiceHeader, lines: tuple[InvoiceLine, ...] | list[
     return tuple(issues)
 
 
-def beside_layout(layout: PdfLayout, plain: str) -> str:
+def beside_layout(layout: PdfLayout, plain: str, content: bytes) -> str:
     """The plain text next to the layout reader's: when that one has read the whole file, forms included, a form is no
-    gap of the plain text."""
+    gap of the plain text. A longer file than it looked at («Подписано ЭП» on its every page) is looked through here."""
+    if FORM in plain and not (layout.complete or layout.whole or layout.unread):
+        layout = pdf_layout(content, KNOWN_PAGES)
     return without_forms(plain) if layout.complete else plain
 
 
@@ -101,7 +103,7 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
     if plain is None:
         plain = pdf_text(content)
     layout = pdf_layout(content)
-    plain = beside_layout(layout, plain)
+    plain = beside_layout(layout, plain, content)
     text, pages, unread, unmapped = layout.text, layout.pages, unread_issue(layout, plain), untrusted(layout, plain)
     if not unmapped and len(_CYRILLIC.findall(text)) < 10 <= len(_CYRILLIC.findall(plain)):
         text, pages, unread = plain, [], ()  # the other reader has read every code of it
