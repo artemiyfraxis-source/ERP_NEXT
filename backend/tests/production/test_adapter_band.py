@@ -83,6 +83,7 @@ def test_a_file_corrects_the_whole_sweep_or_its_points_in_the_band():
     band = (1 * MHZ, 11 * GHZ)
     inside = band_points(grid, band)
     assert inside == grid[:1223] and inside[-1] == pytest.approx(10998.389 * MHZ)
+    assert band_points((band[0] - 0.4, band[0] - 0.6, band[1] + 0.4, band[1] + 0.6), band) == (band[0] - 0.4, band[1] + 0.4)
     assert correction_sweeps((1 * MHZ, 18 * GHZ), grid, band) == [grid, inside]      # the better one first
     assert correction_sweeps((1 * MHZ, inside[-1]), grid, band) == [inside]
     assert correction_sweeps((10 * MHZ, inside[-1]), grid, band) == [inside]         # the first point held down to 1 МГц

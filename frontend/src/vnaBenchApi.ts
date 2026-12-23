@@ -191,6 +191,14 @@ export interface VnaBenchPlan {
    *  подходит (снятые первыми). Только в ответе «план», в замер не пишется; оператор может заменить. */
   fixture_suggestion?: VnaBenchFixtureSuggestion | null;
 }
+/** Что в плане есть всегда — и в сеансе, и до него. */
+export type VnaPlanParts = Omit<VnaBenchPlan, "band_mhz" | "points" | "ifbw_hz" | "power_dbm">;
+/** План до сеанса. Полоса и настройки null — план не составлен: станция не описана или задание не готово. */
+export interface VnaPlanBefore extends VnaPlanParts {
+  band_mhz: [number, number] | null; points: number | null; ifbw_hz: number | null; power_dbm: number | null;
+  /** Отказ самого изделия на этом наборе переходов портов; `refusal` — почему не открыть сеанс сейчас. */
+  target_refusal?: VnaBenchRefusal | null;
+}
 
 /** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
 export interface VnaBenchIdent { article?: string; serial_number?: string | null; grn?: string }
@@ -760,6 +768,8 @@ export const vnaBenchApi = {
   targets: () => api<{ targets: VnaBenchInstrumentTarget[] }>(`${BASE}/targets`),
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
+  /** План до сеанса: тот же ответ, что дал бы сеанс, открытый с этими полями. Ничего не пишет и прибор не спрашивает. */
+  planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaPlanBefore>("/plan", { ...opens, target }),
   /** Начать замер объекта (подключение 1). */
   /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
   measure: (sessionId: string, version: number, target: VnaBenchTarget, seen: VnaBenchPlan | null, reason = "") =>

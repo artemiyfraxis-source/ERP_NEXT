@@ -1,5 +1,5 @@
 """Append-only VNA check journal (form В.1). No update or delete path exists; CHECKs tie each verdict to its numbers. A failed
-check that was annulled stays as it was: the annulment is a row of its own (0270)."""
+check that was annulled stays as it was: the annulment is a row of its own (0274)."""
 
 from datetime import datetime
 from uuid import UUID
@@ -17,7 +17,7 @@ from .infrastructure import SqlAlchemyInstrumentRepository
 from .vna_checks import due_items, KIND_LABELS, PERIODIC
 from .vna_control_standard import kit_check_problem, REASON_MAX
 
-# Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0270_vna_control_standard; change only
+# Frozen in migrations 0195_vna_check_journal, 0221_vna_calibration_only_check and 0274_vna_control_standard; change only
 # through a new one.
 VNA_CHECKS = {
     "ck_vna_check_kind": "kind IN ('session','flex','control_standard','kit_standards')",
@@ -49,10 +49,10 @@ VNA_CHECKS = {
                             "passed = (CASE WHEN vswr_dev <= vswr_limit AND s21_dev_db <= s21_limit_db THEN TRUE ELSE FALSE END))",
     "ck_vna_check_kit": "kind <> 'kit_standards' OR (standard_inventory IS NOT NULL AND kit_ratio IS NOT NULL AND "
                         "passed = (CASE WHEN kit_ratio <= 1 THEN TRUE ELSE FALSE END))",
-    # 0270: weekly ⇔ the curve it was compared with. NOT VALID in PostgreSQL: older weekly rows stay without one.
+    # 0274: weekly ⇔ the curve it was compared with. NOT VALID in PostgreSQL: older weekly rows stay without one.
     "ck_vna_check_reference": "(kind = 'control_standard') = (reference_id IS NOT NULL)",
 }
-# Frozen in 0270_vna_control_standard; change only through a new migration.
+# Frozen in 0274_vna_control_standard; change only through a new migration.
 ANNULMENT_CHECKS = {
     # The constant half of the composite key to the journal: a weekly or a monthly check, and a failed one.
     "ck_vna_check_annulments_check": "kind IN ('control_standard','kit_standards') AND check_passed = FALSE",
@@ -73,7 +73,7 @@ class VnaCheckRow(Base):
     __table_args__ = (
         *(CheckConstraint(sql, name=name) for name, sql in VNA_CHECKS.items()),
         Index("ix_vna_check_instrument_kind", "instrument_id", "kind", "performed_at"),
-        # The target of a reference curve's composite keys (0270): this VNA's own check, of its kind, passed.
+        # The target of a reference curve's composite keys (0274): this VNA's own check, of its kind, passed.
         Index("uq_vna_check_owner", "instrument_id", "id", "kind", "passed", unique=True),
         # The curve is this VNA's own. `use_alter`: a curve points back at the journal (its kit check and calibration).
         ForeignKeyConstraint(["reference_id", "instrument_id"],
@@ -113,7 +113,7 @@ class VnaCheckRow(Base):
 
 class VnaCheckAnnulmentRow(Base):
     """A failed weekly or monthly check that no longer stops its VNA: who decided so, when and why. One row a check (the key), never
-    changed or deleted (0270: triggers). The table does not know who may decide — the route asks it (`vna_check_api`)."""
+    changed or deleted (0274: triggers). The table does not know who may decide — the route asks it (`vna_check_api`)."""
 
     __tablename__ = "production_vna_check_annulments"
     __table_args__ = (

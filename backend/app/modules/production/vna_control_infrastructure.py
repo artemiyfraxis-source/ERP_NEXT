@@ -1,4 +1,4 @@
-"""Storage of the VNA's control adapter, of how it is used and of its reference curves (0270); callers own the transaction and
+"""Storage of the VNA's control adapter, of how it is used and of its reference curves (0274); callers own the transaction and
 the audit event.
 
 The keys hold every state that must never exist, whoever writes. The writers also take the instrument tree lock first, as
@@ -33,7 +33,7 @@ STANDARDS, USES, CURVES = ("production_vna_control_standards", "production_vna_c
 APPOINTED, IN_FORCE = "retired_at IS NULL", "superseded_at IS NULL"
 CHANGED = "Контрольный переход изменён другим пользователем — обновите экран"
 _USE = "stand_use IN (" + ",".join(repr(use) for use in STAND_USES) + ")"
-# Frozen in 0270_vna_control_standard; change only through a new migration. Every «all or none» names each column with
+# Frozen in 0274_vna_control_standard; change only through a new migration. Every «all or none» names each column with
 # IS NOT NULL: a CHECK that comes out NULL would let the half-filled row in. `in_force` is TRUE until the row is closed and
 # NULL after: a key with a NULL in it is not checked, so only a curve in force must find its appointment in force.
 STANDARD_CHECKS = {
@@ -79,7 +79,7 @@ def _in_force_index(name: str, column: str, where: str) -> Index:
 
 
 class VnaControlStandardRow(Base):
-    """An appointment: this adapter checks this VNA. Closed by the next one, never deleted or rewritten (0270: triggers).
+    """An appointment: this adapter checks this VNA. Closed by the next one, never deleted or rewritten (0274: triggers).
     `version` counts the decisions about its use (`VnaControlUseRow`); `stand_use` is the last of them."""
 
     __tablename__ = STANDARDS
@@ -117,7 +117,7 @@ class VnaControlStandardRow(Base):
 
 class VnaControlUseRow(Base):
     """How an appointed adapter is used, one row per decision: who, when and why. A row never changes and never comes before
-    the decision itself (0270: triggers)."""
+    the decision itself (0274: triggers)."""
 
     __tablename__ = USES
     __table_args__ = (
@@ -137,7 +137,7 @@ class VnaReferenceCurveRow(Base):
     """What the weekly check compares with. The composite keys make a foreign or unproven curve impossible: the file is of
     the appointed adapter's card; the session, the kit check and the calibration are this VNA's own, the checks of their kind
     and passed; a curve in force is of an appointment in force. A curve only gives way to the next one, nothing else in its
-    row changes (0270: triggers)."""
+    row changes (0274: triggers)."""
 
     __tablename__ = CURVES
     __table_args__ = (

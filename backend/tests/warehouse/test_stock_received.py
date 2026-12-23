@@ -10,6 +10,7 @@ from sqlalchemy import event, select
 from app.modules.warehouse.labels_application import _day, lot_label_data
 from app.modules.warehouse.infrastructure import LOT_ARRIVAL_EVENTS, SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import AuditEventRow
+from tests.evidence_guards import evidence_unlocked
 from tests.warehouse.test_receipts import _accept, _receipt, stand  # noqa: F401  (the `stand` fixture)
 
 
@@ -21,9 +22,10 @@ def _three_lots(client, sessions):
         events = {row.aggregate_id: row for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS)))}
         by_id = {str(key): row for key, row in events.items()}
-        by_id[ids[0]].occurred_at = datetime(2026, 9, 14, 1, 30)  # 01:30 shop time
-        by_id[ids[1]].event_type = "warehouse.legacy_imported"
-        session.delete(by_id[ids[2]])
+        with evidence_unlocked(session, "audit_events"):
+            by_id[ids[0]].occurred_at = datetime(2026, 9, 14, 1, 30)  # 01:30 shop time
+            by_id[ids[1]].event_type = "warehouse.legacy_imported"
+            session.delete(by_id[ids[2]])
         session.commit()
     return ids
 
@@ -79,7 +81,8 @@ def test_the_list_sorts_by_the_day_of_acceptance_empty_first(stand):
     with sessions() as session:
         row = session.scalars(select(AuditEventRow).where(AuditEventRow.aggregate_id == UUID(later),
                                                           AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS))).one()
-        row.occurred_at = datetime(2026, 10, 2, 9, 0)
+        with evidence_unlocked(session, "audit_events"):
+            row.occurred_at = datetime(2026, 10, 2, 9, 0)
         session.commit()
     ordered = [row["id"] for row in client.get("/api/stock", params={"zero": True, "sort": "received_on"}).json()["lots"]]
     assert ordered[-2:] == [normal, later] and set(ordered[:2]) == {old, unknown}
@@ -176,11 +179,12 @@ def test_a_cursor_walk_in_both_directions_gives_every_lot_exactly_once(stand):
     with sessions() as session:
         rows = {str(row.aggregate_id): row for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS)))}
-        for lot_id, when in zip(ids[:5], days):
-            rows[lot_id].occurred_at = when
-        rows[ids[5]].event_type = "warehouse.legacy_imported"
-        session.delete(rows[ids[6]])
-        session.delete(rows[ids[7]])
+        with evidence_unlocked(session, "audit_events"):
+            for lot_id, when in zip(ids[:5], days):
+                rows[lot_id].occurred_at = when
+            rows[ids[5]].event_type = "warehouse.legacy_imported"
+            session.delete(rows[ids[6]])
+            session.delete(rows[ids[7]])
         session.commit()
     for desc in (False, True):
         for limit in (1, 2, 3, 8):
@@ -210,10 +214,11 @@ def test_the_label_day_is_the_same_for_normal_old_moved_and_returned_lots(stand)
     with sessions() as session:
         rows = {str(row.aggregate_id): row for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS)))}
-        for lot in (normal, moved, returned):
-            rows[lot["id"]].occurred_at = datetime(2026, 9, 14, 1, 30)
-        rows[old["id"]].event_type = "warehouse.legacy_imported"
-        rows[old["id"]].occurred_at = datetime(2026, 10, 5, 12, 0)
+        with evidence_unlocked(session, "audit_events"):
+            for lot in (normal, moved, returned):
+                rows[lot["id"]].occurred_at = datetime(2026, 9, 14, 1, 30)
+            rows[old["id"]].event_type = "warehouse.legacy_imported"
+            rows[old["id"]].occurred_at = datetime(2026, 10, 5, 12, 0)
         session.commit()
     assert client.post(f"/api/stock/batches/{moved['id']}/move",
                        json={"version": moved["version"], "storage_location": "9Z9"}).status_code == 200

@@ -2395,8 +2395,9 @@ def purge_project_tails(
 
     The project's journal in the production plan goes whole — blockers, deadlines, comments, «Проверка ТК»,
     «Отметка плана» — so a project created again under the same number does not show the old one (owner 04.10).
-    Production tasks without recorded work (no box, session, output, defect, «взял/закончил») and not handed to a
-    site whole; kit requests with nothing issued and not picked — their reserve goes back to the lot; purchase
+    Production tasks without recorded work (no box, session, output, defect, «взял/закончил»), with no item measured,
+    inspected or taken to the VNA bench, and not handed to a site whole; kit requests with nothing issued and not picked —
+    their reserve goes back to the lot; purchase
     requests together with all their procurement lines while nothing moved there (`removal_blocker`: no supplier
     order, invoice, КП money, payment, receipt or «Со склада» reserve — owner 04.10), or still «Новый» with no
     line at all. The project is matched exactly after normalisation
@@ -2406,7 +2407,7 @@ def purge_project_tails(
     if not canon:
         raise KitsetValidationError("Не указан номер проекта")
     tails = ProjectTails(project=str(project).strip(), applied=apply)
-    busy_requests: set[UUID] = set()
+    busy_requests: dict[UUID, str] = {}  # a kit request stays with its task, for the task's own reason
 
     if production_uow is not None:
         # Журнал — первым: от него зависит, покажет ли заново заведённый проект старую историю; остальное может сорваться.
@@ -2419,17 +2420,26 @@ def purge_project_tails(
                 uow.production.lock_projects(projects=(canon,))
             tasks = sorted((task for task in _pages(lambda after: uow.production.list(limit=500, after_id=after))
                             if normalize_project_number(task.project) == canon), key=lambda task: task.number)
+            for task in tasks if apply else ():
+                uow.production.lock(task.id)  # a measurement being recorded holds the task, not the project: wait and see it
             worked = uow.production.worked([task.id for task in tasks]) if tasks else set()
             printed = uow.production.printed_factory_numbers([task.id for task in tasks]) if tasks else {}
+            evidenced = uow.production.evidenced([task.id for task in tasks]) if tasks else set()
             for task in tasks:
                 label = f"{task.number} · {task.item}"
                 if task.id in worked:
-                    reason = "отмечена работа"
+                    reason, held = "отмечена работа", "к нему привязано задание с отмеченной работой"
                 elif task.id in printed:
                     # 0222: напечатанный заводской номер не освобождается — задание только отменяют.
                     reason = f"напечатан заводской номер {printed[task.id]}, номер не освобождается"
+                    held = "к нему привязано задание с напечатанным заводским номером"
+                elif task.id in evidenced:
+                    # 0273: такие записи не удаляются, значит, остаётся и задание.
+                    reason = "по изделиям есть замер, проверка ОТК или сеанс ВАЦ"
+                    held = "по изделию задания есть замер, проверка ОТК или сеанс ВАЦ"
                 elif task.handed_to:
                     reason = f"отдано в {task.handed_to}, там работу в ERP не отмечают"
+                    held = f"к нему привязано задание, отданное в {task.handed_to}"
                 else:
                     tails.deleted.append(TailEntry(TAIL_PRODUCTION, label))
                     if apply:
@@ -2442,7 +2452,7 @@ def purge_project_tails(
                     continue
                 tails.kept.append(TailEntry(TAIL_PRODUCTION, label, reason))
                 if task.fulfillment_request_id is not None:
-                    busy_requests.add(task.fulfillment_request_id)
+                    busy_requests[task.fulfillment_request_id] = held
             if apply and tasks:
                 uow.commit()
 
@@ -2457,7 +2467,7 @@ def purge_project_tails(
             elif request.status in _PICKED:
                 reason = "комплект уже собран, разберите его в «Комплектации»"
             elif request.id in busy_requests:
-                reason = "к нему привязано задание с отмеченной работой"
+                reason = busy_requests[request.id]
             else:
                 if not apply:
                     tails.deleted.append(TailEntry(TAIL_FULFILLMENT, label))

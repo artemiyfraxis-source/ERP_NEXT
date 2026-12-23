@@ -76,7 +76,7 @@ ITEM_CHECKS = {
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc','control_standard')",
     # Сборка из базы (0223): что мерили — разъёмы, кабель, длина, норма и полоса — есть ровно у этого вида.
     "ck_vna_bench_items_adhoc": "(kind = 'adhoc') = (adhoc IS NOT NULL)",
-    # 0270: the control adapter too — its reference curve takes three connections and becomes a file of its card.
+    # 0274: the control adapter too — its reference curve takes three connections and becomes a file of its card.
     "ck_vna_bench_items_recorded_file": "recorded_file_id IS NULL OR kind IN ('instrument','control_standard')",
     "ck_vna_bench_items_vswr": "vswr_measurement_id IS NULL OR kind = 'assembly'",
     "ck_vna_bench_items_recorded": "(recorded_at IS NULL) = (recorded_file_id IS NULL AND vswr_measurement_id IS NULL)",
@@ -91,7 +91,7 @@ class VnaSessionRow(Base):
         CheckConstraint("trim(instrument_serial) <> ''", name="ck_vna_sessions_serial"),
         CheckConstraint("trim(machine_id) <> ''", name="ck_vna_sessions_machine"),
         *(CheckConstraint(sql, name=name) for name, sql in SESSION_CHECKS.items()),
-        # The target of a reference curve's key (0270): the session is of the curve's own VNA.
+        # The target of a reference curve's key (0274): the session is of the curve's own VNA.
         UniqueConstraint("id", "instrument_id", name="uq_vna_sessions_owner"),
         Index("uq_vna_sessions_instrument_active", "instrument_id", unique=True,
               sqlite_where=text(ACTIVE_SQL), postgresql_where=text(ACTIVE_SQL)),
