@@ -1,11 +1,15 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PackDecision } from "./shippingCells";
+import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { setRightsPrincipal } from "./rights";
 afterEach(() => { setRightsPrincipal(null); vi.unstubAllGlobals(); });
 const permission = { item_index: "КБ1", name: "Сборка", quantity: "10", consumed: "4", remaining: "6", physical_remaining: "8", version: 3 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 async function open() { render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" })); }
+/** Окно, открытое ради названных КБ (карточка доски, окно упаковки). */
+const openFor = (items: string[]) => render(<PackingPermissionWindow project="П" items={items} editable close={vi.fn()} />);
+const posted = () => JSON.parse(String(vi.mocked(fetch).mock.calls.find((call) => call[1]?.method === "POST")![1]!.body)).lines;
 /** Кнопка окна: «Разрешить N шт», когда только добавляют; иначе «Сохранить разрешения · K КБ»; нечего — «Разрешить». */
 const save = () => screen.getByRole("button", { name: /^(Разрешить($| \d)|Сохранить разрешения)/ });
 describe("PackDecision", () => {
@@ -62,15 +66,15 @@ describe("PackDecision", () => {
   it.each([
     { quantity: "0", consumed: "0", remaining: "0", physical_remaining: "330", expected: "330" },
     { quantity: "24", consumed: "24", remaining: "0", physical_remaining: "476", expected: "500" },
-  ])("a blocked KB comes ticked with its physical remainder — one press grants it ($expected total)", async (values) => {
+  ])("the КБ the window was opened for comes ticked with its remainder — one press grants it ($expected total)", async (values) => {
     const fetcher = vi.fn(async () => json({ permissions: [{ ...permission, ...values }] }));
-    vi.stubGlobal("fetch", fetcher); await open();
+    vi.stubGlobal("fetch", fetcher); openFor(["КБ1"]);
     expect(await screen.findByLabelText("Разрешить ещё КБ1")).toHaveValue(values.physical_remaining);
     expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
     expect(fetcher).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: `Разрешить ${values.physical_remaining} шт` }));
     await screen.findByText("Разрешения упаковки сохранены");
-    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).lines).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 3 }]);
+    expect(posted()).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 3 }]);
   });
   it("preserves unused permission above physical stock and prevents no-op success", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...permission, quantity: "24", remaining: "20" }] })));
@@ -98,11 +102,27 @@ describe("PackDecision", () => {
     fireEvent.click(screen.getByLabelText("Изменить КБ1"));
     expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue("2");
   });
+  /** КБ1 — разрешения не было; КБ2 — ради неё открыли; КБ3 — разрешение сняли нарочно (версия 2, остаток 0). */
+  const several = () => ["КБ1", "КБ2", "КБ3"].map((item_index) => ({ ...permission, item_index, quantity: "4", remaining: "0", physical_remaining: "5", version: item_index === "КБ3" ? 2 : 0 }));
+  it("only the КБ the window was opened for is granted; a withdrawn permission stays withdrawn", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ2"]);
+    await screen.findByLabelText("Разрешить ещё КБ2");
+    for (const [index, ticked] of [["КБ1", false], ["КБ2", true], ["КБ3", false]] as const) expect((screen.getByLabelText(`Изменить ${index}`) as HTMLInputElement).checked).toBe(ticked);
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт" }));
+    await screen.findByText("Разрешения упаковки сохранены");
+    expect(posted()).toEqual([{ item_index: "КБ2", quantity: "9", version: 0 }]);
+  });
+  it("opened without a КБ (project card, «по КБ»): nothing is ticked and nothing can be sent", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); await open();
+    await screen.findByLabelText("Разрешить ещё КБ2");
+    for (const index of ["КБ1", "КБ2", "КБ3"]) expect(screen.getByLabelText(`Изменить ${index}`)).not.toBeChecked();
+    expect(save()).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it("the button names the grant: several КБ are counted, a cut of the limit is «Сохранить»", async () => {
-    const blocked = { ...permission, quantity: "4", remaining: "0" };
-    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...blocked, physical_remaining: "5" }, { ...blocked, item_index: "КБ2", physical_remaining: "1,5".replace(",", ".") }, permission && { ...permission, item_index: "КБ3" }] }))); await open();
+    const rows = several();
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [rows[0], { ...rows[1], physical_remaining: "1.5" }, { ...permission, item_index: "КБ3" }] }))); openFor(["КБ1", "КБ2"]);
     await screen.findByLabelText("Разрешить ещё КБ1");
-    expect(screen.getByLabelText("Изменить КБ3")).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Разрешить 6,5 шт · 2 КБ" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Разрешить ещё КБ3"), { target: { value: "1" } });
     expect(screen.getByRole("button", { name: "Сохранить разрешения · 3 КБ" })).toBeEnabled();
@@ -110,7 +130,7 @@ describe("PackDecision", () => {
   it("read-only: nothing comes ticked", async () => {
     setRightsPrincipal({ user: { id: "u", name: "Склад", email: "s@example.test", department: "Склад" }, roles: ["receiver"], permissions: { shipping: "view", shipping_goods: "view" } });
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...permission, remaining: "0" }] })));
-    render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешения упаковки по КБ" }));
+    render(<PackingPermissionWindow project="П" items={["КБ1"]} editable={false} close={vi.fn()} />);
     expect(await screen.findByLabelText("Изменить КБ1")).not.toBeChecked();
   });
   it("rejects excessive precision rather than rounding a grant", async () => {

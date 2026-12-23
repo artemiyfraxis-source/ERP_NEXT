@@ -9,6 +9,7 @@ import { parseDecimal } from "./decimalInput";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
 import { StatusChip as SharedChip } from "./StatusChip";
+import { useConfirm } from "./useConfirm";
 import "./shipping.css";
 
 /* Общее для окон отправки на «Приёмке с производства»: статус, срок, готовность к отгрузке, печать, окна «Отметить
@@ -221,6 +222,7 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     ? shipment.boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal, q: Object.fromEntries(box.items.map((item) => [item.item_index, item.quantity])) }))
     : [{ ...blank(), q: Object.fromEntries(packed.map((item) => [item.index, String(item.qty)])) }]);
   const [tkNote, setTkNote] = useState(shipment.tk_note);
+  const [confirm, confirmWindow] = useConfirm();
   const resize = (wanted: number) => {
     const count = Math.max(1, Math.min(30, Math.floor(wanted) || 1));
     setBoxes((current) => {
@@ -243,9 +245,10 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     return isQuantityError(checked) ? checked.error : "";
   };
   const hasBoxProblem = boxes.some((box) => packed.some((item) => boxProblem(box, item)));
-  const submit = () => {
+  const submit = async () => {
     if (hasBoxProblem) return;
-    if (shipment.pl_number && !window.confirm(`Перевыпустить ${[shipment.pl_number, shipment.dn_number].filter(Boolean).join(" и ")}? Прежние документы и этикетки станут недействительны — их придётся перепечатать.`)) return;
+    if (shipment.pl_number && !await confirm({ title: `Перевыпустить ${[shipment.pl_number, shipment.dn_number].filter(Boolean).join(" и ")}?`,
+      text: "Прежние документы и этикетки станут недействительны — их придётся перепечатать.", action: "Перевыпустить" })) return;
     send();
   };
   const send = () => void mutate(`boxes:${shipment.id}`, () => shippingApi.boxes(shipment.id, {
@@ -262,6 +265,7 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
       {fields.map(([key, label, placeholder]) => <tr key={key}><td colSpan={2}>{label}</td>{boxes.map((box, index) => <td key={index}><input aria-label={`${label} BXN ${index + 1}`} placeholder={placeholder} value={String(box[key] ?? "")} onChange={(event) => change(index, { [key]: event.target.value })} /></td>)}</tr>)}
     </tbody></table></div>
     <label>Примечания для ТК<textarea rows={2} value={tkNote} onChange={(event) => setTkNote(event.target.value)} /></label>
-    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy) || hasBoxProblem} onClick={submit}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
+    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy) || hasBoxProblem} onClick={() => void submit()}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
+    {confirmWindow}
   </div>;
 }

@@ -47,7 +47,7 @@ export const PAGE_SIZE = 20;
 
 export type ActionId = "accept" | "pack" | "permit" | "make-pl" | "make-dn" | "fill" | "enter-upd" | "enter-upd-number" | "enter-upd-file"
   | "enter-track" | "ship";
-export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string }
+export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string; /** «permit»: КБ, ради которых открывают разрешения. */ items?: string[] }
 export interface Blocker { text: string; who: string }
 export interface BoardRights { canManage: boolean; canWarehouse: boolean; canDispatch: boolean }
 export type Role = "manager" | "warehouse";
@@ -382,7 +382,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
       const auto = (kb: IntakeRow) => Boolean((kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
       const packNow = stock.filter(allowed);
       const blocked = stock.filter((kb) => !allowed(kb) && !auto(kb));
-      const permit: CardAction = { id: "permit", label: "Разрешить упаковку…" };
+      const permit: CardAction = { id: "permit", label: "Разрешить упаковку…", items: blocked.map((kb) => kb.item_index) };
       const blocker: Blocker | null = blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер" } : null;
       const candidates: Array<[Role, CardAction]> = [];
       if (packNow.length) candidates.push(["warehouse", { id: "pack", label: `Упаковать ${packNow.map((kb) => kb.item_index).slice(0, 3).join(", ")}${packNow.length > 3 ? " и др." : ""}…` }]);

@@ -80,7 +80,7 @@ it("«Принято»: «Разрешить…» в строке КБ; обща
   const waiting = (index: string) => kb(index, { accepted: "10", pack_permission_remaining: "0" });
   const one = show(card({ column: "accepted", group: "accepted", kbs: [waiting("КБ1")], started: [], action: { id: "permit", label: "Разрешить упаковку…" } }));
   fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку КБ1" }));
-  expect(one.onAction).toHaveBeenCalled();
+  expect(one.onAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: "permit", items: ["КБ1"] }));
   expect(screen.queryByRole("button", { name: /Разрешить упаковку · / })).toBeNull();
   cleanup();
   show(card({ column: "accepted", group: "accepted", kbs: [waiting("КБ1"), waiting("КБ2")], started: [], action: { id: "permit", label: "Разрешить упаковку…" } }));

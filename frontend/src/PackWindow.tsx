@@ -78,7 +78,8 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   const dataShipment = shipments.find((shipment) => shipment.id === dataFor) ?? null;
   // Набранное в форме упаковки: Esc и × спрашивают, прежде чем его выбросить.
   const [dirty, setDirty] = useState(false);
-  const nothing = candidates.length > 0 && !candidates.some(canPack);
+  // Паковать нечего — считает форма (она знает про начатую упаковку); окно только прячет подсказку и нумерует шаги.
+  const [nothing, setNothing] = useState(false);
 
   return <PageWindow label={`Упаковка ${project}`} close={close} size="table" dirty={dirty}>
     <section className="panel intake-window intake-pack">
@@ -88,7 +89,7 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
       <Banners error={error} notice={notice === dismissed ? "" : notice} />
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} />
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} />
         : <div className="empty">Принятого и не упакованного по проекту нет.</div>}
       {open.length > 0 && <PackedTable no={nothing ? 2 : 4} shipments={open} rights={rights} busy={busy} mutate={mutate} reload={reload} openData={setDataFor} />}
     </section>
@@ -101,9 +102,9 @@ function Step({ no, title, children }: { no: number; title: string; children?: R
 
 type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
-  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void;
+  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void; onNothing: (nothing: boolean) => void;
 }) {
   const [qty, setQty] = useState<Record<string, string>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
@@ -141,6 +142,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   // Паковать нечего (нет разрешения или разрешённое уже упаковано): коробов и данных отправки заполнять не из чего.
   // Начатую упаковку («Повторить: шаг») это не прячет.
   const nothing = !pending && !candidates.some(canPack);
+  useEffect(() => { onNothing(nothing); return () => onNothing(false); }, [nothing, onNothing]);
   const waiting = candidates.filter((row) => !packAllowed(row));
   const used = candidates.filter((row) => packAllowed(row) && !canPack(row));
   const [permit, setPermit] = useState(false);
@@ -339,7 +341,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       ].filter(Boolean).join("; ")}.</span>
       {canEdit && <button type="button" className="primary" onClick={() => setPermit(true)}>Разрешить упаковку…</button>}
     </div>}
-    {permit && <PackingPermissionWindow project={project} editable={canEdit} replace close={() => setPermit(false)} saved={async () => { await reload(); }} />}
+    {permit && <PackingPermissionWindow project={project} items={candidates.filter((row) => !canPack(row)).map((row) => row.item_index)} editable={canEdit} replace close={() => setPermit(false)} saved={async () => { await reload(); }} />}
 
     {canEdit && !nothing && <>
       <Step no={2} title="Короба">{target && targetPlaces > 0

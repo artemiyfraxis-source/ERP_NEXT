@@ -34,8 +34,10 @@ export function PackDecision({ project, editable, onReload }: {
   </div>;
 }
 
-export function PackingPermissionWindow({ project, editable, replace = false, close, saved }: {
+export function PackingPermissionWindow({ project, items, editable, replace = false, close, saved }: {
   project: string; editable: boolean; close: () => void; saved?: () => Promise<void>;
+  /** КБ, ради которых окно открыли: только они отмечены сразу. Без них не отмечено ничего. */
+  items?: string[];
   /** Открыто из другого окна: встаёт на его место. */
   replace?: boolean;
 }) {
@@ -54,8 +56,9 @@ export function PackingPermissionWindow({ project, editable, replace = false, cl
   useEffect(() => { let live = true;
     shippingApi.packPermissions(project).then((result) => {
       if (!live) return;
-      // КБ, которые лежат на складе без разрешения, уже отмечены с этим остатком: «да» — одним нажатием.
-      const blocked = editable ? result.permissions.filter((row) => num(row.remaining) === 0 && num(row.physical_remaining) > 0) : [];
+      // КБ, ради которых открыли окно и которые лежат на складе без разрешения, уже отмечены с этим остатком: «да» — одним
+      // нажатием. Остальные не трогаются: разрешение могли снять нарочно.
+      const blocked = editable ? result.permissions.filter((row) => items?.includes(row.item_index) && num(row.remaining) === 0 && num(row.physical_remaining) > 0) : [];
       setRows(result.permissions);
       setDraft(Object.fromEntries(result.permissions.map((row) => [row.item_index, blocked.includes(row) ? row.physical_remaining : row.remaining])));
       setMarked(Object.fromEntries(blocked.map((row) => [row.item_index, true])));

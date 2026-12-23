@@ -497,6 +497,24 @@ describe("доска по стадиям", () => {
     expect(await dialog.findByLabelText("Разрешить ещё КБ2")).toBeEnabled();
   });
 
+  it("разрешения, открытые с карточки, отмечают только КБ карточки: в запрос уходит одна она", async () => {
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    const permission = (item_index: string, version = 0) => ({ item_index, name: "Кабель", unit: "шт", quantity: "0", consumed: "0", remaining: "0", physical_remaining: "10", version });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("/api/shipping/project-pack-permissions")) return base(input, init);
+      if (init?.method === "POST") calls.push({ url: String(input), method: "POST", body: JSON.parse(String(init.body)) });
+      return json({ permissions: [permission("КБ1"), permission("КБ2"), permission("КБ3", 2)] });
+    });
+    await load(manager);
+    const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
+    fireEvent.click(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 710К.2" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Разрешить 10 шт" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toMatchObject({ project: "710К.2", lines: [{ item_index: "КБ2", quantity: "10", version: 0 }] });
+    expect((writes()[0].body as { lines: unknown[] }).lines).toHaveLength(1);
+  });
+
   it("«⋯ Данные доставки проекта…» есть на карточках «Производства» и «Принято» и открывает карточку проекта", async () => {
     await load(warehouse);
     for (const name of ["Производство", "Принято"]) {

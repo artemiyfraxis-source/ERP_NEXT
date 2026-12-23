@@ -354,6 +354,7 @@ it("nothing permitted: one line with the reason and «Разрешить упа�
   expect(screen.queryByRole("button", { name: /^Упаковать/ })).toBeNull();
   expect(screen.getByRole("heading", { name: /2\s*Упаковано, ждёт отгрузки/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку…" }));
+  // Отмечена названная в строке КБ.
   expect(await screen.findByRole("button", { name: "Разрешить 16 шт" })).toBeEnabled();
   expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
 });
@@ -374,3 +375,28 @@ it("typed quantities are not thrown away by × without a question", async () => 
   expect(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
 });
+
+it("«Отгрузить» in step 4 asks in an ERP window with the pieces; «Отмена» sends nothing", async () => {
+  stub();
+  const native = vi.spyOn(window, "confirm");
+  show([], [openPl("p1", "PLП-1", "2026-12-01T10:00:00", { ready_to_ship: true })]);
+  const ask = () => { fireEvent.click(screen.getByRole("button", { name: "Отгрузить" })); return within(screen.getByRole("dialog", { name: /^Отгрузить .*\?$/ })); };
+  const first = ask();
+  expect(screen.getByRole("dialog", { name: /^Отгрузить/ })).toHaveTextContent("Позиций: 1, штук: 4");
+  fireEvent.click(first.getByRole("button", { name: "Отмена" }));
+  expect(calls.some((call) => call.url.endsWith("/ship"))).toBe(false);
+  fireEvent.click(ask().getByRole("button", { name: /^Отгрузить 4\sшт$/ }));
+  await waitFor(() => expect(calls.filter((call) => call.url.endsWith("/ship"))).toHaveLength(1));
+  expect(native).not.toHaveBeenCalled();
+});
+
+it.each([["Собрана", false, /^Вернуть набранное по /, "Вернуть на склад", "/unpick"], ["Упакована", true, /^Отменить заявку /, "Вернуть и отменить", "/cancel"]] as const)(
+  "«Вернуть на склад» of a «%s» shipment asks in an ERP window before it writes", async (status, canManage, title, action, url) => {
+    stub();
+    show([], [openPl("p1", "PLП-1", "2026-12-01T10:00:00", { status })], { rights: { ...rights, canManage } });
+    const ask = () => { fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад" })); return within(screen.getByRole("dialog", { name: title })); };
+    fireEvent.click(ask().getByRole("button", { name: "Отмена" }));
+    expect(calls.some((call) => call.url.includes(url))).toBe(false);
+    fireEvent.click(ask().getByRole("button", { name: action }));
+    await waitFor(() => expect(calls.some((call) => call.url.includes(url))).toBe(true));
+  });

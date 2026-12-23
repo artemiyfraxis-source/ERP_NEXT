@@ -206,13 +206,13 @@ describe("кто что вносит: роли, а не имена", () => {
     const accepted = (rights: BoardRights) => buildBoard({ rows, shipments: [], addressees: [], rights, now }).filter((card) => card.column === "accepted")[0];
     const asWarehouse = accepted(warehouse);
     expect(asWarehouse.action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
-    expect(asWarehouse.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…" }]);
+    expect(asWarehouse.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…", items: ["КБ2"] }]);
     expect(asWarehouse.blocker).toEqual({ text: "КБ2: нет разрешения упаковки", who: "даёт менеджер" });
     expect(asWarehouse.kbRows.map((kb) => [kb.index, kb.qty.replace(/\s/g, " "), kb.pill?.text])).toEqual([["КБ1", "5 шт", "можно упаковать"], ["КБ2", "5 шт", "нет разрешения"]]);
     // Что не так — пилюля «нет разрешения» у КБ2; строка ниже говорит только, кого ждать.
     expect(todoView(asWarehouse, warehouse).waiting).toEqual(["ждём менеджера"]);
     const asManager = accepted(manager);
-    expect(asManager.action).toEqual({ id: "permit", label: "Разрешить упаковку…" });
+    expect(asManager.action).toEqual({ id: "permit", label: "Разрешить упаковку…", items: ["КБ2"] });
     expect(todoView(asManager, manager)).toEqual({ blocks: [], waiting: [], ready: false });
     expect(todoView(accepted(both), both)).toEqual({ blocks: [], waiting: [], ready: false });
     expect(accepted(both).action).toEqual({ id: "pack", label: "Упаковать КБ1…" });

@@ -377,7 +377,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
             <td className="num" data-label="Можно упаковать">{index === 0 ? formatNumber(permittedPack(kb)) : ""}</td>
             <td className={index === 0 && permittedPack(kb) <= 0 && !(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed && card.action?.id === "permit" && rights.canEdit ? "bt-act" : undefined} data-label="Разрешение">{index === 0 ? (permittedPack(kb) > 0 || (kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed
               ? <span className="tone-ok">{(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed ? "не нужно: весь заказ принят" : "разрешено"}</span> : (card.action?.id === "permit" && rights.canEdit
-                ? <button type="button" className="secondary small" disabled={busy} aria-label={`Разрешить упаковку ${kb.item_index}`} onClick={() => onAction(card, card.action!)}>Разрешить…</button>
+                ? <button type="button" className="secondary small" disabled={busy} aria-label={`Разрешить упаковку ${kb.item_index}`} onClick={() => onAction(card, { ...card.action!, items: [kb.item_index] })}>Разрешить…</button>
                 : <span className="tone-warn">нужно разрешение</span>)) : ""}</td></tr>))}</tbody>
       </table></div>
       {correctionList}
@@ -422,6 +422,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     {head}
     {leaveWindow}
     <Banners error={rareError} notice={rareNotice} />
+    {fixWindows}
     <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
   </section></div></PageWindow>;
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">

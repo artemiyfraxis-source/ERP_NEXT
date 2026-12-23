@@ -245,6 +245,32 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .sd-grid td[data-key="receiver"] .sd-text { min-width: 104px; }
 .sd-grid td[data-key="shipping_point"] .sd-text { min-width: 128px; }
 .sd-grid td[data-key="contact"] .sd-text { min-width: 80px; }
+/* 16" и планшет-ПК: все колонки в экране — значения переносятся, отступы и закреплённые колонки уже. Ниже порога
+   минимумы меньше, чем на широком экране: иначе «Тип УПД», «Дата УПД» и «Трек» уезжали за край. На телефоне — прокрутка. */
+.sd-table { container-type: inline-size; }
+@container (max-width: 1400px) {
+  .sd-table .table-scroll { --sd-pin-1: 62px; --sd-pin-2: 90px; }
+  .sd-table .sd-grid th, .sd-table .sd-grid td { padding-left: 4px; padding-right: 2px; white-space: normal; }
+  .sd-table .sd-grid .sd-pin-2 { padding-right: 6px; }
+  .sd-table .sd-grid td .sd-text { white-space: normal; overflow-wrap: normal; }
+  .sd-table .sd-grid td:is([data-key="receiver"], [data-key="shipping_point"], [data-key="contact"], [data-key="track_number"], [data-key="upd_number"]) .sd-text { overflow-wrap: anywhere; }
+  .sd-table .sd-grid td[data-key="receiver"] .sd-text { min-width: 92px; }
+  .sd-table .sd-grid td[data-key="shipping_point"] .sd-text { min-width: 84px; }
+  .sd-table .sd-grid td[data-key="contact"] .sd-text { min-width: 68px; }
+  .sd-table .sd-grid td[data-key="phone"] .sd-text { width: 66px; }
+  .sd-table .sd-grid td[data-key="upd_number"] .sd-text { min-width: 76px; }
+  .sd-table .sd-grid td[data-key="track_number"] .sd-text { min-width: 90px; }
+}
+@container (max-width: 1040px) {
+  .sd-table .sd-grid { font-size: 12px; }
+  .sd-table .table-scroll { --sd-pin-1: 56px; --sd-pin-2: 84px; }
+  .sd-table .sd-grid td[data-key="receiver"] .sd-text { min-width: 84px; }
+  .sd-table .sd-grid td[data-key="shipping_point"] .sd-text { min-width: 76px; }
+  .sd-table .sd-grid td[data-key="contact"] .sd-text { min-width: 58px; }
+  .sd-table .sd-grid td[data-key="phone"] .sd-text { width: 62px; }
+  .sd-table .sd-grid td[data-key="upd_number"] .sd-text { min-width: 56px; }
+  .sd-table .sd-grid td[data-key="track_number"] .sd-text { min-width: 66px; }
+}
 .sd-grid .sd-pin { position: sticky; z-index: 1; background: var(--card); }
 .sd-grid th.sd-pin { z-index: 2; background: var(--accent); }
 .sd-table .table-scroll { scroll-padding-left: calc(var(--sd-pin-1) + var(--sd-pin-2)); }

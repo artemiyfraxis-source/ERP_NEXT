@@ -121,7 +121,7 @@ it("печатает только документ с номером: DN без 
 
 it("перепечатка: один клик по «Печать этикеток коробов…» или «Перевыпустить PL/DN…» ничего не шлёт до подтверждения", async () => {
   render(<ShipHost value={shipment()} />);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const native = vi.spyOn(window, "confirm");
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Печать этикеток коробов…" }));
   const question = screen.getByRole("dialog", { name: "Напечатать этикетки коробов PL900К.1-1?" });
@@ -130,12 +130,13 @@ it("перепечатка: один клик по «Печать этикето
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
   fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
-  expect(ask).toHaveBeenCalledTimes(1);
-  expect(ask.mock.calls[0][0]).toMatch(/^Перевыпустить PL900К\.1-1 и DN900К\.1-1\?/);
+  const reissue = () => screen.getByRole("dialog", { name: "Перевыпустить PL900К.1-1 и DN900К.1-1?" });
+  fireEvent.click(within(reissue()).getByRole("button", { name: "Отмена" }));
   expect(sent()).toEqual([]);
-  ask.mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
+  fireEvent.click(within(reissue()).getByRole("button", { name: "Перевыпустить" }));
   await waitFor(() => expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/boxes"]));
+  expect(native).not.toHaveBeenCalled();
 });
 
 it("этикетки коробов после «Да» — тот же запрос этикеток, что был у кнопки «Печать этикеток»", async () => {
@@ -340,9 +341,8 @@ it("«Заказано»: Enter и уход из поля — один запр�
   fireEvent.change(input, { target: { value: "20" } });
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.blur(input);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
-  expect(ask).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: /^Вернуть на склад/ })).toBeNull();
   expect(await screen.findByText(/Подождите: сохраняется «Заказано»/)).toBeInTheDocument();
   expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/lines/l1"]);
   finish(json({ shipment: shipment() }));
@@ -482,4 +482,18 @@ it("карточка остатка: «Исправить позицию…» �
   fireEvent.click(screen.getByRole("button", { name: "Исправить позицию КБ2, акт FRX.26.000009" }));
   expect(await screen.findByText("Акт приёмки FRX.26.000009 не найден")).toBeInTheDocument();
   expect(sent().at(-1)?.url).toBe("/api/shipping/item-corrections?grn=FRX.26.000009");  // один акт — открыт сразу он
+});
+
+it("при открытом перевыпуске вопросы из «⋯» показываются сразу и после ответа работают дальше", async () => {
+  render(<ShipHost value={shipment({ status: "Упакована", shipped_at: null })} rights={{ ...FULL, canManage: true }} />);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
+  expect(screen.getByRole("button", { name: "Перевыпустить" })).toBeInTheDocument();
+  for (const [item, title] of [["Отменить заявку…", /^Отменить заявку .*\?$/], ["Печать этикеток коробов…", /^Напечатать этикетки коробов/], ["Отменить заявку…", /^Отменить заявку .*\?$/]] as const) {
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: "Отмена" }));
+    await Promise.resolve();
+  }
+  expect(writes()).toEqual([]);
 });
