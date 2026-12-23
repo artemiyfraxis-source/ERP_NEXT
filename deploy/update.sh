@@ -69,7 +69,7 @@ in_time() {  # what is about to begin
   local spent=$(( ($(date +%s) - started) / 60 ))
   [ "$spent" -lt "${ERP_UPDATE_BUDGET_MIN:-25}" ] && return 0
   step="time"
-  fail "прошло $spent мин, на $1 времени уже не хватит — прод не тронут, следующий запуск продолжит с готового"
+  fail "прошло $spent мин, на $1 времени уже не хватит — прод не тронут. Долго качаются образы — скачать их заранее (deploy/README.md «Образы и пакеты»)"
 }
 
 free_pct() { df -P "$1" | awk 'NR == 2 { if ($2 > 0) print int($4 * 100 / $2); else print 0 }'; }
@@ -163,12 +163,11 @@ step=collation
 pg_image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$new/deploy/docker-compose.yml" | head -1)
 new_libc=$(docker run --rm --network none --entrypoint getconf "$pg_image" GNU_LIBC_VERSION | awk '{ print $2 }' | tr -d '\r') || new_libc=""
 [ -n "$new_libc" ] || fail "не определена версия сортировки в образе ${pg_image%%@*} новой версии"
-# libc collations only; «C» has no version and never changes.
-collations=$("$prod_erp" exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT datname, datcollversion,
-  coalesce(pg_database_collation_actual_version(oid), '-') FROM pg_database
-  WHERE datallowconn AND datlocprovider = 'c' AND datcollversion IS NOT NULL ORDER BY 1") || fail "не прочитаны версии сортировки баз"
+# libc collations only. No recorded version («-») is not a mismatch: template0 never has one, nor has a database in «C».
+collations=$("$prod_erp" exec -T db psql -U erp -d erp -tAF ' ' -c "SELECT datname, coalesce(datcollversion, '-'),
+  coalesce(pg_database_collation_actual_version(oid), '-') FROM pg_database WHERE datlocprovider = 'c' ORDER BY 1") || fail "не прочитаны версии сортировки баз"
 while read -r name recorded actual; do
-  [ -n "$name" ] || continue
+  [ -n "$name" ] && [ "$recorded" != - ] || continue
   if [ "$recorded" != "$actual" ] || [ "$recorded" != "$new_libc" ]; then
     fail "сортировка базы $name: записана $recorded, у работающего PostgreSQL $actual, в новом образе $new_libc — нужна переиндексация (deploy/README.md «Образы и пакеты»); прод не тронут"
   fi

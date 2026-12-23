@@ -49,6 +49,7 @@ for name in api worker caddy backup; do
   check "$name does not spill into swap" has docker-compose.yml "$name" memswap_limit
   check "$name does not outrank the database" hasnt docker-compose.yml "$name" 'oom_score_adj: -'
 done
+check "the LAN listener has a memory ceiling" has docker-compose.lan.yml caddy-lan mem_limit
 for name in db api; do
   check "rehearsal $name has a memory ceiling" has docker-compose.rehearsal.yml "$name" mem_limit
   check "rehearsal $name gives way first" has docker-compose.rehearsal.yml "$name" 'oom_score_adj: 800'

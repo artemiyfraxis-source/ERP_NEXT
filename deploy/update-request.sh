@@ -6,6 +6,8 @@
 set -uo pipefail
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 REPO=${ERP_GIT_REPO:-git@github.com:artemiyfraxis-source/ERP_NEXT.git}
+# shellcheck source=deploy/common.sh
+. "$(cd "$(dirname "$0")" && pwd)/common.sh"
 key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
@@ -58,7 +60,7 @@ sys.exit(0 if (
     and people == [owner, owner] and str(run.get("display_title")).split()[-1:] == ["approve=" + revision]
 ) else 1)' "$slug" "$1" 2>/dev/null || return 1
 }
-approved="" run=""
+approved="" run="" asked=""
 tmp=$(mktemp -d)
 # Only the commit object is needed: a partial fetch without trees (08.12.2026: at ~20-50 KB/s the full depth-1 tree,
 # ~8 MB, never fit in 120 s and the button hung 45 min; the commit alone is ~70 KB).
@@ -71,10 +73,18 @@ if git init -q --bare "$tmp" 2>/dev/null && git -C "$tmp" remote add origin "$RE
     exit 1  # $seen not updated yet, so the next run retries this same request
   fi
   message=$(git -C "$tmp" log -1 --format=%B FETCH_HEAD 2>/dev/null)
+  asked=$(git -C "$tmp" log -1 --format=%ct FETCH_HEAD 2>/dev/null)
   approved=$(grep -Eo 'approve=[0-9a-z_]+' <<< "$message" | head -n1 | cut -d= -f2)
   run=$(grep -Eo 'run=[0-9]+' <<< "$message" | head -n1 | cut -d= -f2)
 fi
 rm -rf "$tmp"
+# The server or GitHub was out of reach for long: an update asked for at night must not start in the middle of the shift.
+if [ -n "$asked" ] && [ $(($(date +%s) - asked)) -gt "${ERP_REQUEST_MAX_AGE:-3600}" ]; then
+  echo "запрос устарел (старше часа) — не выполняется"
+  echo "$req" > "$seen"; : > "$ERP_HOME/status/migration-approved"
+  write_status update "запрос устарел — нажмите «Обновить сервер» снова" ""
+  exit 0
+fi
 if [ -n "$approved" ]; then
   confirmed "$approved" "$run"; rc=$?
   if [ "$rc" = 2 ]; then

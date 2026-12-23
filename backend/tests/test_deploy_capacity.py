@@ -13,7 +13,7 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 ENTRYPOINT = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
 SQLALCHEMY_POOL = 5 + 10  # a process without ERP_DB_POOL_SIZE / ERP_DB_MAX_OVERFLOW (the outbox worker, a CLI)
 CLIS_AT_ONCE = 3  # update.sh's migration + integrity snapshot + an operator's `erp.sh cli`
-HOST_GB = 63  # deploy/README.md «Ядра и память»
+HOST_GB = 61  # what the shop server reports (23.12.2026)
 SYSTEM_GB = 6  # what no container may count on: the host itself and a share of the file cache
 RESERVED = 3 + 2  # superuser_reserved_connections + pg_dump of the backup container and a psql
 
@@ -58,9 +58,9 @@ def test_parallel_queries_get_shared_memory_and_workers_fit():
 
 def _gigabytes(value: str) -> float:
     value = _default(value) if str(value).startswith("${") else str(value)
-    found = re.fullmatch(r"(\d+)(g|gb|mb)", value.lower())
+    found = re.fullmatch(r"(\d+)(g|gb|m|mb)", value.lower())
     assert found, value
-    return int(found.group(1)) / (1024 if found.group(2) == "mb" else 1)
+    return int(found.group(1)) / (1024 if found.group(2) in {"m", "mb"} else 1)
 
 
 def test_the_ceilings_of_the_other_containers_leave_the_database_its_memory():
@@ -68,6 +68,7 @@ def test_the_ceilings_of_the_other_containers_leave_the_database_its_memory():
     buffers plus a sort in each connection) still fit the host. The database itself has no ceiling."""
     services = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
     rehearsal = yaml.safe_load((DEPLOY / "docker-compose.rehearsal.yml").read_text(encoding="utf-8"))["services"]
+    services |= yaml.safe_load((DEPLOY / "docker-compose.lan.yml").read_text(encoding="utf-8"))["services"]
     database = services.pop("db")
     assert "mem_limit" not in database
     settings = _postgres_settings(database)

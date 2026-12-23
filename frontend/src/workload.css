@@ -1,6 +1,6 @@
 /* «Загрузка» (ShopWorkload): таблица проектов и недельная полоса «нужно к срокам / мощность». Цвета — токены :root. */
 
-.wl { display: grid; gap: 12px; padding: 16px; }
+.wl { display: grid; gap: 12px; }
 /* Широкая полоса недель и таблица прокручиваются внутри своих блоков, а не раздвигают страницу (планшет 1400). */
 .wl, .wl > * { min-width: 0; }
 .wl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
@@ -13,39 +13,76 @@
 .wl .danger-text { color: var(--tone-danger); }
 .pl-nobody { padding: 16px 0; }
 .pl-nobody .link-button { padding: 0; }
-.wl-source { font-size: 12px; color: var(--muted-foreground); }
 .wl-off { font-size: 12px; color: var(--chip-warning-fg); white-space: nowrap; }
 .wl-how { font-size: 13px; color: var(--muted-foreground); max-width: 960px; }
 .wl-how summary { cursor: pointer; color: var(--foreground); }
 
 .wl-strip-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .wl-strip-head h2 { margin: 0; font-size: 15px; }
-.wl-legend { display: inline-flex; align-items: center; gap: 4px 12px; font-size: 12px; color: var(--muted-foreground); }
+.wl-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12px; color: var(--muted-foreground); }
 .wl-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .wl-key.need { background: var(--primary); }
+.wl-key.free { background: repeating-linear-gradient(135deg, var(--zg-block-wait) 0 3px, var(--warn-border) 3px 6px); }
+.wl-key.edge { width: 2px; height: 12px; border-radius: 0; background: var(--foreground); }
 .wl-key.cap { background: var(--border); }
-.wl-key.over { background: var(--tone-danger); }
 
 .wl-strip-wrap { overflow-x: auto; }
-.wl-strip { border-collapse: collapse; font-size: 12px; }
+.wl-strip { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.wl-strip thead th:first-child { width: 220px; }
 .wl-strip th, .wl-strip td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
 .wl-strip thead th { font-weight: 600; color: var(--muted-foreground); }
-.wl-strip th[scope="row"] { font-weight: 600; }
+.wl-strip th[scope="row"] { font-weight: 600; white-space: normal; }
+.wl-strip thead th.num { text-align: left; }
 .wl-strip th small { font-weight: 400; color: var(--muted-foreground); }
-.wl-strip td { min-width: 112px; }
-.wl-track { display: block; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.wl-track { position: relative; display: flex; height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
 .wl-track i { display: block; height: 100%; background: var(--primary); }
-.wl-strip td.over .wl-track i { background: var(--tone-danger); }
-.wl-strip td.over .wl-pct { color: var(--tone-danger); font-weight: 600; }
-.wl-pct { display: block; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.wl-track i.free { background: repeating-linear-gradient(135deg, var(--zg-block-wait) 0 3px, var(--warn-border) 3px 6px); }
+.wl-track u { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--foreground); }
+.wl-pct b { font-size: 13px; }
+.wl-pct small { font-size: 12px; color: var(--muted-foreground); }
+.wl-strip td.idle .wl-pct b { color: var(--muted-foreground); font-weight: 400; }
+.wl-strip td.over .wl-pct b { color: var(--tone-danger); }
+.wl-pct { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
 .wl-bottlenecks { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
-.wl-bottlenecks span { color: var(--tone-danger); }
-.wl-bottlenecks.muted span { color: inherit; }
 .wl-note { font-size: 13px; }
-.wl-noetk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.wl-noetk ul { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 4px; max-height: 168px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-.wl-noetk li span { display: inline-block; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+
+/* Блоки вкладки «Загрузка»: недели цеха, люди, станки, проекты — одна рамка на блок. */
+.wl > .panel.wl-panel { display: grid; gap: 8px; margin: 0; padding: 12px 16px; }
+.wl-panel > * { min-width: 0; }
+.panel.wl-panel > h2:first-child { margin: 0; padding: 0; font-size: 15px; }
+.panel.wl-panel > .data-table { padding: 0; }
+.wl-head .wl-sites { margin: 0; }
+
+/* Окна «Часы проекта» и «Что в дне»: заголовок с итогом, таблица, одно действие справа внизу. */
+.wl-window { display: grid; gap: 12px; }
+.wl-window-head { position: relative; padding-right: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 14px; }
+.wl-window-head h2 { margin: 0; padding: 0; font-size: 18px; }
+.wl-window-head .danger-text { margin: 0; padding: 0; color: var(--tone-danger); font-weight: 600; }
+.wl-window-head .td-x { position: absolute; top: 0; right: 0; }
+.wl-window-scroll { overflow-x: auto; }
+.wl-window table.grid { width: 100%; }
+.wl-window table.grid td { font-variant-numeric: tabular-nums; }
+.wl-window tr.is-done td { color: var(--muted-foreground); }
+.wl-window td.danger-text { color: var(--tone-danger); font-weight: 600; }
+.wl-window-acts { display: flex; justify-content: flex-end; }
+.pl-day-part th { padding: 8px 10px 4px; background: none; font-size: 13px; font-weight: 600; text-align: left; }
+.pl-day td, .pl-day th { white-space: nowrap; }
+.pl-day td.pl-day-op { min-width: 220px; white-space: normal; }
+/* Телефон: операция видна целиком рядом с проектом и КБ, без прокрутки вбок. */
+@media (max-width: 720px) { .wl-window table.pl-day :is(th, td) { padding-inline: 5px; } .pl-day td.pl-day-op { min-width: 116px; } }
+
+/* Строка «Не распределено» под людьми: неделя целиком — часы без исполнителей против свободного времени людей. */
+.pl-table td.pl-loose-week { height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-soft); font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }
+.pl-table td.pl-loose-week.over { border-color: var(--warn-border); background: var(--warn-soft); color: var(--tone-danger); font-weight: 600; }
+.pl-loose .link-button { display: inline; padding: 0; min-height: 0; font-size: 12px; white-space: nowrap; }
+/* P12: имя станка и сотрудника целиком — переносом; на 27" колонка шире. */
+.mb-week.pl-table tbody th b { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.wl-panel .machine-load-warnings { margin-top: 8px; }
+.mb-week.pl-table tbody th small { display: block; font-size: 12px; white-space: normal; }
+@media (max-width: 720px) { .mb-week.pl-table tbody th b { hyphens: auto; } }
+@media (min-width: 1900px) { .mb-week.pl-table thead th:first-child, .wl-strip thead th:first-child { width: 340px; } }
+@media (max-width: 1100px) { .wl-strip { min-width: 860px; } .wl-strip thead th:first-child { width: 150px; } }
 
 @media (pointer: coarse) {
   .wl button { min-height: 40px; }

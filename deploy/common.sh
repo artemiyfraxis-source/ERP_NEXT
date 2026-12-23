@@ -92,10 +92,13 @@ post_steps() {  # erp.sh — after the new version answered; every step may be r
   fi
   # Списки выданных паролей и перенесённая локальная база лежат в config/, а не в import/, которую читает API: папку
   # списков видит лишь разовый контейнер, который их пишет (его пользователь — 10001).
-  mkdir -p "$logins"; chmod 700 "$logins"; chown 10001 "$logins" 2>/dev/null || true
+  if ! { mkdir -p "$logins" && chmod 700 "$logins"; }; then
+    echo "Папка списков входов не создана: $logins — старые списки не перенесены, логины не выданы" >&2; logins=""
+  fi
+  [ -z "$logins" ] || chown 10001 "$logins" 2>/dev/null || true
   for file in "$ERP_HOME"/import/logins*.csv "$ERP_HOME"/import/real.db*; do
     # import/ belongs to the container's user: a link there is not followed, and modes change only in root's own folder.
-    { [ -f "$file" ] && [ ! -L "$file" ]; } || continue
+    { [ -n "$logins" ] && [ -f "$file" ] && [ ! -L "$file" ]; } || continue
     name=$(basename "$file") own=$ERP_HOME/config/.moving-$stamp
     case "$name" in *.csv) to=$logins/$name ;; *) to=$ERP_HOME/config/$name ;; esac
     [ ! -e "$to" ] || to=${to%.*}-$stamp.${to##*.}
@@ -104,7 +107,7 @@ post_steps() {  # erp.sh — after the new version answered; every step may be r
       [ ! -L "$own" ] || rm -f -- "$own"
     fi
   done
-  "$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv < /dev/null ||
+  [ -z "$logins" ] || "$erp" run --rm -v "$logins:/logins" api python -m app.modules.identity.issue_logins --out /logins/logins.csv < /dev/null ||
     echo "Логины не выданы" >&2
   # The auto-update timer and command come from this repo too: refresh them when they are installed.
   if [ -f /etc/systemd/system/erp-auto-update.timer ]; then
