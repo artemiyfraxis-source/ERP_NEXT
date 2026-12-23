@@ -19,7 +19,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.warehouse import receipt_ocr, scan_jobs_api
 from app.modules.warehouse.devices import DeviceRow, PrinterRow
-from app.modules.warehouse.document_print import LEASE, NO_ANSWER, DocumentPrintJobRow
+from app.modules.warehouse.document_print import LEASE, NO_ANSWER, DocumentPrintJobRow, pdf_pages
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.workflows.warehouse_stations import model_of, stations
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
@@ -228,6 +228,42 @@ def test_what_the_printer_cannot_take_is_refused_before_the_queue(stand):
     assert _login("operator").post(f"{CARD}/print-test", json={"printer": MFP}).status_code in (403, 401)
     with sessions() as session:
         assert session.scalars(select(DocumentPrintJobRow)).all() == []
+
+
+def _page_tree_pdf(pages: int, count: int | None = None) -> bytes:
+    """A PDF of `pages` empty pages that says it has `count`."""
+    kids = b" ".join(b"%d 0 R" % (number + 3) for number in range(pages))
+    bodies = [b"<< /Type /Catalog /Pages 2 0 R >>",
+              b"<< /Type /Pages /Count %d /Kids [%s] >>" % (pages if count is None else count, kids)]
+    bodies += [b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"] * pages
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(bodies) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return bytes(out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(bodies) + 1, start))
+
+
+def test_the_pages_are_counted_only_up_to_the_limit(stand, monkeypatch):
+    from pypdf import PdfReader as Reader
+
+    admin, _agent, _clock, _sessions, _read = stand
+    assert pdf_pages(_page_tree_pdf(100)) == 100 and pdf_pages(_page_tree_pdf(3, count=5000)) == 3
+    monkeypatch.setattr(Reader, "get_num_pages", lambda self: pytest.fail("the pages must not be read"))
+    for content in (_page_tree_pdf(20_000), _page_tree_pdf(101, count=1)):
+        refused = _print(admin, content)
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == "В документе больше 100 стр. — печатаем до 100"
+
+
+def test_a_page_tree_that_returns_to_itself_or_is_broken_is_no_server_error(stand):
+    admin, _agent, _clock, _sessions, _read = stand
+    good = _page_tree_pdf(3)
+    for content in (good.replace(b"[3 0 R", b"[2 0 R"), good.replace(b"/Pages 2 0 R", b"/Pages 9 0 R"),
+                    good.replace(b"/Kids [", b"/Kidz [").replace(b"/Pages /Count", b"/Pagez /Count")):
+        assert _print(admin, content).status_code in (200, 422)
 
 
 def test_an_unanswered_job_becomes_unknown_and_a_late_receipt_still_counts(stand):
@@ -818,3 +854,35 @@ def test_a_canon_on_a_network_port_makes_no_card_on_that_pc(stand):
         shown = stations(session, rows, now)
     assert [row["name"] for row in shown] == ["Принтер документов Pantum BM2300"]
     assert shown[0]["station"]["printers"] == ["Pantum BM2300"]
+
+
+def test_a_plain_scan_and_a_stitched_drawing_are_counted_before_their_pages_are_read(monkeypatch):
+    from pypdf import PdfReader as Reader
+
+    from app.modules.techcards.drawing_merge import DrawingMergeError, merge_pdfs
+    from app.modules.warehouse.domain import WarehouseValidationError
+    from app.modules.warehouse.plain_scans import _joined, _pdf_pages
+
+    sheet = _page_tree_pdf(120)
+    assert _pdf_pages(sheet) == 120 and _pdf_pages(b"%PDF broken") == 1
+    assert _pdf_pages(_joined(sheet, _page_tree_pdf(80))) == 200
+    assert merge_pdfs([("а.pdf", sheet), ("б.pdf", sheet)]).pages == [("а.pdf", 120), ("б.pdf", 120)]
+    with pytest.raises(WarehouseValidationError, match="больше 200 страниц"):
+        _joined(sheet, _page_tree_pdf(81))
+    with pytest.raises(DrawingMergeError, match="больше 500 страниц — «б.pdf» не помещается"):
+        merge_pdfs([("а.pdf", _page_tree_pdf(400)), ("б.pdf", sheet)])
+    monkeypatch.setattr(Reader, "get_num_pages", lambda self: pytest.fail("the pages must not be read"))
+    with pytest.raises(WarehouseValidationError, match="больше 200 страниц"):
+        _pdf_pages(_page_tree_pdf(20_000, count=1))
+
+
+def test_a_page_tree_too_tangled_to_count_is_over_any_limit():
+    from io import BytesIO
+
+    from pypdf import PdfReader
+
+    from app.shared import pdf_pages as module
+
+    tangled = _page_tree_pdf(3).replace(b"[3 0 R", b"[" + b"2 0 R " * 60_000 + b"3 0 R")
+    tangled = tangled[:tangled.index(b"xref\n")] + b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    assert module.more_pages_than(PdfReader(BytesIO(tangled + b"startxref\n0\n%%EOF\n")), 100)

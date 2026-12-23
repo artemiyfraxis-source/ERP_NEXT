@@ -10,6 +10,10 @@ from io import BytesIO
 
 from pypdf import PdfReader, PdfWriter
 
+from app.shared.pdf_pages import more_pages_than
+
+MAX_PAGES = 500  # the largest drawing set of the shop has under fifty
+
 
 class DrawingMergeError(ValueError):
     """Сообщение по-русски, с именем файла; API отдаёт его как 422."""
@@ -33,6 +37,8 @@ def merge_pdfs(parts: list[tuple[str, bytes]]) -> MergedDrawing:
             reader = PdfReader(BytesIO(content))
             if reader.is_encrypted:
                 raise DrawingMergeError(f"Файл «{name}» защищён паролем — снимите защиту и загрузите снова")
+            if more_pages_than(reader, MAX_PAGES - len(writer.pages)):
+                raise DrawingMergeError(f"В сшитом чертеже больше {MAX_PAGES} страниц — «{name}» не помещается")
             count = len(reader.pages)
             if count == 0:
                 raise DrawingMergeError(f"В файле «{name}» нет страниц")

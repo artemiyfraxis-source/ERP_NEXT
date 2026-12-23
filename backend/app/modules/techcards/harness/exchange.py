@@ -16,12 +16,52 @@ from typing import Any, Mapping
 from uuid import NAMESPACE_URL, uuid5
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
+from app.shared.archive_limits import MB, ArchiveTooLarge, megabytes, open_archive, read_entry
+
 from .schema import COMPONENT_GRAPH_KEYS, COMPONENT_PLACEMENTS, COMPONENT_SNAPSHOTS, HarnessError, plain
 from .snapshot import SCHEMA_VERSION
 
 SNAPSHOT_PATH = "project/snapshot.json"
 SNAPSHOT_FORMAT = 4
-MAX_EXPORT_BYTES = 30 * 1024 * 1024
+MAX_EXPORT_BYTES = 30 * MB
+# The archive is measured by its own headers before anything in it is unpacked. The snapshot — as much as the same
+# snapshot.json uploaded without an archive; the other entries (attachments, never read here) — ten full uploads.
+MAX_SNAPSHOT_BYTES = 30 * MB
+MAX_UNPACKED_BYTES = 300 * MB
+UNREADABLE = "Не удалось разобрать экспорт TECHMAP-GRAPHER"
+
+
+class ExportRefused(ValueError):
+    """The export is too large or not an archive ERP can read (the reason in Russian)."""
+
+
+def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
+    """`project/snapshot.json` of an export (or the .json itself); None — the archive has none. ExportRefused — over a
+    limit (checked before unpacking) or unreadable. An archive inside the archive is never opened."""
+    if not content:
+        raise ExportRefused("Файл пустой")
+    if len(content) > MAX_EXPORT_BYTES:
+        raise ExportRefused(f"Файл {megabytes(len(content))} МБ — больше {megabytes(MAX_EXPORT_BYTES)} МБ")
+    if file_name.lower().endswith(".json"):
+        return content
+    try:
+        with open_archive(content, MAX_UNPACKED_BYTES) as archive:
+            try:
+                entry = archive.getinfo(SNAPSHOT_PATH)
+            except KeyError:
+                entry = None
+            return read_entry(archive, entry, MAX_SNAPSHOT_BYTES) if entry is not None else None
+    except ArchiveTooLarge as error:
+        raise ExportRefused(str(error)) from error
+    except (BadZipFile, RuntimeError, ValueError, OSError, EOFError) as error:
+        raise ExportRefused(UNREADABLE) from error
+
+
+def parse_snapshot(payload: bytes) -> Any:
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except (ValueError, RecursionError) as error:  # not UTF-8, not JSON, a number Python refuses to read
+        raise ExportRefused(UNREADABLE) from error
 
 
 def _rows(value: object) -> list[dict[str, Any]]:
@@ -68,22 +108,13 @@ def export_zip(design: Mapping[str, Any], *, project: str, index: str, product: 
 def design_from_export(content: bytes, file_name: str, *, index: str, product: str) -> dict[str, Any]:
     """The design document of this position from a TECHMAP-GRAPHER export (`.techmap-project.zip`, or its
     snapshot.json): the harness designated as the position (index or full product id), else the only one."""
-    if not content:
-        raise HarnessError("Файл пустой")
-    if len(content) > MAX_EXPORT_BYTES:
-        raise HarnessError("Файл больше 30 МБ")
     try:
-        if file_name.lower().endswith(".json"):
-            payload = content
-        else:
-            with ZipFile(BytesIO(content)) as archive:
-                try:
-                    payload = archive.read(SNAPSHOT_PATH)
-                except KeyError as error:
-                    raise HarnessError(f"В архиве нет {SNAPSHOT_PATH} — это не экспорт TECHMAP-GRAPHER") from error
-        snapshot = json.loads(payload.decode("utf-8"))
-    except (BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise HarnessError("Не удалось разобрать экспорт TECHMAP-GRAPHER") from error
+        payload = snapshot_bytes(content, file_name)
+        if payload is None:
+            raise HarnessError(f"В архиве нет {SNAPSHOT_PATH} — это не экспорт TECHMAP-GRAPHER")
+        snapshot = parse_snapshot(payload)
+    except ExportRefused as error:
+        raise HarnessError(str(error)) from error
     if not isinstance(snapshot, Mapping) or not isinstance(snapshot.get("harnesses"), list):
         raise HarnessError("Это не экспорт TECHMAP-GRAPHER: нет списка жгутов")
     harnesses = [item for item in snapshot["harnesses"] if isinstance(item, Mapping)]
