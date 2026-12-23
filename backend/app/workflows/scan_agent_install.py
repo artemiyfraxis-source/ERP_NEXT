@@ -1,49 +1,73 @@
-"""Установка сканового агента на любой ПК (owner 28.10.2026: «везде… универсальность, если вдруг ПК сменять»).
+"""Установка агента ПК (owner 28.10.2026: «везде… универсальность, если вдруг ПК сменять»).
 
-Whoever may scan («Сканирование документов» on edit; was the administrator alone) issues a one-time install token in the screen (`POST /api/stock/scan/agent/install-token` → the
-one-line PowerShell command); on the new PC the command downloads `install.ps1` from this server, which
+Whoever may scan («Сканирование документов» on edit) issues a one-time command for ONE named PC in the screen
+(`POST /api/stock/scan/agent/install-token` `{pc_name, vna_control}` → the one-line PowerShell command, 15 minutes); on
+that PC the command downloads `install.ps1` from this server, which
 
 - `POST /api/stock/scan/agent/enroll` `{install_token, machine_id, pc_name}` (no login: the secret IS the credential,
-  valid an hour, spendable once) → `{token, server}` — an API token (scopes `labels:print` + `scan:upload`, a year) in
-  the name of the administrator who issued the install token; the script stores it DPAPI-protected;
+  spendable once, only from the PC of that name) → `{token, server}` — an API token in the name of the issuer; the
+  script stores it DPAPI-protected;
 - `GET /api/stock/scan/agent/install.ps1`, `GET /api/stock/scan/agent/files/agent.ps1`, `GET /api/stock/scan/agent/manifest`
   (no login: the same files lie in the public repository) — the installer, the agent and its `{version, sha256}`.
 
+Who may do what, checked at the redemption against the issuer as he is then:
+- a PC the ERP has never seen — whoever may scan (the command itself is his);
+- a PC it knows (`scan_jobs.enroll_agent`) and any key with the bench right `vna:control` — a superadministrator only.
+
+The key lives AGENT_TOKEN_DAYS and every heartbeat moves that forward (`renew_agent_key`): a working PC never runs out,
+one switched off for longer is reinstalled. A command is made only for an https address (or this very computer), and
+`/enroll` answers only there: the agent's key never travels in clear.
+
 It lives in workflows because it joins two modules: the warehouse owns the registry and the install tokens, identity
-issues the API token. Enrollment binds that token to the submitted PC before returning its secret. An authorized
-reinstall revokes the previous credential for the same PC; heartbeat never replaces it. Legacy API tokens without
-a binding are trusted on their first authenticated heartbeat (TOFU), and cannot subsequently change PCs."""
+issues the API token. Keys issued before the install tokens named a PC keep their term and rights until the PC is
+reinstalled (scan_agents, «two forms»). API tokens issued by hand are bound by their first heartbeat (TOFU)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
+from sqlalchemy import exists, update
 
 from app.modules.identity.api import identity_uow_factory
-from app.modules.identity.application import IdentityValidationError, issue_api_token, revoke_api_token
+from app.modules.identity.application import (
+    API_TOKEN_SCOPES,
+    IdentityValidationError,
+    issue_api_token,
+    revoke_api_token,
+)
+from app.modules.identity.domain import FULL_ACCESS_LEVELS
+from app.modules.identity.infrastructure import IdentityApiTokenRow
 from app.modules.warehouse import agent_release, scan_agents
 from app.modules.warehouse.api import warehouse_uow_factory
-from app.modules.warehouse.scan_jobs import AgentMachineRefused, enroll_agent
-from app.shared.clock import moscow_now
+from app.modules.warehouse.scan_jobs import VNA_CONTROL_SCOPE, AgentMachineRefused, enroll_agent
+from app.shared.clock import as_utc, moscow_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
 
 router = APIRouter(prefix="/api/stock/scan/agent", tags=["warehouse"])
 AGENT_SCOPES = ("labels:print", "scan:upload")
-AGENT_TOKEN_DAYS = 365
+AGENT_TOKEN_DAYS = 90
+RENEW_EVERY = timedelta(days=1)  # the heartbeat (every ~2 minutes) writes the new term at most once a day
 NO_FILES = "Файлы агента не лежат на этом сервере"
+NO_PC_NAME = ("Укажите имя ПК, на который ставится агент: буквы, цифры и дефис, без пробелов. Если поля для имени нет — "
+              "обновите страницу")
+HTTPS_ONLY = "Агент устанавливается только по https — откройте ERP по адресу https://… и выпустите команду там"
+BENCH_ADMIN_ONLY = "Команду для стенда ВАЦ выпускает администратор"
+BENCH_NOT_READY = "Отдельный ключ стенда ВАЦ на этом сервере ещё не включён — прежний агент на ПК стенда работает"
+NO_STORE = {"Cache-Control": "no-store"}
 Now = Annotated[datetime, Depends(moscow_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
 IdentityFactory = Annotated[Callable, Depends(identity_uow_factory)]
 # Owner 28.10.2026 («каждый, кому доступна эта функция, может воспользоваться своим устройством»): whoever may scan
-# («Сканирование документов» on edit) sets up the agent on their own PC; a token never passes (no scope named).
-Admin = Annotated[Principal, Depends(scan_edit_principal)]
+# («Сканирование документов» on edit) sets up the agent on a new PC; a token never passes (no scope named).
+Installer = Annotated[Principal, Depends(scan_edit_principal)]
 
 
 def _base(request: Request) -> str:
@@ -56,22 +80,56 @@ def _base(request: Request) -> str:
     return str(url if local else url.replace(scheme="https")).rstrip("/")
 
 
-def install_command(base: str, secret: str) -> str:
-    """One line for a PowerShell window on the new PC: TLS 1.2, the installer from this server, run with the secret."""
+def _safe_base(request: Request) -> str:
+    """`_base` when nobody on the way can read what goes there: https, or this very computer (the demo stand)."""
+    base = _base(request)
+    host = request.base_url.hostname or ""
+    if base.startswith("https://") or host in ("localhost", "::1") or host.startswith("127."):
+        return base
+    raise HTTPException(status_code=409, detail=HTTPS_ONLY)
+
+
+def _superadministrator(identity_factory: Callable, user_id: UUID) -> bool:
+    """By the stored level: «Режим админа» of a session does not count, a closed account has no rights."""
+    with identity_factory() as uow:
+        user = uow.identity.user_by_id(user_id)
+        return user is not None and user.active and user.access_level in FULL_ACCESS_LEVELS
+
+
+def install_command(base: str, secret: str, pc: str) -> str:
+    """One line for a PowerShell window on the PC `pc`: TLS 1.2, the installer from this server, run with the secret."""
     return (
         'powershell -NoProfile -ExecutionPolicy Bypass -Command "'
         "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
         f"& ([scriptblock]::Create((Invoke-RestMethod '{base}/api/stock/scan/agent/install.ps1'))) "
-        f"-Server '{base}' -InstallToken '{secret}'"
+        f"-Server '{base}' -Pc '{pc}' -InstallToken '{secret}'"
         '"'
     )
 
 
+class InstallTokenInput(BaseModel):
+    pc_name: str = Field(default="", max_length=128)
+    vna_control: bool = False
+
+
 @router.post("/install-token")
-def new_install_token(request: Request, admin: Admin, now: Now, uow_factory: WarehouseFactory) -> dict:
+def new_install_token(request: Request, response: Response, person: Installer, now: Now, uow_factory: WarehouseFactory,
+                      identity_factory: IdentityFactory, payload: InstallTokenInput | None = None) -> dict:
+    wish = payload or InstallTokenInput()  # a page loaded before the update sends no body: it is told what to do
+    pc = scan_agents.pc_key(wish.pc_name)
+    if not pc:
+        raise HTTPException(status_code=422, detail=NO_PC_NAME)
+    base = _safe_base(request)
+    if wish.vna_control:
+        if not _superadministrator(identity_factory, person.actor.id):
+            raise HTTPException(status_code=403, detail=BENCH_ADMIN_ONLY)
+        if VNA_CONTROL_SCOPE not in API_TOKEN_SCOPES:
+            raise HTTPException(status_code=409, detail=BENCH_NOT_READY)
     secret, expires = scan_agents.issue_install(
-        uow_factory(), created_by=admin.actor.id, created_by_name=admin.actor.name, now=now)
-    return {"command": install_command(_base(request), secret), "expires_at": expires.isoformat(),
+        uow_factory(), created_by=person.actor.id, created_by_name=person.actor.name, pc_name=pc,
+        vna_control=wish.vna_control, now=now)
+    response.headers.update(NO_STORE)
+    return {"command": install_command(base, secret, pc), "expires_at": expires.isoformat(), "pc_name": pc,
             "valid_minutes": int(scan_agents.INSTALL_TTL.total_seconds() // 60)}
 
 
@@ -82,27 +140,51 @@ class EnrollInput(BaseModel):
 
 
 @router.post("/enroll")
-def enroll(payload: EnrollInput, request: Request, now: Now, warehouse_factory: WarehouseFactory,
+def enroll(payload: EnrollInput, request: Request, response: Response, now: Now, warehouse_factory: WarehouseFactory,
            identity_factory: IdentityFactory) -> dict:
+    server = _safe_base(request)
     try:
-        created_by, created_by_name = scan_agents.redeem_install(
-            warehouse_factory(), payload.install_token, payload.machine_id, now)
+        install = scan_agents.redeem_install(
+            warehouse_factory(), payload.install_token, payload.machine_id, payload.pc_name, now)
     except scan_agents.InstallRefused as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
-    pc = " ".join(payload.pc_name.split()) or payload.machine_id[:12]
-    actor = Actor(id=created_by, name=created_by_name, department="")
+    superadministrator = _superadministrator(identity_factory, install.created_by)
+    if install.vna_control and not superadministrator:
+        raise HTTPException(status_code=403, detail=BENCH_ADMIN_ONLY)
+    actor = Actor(id=install.created_by, name=install.created_by_name, department="")
+    scopes = (*AGENT_SCOPES, VNA_CONTROL_SCOPE) if install.vna_control else AGENT_SCOPES
     try:
-        issued = issue_api_token(f"Агент ПК {pc}"[:128], AGENT_SCOPES, AGENT_TOKEN_DAYS,
+        issued = issue_api_token(f"Агент ПК {scan_agents.pc_key(payload.pc_name)}", scopes, AGENT_TOKEN_DAYS,
                                  actor, now, identity_factory())
     except IdentityValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+    def revoke(token_id: UUID) -> None:
+        revoke_api_token(token_id, actor, now, identity_factory())
+
     try:
         # Bind before returning the secret: no first-heartbeat choice for newly installed agents.
-        enroll_agent(warehouse_factory(), issued.token.id, payload.machine_id,
-                     lambda token_id: revoke_api_token(token_id, actor, now, identity_factory()))
+        enroll_agent(warehouse_factory(), issued.token.id, payload.machine_id, revoke, install_id=install.id,
+                     may_replace=superadministrator, vna_control=install.vna_control)
     except AgentMachineRefused as error:
+        revoke(issued.token.id)  # nobody has seen its secret; the attempt stays in the journal
         raise HTTPException(status_code=403, detail=str(error)) from error
-    return {"token": issued.secret, "server": _base(request)}
+    response.headers.update(NO_STORE)
+    return {"token": issued.secret, "server": server}
+
+
+def renew_agent_key(uow, token_id: UUID, now: datetime) -> None:
+    """A heartbeat of an enrolled key: its term runs AGENT_TOKEN_DAYS from now (one conditional UPDATE, once a day).
+    Keys without an install row of their id (`scan_agents`, the old form) and revoked ones are left as they are."""
+    until = as_utc(now) + timedelta(days=AGENT_TOKEN_DAYS)
+    with uow:
+        renewed = uow.session.execute(update(IdentityApiTokenRow).where(
+            IdentityApiTokenRow.id == token_id, IdentityApiTokenRow.revoked_at.is_(None),
+            IdentityApiTokenRow.expires_at < until - RENEW_EVERY,
+            exists().where(scan_agents.ScanAgentInstallRow.id == token_id))
+            .values(expires_at=until).execution_options(synchronize_session=False))
+        if renewed.rowcount:
+            uow.commit()
 
 
 def _file(name: str, *, media: str, strip_bom: bool = False) -> Response:

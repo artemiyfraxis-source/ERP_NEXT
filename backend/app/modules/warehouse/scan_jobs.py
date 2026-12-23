@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.advisory_lock import advisory_lock, lock_key
 from app.shared.persistence import Base
 
-from .scan_agents import ScanAgentRow  # noqa: F401  (the FK target is in the metadata)
+from .scan_agents import ScanAgentInstallRow, ScanAgentRow
 
 PENDING_TIMEOUT = timedelta(seconds=120)
 CLAIMED_TIMEOUT = timedelta(seconds=180)
@@ -46,7 +46,7 @@ VNA_FILE_LIMIT = 2 * 1024 * 1024
 
 
 class AgentTokenRow(Base):
-    """One credential per PC. Enrollment binds immediately; legacy tokens use first-heartbeat TOFU.
+    """One credential per PC. Enrollment binds immediately; tokens issued by hand use first-heartbeat TOFU.
 
     TOFU trusts the first authenticated heartbeat, so legacy credentials must be kept private.
     A binding is never updated or transferred by heartbeat, claim or result.
@@ -66,6 +66,22 @@ class AgentTokenRow(Base):
 
 class AgentMachineRefused(Exception):
     """The authenticated token cannot act for the supplied PC (403)."""
+
+
+# The bench right of an agent's key. Identity owns the list of scopes (`identity.application.API_TOKEN_SCOPES`); a test
+# fails if its name for this right ever differs from this one.
+VNA_CONTROL_SCOPE = "vna:control"
+VNA_CONTROL_CLOSED = ("Ключу агента на этом ПК не открыто управление ВАЦ — переустановите агент командой с отметкой "
+                      "«Стенд ВАЦ»")
+
+
+def vna_control_allowed(uow, token_id: UUID, scopes) -> bool:
+    """May this key drive the VNA bench: its own scope, or a key made before the right was separate (no install row of
+    its id) — the bench PC works on until it is reinstalled."""
+    if VNA_CONTROL_SCOPE in scopes:
+        return True
+    with uow:
+        return _session(uow).get(ScanAgentInstallRow, token_id) is None
 
 
 def _agent_machine_id(machine_id: str) -> str:
@@ -102,9 +118,20 @@ def agent_machine(uow, token_id: UUID, machine_id: str, *, bind: bool = False) -
             return row.machine_id
 
 
-def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], None]) -> None:
-    """Only the redeemed install workflow may replace a PC's credential.
+def _drives_bench(session: Session, machine_id: str) -> bool:
+    from .devices import VnaControlRow  # that module refers to this one's tables
 
+    return any(row.methods or row.ops for row in session.scalars(
+        select(VnaControlRow).where(VnaControlRow.machine_id == machine_id)))
+
+
+def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], None], *, install_id: UUID,
+                 may_replace: bool, vna_control: bool = False) -> None:
+    """Only the redeemed install workflow may bind a new key; `may_replace` — its issuer is a superadministrator.
+
+    A PC the ERP already knows (any key it ever had, or its report) changes its key only with `may_replace`: a right to
+    scan sets up a new PC and never takes the place of an existing one. The bench PC is not silently left without its
+    instrument: its new key must carry the bench right. The checks and the replacement share one lock per PC.
     Revoke before replacement; keep old bindings so even an in-flight old heartbeat cannot use TOFU again.
     If replacement fails, the old token stays revoked and a fresh authorized install can recover the PC.
     """
@@ -112,6 +139,13 @@ def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], 
     with uow:
         session = _session(uow)
         with advisory_lock(session.get_bind(), lock_key("warehouse-agent-enroll", machine_id)):
+            known = (session.get(ScanAgentRow, machine_id) is not None or session.scalar(
+                select(AgentTokenRow.token_id).where(AgentTokenRow.machine_id == machine_id).limit(1)) is not None)
+            if known and not may_replace:
+                raise AgentMachineRefused("Агент на этом ПК уже установлен — переустановку выдаёт администратор")
+            if known and not vna_control and _drives_bench(session, machine_id):
+                raise AgentMachineRefused("Этот ПК управляет ВАЦ — выпустите команду с отметкой «Стенд ВАЦ». "
+                                          "Прежний агент работает")
             old = session.scalar(select(AgentTokenRow).where(
                 AgentTokenRow.machine_id == machine_id, AgentTokenRow.retired.is_(False)).with_for_update())
             if old is not None:
@@ -119,6 +153,9 @@ def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], 
                 old.retired = True
                 session.flush()
             session.add(AgentTokenRow(token_id=token_id, machine_id=machine_id))
+            # The mark of a current key: the spent install row takes the id of the key it produced.
+            session.execute(update(ScanAgentInstallRow).where(ScanAgentInstallRow.id == install_id)
+                            .values(id=token_id).execution_options(synchronize_session=False))
             uow.commit()
 
 

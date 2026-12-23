@@ -15,7 +15,7 @@ BASE = "/api/stock/scan/agent"
 
 
 def _install(admin):
-    command = admin.post(f"{BASE}/install-token", headers=_csrf(admin)).json()["command"]
+    command = admin.post(f"{BASE}/install-token", json={"pc_name": "PC"}, headers=_csrf(admin)).json()["command"]
     secret = command.split("-InstallToken '")[1].split("'")[0]
     response = TestClient(app).post(f"{BASE}/enroll", json={
         "install_token": secret, "machine_id": "pc", "pc_name": "PC",

@@ -202,7 +202,7 @@ def test_the_install_token_is_issued_by_whoever_may_scan_and_spent_once(stand):
     operator = _login("operator")
     assert operator.post("/api/stock/scan/agent/install-token", headers=_csrf(operator)).status_code == 403
 
-    issued = admin.post("/api/stock/scan/agent/install-token", headers=_csrf(admin))
+    issued = admin.post("/api/stock/scan/agent/install-token", json={"pc_name": "new-pc"}, headers=_csrf(admin))
     assert issued.status_code == 200, issued.text
     command = issued.json()["command"]
     secret = command.split("-InstallToken '")[1].split("'")[0]
@@ -212,7 +212,7 @@ def test_the_install_token_is_issued_by_whoever_may_scan_and_spent_once(stand):
         stored = session.query(scan_agents.ScanAgentInstallRow).one()
     assert secret not in stored.token_hash, "only the hash is kept"
 
-    body = {"install_token": secret, "machine_id": "m-9", "pc_name": "NEW PC"}
+    body = {"install_token": secret, "machine_id": "m-9", "pc_name": "NEW-PC"}
     first = TestClient(app).post("/api/stock/scan/agent/enroll", json=body)
     assert first.status_code == 200, first.text
     token = first.json()["token"]
@@ -226,19 +226,21 @@ def test_the_install_token_is_issued_by_whoever_may_scan_and_spent_once(stand):
     # The enrolled token works as the agent's: it reports and claims, and the admin's token list shows it.
     assert TestClient(app).post(BEAT, json={"machine_id": "m-9", "scanners": []}, headers=_bearer(token)).status_code == 200
     listed = admin.get("/api/auth/api-tokens").json()["tokens"]
-    assert any(t["name"] == "Агент ПК NEW PC" and set(t["scopes"]) == {"labels:print", "scan:upload"} for t in listed)
+    assert any(t["name"] == "Агент ПК NEW-PC" and set(t["scopes"]) == {"labels:print", "scan:upload"} for t in listed)
 
     second = TestClient(app).post("/api/stock/scan/agent/enroll", json=body)
     assert second.status_code == 403, "one-time"
     assert TestClient(app).post("/api/stock/scan/agent/enroll", json={**body, "install_token": "frxi_nope"}).status_code == 403
 
 
-def test_an_install_token_dies_in_an_hour(stand):
+def test_an_install_token_dies_in_minutes(stand):
     admin, _agent, clock, _sessions = stand
-    secret = admin.post("/api/stock/scan/agent/install-token", headers=_csrf(admin)).json()["command"] \
-        .split("-InstallToken '")[1].split("'")[0]
+    issued = admin.post("/api/stock/scan/agent/install-token", json={"pc_name": "PC"}, headers=_csrf(admin)).json()
+    secret = issued["command"].split("-InstallToken '")[1].split("'")[0]
+    assert issued["valid_minutes"] <= 15
     clock.now += scan_agents.INSTALL_TTL + timedelta(seconds=1)
-    refused = TestClient(app).post("/api/stock/scan/agent/enroll", json={"install_token": secret, "machine_id": "m"})
+    refused = TestClient(app).post("/api/stock/scan/agent/enroll",
+                                   json={"install_token": secret, "machine_id": "m", "pc_name": "PC"})
     assert refused.status_code == 403
 
 
@@ -335,7 +337,8 @@ def test_the_storekeeper_scans_a_level_without_the_scan_right_is_refused(stand, 
     storekeeper = person("storekeeper")
     assert storekeeper.post(JOBS, json={"agent_id": "m-1", "target_scanner": SCANNER["id"]}).json()["status"] == "pending"
     assert storekeeper.get("/api/stock/scan/agents").status_code == 200
-    assert storekeeper.post("/api/stock/scan/agent/install-token").status_code == 200, "whoever scans installs"
+    assert storekeeper.post("/api/stock/scan/agent/install-token", json={"pc_name": "PC"}).status_code == 200, \
+        "whoever scans installs"
 
     foreman = person("foreman", {**LEVEL_SEED["foreman"], "warehouse": AccessMode.EDIT})
     for method, path in (("POST", JOBS), ("GET", f"{JOBS}/{'0' * 32}"), ("DELETE", f"{JOBS}/{'0' * 32}"),

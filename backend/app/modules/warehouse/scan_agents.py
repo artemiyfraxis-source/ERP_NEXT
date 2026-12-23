@@ -8,9 +8,15 @@ offline, outdated or incomplete choice returns «choose» / «no_agent» without
 PC. Incomplete legacy jobs expire without being claimed; no new untargeted scan is created here.
 `agent_list` and chooser responses carry PC/scanner identities, version and liveness for an honest selection.
 
-Install tokens (`issue_install` / `redeem_install`): an administrator issues a one-time secret (only its SHA-256 is
-stored, valid INSTALL_TTL); the install script on the new PC redeems it once — the conditional UPDATE lets exactly one
-caller win — and gets the agent's API token from the caller (workflows/scan_agent_install.py)."""
+Install tokens (`issue_install` / `redeem_install`): a one-time secret for ONE named PC, valid INSTALL_TTL. The stored
+SHA-256 covers the secret, the PC name and whether the key may drive the VNA bench, so another PC name finds no row and
+the bench right cannot be added later. The install script redeems it once — the conditional UPDATE lets exactly one
+caller win — and gets the agent's API token from the caller (workflows/scan_agent_install.py).
+
+The two forms of an agent's key: enrollment gives the spent install row the id of the key it produced
+(`scan_jobs.enroll_agent`), so a key with an install row of its own id is a current one; any other bound key was made
+before that (or by hand) — it keeps working and is shown as «старый ключ — переустановите» (`agent_list`). Install rows
+of live keys must therefore never be purged."""
 
 from __future__ import annotations
 
@@ -22,17 +28,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, select, update
+from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, literal, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
 
 LIVE_FOR = timedelta(minutes=3)
 TOUCH_EVERY = timedelta(seconds=30)  # a claim (every 3 s) rewrites last_seen at most this often
-INSTALL_TTL = timedelta(hours=1)
+INSTALL_TTL = timedelta(minutes=15)
 INSTALL_PREFIX = "frxi_"
 LEGACY_PREFIX = "legacy:"
 MACHINE_ID_MAX = 80
+PC_NAME_SHAPE = re.compile(r"[\w-]{1,63}")  # goes into a PowerShell line: no quotes, spaces or signs
+PC_NAME_KEPT = 15  # %COMPUTERNAME% is the NetBIOS name: the first 15 characters, upper case
 STRICT_SCANNER_VERSION = (2, 2, 0)
 
 AGENT, LEGACY, CHOOSE, NO_AGENT = "agent", "legacy", "choose", "no_agent"
@@ -56,7 +64,8 @@ class ScanAgentRow(Base):
 
 
 class ScanAgentInstallRow(Base):
-    """A one-time install token (migration 0157): the hash only; used once, then dead."""
+    """A one-time install token (migration 0157): the hash only; used once, then dead. After the enrollment its id is the
+    id of the API token it produced (the mark of a current key)."""
 
     __tablename__ = "warehouse_scan_agent_installs"
     __table_args__ = (
@@ -101,7 +110,23 @@ class Routing:
 
 
 class InstallRefused(Exception):
-    """The install token is unknown, used or expired (403)."""
+    """The install token is unknown, used, expired or made for another PC (403)."""
+
+
+@dataclass(frozen=True)
+class Install:
+    """A redeemed install token: who issued it and whether the key may drive the VNA bench."""
+
+    id: UUID
+    created_by: UUID
+    created_by_name: str
+    vna_control: bool
+
+
+def pc_key(name: str) -> str:
+    """The PC name as Windows itself reports it (%COMPUTERNAME%); '' — not a PC name."""
+    name = str(name or "").strip()
+    return name.upper()[:PC_NAME_KEPT] if PC_NAME_SHAPE.fullmatch(name) else ""
 
 
 def _session(uow) -> Session:
@@ -242,55 +267,69 @@ def route(uow, *, browser_ip: str, remembered: str, now: datetime, scanner: str 
 
 
 def agent_list(uow, *, now: datetime) -> list[dict]:
-    """Every PC with the new agent for the person's scanner choice: `{id, pc, version, live, last_seen, scanners:
-    [{id, name}]}` — live first, then by PC name. An old agent without an id is left out: it cannot be targeted."""
+    """Every PC with the agent — live first, then by name — and its key: `old_key` — bound before the install tokens
+    named the PC; it works until the PC is reinstalled. A PC without a live binding (revoked by hand) has no key."""
+    from .scan_jobs import AgentTokenRow  # that module refers to this one's tables
+
     with uow:
         session = _session(uow)
         live = {row.machine_id for row in _live(session, now, legacy=False)}
-        rows = list(session.scalars(
-            select(ScanAgentRow).where(ScanAgentRow.legacy.is_(False))
+        rows = list(session.execute(
+            select(ScanAgentRow, AgentTokenRow.token_id, ScanAgentInstallRow.id)
+            .outerjoin(AgentTokenRow, (AgentTokenRow.machine_id == ScanAgentRow.machine_id)
+                       & AgentTokenRow.retired.is_(False))
+            .outerjoin(ScanAgentInstallRow, ScanAgentInstallRow.id == AgentTokenRow.token_id)
+            .where(ScanAgentRow.legacy.is_(False))
             .order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id)))
         found = [
-            {"id": row.machine_id, "pc": row.pc_name or row.machine_id, "version": row.version,
-             "live": row.machine_id in live, "last_seen": row.last_seen.isoformat(),
-             "scanners": scanner_list(row.scanners)}
-            for row in rows
+            {"pc": row.pc_name or row.machine_id, "version": row.version, "live": row.machine_id in live,
+             "last_seen": row.last_seen.isoformat(), "old_key": token_id is not None and install_id is None}
+            for row, token_id, install_id in rows
         ]
     return sorted(found, key=lambda agent: not agent["live"])
 
 
-def _hash(secret: str) -> str:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+def _install_hash(secret: str, pc: str, vna_control: bool) -> str:
+    text = "\n".join((secret, pc, "vna" if vna_control else "pc"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def issue_install(uow, *, created_by: UUID, created_by_name: str, now: datetime) -> tuple[str, datetime]:
-    """A fresh one-time install secret and when it dies."""
+def issue_install(uow, *, created_by: UUID, created_by_name: str, pc_name: str, vna_control: bool = False,
+                  now: datetime) -> tuple[str, datetime]:
+    """A fresh one-time install secret for the PC `pc_name` and when it dies."""
+    pc = pc_key(pc_name)
+    if not pc:
+        raise ValueError("Нужно имя ПК")
     secret = INSTALL_PREFIX + secrets.token_urlsafe(24)
     expires = now + INSTALL_TTL
     with uow:
         _session(uow).add(ScanAgentInstallRow(
-            id=uuid4(), token_hash=_hash(secret), created_by=created_by, created_by_name=created_by_name[:255] or "—",
-            created_at=now, expires_at=expires))
+            id=uuid4(), token_hash=_install_hash(secret, pc, vna_control), created_by=created_by,
+            created_by_name=created_by_name[:255] or "—", created_at=now, expires_at=expires))
         uow.commit()
     return secret, expires
 
 
-def redeem_install(uow, secret: str, machine_id: str, now: datetime) -> tuple[UUID, str]:
-    """Spends the secret once (the conditional UPDATE: a second caller finds it used) → who issued it. InstallRefused —
-    unknown, used or expired."""
+def redeem_install(uow, secret: str, machine_id: str, pc_name: str, now: datetime) -> Install:
+    """Spends the secret once (the conditional UPDATE: a second caller finds it used). InstallRefused — unknown, used,
+    expired or issued for another PC name."""
     machine_id = _clean(machine_id, MACHINE_ID_MAX)
     if not machine_id or not secret.startswith(INSTALL_PREFIX) or len(secret) > 200:
         raise InstallRefused("Токен установки недействителен")
+    bench, plain = (_install_hash(secret, pc_key(pc_name), kind) for kind in (True, False))
     with uow:
         session = _session(uow)
         taken = session.execute(
             update(ScanAgentInstallRow).where(
-                ScanAgentInstallRow.token_hash == _hash(secret), ScanAgentInstallRow.used_at.is_(None),
+                ScanAgentInstallRow.token_hash.in_((bench, plain)), ScanAgentInstallRow.used_at.is_(None),
                 ScanAgentInstallRow.expires_at > now)
             .values(used_at=now, used_by_machine=machine_id).execution_options(synchronize_session=False))
         if taken.rowcount != 1:
-            raise InstallRefused("Токен установки недействителен, уже использован или истёк — попросите новый")
-        row = session.execute(select(ScanAgentInstallRow.created_by, ScanAgentInstallRow.created_by_name).where(
-            ScanAgentInstallRow.token_hash == _hash(secret))).one()
+            raise InstallRefused("Команда установки выпущена для другого ПК, уже использована или истекла — "
+                                 "выпустите новую в ERP")
+        row = session.execute(select(
+            ScanAgentInstallRow.id, ScanAgentInstallRow.created_by, ScanAgentInstallRow.created_by_name,
+            (ScanAgentInstallRow.token_hash == literal(bench)).label("vna_control")).where(
+            ScanAgentInstallRow.token_hash.in_((bench, plain)))).one()
         uow.commit()
-    return row.created_by, row.created_by_name
+    return Install(row.id, row.created_by, row.created_by_name, bool(row.vna_control))

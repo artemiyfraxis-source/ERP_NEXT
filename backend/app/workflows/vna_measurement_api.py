@@ -24,7 +24,7 @@ from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, VswrVe
 from app.modules.references.coax_vswr import measured_loss_norm
 from app.modules.warehouse import devices, vna_jobs
 from app.modules.warehouse.scan_agents import ScanAgentRow
-from app.modules.warehouse.scan_jobs import ScanJobClosed, agent_machine
+from app.modules.warehouse.scan_jobs import VNA_CONTROL_CLOSED, ScanJobClosed, agent_machine, vna_control_allowed
 from app.modules.warehouse.scan_jobs_api import UowFactory, _queue, scan_agent_principal
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
@@ -384,13 +384,21 @@ def claim_session_command(factory, machine_id, observed_serial, now):
         return envelope
 
 
+def _bench_pc(request: Request, agent: Principal, uow_factory) -> str:
+    """The PC of the agent's key, which may drive the VNA bench (403 otherwise)."""
+    machine_id = _queue(lambda: agent_machine(
+        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    if not vna_control_allowed(uow_factory(), agent.actor.id, agent.scopes):
+        raise HTTPException(403, VNA_CONTROL_CLOSED)
+    return machine_id
+
+
 @router.get("/api/stock/vna/sessions/{session_id}")
 def agent_session_status(session_id: UUID, request: Request,
                          agent: Annotated[Principal, Depends(scan_agent_principal)], now: Now,
                          uow_factory: UowFactory):
     """Token-bound reconciliation for journal fencing and terminal backup cleanup."""
-    machine_id = _queue(lambda: agent_machine(
-        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    machine_id = _bench_pc(request, agent, uow_factory)
     with _errors():
         with uow_factory() as uow:
             row = VnaSessionRepository(uow.session).get(session_id)
@@ -424,8 +432,7 @@ def agent_restored_locally(session_id: UUID, payload: RestoredLocallyInput, requ
                            uow_factory: UowFactory, production_factory: Factory):
     """Agent ≥ 2.15.0: the operator's backup of a session closed without its VNA is loaded back (serial and backup
     hashes checked against its owner.json) — the instrument's fence is lifted. Idempotent for the same report."""
-    machine_id = _queue(lambda: agent_machine(
-        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    machine_id = _bench_pc(request, agent, uow_factory)
     with _errors(), production_factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
@@ -448,8 +455,7 @@ def agent_deembed_file(session_id: UUID, file_sha256: Annotated[str, Path(patter
                        production_factory: Factory):
     """Agent ≥ 2.14.0: the .s2p network S2VNA de-embeds on one port, named by its SHA-256 in an apply_screen of this
     session (owner 02.12.2026). Only the PC holding the session gets it; the agent checks the hash before loading."""
-    machine_id = _queue(lambda: agent_machine(
-        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    machine_id = _bench_pc(request, agent, uow_factory)
     from .vna_bench_api import deembed_file
 
     with _errors():
@@ -467,8 +473,7 @@ def agent_deembed_file(session_id: UUID, file_sha256: Annotated[str, Path(patter
 async def command_result(command_id: UUID, request: Request,
                          agent: Annotated[Principal, Depends(scan_agent_principal)], now: Now,
                          uow_factory: UowFactory, production_factory: Factory):
-    machine_id = await run_in_threadpool(lambda: _queue(lambda: agent_machine(
-        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", ""))))
+    machine_id = await run_in_threadpool(_bench_pc, request, agent, uow_factory)
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
