@@ -6204,6 +6204,8 @@ export interface KitsetComponent {
   unit: string;
   lot: KitsetLot | null;
   reserve?: KitsetReserve | null;
+  /** A printed mark without a bound ГРН: the marking printer's consumable, never picked into the kit. */
+  printer_mark?: boolean;
 }
 
 /** Строка реестра «КД» (SUPPLYMAP TcKd.gs): файл хранится в базе ERP (`stored`), его отдаёт `documentUrl`.
