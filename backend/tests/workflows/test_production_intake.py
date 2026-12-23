@@ -657,6 +657,44 @@ def test_pieces_shipped_before_erp_are_not_counted_against_erp_pieces():
     assert (row(71).otk_excess, row(71).otk_outside) == (0, 1)
 
 
+def test_pieces_converted_from_a_mistaken_receipt_are_outside_erp_tasks(intake_api):
+    """КБ1: заказ 50, в задании 50 изделий, одно — брак. От цеха принято 40, ещё 10 переведены из партии склада: всего 50, но
+    брак на складе не доказан. Перевод отменили и приняли 10 от цеха — доказан."""
+    from app.modules.warehouse.domain import StockLot
+    from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+    from app.workflows.misreceipt_to_finished import ConvertCommand, SourceLot, UndoCommand, convert, undo
+    client, engine = intake_api
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    _seed_pieces(engine, "ПЗ-1", *[("Принято ОТК", True, ())] * 49, ("Брак", True, ()))
+    lot = StockLot.create(
+        warehouse="ЦАР", grn="PPM.26.000148", package="", name="Жгут КБ1", item_type="Прочее", purpose="Склад", unit="шт",
+        quantity=Decimal(10), storage_location="", source_receiving_ids=("receipt",), location_as_is=True,
+        article="ЖГ-1", series="0921039", manufacturer="")
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        uow.warehouse.add(lot)
+        uow.commit()
+
+    def accept(key: str, quantity: str) -> None:
+        answer = client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": key}, json={
+            "lines": [{"project": "708К.4", "item_index": "КБ1", "quantity": quantity, "confirm_beyond_tasks": True}]})
+        assert answer.status_code == 200, answer.text
+
+    accept("k-m1", "40")
+    good = next(row for row in _rows(client) if (row["project"], row["item_index"]) == ("708К.4", "КБ1"))
+    moved = convert(ConvertCommand(
+        idempotency_key="move-1", good_id=UUID(good["good_id"]), good_version=good["good_version"],
+        lots=(SourceLot(lot.id, lot.version, Decimal(10)),), note="", actor=STOREKEEPER, now=NOW + timedelta(minutes=1)), sessions)
+    row = next(row for row in _rows(client) if (row["project"], row["item_index"]) == ("708К.4", "КБ1"))
+    assert row["accepted"] == "50" and row["otk"] == _facts(accepted=49, rejected=1, outside="10")
+    assert [act.get("sources") for act in row["acts"]] == [
+        None, [{"grn": "PPM.26.000148", "series": "0921039", "quantity": "10"}]]
+
+    undo(UndoCommand(moved.id, moved.version, "ошиблись партией", STOREKEEPER, NOW + timedelta(minutes=2)), sessions)
+    assert _otk(client, "КБ1") == _facts(accepted=49, rejected=1)
+    accept("k-m2", "10")
+    assert _otk(client, "КБ1") == _facts(accepted=49, rejected=1, excess="1")
+
+
 def test_pieces_of_a_cancelled_task_make_the_line_neutral(intake_api):
     """5 годных приняты из отменённого задания, новое — на 5 с одним браком: принято 5, счёт по новому заданию «доказал»
     бы брак. Изделия отменённого названы, строка нейтральна."""

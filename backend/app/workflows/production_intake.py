@@ -107,6 +107,8 @@ class IntakeRow:
     surplus: Decimal = ZERO
     # Что ОТК сказал про изделия КБ (`goods_qc`); None — изделий в ERP нет, ОТК ведут вне ERP.
     otk: OtkFacts | None = None
+    # Акт перевода ошибочного прихода в ГП (0259) → партии склада, из которых он принят; отменённых переводов нет.
+    act_sources: Mapping[UUID, list[dict]] = field(default_factory=dict)
 
     @property
     def taken_from_shop(self) -> Decimal:
@@ -114,9 +116,16 @@ class IntakeRow:
         return self.accepted - (self.good.transferred if self.good is not None else ZERO) + self.surplus
 
     @property
+    def _from_lots(self) -> Decimal:
+        """Штуки актов перевода ошибочного прихода: пришли партиями склада, а не из заданий ERP."""
+        return sum((act.net for act in self.acts if act.id in self.act_sources), ZERO)
+
+    @property
     def _taken_for_otk(self) -> Decimal:
-        """Принятое, которое сравнивают с изделиями ERP: без отгруженного до ERP — эти штуки не из её заданий."""
-        return max(self.taken_from_shop - (self.good.before_erp if self.good is not None else ZERO), ZERO)
+        """Принятое, которое сравнивают с изделиями ERP: без отгруженного до ERP и без переведённого из партий склада —
+        эти штуки не из её заданий."""
+        before_erp = self.good.before_erp if self.good is not None else ZERO
+        return max(self.taken_from_shop - before_erp - self._from_lots, ZERO)
 
     @property
     def otk_excess(self) -> Decimal:
@@ -125,8 +134,10 @@ class IntakeRow:
 
     @property
     def otk_outside(self) -> Decimal:
-        """Сколько принятых штук сделано вне заданий ERP (`OtkFacts.outside`)."""
-        return self.otk.outside(self._taken_for_otk, max(self.launched, self.delivered)) if self.otk else ZERO
+        """Сколько принятых штук сделано вне заданий ERP: сверх изделий (`OtkFacts.outside`) и из партий склада."""
+        if self.otk is None:
+            return ZERO
+        return self.otk.outside(self._taken_for_otk, max(self.launched, self.delivered)) + self._from_lots
 
     @property
     def remaining(self) -> Decimal:
@@ -193,6 +204,8 @@ class IntakeFacts:
     surplus: Mapping[UUID, Decimal] = field(default_factory=dict)
     # `kit_stage_key` КБ → решения ОТК по её изделиям (`goods_qc.read_otk_facts`).
     otk: Mapping[str, OtkFacts] = field(default_factory=dict)
+    # id акта → партии склада перевода ошибочного прихода (`misreceipt_sources`).
+    act_sources: Mapping[UUID, list[dict]] = field(default_factory=dict)
 
 
 def is_closed(snapshot: PlanProjectSnapshot, journal: ProjectJournal | None) -> bool:
@@ -307,7 +320,7 @@ def intake_rows(facts: IntakeFacts) -> list[IntakeRow]:
                 pack_auto_allowed=auto_allowed,
                 acts=tuple(act for act in facts.acts.get(good.id, ()) if act.net > 0) if good else (),
                 surplus=facts.surplus.get(good.id, ZERO) if good else ZERO,
-                otk=facts.otk.get(key),
+                otk=facts.otk.get(key), act_sources=facts.act_sources,
             ))
     return sorted(rows, key=lambda row: (
         row.deadline is None, row.deadline or date.max, normalize_project_number(row.project), natural_key(row.item_index),
@@ -414,6 +427,7 @@ def read_intake(uow) -> IntakeFacts:
     tasks = tuple(uow.live_tasks(active))
     task_ids = [task.id for task in tasks]
     goods = tuple(good for good in uow.goods.list(limit=1_000_000) if normalize_project_number(good.project) in active)
+    acts = uow.goods.acts([good.id for good in goods])
     return IntakeFacts(
         projects=projects, events=events,
         kitsets=tuple(uow.kitsets.for_projects(
@@ -422,7 +436,8 @@ def read_intake(uow) -> IntakeFacts:
         cards=tuple(uow.cards(active)),
         tasks=tasks,
         production=read_delivered(uow, tasks),
-        goods=goods, acts=uow.goods.acts([good.id for good in goods]),
+        goods=goods, acts=acts,
+        act_sources=uow.goods.misreceipt_sources([act.id for items in acts.values() for act in items if act.net > 0]),
         kit_requests=tuple(uow.kit_requests()),
         boxes=tuple(uow.boxes(task_ids)),
         inspected=frozenset(uow.qc.inspected_box_ids()),
