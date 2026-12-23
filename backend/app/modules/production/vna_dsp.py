@@ -259,7 +259,9 @@ BAND_EDGE_HZ = 0.5   # a point this far outside a band is on its edge: the sub-h
 
 
 def inside_band(hz: float, low_hz: float, high_hz: float) -> bool:
-    """The one rule of which points of a sweep belong to a band: a record, its passport and the correction of a КБ ask it."""
+    """Which points of a sweep a КБ is judged by: its record, its passport and the correction of the points inside its band
+    (`adapter_band.band_points`) ask it. The bench judges an ADAPTER over the band by its own ±1 Гц (`_judge_adapter`,
+    `adapter_band.adapter_band`)."""
     return low_hz - BAND_EDGE_HZ <= hz <= high_hz + BAND_EDGE_HZ
 
 

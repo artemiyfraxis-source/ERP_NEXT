@@ -1111,17 +1111,20 @@ def _judged(uow, item: VswrMeasurement) -> dict[str, Any] | None:
     """По чему судили замер — из его файла: сколько точек в полосе (`points`), какую часть полосы файл покрыл (`band_mhz`) и
     сами кривые, только внутри неё. Паспорт печатает и рисует это, а не `trace` записи: там не больше 500 точек на всю
     развёртку (`vswr.TRACE_LIMIT`), первая из них в полосе — не первая точка файла, а последняя может лежать выше полосы.
-    Файла не прочитать — None: паспорт строится по записи, как раньше.
+    Решение контролёра (`border_decision`, `confirm_pass`) — по точкам замера, о котором оно: у замера двумя файлами — по обоим
+    концам, хотя сама строка решения хранит файл худшего. Файла не прочитать — None: паспорт строится по записи, как раньше.
 
     Замер до 0226 затухания не записал (`loss_peak_db`): число на его паспорте — с кривой записи, и её же рисует график. По
     файлу оно было бы другим, а решения по нему нет, — поэтому кривых затухания здесь у него нет."""
-    curves = uow.vswr.samples(item.id) or _file_curves(uow, item.id)
+    meta = item.file_meta or {}
+    decided = meta.get("decision_of") or meta.get("confirmation_of")
+    curves = uow.vswr.samples(UUID(decided) if decided else item.id) or _file_curves(uow, item.id)
     low, high = item.band_from_mhz, item.band_to_mhz
     inside = {name: judged_points(points, low, high) for name, points in curves.items()}
     ends = sorted(name for name in curves if name.endswith(("S11", "S22")) and inside[name])
     if not ends:
         return None
-    summary = (item.file_meta or {}).get("summary_trace")
+    summary = meta.get("summary_trace")
     return {
         "points": max(len(inside[name]) for name in ends),
         "band_mhz": covered_band([curves[name] for name in ends], low, high),
@@ -1134,7 +1137,7 @@ def _judged(uow, item: VswrMeasurement) -> dict[str, Any] | None:
 
 
 def _file_curves(uow, measurement_id: UUID) -> dict[str, Any]:
-    """Кривые из самого файла: у решения контролёра и у записи до 0182 своих нет."""
+    """Кривые из самого файла: у записи до 0182 своих нет — ни у неё, ни у решения контролёра по ней."""
     stored = uow.vswr.file(measurement_id)
     try:
         return {trace.name: trace.points for trace in parse_vna_traces(stored[1], stored[0])} if stored else {}
