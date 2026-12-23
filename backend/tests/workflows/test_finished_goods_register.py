@@ -27,7 +27,7 @@ from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import (
     FinishedGoodMoveRow, FinishedGoodsActRow, ShippingSequenceRow, SqlAlchemyShippingUnitOfWork,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows.finished_goods import shop_delivered
@@ -82,7 +82,7 @@ def flow_api():
         actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}),
         permissions={"shipping_goods": "edit", "warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     shop = _task("КБ1", 50, number="ПЗ-1")
     site = _task("КБ2", 10, number="ПЗ-2", site="ЖУК")
     waiting = _task("КБ3", 20, number="ПЗ-3")
@@ -105,7 +105,7 @@ def flow_api():
         uow.commit()
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 

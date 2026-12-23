@@ -23,6 +23,8 @@ import hashlib
 import json
 from typing import Any
 
+from app.shared.clock import shop_moment
+
 from .etk_builder import (
     COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors,
 )
@@ -136,12 +138,16 @@ def stamp_templates(document: dict[str, Any], templates: Sequence[OperationCardT
 
 
 def _edited_at(op: Mapping[str, Any]) -> str:
+    """ISO момента правки. Новый штамп — момент с поясом (как записан); прежний — текст «дд.мм.гггг чч:мм» по часам
+    стены без пояса (так и отдаётся, без пояса)."""
     edited = op.get("edited")
-    raw = str(edited.get("at") or "") if isinstance(edited, Mapping) else ""
-    try:
-        return datetime.strptime(raw, "%d.%m.%Y %H:%M").isoformat()
-    except ValueError:
-        return ""
+    raw = str(edited.get("at") or "").strip() if isinstance(edited, Mapping) else ""
+    for read in (lambda text: datetime.strptime(text, "%d.%m.%Y %H:%M"), datetime.fromisoformat):
+        try:
+            return read(raw).isoformat()
+        except ValueError:
+            continue
+    return ""
 
 
 def _key(op: Mapping[str, Any]) -> str | None:
@@ -206,7 +212,7 @@ def live_document(
             view.update(card_source=SNAPSHOT, card_changed_at="")
         else:
             view.update(card_source=TEMPLATE,
-                        card_changed_at=template.changed_at.isoformat() if template.changed_at else "")
+                        card_changed_at=shop_moment(template.changed_at).isoformat() if template.changed_at else "")
             if refill_all or seen.get(template_id) != template_version(template):
                 refill[index] = template
         result.append(view)

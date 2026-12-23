@@ -12,6 +12,7 @@ import { PriceHint, usePriceHistory } from "./PriceHistoryHint";
 import { waitsForGrn } from "./ProcurementStockPicker";
 import { formatAmount } from "./ProcurementSheetColumns";
 import { LoadMore } from "./LoadMore";
+import { addDays, serverDay, shopNow, type MomentInput, weekdayOf } from "./serverTime";
 
 /* «Мои позиции» листа закупки — раздельные блоки, каждый сворачивается щелчком по заголовку (владелец, 05.10:
    «блоки раздельные и их можно сворачивать, чтобы не засран был экран»; выбор помнится в браузере):
@@ -263,12 +264,11 @@ const missingForInvoice = (line: ProcurementLine) =>
   line.pay_missing.filter((name) => !PRICE_FIELDS.has(name) && name !== "ОЖИД. ДАТА" && name !== "НАИМЕНОВАНИЕ (Счет)");
 const PRICE_LATER = "Оплатить можно после цены — «Заменить счёт»";
 
-/** Ближайший рабочий день (сегодня, если будни; иначе понедельник) — ISO, по местному времени. */
-export function nearestWorkingDay(from = new Date()): string {
-  const day = new Date(from.getFullYear(), from.getMonth(), from.getDate());
-  while (day.getDay() === 0 || day.getDay() === 6) day.setDate(day.getDate() + 1);
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+/** Ближайший рабочий день (сегодня, если будни; иначе понедельник) — ISO, по календарю цеха. */
+export function nearestWorkingDay(from: MomentInput = shopNow()): string {
+  let day = serverDay(from);
+  while (weekdayOf(day) === 0 || weekdayOf(day) === 6) day = addDays(day, 1);
+  return day;
 }
 
 type GroupColumn = { key: string; title: string; numeric?: boolean; cell?: string; render: (line: ProcurementLine) => ReactNode };

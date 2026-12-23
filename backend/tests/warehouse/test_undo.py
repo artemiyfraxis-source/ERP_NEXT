@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.warehouse.domain import WriteOffEntry
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow
 from tests.factories import Actor
@@ -23,7 +23,7 @@ T0 = datetime(2026, 9, 21, 12, 0)
 def undo_api(warehouse_api):  # noqa: F811
     client, lot = warehouse_api
     clock = {"now": T0}
-    app.dependency_overrides[moscow_now] = lambda: clock["now"]
+    app.dependency_overrides[shop_now] = lambda: clock["now"]
 
     def at(minutes: float):
         clock["now"] = T0 + timedelta(minutes=minutes)

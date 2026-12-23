@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./labelPrint.css";
 import { ApiError, api, failureText, type WarehouseJournal } from "./api";
 import { RepeatConfirm, repeatAsk, type PrintSource, type RepeatAsk } from "./LabelRepeat";
+import { parseServerTime } from "./serverTime";
 
 /* «Печать этикеток ГРН», ported from Roller_Buyer `components/LabelPrint.tsx`: the printer settings card, a lot's label
    (preview exactly as the printer gets it, copies, «Печать») and the labels of what receiving has just put on stock.
@@ -70,7 +71,7 @@ export const AGENT_POLL_MS = 10_000;
 
 /** Whole minutes since `iso`; null when the moment is unknown. */
 export function minutesSince(iso: string | null, now = Date.now()): number | null {
-  const at = iso ? Date.parse(iso) : NaN;
+  const at = parseServerTime(iso)?.getTime() ?? NaN;
   return Number.isNaN(at) ? null : Math.max(0, Math.floor((now - at) / 60_000));
 }
 
@@ -107,7 +108,7 @@ export function PrintOutcome({ result, error }: { result: PrintResult | null; er
   if (!result) return null;
   if (result.status === "queued") {
     const job = status?.last_job;
-    if (job?.finished_at && Date.parse(job.finished_at) >= queuedAt) {
+    if (job?.finished_at && (parseServerTime(job.finished_at)?.getTime() ?? 0) >= queuedAt) {
       return job.status === "printed"
         ? <div className="success-banner" role="status">Напечатано</div>
         : <div className="error-banner" role="alert">{job.error || "Не напечатано"}</div>;

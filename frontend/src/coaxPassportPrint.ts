@@ -4,7 +4,7 @@
 // `certificate` (строк без данных сервер не даёт), КСВН и диапазон частот — из нормы и замера (`norm`, `checks`).
 // Печать — тот же скрытый iframe, что и у остальных бланков (print.ts → openPrintHtml): бланк чёрно-белый, на A4.
 import type { CableAssemblyPassport, PassportCheck, PassportRow } from "./api";
-import { formatDay, formatNumber } from "./format";
+import { formatDay, formatNumber, formatRecordedDay } from "./format";
 import { FORM_CSS, sign, top } from "./fraxisDocument";
 import { openPrintHtml } from "./print";
 
@@ -109,7 +109,7 @@ function instrumentText(check: PassportCheck): string {
   const item = check.instrument;
   if (!item) return "СИ не указано";
   const verification = item.verification_number && item.verified_at && item.verification_due
-    ? `свидетельство о поверке № ${item.verification_number} от ${formatDay(item.verified_at)}, действительно до ${formatDay(item.verification_due)}`
+    ? `свидетельство о поверке № ${item.verification_number} от ${formatRecordedDay(item.verified_at)}, действительно до ${formatRecordedDay(item.verification_due)}`
     : "Поверка не подтверждена";
   return `СИ — ${item.name}, ${item.instrument_type}, инв. № ${item.inventory_number}; ${verification}`;
 }

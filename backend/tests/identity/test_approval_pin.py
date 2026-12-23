@@ -22,7 +22,7 @@ from app.modules.identity.domain import IdentityUser, hash_password, hash_pin, v
 from app.modules.identity.infrastructure import (
     IdentityCredentialRow, IdentityLoginThrottleRow, SqlAlchemyIdentityUnitOfWork, provision_user, seed_level_matrix,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -76,10 +76,10 @@ def env():
     previous = getattr(app.state, "identity_uow_factory", None)
     app.state.identity_uow_factory = lambda: SqlAlchemyIdentityUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: ZINGER
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     if previous is None:
         del app.state.identity_uow_factory
     else:

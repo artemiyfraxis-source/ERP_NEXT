@@ -667,7 +667,7 @@ it("a row equal to a lot of the CLOSED delivery of the same УПД asks first an
   const calls = mockApi({
     "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, id: "r2", supplier: "ООО Ромашка", upd_number: "—", lots_count: 0 }] }),
     "GET /api/stock/receipts/r2": () => json({ receipt: { ...receipt, id: "r2", supplier: "ООО Ромашка", upd_number: "—", lots_count: 0 }, lots: [],
-      earlier: [{ ...lot, article: "XHP-4", inbound: "50.000", unit: "шт", grn: "PPM.26.000050", delivery_closed_at: "2026-11-30T10:00:00+03:00" }] }),
+      earlier: [{ ...lot, article: "XHP-4", inbound: "50.000", unit: "шт", grn: "PPM.26.000050", delivery_closed_at: "2026-11-30T10:00:00+01:00" }] }),
     "POST /api/stock/receipts/r2/accept": (call) => json({ lot: { ...lot, id: `l-${call.body?.article}`, grn: `PPM.26.0${call.body?.article}`,
       storage_location: String(call.body?.storage_location) }, label_job_id: null, label_error: "" }),
   });

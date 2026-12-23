@@ -390,7 +390,7 @@ it("replaces the invoice of a paid line without touching its payment", async () 
     invoice_url: "https://files.test/invoice.pdf",
     invoice_number: "17",
     expected_arrival: "2026-10-01",
-    paid_at: "2026-09-22T12:00:00+03:00",
+    paid_at: "2026-09-22T12:00:00+02:00",
     pay_missing: [],
   };
   const calls: Array<[string, Record<string, unknown>]> = [];
@@ -1239,7 +1239,7 @@ it("pays one «В оплату» line from its menu and asks for the rate when t
 
 it("paid orders: offer to reconcile a hand-typed rate only for lines that have one, one by one or from the order menu", async () => {
   const manual = {
-    ...line, status: "В пути", buyer: "Закупщик", invoice_url: "https://files.test/i.pdf", paid_at: "2026-10-01T12:00:00+03:00", pay_missing: [],
+    ...line, status: "В пути", buyer: "Закупщик", invoice_url: "https://files.test/i.pdf", paid_at: "2026-10-01T12:00:00+02:00", pay_missing: [],
     source_currency: "USD", source_sum: "100", exchange_rate: "95.5", exchange_rate_date: "2026-10-01", exchange_rate_manual: true, actual_sum: "9550",
   };
   const plain = { ...line, id: "30000000-0000-0000-0000-000000000002", legacy_id: "REQ-2", status: "В пути", buyer: "Закупщик", invoice_url: "https://files.test/j.pdf", pay_missing: [] };
@@ -1371,7 +1371,7 @@ it("saves traceability of an own line: maker, country, standard; the retired qua
 
 it("line card: saves Даташит, attaches a permit and a quality file, and the quality file turns «Док. качества» to «Да»", async () => {
   const own: ProcurementLine = { ...line, status: "В работе", buyer: "Закупщик", quality_document: "Нет", datasheet: null, permit_files: [], quality_files: [] };
-  const quality = { id: "f2", kind: "quality", file_name: "Паспорт.pdf", url: "/api/procurement/files/f2", uploaded_by: "Закупщик", uploaded_at: "2026-10-09T10:00:00+03:00" };
+  const quality = { id: "f2", kind: "quality", file_name: "Паспорт.pdf", url: "/api/procurement/files/f2", uploaded_by: "Закупщик", uploaded_at: "2026-10-09T10:00:00+02:00" };
   const permit = { ...quality, id: "f1", kind: "permit", file_name: "Разрешение.pdf", url: "/api/procurement/files/f1" };
   const sent: Array<{ path: string; body: Record<string, unknown> }> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -1466,7 +1466,7 @@ it("uploads the invoice file, prefills its recognised № and date and sends the
 });
 
 it("says to type № and date by hand when the invoice file has no text", async () => {
-  const shipped = { ...line, status: "В пути" as const, buyer: "Закупщик", invoice_url: "https://files.test/invoice.pdf", paid_at: "2026-09-22T12:00:00+03:00", pay_missing: [] };
+  const shipped = { ...line, status: "В пути" as const, buyer: "Закупщик", invoice_url: "https://files.test/invoice.pdf", paid_at: "2026-09-22T12:00:00+02:00", pay_missing: [] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/procurement/available") return json({ lines: [], next_cursor: null });
@@ -1489,7 +1489,7 @@ it("says to type № and date by hand when the invoice file has no text", async 
 });
 
 it("shows the whole reading of an uploaded invoice and what to check against the order", async () => {
-  const shipped = { ...line, status: "В пути" as const, buyer: "Закупщик", invoice_url: "https://files.test/invoice.pdf", paid_at: "2026-09-22T12:00:00+03:00", pay_missing: [] };
+  const shipped = { ...line, status: "В пути" as const, buyer: "Закупщик", invoice_url: "https://files.test/invoice.pdf", paid_at: "2026-09-22T12:00:00+02:00", pay_missing: [] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/procurement/available") return json({ lines: [], next_cursor: null });
@@ -2117,7 +2117,7 @@ it("«Вставить КП» reads the prices from the file, lets a wrong one b
 
 it("replaces the invoice of an order waiting for payment from its menu over the same window, for its «В оплату» rows; Esc closes the window", async () => {
   const toPay = { ...line, status: "В оплату", buyer: "Закупщик", supplier: "ООО А", order_number: "PO-004", order_date: "2026-10-02", invoice_url: "https://files.test/i.pdf", invoice_number: "17", invoice_date: "2026-10-01", expected_arrival: "2026-10-09", pay_missing: [], actual_price_with_vat: "122", actual_sum: "244" };
-  const shipped = { ...toPay, id: "30000000-0000-0000-0000-000000000002", legacy_id: "REQ-2", status: "В пути", version: 9, paid_at: "2026-10-03T10:00:00+03:00" };
+  const shipped = { ...toPay, id: "30000000-0000-0000-0000-000000000002", legacy_id: "REQ-2", status: "В пути", version: 9, paid_at: "2026-10-03T10:00:00+02:00" };
   const bodies: Record<string, unknown>[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -2162,7 +2162,7 @@ it("marks the order paid in one call for its «В оплату» rows only and a
     order_number: "PO-003", order_date: "2026-10-05", invoice_url: "https://files.test/i.pdf", pay_missing: [], version: 6 + n, actual_sum: "100",
   });
   // Строка того же заказа, уже оплаченная раньше, в «Оплачено» не уходит повторно.
-  const shipped = { ...at(3), status: "В пути", paid_at: "2026-10-04T12:00:00+03:00" };
+  const shipped = { ...at(3), status: "В пути", paid_at: "2026-10-04T12:00:00+02:00" };
   const bodies: Record<string, unknown>[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -2220,7 +2220,7 @@ it("«Готово · без ГРН»: «Привязать ГРН» only on a l
   const fromLot = { ...done, id: "30000000-0000-0000-0000-000000000002", legacy_id: "REQ-2", stock_without_grn: "0" };
   const cover = {
     id: "c1", line_id: line.id, label: "REQ-1", lot_id: null, warehouse: "", grn: "", package: "", storage_location: "", unit: "шт",
-    quantity: "2", consumed: "0", consumed_by: null, active: true, created_at: "2026-10-06T09:00:00+03:00", created_by: "Закупщик", released_at: null,
+    quantity: "2", consumed: "0", consumed_by: null, active: true, created_at: "2026-10-06T09:00:00+02:00", created_by: "Закупщик", released_at: null,
   };
   const lot = (id: string, available: string) => ({
     id, version: 1, warehouse: "ЦАР", grn: `ГРН-${id}`, package: "", article: "", series: "", name: "Разъём", item_type: "Комплектующие",

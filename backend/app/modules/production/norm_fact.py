@@ -23,11 +23,11 @@ from statistics import median
 from typing import Iterable, Sequence
 from uuid import UUID
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 # Учёт статистики — с этого момента: пробный период до 04.12.2026 не учитывается, решение владельца 03.12.2026.
 # Единственное место: «Норма и факт», сводка «факт / норма» и отчёт простоев режут период по нему; сырые журналы не трогаем.
-STATS_SINCE = datetime(2026, 12, 4, tzinfo=MOSCOW)
+STATS_SINCE = datetime(2026, 12, 4, tzinfo=SHOP_TZ)
 COUNTED_SINCE = STATS_SINCE.date().isoformat()
 
 

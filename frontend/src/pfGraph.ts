@@ -1,7 +1,7 @@
 /** Схема ПФ из данных доски: блоки (операции-ПФ) со входами, уровни сети, «кому быстрее всего». Чистые функции, без React.
  *  Время — миллисекунды эпохи; расчёт окон — те же функции, что у доски мастера (loadWindow / firstFreeStart / workFinish). */
 import type { BoardTask, EtkRoute, ProductionShare, ProductionSkill } from "./api";
-import { formatServerMoment } from "./serverTime";
+import { formatServerMoment, serverDay } from "./serverTime";
 import { addDays, dayMoment, firstFreeStart, loadWindow, shopDay, workFinish, workingDay, workSpans, type LoadClock } from "./masterBoardModel";
 import type { PfCandidate, PfKey, PfNode, PfSlot, PfState, PlanContext } from "./resourceBoardTypes";
 
@@ -10,14 +10,12 @@ export function pfKey(task: BoardTask, position: number, operationId?: string | 
   return operationId && !task.pending ? operationId : `${task.techcard_id ?? task.id}:${position}`;
 }
 
-const pad = (value: number) => String(value).padStart(2, "0");
 
-/** «08.12 09:00» — день.месяц и время по часам смотрящего (как плановые окна на Ганте). */
+/** «08.12 09:00» — день.месяц и время по часам цеха (как плановые окна на Ганте). */
 export function momentText(value: number): string {
   return formatServerMoment(value);
 }
 
-const isoDay = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
 type Op = BoardTask["operations"][number];
 
@@ -245,7 +243,7 @@ export function fastestFor(key: PfKey, nodes: PfNode[], task: BoardTask, plan: P
     }
     // «Сейчас» для расчёта — момент готовности входов: не раньше него ставится окно (firstFreeStart округляет до 15 минут).
     const at = new Date(ready);
-    const free = firstFreeStart(person.id, isoDay(at), task, operation, plan.tasks, plan.shift, plan.holidays, plan.absences, at, plan.skills);
+    const free = firstFreeStart(person.id, serverDay(at), task, operation, plan.tasks, plan.shift, plan.holidays, plan.absences, at, plan.skills);
     if (!free) {
       blocked.push({ operatorId: person.id, operatorName: person.name, start: ready, finish: ready, blocked: "нет места на 60 дней" });
       continue;

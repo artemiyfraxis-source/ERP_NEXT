@@ -272,7 +272,7 @@ it("shows the set-up unit in a pool tooling row of a task ETK, on screen and in 
     { section: "Оборудование", number: "1", name: "EW-50A(R) | Полуавтомат", inventory_number: "ОБ.027.X" },
   ] } });
   const units = [{ etk_position: 1, unit_id: "u1", inventory_number: "ОБ.027.2", model: "EW-50A", name: null,
-    ready_at: new Date(2026, 10, 20, 14, 30).toISOString(), task_number: "ПЗ-1" }];
+    ready_at: new Date("2026-11-20T14:30:00+01:00").toISOString(), task_number: "ПЗ-1" }];
   const { unmount } = render(<EtkSheet card={card} principal={principal} onChange={() => undefined} task units={units} />);
   const tooling = await screen.findByRole("region", { name: "Оснастка" });
   expect(within(tooling).getByText(/EW-50A — ОБ\.027\.2 · налажен 20\.11 14:30 · Полуавтомат/)).toBeVisible();

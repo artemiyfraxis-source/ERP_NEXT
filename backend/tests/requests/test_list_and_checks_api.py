@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.requests.api import Principal, authenticated_principal, moscow_now
+from app.modules.requests.api import Principal, authenticated_principal, shop_now
 from app.modules.requests.application import ProcurementDetails
 from app.modules.requests.infrastructure import (
     OutboxMessageRow,
@@ -53,10 +53,10 @@ def api(tmp_path):
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     app.state.uow_factory = lambda: SqlAlchemyUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: principal()
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.uow_factory
     for name in ("procurement_stage_lookup", "project_registry"):
         if hasattr(app.state, name):
@@ -183,7 +183,7 @@ def test_priority_is_recomputed_for_today_but_kept_once_the_purchase_is_over(api
     assert soon["priority"] == "В свободное время"
     hand_over(client, sessions, [done["id"]])
     app.state.procurement_stage_lookup = Lookup({UUID(done["id"]): "Готово"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2027, 1, 29, 9, 0)  # a day before the deadline
+    app.dependency_overrides[shop_now] = lambda: datetime(2027, 1, 29, 9, 0)  # a day before the deadline
 
     mine = {row["name"]: row for row in client.get("/api/requests/mine").json()["requests"]}
     listed = {row["name"]: row for row in client.get("/api/requests").json()["requests"]}

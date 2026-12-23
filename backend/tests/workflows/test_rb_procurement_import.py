@@ -39,7 +39,7 @@ from app.modules.purchasing.infrastructure import (
     SqlAlchemyPurchasingUnitOfWork,
 )
 from app.modules.purchasing.rb_import import Importer, open_snapshot
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.requests.infrastructure import RequestRow
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
@@ -385,10 +385,10 @@ def api(erp):
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=BUYER, email="vitya@example.test", roles=frozenset({"buyer"}), permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 21, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 21, 12, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.procurement_uow_factory
     del app.state.purchasing_uow_factory
 

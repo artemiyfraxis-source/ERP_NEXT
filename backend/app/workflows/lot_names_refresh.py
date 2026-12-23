@@ -75,7 +75,7 @@ from app.modules.warehouse.domain import UPD_NAME_LIMIT, StockLot
 from app.modules.warehouse.item_types import ITEM_TYPES_CANON, canonical_item_type, type_key
 from app.modules.warehouse.word_search import article_key
 from app.shared.article_maker import normalize_maker, split_article_maker
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import StockVersionConflict
@@ -1054,7 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.apply or args.revert:
             changes = read_csv(args.source)
             name = REVERT_ACTOR_NAME if args.revert else ACTOR_NAME
-            result = apply_changes(changes, warehouse, Actor(id=uuid.uuid4(), name=name, department=""), moscow_now(),
+            result = apply_changes(changes, warehouse, Actor(id=uuid.uuid4(), name=name, department=""), shop_now(),
                                    types, revert=args.revert)
             print(format_applied(result, revert=args.revert))
             return 0

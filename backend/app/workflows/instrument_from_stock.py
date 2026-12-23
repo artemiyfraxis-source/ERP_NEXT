@@ -21,7 +21,7 @@ from app.modules.production.traceability import InstrumentCategory, InstrumentKi
 from app.modules.warehouse.application import ConcurrentWarehouseUpdate, ReturnWriteOffCommand, WriteOffCommand, return_writeoff, write_off
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal, WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_quality_principal
 from app.shared.persistence import SqlAlchemyAuditRepository
@@ -132,7 +132,7 @@ def instrument_return_to_stock(instrument_id: UUID, version: int, actor, now: da
 def create_instrument_from_stock(
     payload: InstrumentFromStockPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory=Depends(production_uow_factory),
 ) -> dict:
     sessions = getattr(factory(), "session_factory", None)
@@ -154,7 +154,7 @@ def return_instrument_to_stock(
     instrument_id: UUID,
     payload: InstrumentReturnToStockPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory=Depends(production_uow_factory),
 ) -> dict:
     sessions = getattr(factory(), "session_factory", None)

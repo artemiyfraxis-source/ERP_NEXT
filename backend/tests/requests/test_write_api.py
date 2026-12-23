@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.requests.api import Principal, authenticated_principal, moscow_now
+from app.modules.requests.api import Principal, authenticated_principal, shop_now
 from app.modules.requests.application import ProcurementDetails
 from app.modules.requests.retransfer import TRANSFER, ProcurementCover
 from app.modules.requests.infrastructure import (
@@ -53,10 +53,10 @@ def write_api():
         roles=frozenset({"employee"}),
         permissions={"newrequest": "edit", "myrequests": "edit", "requests": "view"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 15, 10, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 15, 10, 30)
     yield TestClient(app), engine, sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.uow_factory
     engine.dispose()
 

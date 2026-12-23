@@ -53,7 +53,7 @@ from app.modules.techcards.etk_builder import (
 )
 from app.modules.techcards.operation_cards import OperationCardTemplate
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus, TechcardValidationError
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 REASON = "Правка ПФ (перенос на ПФ)"
@@ -384,12 +384,12 @@ def main(argv: list[str] | None = None) -> int:
             references = getattr(state, "references_uow_factory", None)
             actor = Actor(id=uuid.uuid4(), name="перестройка ЭТК по новому правилу ПФ", department="")
             text, code = run_regenerate(
-                state.techcards_uow_factory, running, actor, moscow_now(), apply=args.apply, project=args.project,
+                state.techcards_uow_factory, running, actor, shop_now(), apply=args.apply, project=args.project,
                 card_id=args.card, prepare=lambda config: with_technology(config, references),
             )
         else:
             actor = Actor(id=uuid.uuid4(), name="перенос ЭТК на ПФ", department="")
-            text, code = run(state.techcards_uow_factory, running, actor, moscow_now(), apply=args.apply,
+            text, code = run(state.techcards_uow_factory, running, actor, shop_now(), apply=args.apply,
                              card_id=args.card, include_complex=args.include_complex)
     finally:
         engine.dispose()

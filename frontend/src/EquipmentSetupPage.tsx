@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, type Principal } from "./api";
 import { DataTable } from "./DataTable";
 import { formatMoment } from "./format";
-import { toMoment } from "./serverTime";
+import { shopNow, toMoment } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { EquipmentSetupForm, type SetupOperationChoice } from "./EquipmentSetupForm";
@@ -25,7 +25,7 @@ export function setupOperationChoices(items: SetupOperationItem[]): SetupOperati
 }
 
 /** «просрочено 3 ч» / «просрочено 2 д» — по верному моменту конца окна; пусто, если срок не вышел или наладка закрыта. */
-export function overdueText(task: SetupTask, now = Date.now()): string {
+export function overdueText(task: SetupTask, now = shopNow().getTime()): string {
   if (!["New", "InProgress", "Blocked"].includes(task.status)) return "";
   const end = toMoment(task.planned_finish)?.getTime();
   if (end === undefined || end >= now) return "";

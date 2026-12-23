@@ -46,7 +46,7 @@ case "${1:-}" in
   projects)
     shift
     [ $# -gt 0 ] || { echo "usage: $0 projects № [№ …]" >&2; exit 2; }
-    cli python ../scripts/projects_import.py load --key $key "$@" || ok_or_report
+    cli python ../scripts/projects_import.py load --key $key --source-zone Europe/Moscow "$@" || ok_or_report
     ;;
   kd)  # старые КД с Google Диска → в базу (Диск только читается); повтор докачивает недостающее
     cli python -m app.modules.techcards.import_kd_from_drive --apply || ok_or_report

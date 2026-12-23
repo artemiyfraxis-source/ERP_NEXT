@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 import os
 from threading import Barrier
 from unittest.mock import Mock
@@ -14,6 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.shared.clock import SHOP_TZ
 from app.modules.warehouse.grn import (
     GrnCapacityExceeded, GrnCategory, GrnConflict, GrnContext, GrnRequest, fingerprint_body,
 )
@@ -90,10 +91,11 @@ def test_all_prefixes_independent_years_and_literal_ampersand(sessions):
         assert session.scalar(select(func.count()).select_from(GrnCounterRow)) == 14
 
 
-def test_moscow_new_year_and_retry_keeps_first_registration(sessions):
+def test_shop_new_year_and_retry_keeps_first_registration(sessions):
     command = request()
-    before = datetime(2026, 12, 31, 20, 59, 59, tzinfo=UTC)
-    after = datetime(2026, 12, 31, 21, 0, 0, tzinfo=UTC)
+    # Новый год цеха (Берлин, зимой UTC+1) — 23:00 UTC 31.12: номер ГРН берёт год по времени цеха.
+    before = datetime(2026, 12, 31, 22, 59, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 31, 23, 0, 0, tzinfo=UTC)
     with sessions.begin() as session:
         allocator = grn_allocator(session)
         original = allocator.allocate(command, registered_at=before)
@@ -232,7 +234,7 @@ def test_replay_normalizes_postgresql_session_timezone_to_contract_utc():
     session = Mock()
     session.execute.return_value.mappings.return_value.one_or_none.return_value = {
         "id": uuid4(), "number": "PPM.26.000001", "category": "PPM", "full_year": 2026, "serial": 1,
-        "request_fingerprint": command.fingerprint, "registered_at": NOW.astimezone(timezone(timedelta(hours=3))),
+        "request_fingerprint": command.fingerprint, "registered_at": NOW.astimezone(SHOP_TZ),
         "source_kind": command.source_kind, "source_op_id": command.source_op_id, **command.context.payload(),
     }
     identity = SqlAlchemyGrnAllocator(session)._existing(command)

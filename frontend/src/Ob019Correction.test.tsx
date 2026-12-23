@@ -16,7 +16,7 @@ const CONTROL: MachineControl = { problem: "", state: 102, commands: [], offsets
 const MACHINE = { length_mm: 300, strip_front_mm: 5, strip_back_mm: 5, pull_front_mm: 7, pull_back_mm: 0, diameter_mm: 0.8, knife_back_mm: 0.1 };
 const CHANGED = "Поправка длины на станке изменилась после пробы — отрежьте 1 шт, перемерьте и введите новый замер";
 const LENGTH_COMMAND: MachineCommand = { id: "length-1", status: "queued", status_text: "Ждёт агента станка", tone: "info",
-  purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:00+03:00", finished_at: null };
+  purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:00+01:00", finished_at: null };
 
 function server(answer: unknown, status = 200) {
   const posts: { url: string; body: unknown }[] = [];
@@ -79,7 +79,7 @@ it("sends every measured row in one batch, strips before length, with the machin
 
 it("shows the length correction read back from the machine and stays final when the journal forgets it", () => {
   const done: MachineCommand = { ...LENGTH_COMMAND, status: "done", length_correction_before: "0,00", length_correction_after: "-1,25",
-    finished_at: "2026-11-23T10:00:05+03:00" };
+    finished_at: "2026-11-23T10:00:05+01:00" };
   const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
   expect(screen.queryByText(/Поправка длины:/)).toBeNull();
   rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [done], length_correction: { value: "-1,25", register: "D54", legacy_offset: "5,00" } }}
@@ -115,7 +115,7 @@ it("a length pulse done: the input is free again and the machine's new correctio
   expect(await screen.findByText("Поправка длины: отправлено…")).toBeInTheDocument();
   expect(trial("Длина")).toBeDisabled();
   const done: MachineCommand = { ...LENGTH_COMMAND, status: "done", status_text: "Записано", length_correction_before: "0,40",
-    length_correction_after: "-1,25", finished_at: "2026-11-23T10:00:05+03:00" };
+    length_correction_after: "-1,25", finished_at: "2026-11-23T10:00:05+01:00" };
   rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [done], length_correction: { value: "-1,25", register: "D54", legacy_offset: "0,00" } }}
     plan={null} machine={MACHINE} linkUp onSaved={saved} />);
   expect(screen.getByText(/Поправка длины: выполнено/)).toHaveTextContent("Поправка станка: -1,25 мм");

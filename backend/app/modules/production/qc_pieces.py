@@ -43,13 +43,14 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 import hashlib
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import shop_day
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -339,13 +340,6 @@ def _closed_by(actor: Actor) -> str:
     return (actor.name or "").strip()[:255] or str(actor.id)
 
 
-def _shop_day(now: datetime) -> date:
-    """День цеха для кода коробки — тот же помощник, что у всех сдач (`execution._shop_day`), не своя копия зоны."""
-    from .execution import _shop_day as shop_day
-
-    return shop_day(now)
-
-
 @dataclass(frozen=True)
 class BoxReject:
     """Брак коробки, прочитанный под замком задания: проверка, её коробка, задание, решение и строки журнала."""
@@ -456,7 +450,7 @@ def concede_pieces(uow, reject: BoxReject, pieces: Sequence[RejectedPiece], act:
     submitted = ProductionBox.submitted(
         task_id=task.id, operation_id=final.id, item=task.item, operation_position=final.position,
         operator_id=actor.id, number=uow.boxes.reserve_number(), good=Decimal(count), actor=actor.name, now=now,
-        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=actor.id, day=_shop_day(now)))
+        code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=actor.id, day=shop_day(now)))
     box = submitted.qc_accept(Decimal(0), actor.name, now)
     uow.boxes.save(box)
     uow.qc.add(QcInspection(
@@ -590,7 +584,7 @@ def hand_in_box_rework(command: HandInBoxReworkCommand, uow) -> HandInResult:
             operator_id=command.actor.id, number=uow.boxes.reserve_number(), good=Decimal(len(chosen)),
             actor=command.actor.name, now=command.now,
             code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=command.actor.id,
-                                        day=_shop_day(command.now)))
+                                        day=shop_day(command.now)))
         uow.boxes.save(box)
         if uow.serials.relocate(chosen, (SerialStatus.REWORK, None), (SerialStatus.IN_PROGRESS, box.id)) != len(chosen):
             raise _stale(reject.inspection)

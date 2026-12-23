@@ -8,6 +8,7 @@ import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { readyForTrack } from "./ShipmentCard";
 import { shipmentSearch } from "./shipmentSearch";
 import { shipmentTitle } from "./shipmentTitle";
+import { shopNow } from "./serverTime";
 
 /* Доска «Приёмка с производства» (владелец 27.11, вариант «В»; 02.12 — «кто что делает»): карточка — проект или отправка
    на своей стадии. Здесь — чистая логика: из КБ в работе и отправок получаются карточки колонок со списком КБ, одним
@@ -324,7 +325,7 @@ function finished(kb: Pick<IntakeRow, "stage" | "project_stage">): boolean {
 }
 
 /** Все карточки доски. Порядок внутри колонки: по сроку, «Отгружено» — по дате отгрузки, новые сверху. */
-export function buildBoard({ rows, shipments, addressees, rights, now = new Date() }: BuildInput): BoardCard[] {
+export function buildBoard({ rows, shipments, addressees, rights, now = shopNow() }: BuildInput): BoardCard[] {
   const board = dispatchBoard(rows, shipments, now);
   const cardOf = new Map(addressees.map((card) => [norm(card.project), card]));
   const cards: BoardCard[] = [];

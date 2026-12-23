@@ -16,7 +16,7 @@ from app.modules.techcards.project_cards import (
     DIMENSION_CHANGED, OperationSketch, ProjectTechcard, assembly_dimensions, dimension_change, operation_key,
     stale_manual_content,
 )
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from tests.factories import Actor
 from app.workflows.etk_refresh import Context, NOTE_PREFIX, REASON_BUILDER, evaluate
 from app.workflows.techcard_build import Refs, with_technology
@@ -232,7 +232,7 @@ def test_saving_the_instruction_again_clears_its_flag(project_techcards_api):
 
 
 def test_uploading_the_sketch_again_clears_its_flag_at_once(project_techcards_api):
-    uploaded = datetime(2026, 12, 3, 9, tzinfo=MOSCOW)
+    uploaded = datetime(2026, 12, 3, 9, tzinfo=SHOP_TZ)
     flagged, _, label = _flagged_in_db(uploaded)
     # The same moment read back in another zone is the same upload: still flagged.
     same = {**flagged.overrides["sketch_dimensions"][label], "uploaded_at": uploaded.astimezone(timezone.utc).isoformat()}
@@ -241,7 +241,7 @@ def test_uploading_the_sketch_again_clears_its_flag_at_once(project_techcards_ap
                                     {**flagged.overrides, "sketch_dimensions": {label: same}}, (), [sketch])
     assert any("проверьте эскиз" in item["message"] for item in stale)
 
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(hours=2)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(hours=2)
     response = project_techcards_api.put(f"/api/techcards/projects/{flagged.id}/sketches/{label}", json={
         "content_type": "image/png", "content_base64": base64.b64encode(PNG).decode()})
 

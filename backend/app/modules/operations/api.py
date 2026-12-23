@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.modules.production.plan import normalize_project_number
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import (
     Principal,
     access_admin_principal,
@@ -110,7 +110,7 @@ def unread(
 def mark_read(
     payload: ReadPayload,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
 ) -> dict:
     unread = mark_notifications_read(
@@ -174,7 +174,7 @@ def _audit_cursor(value: str) -> tuple[datetime, UUID]:
 
 
 def _day_start(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=MOSCOW)
+    return datetime.combine(day, time.min, tzinfo=SHOP_TZ)
 
 
 @router.get("/api/operations/audit")
@@ -193,7 +193,7 @@ def audit(
     before: Annotated[str, Query(max_length=100)] = "",
 ) -> dict:
     """The journal page by page: filters (event type contains, actor, text, period `date_from`..`date_to` inclusive in
-    Moscow days), newest first, `before` = the previous page's `next_before`. `total` = events in the whole filter.
+    shop days), newest first, `before` = the previous page's `next_before`. `total` = events in the whole filter.
     A parameter the endpoint does not know is refused, never silently ignored."""
     unknown = sorted(set(request.query_params) - _AUDIT_PARAMS)
     if unknown:
@@ -274,7 +274,7 @@ def background_payload(health: BackgroundHealth, counts: dict) -> dict:
 def outbox(
     request: Request,
     principal: Annotated[Principal, Depends(operations_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
 ) -> dict:
     health, counts = background_health(now, uow_factory())
@@ -301,7 +301,7 @@ def outbox(
 def retry_outbox_message(
     message_id: UUID,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
 ) -> dict:
     """Retry a stopped (dead-lettered) background job as it is. Repeating the call is harmless."""
@@ -385,7 +385,7 @@ def project_tasks(
 def close_task(
     task_id: UUID,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
 ) -> dict:
     """Закрыть задачу руками — то, что арбитр не замечает сам. Право — правка раздела задачи."""
@@ -407,7 +407,7 @@ def close_task(
 def reopen_task(
     task_id: UUID,
     principal: Annotated[Principal, Depends(access_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
 ) -> dict:
     """Отменить автоматическое закрытие задачи плана/запуска (администратор); событие журнала — кто и когда."""

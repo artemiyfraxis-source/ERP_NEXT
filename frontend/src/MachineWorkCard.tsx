@@ -3,7 +3,7 @@ import { ApiError, failureText } from "./api";
 import { etkFailure } from "./machinesApi";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
-import { formatServerClock, formatServerMoment, serverDay } from "./serverTime";
+import { formatServerClock, formatServerMoment, shopToday } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
 import { identityVerdict, lastRecord, lineNeeds, nextLine, plus, queueLines, setupVerdict, verdictText, verdictWord, type LineEtk, type QueueLine } from "./machineWorkModel";
@@ -30,12 +30,12 @@ const marking = (row: CuttingQueueRow) => (row.marking_mode ? MARKING[row.markin
 
 /** 403: раздела нет у сотрудника — не «ошибка загрузки» и не «очередь пуста». */
 const denied = (reason: unknown) => reason instanceof ApiError && reason.status === 403;
-const today = () => serverDay(new Date());
+const today = () => shopToday();
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 }) || EMPTY;
 const pieces = (value: string | number | null | undefined) => Math.max(0, Math.trunc(Number(value) || 0));
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);
 const titleOf = (row: MachineRow) => [row.inventory, row.name].filter(Boolean).join(" · ");
-// Times by the viewer's clock, as «Сейчас» on the same card (09.12.2026: «Сейчас 13:03» next to «Простой с 15:03»).
+// Times by the shop's clock, as «Сейчас» on the same card (09.12.2026: «Сейчас 13:03» next to «Простой с 15:03»).
 const clock = (value: string | null | undefined) => formatServerClock(value) || EMPTY;
 /** Зачистка: размеры; полная разделка — обычный режим и словами не повторяется, частичная — исключение, её видно сразу. */
 function StripCell({ value, mode }: { value: string | null; mode: string | null }) {

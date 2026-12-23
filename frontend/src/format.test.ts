@@ -9,7 +9,7 @@ describe("formatDate", () => {
     expect(formatDate("2026-10-01")).toBe("01.10.2026");
   });
   it("shows an ISO moment with local time", () => {
-    const local = new Date(2026, 9, 1, 14, 30).toISOString();
+    const local = new Date("2026-10-01T14:30:00+02:00").toISOString();
     expect(formatDate(local)).toBe("01.10.2026 14:30");
   });
   it("leaves other text alone", () => {
@@ -28,7 +28,7 @@ describe("formatDate", () => {
 describe("formatDay", () => {
   it("shows the day of an ISO day or moment without the time", () => {
     expect(formatDay("2026-10-01")).toBe("01.10.2026");
-    expect(formatDay("2026-10-01T14:30:00+03:00")).toBe("01.10.2026");
+    expect(formatDay("2026-10-01T14:30:00+02:00")).toBe("01.10.2026");
   });
   it("leaves other text alone", () => {
     expect(formatDay("до востребования")).toBe("до востребования");
@@ -39,14 +39,14 @@ describe("formatDay", () => {
 describe("formatDayMonth and formatMoment", () => {
   it("shows a day without the year and a plan moment short", () => {
     expect(formatDayMonth("2026-10-01")).toBe("01.10");
-    expect(formatDayMonth("2026-10-01T14:30:00+03:00")).toBe("01.10");
+    expect(formatDayMonth("2026-10-01T14:30:00+02:00")).toBe("01.10");
     expect(formatDayMonth("до востребования")).toBe("до востребования");
-    expect(formatMoment(new Date(2026, 9, 1, 9, 5).toISOString())).toBe("01.10 09:05");
+    expect(formatMoment(new Date("2026-10-01T09:05:00+02:00").toISOString())).toBe("01.10 09:05");
     expect(formatMoment("")).toBe("");
   });
   it("keeps a day without a time and a moment with it", () => {
     expect(formatDateTime("2026-08-26")).toBe("26.08.2026");
-    expect(formatDateTime(new Date(2026, 9, 10, 21, 53).toISOString())).toBe("10.10.2026 21:53");
+    expect(formatDateTime(new Date("2026-10-10T21:53:00+02:00").toISOString())).toBe("10.10.2026 21:53");
   });
 });
 

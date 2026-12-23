@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { normalizeProjectNumber } from "./projectNumber";
 import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
-import { parseServerTime } from "./serverTime";
+import { parseServerTime, shopNow } from "./serverTime";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcRejectionRow, type QcScanItem, type QcVswrProgress } from "./qualityApi";
 import { BY_ITEMS_NOTE, QcReworkTab, reworkRows } from "./QcRework";
 
@@ -67,7 +67,7 @@ export function decisionRows(groups: QcBoardGroup[]): DecisionRow[] {
 }
 
 /** КБ, принятые целиком за последние 7 дней, свежие выше. */
-export function acceptedRows(projects: QcProject[], now = Date.now()): Array<{ project: QcProject; kb: QcProjectKb }> {
+export function acceptedRows(projects: QcProject[], now = shopNow().getTime()): Array<{ project: QcProject; kb: QcProjectKb }> {
   return projects.flatMap((project) => project.kbs.filter((kb) => kb.done && kb.last_accepted_at && (parseServerTime(kb.last_accepted_at)?.getTime() ?? 0) >= now - WEEK_MS)
     .map((kb) => ({ project, kb })))
     .sort((left, right) => (right.kb.last_accepted_at ?? "").localeCompare(left.kb.last_accepted_at ?? ""));

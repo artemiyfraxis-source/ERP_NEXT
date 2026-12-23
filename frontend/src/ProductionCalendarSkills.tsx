@@ -2,14 +2,10 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ApiError, failureText, productionApi, type ProductionAbsence, type ProductionOperator, type ProductionShift, type ProductionSkill } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { formatDay, formatNumber, plural } from "./format";
+import { DEFAULT_SHIFT } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
 import { calendarExpected, saveCalendarChecked, saveSkillsTogether, type CalendarExpected, type SkillRow } from "./productionSkillsApi";
 import "./productionSkills.css";
-
-const DEFAULT_SHIFT: ProductionShift = {
-  weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30",
-  breaks: [["13:00", "13:30"]], effective_hours: "7",
-};
 
 /** Знаков после запятой в набранном числе (по строке, без дробной арифметики: 8,3 × 100 в float — не 830). Нули в
  *  конце не считаются: «2,250» — два знака. */

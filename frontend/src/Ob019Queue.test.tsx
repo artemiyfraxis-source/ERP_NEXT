@@ -51,8 +51,8 @@ it("«Исправить счёт» opens only on its own button, lists the oper
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   });
   const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
-    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" },
-      { run_id: "r1", count: 4, tirage: 4, closed_at: "2026-12-07T10:00:00+03:00", closed_by: "Ваня" }] };
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+01:00", closed_by: "Оператор Тест" },
+      { run_id: "r1", count: 4, tirage: 4, closed_at: "2026-12-07T10:00:00+01:00", closed_by: "Ваня" }] };
   const plain = { ...row, key: "b", group_id: "b", number: "ГР-0008", operator_counts: [] };
   const pick = vi.fn();
   const fixed = vi.fn();
@@ -86,7 +86,7 @@ it("a count above the run's tirage asks «Больше тиража прогон
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   });
   const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
-    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" }] };
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+01:00", closed_by: "Оператор Тест" }] };
   render(<Ob019Queue choices={[row]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
   const window = await screen.findByRole("dialog", { name: "Исправить счёт" });
@@ -110,7 +110,7 @@ it("a count below what was handed in from the run asks «N шт сданы не 
         { status: 422, headers: { "Content-Type": "application/json" } });
   });
   const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "40",
-    done: 30, operator_counts: [{ run_id: "r2", count: 30, tirage: 40, closed_at: "2026-12-09T10:00:00+03:00", closed_by: "Оператор Тест" }] };
+    done: 30, operator_counts: [{ run_id: "r2", count: 30, tirage: 40, closed_at: "2026-12-09T10:00:00+01:00", closed_by: "Оператор Тест" }] };
   const fixed = vi.fn();
   render(<Ob019Queue choices={[row]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={fixed} />);
   fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
@@ -128,7 +128,7 @@ it("a count below what was handed in from the run asks «N шт сданы не 
 });
 
 const FIXABLE: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
-  done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" }] };
+  done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+01:00", closed_by: "Оператор Тест" }] };
 
 it("Esc closes «Больше тиража прогона» first, then «Исправить счёт»; the card's queue stays", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");

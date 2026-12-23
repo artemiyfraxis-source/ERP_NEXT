@@ -5,21 +5,21 @@ import type { DocumentSheet, DocumentsOverview, JournalDocument, OwnDocument } f
 
 const VERSION = {
   id: "v2", version_no: 2, file_name: "instruction.pdf", size: 1000, sha256: "ab".repeat(32),
-  uploaded_by_name: "Кадровик Ирина", uploaded_at: "2026-10-08T09:00:00+03:00",
+  uploaded_by_name: "Кадровик Ирина", uploaded_at: "2026-10-08T09:00:00+02:00",
 };
 
 function own(overrides: Partial<OwnDocument> = {}): OwnDocument {
   return {
     id: "d1", title: "Должностная инструкция мастера", kind: "job_description", kind_label: "Должностная инструкция",
     scope: "job_title", scope_label: "Должность", scope_value: "Мастер", audience: "Должность: Мастер", archived: false,
-    created_by_name: "Кадровик Ирина", created_at: "2026-10-01T09:00:00+03:00", current: VERSION,
+    created_by_name: "Кадровик Ирина", created_at: "2026-10-01T09:00:00+02:00", current: VERSION,
     signed: null, signed_earlier_version: 1, ...overrides,
   };
 }
 
 const SIGNED = own({
   id: "d2", title: "Положение об охране труда", kind: "regulation", kind_label: "Положение", audience: "Все сотрудники",
-  current: { ...VERSION, id: "v9", version_no: 1 }, signed: { signed_at: "2026-10-09T10:30:00+03:00", method_label: "PIN" },
+  current: { ...VERSION, id: "v9", version_no: 1 }, signed: { signed_at: "2026-10-09T10:30:00+02:00", method_label: "PIN" },
   signed_earlier_version: null,
 });
 
@@ -35,7 +35,7 @@ function sheet(overrides: Partial<DocumentSheet> = {}): DocumentSheet {
   return {
     ...journalItem(), version: VERSION, is_current: true, readers: 3, signed: 1,
     rows: [
-      { user_id: "u1", name: "Монтажник Анна", department: "Монтаж", job_title: "Мастер", in_scope: true, signed_at: "2026-10-09T10:30:00+03:00", method_label: "PIN" },
+      { user_id: "u1", name: "Монтажник Анна", department: "Монтаж", job_title: "Мастер", in_scope: true, signed_at: "2026-10-09T10:30:00+02:00", method_label: "PIN" },
       { user_id: "u2", name: "Сидоров Олег", department: "Монтаж", job_title: "Мастер", in_scope: true, signed_at: null, method_label: null },
     ],
     ...overrides,
@@ -84,7 +84,7 @@ it("lists what to read with a PDF link and the own history with date and method"
 });
 
 it("signs «Ознакомлен» with the PIN and shows the document in the history", async () => {
-  const after: DocumentsOverview = { ...OVERVIEW, own: [{ ...own(), signed: { signed_at: "2026-10-10T08:00:00+03:00", method_label: "PIN" } }, SIGNED] };
+  const after: DocumentsOverview = { ...OVERVIEW, own: [{ ...own(), signed: { signed_at: "2026-10-10T08:00:00+02:00", method_label: "PIN" } }, SIGNED] };
   const counts: number[] = [];
   const calls = serve(OVERVIEW, () => json(after));
   render(<EmployeeDocuments onPending={(count) => counts.push(count)} />);

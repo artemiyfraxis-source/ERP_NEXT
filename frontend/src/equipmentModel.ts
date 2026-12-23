@@ -1,11 +1,11 @@
 import type { CrimpSeries, EquipmentRole, TechOperationRecord } from "./api";
-import { formatDay } from "./format";
+import { formatRecordedDay } from "./format";
 
 export function instrumentFieldValue(key: string, passport: TechOperationRecord["instrument_passport"], bound = false): string | undefined {
   if (!bound && !passport) return undefined;
   if (["Заводской номер", "Серийный номер"].includes(key)) return passport?.serial_number || "—";
   if (key === "Поверка") return passport ? passport.verification_number || passport.status : "Связь требует проверки";
-  if (key === "Дата поверки") return passport ? formatDay(passport.verified_at) : "—";
+  if (key === "Дата поверки") return passport ? formatRecordedDay(passport.verified_at) : "—";
   return undefined;
 }
 

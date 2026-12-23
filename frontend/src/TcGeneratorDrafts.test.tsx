@@ -10,7 +10,7 @@ import { backToInput, pressBuild } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 1, project: "P-100", item_index: "КБ1", product_name: "Жгут XHP 150мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-09-23T10:00:00+03:00", updated_at: "2026-09-23T10:00:00+03:00", issued_at: null,
+  created_at: "2026-09-23T10:00:00+02:00", updated_at: "2026-09-23T10:00:00+02:00", issued_at: null,
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -40,7 +40,7 @@ const fromGenerator = () => ({
 const draftRow = (patch: Partial<AssemblyDraft> = {}): AssemblyDraft => ({
   id: "d1", project: "P-100", item_index: "КБ1", drawing_document_id: "doc1", drawing_url: "/api/techcards/kitsets/P-100/documents/doc1",
   source: "claude-code", author: "Claude", status: "draft", final_revision: null, lesson: "", note: "Схема по чертежу КБ1, лист 2",
-  created_at: "2026-10-05T10:30:00+03:00", updated_at: "2026-10-05T10:30:00+03:00", ...patch,
+  created_at: "2026-10-05T10:30:00+02:00", updated_at: "2026-10-05T10:30:00+02:00", ...patch,
 });
 
 const draftConfig = () => ({
@@ -140,7 +140,7 @@ it("«Поправить вручную» opens the typical assembly in the manu
 
 it("lists the drafts of the position, opens one into the manual assembly and builds it with draft_id, then saves the lesson", async () => {
   const lessons: unknown[] = [];
-  const calls = mockApi([draftRow(), draftRow({ id: "d2", source: "server-agent", status: "final", drawing_url: null, note: "", created_at: "2026-10-04T09:00:00+03:00" })], (path, init) => {
+  const calls = mockApi([draftRow(), draftRow({ id: "d2", source: "server-agent", status: "final", drawing_url: null, note: "", created_at: "2026-10-04T09:00:00+02:00" })], (path, init) => {
     if (path === "/api/techcards/assembly/drafts/d1" && !init?.method) return json({ ...draftRow(), draft_config: draftConfig() });
     if (path === "/api/techcards/assembly/drafts/d1/lesson" && init?.method === "PUT") {
       lessons.push(JSON.parse(String(init.body)));

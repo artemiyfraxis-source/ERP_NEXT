@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import (
     Principal, authenticated_principal, production_edit_principal, production_overview_principal,
@@ -24,7 +24,7 @@ from .application import UnitOfWork
 from .domain import ProductionStatus, ProductionValidationError
 from .launchable import stage_name
 from .norm_fact import COUNTED_SINCE, counted_window
-from .downtime import (COMMENT_LIMIT, REASON_NAMES, REPORT_KEYS, Downtime, DowntimeConflict, DowntimeReason, moscow,
+from .downtime import (COMMENT_LIMIT, REASON_NAMES, REPORT_KEYS, Downtime, DowntimeConflict, DowntimeReason, instant,
                        people_total, report)
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
 
@@ -76,10 +76,10 @@ def _result(item: Downtime, now: datetime) -> dict:
         # Простой станка (миграция 0209) — не «задание целиком»: у него нет ни сотрудника, ни задания.
         "whole_task": item.operator_id is None and item.equipment_id is None,
         "reason": item.reason.value, "reason_name": item.reason_name, "comment": item.comment,
-        "started_at": moscow(item.started_at).isoformat(), "started_by_name": item.started_by_name,
-        "ended_at": moscow(item.ended_at).isoformat() if item.ended_at is not None else None,
+        "started_at": shop_moment(item.started_at).isoformat(), "started_by_name": item.started_by_name,
+        "ended_at": shop_moment(item.ended_at).isoformat() if item.ended_at is not None else None,
         "ended_by_name": item.ended_by_name, "open": item.open,
-        "seconds": max(0, int((moscow(end) - moscow(item.started_at)).total_seconds())),
+        "seconds": max(0, int((instant(end) - instant(item.started_at)).total_seconds())),
         "project": item.project, "task_number": item.task_number, "item": item.item, "stage": stage_name(item.stage),
         "equipment_id": str(item.equipment_id) if item.equipment_id else None,
     }
@@ -101,7 +101,7 @@ def reasons(_principal: Annotated[Principal, Depends(downtime_view_principal)]) 
 @router.get("/open")
 def open_downtimes(
     _principal: Annotated[Principal, Depends(downtime_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     """Открытые простои цеха (их немного): карточка задания показывает свой и кнопку «Закончить простой»."""
@@ -114,7 +114,7 @@ def open_downtimes(
 def start_downtime(
     payload: StartPayload,
     principal: Annotated[Principal, Depends(downtime_record_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     on_behalf_of: UUID | None = None,
 ) -> dict:
@@ -167,7 +167,7 @@ def start_downtime(
 def stop_downtime(
     downtime_id: UUID,
     principal: Annotated[Principal, Depends(downtime_record_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     on_behalf_of: UUID | None = None,
 ) -> dict:
@@ -200,13 +200,13 @@ def stop_downtime(
 @router.get("/report")
 def downtime_report(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     date_from: date,
     date_to: date,
     by: str = "reason",
 ) -> dict:
-    """Простои за дни периода (по Москве) по причинам или по сотрудникам, рядом — работа по журналу времени."""
+    """Простои за дни периода (по времени цеха) по причинам или по сотрудникам, рядом — работа по журналу времени."""
     if by not in REPORT_KEYS:
         raise HTTPException(status_code=422, detail="Отчёт группируется по причине или по сотруднику")
     since, until = _period(date_from, date_to)

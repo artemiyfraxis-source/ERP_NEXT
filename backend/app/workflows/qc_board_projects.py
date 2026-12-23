@@ -18,11 +18,12 @@ from typing import Any
 from uuid import UUID
 
 from app.modules.production.api import shipped_task_ids
-from app.modules.production.baseline import MOSCOW, moment
+from app.modules.production.baseline import moment
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
 from app.modules.production.qc_pieces import BoxRejectCounts, box_reject_counts
 from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
+from app.shared.clock import shop_day, shop_midnight
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
 
@@ -182,11 +183,10 @@ def keep_project(row: dict[str, Any], since: datetime) -> bool:
 
 
 def today_counts(now: datetime, reviews: Iterable[QcReview], inspections: Iterable[BoxInspectionRecord]) -> dict[str, int]:
-    """Решения ОТК за сегодняшнее число цеха (Москва): решённые попытки изделий и приёмки коробок (штуки);
+    """Решения ОТК за сегодняшнее число цеха (по времени цеха): решённые попытки изделий и приёмки коробок (штуки);
     «брак» — отрицательные исходы (брак изделия, брак в коробке)."""
-    local = now.astimezone(MOSCOW)
-    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+    today = shop_day(now)
+    start, end = shop_midnight(today), shop_midnight(today + timedelta(days=1))
     checked = rejected = 0
     for review in reviews:
         if review.state is ReviewState.OPEN or review.decided_at is None or not start <= moment(review.decided_at) < end:

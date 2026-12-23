@@ -27,13 +27,13 @@ from app.modules.techcards.generator_drafts import (
 )
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 
 
-NOW = datetime(2026, 10, 11, 12, 5, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 11, 12, 5, tzinfo=SHOP_TZ)
 ADMIN_ID = UUID("51000000-0000-0000-0000-000000000001")
 MASTER_ID = UUID("51000000-0000-0000-0000-000000000002")
 OTHER_ID = UUID("51000000-0000-0000-0000-000000000003")
@@ -83,10 +83,10 @@ def drafts():
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = clock
-    app.dependency_overrides[moscow_now] = clock
+    app.dependency_overrides[shop_now] = clock
     app.dependency_overrides[authenticated_principal] = lambda: _principal(MASTER_ID)
     yield sessions, clock
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     app.dependency_overrides.pop(authenticated_principal, None)
     for name in STATE:
         if hasattr(app.state, name):
