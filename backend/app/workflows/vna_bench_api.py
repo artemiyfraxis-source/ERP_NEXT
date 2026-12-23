@@ -2181,7 +2181,8 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
          again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False,
-         press: _Press | None = None, sides: Callable[[object, VnaSessionRow], None] | None = None):
+         press: _Press | Callable[[object, VnaSessionRow], _Press] | None = None,
+         sides: Callable[[object, VnaSessionRow], None] | None = None):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
     `admin_ok`: an administrator may act on someone else's session too (journaled under his name).
@@ -2191,7 +2192,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     `again`: is the request about the item (of a lost connection) once more, through the same adapters? Its next sweep is of the
     same connection.
     `press`: the operator has connected something and says so («Измерить», «Снять»): refused for its joints or for the calibration, it
-    was a connection all the same (`_book_refused`).
+    was a connection all the same (`_book_refused`). A function — asked of the session as it is at the press.
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port.
     `sides`: does the page say of the adapters what the stand says (`_refuse_other_side`)? Asked first: a page that is behind is refused
@@ -2203,6 +2204,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
             row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
             if sides is not None:
                 sides(uow, row)
+            press = press(uow, row) if callable(press) else press
         _expire(factory, now, session_id=session_id)
         if again is not None or disconnects:
             _another_on_the_cables(factory, session_id, again or _never)
@@ -5323,8 +5325,7 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
                                                 **extra), now, error="")
     return _act(factory, session_id, principal, now, action, sides=lambda uow, row: _refuse_other_side(uow, row, payload.target, token=payload.chain_token),
-                again=_about(payload.target), press=_Press(_target_subject(payload.target), lambda _uow, row: _capture_entries(
-                    row, _first_connection(payload.target.kind))[1]))
+                again=_about(payload.target), press=_item_press(payload.target))
 
 
 def _unit_of(row) -> SimpleNamespace:
@@ -5340,6 +5341,17 @@ def _about(target: Target) -> Callable[[VnaSessionRow, dict], bool]:
 def _first_connection(kind: str) -> dict:
     """The item of a refused «Измерить», which has no plan: whatever adapters it wanted, a first connection mates both cables."""
     return dict(kind=kind, instrument_id="", connection_no=1, fixtures=[], assembly=dict(adapters=[]), adhoc={})
+
+
+def _item_press(target: Target) -> Callable[[object, VnaSessionRow], _Press]:
+    """«Измерить» of this object through its adapters as they stand (`_standing`): one joint is one subject, whether the page says
+    their sides, says them after it has read the plan, or leaves them to the server. A turned one is another joint."""
+    def of(uow, row) -> _Press:
+        stood = {side: found if isinstance(getattr(target, side), list) else next(iter(found), None)
+                 for side, found in _sides_on_stand(uow, row, target).items()}
+        return _Press(_target_subject(target.model_copy(update=stood)),
+                      lambda _uow, row: _capture_entries(row, _first_connection(target.kind))[1])
+    return of
 
 
 def _target_subject(target: Target) -> str:
@@ -7222,8 +7234,17 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
     return _act(factory, session_id, principal, now, action, sides=lambda uow, row: _refuse_other_side(uow, row, capture=payload),
-                again=lambda row, item: _same_capture(_unit_of(row), row, item, payload), press=_Press(
-                    payload.model_dump_json(exclude={"version"}), lambda uow, row: _kit_matings(uow, row, payload)))
+                again=lambda row, item: _same_capture(_unit_of(row), row, item, payload), press=_piece_press(payload))
+
+
+def _piece_press(payload: KitCaptureInput) -> Callable[[object, VnaSessionRow], _Press]:
+    """«Снять» of this piece through its fixtures as they stand (`_item_press`)."""
+    def of(uow, row) -> _Press:
+        stood = [one.model_copy(update=dict(reversed=turned)) for one, (_card_id, turned) in zip(
+            payload.fixtures, _measure_sides(uow, row, payload.fixtures))]
+        return _Press(payload.model_copy(update=dict(fixtures=stood)).model_dump_json(exclude={"version"}),
+                      lambda uow, row: _kit_matings(uow, row, payload))
+    return of
 
 
 def _kit_arrangement(uow, row, subject: KitSubject, kind: str | None) -> tuple[dict, list[dict]]:

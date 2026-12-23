@@ -28,7 +28,7 @@ from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows import test_kit_characterization_bench as kit
 from tests.workflows.test_kit_characterization_bench import env as kit_env  # noqa: F401
-from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, env,  # noqa: F401
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, calibrate, calibrate_from_waiting, control_heartbeat, env,  # noqa: F401
                                                 env as bench_env, port, post, session_path, state, straight)
 from tests.workflows.test_vna_bench_api_more import _adapter_assembly, _kb_session, _real_plan_setup, _stand_card, _thru_file
 from tests.workflows.test_vna_bench_chain_token import press, shown, worn_to
@@ -794,6 +794,67 @@ def test_a_lost_measure_is_recognised_by_a_request_without_a_side(kit_env, then)
     assert [f["reversed"] for f in taken["fixtures"]] == [True]
     once = {key: total - before.get(key, 0) for key, total in mating_totals(kit_env, {"СИ.908": UUID(fixture)}).items()}
     assert sorted(once.values()) == [1, 1]   # put on the cable once, the measure screwed onto it once
+
+
+# ---- a refused press: one joint is booked once, whoever says the side ----------------------------------------------------------
+
+def cable_ends(env):  # noqa: F811
+    return [sum(mating_totals(env, {"cable": env["ids"][key]}).values()) for key in ("cable1", "cable2")]
+
+
+def over(env):  # noqa: F811
+    """The calibration is over: the object comes off for the АКМ, and its press is a connection no sweep will count."""
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    control_heartbeat(env["agent"])
+
+
+@pytest.mark.parametrize("as_list", [True, False])
+@pytest.mark.parametrize("who", ["the connectors", "the stand", "nobody"])
+def test_a_press_refused_twice_is_one_joint_whoever_says_the_side(env, who, as_list):  # noqa: F811
+    """The page leaves the side to the server, reads the plan, names the side it says, leaves it again: one connection all along."""
+    calibrate(env)
+    if who == "the connectors":
+        adapter, item = one_way(env, 1), card(env, "СИ.199", (port(), port()))
+    else:
+        adapter = card(env, "СИ.061", (port(), port()), data=lopsided(profile_points(env)))
+        item = card(env, "СИ.199", (port(male=False), port()))
+    if who == "the stand":
+        declare(env, 1, (adapter, True))
+
+    def named(**said):
+        one = dict(instrument_id=str(adapter), **said)
+        return dict(kind="instrument", instrument_id=str(item), left=[one] if as_list else one)
+    side = shown(env, named())["adapters"][0]["reversed"]
+    assert side is (who != "nobody")
+    before = cable_ends(env)
+    over(env)
+    for said in ({}, {"reversed": side}, {}):
+        assert press(env, named(**said), expect=409)["detail"]["code"] == "calibration_expired"
+    assert cable_ends(env) == [count + 1 for count in before]
+
+
+def test_an_adapter_turned_between_two_refused_presses_is_another_joint(env):  # noqa: F811
+    """Nothing is on the stand, the page itself says the side: turned, the adapter was taken off its cable and put on anew."""
+    calibrate(env)
+    adapter = card(env, "СИ.061", (port(), port()), data=lopsided(profile_points(env)))
+    item = card(env, "СИ.199", (port(male=False), port()))
+    before = cable_ends(env)
+    over(env)
+    for turned in (False, True, True):
+        press(env, dict(kind="instrument", instrument_id=str(item), left=[dict(instrument_id=str(adapter), reversed=turned)]), expect=409)
+    assert cable_ends(env) == [count + 2 for count in before]
+
+
+def test_a_measure_refused_twice_is_one_joint_whoever_says_the_side(kit_env):  # noqa: F811
+    view, fixture = kit.open_kit_session(kit_env), str(kit_env["ids"]["fa"])
+    kit.sweep(kit_env, view, kit.fixture_networks()["fa"], {"fixture_id": fixture})
+    view = declare(kit_env, 1, (fixture, True))
+    before = cable_ends(kit_env)
+    over(kit_env)
+    for said in ({}, {"reversed": True}, {}):
+        piece = {"standard_id": kit_env["pieces"][("SHORT", "male")], "fixtures": [{"instrument_id": fixture, **said}]}
+        assert kit.act(kit_env, view, "/characterization/captures", piece, 409)["detail"]["code"] == "calibration_expired"
+    assert cable_ends(kit_env) == [before[0] + 1, before[1]]   # the fixture on port 1
 
 
 # ---- another chain: the token, «Повторить», the calibration -----------------------------------------------------------------
