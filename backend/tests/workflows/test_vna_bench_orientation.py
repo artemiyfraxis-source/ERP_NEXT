@@ -338,11 +338,16 @@ def test_a_kb_is_not_measured_with_a_sma_end_on_the_precision_plane(env, monkeyp
     text = ("СИ.053 на стенде стоит стороной 2 (SMA розетка) к порту 1 (СИ.006, 3,5 мм вилка) — обычный SMA на прецизионный разъём не "
             "ставят: разверните переход и отметьте это на стенде")
     found = shown(env, target)
-    assert (found["refusal"]["code"], found["refusal"]["message"]) == ("invalid", text)
+    assert (found["refusal"]["code"], found["refusal"]["message"]) == ("not_mating", text)
     assert sides(found) == [("СИ.053", True, 2, True), ("СИ.057", True, 1, True)] and not any(a["characterized"] for a in found["adapters"])
     assert {key: [one["number"] for one in found["adapter_choices"][key]] for key in ("port1", "port2")} == {
         key: [one["number"] for one in planned["adapter_choices"][key]] for key in ("port1", "port2")}
+    fixed = {number: cards_of(env)[number] for number in ("СИ.006", "СИ.007")}
+    before = mating_totals(env, fixed)
     assert press(env, target, expect=409)["detail"]["message"] == text
+    # The КБ was connected and comes off: the ends it was screwed onto are worn, as after any joint to be made anew.
+    assert {key: total - before.get(key, 0) for key, total in mating_totals(env, fixed).items() if total != before.get(key, 0)} == {
+        ("СИ.006", "A"): 1, ("СИ.007", "A"): 1}
     declare(env, 1, (first, False))
     assert shown(env, target)["chain_token"] == planned["chain_token"]
 
@@ -703,21 +708,26 @@ def test_a_page_that_has_missed_a_turn_is_refused(env, port_no, pair):  # noqa: 
 @pytest.mark.parametrize("own", [True, False], ids=["own", "КБ"])
 @pytest.mark.parametrize("port_no", [1, 2])
 def test_a_page_of_an_assembly_that_has_missed_a_turn_is_refused_by_its_token(env, monkeypatch, port_no, own):  # noqa: F811
-    """A КБ and an own assembly have no side to say: the server takes the stand's, and the page sends back the plan it shows."""
+    """A КБ and an own assembly have no side to say, but the page sends back the plan it shows: the same refusal, nothing is written."""
     if own:
-        target, adapter, behind_it = OWN, own_bench(env, monkeypatch, port_no), ()
+        target, adapter, number, behind_it = OWN, own_bench(env, monkeypatch, port_no), "СИ.061", ()
     else:
         ids, target = kb_bench(env, monkeypatch)
-        adapter, behind_it = ids[("СИ.050", "СИ.051")[port_no - 1]], ((ids[("СИ.054", "СИ.055")[port_no - 1]], port_no == 2),)
+        number = ("СИ.050", "СИ.051")[port_no - 1]
+        adapter, behind_it = ids[number], ((ids[("СИ.054", "СИ.055")[port_no - 1]], port_no == 2),)
     declare(env, port_no, (adapter, False), *behind_it)
     missed = shown(env, target)["chain_token"]
     declare(env, port_no, (adapter, True), *behind_it)
-    before = written(env)
-    assert press(env, target, missed, expect=409)["detail"]["code"] == "chain_changed" and written(env) == before
+    before, view = written(env), state(env)
+    detail = dict(code="stand_side_differs", message=OTHER_SIDE.format(number, 3 - port_no, port_no, port_no))
+    for path in ("/items", "/retry"):
+        assert post(env, session_path(view, path), {"version": view["session"]["version"], "target": target,
+                                                    "chain_token": missed}, 409)["detail"] == detail, path
+    assert written(env) == before
     press(env, target, shown(env, target)["chain_token"])
     env["stub"].drive()
     with env["sessions"]() as session:
-        run = bench_api._runs(session.scalar(select(VnaSessionRow)))[-1]
+        run = bench_api._runs(session.scalar(LATEST))[-1]
         links = (run.get("adhoc") or run["assembly"])["adapters"]
     assert next(one["reversed"] for one in links if one["instrument_id"] == str(adapter)) is True
 
@@ -803,14 +813,15 @@ def test_a_turned_adapter_is_another_chain_and_the_same_calibration(env, monkeyp
     # Turned on the stand: the lost sweep is behind, «Повторить» cannot correct it from the old side any more.
     turned = declare(env, 1, (adapter, True))
     assert not turned["session"]["can_retry"]
-    retry = post(env, session_path(turned, "/retry"), {"version": turned["session"]["version"], "target": OWN,
-                                                       "chain_token": before["chain_token"]}, 409)
-    assert retry["detail"]["code"] == "stale"
     after = shown(env, OWN)
     assert after["chain_token"] != before["chain_token"]
-    # A page that still shows the old side does not start a sweep either, and the refusal says what has changed.
-    answer = press(env, OWN, before["chain_token"], expect=409)["detail"]
-    assert answer["code"] == "chain_changed" and "порт 1: СИ.061 → СИ.061 (обратно)" in answer["message"]
+    # Put anew without a word about its side it stands as measured again: no page has missed a turn, but the plan is another one,
+    # and the refusal says what has changed.
+    declare(env, 1)
+    declare(env, 1, (adapter, None))
+    answer = press(env, OWN, after["chain_token"], expect=409)["detail"]
+    assert answer["code"] == "chain_changed" and "порт 1: СИ.061 (обратно) → СИ.061" in answer["message"]
+    assert shown(env, OWN)["chain_token"] == before["chain_token"]
     with env["sessions"]() as session:   # the adapter stands after the plane: a kept calibration still holds
         assert session.scalar(select(VnaSessionRow)).snapshot["calibrated_part_hash"] == calibrated
 
