@@ -1,4 +1,4 @@
-"""0270_vna_control_standard on SQLite and, opt-in (`ERP_TEST_POSTGRES_URL`, CI job migrations-pg), on PostgreSQL.
+"""0274_vna_control_standard on SQLite and, opt-in (`ERP_TEST_POSTGRES_URL`, CI job migrations-pg), on PostgreSQL.
 
 The migration keeps every row; the database refuses a second control adapter, an appointment to anything but a VNA, a
 foreign curve, a curve without this VNA's passed kit check or without an appointment in force, a change of use nobody
@@ -30,7 +30,7 @@ from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_vna_control_infrastructure import NO_WMI, NOW, Stand
 
-REVISION = "0270_vna_control_standard"
+REVISION = "0274_vna_control_standard"
 STANDARDS, USES, CURVES, ANNULMENTS = ("production_vna_control_standards", "production_vna_control_uses",
                                        "production_vna_reference_curves", "production_vna_check_annulments")
 JOURNAL, ITEMS, FILES, SESSIONS = ("production_vna_checks", "production_vna_bench_items", "production_instrument_files",
@@ -63,7 +63,7 @@ def _config(url: str) -> Config:
 
 
 def _parent() -> str:
-    """The revision before 0270: read, not written here — the order of the day's merges moves it."""
+    """The revision before 0274: read, not written here — the order of the day's merges moves it."""
     return ScriptDirectory.from_config(_config("sqlite://")).get_revision(REVISION).down_revision
 
 
@@ -206,7 +206,7 @@ class Bench:
     @contextmanager
     def records_open(self, connection):
         """For the clean-up after a committed case: nothing else may delete these records."""
-        kept = (USES, CURVES, ANNULMENTS, "production_vna_artifacts")   # the last one — by 0273, when it stands below 0270
+        kept = (USES, CURVES, ANNULMENTS, "production_vna_artifacts")   # the last one — by 0273
         if self.postgresql:
             for table in kept:
                 connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
@@ -287,7 +287,7 @@ def _database(kind: str, tmp_path_factory):
 
 @pytest.fixture(scope="module", params=["sqlite", "postgresql"])
 def bench(request, tmp_path_factory):
-    """The stand before 0270 — every other table seeded, the journal with weekly rows that know no curve — then upgraded."""
+    """The stand before 0274 — every other table seeded, the journal with weekly rows that know no curve — then upgraded."""
     with pytest.MonkeyPatch.context() as patch, _database(request.param, tmp_path_factory) as (url, engine, path):
         patch.delenv("ERP_DATABASE_URL", raising=False)
         parent = _parent()
@@ -594,7 +594,7 @@ def test_what_a_curve_rests_on_cannot_be_taken_away(bench):
 def test_a_failed_weekly_or_monthly_check_is_annulled_once(bench):
     with bench.attempt() as connection:
         bench.annulment(connection)
-        bench.annulment(connection, check_id="@weekly_failed", kind="control_standard")   # a row older than 0270 too
+        bench.annulment(connection, check_id="@weekly_failed", kind="control_standard")   # a row older than 0274 too
         assert connection.execute(select(bench.tables[ANNULMENTS].c.check_passed)).scalars().all() == [False, False]
         with bench.refused(f"{ANNULMENTS}_pkey"):
             bench.annulment(connection, reason="ещё раз")
@@ -685,7 +685,7 @@ def test_the_downgrade_refuses_to_lose_records(bench, what):
         if what == "annulment":
             bench.annulment(connection)
     try:
-        with pytest.raises(RuntimeError, match="0270 откат: .* откат их потерял бы"):
+        with pytest.raises(RuntimeError, match="0274 откат: .* откат их потерял бы"):
             command.downgrade(_config(bench.url), bench.parent)
         assert inspect(bench.engine).has_table(CURVES)
     finally:
@@ -712,7 +712,7 @@ def test_the_downgrade_restores_the_old_schema_and_rows_exactly(bench):
 
 @pytest.fixture()
 def fresh(bench, tmp_path, monkeypatch):
-    """An unseeded SQLite database before 0270, upgraded as asked."""
+    """An unseeded SQLite database before 0274, upgraded as asked."""
     if bench.empty is None:
         pytest.skip("checked on SQLite")
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
@@ -747,8 +747,8 @@ def test_every_step_of_the_repository_passes_the_guards(bench):
         session.rollback()
 
 
-def test_the_seeder_fills_a_database_at_0270_for_the_next_migration(fresh):
-    """Once 0270 is head-1, CI seeds it generically: the new tables stay empty and their keys make no cycle."""
+def test_the_seeder_fills_a_database_at_0274_for_the_next_migration(fresh):
+    """Once 0274 is head-1, CI seeds it generically: the new tables stay empty and their keys make no cycle."""
     inserted = seed(fresh(REVISION))
     assert inserted[SESSIONS] and not {*NEW, JOURNAL} & set(inserted)
 

@@ -201,7 +201,7 @@ def test_database_refuses_a_verdict_that_disagrees_with_numbers(production_api):
             dict(kind="session", passed=True, load_p1_vswr=1.01, load_p2_vswr=1.01),
             dict(kind="session", passed=False),
             dict(kind="session", passed=True, confidence_rx_dev_db=0.1),
-            # 0270: a weekly row names the curve it was compared with, no other row does.
+            # 0274: a weekly row names the curve it was compared with, no other row does.
             dict(kind="control_standard", passed=True, standard_inventory="СИ.009", vswr_dev=0.01, vswr_limit=0.015,
                  s21_dev_db=0.0, s21_limit_db=0.1),
             dict(kind="kit_standards", passed=True, standard_inventory="СИ.003", kit_ratio=0.5, reference_id=uuid4()))

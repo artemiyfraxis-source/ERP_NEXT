@@ -28,7 +28,9 @@ from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWo
 from app.modules.procurement.money import FactMoney
 from app.modules.production.application import LaunchProductionCommand, launch_production
 from app.modules.production.domain import OperationShare, ProductionOperation, ProductionValidationError
-from app.modules.production.infrastructure import ProductionBoxRow, ProductionPlanEventRow, SqlAlchemyProductionUnitOfWork
+from app.modules.production.infrastructure import (
+    ProductionBoxRow, ProductionPlanEventRow, ProductionQcReviewRow, ProductionSerialRow, SqlAlchemyProductionUnitOfWork,
+)
 from app.modules.production.plan import PlanEvent
 from app.modules.production.plan_application import (
     AddPlanEventCommand,
@@ -226,6 +228,30 @@ def _left(state):
     with state.uow_factory() as uow:
         requests = {request.id for request in uow.requests.recent(100)}
     return kits, tasks, requests, lot
+
+
+def test_a_kit_that_stays_with_its_task_names_the_reason_of_that_task(erp):
+    """Not «отмечена работа» for every one of them: on three of these tasks nobody has worked."""
+    reasons = {
+        "КБ1": "к нему привязано задание с отмеченной работой",
+        "КБ2": "по изделию задания есть замер, проверка ОТК или сеанс ВАЦ",
+        "КБ3": "к нему привязано задание с напечатанным заводским номером",
+        "КБ4": "к нему привязано задание, отданное в ЖУК",
+    }
+    kits = {item: _kit(erp, f"708К.4 · {item} · Жгут") for item in reasons}
+    tasks = {item: _task(erp, "708К.4", item, started=item == "КБ1", handed_to="ЖУК" if item == "КБ4" else "",
+                         fulfillment_request_id=kits[item].id) for item in reasons}
+    with erp.sessions() as session:
+        serial = session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == tasks["КБ2"].id)).first()
+        session.add(ProductionQcReviewRow(id=uuid4(), serial_id=serial, attempt=1, state="open", version=1, opened_at=NOW))
+        session.commit()
+    _printed(erp, tasks["КБ3"])
+
+    tails = _purge(erp)
+
+    assert {entry.label: entry.reason for entry in tails.kept if entry.section == "fulfillment"} == {
+        f"{kits[item].number} · 708К.4 · {item} · Жгут": reason for item, reason in reasons.items()}
+    assert not tails.deleted
 
 
 def test_purge_deletes_untouched_tails_releases_reserve_and_keeps_moved(erp):

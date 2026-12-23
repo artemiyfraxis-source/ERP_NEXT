@@ -281,3 +281,18 @@
 .vb .vna-step.vb-kit { padding: 0; border: 0; background: none; }
 .vb .vb-read a { color: var(--fg-teal-2); }
 .vb .vb-past { display: grid; gap: 4px; padding-top: calc(var(--pad) * .5); border-top: 1px solid var(--sheet-line); } .vb .vb-past > p > span { white-space: nowrap; } .vb .vb-past :is(p, span, div) { min-width: 0; overflow-wrap: anywhere; } .vb .vb-front[data-step="calibration"] .vb-read { min-height: 0; } .vb .vb-front[data-step="calibration"] .vb-keys { min-height: 0; } .vb .vb-keys .vb-why { grid-column: 1 / -1; }
+
+/* ---- замер впереди: та же схема на месте графика, пока калибровки нет ---- */
+.vb-ahead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.vna-bench.vb .vb-ahead > h3 { padding: calc(var(--pad) * .7) var(--pad) calc(var(--pad) * .4); }
+.vb-ahead > h3 span { margin-left: .6em; font-weight: 400; color: var(--muted-foreground); }
+.vb-ahead .vb-stand { background: var(--card); }
+.vb-ahead dl { display: grid; }
+.vb-ahead dl > div { display: grid; grid-template-columns: minmax(8.5em, 12em) minmax(0, 1fr); align-items: baseline; gap: 4px var(--pad); padding: calc(var(--gap) * .8) var(--pad); border-bottom: 1px solid var(--sheet-line); font-size: var(--fs-body); }
+.vb-ahead dt { color: var(--muted-foreground); }
+.vb-ahead dd { overflow-wrap: anywhere; }
+.vb-ahead [data-tone="warn"] dd { color: var(--tone-warn); } .vb-ahead [data-tone="danger"] dd { color: var(--tone-danger); }
+.vb-ahead .need { font-size: var(--fs-row); line-height: 1.25; font-weight: 600; color: var(--tone-warn); } .vb-ahead .need:last-child { margin-left: auto; text-align: right; }
+.vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
+.vb-ahead-line { padding: var(--gap) var(--pad); font-size: var(--fs-body); }
+@media (max-width: 700px) { .vb-ahead dl > div { grid-template-columns: 1fr; } }

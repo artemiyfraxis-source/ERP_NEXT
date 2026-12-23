@@ -40,6 +40,7 @@ from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows.vna_bench_api import _agent_code
 from app.workflows.vna_bench_checks import KIT_AGENT
+from tests.evidence_guards import evidence_unlocked
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_vna_control_infrastructure import stored_curve
@@ -957,7 +958,7 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         session.commit()
     assert measure(env, view, expect=409)["detail"]["code"] == "control_failed"
     assert state(env)["due"][0] == {**state(env)["due"][0], "kind": "weekly", "status": "failed"}
-    with env["sessions"]() as session:   # annulled (0270): the failed row stays in the journal and stops nothing any more
+    with env["sessions"]() as session:   # annulled (0274): the failed row stays in the journal and stops nothing any more
         failed = session.scalar(select(VnaCheckRow).where(VnaCheckRow.source == "weekly-failed"))
         session.add(VnaCheckAnnulmentRow(
             check_id=failed.id, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=env["clock"].now,
@@ -1260,7 +1261,7 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
     view = state(env)
     post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
     stub.drive()
-    # 0270: the journal takes a weekly row only with the curve of the appointed control adapter. The bench compares with
+    # 0274: the journal takes a weekly row only with the curve of the appointed control adapter. The bench compares with
     # the marked file until it takes that curve itself (task C4): it says why nothing was recorded and the session goes on.
     refused = state(env)["session"]["checks"][1]
     assert (refused["status"], refused["refusal"]["message"]) == ("refused", NO_REFERENCE)
@@ -1288,9 +1289,9 @@ def test_old_flex_weekly_and_monthly_checks_write_the_journal(env):
 
 
 @pytest.mark.skip(reason="C4: вернуть — еженедельная проверка на рабочем месте проходит и пишет строку журнала. До C4 "
-                         "рабочее место не знает кривой назначенного перехода и отвечает отказом (0270, PR #1591)")
+                         "рабочее место не знает кривой назначенного перехода и отвечает отказом (0274, PR #1591)")
 def test_a_weekly_check_passes_against_the_curve_in_force_and_is_journaled(env):
-    """What `test_old_flex_weekly_and_monthly_checks_write_the_journal` proved before 0270. C4 appoints the control adapter,
+    """What `test_old_flex_weekly_and_monthly_checks_write_the_journal` proved before 0274. C4 appoints the control adapter,
     takes its curve and compares with it; then this runs with «Снять эталонную кривую» instead of the marked file."""
     view = calibrate(env)
     env["stub"].connected = None
@@ -1792,7 +1793,8 @@ def _legacy_border_assembly(env):
             VnaBenchItemRow.created_at.desc(), VnaBenchItemRow.connection_no.desc())).first()
         row.verdict = "border"
         measurement = session.get(ProductionVswrMeasurementRow, row.vswr_measurement_id)
-        measurement.verdict, measurement.verdict_reason, measurement.repeat_set = "border", "На границе допуска", None
+        with evidence_unlocked(session, "production_vswr_measurements"):
+            measurement.verdict, measurement.verdict_reason, measurement.repeat_set = "border", "На границе допуска", None
         session.commit()
 
 
