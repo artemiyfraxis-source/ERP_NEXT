@@ -344,6 +344,8 @@ const EVENT_NAMES: Record<string, string> = {
   "production.vna_bench_restored_locally": "Стенд КСВН восстановлен на месте",
   "production.vna_check_recorded": "Проверка КСВН записана",
   "production.vna_check_annulled": "Непройденная проверка ВАЦ аннулирована",
+  "production.vna_check_repeat_asked": "Повтор меры в проверке ВАЦ",
+  "production.vna_check_abandoned": "Незаконченная проверка ВАЦ брошена, начата новая",
   "production.vna_screen_shown": "Экран КСВН показан",
   "production.vswr_border_decided": "Решение по границе КСВН",
   "production.vswr_pass_confirmed": "КСВН подтверждён",
@@ -846,6 +848,11 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     return [`таблица: ${REFERENCE_TAB_TITLES[tab] ?? "база данных"}`, `запись: ${shown(details.display_text)}`,
       `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
+  }
+  if (eventType === "production.vna_check_repeat_asked") return [`мера: ${shown(details.piece)}`, `причина: ${shown(details.reason)}`];
+  if (eventType === "production.vna_check_abandoned") {
+    const out = Array.isArray(details.out) ? details.out.map(shown).filter(Boolean) : [];
+    return [`снято подключений: ${shown(details.made)}`, out.length ? `вне допуска: ${out.join("; ")}` : "всё снятое в допуске"];
   }
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");
