@@ -47,6 +47,14 @@ WRITES_ON_READ = {
         "issue_mark_serials: открытие ЭТК выдаёт номера изделий для надписей меток (запись в той же транзакции)",
 }
 
+# POSTs that only read, because the question does not fit into a query string — each with the reason and a body to ask it with:
+# the sweep below runs them read-only like the GETs.
+READS_BY_POST = {
+    "/api/production/vna-bench/plan": (
+        "план до сеанса ВАЦ: изделие и поля, с которыми откроют сеанс, — тело запроса, как у плана внутри сеанса",
+        {"target": {"kind": "instrument", "instrument_id": str(UUID(int=94))}, "without_port_adapter": [1]}),
+}
+
 # GETs on the writing unit of work nobody has reviewed yet. This list only shrinks: switch a GET to
 # production_read_uow_factory (after checking it and its helpers never write/flush/lock) and delete its line,
 # or move it to WRITES_ON_READ with the reason. A NEW GET may not land here — it must choose.
@@ -252,8 +260,9 @@ def test_a_read_inside_a_writing_uow_on_the_same_thread_does_not_wait(tmp_path):
 def test_only_gets_use_the_read_dependency():
     routes = read_routes()
     assert len(routes) >= 30
-    writes = [(sorted(route.methods), route.path) for route in routes if route.methods - {"GET", "HEAD"}]
+    writes = [(sorted(route.methods), route.path) for route in routes if route.methods - {"GET", "HEAD"} and route.path not in READS_BY_POST]
     assert not writes, f"Пишущий маршрут на production_read_uow_factory: {writes}"
+    assert set(READS_BY_POST) <= {route.path for route in routes}, "Уже не на читающей единице работы — уберите из READS_BY_POST"
 
 
 def test_every_get_on_the_writing_unit_of_work_is_accounted_for():
@@ -424,13 +433,15 @@ def _sweep_one(client, ids, route: APIRoute) -> str:
     params = QUERY.get(route.path, {})
     missing = _required_query(route) - set(params)
     assert not missing, f"{route.path}: назовите обязательные параметры {sorted(missing)} в QUERY"
+    def ask():
+        return client.post(path, json=READS_BY_POST[route.path][1]) if route.path in READS_BY_POST else client.get(path, params=params)
     ProbedReadUnitOfWork.entered = 0
     _as(MASTER, {"superadmin"}, {})
-    response = client.get(path, params=params)
+    response = ask()
     if response.status_code == 403:  # the fitter's own screens: as the assigned fitter
         ProbedReadUnitOfWork.entered = 0
         _as(OPERATOR, {"operator"}, {"myops": "edit"})
-        response = client.get(path, params=params)
+        response = ask()
     assert response.status_code < 500, (route.path, response.status_code, response.text[:300])
     assert response.status_code not in {401, 403}, (route.path, response.status_code, response.text[:300])
     assert ProbedReadUnitOfWork.entered >= 1, f"{route.path}: не открыл единицу работы только для чтения"
