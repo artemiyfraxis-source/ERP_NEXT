@@ -8,6 +8,7 @@ never to one of its pieces): its file neither corrects nor bounds the adapter.""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .instrument_norms import Norm
@@ -45,6 +46,22 @@ def file_corrects(file_hz: tuple[float, float] | None, band_hz: tuple[float, flo
     if high > last + max(TOLERANCE_HZ, last * 1e-9):
         return False
     return low >= first - TOLERANCE_HZ or (first <= HOLD_START_MAX_HZ + TOLERANCE_HZ and low >= HOLD_FLOOR_HZ - TOLERANCE_HZ)
+
+
+def band_points(grid: Sequence[float], band_hz: tuple[float, float]) -> tuple[float, ...]:
+    """The points of a sweep an item is judged by: those inside its band."""
+    return tuple(f for f in grid if band_hz[0] - TOLERANCE_HZ <= f <= band_hz[1] + TOLERANCE_HZ)
+
+
+def correction_sweeps(file_hz: tuple[float, float] | None, grid: Sequence[float], band_hz: tuple[float, float],
+                      quantity: int = 1) -> list[tuple[float, ...]]:
+    """The points of the session's sweep the file corrects a КБ on, the better choice first: the whole sweep, else — a file that
+    ends below the grid — the points inside the band of the КБ, the only ones judged. Empty: it reaches neither, and a file is
+    never continued. The bench corrects by the first that serves, the plan counts on a correction when there is one: the last
+    point of the sweep inside a band to 11 ГГц is 10 998,389 МГц, and that is what both ask the file for."""
+    inside = band_points(grid, band_hz)
+    ways = [tuple(grid), *([inside] if len(inside) < len(grid) else [])]
+    return [points for points in ways if points and file_corrects(file_hz, (points[0], points[-1]), quantity)]
 
 
 @dataclass(frozen=True)

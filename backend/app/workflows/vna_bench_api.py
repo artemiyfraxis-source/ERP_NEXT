@@ -42,7 +42,7 @@ from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
 from app.modules.production import vna_failures as failures
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
-from app.modules.production.adapter_band import adapter_band, pooled_file_text
+from app.modules.production.adapter_band import adapter_band, band_points, correction_sweeps, pooled_file_text
 from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
@@ -79,8 +79,8 @@ from app.modules.production.vna_characterization import is_characterization_file
 from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT, confidence_from_receipt, expected_verdict,
                                                journal_number, load_vswr)
 from app.modules.production.vna_deembed import DEEMBED_FILE, cross_check, deembed_hash, erp_reference, network_file, port_networks
-from app.modules.production.vna_dsp import (TwoPort, VnaDataError, read_touchstone, resample, same_frequency, select_band,
-                                            summary, vswr, write_touchstone)
+from app.modules.production.vna_dsp import (TwoPort, VnaDataError, on_frequencies, read_touchstone, resample, same_frequency,
+                                            select_band, summary, vswr, write_touchstone)
 from app.modules.production.instrument_norms import Norm
 from app.modules.production.vna_pair_split import (INNER_FACE_NOTE, split_file_name, split_info, split_mark, split_pair,
                                                    split_widening)
@@ -90,8 +90,8 @@ from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, 
                                                                VnaSessionRow, protocol)
 from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel,
                                                 closed_unrestored, resolved_profile)
-from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, REMEASURE_REQUIRED, RecordVswrCommand,
-                                         VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
+from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, ITEM_BAND, REMEASURE_REQUIRED,
+                                         RecordVswrCommand, VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
                                          confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason,
                                          valid_now)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
@@ -118,7 +118,7 @@ from .techcard_build import load_coax_refs
 from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_measurement_api import Factory, Now, Person, _expire
 from .vna_plan_api import vna_plan
-from . import vna_stand_api as stand_api
+from . import vna_band_correction as band_correction, vna_stand_api as stand_api
 from .vna_stand import mating_key
 
 router = APIRouter(tags=["production"])
@@ -2889,9 +2889,8 @@ def _gamma(vswr_value: float) -> float:
 def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked,
                    model: str) -> None:
     """One stand adapter of a КБ (СТО 12.5): its newest file, the validity of #1076 (`_adapter_file_problem`: 12
-    months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1) — the whole of it, else its points
-    inside the band of the КБ (`within_band`: the grid of a СИ session goes to 18 ГГц, the file of a TNC adapter ends at 11;
-    what is not judged need not be corrected, and a file is never continued); a pooled registry card (quantity > 1) is
+    months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1) — all its points or, by the switch
+    of `vna_band_correction`, those inside the band of the КБ (`within_band`); a pooled registry card (quantity > 1) is
     never corrected — its file belongs to no single piece. Fills `correction` with the reason or the evidence, and the
     bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that widens U when it stays
     in the КБ. `model` — the session's VNA (its U judges the adapter's applicability, 13.1)."""
@@ -2909,6 +2908,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
             data = read_touchstone(file.content, file.file_name)
         except VnaDataError:
             data = None
+    span = (data.frequencies[0], data.frequencies[-1]) if data is not None and data.frequencies else None
     # T6: a split half (an estimate) widens U by its junction residual whether it is corrected or not (main 04.12.2026).
     if file is not None:
         adapter.update(_split_mark_of(file.content))
@@ -2927,17 +2927,19 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model, grid):
         adapter["reason"] = file_problem = problem
     else:
-        inside = tuple(f for f in grid if low_hz - 1 <= f <= high_hz + 1)
-        for points in (grid, inside):
+        ways = [grid]
+        if band_correction.enabled():   # none reaches: the reason says what the file has to reach in the band
+            ways = correction_sweeps(span, grid, band_hz) or [band_points(grid, band_hz)]
+        for points in ways:
             try:
                 found = bench.oriented_adapter(data, False, points, what)
             except (ProductionValidationError, VnaDataError) as error:
-                adapter["reason"] = str(error).removeprefix(f"{what}: ")   # of the band: what the file has to reach
+                adapter["reason"] = str(error).removeprefix(f"{what}: ")
                 continue
             adapter.update(correction=True, reason="", evidence=found.evidence)
-            if points is inside:
+            if len(points) < len(grid):
                 adapter.update(within_band=True, evidence=f"{found.evidence}; в полосе изделия, точки "
-                                                          f"{number_text(inside[0] / 1e6, 3)}–{number_text(inside[-1] / 1e6, 3)} МГц")
+                                                          f"{number_text(points[0] / 1e6, 3)}–{number_text(points[-1] / 1e6, 3)} МГц")
             break
     if adapter["correction"]:
         return
@@ -2958,7 +2960,6 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     # Review #1140: a point of the band that neither the file nor the norm covers (a norm stops at its to_ghz) leaves
     # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band. The same
     # rule refuses the КБ plan (`vna_planner`).
-    span = (data.frequencies[0], data.frequencies[-1]) if data is not None and data.frequencies else None
     judged = adapter_band(band_hz, file_hz=span, norm=norm, quantity=quantity, points=grid, file_problem=file_problem)
     if not judged.covered:
         adapter.update(gamma_gap_ghz=round(judged.first_gap_hz / 1e9, 3), gamma_gap_text=judged.text)
@@ -3302,11 +3303,17 @@ def _assembly_data(uow, adapters, raw: TwoPort, band_mhz=None) -> TwoPort:
     """The КБ without the corrected stand adapters (СТО 12.5.4); without them — as swept. One of them corrected inside the band
     of the КБ only (`_judge_adapter`, `within_band`): the points of `band_mhz`, the rest of the sweep is left out."""
     if band_mhz is not None and any(a.get("within_band") for a in adapters or () if a.get("correction", True)):
-        inside = [i for i, f in enumerate(raw.frequencies) if float(band_mhz[0]) * 1e6 - 1 <= f <= float(band_mhz[1]) * 1e6 + 1]
-        raw = TwoPort.from_traces([raw.frequencies[i] for i in inside], {
-            name: [raw.trace(name)[i] for i in inside] for name in ("S11", "S21", "S12", "S22")})
+        raw = on_frequencies(raw, band_points(raw.frequencies, (float(band_mhz[0]) * 1e6, float(band_mhz[1]) * 1e6)), "КБ")
     left, right = _adapter_chains(uow, adapters, raw.frequencies)
     return bench.assembly_without_adapters(raw, left, right) if left or right else raw
+
+
+def _item_band(clean: TwoPort, raw: TwoPort, band_mhz) -> dict:
+    """The settings of a record whose file keeps the points of the band of the КБ only (`_assembly_data`); {} — the whole sweep."""
+    if len(clean.frequencies) == len(raw.frequencies):
+        return {}
+    return {ITEM_BAND: dict(band_mhz=[float(v) for v in band_mhz], points=len(clean.frequencies),
+                            from_hz=clean.frequencies[0], to_hz=clean.frequencies[-1])}
 
 
 # ---- the stand adapters removed by S2VNA too (owner 02.12.2026; agent 2.14.0) -------------------------------------------
@@ -4419,11 +4426,11 @@ def _kb_plan(factory, session_id, principal, now, target, techcards_factory, ref
         if task is None:
             raise KeyError("Задание не найдено")
         operation_id = target.operation_id or _vswr_operation(task)
-        vna_id, without = row.instrument_id, _opened_without(row.snapshot)
+        vna_id, without, grid = row.instrument_id, _opened_without(row.snapshot), bench.session_grid(_profile(row))
     if operation_id is None:
         raise Refusal("no_band", "В задании нет операции «Контроль КСВН»")
     return dict(vna_plan(target.task_id, operation_id, vna_id, principal, now, factory, techcards_factory, refs_factory,
-                         without), operation_id=str(operation_id))
+                         without, grid), operation_id=str(operation_id))
 
 
 class _GridMismatch(ValueError):
@@ -6978,15 +6985,14 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         provenance = [dict(side=a["side"], order=a["order"], inventory_number=a["inventory_number"],
                            instrument_id=a["instrument_id"], file_name=a["file_name"], sha256=a["sha256"],
                            reversed=a["reversed"], correction=a.get("correction", True), reason=a.get("reason", ""),
-                           evidence=a.get("evidence", "")) for a in adapters]
+                           evidence=a.get("evidence", ""), **({"within_band": True} if a.get("within_band") else {}))
+                      for a in adapters]
         settings.update(adapters=provenance, adapter_notes=notes, raw_sha256=artifact.sha256)
     if assembly.get("band_note"):
         settings["band_note"] = assembly["band_note"]
-    swept = ()
     if any(a.get("correction", True) for a in adapters):
         clean = _assembly_data(uow, adapters, data, assembly["band_mhz"])
-        swept = data.frequencies if len(clean.frequencies) < len(data.frequencies) else ()
-        settings["deembedding"] = "T-matrix"
+        settings.update(deembedding="T-matrix", **_item_band(clean, data, assembly["band_mhz"]))
         comments = [f"Raw=ERP command {command.id}; raw_sha256={artifact.sha256}; deembedding=T-matrix (СТО ФРАК-002 12.5)"]
         comments += [f"Adapter {'port 1' if a['side'] == 'left' else 'port 2'} #{a['order'] + 1}: {a['inventory_number']}; "
                      f"file={a['file_name']}; sha256={a['sha256']}; reversed={a['reversed']}; "
@@ -7006,7 +7012,7 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
         # Above the stand's top (03.12.2026) the loss is judged against its norm at the top measured, as the passport.
         loss_norm_db=measured_loss_norm(assembly["norm"], top_mhz=assembly.get("stand_top_mhz")),
-        extra_uncertainty=widening, extra_uncertainty_reason=widening_reason, swept_hz=swept,
+        extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "", confirmation_required=held,
         stand_top_mhz=Decimal(str(assembly["stand_top_mhz"])) if assembly.get("stand_top_mhz") else None,
         remeasure_reason=item.get("remeasure_reason") or "",
