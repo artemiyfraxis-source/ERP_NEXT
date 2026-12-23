@@ -6,7 +6,7 @@ $env:ERP_API_PORT = "$ApiPort"; $env:ERP_WEB_PORT = "$WebPort"; $env:DEMO_BASE =
 $root = Resolve-Path "$PSScriptRoot\..\.."
 # Рабочая папка исполнителя: порты 8021/5176 — просмотр владельца, свои порты обязательны.
 $rootPath = "$root".Replace('\', '/')
-if (($rootPath -like '*/.claude/worktrees/*' -or ($rootPath -split '/')[-1] -like 'erp-wt-*') -and ((8021, 5176) -contains $ApiPort -or (8021, 5176) -contains $WebPort)) {
+if ($rootPath -match '(/\.claude/worktrees/agent-|/erp-wt-)[^/]*$' -and ((8021, 5176) -contains $ApiPort -or (8021, 5176) -contains $WebPort)) {
     if ([Console]::IsErrorRedirected) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }  # иначе в трубе — cp866
     [Console]::Error.WriteLine('Рабочая папка исполнителя: задайте -ApiPort <порт из брифа> -WebPort <порт из брифа> — порты по умолчанию 8021/5176 заняты просмотром владельца'); exit 1
 }

@@ -9,6 +9,7 @@ that is broken), but the script then exits with code 1 — a seed that did not f
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -1233,7 +1234,7 @@ def instrument_catalog_link():
 def main():
     root = os.path.abspath(os.path.join(BACKEND, "..")).replace("\\", "/")
     root = root.lower() if os.name == "nt" else root
-    worker = "/.claude/worktrees/" in root or root.rsplit("/", 1)[-1].startswith("erp-wt-")
+    worker = re.search(r"(/\.claude/worktrees/agent-|/erp-wt-)[^/]*$", root)
     if worker and (not os.environ.get("DEMO_BASE") or urlsplit(BASE).port in (8021, 5176)):
         print("Рабочая папка исполнителя: задайте DEMO_BASE=http://127.0.0.1:<порт из брифа> — порты по умолчанию 8021/5176 заняты просмотром владельца", file=sys.stderr)
         return 1

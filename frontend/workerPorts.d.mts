@@ -1,3 +1,3 @@
 import type { Plugin } from "vite";
 
-export function workerPortsGuard(root: string): Plugin;
+export function workerPortsGuard(configUrl: string): Plugin;

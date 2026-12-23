@@ -7,7 +7,8 @@ PORT="${ERP_API_PORT:-8021}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # Рабочая папка исполнителя: порты 8021/5176 — просмотр владельца, свой порт обязателен.
 P="$ROOT"; case "${OSTYPE:-}" in msys*|cygwin*) P="${ROOT,,}" ;; esac
-if [[ ( "$P" == */.claude/worktrees/* || "${P##*/}" == erp-wt-* ) && ( -z "${ERP_API_PORT:-}" || "$PORT" == 8021 || "$PORT" == 5176 ) ]]; then
+WORKER='(/\.claude/worktrees/agent-|/erp-wt-)[^/]*$'
+if [[ "$P" =~ $WORKER && ( -z "${ERP_API_PORT:-}" || "$PORT" == 8021 || "$PORT" == 5176 ) ]]; then
   echo "Рабочая папка исполнителя: задайте ERP_API_PORT=<порт из брифа> — порты по умолчанию 8021/5176 заняты просмотром владельца" >&2; exit 1
 fi
 BACKEND="$ROOT/backend"

@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { isWorkerRoot } from "../frontend/workerPorts.mjs";
+import { isWorkerRoot, rootOfConfig } from "../frontend/workerPorts.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const temp = mkdtempSync(join(tmpdir(), "erp-ports-"));
@@ -46,6 +46,8 @@ const worker = fakeRoot(".claude/worktrees/agent-x");
 const sibling = fakeRoot("erp-wt-foo");
 const owner = fakeRoot("main/ERP_NEXT");
 const foreign = fakeRoot("foreign checkout");
+// An owner session in a named worktree is not a worker.
+const named = fakeRoot(".claude/worktrees/vna-rg174-1217");
 
 function cleanEnv(extra) {
   const env = { ...process.env };
@@ -75,6 +77,20 @@ test("path rule: only a worker worktree", () => {
   assert.equal(isWorkerRoot("C:\\Users\\u\\Projects\\ERP_NEXT", "win32"), false);
   assert.equal(isWorkerRoot("/home/u/erp-wt-foo/nested-clone", "linux"), false);
   assert.equal(isWorkerRoot("/srv/fraxis-erp", "linux"), false);
+  assert.equal(isWorkerRoot("C:\\p\\ERP_NEXT\\.claude\\worktrees\\vna-rg174-1217", "win32"), false);
+  assert.equal(isWorkerRoot("/home/u/ERP_NEXT/.claude/worktrees/agent-x/nested", "linux"), false);
+  assert.equal(isWorkerRoot("/home/u/agent-x", "linux"), false);
+});
+
+test("repository root from the config's file URL", () => {
+  const root = (url) => rootOfConfig(url);
+  assert.equal(root("file:///C:/Users/%D0%90%D1%80%D1%82%20%D0%92/ERP_NEXT/.claude/worktrees/agent-x/frontend/vite.config.ts"),
+    "C:/Users/Арт В/ERP_NEXT/.claude/worktrees/agent-x/");
+  assert.equal(root("file:///home/u/a%20b/100%25/erp-wt-%23x/frontend/vite.config.ts"), "/home/u/a b/100%/erp-wt-#x/");
+  // A literal «%41» in a folder name is escaped as %2541 and decoded once.
+  assert.equal(root("file:///srv/%2541/frontend/vite.config.ts"), "/srv/%41/");
+  const real = join(worker, "frontend", "vite.config.ts");
+  assert.equal(resolve(root(pathToFileURL(real).href)), worker);
 });
 
 const SHOTS = ["shoot", "audit-fit", "shoot-vswr", "shoot-vna-bench", "shoot-vna-config", "shoot-vna-picker", "shoot-pf-scheme"];
@@ -92,7 +108,7 @@ for (const name of SHOTS) {
     assertRefusal(shoot(worker, "http://127.0.0.1:8021"), "ERP_URL=");
     assertRefusal(shoot(worker, "http://localhost:5176/"), "ERP_URL=");
     assert.match(shoot(worker, "http://127.0.0.1:8300").out, /^URL http:\/\/127\.0\.0\.1:8300\//m);
-    for (const root of [owner, foreign]) assert.match(shoot(root).out, /^URL http:\/\/127\.0\.0\.1:8021\//m);
+    for (const root of [owner, foreign, named]) assert.match(shoot(root).out, /^URL http:\/\/127\.0\.0\.1:8021\//m);
   });
 }
 
@@ -110,7 +126,7 @@ test("seed_demo.py: refuses in a worker worktree, unchanged elsewhere", { skip: 
   for (const root of [worker, sibling]) assertRefusal(seed(root), "DEMO_BASE=");
   assertRefusal(seed(worker, "http://127.0.0.1:8021"), "DEMO_BASE=");
   assert.match(seed(worker, "http://127.0.0.1:8300").out, /^URL http:\/\/127\.0\.0\.1:8300$/m);
-  for (const root of [owner, foreign]) assert.match(seed(root).out, /^URL http:\/\/127\.0\.0\.1:8021$/m);
+  for (const root of [owner, foreign, named]) assert.match(seed(root).out, /^URL http:\/\/127\.0\.0\.1:8021$/m);
 });
 
 // System32\bash.exe on Windows is WSL: only Git Bash runs the script as a worker would.
@@ -135,7 +151,7 @@ test("run-demo.sh: refuses in a worker worktree, unchanged elsewhere", { skip: !
   assertRefusal(demo(worker, "8021"), "ERP_API_PORT=");
   assertRefusal(demo(worker, "5176"), "ERP_API_PORT=");
   assert.match(demo(worker, "8300").out, /^URL http:\/\/127\.0\.0\.1:8300$/m);
-  for (const root of [owner, foreign]) assert.match(demo(root).out, /^URL http:\/\/127\.0\.0\.1:8021$/m);
+  for (const root of [owner, foreign, named]) assert.match(demo(root).out, /^URL http:\/\/127\.0\.0\.1:8021$/m);
 });
 
 test("run-demo.ps1: refuses without both ports; -WebPort starts the web server there",
@@ -175,7 +191,7 @@ test("run-demo.ps1: refuses without both ports; -WebPort starts the web server t
     assert.match(own, /--port 8300/);
     assert.match(own, /START powershell .*npx vite --host 127\.0\.0\.1 --port 5500/);
     assert.match(own, /START http:\/\/localhost:5500/);
-    for (const root of [owner, foreign]) {
+    for (const root of [owner, foreign, named]) {
       const usual = demo(root).out;
       assert.match(usual, /--port 8021/);
       assert.match(usual, /--port 5176/);
@@ -184,19 +200,29 @@ test("run-demo.ps1: refuses without both ports; -WebPort starts the web server t
 
 test("vite: the guard stops only dev and preview servers of a worker worktree", () => {
   const helper = pathToFileURL(join(repo, "frontend", "workerPorts.mjs")).href;
+  const configUrl = (root) => pathToFileURL(join(root, "frontend", "vite.config.ts")).href;
   const start = (root, hook, port, env = {}) => run(process.execPath, ["--input-type=module", "-e", `
     import { workerPortsGuard } from ${JSON.stringify(helper)};
-    workerPortsGuard(${JSON.stringify(root)}).${hook}({ config: { server: { port: ${port} }, preview: { port: ${port} } } });
+    workerPortsGuard(${JSON.stringify(configUrl(root))}).${hook}({ config: { server: { port: ${port} }, preview: { port: ${port} } } });
     console.log("started");
   `], { env });
+  const strict = (root, env) => run(process.execPath, ["--input-type=module", "-e", `
+    import { workerPortsGuard } from ${JSON.stringify(helper)};
+    console.log(JSON.stringify(workerPortsGuard(${JSON.stringify(configUrl(root))}).config() ?? null));
+  `], { env }).out.trim();
+  for (const root of [worker, sibling]) {
+    assert.deepEqual(JSON.parse(strict(root, {})), { server: { strictPort: true }, preview: { strictPort: true } });
+    assert.equal(strict(root, { VITEST: "true" }), "null");
+  }
+  for (const root of [owner, foreign, named]) assert.equal(strict(root, {}), "null");
   for (const hook of ["configureServer", "configurePreviewServer"]) {
     assertRefusal(start(worker, hook, 5500), "ERP_API_PORT=");
     assertRefusal(start(worker, hook, 5500, { ERP_API_PORT: "8021" }), "ERP_API_PORT=");
     assertRefusal(start(worker, hook, 5176, { ERP_API_PORT: "8300" }), "--port ");
     assert.equal(start(worker, hook, 5500, { ERP_API_PORT: "8300" }).out.trim(), "started");
     assert.equal(start(worker, hook, 5176, { VITEST: "true" }).out.trim(), "started");
-    for (const root of [owner, foreign]) assert.equal(start(root, hook, 5176).out.trim(), "started");
+    for (const root of [owner, foreign, named]) assert.equal(start(root, hook, 5176).out.trim(), "started");
   }
   const config = readFileSync(join(repo, "frontend", "vite.config.ts"), "utf8");
-  assert.ok(config.includes('workerPortsGuard(decodeURIComponent(new URL("..", import.meta.url).pathname))'));
+  assert.ok(config.includes("workerPortsGuard(import.meta.url)"));
 });
