@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from app.modules.production.traceability import otk_accepted_status
 from app.shared.clock import shop_wall
 from app.shared.public_url import item_passport_url
-from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation
+from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation, drawn_from_file
 from app.workflows.passport_sheet import item_passport_pdf, sample_units
 
 ITEM = "item"   # `kind` паспорта любого изделия, принятого ОТК (без замера КСВН)
@@ -114,6 +114,20 @@ def printed_as_issued(passport: dict[str, Any], document: Any) -> dict[str, Any]
         shown["checks"] = [{**check, "inspected_at": stamp} if check.get("inspected_at") == decided else check
                            for check in passport["checks"]]
     return shown
+
+
+def as_on_paper(uow_factory: Callable[[], Any], serial_id: UUID, passport: dict[str, Any]) -> dict[str, Any]:
+    """Электронный паспорт повторяет бумажный: строка полосы и график на странице — те же, что на выданном листе. Лист из
+    архива, построенный по кривой записи (`coax_passport_pdf.drawn_from_file` — нет), таким и остаётся до перевыпуска, и
+    страница строится так же. Не выдан или построен по файлу — паспорт как есть."""
+    basis = passport_basis(passport) if any(check.get("judged") for check in passport.get("checks") or ()) else None
+    if basis is None:
+        return passport
+    with uow_factory() as uow:
+        issued = uow.passport_documents.find(serial_id, basis[0])
+    if issued is None or drawn_from_file(issued[1]):
+        return passport
+    return {**passport, "checks": [{key: value for key, value in check.items() if key != "judged"} for check in passport["checks"]]}
 
 
 def passport_status(factory_number: str | None, passport: Mapping[str, Any] | None) -> str:

@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vitest/config";
 import legacy from "@vitejs/plugin-legacy";
 import react from "@vitejs/plugin-react";
+import { workerPortsGuard } from "./workerPorts.mjs";
 
 // Экран показывает время цеха (serverTime.ts, Europe/Berlin) на любом ПК, поэтому тесты не зависят от пояса процесса.
 // По умолчанию процесс тестов — в поясе цеха; ERP_TEST_TZ проверяет «браузер в другом поясе»:
@@ -60,6 +61,8 @@ function legacyWithoutInlineScripts(): Plugin {
 export default defineConfig({
   plugins: [
     react(),
+    // Рабочая папка исполнителя не занимает порты просмотра владельца (8021/5176).
+    workerPortsGuard(import.meta.url),
     // ТСД склада (AUTOID / SEUIC, Android 8.1) — Chrome 70: the default target (2023+ browsers) gave it a white screen in
     // Roller_Buyer. Same settings as there: browsers without import.meta.resolve (Chrome 70 among them) run the legacy
     // SystemJS bundle with polyfills by usage; current browsers keep the modern one.

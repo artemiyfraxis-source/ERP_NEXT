@@ -2,7 +2,10 @@
 name: owner-working-rules
 description: "Standing owner authority, batch releases, housekeeping and access requests"
 metadata:
+  node_type: memory
   type: feedback
+  originSessionId: 7f31ab91-14dd-44eb-ab82-16ba1cf98e9d
+  modified: 2026-12-23T05:51:38.774Z
 ---
 
 - Global style and attribution: global `CLAUDE.md` and `.claude/team/RULES.md`.
@@ -15,6 +18,9 @@ metadata:
 - Merge each green PR as parallel work finishes; run one server update after the last PR of the batch. An urgent
   production fix may ship earlier. No release during another active `update-server.yml` run.
 - Owner 25.10, reconfirmed 12.11: no announce rule for the owner's releases. Release contract: `.claude/team/RULES.md`.
+- Owner 23.12.2026, asked whether to wait for the end of the shift: «реши сам, но обновы в смену не большая проблема» —
+  a button release during the shift (about a minute of downtime) needs no waiting and no question. My reading, not his
+  words: this covers ordinary releases; a release that replaces the deploy scripts themselves stays watched and planned.
 - Full authority to deploy and to run things on the owner's PC without re-asking. Platform-only actions (device cards,
   GitHub secrets) stay his; collect access requests into one list → [[erp-server]].
 - Priorities: preserve real production data, quality, low token cost. Decide process, rules and deploy questions and report
