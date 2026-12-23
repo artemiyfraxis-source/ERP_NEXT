@@ -607,7 +607,7 @@ def test_a_failed_check_stops_the_measurements_until_the_repeat_is_over(measurin
 
 
 def test_an_annulled_failure_lets_the_bench_measure_and_the_check_still_reads_failed(measuring):
-    """The way out of a stop no repeat can lift (0270). The command is C4's; here is what the bench makes of its row."""
+    """The way out of a stop no repeat can lift (0274). The command is C4's; here is what the bench makes of its row."""
     begin(measuring)
     press(measuring, wrong={"thru"})
     assert measure(measuring, state(measuring), expect=409)["detail"]["code"] == "control_failed"
