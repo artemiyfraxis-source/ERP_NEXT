@@ -1104,7 +1104,7 @@ def _run_verified(uow, row: commands.MachineWriteRow, actor, now: datetime) -> N
 
 
 def _agent_link(uow, bridge: Principal, payload: AgentPayload, form: str, now: datetime) -> rules.MachineLinkRow:
-    refuse_token_form(payload.inventory, form)
+    refuse_token_form(uow, payload.inventory, COMMANDS, form, bridge.actor, now)
     session = uow.session
     link = session.scalar(select(rules.MachineLinkRow).where(
         rules.MachineLinkRow.inventory_number == _inventory(payload.inventory)))

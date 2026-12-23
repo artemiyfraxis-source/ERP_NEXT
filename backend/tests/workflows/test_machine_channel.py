@@ -45,7 +45,6 @@ def own_state(monkeypatch, tmp_path):
     monkeypatch.delenv(channel.SIGNED_ONLY_ENV, raising=False)
     monkeypatch.setattr(channel, "_NONCES", tmp_path / "nonces")
     channel._hashes.clear()
-    channel._noted.clear()
 
 
 class Agent:
@@ -247,7 +246,8 @@ def test_a_revoked_or_expired_token_signs_nothing(machine):
     assert token["last_used_at"]
     assert admin.post(f"/api/auth/api-tokens/{token['id']}/revoke", headers=_csrf(admin)).status_code == 200
     refused = agent.report(seq=2)
-    assert refused.status_code == 401 and not refused.signed
+    assert refused.status_code == 401 and refused.signed  # signed: the agent takes it as a refusal and waits a minute
+    assert refused.json() == _token_report({"Authorization": f"Bearer {secret}"}, seq=2).json()
 
 
 def test_the_switch_refuses_the_token_form_of_the_named_machine_only(machine, monkeypatch):
@@ -286,6 +286,66 @@ def test_a_form_that_flips_does_not_flood_the_journal(machine):
     for seq in range(1, 21, 2):
         assert agent.report(seq=seq).status_code == 200 and _token_report(bearer, seq=seq + 1).status_code == 200
     assert len(_notes(sessions, ob019)) == 1
+    clock.now += timedelta(seconds=25)
+    assert _token_report(bearer, seq=30).status_code == 200
+    clock.now += timedelta(seconds=25)
+    assert agent.report(seq=31).status_code == 200
+    assert [item["snapshots"] for item in _notes(sessions, ob019)] == ["signed", "token", "signed"]
+
+
+def test_the_card_follows_the_refused_requests_of_the_machines_own_token(machine, monkeypatch):
+    """Signed, then installed again with the token form while the switch is on: the card says it is not accepted."""
+    sessions, clock, admin, ob019, secret, bearer = machine
+    agent = Agent(secret, clock)
+    agent.report()
+    clock.now += timedelta(seconds=25)
+    agent.post(NEXT, RUNNER)
+    monkeypatch.setenv(channel.SIGNED_ONLY_ENV, "ОБ.019")
+    line = lambda: admin.get(f"{LIST}/{ob019}").json()["channel"]["text"]  # noqa: E731
+    clock.now += timedelta(seconds=25)
+    stranger = {"Authorization": "Bearer " + _issue(admin, scopes=("machine:report",), name="Чужой")["token"]}
+    assert _token_report(stranger, seq=5).status_code == 403 and line() == "только подписанный"
+    for _ in range(3):
+        assert _token_report(bearer, seq=5).status_code == 403
+    clock.now += timedelta(seconds=25)
+    for _ in range(3):
+        assert TestClient(app).post(NEXT, headers=bearer, json=AGENT).status_code == 403
+    assert line() == "прежний, по токену — не принимается, обновите агент на ПК"
+    assert len(_notes(sessions, ob019)) == 4
+    with sessions() as session:
+        assert session.get(rules.MachineSnapshotRow, ob019).seq == 1  # nothing of a refused request is stored
+
+
+def test_an_unknown_name_in_the_switch_is_said_at_start_and_in_the_list(machine, monkeypatch, caplog):
+    _sessions, _clock, admin, _ob019, _secret, bearer = machine
+    for value in ("", " ", "ОБ.019", " об.019 , ОБ.099.1,"):
+        monkeypatch.setenv(channel.SIGNED_ONLY_ENV, value)
+        channel.warn_unknown_names()
+        assert "notice" not in admin.get(LIST).json()
+    assert not caplog.records
+    for value, name in (("OБ.019", "OБ.019"), ("ОБ.099.1, ОБ.019;ОБ.099.2", "ОБ.019;ОБ.099.2")):  # a Latin O; a «;»
+        monkeypatch.setenv(channel.SIGNED_ONLY_ENV, value)
+        caplog.clear()
+        channel.warn_unknown_names()
+        assert name in caplog.text and channel.SIGNED_ONLY_ENV in caplog.text
+        assert admin.get(LIST).json()["notice"] == \
+            f"В выключателе подписанного обмена названо неизвестное: {name} — проверьте номер станка"
+        assert _token_report(bearer, seq=1).status_code == 200  # the machine itself stays open, and that is said
+
+
+def test_the_token_change_in_the_order_of_the_rollout(machine):
+    """docs/feature-flags.md: revoke the old token, release, install with the new one — the running old agent cannot
+    take the binding back in between."""
+    sessions, clock, admin, _ob019, secret, bearer = machine
+    old = Agent(secret, clock)
+    assert old.report().status_code == 200
+    token = admin.get("/api/auth/api-tokens").json()["tokens"][0]
+    fresh = Agent(_issue(admin, scopes=("machine:report",), name="Новый")["token"], clock)
+    assert admin.post(f"/api/auth/api-tokens/{token['id']}/revoke", headers=_csrf(admin)).status_code == 200
+    with sessions.begin() as session:
+        assert rules.release(session, "ОБ.019")
+    assert old.report(seq=2).status_code == 401 and _token_report(bearer, seq=2).status_code == 401
+    assert fresh.report().json()["bound"] is True
 
 
 @pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell runs the agent")

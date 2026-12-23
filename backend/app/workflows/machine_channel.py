@@ -15,8 +15,9 @@ joined by LF. The key id is a MAC of a fixed text: it names the token and says n
 A request is good for `WINDOW` seconds and once: the nonce is remembered in a folder all API processes of the server
 share. A PC whose clock is off gets a signed 401 with ERP's time and asks again by it.
 
-The form an agent used last is kept as the journal event `production.machine_channel`, written only when it changes
-(an agent that never signed has none); the machine card shows it."""
+The form an agent used last, refused requests of its own token included, is kept as the journal event
+`production.machine_channel`, written only when it changes (an agent that never signed has none); the machine card shows
+it. A name in the switch that is no machine with an agent switches nothing: the API warns at start and in the list."""
 
 from __future__ import annotations
 
@@ -65,7 +66,6 @@ _CREDENTIAL = re.compile(r"([0-9a-f]{32})\.(\d{1,12})\.([0-9a-f]{32})\.([0-9a-f]
 _NONCES = Path(tempfile.gettempdir()) / "erp-machine-channel"
 _BUCKET = 2 * WINDOW
 _hashes: dict[str, str] = {}  # key id → token hash; the token itself is read on every request (revoked, expired)
-_noted: dict[tuple[UUID, str], str] = {}  # the form the journal already holds, so a poll does not read it each time
 
 
 # --- the signature ---
@@ -109,7 +109,8 @@ def _first_use(time: int, nonce: str, now: int) -> bool:
 # --- the request ---
 
 def _token(uow, wanted: str, now: datetime):
-    """The live `machine:report` token with this key id; None — unknown, revoked, expired or its creator is gone."""
+    """The `machine:report` token with this key id and whether it works now (not revoked, not expired, its creator is
+    active); None — unknown."""
     found = _hashes.get(wanted)
     if found is None:
         found = next((token.token_hash for token in uow.identity.api_tokens()
@@ -118,9 +119,9 @@ def _token(uow, wanted: str, now: datetime):
             return None
         _hashes[wanted] = found
     record = uow.identity.api_token_by_hash(found)
-    if record is None or not record[1] or record[0].status(now) != "active":
+    if record is None:
         return None
-    return record[0]
+    return record[0], record[1] and record[0].status(now) == "active"
 
 
 def _verify(request: Request, credential: str, body: bytes, now: datetime) -> Principal:
@@ -132,14 +133,17 @@ def _verify(request: Request, credential: str, body: bytes, now: datetime) -> Pr
     wanted, sent, nonce, mac = match.groups()
     time, clock = int(sent), int(now.timestamp())
     with factory() as uow:
-        token = _token(uow, wanted, now)
-        if token is None:
+        known = _token(uow, wanted, now)
+        if known is None:
             raise refused
+        token, live = known
         key = bytes.fromhex(token.token_hash)
         if not hmac.compare_digest(request_mac(key, request.method, request.scope["path"], time, nonce, body), mac):
             raise refused
         # From here the agent is known: every answer, a refusal too, is signed for this nonce.
         request.state.machine_channel = (key, nonce, clock)
+        if not live:
+            raise HTTPException(401, "Токен API недействителен")
         if abs(time - clock) > WINDOW:
             raise HTTPException(401, "Часы ПК станка расходятся с сервером — запрос повторяется по времени сервера")
         if not _first_use(time, nonce, clock):
@@ -200,14 +204,46 @@ def agent_post(router: APIRouter, path: str) -> Callable:
 
 # --- which form a machine uses, and which it may ---
 
+def _key(inventory: str) -> str:
+    return "".join(inventory.split()).upper()
+
+
+def _named() -> list[str]:
+    """The machines of the switch, in its order."""
+    return [name for item in os.getenv(SIGNED_ONLY_ENV, "").split(",") if (name := _key(item))]
+
+
 def signed_only(inventory: str) -> bool:
-    named = ("".join(item.split()).upper() for item in os.getenv(SIGNED_ONLY_ENV, "").split(","))
-    return "".join(inventory.split()).upper() in set(named)
+    return _key(inventory) in _named()
 
 
-def refuse_token_form(inventory: str, form: str) -> None:
-    if form != SIGNED and signed_only(inventory):
-        raise HTTPException(403, f"{inventory}: принимается только подписанный обмен — обновите агент на ПК станка")
+def switch_notice() -> str:
+    """'' — every name of the switch is a machine with an agent; else what is wrong (a Latin letter, a «;»)."""
+    unknown = [name for name in _named() if name not in rules.SUPPORTED]
+    if not unknown:
+        return ""
+    return f"В выключателе подписанного обмена названо неизвестное: {', '.join(unknown)} — проверьте номер станка"
+
+
+def warn_unknown_names() -> None:
+    if notice := switch_notice():
+        log.warning("%s: %s", SIGNED_ONLY_ENV, notice)
+
+
+warn_unknown_names()  # once per API process, at import
+
+
+def refuse_token_form(uow, inventory: str, part: str, form: str, actor, now: datetime) -> None:
+    """403 for the token form of a machine named in the switch. The machine's own token is noted first, so its card says
+    what its agent does now; another token leaves no trace."""
+    if form == SIGNED or not signed_only(inventory):
+        return
+    link = uow.session.scalar(select(rules.MachineLinkRow).where(
+        rules.MachineLinkRow.inventory_number == _key(inventory)))
+    if link is not None and link.token_id == actor.id:
+        note_form(uow, link, part, form, actor, now)
+        uow.commit()
+    raise HTTPException(403, f"{inventory}: принимается только подписанный обмен — обновите агент на ПК станка")
 
 
 def _last(session, equipment_id: UUID) -> AuditEventRow | None:
@@ -228,14 +264,12 @@ def _text(kind: str, forms: dict[str, str]) -> str:
 
 
 def note_form(uow, link: rules.MachineLinkRow, part: str, form: str, actor, now: datetime) -> None:
-    """Journal the form an accepted request came in when it is another one than before. No lock: the worst of a race is
-    one line more, and the next request puts a part the other one overwrote right."""
-    if _noted.get((link.equipment_id, part)) == form:
-        return
+    """Journal the form of a request when it is another one than before. Read from the journal every time: the API runs
+    in several processes. No lock: the worst of a race is one line more, and the next request puts a part the other one
+    overwrote right."""
     last = _last(uow.session, link.equipment_id)
     forms = _forms(last)
     if forms[part] == form:
-        _noted[link.equipment_id, part] = form
         return
     if last is not None and rules.since(last.occurred_at, now) < NOTE_EVERY:
         return  # it changed a moment ago: a later request looks again

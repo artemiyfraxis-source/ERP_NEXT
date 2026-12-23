@@ -60,7 +60,7 @@ from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.workflows.marking_labels import STATUS_LABELS
 from app.workflows.instrument_catalog import ReferenceInstrumentCatalog
-from app.workflows.machine_channel import SNAPSHOTS, Form, agent_post, channel_view, note_form, refuse_token_form
+from app.workflows.machine_channel import SNAPSHOTS, Form, agent_post, channel_view, note_form, refuse_token_form, switch_notice
 from app.workflows.ob019_setup import wire_label
 from app.workflows.warehouse_stations import stations
 from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section
@@ -824,7 +824,7 @@ def machines(_principal: Reader, factory: Factory, now: Now) -> dict:
         rows = stations(session, [*machines, *printers, *_device_rows(session, now)], now)
         machine_list = _machine_list(session, equipment, now)
     return {"now": now.isoformat(), "machines": machine_list, "rows": _agent_names(rows),
-            "families": list(rules.FAMILIES)}
+            "families": list(rules.FAMILIES), **({"notice": notice} if (notice := switch_notice()) else {})}
 
 
 def _agent_names(rows: list[dict]) -> list[dict]:
@@ -882,12 +882,12 @@ def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, form:
     inventory = _inventory(payload.inventory)
     if inventory not in rules.SUPPORTED:
         raise HTTPException(status_code=403, detail=f"{payload.inventory} не подключается к ERP")
-    refuse_token_form(inventory, form)
     info = rules.BridgeInfo(machine_id=payload.machine_id, pc_name=payload.pc_name, ip_lan=payload.ip_lan,
                             ip_seen=_client_ip(request), bridge_version=payload.bridge_version,
                             service_version=payload.service_version)
     with factory() as uow:
         session = uow.session
+        refuse_token_form(uow, inventory, SNAPSHOTS, form, bridge.actor, now)
         units = _equipment(session).get(inventory, [])
         if len(units) != 1:
             raise HTTPException(status_code=409, detail=(
@@ -927,9 +927,9 @@ def agent_events(payload: EventsPayload, bridge: Bridge, form: Form, factory: Fa
     inventory = _inventory(payload.inventory)
     if rules.SUPPORTED.get(inventory) != ob099.KIND:
         raise HTTPException(status_code=403, detail=f"{payload.inventory} не присылает поштучные записи")
-    refuse_token_form(inventory, form)
     with factory() as uow:
         session = uow.session
+        refuse_token_form(uow, inventory, SNAPSHOTS, form, bridge.actor, now)
         try:
             link = rules.bound_link(session, inventory=inventory, token_id=bridge.actor.id, machine_id=payload.machine_id)
         except rules.MachineRefused as error:
