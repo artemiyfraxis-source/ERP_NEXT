@@ -139,9 +139,12 @@ describe("доска по стадиям", () => {
     expect(packed.textContent).toContain("ждём менеджера: способ доставки, адрес, тип УПД");
     expect(packed.querySelector(".board-card-act")).toBeNull();
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(noPermit.textContent).toContain("ждём менеджера: разрешить упаковку КБ2");
+    expect(noPermit.textContent).toContain("нет разрешения");
+    expect(noPermit.querySelector(".todo-wait")!.textContent).toBe("ждём менеджера");
     const assembled = cardsIn("Принято").find((card) => card.textContent!.includes("690К.1"))!;
-    expect(assembled.querySelector('.todo[data-role="warehouse"]')!.textContent).toBe("Складсформировать PL");
+    // Кнопка «Сформировать PL» — единственное, что карточка говорит о PL.
+    expect(assembled.querySelector(".todo")).toBeNull();
+    expect(within(assembled).getByRole("button", { name: "Сформировать PL" })).toBeInTheDocument();
     cleanup();
     await load(manager);
     const asManager = cardsIn("Упаковано")[0];
@@ -150,7 +153,7 @@ describe("доска по стадиям", () => {
     cleanup();
     await load(both);
     const asBoth = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(asBoth.querySelector('.todo[data-role="manager"] .todo-who')!.textContent).toBe("Менеджер");
+    expect(asBoth.querySelector(".todo")).toBeNull();
     expect(cardsIn("Упаковано")[0].querySelectorAll(".todo")).toHaveLength(1);
   });
 
@@ -349,7 +352,7 @@ describe("доска по стадиям", () => {
   it("«Сформировать DN» показывается, когда у отправки есть PL без DN (слова сервера)", async () => {
     shipments = [shipment({ dn_number: "", missing_ship: ["DN не сформирован", "тип УПД"], missing_data: [] })];
     await load(warehouse);
-    expect(cardsIn("Упаковано")[0].querySelector('.todo[data-role="warehouse"] .miss')!.textContent).toBe("сформировать DN");
+    expect(cardsIn("Упаковано")[0].querySelector(".todo")).toBeNull();
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Сформировать DN" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/issue-document", body: expect.objectContaining({ document: "dn" }) })]));
   });
@@ -492,6 +495,24 @@ describe("доска по стадиям", () => {
     fireEvent.click(within(noPermit).getByRole("menuitem", { name: "Разрешить упаковку…" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 710К.2" }));
     expect(await dialog.findByLabelText("Разрешить ещё КБ2")).toBeEnabled();
+  });
+
+  it("разрешения, открытые с карточки, отмечают только КБ карточки: в запрос уходит одна она", async () => {
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    const permission = (item_index: string, version = 0) => ({ item_index, name: "Кабель", unit: "шт", quantity: "0", consumed: "0", remaining: "0", physical_remaining: "10", version });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("/api/shipping/project-pack-permissions")) return base(input, init);
+      if (init?.method === "POST") calls.push({ url: String(input), method: "POST", body: JSON.parse(String(init.body)) });
+      return json({ permissions: [permission("КБ1"), permission("КБ2"), permission("КБ3", 2)] });
+    });
+    await load(manager);
+    const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
+    fireEvent.click(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 710К.2" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Разрешить 10 шт · КБ2" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(writes()[0].body).toMatchObject({ project: "710К.2", lines: [{ item_index: "КБ2", quantity: "10", version: 0 }] });
+    expect((writes()[0].body as { lines: unknown[] }).lines).toHaveLength(1);
   });
 
   it("«⋯ Данные доставки проекта…» есть на карточках «Производства» и «Принято» и открывает карточку проекта", async () => {

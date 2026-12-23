@@ -114,7 +114,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [label, setLabel] = useState<Label | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
-  const [permissionProject, setPermissionProject] = useState<string | null>(null);
+  const [permissionProject, setPermissionProject] = useState<{ project: string; items?: string[] } | null>(null);
   const [shipmentData, setShipmentData] = useState<string | null>(null);
   // Владелец 02.12: «Данные отправок» — таблица всех пробелов отправок рядом с доской, правка прямо в ячейке.
   // Вид в адресе (`?view=data`): F5 и «Назад» возвращают ту же вкладку (SHELL-21).
@@ -291,7 +291,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         return;
       }
       case "pack": setOpened({ kind: "pack", project: target.project }); return;
-      case "permit": setPermissionProject(target.project); return;
+      case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
       case "make-pl": if (shipment) void mutate(`pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
       case "make-dn": if (shipment) void mutate(`dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
       case "ship": if (shipment) void shipShipments([shipment]); return;
@@ -386,7 +386,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
     {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
-    {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
+    {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}
