@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 import sqlite3
 from typing import Any
@@ -11,7 +11,7 @@ from uuid import UUID
 
 from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid, event, inspect, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, InvalidRequestError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -167,7 +167,13 @@ def purge_allowed(session: Session, reason: str) -> Iterator[None]:
     if session.get_bind().dialect.name == "postgresql":
         setting = text(f"SELECT set_config('{_PURGE_REASON}', :reason, true)")  # true — SET LOCAL
         session.execute(setting, {"reason": reason})
-        yield  # after an error the transaction can only roll back, and the setting goes with it
+        try:
+            yield
+        except BaseException:
+            # A failed statement has broken the transaction: it can only roll back, and the setting goes with it.
+            with suppress(DBAPIError, InvalidRequestError):
+                session.execute(setting, {"reason": ""})
+            raise
         session.execute(setting, {"reason": ""})
         return
     info = session.connection().info

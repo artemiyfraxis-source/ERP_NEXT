@@ -304,6 +304,15 @@ def test_a_failed_purge_leaves_no_exception_behind(base):
             session.execute(text("DELETE FROM production_plan_events"))
 
 
+def test_an_error_of_the_code_inside_the_block_closes_the_exception_too(base):
+    """The database has seen no error: the transaction goes on, and must go on without the exception."""
+    with Session(base.engine) as session:
+        with pytest.raises(LookupError), purge_allowed(session, "проверка"):
+            raise LookupError
+        with pytest.raises(DBAPIError, match="Журнал проекта удаляет только команда ERP"):
+            session.execute(text("DELETE FROM production_plan_events"))
+
+
 def test_a_purge_has_to_be_named(base):
     with Session(base.engine) as session, pytest.raises(ValueError):
         with purge_allowed(session, "  "):
