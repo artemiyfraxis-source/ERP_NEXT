@@ -113,8 +113,8 @@ export function MonthlyCheck({ check, session, calibration, due, canEdit, busy, 
   // Повтор «сейчас» — только там, где мера уже вышла; на другой порт её ещё поставят, а второго повтора не будет.
   const mark = repeat && pieces.find((piece) => piece.key === repeat.measure)?.mark;
   const ahead = repeat && pieces.find((piece) => piece.mark === mark && !repeat.places.includes(piece.key) && !piece.phases.every(isMeasured));
-  /** Почему незаконченной проверке уже не пройти. */
-  const lost = repeat ? "" : out.length > 1 ? "Повторить можно только одну меру" : out.length && check.repeated ? "Повтор за проверку один, и он уже был" : "";
+  /** Почему незаконченной проверке уже не пройти. С новой калибровкой она начнётся с первой меры — тогда ещё пройдёт. */
+  const lost = repeat || !calibration.valid ? "" : out.length > 1 ? "Повторить можно только одну меру" : out.length && check.repeated ? "Повтор за проверку один, и он уже был" : "";
   /** Мера вышла, но её три подключения ещё не сняты — здесь или на другом порту: повтор даётся после них и сразу везде, где она вышла. */
   const begun = calibration.valid && !lost && pieces.some((piece) => piece.phases.some((phase) => phase.status === "failed") && !piece.phases.every(isMeasured));
   const anew = (main: boolean) => canEdit && !answering && <button type="button" className={`${main ? "primary" : "secondary"} vna-big`} disabled={closed} onClick={startAnew}>Провести проверку заново</button>;

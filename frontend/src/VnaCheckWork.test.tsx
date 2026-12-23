@@ -244,6 +244,17 @@ it("a new calibration ends the repeat of a failed check, and starts any other ch
   expect(screen.getByText(/откалибруйте АКМ — проверка начнётся с первой меры\.$/)).toBeInTheDocument();
 });
 
+it("a check that cannot pass under this calibration is not called lost once it has run out: the next one starts it from its first piece", () => {
+  const lost = check({ phases: phases({ open_p1: BAD, short_p1: BAD }) });
+  show(lost, { calibration: { ...calibration, valid: false } });
+  expect(screen.getByText(/откалибруйте АКМ — проверка начнётся с первой меры\.$/)).toBeInTheDocument();
+  expect(screen.queryByText(/не пройдёт/)).toBeNull();
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Измерить"]);
+  cleanup();
+  show(lost);
+  expect(screen.getByText(/эта проверка уже не пройдёт/)).toBeInTheDocument();
+});
+
 it("a repeat that a new calibration has ended stays on the screen as one that does not count", () => {
   const dropped = [{ ...repeatOf("open_p1", "ХХ розетка, 6650F27-KF, порт 1"), reason: "не затянул ключом", by: "ОТК", at: "2026-12-23T10:05:00+01:00", made: 1 }];
   show(check({ dropped }));

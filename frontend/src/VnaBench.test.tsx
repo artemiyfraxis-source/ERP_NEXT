@@ -853,10 +853,10 @@ it("a failed monthly check is opened from the notice, and a refused repeat is sa
   expect(within(dialog).getByRole("textbox", { name: "Причина повтора" })).toHaveValue("Загрязнение соединителей");
 });
 
-it("in the middle of a check a new one is begun only after the answer to what is lost, with the version the session has then", async () => {
+it("a new check is begun instead of the one the question was about: gone on with in another window meanwhile, it is asked about anew", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const middle = (version: number) => state({ session: session({ version, steps: allPassed, checks: [monthlyCheck({ version, phases: [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")),
-    ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1" }))], ...canRepeat })] }) });
+  const middle = (version: number, more = 0) => state({ session: session({ version, steps: allPassed, checks: [monthlyCheck({ version, phases: [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")),
+    ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1", ...(no <= more && { status: "passed" as const, share: 0.4 }) }))], ...(!more && canRepeat) })] }) });
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(middle(3));
   const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(middle(9));
   render(<VnaBench canEdit />);
@@ -870,12 +870,20 @@ it("in the middle of a check a new one is begun only after the answer to what is
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Провести проверку заново?" })).toBeNull());
   expect(start).not.toHaveBeenCalled();
   fireEvent.click(within(list).getByRole("button", { name: "Начать заново…" }));
-  read.mockResolvedValue(middle(5));   // пока отвечали, сеанс изменился
+  read.mockResolvedValue(middle(5, 1));   // пока отвечали, в другом окне сняли ещё одно подключение
   const before = read.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
   expect(read.mock.calls.length).toBeGreaterThan(before);
+  start.mockRejectedValueOnce(new ApiError("stale", 409, { code: "stale", message: "Состояние уже изменилось" }));
   fireEvent.click(await screen.findByRole("button", { name: "Начать заново" }));
-  await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 5, { kind: "monthly" }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 3, { kind: "monthly" }));   // согласие было о трёх подключениях: решает сервер
+  expect(await screen.findByText("Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.")).toBeInTheDocument();
+  expect(start).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(within(list).getByRole("button", { name: "Начать заново…" })).toBeEnabled());
+  fireEvent.click(within(list).getByRole("button", { name: "Начать заново…" }));
+  expect(await screen.findByRole("dialog", { name: "Провести проверку заново?" })).toHaveTextContent(/Всё снятое — 4\sподключения из 6 —/);
+  fireEvent.click(screen.getByRole("button", { name: "Начать заново" }));
+  await waitFor(() => expect(start).toHaveBeenLastCalledWith("s1", 5, { kind: "monthly" }));
 });
 
 it("an unfinished monthly check stopped by another run is not left silently either; over a weekly one that goes on nothing is begun", async () => {
@@ -1208,7 +1216,7 @@ it("measures the same object again after a final verdict, with its chain", async
   render(<VnaBench canEdit />);
   await lamp("Не годен");
   const again = await screen.findByRole("button", { name: "Перемерить" });
-  expect(screen.getByLabelText(/Верхняя частота, ГГц/)).toBeEnabled();
+  expect(await screen.findByLabelText(/Верхняя частота, ГГц/)).toBeEnabled();   // приходит с планом, а он — позже вердикта
   fireEvent.click(again);
   // 0258, СТО ФРАК-002 п. 12.4.1: «Перемерить» сначала спрашивает причину — без неё кнопка неактивна, сервер не вызывается.
   const form = await screen.findByRole("form", { name: "Повторное измерение" });

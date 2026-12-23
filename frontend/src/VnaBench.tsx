@@ -2428,12 +2428,11 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const lastOf = (kind: VnaBenchCheck["kind"]) => [...session.checks].reverse().find((check) => check.kind === kind && !inBlock(check));
   const stepsDone = calibrationDone(session);
   const [ask, askWindow] = useConfirm();
-  // Пока отвечают на вопрос, состояние могло смениться: начинаем с последним.
-  const now = useRef(session);
-  now.current = session;
   const start = (kind: VnaBenchCheckKind, mode?: "reference") => void act(mode ? "check:curve" : `check:${kind}`,
-    () => vnaBenchApi.startCheck(now.current.id, now.current.version, { kind, ...(mode && { mode }) }));
-  /** Ежемесячную — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. */
+    () => vnaBenchApi.startCheck(session.id, session.version, { kind, ...(mode && { mode }) }));
+  /** Ежемесячную — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. Согласие — о той проверке, о которой
+   *  спросили: уходит версия сеанса, что была на экране при вопросе. Пока отвечали, её продолжили в другом окне — сервер откажет, и новый
+   *  вопрос назовёт уже новое. */
   const monthly = [...session.checks].reverse().find((check) => check.kind === "monthly") ?? null;
   const startMonthly = async () => {
     if (!canLeave(monthly) || await ask({ title: "Провести проверку заново?", action: "Начать заново", danger: true, text: leaveWords(monthly) })) start("monthly");
