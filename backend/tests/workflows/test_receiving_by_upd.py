@@ -467,3 +467,26 @@ def test_two_texts_of_one_supplier_are_accepted_together(stand):  # noqa: F811
     assert accepted.json()["upd_file"] == "" and accepted.json()["registry"] is None
     plain = client.post("/api/receiving/deliveries", json={"lines": [{"grn_category": "PPM", "id": str(uuid4()), "version": 1}]})
     assert plain.status_code == 404
+
+
+# --- a quantity the reader doubts (qty × price is not the sum) -----------------------------------------------------
+
+
+def test_a_doubtful_quantity_comes_beside_never_as_the_documents_own():
+    from app.workflows.receiving_by_upd import proposal_view, rows_from
+
+    rows = rows_from([
+        {"article": "XH-2P", "name": "Разъём XH-2P", "quantity": "20", "unit": "шт", "check": "проверьте количество по документу"},
+        {"article": "PH-3", "name": "Разъём PH-3", "quantity": "6", "unit": "шт"},
+        {"article": "KK-7", "name": "Клемма KK-7", "quantity": "", "unit": "шт", "check": "проверьте количество по документу"},
+    ])
+    lines = waiting(line(1), line(2, article="PH-3", name="Разъём PH 3 конт."), line(3, article="KK-7", name="Клемма KK"))
+    view = proposal_view(propose(HEADER, rows, lines, BOOK), lambda item: {"id": item.legacy_id})
+
+    found = {item["line"]["id"]: item for item in view["lines"]}
+    marked, normal, unread = found["SM-01"], found["SM-02"], found["SM-03"]
+    assert (marked["ticked"], marked["document_quantity"], marked["read_quantity"], marked["check"]) == (True, "", "20", True)
+    assert "кол-во × цена ≠ сумма" in marked["warnings"]
+    assert (normal["document_quantity"], normal["read_quantity"], normal["check"]) == ("6", "", False)
+    assert (unread["ticked"], unread["document_quantity"], unread["read_quantity"], unread["check"]) == (False, "", "", True)
+    assert [row["check"] for row in view["rows"]] == [True, False, True]
