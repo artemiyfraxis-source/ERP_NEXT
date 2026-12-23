@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { ApiError } from "./api";
@@ -6,9 +6,10 @@ import { PageWindow } from "./PageWindow";
 import { REMEASURE_PRESETS, RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 
 // 0258, СТО ФРАК-002 п. 12.4.1: одна форма причины для пульта ВАЦ и панели ВАЦ ОТК.
-function Form({ initial = "", submit = vi.fn(), cancel = vi.fn() }: { initial?: string; submit?: () => void; cancel?: () => void }) {
+function Form({ initial = "", submit = vi.fn(), cancel = vi.fn(), once }: { initial?: string; submit?: () => void; cancel?: () => void; once?: boolean }) {
   const [reason, setReason] = useState(initial);
-  return <RemeasureReasonForm reason={reason} onReason={setReason} onSubmit={submit} onCancel={cancel} />;
+  return <RemeasureReasonForm reason={reason} onReason={setReason} onSubmit={submit} onCancel={cancel}
+    words={once ? { title: "Повтор меры", label: "Причина повтора", submit: "Повторить меру", presets: [], once } : undefined} />;
 }
 
 it("fills the reason from a large preset chip, focuses the field and submits only a non-blank reason", () => {
@@ -50,6 +51,57 @@ it("a scan is no answer where the thing is done once: Enter in the field sends n
   expect(fireEvent.keyDown(screen.getByRole("button", { name: "Повторить меру" }), { key: "Enter" })).toBe(true);
   rerender(<RemeasureReasonForm reason="Затяжка" onReason={vi.fn()} onSubmit={vi.fn()} onCancel={vi.fn()} />);
   expect(allowed()).toBe(true);
+});
+
+/** Клавиши подряд через `gap` мс туда, где фокус; непечатаемое — в `[…]`. Буква попадает в поле, Tab уводит на следующую кнопку, Enter и
+ *  пробел на кнопке её нажимают — если клавишу никто не отменил, как в браузере. */
+let clock = 10_000;
+function keys(text: string[], gap: number, last = gap) {
+  text.forEach((key, index) => {
+    clock += index === text.length - 1 ? last : gap;
+    const at = document.activeElement as HTMLElement, event = createEvent.keyDown(at, { key });
+    Object.defineProperty(event, "timeStamp", { value: clock });
+    if (!fireEvent(at, event)) return;
+    if (key.length === 1 && at instanceof HTMLInputElement) fireEvent.change(at, { target: { value: at.value + key } });
+    else if ((key === "Enter" || key === " ") && at instanceof HTMLButtonElement && !at.disabled) fireEvent.click(at);
+    else if (key === "Enter" && at instanceof HTMLInputElement) fireEvent.submit(at.form!);
+    else if (key === "Tab") [...document.querySelectorAll<HTMLButtonElement>(".vna-remeasure-row button")].find((button) => !button.disabled)?.focus();
+  });
+}
+const CODE = [..."FRX.831K.KB2.3"], SCANNED = "Скан не принят: причину выбирают или пишут словами.";
+
+it.each([["Enter", ["Enter"]], ["Tab и Enter", ["Tab", "Enter"]], ["пробел и Enter", [" ", "Enter"]], ["ничего", []]])("a scanned label is no reason, whatever it ends with (%s): nothing is typed, nothing is sent", (_name, tail) => {
+  for (const [once, initial] of [[true, ""], [true, "Загрязнение соединителей"], [false, ""], [false, "Загрязнение соединителей"]] as const) {
+    const submit = vi.fn();
+    const view = render(<Form initial={initial} submit={submit} once={once} />);
+    const field = screen.getByRole("textbox");
+    keys([...CODE, ...tail], 8);
+    expect(field).toHaveValue(initial);
+    expect(field).toHaveFocus();
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(SCANNED);
+    keys([...CODE].flatMap((key) => /[A-Z]/.test(key) ? ["Shift", key] : [key]).concat("Enter"), 30, 400);   // радиосканер: Shift перед буквой — тоже клавиша, Enter отстал
+    expect(submit).not.toHaveBeenCalled();
+    clock += 2000;
+    keys([..." руками"], 110);   // и дальше пишет человек
+    expect(field).toHaveValue(`${initial} руками`);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+  }
+});
+
+it("a person types as before: slowly, two keys at once, and in a hurry on a page that was busy", () => {
+  const submit = vi.fn();
+  render(<Form submit={submit} />);
+  const field = screen.getByRole("textbox");
+  clock += 2000;
+  keys([..."гря"], 45);   // три клавиши подряд — ещё не скан
+  clock += 120;
+  keys([..."зь"], 90);
+  expect(field).toHaveValue("грязь");
+  expect(screen.queryByRole("alert")).toBeNull();
+  keys(["Enter"], 90);   // «Измерить заново»: Enter отвечает, как прежде
+  expect(submit).toHaveBeenCalledTimes(1);
 });
 
 it("cancels with Escape and with a normal «Отмена» button", () => {

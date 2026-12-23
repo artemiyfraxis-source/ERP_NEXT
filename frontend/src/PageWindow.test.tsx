@@ -411,6 +411,38 @@ describe("PageWindow confirm: скан — не ответ на вопрос", (
   });
 });
 
+describe("PageWindow scanRefusal: рабочее окно, где клавиши нажимают только рукой", () => {
+  const SAID = "Скан не принят: закройте это окно и отсканируйте ещё раз.";
+  const work = (close: () => void) => <PageWindow label="Проверки ВАЦ" size="table" close={close} scanRefusal={SAID}>
+    <button type="button">Измерить</button><input aria-label="Причина" /></PageWindow>;
+  const key = () => screen.getByRole("button", { name: "Измерить" });
+
+  it("скан с фокусом на клавише её не нажимает, окно говорит своими словами; щелчок их снимает, следующий скан — снова", () => {
+    const close = vi.fn();
+    render(work(close));
+    expect(fireEvent.keyDown(key(), { key: "Enter" })).toBe(true);  // человек
+    for (const tail of [["Enter"], [" ", "Enter"], ["Tab", "Enter"]]) {
+      expect(scan(key, "PPM.26.000009", 8, 8, tail)).toBe(false);
+      expect(screen.getByRole("alert")).toHaveTextContent(SAID);
+      fireEvent.pointerDown(key());
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    expect(fireEvent.keyDown(key(), { key: "Enter" })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("поле окна печатает как всегда, Esc закрывает; без `scanRefusal` окно сканы не трогает", () => {
+    const close = vi.fn();
+    const view = render(work(close));
+    expect(scan(() => screen.getByLabelText("Причина"), "грязь", 90)).toBe(true);
+    fireEvent.keyDown(key(), { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+    view.unmount();
+    render(<PageWindow label="Обычное" size="table" close={vi.fn()}><button type="button">Измерить</button></PageWindow>);
+    expect(scan(key, "PPM.26.000009", 8)).toBe(true);
+  });
+});
+
 describe("PageWindow dirty: «Закрыть без сохранения?»", () => {
   const form = (close: () => void, dirty?: boolean) => <PageWindow label="Поставка" close={close} dirty={dirty} dismissable>
     <button type="button" className="td-x" aria-label="Закрыть окно" onClick={close}>×</button>

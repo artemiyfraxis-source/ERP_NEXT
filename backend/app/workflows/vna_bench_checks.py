@@ -8,7 +8,8 @@ of them all (`journal_note`) — pure, over the accepted bench items of one chec
 checks themselves: a run of the session (`vna_bench_api`), a connection a press, a verdict in the journal (form В.1).
 
 A check may be begun again — under a new calibration, in another session — but never without a trace: its row names every
-series that was out of tolerance since the row before it (`_left_out`).
+series that was out of tolerance since the row before it (`_left_out`), and the audit of the VNA — each repeat and each check
+left unfinished for a new one (`_journal_choice`).
 
 The weekly check (14.1, 14.3) compares the appointed control adapter with its reference curve in force. The curve itself is a
 run of the same adapter — three connections: the second repeats the first, their mean is the curve, the third is compared with
@@ -22,7 +23,7 @@ from datetime import datetime
 import re
 from types import SimpleNamespace
 from typing import Literal
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter
 from pydantic import Field
@@ -35,7 +36,7 @@ from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_bench_protocol import screen_hash
 from app.modules.production.vna_check_infrastructure import VnaCheckRepository, VnaCheckRow
-from app.modules.production.vna_checks import (control_standard, ControlStandard, flex, journal_number,
+from app.modules.production.vna_checks import (against, control_standard, ControlStandard, flex, FLEX_S21_LIMIT_DB, journal_number,
                                                kit_standard as judge_kit_standard, KitTolerance, LOAD_LIMIT, load_vswr, mean_curve)
 from app.modules.production.vna_control_infrastructure import (VnaControlRepository, VnaControlStandardRow,
                                                                VnaReferenceCurveRow)
@@ -49,6 +50,7 @@ from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.clock import as_utc, shop_moment
+from app.shared.events import AuditEvent
 from .instrument_label_kinds import GENDERS, MEASURES
 from .vna_bench_api import (_act, _add, _capture_entries, _card, _check_grid, _command_for, _commands, _file_data, _gates,
                             _journal, _one, _open_series, _planes, _Press, _profile, _refusal, _rf_of, _run_screen, _run_steps,
@@ -321,17 +323,22 @@ def _kit_series(uow, row, run, rows, commands) -> list[Series]:
     return series_of(kit, rows, _repeat_asked(row, run, rows).get("places") or ())
 
 
+def _repeats(row, run) -> list[dict]:
+    """Every repeat asked for in this check, in order: at most one under each calibration, none is ever overwritten."""
+    return (row.snapshot.get("kit_repeats") or {}).get(run["run_id"]) or []
+
+
 def _repeat_asked(row, run, rows) -> dict:
-    """The repeat the operator asked for in this check. It belongs to the calibration of its series: replaced before all its
-    connections are made, it takes the repeat with it."""
-    asked = (row.snapshot.get("kit_repeats") or {}).get(run["run_id"])
-    if asked is None:
-        return {}
+    """The repeat in force. It belongs to the calibration of its series: replaced before all its connections are made, the
+    calibration takes the repeat with it."""
     current = str(row.calibration_check_id)
     under = _calibration_of(rows) if rows else current
+    asked = next((one for one in _repeats(row, run) if one["check_id"] == under), None)
+    if asked is None:
+        return {}
     made = sum(bool(it.result.get("again")) for it in rows)
     whole = made == bench.REPEATS * len(asked["places"])
-    return asked if asked["check_id"] == under and (whole or under == current) else {}
+    return asked if whole or under == current else {}
 
 
 def _phases(uow, row, run, rows, commands) -> list[dict]:
@@ -364,7 +371,8 @@ def _ends(item) -> bool:
 
 
 def _check_view(uow, row, run, all_runs, items, commands):
-    rows = _series_rows(row, [it for it in items if str(it.run_id) == run["run_id"]])
+    made = [it for it in items if str(it.run_id) == run["run_id"]]
+    rows = _series_rows(row, made)
     busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
                and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
     monthly, weekly = run["kind"] == "kit_standards", run["kind"] == "control_standard"
@@ -412,7 +420,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
     return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
                 result_text=text, refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
-                **(_repeat_view(row, run, rows, series) if monthly
+                **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly
                    else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved) if weekly else {}))
 
 
@@ -449,13 +457,20 @@ def _last_monthly(row) -> str | None:
     return next((run["run_id"] for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
 
 
-def _repeat_view(row, run, rows, series: list[Series]) -> dict:
-    """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why."""
+def _repeat_view(row, run, made, rows, series: list[Series]) -> dict:
+    """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why; `dropped` — the repeats a new
+    calibration has ended: their connections stay in the base (`made` — all of this check), out of the count, not out of sight."""
     out, again, asked = out_of_tolerance(series), [one for one in series if one.again], _repeat_asked(row, run, rows)
     may = (out and row.state == "ready" and _last_monthly(row) == run["run_id"] and _under_current(row, rows)
            and not repeat_problem(series, out[0].measure.key))
-    return dict(can_repeat=piece_view(out) if may else None,
-                repeated=dict(piece_view(again), **{key: asked[key] for key in ("reason", "by", "at")}) if again else None)
+    places = {one.measure.key: one for one in series}
+
+    def said(one, where) -> dict:
+        return dict(piece_view(where), **{key: one[key] for key in ("reason", "by", "at")})
+    dropped = [dict(said(one, [places[key] for key in one["places"]]),
+                    made=sum(bool(it.result.get("again")) and _calibration_of([it]) == one["check_id"] for it in made))
+               for one in _repeats(row, run) if one is not asked and places.keys() >= {*one["places"]}]
+    return dict(can_repeat=piece_view(out) if may else None, repeated=said(asked, again) if again else None, dropped=dropped)
 
 
 def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
@@ -482,6 +497,29 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
             found.append(f"{said}, {moment(rows[-1].created_at)}, "
                          + (f"до калибровки от {moment(row.calibrated_at)}" if replaced else "в незаконченной проверке"))
     return found
+
+
+def _left_unfinished(uow, repository, row) -> dict | None:
+    """What a new monthly check leaves behind in the last one of the session: the connections no row of the journal speaks of
+    and what was out of tolerance among them; None — nothing. They stay in the base, but nobody goes on from them
+    (`_last_monthly`)."""
+    run = next((run for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
+    if run is None:
+        return None
+    rows = repository.items(row.id, run["run_id"])
+    written = next((n for n in range(len(rows), 0, -1) if rows[n - 1].result.get("check_id")), 0)
+    series: dict[UUID, list] = {}
+    for made in rows[written:]:
+        series.setdefault(made.group_id, []).append(made)
+    if not series:
+        return None
+    return dict(check_id=run["run_id"], made=len(rows) - written, out=[said for one in series.values() if (said := out_text(one))])
+
+
+def _journal_choice(uow, principal, row, now, event_type: str, **details) -> None:
+    """What was decided about a check besides measuring it: in the audit of the VNA, by the one who has pressed."""
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.instrument_id, event_type=event_type, actor=principal.actor,
+                             occurred_at=now, details={"session_id": str(row.id), **details}))
 
 
 def _calibration_of(rows) -> str | None:
@@ -613,6 +651,8 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
                              selection=payload.selection)
             steps = bench.item_steps(profile, bench_screen(_screen(uow, "engineer")), None, meta)
             steps.append(bench.step("read_kit", dict(label=payload.label), item=meta))
+            if left := _left_unfinished(uow, repository, row):
+                _journal_choice(uow, principal, row, now, "production.vna_check_abandoned", **left)
         repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action, disconnects=True)
 
@@ -713,10 +753,14 @@ def repeat_measure(session_id: UUID, check_id: str, payload: RepeatInput, princi
         series = _kit_series(uow, row, run, rows, _commands(uow, row))
         if problem := repeat_problem(series, payload.measure):
             raise Refusal("repeat_refused", problem)
-        asked = dict(places=[one.measure.key for one in out_of_tolerance(series)], reason=reason, by=principal.actor.name,
+        out = out_of_tolerance(series)
+        asked = dict(places=[one.measure.key for one in out], reason=reason, by=principal.actor.name,
                      at=as_utc(now).isoformat(), check_id=str(row.calibration_check_id))
         repository.append(row, [], now, snapshot={**row.snapshot, "kit_repeats": {
-            **(row.snapshot.get("kit_repeats") or {}), check_id: asked}}, error="")
+            **(row.snapshot.get("kit_repeats") or {}), check_id: [*_repeats(row, run), asked]}}, error="")
+        # Now, not with the row of the journal: a repeat that is never finished has been decided on all the same.
+        _journal_choice(uow, principal, row, now, "production.vna_check_repeat_asked", check_id=check_id,
+                        piece=piece_view(out)["label"], reason=reason)
     return _act(factory, session_id, principal, now, action, disconnects=True)   # what is on the port comes off for the piece
 
 
@@ -732,7 +776,7 @@ def _flex(uow, repository, row, command, artifact, item, data, now):
         value = load_vswr(data, 1 if target == "port1" else 2)
         _add(repository, row, command, artifact.id, item, "pass" if value <= LOAD_LIMIT else "fail",
                             dict(vswr=journal_number(value), limit=LOAD_LIMIT, temperatures=temperatures,
-                                 result_text=f"КСВН {number_text(value, 4)} ≤ 1,06"), now)
+                                 result_text=f"КСВН {number_text(value, 4)} {against(value, LOAD_LIMIT)} 1,06"), now)
         return {}
     if target == "thru":
         loss = summary(data).loss_db
@@ -746,7 +790,8 @@ def _flex(uow, repository, row, command, artifact, item, data, now):
     record_row = _journal(uow, repository, row, command, "flex", dict(
         s21_dev_db=bend.s21_dev_db, vswr_dev=bend.vswr_dev, load_p1_vswr=done["port1"].result["vswr"],
         load_p2_vswr=done["port2"].result["vswr"]), temperatures, now)
-    text = f"S21 {number_text(record_row.s21_dev_db, 3)} дБ ≤ 0,05; КСВН ±{number_text(record_row.vswr_dev, 4)}"
+    text = (f"S21 {number_text(record_row.s21_dev_db, 3)} дБ {against(bend.s21_dev_db, FLEX_S21_LIMIT_DB)} 0,05; "
+            f"КСВН ±{number_text(record_row.vswr_dev, 4)}")
     _add(repository, row, command, artifact.id, item, "pass" if record_row.passed else "fail",
                         dict(s21_dev_db=record_row.s21_dev_db, vswr_dev=record_row.vswr_dev, check_id=str(record_row.id), check_passed=record_row.passed,
                              temperatures=temperatures, result_text=text), now)
@@ -828,7 +873,7 @@ def compared_text(kind: str, deviation: float, limit: float, ratio: float) -> st
     symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
     if ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
         return f"{symbol} {number_text(deviation, 3)}{unit}"
-    return f"{symbol} {number_text(deviation, 3)} {'≤' if deviation <= limit + 1e-12 else '>'} {number_text(limit, 3)}{unit}"
+    return f"{symbol} {number_text(deviation, 3)} {against(deviation, limit)} {number_text(limit, 3)}{unit}"
 
 
 def _kit_text(kind: str, check) -> str:

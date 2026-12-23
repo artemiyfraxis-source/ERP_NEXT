@@ -164,18 +164,24 @@ def same_grid(first: TwoPort, second: TwoPort, what: str) -> None:
             raise ProductionValidationError(f"{what}: частоты не совпадают с профилем замера.")
 
 
+def against(value: float, limit: float) -> str:
+    """The sign between a number and its limit in words: an exceedance is never written as if it were within."""
+    return "≤" if value <= limit + 1e-12 else ">"
+
+
 @dataclass(frozen=True)
 class Confidence:
     passed: bool
     tx_dev_db: float
     rx_dev_db: float | None   # None when no stored reflection reached −15 dB
+    rx_passed: bool = True    # its limit depends on the frequency: the largest deviation alone does not tell
 
 
 def confidence(data: TwoPort, memory: TwoPort) -> Confidence:
     """11.4: the ACM in its attenuator state, «Данные/Память» in dB. Transmission within ±0,1 дБ; reflection from −15 dB
     up within ±0,4 дБ to 10 GHz and ±0,5 дБ above."""
     same_grid(data, memory, "Доверительный тест")
-    tx, rx, passed = 0.0, None, True
+    tx, rx, rx_passed = 0.0, None, True
     for index, hz in enumerate(data.frequencies):
         for name in ("S21", "S12"):
             tx = max(tx, _finite_or(abs(db(data.trace(name)[index]) - db(memory.trace(name)[index])), math.inf))
@@ -186,10 +192,8 @@ def confidence(data: TwoPort, memory: TwoPort) -> Confidence:
             deviation = _finite_or(abs(db(data.trace(name)[index]) - reference), math.inf)
             rx = deviation if rx is None else max(rx, deviation)
             if deviation > reflection_u_db(hz):
-                passed = False
-    if tx > CONFIDENCE_TX_LIMIT_DB:
-        passed = False
-    return Confidence(passed, tx, rx)
+                rx_passed = False
+    return Confidence(rx_passed and tx <= CONFIDENCE_TX_LIMIT_DB, tx, rx, rx_passed)
 
 
 def confidence_from_receipt(receipt: dict) -> Confidence:

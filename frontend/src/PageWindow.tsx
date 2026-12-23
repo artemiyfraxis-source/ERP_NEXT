@@ -98,9 +98,16 @@ function inLayerOver(target: Element, overlay: HTMLElement): boolean {
  *  действие, и коробка пропадала молча. Набранное подряд и следом Enter, Tab или пробел — скан: кнопку не нажимает, страницы
  *  под вопросом не достигает, вопрос стоит. Возвращает, был ли такой скан. Enter, пробел, Tab и Esc сами по себе работают
  *  как всегда; поле внутри вопроса (причина, количество) печатает как всегда, поле под вопросом скан не получает. Слушает
- *  только верхнее окно: сканы окна поверх вопроса сюда не относятся. */
-function useScanGuard(active: boolean, overlay: { current: HTMLElement | null }): boolean {
+ *  только верхнее окно: сканы окна поверх вопроса сюда не относятся. `lasting` — окно рабочее, ответом не закроется: слова об
+ *  отказе снимает следующий щелчок. */
+function useScanGuard(active: boolean, overlay: { current: HTMLElement | null }, lasting = false): boolean {
   const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (!refused || !lasting) return;
+    const onPress = () => setRefused(false);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, [refused, lasting]);
   useEffect(() => {
     if (!active) return;
     let typed = 0; let last = 0; let refusedAt = 0;
@@ -138,13 +145,16 @@ function useScanGuard(active: boolean, overlay: { current: HTMLElement | null })
  *  так же с атрибутом `data-window-close`. Щелчок по ним окно перехватывает, согласие вызывает `close`. Своего вопроса у
  *  экрана тогда быть не должно. Без `dirty` окно закрывается сразу. Уход мимо окна — «Назад» браузера, закрытие вкладки,
  *  размонтирование экраном — `dirty` не ловит: это `useUnsavedGuard` (EditSection.tsx).
- *  Вопрос (`size="confirm"`, в том числе `useConfirm`) сканом не отвечается — см. `useScanGuard`. */
-export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, dirty = false, initialFocus, children }: {
+ *  Вопрос (`size="confirm"`, в том числе `useConfirm`) сканом не отвечается — см. `useScanGuard`.
+ *  `scanRefusal` — то же для рабочего окна, где клавиши нажимают только рукой («Проверки ВАЦ»: Enter скана снял бы подключение,
+ *  которого никто не делал): скан ничего не нажимает, окно отвечает этими словами. */
+export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, dirty = false, initialFocus, scanRefusal, children }: {
   label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean; dirty?: boolean;
   /** Селектор поля, на которое встаёт фокус при открытии — только с мышью и клавиатурой (`pointer: fine`): на планшете
    *  фокус в поле открыл бы экранную клавиатуру поверх окна (кнопке это не грозит — на неё и на планшете). Нет такого
    *  поля — фокус на самом окне, как без селектора. */
   initialFocus?: string;
+  scanRefusal?: string;
   children: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -221,7 +231,7 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     (scanTabbable(win, null, event.shiftKey) ?? win).focus();
   };
   const kind = size ?? sizeOfWidth(width);
-  const scanRefused = useScanGuard(kind === "confirm", overlay);
+  const scanRefused = useScanGuard(kind === "confirm" || Boolean(scanRefusal), overlay, Boolean(scanRefusal));
   const [asking, setAsking] = useState(false);
   const leave = () => { if (dirty) setAsking(true); else close(); };
   const closeRef = useRef(leave);
@@ -254,7 +264,7 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
       event.stopPropagation(); leave();
     }}>
     <div ref={box} tabIndex={-1} className="page-window" role="dialog" aria-modal="true" aria-label={label} data-size={kind}>
-      {scanRefused && <p className="warning-inline scan-refused" role="alert">Скан не принят — ответьте на вопрос и отсканируйте ещё раз.</p>}
+      {scanRefused && <p className="warning-inline scan-refused" role="alert">{scanRefusal || "Скан не принят — ответьте на вопрос и отсканируйте ещё раз."}</p>}
       <EnclosingWindow.Provider value={stack}>{children}
         {asking && <PageWindow label="Закрыть без сохранения?" size="confirm" close={() => setAsking(false)} initialFocus="[data-stay]"><div className="panel confirm-panel">
           <h2>Закрыть без сохранения?</h2>

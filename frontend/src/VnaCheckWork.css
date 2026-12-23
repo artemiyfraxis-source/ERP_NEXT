@@ -65,6 +65,7 @@
   .vna-bench .vna-check-deviations { table-layout: auto; }
   .page-window .vna-bench .vna-check-deviations :is(.num, td:last-child) { width: auto; white-space: normal; }
   .vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 0; }
+  .vna-bench .vna-check-pieces td:has(> .replaced) { white-space: normal; }
   .vna-bench .vna-check-now button.vna-big { max-width: none; }
   /* Две проверки — карточками: подпись колонки перед значением, пустое не показывается. */
   .vna-checks-window .vna-bench-check-list :is(tbody, tr) { display: grid; gap: 4px; }

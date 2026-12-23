@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { latinKeys } from "./FulfillmentPick";
 
 /* Сканер штрихкода «в клавиатуру» на экране стенда ВАЦ: работает везде на странице, без выбора поля.
@@ -45,6 +45,33 @@ function covered(root: HTMLElement | null): boolean {
   const top = windows[windows.length - 1];
   if (top && !(root && top.contains(root))) return true;
   return document.querySelector("[role=dialog]:not(.page-window), [role=menu], [role=listbox]") !== null;
+}
+
+/** Enter радиосканера отстаёт от кода: в пределах этой паузы (мс) он ещё конец скана (как у вопроса в `PageWindow`). */
+export const SCAN_END_MS = 1000;
+
+/** Поле, которое заполняют словами (причина повтора): скан — не ответ. Код узнаётся по темпу, тем же правилом, что скан этикетки; в поле
+ *  возвращается то, что было до него, а Enter, Tab и пробел в его конце ничего не нажимают и фокус не уводят. `fromScanner` ставят первым в
+ *  onKeyDown поля или его формы: true — клавиша сканера, больше с ней ничего не делают. `refused` — скан был, с тех пор руками ничего не
+ *  ввели (`answered` — ввели не клавишами: выбрали готовое). Время берём у самой клавиши: занятая страница отдаёт набранное пачкой. */
+export function useHandTyped(value: string, onValue: (text: string) => void) {
+  const burst = useRef({ keys: 0, last: Number.NEGATIVE_INFINITY, before: "", scan: false });
+  const [refused, setRefused] = useState(false);
+  const fromScanner = (event: ReactKeyboardEvent): boolean => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return false;
+    const now = burst.current, pause = event.timeStamp - now.last, ends = event.key === "Enter" || event.key === "Tab" || event.key === " ";
+    if (MODIFIERS.has(event.key)) { if (pause <= SCAN_MAX_GAP_MS) now.last = event.timeStamp; return false; }   // Shift перед буквой — в том же темпе
+    if (now.scan && ends && pause <= SCAN_END_MS) { event.preventDefault(); return true; }
+    if (pause > SCAN_MAX_GAP_MS) burst.current = { keys: 0, last: now.last, before: value, scan: false };
+    burst.current.last = event.timeStamp;
+    if (event.key.length !== 1) return false;
+    burst.current.keys += 1;
+    if (burst.current.keys < SCAN_MIN_LENGTH) { setRefused(false); return false; }
+    if (!burst.current.scan) { burst.current.scan = true; setRefused(true); onValue(burst.current.before); }
+    event.preventDefault();
+    return true;
+  };
+  return { fromScanner, refused, answered: () => setRefused(false) };
 }
 
 export interface VnaScanOptions {

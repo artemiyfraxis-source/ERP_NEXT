@@ -363,6 +363,7 @@ export interface VnaWeeklyValues { vswr_dev: number | null; vswr_limit: number |
 
 /** Мера ежемесячной проверки и места, где она вне допуска: «СН розетка, 6650F27-LF, порты 1 и 2». */
 export interface VnaBenchRepeat { measure: string; places: string[]; label: string }
+export type VnaBenchRepeated = VnaBenchRepeat & { reason: string; by: string; at: string };
 
 export interface VnaBenchCheck {
   id: string;
@@ -376,7 +377,11 @@ export interface VnaBenchCheck {
   finished_at: string | null;
   /** Какую меру сейчас можно измерить ещё раз (СТО изм. 3, 14.8.2) и какую уже повторяют: кто решил и почему. */
   can_repeat?: VnaBenchRepeat | null;
-  repeated?: (VnaBenchRepeat & { reason: string; by: string; at: string }) | null;
+  repeated?: VnaBenchRepeated | null;
+  /** Строка этой проверки уже в журнале — она не пройдена и открыта повтором: повтор не закончат — такой и останется. */
+  journaled?: boolean;
+  /** Повторы, которые сняла новая калибровка: `made` — сколько подключений в них сделали, в счёт они не идут. */
+  dropped?: (VnaBenchRepeated & { made: number })[];
   /** Еженедельная: `compare` — сравнение контрольного перехода с его кривой, `reference` — съёмка новой кривой; прежний сервер поля не
    *  присылает. `approved` — снятая кривая утверждена (false — ждёт; null — ждать нечего: не снята, сравнение или переход уже сменили),
    *  `limits_note` — оговорка о пределах. */

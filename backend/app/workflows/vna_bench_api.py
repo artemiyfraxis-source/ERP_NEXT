@@ -77,8 +77,8 @@ from app.modules.production.traceability import (InstrumentFile, InstrumentFileK
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
 from app.modules.production.vna_check_infrastructure import BENCH_SOURCE, VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
 from app.modules.production.vna_characterization import is_characterization_file
-from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT, confidence_from_receipt, expected_verdict,
-                                               journal_number, load_vswr)
+from app.modules.production.vna_checks import (against, CALIBRATION_ONLY_NOTE, CONFIDENCE_TX_LIMIT_DB, LOAD_LIMIT,
+                                               confidence_from_receipt, expected_verdict, journal_number, load_vswr)
 from app.modules.production.vna_deembed import DEEMBED_FILE, cross_check, deembed_hash, erp_reference, network_file, port_networks
 from app.modules.production.vna_dsp import (TwoPort, VnaDataError, on_frequencies, read_touchstone, resample, same_frequency,
                                             select_band, summary, vswr, write_touchstone)
@@ -657,13 +657,14 @@ def _steps_view(uow, row, commands, items):
         if key == "confidence" and command is not None and command.status == "done":
             check = confidence_from_receipt(command.result)
             status = "passed" if check.passed else "failed"
-            text = (f"передача {number_text(check.tx_dev_db, 3)} дБ ≤ 0,1"
-                    + (f"; отражение {number_text(check.rx_dev_db, 3)} дБ ≤ 0,4/0,5" if check.rx_dev_db is not None else ""))
+            text = (f"передача {number_text(check.tx_dev_db, 3)} дБ {against(check.tx_dev_db, CONFIDENCE_TX_LIMIT_DB)} 0,1"
+                    + (f"; отражение {number_text(check.rx_dev_db, 3)} дБ {'≤' if check.rx_passed else '>'} 0,4/0,5"
+                       if check.rx_dev_db is not None else ""))
         if key.startswith("load") and command is not None and command.status == "done":
             found = next((it for it in items if it.command_id == command.id), None)
             if found is not None and found.verdict is not None:
                 status = "passed" if found.verdict == "pass" else "failed"
-                text = f"КСВН {number_text(found.result['vswr'], 4)} ≤ 1,06"
+                text = f"КСВН {number_text(found.result['vswr'], 4)} {against(found.result['vswr'], LOAD_LIMIT)} 1,06"
         view.append(_step_view(row, key, status, text, command))
     return view
 

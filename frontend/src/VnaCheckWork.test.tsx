@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { MonthlyCheck, connectHint, shareText } from "./VnaCheckWork";
+import { MonthlyCheck, canLeave, connectHint, leaveWords, shareText } from "./VnaCheckWork";
 import { vnaBenchApi, type VnaBenchCheck, type VnaBenchCheckPhase, type VnaBenchDue, type VnaBenchSession, type VnaBenchState } from "./vnaBenchApi";
 import { checkPieces, piecesOut, workingCheck } from "./vnaBenchWorkflow";
 
@@ -155,9 +155,93 @@ it("a check opened again by the repeat goes on from it, whatever else was measur
   expect(next).toHaveBeenCalledWith("s1", "c1", 7);
 });
 
-it("two pieces out before the end: the check cannot pass any more", () => {
-  show(check({ phases: phases({ open_p1: BAD, short_p1: BAD }) }));
-  expect(screen.getByText(/Повторить можно только одну меру — эта проверка уже не пройдёт\./)).toHaveTextContent("Вне допуска: ХХ розетка, 6650F27-KF, порт 1; КЗ розетка, 6650F27-DF, порт 1.");
+it("the key «Измерить» lets go of the focus and does not repeat while it is held: the next connection needs a new press", () => {
+  const next = vi.spyOn(vnaBenchApi, "checkNext").mockResolvedValue({} as VnaBenchState);
+  show(check());
+  const key = screen.getByRole("button", { name: "Измерить" });
+  key.focus();
+  expect(fireEvent.keyDown(key, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(key, { key: "Enter", repeat: true })).toBe(false);
+  fireEvent.click(key);
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(key).not.toHaveFocus();
+});
+
+it("a check that cannot pass any more says why and may be left for a new one", () => {
+  const { startAnew } = show(check({ phases: phases({ open_p1: BAD, short_p1: BAD }) }));
+  const now = screen.getByRole("region", { name: "Что подключить" });
+  expect(now).toHaveTextContent("Вне допуска: ХХ розетка, 6650F27-KF, порт 1; КЗ розетка, 6650F27-DF, порт 1. Повторить можно только одну меру — эта проверка уже не пройдёт.");
+  expect(within(now).getAllByRole("button").map((button) => `${button.textContent} ${button.className}`)).toEqual(["Измерить primary vna-big", "Провести проверку заново secondary vna-big"]);
+  fireEvent.click(within(now).getByRole("button", { name: "Провести проверку заново" }));
+  expect(startAnew).toHaveBeenCalledTimes(1);
+  cleanup();
+  // Повтор был один: вышла ли та же мера ещё раз или другая — второго не дадут. Хватает одного подключения.
+  const spent = { repeated: { ...repeatOf("open_p1", "ХХ розетка, 6650F27-KF, порт 1"), reason: "грязь", by: "ОТК", at: "" } };
+  for (const one of [phases({ open_p1: BAD }, { open_p1: BAD }), phases({ open_p1: BAD, short_p1: [1.2, null, null] }, { open_p1: GOOD })]) {
+    show(check({ ...spent, phases: one }));
+    expect(screen.getByRole("region", { name: "Что подключить" })).toHaveTextContent("Повтор за проверку один, и он уже был — эта проверка уже не пройдёт.");
+    cleanup();
+  }
+  show(check({ ...spent, phases: phases({ open_p1: BAD }, { open_p1: GOOD }) }));   // повтор решил: проверка идёт
+  expect(screen.queryByText(/не пройдёт/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Провести проверку заново" })).toBeNull();
+});
+
+it("a repeat now does not cover the same piece at the other port: said before the only repeat is spent", () => {
+  const now = () => screen.getByRole("region", { name: "Что подключить" });
+  const short = { can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порт 1") };
+  show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD }), ...short }));
+  expect(now()).toHaveTextContent("один раз за проверку. Эту же меру ещё ставят на порт 2: если выйдет за допуск и там, поможет только повтор в конце.");
+  cleanup();
+  show(check({ phases: phases({ open_p1: GOOD, short_p1: BAD, load_p1: GOOD, open_p2: GOOD, short_p2: GOOD }), ...short }));   // на порту 2 уже в допуске
+  expect(now()).not.toHaveTextContent("Эту же меру");
+  cleanup();
+  const socket = phases({ short_p1: BAD }).map((phase) => phase.key === "short_p2" ? { ...phase, piece: "КЗ вилка", mark: "6650F27-DM" } : phase);   // порт 2 — розетка: там другая мера
+  show(check({ phases: socket, ...short }));
+  expect(now()).not.toHaveTextContent("Эту же меру");
+  cleanup();
+  show(check({ phases: phases({ short_p1: BAD, short_p2: BAD }), can_repeat: repeatOf("short_p1", "КЗ розетка, 6650F27-DF, порты 1 и 2", ["short_p1", "short_p2"]) }));   // повтор — сразу на обоих
+  expect(now()).not.toHaveTextContent("Эту же меру");
+});
+
+it("the first series of a repeated piece is replaced, not out: only what decides is red", () => {
+  show(check({ phases: phases(every({ short_p1: BAD, thru: [0.2, 0.3, null] }), { short_p1: GOOD }) }));
+  const first = row(/^КЗ розетка 6650F27-DF, порт 1$/);
+  expect(cells(/^КЗ розетка 6650F27-DF, порт 1$/).at(-1)).toBe("заменена повтором");
+  expect(first.querySelector(".tone-danger")).toBeNull();
+  expect(cells(/^КЗ розетка — повтор 6650F27-DF, порт 1$/).at(-1)).toBe("в допуске");
+});
+
+it("a new calibration ends the repeat of a failed check, and starts any other check from its first piece: said before it is done", () => {
+  const expired = { calibration: { ...calibration, valid: false } };
+  const again = phases(every({ thru: BAD }), { thru: [0.4, null, null] }), repeated = { ...repeatOf("thru", "Перемычка"), reason: "грязь", by: "ОТК", at: "" };
+  show(check({ journaled: true, phases: again, repeated }), { ...expired, due: stops });
+  expect(screen.getByText("Калибровка недействительна. Закройте это окно и откалибруйте АКМ. Повтор на этом закончится: проверка останется непройденной, и её проводят заново.")).toBeInTheDocument();
+  cleanup();
+  show(check({ journaled: false, phases: phases({ open_p1: BAD }, { open_p1: [0.4, null, null] }), repeated }), expired);
+  expect(screen.getByText(/откалибруйте АКМ — проверка начнётся с первой меры\.$/)).toBeInTheDocument();
+});
+
+it("a repeat that a new calibration has ended stays on the screen as one that does not count", () => {
+  const dropped = [{ ...repeatOf("open_p1", "ХХ розетка, 6650F27-KF, порт 1"), reason: "не затянул ключом", by: "ОТК", at: "2026-12-23T10:05:00+01:00", made: 1 }];
+  show(check({ dropped }));
+  expect(screen.getByRole("region", { name: "Что подключить" })).toHaveTextContent("Повтор не в счёт — калибровку сменили: ХХ розетка, 6650F27-KF, порт 1, снято 1 из 3. Причина была: не затянул ключом.");
+  cleanup();
+  show(failed({ phases: phases(every({ thru: BAD })), dropped }), { due: stops });
+  expect(screen.getByRole("region", { name: "Итог проверки" })).toHaveTextContent("Повтор не в счёт");
+});
+
+it("what is lost with an unfinished check: nothing in one just begun or over, the connections made, the repeat of a failed one", () => {
+  expect([null, check(), failed({ phases: phases(every({ thru: BAD })) }), check({ kind: "weekly", phases: phases({ open_p1: GOOD }) })].map(canLeave)).toEqual([false, false, false, false]);
+  const some = check({ phases: phases({ open_p1: BAD, short_p1: [1.2, null, null] }) });
+  expect(canLeave(some)).toBe(true);
+  expect(leaveWords(some).replaceAll("\u00a0", " ")).toBe("Всё снятое — 4 подключения из 21 — в новую проверку не войдёт. Вне допуска: ХХ розетка, 6650F27-KF, порт 1; КЗ розетка, 6650F27-DF, порт 1; "
+    + "это назовёт журнал новой проверки. Калибровка останется.");
+  expect(leaveWords(check({ phases: phases({ open_p1: GOOD }) }))).not.toContain("Вне допуска");
+  const opened = (repeat: Series) => check({ journaled: true, phases: phases(every({ thru: BAD }), { thru: repeat }) });
+  expect(canLeave(opened([null, null, null]))).toBe(true);   // повторить решили, подключить не успели — и отсюда есть выход
+  expect(leaveWords(opened([null, null, null]))).toBe("Повтор меры останется незаконченным. Прежняя проверка — в журнале, она не пройдена. Калибровка останется.");
+  expect(leaveWords(opened([0.4, 0.5, null])).replaceAll("\u00a0", " ")).toContain("незаконченным — 2 подключения не в счёт.");
 });
 
 it("a closed key says why: a sweep, the reading of the kit, no calibration; a step the instrument did not do is pressed again", () => {

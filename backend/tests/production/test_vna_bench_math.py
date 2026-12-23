@@ -17,7 +17,7 @@ from app.modules.production import instrument_norms
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_bench_protocol import ApplyScreenArgs, screen_hash
-from app.modules.production.vna_checks import (KitStandard, KitTolerance, confidence,
+from app.modules.production.vna_checks import (KitStandard, KitTolerance, against, confidence,
                                                confidence_from_receipt, control_standard, flex, journal_number,
                                                kit_response, kit_standard, load_vswr, mean_curve, table_tx_u,
                                                table_vswr_u)
@@ -312,12 +312,17 @@ def test_confidence_pester_cases():
     memory = check_data(0.5, 0.5)
     assert confidence(check_data(0.5, 0.5 * factor(0.09)), memory).passed
     far = confidence(check_data(0.5, 0.5 * factor(0.11)), memory)
-    assert not far.passed and round(far.tx_dev_db, 2) == 0.11
+    assert not far.passed and round(far.tx_dev_db, 2) == 0.11 and far.rx_passed
     low = confidence(check_data(0.03, 0.5), check_data(0.01, 0.5))
     assert low.passed and low.rx_dev_db is None
-    assert not confidence(check_data(0.5 * factor(0.45), 0.5), memory).passed
+    over = confidence(check_data(0.5 * factor(0.45), 0.5), memory)   # above 0,4 дБ below 10 GHz; above 10 GHz the limit is 0,5
+    assert not over.passed and not over.rx_passed and over.tx_dev_db == 0
     with pytest.raises(ProductionValidationError, match="сетка"):
         confidence(check_data(points=4), check_data())
+
+
+def test_the_sign_between_a_number_and_its_limit():
+    assert [against(value, 1.06) for value in (1.0, 1.06, 1.06 + 1e-14, 1.0601, float("inf"))] == ["≤", "≤", "≤", ">", ">"]
 
 
 def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():

@@ -853,6 +853,100 @@ it("a failed monthly check is opened from the notice, and a refused repeat is sa
   expect(within(dialog).getByRole("textbox", { name: "Причина повтора" })).toHaveValue("Загрязнение соединителей");
 });
 
+it("in the middle of a check a new one is begun only after the answer to what is lost, with the version the session has then", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const middle = (version: number) => state({ session: session({ version, steps: allPassed, checks: [monthlyCheck({ version, phases: [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")),
+    ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1" }))], ...canRepeat })] }) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(middle(3));
+  const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(middle(9));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Продолжить проверку ВАЦ" }));
+  const list = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })).getByRole("table", { name: "Проверки ВАЦ" });
+  expect(within(list).getAllByRole("button").map((button) => [button.textContent, button.hasAttribute("disabled")])).toEqual([["Начать", true], ["Начать заново…", false]]);
+  fireEvent.click(within(list).getByRole("button", { name: "Начать заново…" }));
+  const question = await screen.findByRole("dialog", { name: "Провести проверку заново?" });
+  expect(question).toHaveTextContent(/Всё снятое — 3\sподключения из 6 — в новую проверку не войдёт\. Вне допуска: КЗ розетка, 6650F27-DF, порт 1/);
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Провести проверку заново?" })).toBeNull());
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(within(list).getByRole("button", { name: "Начать заново…" }));
+  read.mockResolvedValue(middle(5));   // пока отвечали, сеанс изменился
+  const before = read.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
+  expect(read.mock.calls.length).toBeGreaterThan(before);
+  fireEvent.click(await screen.findByRole("button", { name: "Начать заново" }));
+  await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 5, { kind: "monthly" }));
+});
+
+it("an unfinished monthly check stopped by another run is not left silently either; over a weekly one that goes on nothing is begun", async () => {
+  const phases = [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")), ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1" }))];
+  const weekly = (status: "passed" | "pending") => ({ id: "w1", version: 3, kind: "weekly" as const, status, result_text: null, refusal: null, started_at: "2026-12-23T10:30:00+01:00",
+    finished_at: status === "passed" ? "2026-12-23T10:31:00+01:00" : null, phases: [{ key: "si009", label: "Контрольная мера СИ.009", status, connection_no: null, connections_total: null, result_text: null }] });
+  const stopped = monthlyCheck({ status: "refused", refusal: { code: "stopped", message: "Прервано" }, phases, ...canRepeat });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("passed")] }) }));
+  const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(state());
+  const first = render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Начать заново…" }));
+  expect(await screen.findByRole("dialog", { name: "Провести проверку заново?" })).toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+  first.unmount();
+  // На экране — непройденная еженедельная; ежемесячная, которую она заслонила, без вопроса тоже не пропадает.
+  const failed = { ...weekly("passed"), mode: "compare" as const, number: "ВО.004", approved: null, limits_note: "", status: "failed" as const };
+  read.mockResolvedValue(state({ due: [{ kind: "weekly", due_at: null, last_at: "2026-12-23T10:31:00+01:00", status: "failed" }], session: session({ steps: allPassed, checks: [stopped, failed] }) }));
+  const second = render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  expect(await screen.findByRole("group", { name: "Еженедельная проверка" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Начать заново…" }));
+  expect(await screen.findByRole("dialog", { name: "Провести проверку заново?" })).toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+  second.unmount();
+  read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("pending")] }) }));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const list = await screen.findByRole("table", { name: "Проверки ВАЦ" });
+  expect(within(list).queryByRole("button", { name: "Начать заново…" })).toBeNull();
+  within(list).getAllByRole("button", { name: "Начать" }).forEach((button) => expect(button).toBeDisabled());
+});
+
+it("a label scanned over the checks presses nothing: no connection is taken that nobody has made", async () => {
+  const pending = state({ session: session({ steps: allPassed, checks: [monthlyCheck({ phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })] }) });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(pending);
+  const next = vi.spyOn(vnaBenchApi, "checkNext").mockResolvedValue(pending);
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Продолжить проверку ВАЦ" }));
+  const dialog = await screen.findByRole("dialog", { name: "Проверки ВАЦ" }), key = () => within(dialog).getByRole("button", { name: "Измерить" });
+  key().focus();
+  fireEvent.click(key());
+  await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(key()).toBeEnabled());   // развёртка кончилась: клавиша та же и снова живая
+  expect(key()).not.toHaveFocus();
+  for (const focused of [key(), within(dialog).getByRole("button", { name: "Закрыть" })]) {
+    focused.focus();
+    for (const letter of "FRX.831K.KB2.3") fireEvent.keyDown(focused, { key: letter });
+    expect(fireEvent.keyDown(focused, { key: "Enter" })).toBe(false);   // Enter сканера не нажал ни «Измерить», ни «Закрыть»
+    expect(within(dialog).getByText("Скан не принят: закройте окно проверок и отсканируйте ещё раз.")).toBeInTheDocument();
+    fireEvent.pointerDown(focused);
+  }
+  expect(next).toHaveBeenCalledTimes(1);
+});
+
+it("two windows: the second repeat answers an old screen — said in the window, the state is read again, the reason stays", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [monthlyCheck({ ...canRepeat, status: "failed", finished_at: "2026-12-23T10:20:00+01:00" })] }) }));
+  const repeat = vi.spyOn(vnaBenchApi, "repeatMeasure").mockRejectedValue(new ApiError("stale", 409, { code: "stale", message: "Состояние уже изменилось" }));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const dialog = await screen.findByRole("dialog", { name: "Проверки ВАЦ" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Повторить меру…" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Затяжка" }));
+  const before = read.mock.calls.length;
+  fireEvent.click(within(dialog).getByRole("button", { name: "Повторить меру" }));
+  expect(await within(dialog).findByText("Состояние уже изменилось (другая вкладка или контролёр) — экран обновлён, повторите действие.")).toBeInTheDocument();
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before));
+  expect(repeat).toHaveBeenCalledTimes(1);   // само ничего не повторяет: решает человек, увидев новое
+  expect(within(dialog).getByRole("textbox", { name: "Причина повтора" })).toHaveValue("Момент затяжки не соответствует");
+});
+
 it("an answer without the pieces (a server before 23.12.2026) still says in the list why its monthly check stopped", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [monthlyCheck({ status: "refused", refusal: { code: "stopped", message: "Прервано — начат следующий объект" },
     phases: [{ key: "load_p1", label: "Нагрузка (LOAD), порт 1", status: "pending", connection_no: 1, connections_total: 3, result_text: null }] })] }) }));

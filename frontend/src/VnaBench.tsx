@@ -22,7 +22,7 @@ import { REGISTRY_HREF, buildStandChain, calibrationLeft, deriveStandStatus, asS
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
-import { MonthlyCheck, WeeklyCheck } from "./VnaCheckWork";
+import { canLeave, leaveWords, MonthlyCheck, WeeklyCheck } from "./VnaCheckWork";
 import { TYPED_TEXT, Typed, useByHand, useTyped } from "./vnaTyped";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, isCurveRun, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, saidLinks, sideMark, openCheck, sameObject, withLinks, workingCheck, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
@@ -793,7 +793,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal, onC
     </div></>} />
     {askWindow}
     {stopping && session && <StopWindow session={session} calibration={state.calibration} busy={Boolean(busy)} onConfirm={stopSession} close={() => setStopping(false)} />}
-    {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table">
+    {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table" scanRefusal="Скан не принят: закройте окно проверок и отсканируйте ещё раз.">
       <div className="panel vna-window vna-bench vna-checks-window">
         <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
@@ -2404,6 +2404,8 @@ function useVnaControl(state: VnaBenchState, waits: boolean): VnaBenchControl | 
 interface CheckRow {
   key: string; title: string; what: string; due: { text: string; tone: string }; dueLabel: string; last?: VnaBenchCheck;
   action: string; start: () => void; problem?: string;
+  /** Можно и пока проверка идёт: начать её заново. */
+  open?: boolean;
 }
 
 function ChecksPanel({ state, session, canEdit, busy, act }: {
@@ -2419,12 +2421,21 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const lastOf = (kind: VnaBenchCheckKind, curveRun = false) => [...session.checks].reverse()
     .find((check) => check.kind === kind && isCurveRun(check) === curveRun && !inBlock(check));
   const stepsDone = calibrationDone(session);
-  const canStart = stepsDone && state.calibration.valid && !goesOn;
+  const [ask, askWindow] = useConfirm();
+  // Пока отвечают на вопрос, состояние могло смениться: начинаем с последним.
+  const now = useRef(session);
+  now.current = session;
   const start = (kind: VnaBenchCheckKind, mode?: "reference") => void act(mode ? "check:curve" : `check:${kind}`,
-    () => vnaBenchApi.startCheck(session.id, session.version, { kind, ...(mode && { mode }) }));
+    () => vnaBenchApi.startCheck(now.current.id, now.current.version, { kind, ...(mode && { mode }) }));
+  /** Ежемесячную — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. */
+  const monthly = [...session.checks].reverse().find((check) => check.kind === "monthly") ?? null;
+  const startMonthly = async () => {
+    if (!canLeave(monthly) || await ask({ title: "Провести проверку заново?", action: "Начать заново", danger: true, text: leaveWords(monthly) })) start("monthly");
+  };
+  const anew = canLeave(monthly) && monthly.status !== "running" && (!goesOn || monthly === working);
   const shared = { session, calibration: state.calibration, canEdit, busy, act };
   const rows: CheckRow[] = CHECKS.map(({ kind, title, what }) => ({ key: kind, title, what, due: dueText(dueOf(kind)), dueLabel: "Срок", last: lastOf(kind),
-    action: "Начать", start: () => start(kind), ...(kind === "weekly" && control && {
+    action: "Начать", start: () => start(kind), ...(kind === "monthly" && { start: () => void startMonthly(), ...(anew && { action: "Начать заново…", open: true }) }), ...(kind === "weekly" && control && {
       title: adapter ? `${title} ${adapter.number}` : title, what: `${what}${control.limits_note && ` ${control.limits_note}.`}`, problem: control.compare_problem }) }));
   if (control && adapter) rows.push({ key: "curve", title: `Эталонная кривая — переход ${adapter.number}`, action: "Снять кривую",
     what: "Три подключения; с ней сравнивает еженедельная проверка. Действует после утверждения в карточке ВАЦ.", dueLabel: "Действует",
@@ -2432,14 +2443,15 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
       : { text: "ещё не снята", tone: "tone-warn" },
     last: lastOf("weekly", true), start: () => start("weekly", "reference"), problem: control.reference_problem });
   return <div className="vna-bench-checks">
-    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => start("monthly")} {...shared} />
+    {askWindow}
+    {working && (byPiece ? <MonthlyCheck key={working.id} check={working} due={dueOf("monthly")} startAnew={() => void startMonthly()} {...shared} />
       : working.mode ? <WeeklyCheck key={working.id} check={working} due={dueOf("weekly")} control={control} vna={state.device.instrument_number}
         start={(mode) => start("weekly", mode)} {...shared} />
         : goesOn && <ActiveCheck check={working} session={session} canEdit={canEdit} busy={busy} act={act} />)}
     {!stepsDone && <p className="tone-warn">Сначала выполните калибровку АКМ.</p>}
     <table className="vna-bench-check-list" aria-label="Проверки ВАЦ">
       <thead><tr><th scope="col">Проверка</th><th scope="col">Что и критерий</th><th scope="col">Срок</th><th scope="col">В этом сеансе</th><th scope="col" aria-label="Действие" /></tr></thead>
-      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: begin, problem }) => <tr key={key}>
+      <tbody>{rows.map(({ key, title, what, due, dueLabel, last, action, start: begin, problem, open }) => <tr key={key}>
         <td><strong>{title}</strong></td>
         <td className="wrap">{what}{canEdit && !goesOn && problem && <span className="tone-warn vna-check-problem">{problem}.</span>}</td>
         <td className={due.tone} data-label={dueLabel}>{due.text}</td>
@@ -2447,7 +2459,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
           {/* «Годен» — о приборе; снятая кривая ещё ждёт решения, о ней говорят слова. */}
           {!(isCurveRun(last) && last.finished_at) && <><Chip status={last.status} />{" "}</>}{last.result_text && <span className="num">{last.result_text}</span>}
           {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
-        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !canStart || Boolean(problem)} onClick={begin}>{action}</button>}</td>
+        <td>{canEdit && <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid || goesOn && !open || Boolean(problem)} onClick={begin}>{action}</button>}</td>
       </tr>)}</tbody>
     </table>
   </div>;
@@ -2464,7 +2476,7 @@ function ActiveCheck({ check, session, canEdit, busy, act }: {
     {current && <div className="vna-bench-prompt" role="status">
       <strong>{phaseHint(check.kind, current)}</strong>
       {canEdit && current.status === "pending" && <button type="button" className="primary small" disabled={busy || Boolean(session.command)}
-        onClick={() => void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version))}>Измерить</button>}
+        onClick={(event) => { event.currentTarget.blur(); void act("check-next", () => vnaBenchApi.checkNext(session.id, check.id, check.version)); }}>Измерить</button>}
     </div>}
     {check.phases.length === 0 && <p className="muted-text">Агент читает описания мер из S2VNA…</p>}
     {check.phases.length > 0 && <table className="vna-bench-phases" aria-label="Ход проверки">

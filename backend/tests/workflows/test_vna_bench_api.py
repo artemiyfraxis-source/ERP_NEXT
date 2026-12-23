@@ -1243,6 +1243,26 @@ def test_an_old_format_session_renders_and_may_finish_its_old_steps(env):
     assert_calibrated(env, state(env))
 
 
+def test_an_exceedance_of_an_old_check_is_never_written_as_within(env):
+    """23.12.2026: «передача 0,424 дБ ≤ 0,1» stood beside «не годен»."""
+    env["stub"].confidence_offset = 0.05
+    step = open_old_session(env)["session"]["steps"][1]
+    assert (step["status"], step["result_text"]) == ("failed", "передача 0,424 дБ > 0,1; отражение 0,424 дБ > 0,4/0,5")
+    env["stub"].confidence_offset = 0.0
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    start_old_flex(env)
+    check = state(env)["session"]["checks"][0]
+    for connected in (("kit", KIT[0]), ("load",)):   # an open in the place of the load of port 1
+        env["stub"].connected = connected
+        view = state(env)
+        post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+    wrong, right = state(env)["session"]["checks"][0]["phases"][:2]
+    assert (wrong["status"], right["status"]) == ("failed", "passed")
+    assert wrong["result_text"].endswith(" > 1,06") and right["result_text"].endswith(" ≤ 1,06")
+
+
 def test_an_old_session_waiting_for_load_calibrates_anew_on_click(env):
     view = open_old_session(env)
     assert view["session"]["steps"][2]["status"] == "pending"
