@@ -37,7 +37,7 @@ killed_update() {  # docker call (a pattern) at which update.sh dies
   : > "$home/docker.log"
 }
 recover() {  # [--accept | --restore]
-  : > "$home/docker.log"; rm -f "$home/status/update-status.json"
+  : > "$home/docker.log"; [ -n "${keep_banner:-}" ] || rm -f "$home/status/update-status.json"
   local script=$home/app/deploy/recover.sh   # -c: it moves its own folder, see above
   PATH="$stubs:$PATH" bash -c "$(cat "$script")" "$script" "$@" > "$home/recover.log" 2>&1; rc=$?
 }
@@ -188,6 +188,9 @@ case_name="the database does not answer"
 setup nodb "$migration"; killed_update "stop api worker"; : > "$home/stub/db_rev"; recover
 check "exit 1" [ "$rc" = 1 ]
 check "the mark stays for the next run" [ "$(marker)" = switching ]
+sed -i 's/"finished_at": "[^"]*"/"finished_at": "2026-01-01T00:00:00Z"/' "$home/status/update-status.json"
+keep_banner=1 recover
+check "the timer finds the same again: the banner keeps its first moment" banner '"finished_at": "2026-01-01T00:00:00Z"'
 check "the code is not touched" rev_is app new5678
 
 case_name="killed after the migration, no snapshot to compare with"

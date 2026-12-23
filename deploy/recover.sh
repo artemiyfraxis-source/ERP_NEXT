@@ -29,7 +29,11 @@ check_sh=$(bash "$here/rehearse.sh" check-script)
 command=${1:-}
 case "$command" in '' | --accept | --restore) ;; *) echo "usage: recover.sh [--accept | --restore]" >&2; exit 64 ;; esac
 
-tell() { [ -n "${ERP_RECOVER_QUIET:-}" ] || write_status "$@"; }   # kind reason what-next
+tell() {  # kind reason what-next — the timer finds the same thing every 2 minutes: its first moment stays, or the button
+          # would take each repeat for the end of its own request
+  [ -z "${ERP_RECOVER_QUIET:-}" ] || return 0
+  grep -qsF "\"reason\": $(json_str "$2")" "$public_status" || write_status "$@"
+}
 lost() {
   tell start "САЙТ НЕ ПОДНЯТ: $1" "журнал на сервере: journalctl -u erp-update-request -u erp-auto-update"
   echo "САЙТ НЕ ПОДНЯТ: $1" >&2
@@ -55,6 +59,12 @@ answers() {  # tries → 0 when the site answers on the revision the database is
     sleep "${ERP_HEALTH_PAUSE:-5}"
   done
   return 1
+}
+take_lock() {  # before the production changes: a dump or a restore in progress goes first (restore.sh stops the API itself)
+  if command -v flock >/dev/null 2>&1 && [ -d "$ERP_HOME/backups" ]; then
+    exec 7>>"$ERP_HOME/backups/.lock"
+    flock -w "${ERP_RECOVER_LOCK_WAIT:-900}" 7 || lost "идёт восстановление базы или копия"
+  fi
 }
 image() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
 raise() {  # what-went-before
@@ -110,18 +120,14 @@ if [ "$state" = hold ] && [ -z "$command" ]; then
   hold "база обновлена до версии $rev, сверка данных не зелёная"
 fi
 if [ "$state" = started ] && [ -z "$command" ]; then
-  answers "$tries" || raise "завершающие шаги обновления до $rev прерваны"
+  answers "$tries" || { take_lock; raise "завершающие шаги обновления до $rev прерваны"; }
   echo "== $(date -Is) завершающие шаги обновления до $rev были прерваны — повторяю"
   new_is_up
   exit 0
 fi
 if [ -z "$state" ] && answers "${ERP_RECOVER_TRIES:-12}"; then exit 0; fi
 
-# From here the production changes: a dump or a restore in progress goes first.
-if command -v flock >/dev/null 2>&1 && [ -d "$ERP_HOME/backups" ]; then
-  exec 7>>"$ERP_HOME/backups/.lock"
-  flock -w "${ERP_RECOVER_LOCK_WAIT:-900}" 7 || lost "идёт восстановление базы или копия"
-fi
+take_lock
 
 if [ "$command" = --accept ]; then
   echo "== $(date -Is) владелец принял данные: поднимаю $rev"
