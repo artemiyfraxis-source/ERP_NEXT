@@ -1,12 +1,33 @@
 import { useEffect, useState } from "react";
-import { ApiError, failureText, warehouseApi, type AgentInstallCommand, type AgentPc } from "./api";
+import { ApiError, failureText, warehouseApi, type AgentInstallCommand, type AgentKeyState, type AgentPc } from "./api";
 import { PageWindow } from "./PageWindow";
 import { useInstallsAgents } from "./rights";
+import { formatServerDateTime } from "./serverTime";
 
 /* Команда установки агента ПК — одна на все экраны, где она показана: «Установка сканера», «Снять с ВАЦ», «Настройка
    печати». Команда выпускается на один названный ПК и действует минуты; кому что можно, решает сервер. Список ПК с
    агентом и отметку «Стенд ВАЦ» видит администратор: переустановку на известном ПК выпускает только он. Не `<form>`:
    блок открывается и внутри форм экранов. */
+const DEAD_KEY: Record<Exclude<AgentKeyState, "active">, string> = {
+  expired: "истёк", revoked: "отозван", issuer_closed: "выпустивший сотрудник отключён", none: "нет ключа",
+};
+/** За сколько дней до конца срока ключ ПК выделяется. */
+export const KEY_WARN_DAYS = 14;
+const days = (count: number) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? "день" : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? "дня" : "дней"}`;
+
+/** Ключ ПК одной строкой: мёртвый — почему, живой — что с ним делать. */
+function keyText(pc: AgentPc): { text: string; tone: string } {
+  if (pc.key_state !== "active") return { text: DEAD_KEY[pc.key_state], tone: "tone-danger" };
+  return pc.old_key ? { text: "старый ключ — переустановите", tone: "tone-warn" } : { text: "действует", tone: "" };
+}
+
+function termText(pc: AgentPc): { text: string; tone: string } {
+  const until = formatServerDateTime(pc.expires_at).split(" ")[0];
+  if (pc.key_state !== "active" || pc.days_left === null) return { text: pc.key_state === "expired" ? until : "", tone: "" };
+  if (pc.days_left <= KEY_WARN_DAYS) return { text: pc.days_left < 1 ? "истекает сегодня" : `истекает через ${days(pc.days_left)}`, tone: "tone-warn" };
+  return { text: `до ${until}`, tone: "" };
+}
+
 export function AgentInstall() {
   const administrator = useInstallsAgents();
   const [name, setName] = useState("");
@@ -16,12 +37,13 @@ export function AgentInstall() {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [pcs, setPcs] = useState<AgentPc[]>([]);
+  const [benchReady, setBenchReady] = useState(false);
 
   useEffect(() => {
     if (!administrator) return;
     let live = true;
-    // Прежний сервер списка ПК не присылает: окно просто без него.
-    warehouseApi.scanAgents().then((answer) => { if (live) setPcs(answer.pcs ?? []); }, () => undefined);
+    // Прежний сервер списка ПК не знает: окно просто без него.
+    warehouseApi.agentPcs().then((answer) => { if (live) { setPcs(answer.pcs ?? []); setBenchReady(Boolean(answer.bench_ready)); } }, () => undefined);
     return () => { live = false; };
   }, [administrator]);
 
@@ -60,7 +82,7 @@ export function AgentInstall() {
         {busy ? "Готовим команду…" : issued ? "Выпустить ещё раз" : "Выпустить команду"}</button>
     </div>
     <p className="muted">Имя — в Windows на том ПК: Параметры → Система → О системе → «Имя устройства».</p>
-    {administrator && <label className="agent-install-bench">
+    {administrator && benchReady && <label className="agent-install-bench">
       <input type="checkbox" checked={bench} disabled={busy} onChange={(event) => change({ bench: event.target.checked })} />
       Стенд ВАЦ: этот ПК управляет анализатором</label>}
     {error && <p className="error-banner" role="alert">{error}</p>}
@@ -69,15 +91,21 @@ export function AgentInstall() {
       <code className="scan-agent-cmd" data-testid="scan-agent-command">{issued.command}</code>
       <p className="scan-agent-actions"><button type="button" className="primary" onClick={() => void copy()}>{copied ? "Скопировано" : "Копировать"}</button></p>
     </>}
-    {administrator && pcs.length > 0 && <div className="table-wrap"><table className="grid compact" aria-label="ПК с агентом">
-      <thead><tr><th>ПК с агентом</th><th>Связь</th><th>Версия</th><th className="grow">Ключ</th><th /></tr></thead>
-      <tbody>{pcs.map((pc, index) => <tr key={`${pc.pc}/${index}`}>
-        <td><b>{pc.pc}</b></td>
-        <td>{pc.live ? "на связи" : "нет связи"}</td>
-        <td className="num">{pc.version}</td>
-        <td className="grow">{pc.old_key ? <span className="tone-warn">старый ключ — переустановите</span> : "действует"}</td>
-        <td><button type="button" className="secondary small" aria-label={`Переустановить на ${pc.pc}`} disabled={busy} onClick={() => change({ name: pc.pc })}>Переустановить</button></td>
-      </tr>)}</tbody>
+    {administrator && pcs.length > 0 && <div className="table-wrap"><table className="grid compact agent-pcs" aria-label="ПК с агентом">
+      <thead><tr><th>ПК с агентом</th><th>Связь</th><th>Версия</th><th>Ключ</th><th>Срок ключа</th><th className="grow" /></tr></thead>
+      <tbody>{pcs.map((pc, index) => {
+        const key = keyText(pc), term = termText(pc);
+        return <tr key={`${pc.pc}/${index}`}>
+          <td><b>{pc.pc}</b></td>
+          <td>{pc.live ? "на связи" : pc.key_state === "active" ? "не на связи" : `не на связи: ${pc.key_state === "none" ? "нет ключа" : `ключ ${pc.key_state === "revoked" ? "отозван" : pc.key_state === "expired" ? "истёк" : "не принимается"}`}`}</td>
+          <td className="num">{pc.version}</td>
+          <td><span className={key.tone || undefined}>{key.text}</span></td>
+          <td><span className={term.tone || undefined}>{term.text}</span></td>
+          <td className="grow">{pc.bench && !benchReady
+            ? <span className="muted">ПК стенда ВАЦ: переустановка — после включения права</span>
+            : <button type="button" className="secondary small" aria-label={`Переустановить на ${pc.pc}`} disabled={busy} onClick={() => change({ name: pc.pc, bench: pc.bench })}>Переустановить</button>}</td>
+        </tr>;
+      })}</tbody>
     </table></div>}
   </div>;
 }

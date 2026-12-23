@@ -314,7 +314,7 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
       </div>}
       <div className="form-actions">
         <button type="button" className="secondary" onClick={close}>{busy ? "Отменить снятие" : "Отмена"}</button>
-        <button type="button" className="primary" disabled={!instrument || disabled || busy || transferring || Boolean(agents && !agentId)} onClick={() => void begin()}>
+        <button type="button" className={guide ? "secondary" : "primary"} disabled={!instrument || disabled || busy || transferring || Boolean(agents && !agentId)} onClick={() => void begin()}>
           {guide ? "Проверить" : "Снять трассу"}
         </button>
       </div>

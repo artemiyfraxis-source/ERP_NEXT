@@ -13,7 +13,7 @@ from app.main import app
 from app.modules.identity import application as identity_application
 from app.modules.identity.domain import IdentityUser, hash_password
 from app.modules.identity.infrastructure import IdentityApiTokenRow, IdentityUserRow, provision_user
-from app.modules.warehouse.devices import VnaControlRow
+from app.modules.warehouse.devices import VnaBindingRow, VnaControlRow
 from app.modules.warehouse.scan_agents import INSTALL_TTL, ScanAgentInstallRow, pc_key
 from app.modules.warehouse.scan_jobs import VNA_CONTROL_SCOPE, AgentTokenRow
 from app.shared.clock import as_utc
@@ -61,7 +61,9 @@ def _beat(key, machine="m-1", pc="SKLAD-1"):
 
 
 def _pcs(admin) -> dict:
-    return {pc["pc"]: pc for pc in admin.get("/api/stock/scan/agents").json()["pcs"]}
+    response = admin.get(f"{BASE}/pcs")
+    assert response.status_code == 200, response.text
+    return {pc["pc"]: pc for pc in response.json()["pcs"]}
 
 
 @pytest.fixture()
@@ -227,13 +229,66 @@ def test_the_heartbeat_moves_the_term_at_most_once_a_day_and_silence_ends_the_ke
     assert _beat(key).status_code == 401
 
 
+def test_the_list_names_the_term_and_why_a_key_is_dead(tokens_api):  # noqa: F811
+    sessions, clock = tokens_api
+    admin = _login("admin")
+    chief = _person(sessions, "chief", "superadmin")
+    _beat(_install(admin, "m-1", "NEW-1"), "m-1", "NEW-1")
+    old = _issue(admin, scopes=("labels:print", "scan:upload"), days=10)
+    _beat(_bearer(old["token"]), "m-2", "OLD-2")
+    gone = _issue(admin, scopes=("labels:print", "scan:upload"), days=30)
+    _beat(_bearer(gone["token"]), "m-3", "GONE-3")
+    _beat(_install(chief, "m-4", "CHIEF-4"), "m-4", "CHIEF-4")
+    listed = _pcs(admin)
+    assert (listed["NEW-1"]["key_state"], listed["NEW-1"]["days_left"], listed["NEW-1"]["old_key"]) == ("active", 90, False)
+    assert (listed["OLD-2"]["key_state"], listed["OLD-2"]["days_left"], listed["OLD-2"]["old_key"]) == ("active", 10, True)
+    assert listed["OLD-2"]["expires_at"].startswith("2026-10-15")
+
+    admin.post(f"/api/auth/api-tokens/{gone['id']}/revoke", headers=_csrf(admin))
+    with sessions() as session:
+        session.query(IdentityUserRow).filter_by(login="chief").one().active = False
+        session.query(AgentTokenRow).filter_by(machine_id="m-1").delete()
+        session.commit()
+    clock.now += timedelta(days=11)
+    listed = _pcs(_login("admin"))
+    assert {name: pc["key_state"] for name, pc in listed.items()} == {
+        "NEW-1": "none", "OLD-2": "expired", "GONE-3": "revoked", "CHIEF-4": "issuer_closed"}
+    assert all(pc["days_left"] is None and not pc["live"] for pc in listed.values())
+
+
+@pytest.mark.parametrize("level", ["pm", "storekeeper"])
+def test_the_list_of_pcs_is_the_administrators(tokens_api, level):  # noqa: F811
+    sessions, _ = tokens_api
+    person = _person(sessions, "scanner", level)
+    assert person.get(f"{BASE}/pcs").status_code == 403
+    assert set(person.get("/api/stock/scan/agents").json()) == {"agents", "offline_devices"}
+
+
+def test_a_page_opened_by_name_over_http_gets_no_command(tokens_api):  # noqa: F811
+    """Behind the proxy the request itself reads «http»: how the page was opened is the browser's Origin."""
+    admin = _login("admin")
+
+    def ask(origin):
+        return admin.post(f"{BASE}/install-token", json={"pc_name": "SKLAD-1"}, headers={**_csrf(admin), "Origin": origin})
+
+    refused = ask("http://testserver")
+    assert refused.status_code == 409 and "https" in refused.json()["detail"]
+    assert ask("https://testserver").status_code == 200
+
+
 # --- the bench right ------------------------------------------------------------------------------------------------
+
+
+# The bench right is listed by identity in its own change. REMOVE this marker (set it to False) with that change: while it
+# is True the bench PC cannot be reinstalled, and the test below fails as soon as identity lists the right.
+BENCH_RIGHT_NOT_ENABLED_YET = True
 
 
 def test_identity_and_the_agent_name_the_bench_right_alike():
     """The scope is listed in `identity/application.py`; another spelling there would close the bench to every new key."""
     listed = [scope for scope in identity_application.API_TOKEN_SCOPES if "vna" in scope.lower()]
-    assert listed in ([], [VNA_CONTROL_SCOPE]), f"identity lists {listed}, the agent asks for {VNA_CONTROL_SCOPE!r}"
+    assert listed == ([] if BENCH_RIGHT_NOT_ENABLED_YET else [VNA_CONTROL_SCOPE]), (
+        f"identity lists {listed}, the agent asks for {VNA_CONTROL_SCOPE!r}; the right is here — drop the marker")
 
 
 def test_the_bench_command_is_the_superadministrators_and_waits_for_the_scope(tokens_api, monkeypatch):  # noqa: F811
@@ -243,7 +298,7 @@ def test_the_bench_command_is_the_superadministrators_and_waits_for_the_scope(to
     assert person.post(f"{BASE}/install-token", json=body, headers=_csrf(person)).status_code == 403
     monkeypatch.delitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, raising=False)
     early = admin.post(f"{BASE}/install-token", json=body, headers=_csrf(admin))
-    assert early.status_code == 409 and "прежний агент" in early.json()["detail"]
+    assert early.status_code == 409 and "Прежний агент" in early.json()["detail"]
     monkeypatch.setitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, "ВАЦ")
     _install(admin, "m-1", "OTK-1", vna_control=True)
     with sessions() as session:
@@ -257,7 +312,16 @@ def _waiting_command(env):  # noqa: F811
 
 def test_the_bench_pc_is_rekeyed_only_with_the_bench_right_and_works_on(env, bench_scope):  # noqa: F811
     admin, old, _clock, sessions, *_ = env
-    plain = _enroll(_secret(_command(admin, "PC-1")), "pc-1", "PC-1")
+    # S2VNA is closed: the last report offers no instrument at all — the PC is the bench all the same.
+    silent = TestClient(app).post(BEAT, json={"machine_id": "pc-1", "pc_name": "PC-1", "version": "2.16.0",
+                                              "vna_controls": {"version": 1, "devices": []}}, headers=old)
+    assert silent.status_code == 200
+    with sessions() as session:
+        assert session.query(VnaControlRow).filter_by(machine_id="pc-1").count() == 0
+    unmarked = admin.post(f"{BASE}/install-token", json={"pc_name": "pc-1"}, headers=_csrf(admin))
+    assert unmarked.status_code == 409 and "Стенд ВАЦ" in unmarked.json()["detail"]
+    # A command for another name does not get round it: the PC itself decides at the exchange.
+    plain = _enroll(_secret(_command(admin, "PC-9")), "pc-1", "PC-9")
     assert plain.status_code == 403 and "Стенд ВАЦ" in plain.json()["detail"]
     control_heartbeat(old)  # the previous key still drives the bench
 
@@ -296,3 +360,26 @@ def test_a_key_without_the_bench_right_gets_no_command_and_its_answer_is_refused
     control_heartbeat(agent)
     with sessions() as session:
         assert session.query(VnaControlRow).filter_by(machine_id="pc-1").count() == 0, "no session is routed here"
+
+
+def test_before_the_right_the_bench_pc_is_not_offered_a_reinstall(env, monkeypatch):  # noqa: F811
+    admin, old, *_ = env
+    monkeypatch.delitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, raising=False)
+    answer = admin.get(f"{BASE}/pcs").json()
+    assert answer["bench_ready"] is False
+    assert [pc["bench"] for pc in answer["pcs"] if pc["pc"] == "pc-1"] == [True]
+    for wish in ({}, {"vna_control": True}):
+        refused = admin.post(f"{BASE}/install-token", json={"pc_name": "PC-1", **wish}, headers=_csrf(admin))
+        assert refused.status_code == 409 and "после включения права" in refused.json()["detail"]
+    control_heartbeat(old)
+
+
+def test_the_bench_follows_the_transfer_of_the_instrument(env):  # noqa: F811
+    admin, _old, _clock, sessions, *_ = env
+    second = _bearer(_issue(admin, scopes=("labels:print", "scan:upload"))["token"])
+    assert _beat(second, "pc-2", "PC-2").status_code == 200
+    with sessions() as session:
+        session.query(VnaBindingRow).filter_by(machine_id="pc-1").update({"machine_id": "pc-2"})
+        session.commit()
+    listed = _pcs(admin)
+    assert (listed["pc-1"]["bench"], listed["PC-2"]["bench"]) == (False, True)

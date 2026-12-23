@@ -613,6 +613,12 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .agent-install p.muted { font-size: 13px; }
 .agent-install table { width: 100%; }
 .agent-install td:first-child { white-space: nowrap; }
+@media (max-width: 640px) { /* телефон: строка ПК — карточка, кнопка рядом с именем */
+  .agent-pcs thead { display: none; }
+  .agent-pcs tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 6px 0; }
+  .agent-pcs tbody td { padding: 2px 12px; border: 0; text-align: left; white-space: normal; }
+  .agent-pcs tbody td:last-child { grid-column: 2; grid-row: 1 / span 5; align-self: center; max-width: 150px; }
+}
 .agent-install-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .agent-install-fields label { flex: 1 1 240px; }
 .agent-install label.agent-install-bench { display: flex; flex-direction: row; align-items: center; gap: 8px; }

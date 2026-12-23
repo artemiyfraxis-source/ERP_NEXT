@@ -14,7 +14,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.modules.identity.infrastructure import IdentityApiTokenRow, IdentityUserRow
-from app.modules.warehouse.devices import VnaControlRow
+from app.modules.warehouse.devices import VnaBindingRow
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.scan_agents import (
     InstallRefused, ScanAgentInstallRow, ScanAgentRow, agent_list, issue_install, redeem_install,
@@ -44,7 +44,7 @@ def sessions():
         connection.execute(CreateSchema(schema))
     try:
         Base.metadata.create_all(engine, tables=[row.__table__ for row in (
-            IdentityUserRow, IdentityApiTokenRow, ScanAgentRow, ScanAgentInstallRow, AgentTokenRow, VnaControlRow)])
+            IdentityUserRow, IdentityApiTokenRow, ScanAgentRow, ScanAgentInstallRow, AgentTokenRow, VnaBindingRow)])
         yield sessionmaker(bind=engine, expire_on_commit=False)
     finally:
         engine.dispose()
@@ -102,7 +102,7 @@ def test_two_installs_of_one_new_pc_leave_the_first_key_and_refuse_the_second(se
         assert [(row.token_id, row.retired) for row in session.query(AgentTokenRow)] == [(winner, False)]
         assert session.get(ScanAgentInstallRow, winner) is not None
         session.add(ScanAgentRow(machine_id="m-1", pc_name="PC", legacy=False, first_seen=NOW, last_seen=NOW))
-    assert [pc["old_key"] for pc in agent_list(SqlAlchemyWarehouseUnitOfWork(sessions), now=NOW)] == [False]
+    assert [pc.old_key for pc in agent_list(SqlAlchemyWarehouseUnitOfWork(sessions), now=NOW)] == [False]
 
     later = NOW + timedelta(days=2)
     renew_agent_key(SqlAlchemyWarehouseUnitOfWork(sessions), winner, later)

@@ -69,6 +69,71 @@ function Get-ServerRefusal {
     return [string]$ErrorRecord.Exception.Message
 }
 
+# Файл агента с сервера, сверенный с хэшем из манифеста (запуск из памяти - одной командой).
+function Save-AgentFile {
+    param([string]$Base, [string]$Path)
+    $manifest = Invoke-RestMethod -Uri "$Base/api/stock/scan/agent/manifest" -TimeoutSec 30
+    Invoke-WebRequest -Uri ($Base + [string]$manifest.path) -OutFile $Path -UseBasicParsing -TimeoutSec 60
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne [string]$manifest.sha256) {
+        Remove-Item -LiteralPath $Path -Force
+        throw 'файл скачался с ошибкой (хэш не совпал)'
+    }
+}
+
+function Invoke-AgentEnroll {
+    param([string]$Base, [string]$Secret, [string]$MachineId)
+    $body = @{ install_token = $Secret.Trim(); machine_id = $MachineId; pc_name = [string]$env:COMPUTERNAME } | ConvertTo-Json -Compress
+    try {
+        $reply = Invoke-RestMethod -Method Post -Uri "$Base/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
+            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
+    } catch {
+        if ($_.Exception.Response) { throw "Сервер не принял команду установки: $(Get-ServerRefusal $_)" }
+        # Ответа нет: сервер мог успеть заменить ключ - повторять эту команду бесполезно.
+        throw "Сервер не ответил на обмен ключа ($($_.Exception.Message)). Если агент не выйдет на связь, выпустите в ERP новую команду."
+    }
+    if (-not $reply.token) { throw 'Сервер не прислал ключ агента. Выпустите в ERP новую команду.' }
+    return [string]$reply.token
+}
+
+# Отпечаток команды: по нему повтор той же команды узнаёт уже полученный ключ. Сам токен установки не хранится.
+function Get-CommandId {
+    param([string]$Secret)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Secret.Trim()))).Replace('-', '').ToLower()
+}
+
+# Ключ, полученный этой же командой раньше; '' - его нет или его не прочесть этому пользователю Windows.
+function Get-SavedKey {
+    param($Old, [string]$CommandId)
+    if (-not $Old -or -not $CommandId -or [string]$Old.installId -cne $CommandId -or -not $Old.tokenProtected) { return '' }
+    try { [void](ConvertTo-SecureString -String ([string]$Old.tokenProtected) -ErrorAction Stop) } catch { return '' }
+    return [string]$Old.tokenProtected
+}
+
+# Прежние настройки целиком (сканер по сети, МФУ, SumatraPDF, Arinst и всё, о чём установщик не знает) и поверх - свои.
+# Старый открытый token не переносится: ключ хранится только защищённым.
+function Merge-AgentConfig {
+    param($Old, [Collections.IDictionary]$Own)
+    $merged = [ordered]@{}
+    if ($Old) { foreach ($entry in $Old.PSObject.Properties) { if ($entry.Name -ne 'token') { $merged[$entry.Name] = $entry.Value } } }
+    foreach ($name in $Own.Keys) { $merged[$name] = $Own[$name] }
+    return $merged
+}
+
+# Запись целиком или никак: обрыв посередине не оставит ПК без настроек.
+function Save-AgentConfig {
+    param([string]$Path, [Collections.IDictionary]$Config)
+    $ready = $Path + '.new'
+    [IO.File]::WriteAllText($ready, (ConvertTo-Json -InputObject $Config -Depth 20), (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $ready -Destination $Path -Force
+}
+
+# Установка не дошла до конца: прежний агент снова работает, а не ждёт сторожа.
+function Resume-Agent {
+    if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) { return }
+    try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop; Write-Host 'Прежний агент запущен снова' } catch {}
+}
+
 function Get-AgentProcess {
     @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
         Where-Object { $_.CommandLine -like '*FraxisPrintAgent*agent.ps1*' })
@@ -214,20 +279,16 @@ function Get-MachineId {
     return ([string]$env:COMPUTERNAME).ToLower()
 }
 
-# ПК-клон с чужим MachineGuid: свой постоянный номер пишется один раз и сохраняется при переустановке.
-if ($NewMachineId) {
-    $idPath = Join-Path $Dir 'machine-id.txt'
-    if (-not (Test-Path -LiteralPath $idPath)) {
-        New-Item -ItemType Directory -Path $Dir -Force | Out-Null
-        [IO.File]::WriteAllText($idPath, ([guid]::NewGuid().ToString()), (New-Object Text.UTF8Encoding $false))
-    }
-    Write-Host "Номер ПК для ERP: $(Get-MachineId)"
-}
+# ПК-клон с чужим MachineGuid: свой постоянный номер выбирается один раз; пишется на диск только вместе с новым ключом.
+$idPath = Join-Path $Dir 'machine-id.txt'
+$ownId = if ($NewMachineId -and -not (Test-Path -LiteralPath $idPath)) { [guid]::NewGuid().ToString() } else { '' }
+$machineId = if ($ownId) { $ownId } else { Get-MachineId }
 
 # Preserve explicitly configured routes on reinstall, including UTF-8 queue names on zh-CN Windows.
-$previous = Join-Path $Dir 'config.json'
-if (Test-Path -LiteralPath $previous) {
-    $oldConfig = [IO.File]::ReadAllText($previous, [Text.Encoding]::UTF8) | ConvertFrom-Json
+$cfgPath = Join-Path $Dir 'config.json'
+$oldConfig = $null
+if (Test-Path -LiteralPath $cfgPath) {
+    $oldConfig = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     if (-not $PSBoundParameters.ContainsKey('Printer')) { $Printer = [string]$oldConfig.printer }
     if (-not $PSBoundParameters.ContainsKey('MarkingPrinter')) { $MarkingPrinter = [string]$oldConfig.markingPrinter }
 }
@@ -235,69 +296,67 @@ $targets = Resolve-AgentPrinters -PrinterName $Printer -MarkingPrinterName $Mark
 $Printer = $targets.printer
 $MarkingPrinter = $targets.markingPrinter
 
-# Одноразовый токен установки меняется на токен API агента (сервер гасит токен установки при первом обмене). Проверки
-# этого ПК - выше: их ошибка не тратит команду. Отказ сервера не трогает прежний агент - он ещё работает.
-if ($InstallToken) {
-    $body = @{ install_token = $InstallToken.Trim(); machine_id = (Get-MachineId); pc_name = [string]$env:COMPUTERNAME } | ConvertTo-Json -Compress
-    try {
-        $reply = Invoke-RestMethod -Method Post -Uri "$Server/api/stock/scan/agent/enroll" -ContentType 'application/json; charset=utf-8' `
-            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 30
-    } catch {
-        throw "Сервер не принял команду установки: $(Get-ServerRefusal $_)"
-    }
-    $Token = [string]$reply.token
-}
-
-# Переустановка: прежний агент (со старым токеном) останавливается до записи нового, иначе он продолжит работать.
-Assert-AgentVnaIdle
-if (Stop-Agent) { Write-Host 'Прежний агент остановлен' }
-Confirm-AgentStopped
-
-try {
-New-Item -ItemType Directory -Path $Dir -Force | Out-Null
-$agentTarget = Join-Path $Dir 'agent.ps1'
-if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'agent.ps1'))) {
-    Copy-Item (Join-Path $PSScriptRoot 'agent.ps1') $agentTarget -Force
-} else {
-    # Запуск из памяти (одна команда): файл агента берётся с сервера и сверяется с хэшем из манифеста.
-    $manifest = Invoke-RestMethod -Uri "$Server/api/stock/scan/agent/manifest" -TimeoutSec 30
-    Invoke-WebRequest -Uri ($Server + [string]$manifest.path) -OutFile $agentTarget -UseBasicParsing -TimeoutSec 60
-    $actual = (Get-FileHash -Path $agentTarget -Algorithm SHA256).Hash.ToLower()
-    if ($actual -ne ([string]$manifest.sha256).ToLower()) {
-        Remove-Item $agentTarget -Force
-        throw 'Файл агента скачался с ошибкой (хэш не совпал). Повторите команду.'
-    }
-}
-
-# Токен защищён DPAPI: читается только этим пользователем Windows на этом ПК.
-$secure = ConvertTo-SecureString -String $Token -AsPlainText -Force
-$cfg = [ordered]@{
-    server         = $Server
-    printer        = $Printer
-    markingPrinter = $MarkingPrinter
-    tokenProtected = (ConvertFrom-SecureString $secure)
-}
-$cfgPath = Join-Path $Dir 'config.json'
-if ($Scanner) { $cfg['scanner'] = $Scanner.Trim() }
-[IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
-
-# Доступ к папке: только SYSTEM, администраторы и текущий пользователь.
+# Доступ к папке: только SYSTEM, администраторы и текущий пользователь - до того, как в ней появится ключ.
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+New-Item -ItemType Directory -Path $Dir -Force | Out-Null
 & icacls.exe $Dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${me}:(OI)(CI)F" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось ограничить доступ к настройкам агента' }
 
-$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$taskArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $Dir 'agent.ps1') + '"'
-$action = New-ScheduledTaskAction -Execute $ps -Argument $taskArgs -WorkingDirectory $Dir
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
-# Сторож: раз в 5 минут задача запускается снова; агент уже работает — второй не стартует (MultipleInstances IgnoreNew),
-# упал — поднимается сам (перезапуск задачи «при сбое» не ловит убитый процесс, 23.10.2026).
-$watch = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5)
-$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $watch) -Settings $settings -Principal $principal -Force | Out-Null
-} finally { Exit-AgentLifecycle }
+# Файл агента готовится рядом: обрыв связи здесь ничего не меняет - команда не потрачена, прежний агент работает.
+$agentTarget = Join-Path $Dir 'agent.ps1'
+$agentReady = Join-Path $Dir 'agent.ps1.new'
+try {
+    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot 'agent.ps1'))) {
+        Copy-Item (Join-Path $PSScriptRoot 'agent.ps1') $agentReady -Force
+    } else { Save-AgentFile $Server $agentReady }
+} catch { throw "Файл агента не получен: $($_.Exception.Message). Команда не потрачена - повторите её." }
+
+# Переустановка: прежний агент останавливается до замены ключа, иначе он продолжит работать со старым. Не вышло что-то
+# дальше - он запускается снова (новый ключ, если уже получен, лежит в настройках).
+$keyReceived = $false
+$installed = $false
+try {
+    Assert-AgentVnaIdle
+    if (Stop-Agent) { Write-Host 'Прежний агент остановлен' }
+    Confirm-AgentStopped
+
+    # Обмен - последним: сервер гасит команду и прежний ключ сразу. Новый ключ пишется первым делом после ответа. Та же
+    # команда ещё раз (установка оборвалась после обмена) продолжает с сохранённым ключом.
+    $commandId = if ($InstallToken) { Get-CommandId $InstallToken } else { '' }
+    $protected = if ($commandId) { Get-SavedKey $oldConfig $commandId } else { '' }
+    if (-not $protected) {
+        if ($InstallToken) { $Token = Invoke-AgentEnroll $Server $InstallToken $machineId }
+        # Токен защищён DPAPI: читается только этим пользователем Windows на этом ПК.
+        $protected = ConvertFrom-SecureString (ConvertTo-SecureString -String $Token -AsPlainText -Force)
+    }
+    $own = [ordered]@{ server = $Server; printer = $Printer; markingPrinter = $MarkingPrinter; tokenProtected = $protected; installId = $commandId }
+    if ($Scanner) { $own['scanner'] = $Scanner.Trim() }
+    $cfg = Merge-AgentConfig $oldConfig $own
+    Save-AgentConfig $cfgPath $cfg
+    $keyReceived = $true
+    if ($ownId) { [IO.File]::WriteAllText($idPath, $ownId, (New-Object Text.UTF8Encoding $false)) }
+    if ($NewMachineId) { Write-Host "Номер ПК для ERP: $machineId" }
+    Move-Item -LiteralPath $agentReady -Destination $agentTarget -Force
+
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $taskArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $Dir 'agent.ps1') + '"'
+    $action = New-ScheduledTaskAction -Execute $ps -Argument $taskArgs -WorkingDirectory $Dir
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me
+    # Сторож: раз в 5 минут задача запускается снова; агент уже работает — второй не стартует (MultipleInstances IgnoreNew),
+    # упал — поднимается сам (перезапуск задачи «при сбое» не ловит убитый процесс, 23.10.2026).
+    $watch = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($trigger, $watch) -Settings $settings -Principal $principal -Force | Out-Null
+    $installed = $true
+} catch {
+    if ($keyReceived) { throw "Установка не закончена: $($_.Exception.Message). Новый ключ сохранён - выполните ту же команду ещё раз." }
+    throw
+} finally {
+    Exit-AgentLifecycle
+    if (-not $installed) { Resume-Agent }
+}
 Start-ScheduledTask -TaskName $TaskName
 
 Write-Host ''
@@ -306,7 +365,7 @@ Write-Host "  Сервер:   $($cfg.server)"
 Write-Host "  ПК:       $($env:COMPUTERNAME)"
 Write-Host "  Принтер:  $(if ($Printer) { $Printer } else { 'нет (этот ПК только сканирует)' })"
 Write-Host "  Маркировка: $(if ($MarkingPrinter) { $MarkingPrinter } else { 'не настроена' })"
-Write-Host "  Сканер:   $(if ($Scanner) { $Scanner + ' (eSCL)' } else { 'USB (WIA): ищется сам, подключённый позже подхватится' })"
+Write-Host "  Сканер:   $(if ($cfg.scanner) { [string]$cfg.scanner + ' (eSCL)' } else { 'USB (WIA): ищется сам, подключённый позже подхватится' })"
 Write-Host "  Задача:   $TaskName (запуск при входе в Windows, уже запущена)"
 Write-Host "  Журнал:   $Dir\agent.log"
 Write-Host 'Токен сохранён в зашифрованном виде и в журнал не пишется.'

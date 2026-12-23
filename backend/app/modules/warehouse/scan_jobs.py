@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.advisory_lock import advisory_lock, lock_key
 from app.shared.persistence import Base
 
-from .scan_agents import ScanAgentInstallRow, ScanAgentRow
+from .scan_agents import ScanAgentInstallRow, ScanAgentRow, bench_pc
 
 PENDING_TIMEOUT = timedelta(seconds=120)
 CLAIMED_TIMEOUT = timedelta(seconds=180)
@@ -118,13 +118,6 @@ def agent_machine(uow, token_id: UUID, machine_id: str, *, bind: bool = False) -
             return row.machine_id
 
 
-def _drives_bench(session: Session, machine_id: str) -> bool:
-    from .devices import VnaControlRow  # that module refers to this one's tables
-
-    return any(row.methods or row.ops for row in session.scalars(
-        select(VnaControlRow).where(VnaControlRow.machine_id == machine_id)))
-
-
 def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], None], *, install_id: UUID,
                  may_replace: bool, vna_control: bool = False) -> None:
     """Only the redeemed install workflow may bind a new key; `may_replace` — its issuer is a superadministrator.
@@ -143,7 +136,7 @@ def enroll_agent(uow, token_id: UUID, machine_id: str, revoke: Callable[[UUID], 
                 select(AgentTokenRow.token_id).where(AgentTokenRow.machine_id == machine_id).limit(1)) is not None)
             if known and not may_replace:
                 raise AgentMachineRefused("Агент на этом ПК уже установлен — переустановку выдаёт администратор")
-            if known and not vna_control and _drives_bench(session, machine_id):
+            if known and not vna_control and bench_pc(session, machine_id):
                 raise AgentMachineRefused("Этот ПК управляет ВАЦ — выпустите команду с отметкой «Стенд ВАЦ». "
                                           "Прежний агент работает")
             old = session.scalar(select(AgentTokenRow).where(

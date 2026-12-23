@@ -198,6 +198,8 @@ it.each([
   vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ command: "test-install", valid_minutes: 15, expires_at: "2026-11-12T12:00:00" });
   render(<VnaCapture instruments={instruments} onFile={() => {}} onBusy={() => {}} />); chooseInstrument(id);
   expect(await screen.findByText(message)).toBeInTheDocument();
+  // Одна главная кнопка в окне: выпуск команды; «Проверить» — вторая.
+  expect(screen.getAllByRole("button").filter((button) => button.classList.contains("primary")).map((button) => button.textContent)).toEqual(["Выпустить команду"]);
   fireEvent.change(screen.getByLabelText(/Имя ПК/), { target: { value: "OTK-1" } });
   fireEvent.click(screen.getByRole("button", { name: "Выпустить команду" }));
   expect(await screen.findByText("test-install")).toBeInTheDocument();

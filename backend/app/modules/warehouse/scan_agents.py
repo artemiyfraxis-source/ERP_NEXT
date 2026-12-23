@@ -267,27 +267,58 @@ def route(uow, *, browser_ip: str, remembered: str, now: datetime, scanner: str 
     return Routing(NO_AGENT, idle=idle)
 
 
-def agent_list(uow, *, now: datetime) -> list[dict]:
-    """Every PC with the agent — live first, then by name — and its key: `old_key` — bound before the install tokens
-    named the PC; it works until the PC is reinstalled. A PC without a live binding (revoked by hand) has no key."""
-    from .scan_jobs import AgentTokenRow  # that module refers to this one's tables
+@dataclass(frozen=True)
+class AgentPc:
+    """One PC with the agent for the administrator's list; the key's term and state are identity's (workflows)."""
+
+    pc: str
+    version: str
+    live: bool
+    last_seen: datetime
+    token_id: UUID | None  # the key bound to the PC; None — it has none
+    old_key: bool  # bound before the install tokens named the PC: works until the PC is reinstalled
+    bench: bool  # the VNA bench (`bench_pc`)
+
+
+def bench_pc(session: Session, machine_id: str) -> bool:
+    """Is a VNA assigned to this PC. The assignment stays while S2VNA is closed and the instrument is off (the last
+    report's capabilities do not), moves only by the administrator's transfer, and bench commands go by it alone."""
+    from .devices import VnaBindingRow  # that module refers to this one's tables
+
+    return session.scalar(select(VnaBindingRow.serial).where(VnaBindingRow.machine_id == machine_id).limit(1)) is not None
+
+
+def bench_pc_named(uow, pc_name: str) -> bool:
+    """Is this the name of a VNA bench PC (as Windows reports it)."""
+    from .devices import VnaBindingRow
+
+    with uow:
+        names = _session(uow).scalars(select(ScanAgentRow.pc_name).join(
+            VnaBindingRow, VnaBindingRow.machine_id == ScanAgentRow.machine_id))
+        return pc_key(pc_name) in {pc_key(name) for name in names}
+
+
+def agent_list(uow, *, now: datetime) -> list[AgentPc]:
+    """Every PC with the agent — live first, then by name."""
+    from .devices import VnaBindingRow
+    from .scan_jobs import AgentTokenRow
 
     with uow:
         session = _session(uow)
         live = {row.machine_id for row in _live(session, now, legacy=False)}
-        rows = list(session.execute(
+        benches = set(session.scalars(select(VnaBindingRow.machine_id)))
+        rows = session.execute(
             select(ScanAgentRow, AgentTokenRow.token_id, ScanAgentInstallRow.id)
             .outerjoin(AgentTokenRow, (AgentTokenRow.machine_id == ScanAgentRow.machine_id)
                        & AgentTokenRow.retired.is_(False))
             .outerjoin(ScanAgentInstallRow, ScanAgentInstallRow.id == AgentTokenRow.token_id)
             .where(ScanAgentRow.legacy.is_(False))
-            .order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id)))
-        found = [
-            {"pc": row.pc_name or row.machine_id, "version": row.version, "live": row.machine_id in live,
-             "last_seen": row.last_seen.isoformat(), "old_key": token_id is not None and install_id is None}
-            for row, token_id, install_id in rows
-        ]
-    return sorted(found, key=lambda agent: not agent["live"])
+            .order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id))
+        found = [AgentPc(pc=row.pc_name or row.machine_id, version=row.version, live=row.machine_id in live,
+                         last_seen=row.last_seen, token_id=token_id, bench=row.machine_id in benches,
+                         old_key=token_id is not None and install_id is None)
+                 for row, token_id, install_id in rows]
+    return sorted(found, key=lambda agent: not agent.live)
 
 
 def _install_hash(secret: str, pc: str, vna_control: bool) -> str:

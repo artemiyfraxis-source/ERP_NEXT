@@ -6,13 +6,13 @@ $installPath = Join-Path $here '..\install.ps1'
 $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $installPath).Path, [ref]$null, [ref]$parseErrors)
 $TaskName = 'Fraxis — печать этикеток'
-$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Get-AgentProcess', 'Stop-Agent', 'Assert-AgentVnaIdle', 'Assert-AgentPrintIdle', 'Confirm-AgentStopped', 'Exit-AgentLifecycle', 'Resolve-AgentPrinters', 'Test-SafeServer', 'Assert-PcName', 'Get-ServerRefusal' }, $true)
+$functions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Get-AgentProcess', 'Stop-Agent', 'Assert-AgentVnaIdle', 'Assert-AgentPrintIdle', 'Confirm-AgentStopped', 'Exit-AgentLifecycle', 'Resolve-AgentPrinters', 'Test-SafeServer', 'Assert-PcName', 'Get-ServerRefusal', 'Save-AgentFile', 'Invoke-AgentEnroll', 'Get-CommandId', 'Get-SavedKey', 'Merge-AgentConfig', 'Save-AgentConfig', 'Resume-Agent' }, $true)
 foreach ($function in $functions) { . ([scriptblock]::Create($function.Extent.Text)) }
 
 Describe 'install.ps1' {
     It 'разбирается без ошибок и содержит Stop-Agent' {
         @($parseErrors).Count | Should Be 0
-        @($functions).Count | Should Be 10
+        @($functions).Count | Should Be 17
     }
 }
 
@@ -33,12 +33,158 @@ Describe 'Команда установки' {
         $lost = New-Object Management.Automation.ErrorRecord ((New-Object Exception 'нет связи'), 'x', 'NotSpecified', $null)
         Get-ServerRefusal $lost | Should Be 'нет связи'
     }
-    It 'команда тратится после проверок этого ПК и до остановки прежнего агента' {
+    It 'порядок: проверки ПК, файл агента, остановка, обмен, сразу запись ключа, номер ПК, файл агента на место' {
         $text = $ast.Extent.Text
-        $enroll = $text.IndexOf('/api/stock/scan/agent/enroll')
-        $text.IndexOf('$targets = Resolve-AgentPrinters') | Should BeLessThan $enroll
-        $text.IndexOf('Assert-PcName $Pc') | Should BeLessThan $enroll
-        $enroll | Should BeLessThan $text.IndexOf('if (Stop-Agent)')
+        $steps = 'Assert-PcName $Pc', '$targets = Resolve-AgentPrinters', 'icacls.exe $Dir', 'Save-AgentFile $Server $agentReady', 'if (Stop-Agent)',
+            '$Token = Invoke-AgentEnroll', 'Save-AgentConfig $cfgPath $cfg', 'WriteAllText($idPath', 'Move-Item -LiteralPath $agentReady', 'Register-ScheduledTask -TaskName'
+        $places = @($steps | ForEach-Object { $text.IndexOf($_) })
+        @($places | Where-Object { $_ -lt 0 }).Count | Should Be 0
+        ($places -join ',') | Should Be (($places | Sort-Object) -join ',')
+    }
+    It 'файл с чужим хэшем не остаётся на диске, до обмена дело не доходит' {
+        $path = Join-Path $TestDrive 'agent.ps1.new'
+        Mock Invoke-RestMethod { [pscustomobject]@{ path = '/files/agent.ps1'; sha256 = ('0' * 64) } }
+        Mock Invoke-WebRequest { [IO.File]::WriteAllText($OutFile, 'обрывок') }
+        { Save-AgentFile 'https://erp.example' $path } | Should Throw 'хэш'
+        Test-Path -LiteralPath $path | Should Be $false
+    }
+    It 'обмен: ключ из ответа; без ответа - не советует повторять ту же команду' {
+        Mock Invoke-RestMethod { [pscustomobject]@{ token = 'erp_new' } }
+        Invoke-AgentEnroll 'https://erp.example' ' frxi_x ' 'pc-1' | Should Be 'erp_new'
+        Mock Invoke-RestMethod { throw 'обрыв связи' }
+        { Invoke-AgentEnroll 'https://erp.example' 'frxi_x' 'pc-1' } | Should Throw 'новую команду'
+    }
+    It 'сорвалось - прежний агент запускается снова, на новом ПК запускать нечего' {
+        Mock Start-ScheduledTask {}
+        Mock Get-ScheduledTask { [pscustomobject]@{ State = 'Ready' } }
+        Resume-Agent
+        Assert-MockCalled Start-ScheduledTask -Times 1 -Exactly -Scope It
+        Mock Get-ScheduledTask {}
+        Resume-Agent
+        Assert-MockCalled Start-ScheduledTask -Times 1 -Exactly -Scope It
+    }
+}
+
+Describe 'Настройки при переустановке' {
+    $full = '{"server":"https://old.example","printer":"TSC","markingPrinter":"Godex 中文","tokenProtected":"old","token":"plain",' +
+        '"scanner":"192.0.2.50","documentPrinter":"МФУ","sumatraPath":"C:\\Tools\\SumatraPDF.exe","arinstFolders":["D:\\Замеры"],' +
+        '"arinstDevices":[{"serial":"arinst:1-2-3","usb_path":"USB\\X","profile":{"limits":{"min":1}}}],"будущее":{"a":[1,2]}}'
+    It 'всё, чего установщик не задаёт сам, остаётся; ключ - новый, открытый токен не переносится' {
+        $path = Join-Path $TestDrive 'config.json'
+        $own = [ordered]@{ server = 'https://erp.example'; printer = 'TSC'; markingPrinter = 'Godex 中文'; tokenProtected = 'new'; installId = 'id' }
+        Save-AgentConfig $path (Merge-AgentConfig ($full | ConvertFrom-Json) $own)
+        $saved = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $saved.server | Should Be 'https://erp.example'
+        $saved.tokenProtected | Should Be 'new'
+        $saved.token | Should Be $null
+        $saved.scanner | Should Be '192.0.2.50'
+        $saved.documentPrinter | Should Be 'МФУ'
+        $saved.sumatraPath | Should Be 'C:\Tools\SumatraPDF.exe'
+        @($saved.arinstFolders).Count | Should Be 1
+        $saved.arinstFolders[0] | Should Be 'D:\Замеры'
+        @($saved.arinstDevices).Count | Should Be 1
+        $saved.arinstDevices[0].serial | Should Be 'arinst:1-2-3'
+        $saved.arinstDevices[0].profile.limits.min | Should Be 1
+        ($saved.'будущее'.a -join ',') | Should Be '1,2'
+        Test-Path -LiteralPath ($path + '.new') | Should Be $false
+    }
+    It 'пустой список папок остаётся пустым списком, явный -Scanner заменяет прежний, новый ПК начинает с чистых' {
+        $merged = Merge-AgentConfig ('{"scanner":"a","arinstFolders":[]}' | ConvertFrom-Json) @{ scanner = 'b' }
+        $merged.scanner | Should Be 'b'
+        (ConvertTo-Json -InputObject $merged -Depth 20 -Compress) | Should Match '"arinstFolders":\[\]'
+        (Merge-AgentConfig $null @{ server = 's' }).Keys.Count | Should Be 1
+    }
+    It 'та же команда ещё раз продолжает с полученным ключом, другая - меняет ключ заново' {
+        $id = Get-CommandId ' frxi_one '
+        $id | Should Be (Get-CommandId 'frxi_one')
+        $key = ConvertFrom-SecureString (ConvertTo-SecureString -String 'erp_x' -AsPlainText -Force)
+        $old = [pscustomobject]@{ tokenProtected = $key; installId = $id }
+        Get-SavedKey $old $id | Should Be $key
+        Get-SavedKey $old (Get-CommandId 'frxi_two') | Should Be ''
+        Get-SavedKey ([pscustomobject]@{ tokenProtected = 'чужой'; installId = $id }) $id | Should Be ''
+        Get-SavedKey $null $id | Should Be ''
+    }
+}
+
+# Установщик целиком, как его запускает команда из ERP: своя папка вместо ProgramData, сервер, задачи и процессы - заглушки.
+Describe 'Установка целиком' {
+    $code = $ast.Extent.Text.Replace('Global\FraxisVnaParent', 'Local\FraxisInstallTest' + [guid]::NewGuid().ToString('N'))
+    $realProgramData = $env:ProgramData
+    BeforeEach {
+        $env:ProgramData = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $script:box = Join-Path $env:ProgramData 'FraxisPrintAgent'
+        [void][IO.Directory]::CreateDirectory($script:box)
+        $script:key = ConvertFrom-SecureString (ConvertTo-SecureString -String 'erp_old' -AsPlainText -Force)
+        [IO.File]::WriteAllText((Join-Path $script:box 'config.json'), (ConvertTo-Json @{ server = 'https://erp.example'; printer = 'TSC'
+            markingPrinter = ''; tokenProtected = $script:key; scanner = '192.0.2.50'; documentPrinter = 'MFP' }))
+        [IO.File]::WriteAllText((Join-Path $script:box 'agent.ps1'), 'old agent')
+        $script:before = [IO.File]::ReadAllText((Join-Path $script:box 'config.json'))
+        $script:enrolled = @(); $script:refuse = $false; $script:broken = $false
+        $fresh = Join-Path $TestDrive 'fresh.ps1'
+        [IO.File]::WriteAllText($fresh, 'new agent')
+        $script:hash = (Get-FileHash $fresh -Algorithm SHA256).Hash
+        Mock Write-Host {}
+        Mock Get-Printer { [pscustomobject]@{ Name = 'TSC' } }
+        Mock Get-CimInstance {}
+        Mock Stop-Process {}
+        Mock Get-ScheduledTask { [pscustomobject]@{ State = 'Running' } }
+        Mock Stop-ScheduledTask {}
+        Mock Start-ScheduledTask {}
+        Mock Register-ScheduledTask {}
+        Mock Invoke-WebRequest { if ($script:broken) { throw 'обрыв связи' }; [IO.File]::WriteAllText($OutFile, 'new agent') }
+        Mock Invoke-RestMethod {
+            if ("$Uri" -like '*/manifest') { return [pscustomobject]@{ path = '/files/agent.ps1'; sha256 = $script:hash } }
+            if ("$Uri" -notlike '*/enroll') { throw "лишний запрос $Uri" }
+            $script:enrolled += ([Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json)
+            if ($script:refuse) { throw 'отказ' }
+            return [pscustomobject]@{ token = 'erp_new' }
+        }
+    }
+    AfterEach { $env:ProgramData = $realProgramData }
+    function Install([hashtable]$More = @{}) {
+        if ($env:ProgramData -eq $realProgramData) { throw "проверка не должна трогать этот ПК" }
+        & ([scriptblock]::Create($code)) -Server 'https://erp.example' -Pc $env:COMPUTERNAME -InstallToken 'frxi_test' @More
+    }
+    function Read-Saved { return [IO.File]::ReadAllText((Join-Path $script:box 'config.json')) | ConvertFrom-Json }
+    function Read-Key { return (New-Object Net.NetworkCredential('', (ConvertTo-SecureString (Read-Saved).tokenProtected))).Password }
+
+    It 'переустановка: новый ключ и файл агента, прежние настройки на месте' {
+        Install
+        Read-Key | Should Be 'erp_new'
+        (Read-Saved).scanner | Should Be '192.0.2.50'
+        (Read-Saved).documentPrinter | Should Be 'MFP'
+        [IO.File]::ReadAllText((Join-Path $script:box 'agent.ps1')) | Should Be 'new agent'
+        Assert-MockCalled Start-ScheduledTask -Times 1 -Exactly -Scope It
+    }
+    It 'обрыв при скачивании: команда не потрачена, прежний агент не остановлен' {
+        $script:broken = $true
+        { Install } | Should Throw 'Команда не потрачена'
+        $script:enrolled.Count | Should Be 0
+        [IO.File]::ReadAllText((Join-Path $script:box 'config.json')) | Should Be $script:before
+        Assert-MockCalled Stop-ScheduledTask -Times 0 -Exactly -Scope It
+    }
+    It 'отказ сервера: настройки прежние, прежний агент запущен снова, номер ПК не записан' {
+        $script:refuse = $true
+        { Install @{ NewMachineId = $true } } | Should Throw
+        $script:enrolled.Count | Should Be 1
+        [IO.File]::ReadAllText((Join-Path $script:box 'config.json')) | Should Be $script:before
+        [IO.File]::ReadAllText((Join-Path $script:box 'agent.ps1')) | Should Be 'old agent'
+        Test-Path (Join-Path $script:box 'machine-id.txt') | Should Be $false
+        Assert-MockCalled Start-ScheduledTask -Times 1 -Exactly -Scope It
+    }
+    It 'сбой после обмена: ключ сохранён, та же команда доводит установку без второго обмена' {
+        Mock Register-ScheduledTask { throw 'задача не создана' }
+        { Install } | Should Throw 'Новый ключ сохранён'
+        Read-Key | Should Be 'erp_new'
+        Mock Register-ScheduledTask {}
+        Install
+        $script:enrolled.Count | Should Be 1
+        Read-Key | Should Be 'erp_new'
+        (Read-Saved).scanner | Should Be '192.0.2.50'
+    }
+    It 'свой номер ПК: на диске тот, с которым сделан обмен' {
+        Install @{ NewMachineId = $true }
+        [IO.File]::ReadAllText((Join-Path $script:box 'machine-id.txt')) | Should Be $script:enrolled[0].machine_id
     }
 }
 

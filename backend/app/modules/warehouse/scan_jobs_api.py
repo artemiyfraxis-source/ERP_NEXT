@@ -132,8 +132,7 @@ def scan_agent_list(
     uow_factory: UowFactory,
 ) -> dict:
     return {"agents": devices.scanner_agents(uow_factory(), now),
-            "offline_devices": devices.offline_scanners(uow_factory(), now),
-            "pcs": scan_agents.agent_list(uow_factory(), now=now)}
+            "offline_devices": devices.offline_scanners(uow_factory(), now)}
 
 
 @router.post("/receipts/scan-jobs")

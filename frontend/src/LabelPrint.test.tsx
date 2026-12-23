@@ -194,7 +194,7 @@ it("the installation steps of the print agent are the administrator's; everyone 
     expect(within(block).queryByRole("button")).toBeNull();
     view.unmount(); vi.restoreAllMocks();
   }
-  level("superadmin"); stage({ ...never, "GET /api/stock/scan/agents": () => json({ agents: [] }) });
+  level("superadmin"); stage({ ...never, "GET /api/stock/scan/agent/pcs": () => json({ pcs: [], bench_ready: false }) });
   render(<PrinterSettingsCard />);
   const block = await screen.findByRole("status", { name: "Агент печати" });
   expect(block).toHaveTextContent("ещё не подключался — установите агент");

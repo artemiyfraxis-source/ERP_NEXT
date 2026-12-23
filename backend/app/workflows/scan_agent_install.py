@@ -7,6 +7,7 @@ that PC the command downloads `install.ps1` from this server, which
 - `POST /api/stock/scan/agent/enroll` `{install_token, machine_id, pc_name}` (no login: the secret IS the credential,
   spendable once, only from the PC of that name) → `{token, server}` — an API token in the name of the issuer; the
   script stores it DPAPI-protected;
+- `GET /api/stock/scan/agent/pcs` (a superadministrator) — every PC with the agent, its key's form, term and state;
 - `GET /api/stock/scan/agent/install.ps1`, `GET /api/stock/scan/agent/files/agent.ps1`, `GET /api/stock/scan/agent/manifest`
   (no login: the same files lie in the public repository) — the installer, the agent and its `{version, sha256}`.
 
@@ -24,6 +25,7 @@ reinstalled (scan_agents, «two forms»). API tokens issued by hand are bound by
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -32,7 +34,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, update
+from sqlalchemy import exists, select, update
 
 from app.modules.identity.api import identity_uow_factory
 from app.modules.identity.application import (
@@ -42,11 +44,11 @@ from app.modules.identity.application import (
     revoke_api_token,
 )
 from app.modules.identity.domain import FULL_ACCESS_LEVELS
-from app.modules.identity.infrastructure import IdentityApiTokenRow
+from app.modules.identity.infrastructure import IdentityApiTokenRow, IdentityUserRow
 from app.modules.warehouse import agent_release, scan_agents
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.scan_jobs import VNA_CONTROL_SCOPE, AgentMachineRefused, enroll_agent
-from app.shared.clock import as_utc, shop_now
+from app.shared.clock import as_utc, shop_moment, shop_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
@@ -60,7 +62,9 @@ NO_PC_NAME = ("Укажите имя ПК, на который ставится 
               "обновите страницу")
 HTTPS_ONLY = "Агент устанавливается только по https — откройте ERP по адресу https://… и выпустите команду там"
 BENCH_ADMIN_ONLY = "Команду для стенда ВАЦ выпускает администратор"
-BENCH_NOT_READY = "Отдельный ключ стенда ВАЦ на этом сервере ещё не включён — прежний агент на ПК стенда работает"
+BENCH_NOT_READY = "ПК стенда ВАЦ: переустановка — после включения права. Прежний агент на нём работает"
+BENCH_UNMARKED = "Этот ПК управляет ВАЦ — выпустите команду с отметкой «Стенд ВАЦ»"
+PCS_ADMIN_ONLY = "Список ПК с агентом открыт администратору"
 NO_STORE = {"Cache-Control": "no-store"}
 Now = Annotated[datetime, Depends(shop_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
@@ -81,12 +85,21 @@ def _base(request: Request) -> str:
 
 
 def _safe_base(request: Request) -> str:
-    """`_base` when nobody on the way can read what goes there: https, or this very computer (the demo stand)."""
+    """`_base` when nobody on the way can read what goes there: https, or this very computer (the demo stand).
+
+    A named host reads «http» here even when it was opened over https (`_base`), so for a browser its own `Origin` says
+    how the page was opened: `http://<name>/…` is refused. The installer sends no Origin and accepts https alone itself."""
     base = _base(request)
-    host = request.base_url.hostname or ""
-    if base.startswith("https://") or host in ("localhost", "::1") or host.startswith("127."):
+    if _this_computer(request.base_url.hostname or ""):
+        return base
+    origin = request.headers.get("origin", "").strip().lower()
+    if base.startswith("https://") and not origin.startswith("http://"):
         return base
     raise HTTPException(status_code=409, detail=HTTPS_ONLY)
+
+
+def _this_computer(host: str) -> bool:
+    return host in ("localhost", "::1") or re.fullmatch(r"127(\.\d{1,3}){3}", host) is not None
 
 
 def _superadministrator(identity_factory: Callable, user_id: UUID) -> bool:
@@ -94,6 +107,11 @@ def _superadministrator(identity_factory: Callable, user_id: UUID) -> bool:
     with identity_factory() as uow:
         user = uow.identity.user_by_id(user_id)
         return user is not None and user.active and user.access_level in FULL_ACCESS_LEVELS
+
+
+def bench_right_enabled() -> bool:
+    """Identity lists the bench right: until then no key can carry it and the bench PC stays on its previous key."""
+    return VNA_CONTROL_SCOPE in API_TOKEN_SCOPES
 
 
 def install_command(base: str, secret: str, pc: str) -> str:
@@ -123,8 +141,11 @@ def new_install_token(request: Request, response: Response, person: Installer, n
     if wish.vna_control:
         if not _superadministrator(identity_factory, person.actor.id):
             raise HTTPException(status_code=403, detail=BENCH_ADMIN_ONLY)
-        if VNA_CONTROL_SCOPE not in API_TOKEN_SCOPES:
-            raise HTTPException(status_code=409, detail=BENCH_NOT_READY)
+    bench = scan_agents.bench_pc_named(uow_factory(), pc)
+    if (bench or wish.vna_control) and not bench_right_enabled():
+        raise HTTPException(status_code=409, detail=BENCH_NOT_READY)
+    if bench and not wish.vna_control:
+        raise HTTPException(status_code=409, detail=BENCH_UNMARKED)
     secret, expires = scan_agents.issue_install(
         uow_factory(), created_by=person.actor.id, created_by_name=person.actor.name, pc_name=pc,
         vna_control=wish.vna_control, now=now)
@@ -171,6 +192,41 @@ def enroll(payload: EnrollInput, request: Request, response: Response, now: Now,
         raise HTTPException(status_code=403, detail=str(error)) from error
     response.headers.update(NO_STORE)
     return {"token": issued.secret, "server": server}
+
+
+def _key_state(token: IdentityApiTokenRow | None, issuer_active: bool | None, now: datetime) -> str:
+    """Why the server would refuse the key, in the order `resolve_api_token` checks it; «active» — it would not."""
+    if token is None:
+        return "none"
+    if token.revoked_at is not None:
+        return "revoked"
+    if as_utc(token.expires_at) <= as_utc(now):
+        return "expired"
+    return "active" if issuer_active else "issuer_closed"
+
+
+@router.get("/pcs")
+def agent_pcs(person: Installer, now: Now, warehouse_factory: WarehouseFactory, identity_factory: IdentityFactory) -> dict:
+    """The PCs with the agent and their keys — for the one who may reinstall them. `days_left` — whole days of an active
+    key; `bench_ready` — may the bench PC be reinstalled yet."""
+    if not _superadministrator(identity_factory, person.actor.id):
+        raise HTTPException(status_code=403, detail=PCS_ADMIN_ONLY)
+    pcs = scan_agents.agent_list(warehouse_factory(), now=now)
+    with identity_factory() as uow:
+        keys = {token.id: (token, active) for token, active in uow.session.execute(
+            select(IdentityApiTokenRow, IdentityUserRow.active)
+            .outerjoin(IdentityUserRow, IdentityUserRow.id == IdentityApiTokenRow.created_by)
+            .where(IdentityApiTokenRow.id.in_([pc.token_id for pc in pcs if pc.token_id])))}
+        listed = []
+        for pc in pcs:
+            token, issuer_active = keys.get(pc.token_id, (None, None))
+            state = _key_state(token, issuer_active, now)
+            listed.append({
+                "pc": pc.pc, "version": pc.version, "live": pc.live, "last_seen": shop_moment(pc.last_seen).isoformat(),
+                "bench": pc.bench, "old_key": pc.old_key, "key_state": state,
+                "expires_at": as_utc(token.expires_at).isoformat() if token else None,
+                "days_left": (as_utc(token.expires_at) - as_utc(now)).days if state == "active" else None})
+    return {"pcs": listed, "bench_ready": bench_right_enabled()}
 
 
 def renew_agent_key(uow, token_id: UUID, now: datetime) -> None:
