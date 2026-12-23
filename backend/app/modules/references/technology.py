@@ -1083,27 +1083,45 @@ def terminal_card_fields(fields: Mapping[str, str]) -> dict[str, str]:
     return card
 
 
-_FORCE_UNITS = re.compile(r"\s*(?<![^\W\d_])(kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*)\b\.?", re.IGNORECASE)
-_FORCE_NUMBER = re.compile(r"(?<![\w,.])(\d+(?:[.,]\d+)?)(?![\d,.])(?!\s*(?:[-–—]\s*\d+\s*)?awg)", re.IGNORECASE)
+_KGF_LBF = r"(?<![^\W\d_])(?:kgf|kgs|кгс|кгф|lbf|lbs|lb|фунт\w*(?:-сил\w*)?)\b"
+_SIZES = r"\d+(?:[.,]\d+)?(?:\s*[-–+/&xх×]\s*\d+(?:[.,]\d+)?){0,3}"  # «22», «0,5», «28–24», «22+20», «2 x 22»
+_FORCE_NUMBER = r"\d{1,5}(?:[.,]\d\d?)?(?![.,]?\d)"  # «1,000 lbf» may be a thousand: not read
+# The only numbers read in a pull force cell written in kgf or lbf: a wire's size (with its unit, or bare right before the colon of its entry), a
+# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire. Not «5 кгс/см²», not «5 lb·in».
+_FORCE_CELL = re.compile(
+    rf"(?P<size>AWG\s*{_SIZES}|{_SIZES}\s*(?:AWG|[мm]{{2}}\s*[2²])(?!\w)|^\s*{_SIZES}\s*(?=:))"
+    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?"
+    rf"\s*(?:(?P<unit>{_KGF_LBF})\.?+(?!\s*(?:[/·⋅*-]\s*[^\W\d_]|(?:in|ft|[cсmм]?[mм])\b))|[НN]\b)"
+    rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d|{_KGF_LBF})", re.IGNORECASE)
 
 
-def pull_force_newtons(value: object) -> str:
-    """A pull force in N (protocol v5.2): a profile written in kgf is ×9.8, in lbf ×4.448, rounded to 0,1 N with a
-    decimal comma; the unit is dropped. AWG labels are not numbers of force; a text without such units is untouched."""
-    text = str(value or "")
+def pull_force_newtons(value: object) -> str | None:
+    """A pull force in N (protocol v5.2): the number at «кгс» / kgf ×9.8, at lbf ×4.448, with the other end of its range or its tolerance, rounded to
+    0,1 N with a decimal comma, the unit dropped; the other numbers stay as they are. A text without these units is untouched. None — the cell has
+    a number `_FORCE_CELL` does not know («28 AWG: 2; 26 AWG: 3 кгс», «5 кгс за 10 с»): what is in kgf there the text does not say, and it is not guessed."""
+    text = str(value or "").strip()
+    if not re.search(_KGF_LBF, text, re.IGNORECASE):
+        return text
+
+    def newtons(number: Decimal, unit: str) -> str:
+        factor = Decimal("9.8") if unit.casefold().startswith(("kg", "кг")) else Decimal("4.448")
+        return format((number * factor).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP).normalize(), "f").replace(".", ",")
     parts = re.split(r"(\n|;)", text)
-    for number, part in enumerate(parts):
-        unit = _FORCE_UNITS.search(part)
-        if not unit:
-            continue
-        factor = Decimal("9.8") if unit.group(1).casefold().startswith(("kg", "кг")) else Decimal("4.448")
-
-        def newtons(match: re.Match[str]) -> str:
-            force = (Decimal(match.group(1).replace(",", ".")) * factor).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-            return format(force.normalize(), "f").replace(".", ",")
-
-        parts[number] = _FORCE_NUMBER.sub(newtons, _FORCE_UNITS.sub("", part))
-    return "".join(parts).strip()
+    for at, part in enumerate(parts):
+        written, end, sized = "", 0, False  # `sized` — a size is read, its force is not yet
+        for found in _FORCE_CELL.finditer(part):
+            size, unit = found["size"], found["unit"]
+            if found["unread"] or (sized and size and re.search(r"[-–+/&xх×]", size, re.IGNORECASE)):  # «22 AWG: 5-20 AWG: 7 кгс» — is 5 a size?
+                return None
+            sized = bool(size) or (sized and not found["low"])
+            if unit:
+                low, high = (Decimal((found[name] or "0").replace(",", ".")) for name in ("low", "high"))
+                if found["high"] and not (high < low if "±" in found["to"] else low < high <= 5 * low):  # «22-5 кгс», «0,5-5 кгс»: a size and its force
+                    return None
+                written += part[end:found.start()] + newtons(low, unit) + (found["to"] + newtons(high, unit) if found["high"] else "")
+                end = found.end()
+        parts[at] = written + part[end:]
+    return "".join(parts)
 
 
 # БД.ОП fields the sheet never had: kept under their schema keys, edited in the operations table and the .xlsx roundtrip.

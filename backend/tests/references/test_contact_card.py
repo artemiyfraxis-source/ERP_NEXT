@@ -4,8 +4,11 @@ columns; a terminal is found by REEL or BAG article; a load never writes the tec
 to the base's; the mirror gives the load's payload, and its second apply changes nothing."""
 
 import json
+import random
+import time
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -46,6 +49,93 @@ def test_material_pull_force_units_follow_the_protocol():
     assert pull_force_newtons("10 lbf") == "44,5"
     assert pull_force_newtons("2kgf") == "19,6"
     assert pull_force_newtons("28 AWG: 9,8; 26 AWG: 19,6") == "28 AWG: 9,8; 26 AWG: 19,6"  # already N: untouched
+
+
+def _newtons(number, unit):
+    force = (Decimal(number.replace(",", ".")) * Decimal("9.8" if unit.casefold()[0] in "kк" else "4.448")).quantize(Decimal("0.1"), ROUND_HALF_UP)
+    return format(force.normalize(), "f").replace(".", ",")
+
+
+# What an entry of a force cell is given for. A load multiplied its numbers too: «0,5 мм²: 5 кгс» became «4,9 мм²: 49» (review of #1622).
+LABELS = ("22 AWG", "28–24 AWG", "AWG 22", "22+20 AWG", "2 x 22 AWG", "2/0 AWG", "0,5 мм²", "0,35 мм2", "0,5+0,35 мм²", "2 х 0,5 мм²", "18 AWG (0,75 мм²)", "0,5", "22+20", "UL1007", "UL 1007, 22 AWG", "Усилие")
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_what_a_force_is_given_for_is_never_multiplied(label):
+    for unit in ("кгс", "kgf", "КГС", "lbf", "lbs", "фунтов", "фунт-сил"):
+        for force, expected in ((f"5 {unit}", _newtons("5", unit)), (f"3–5,5{unit}", f"{_newtons('3', unit)}–{_newtons('5,5', unit)}"), (f"3 ± 0,5 {unit}.", f"{_newtons('3', unit)} ± {_newtons('0,5', unit)}")):
+            assert pull_force_newtons(f"{label}: {force}") == f"{label}: {expected}"
+            assert pull_force_newtons(f"{label}: {force}; 20 AWG: 7 {unit}") == f"{label}: {expected}; 20 AWG: {_newtons('7', unit)}"
+            assert pull_force_newtons(f"20 AWG: 7 {unit} (UL1007)\n{label}: {force}") == f"20 AWG: {_newtons('7', unit)} (UL1007)\n{label}: {expected}"
+
+
+@pytest.mark.parametrize(("text", "newtons"), [
+    ("0,35 мм2 2 кгс", "0,35 мм2 19,6"), ("28 AWG: 2 kgf 26-24 AWG: 3 kgf", "28 AWG: 19,6 26-24 AWG: 29,4"), ("от 2 до 3 кгс", "от 19,6 до 29,4"), ("1-4 кгс", "9,8-39,2"), ("2—3 кгс", "19,6—29,4"), ("≥5 кгс", "≥49"),
+    ("5 кгс / 49 Н", "49 / 49 Н"), ("28 AWG: 9,8 Н; 26 AWG: 3 кгс", "28 AWG: 9,8 Н; 26 AWG: 29,4"), ("28 AWG: —; 26 AWG: 3 кгс", "28 AWG: —; 26 AWG: 29,4"),  # newtons already
+    ("5 кгс (0,75 мм²)", "49 (0,75 мм²)"), ("UL1007:\n28 AWG: 2 кгс, не менее", "UL1007:\n28 AWG: 19,6, не менее"), ("5 кг", "5 кг"), ("5 кгсм", "5 кгсм"),
+])
+def test_only_the_number_at_its_unit_is_a_force(text, newtons):
+    assert pull_force_newtons(text) == newtons
+
+
+# A load of such a cell is refused: the text does not say which numbers are in kgf, or what the number at the unit is.
+UNREAD = (
+    "28 AWG: 2; 26 AWG: 3 кгс", "28 AWG: 2 26 AWG: 3 kgf", "28 AWG: не менее 2; 26 AWG: 3 кгс", "MIN 5; MAX 7 кгс", "мин5; макс 7 кгс", "28 AWG: 5 кг; 26 AWG: 3 кгс",
+    "22 AWG 5, 20 AWG: 7 кгс", "22 AWG: 5-20 AWG: 7 кгс", "22 AWG: 2X20 AWG: 7 кгс", "22 AWG 5 + 20 AWG 7 кгс", "22 AWG (2 провода): 5 кгс", "2 x 5 кгс", "5 кгс × 2", "5 кгс (TE 114-18081, табл. 2)", "TE 114-18081: 5 кгс",
+    "22-5 кгс", "0,5-5 кгс", "0,5 - 5 кгс", "0,5 — 5 кгс", "12 - 31 кгс", "3 ± 5 кгс", "2/3 кгс", "2-1/2 lbs", "1,000 lbf", "1 000 lbf", ".5 lbf", "1234567 кгс",
+    "не менее 5 кгс за 10 с", "5 кгс при 25 °C", "5 кгс ± 10 %", "кгс: 5", "кгс\n28 AWG: 2", "22 AWG: 20 Н / кгс", "5 кгс/см²", "5 lb·in", "5 lb-in", "5 lb.in", "5 lbf ft", "5 кгс м",
+)
+
+
+@pytest.mark.parametrize("text", UNREAD)
+def test_a_text_that_does_not_say_which_numbers_are_in_kgf_gives_no_guess(text):
+    assert pull_force_newtons(text) is None
+
+
+def test_whatever_stands_in_a_cell_only_a_force_at_its_unit_is_multiplied():
+    """Cells put together at random from what the reading knows: only the numbers at kgf / lbf change; one number more that is nothing known — no value."""
+    rnd = random.Random(1223)
+    words = ("", "", " не менее", " min", " (по каталогу)", " для лужёной жилы", " —", ",")
+
+    def number():
+        return rnd.choice((str(rnd.randint(1, 60)), f"{rnd.randint(0, 40)},{rnd.randint(1, 9)}", f"{rnd.randint(1, 40)}.{rnd.randint(10, 99)}"))
+    for _ in range(1500):
+        text, expected = [], []
+        for entry in range(rnd.randint(1, 4)):
+            unit, low = rnd.choice(("кгс", "kgf", "lbf", "lbs", "Н")), number()
+            label = rnd.choice((*LABELS, ""))
+            label += rnd.choice(words) if label not in ("0,5", "22+20") else ""  # a bare size is one only right before the colon
+            force = rnd.choice(((low,), (low,), (low, "–", str(Decimal(low.replace(",", ".")) * 2)), (low, " ± ", str(Decimal(low.replace(",", ".")) / 2)[:4])))
+            if len(force) == 3 and not Decimal(force[2]):
+                force = (low,)
+            tail = rnd.choice(words)
+            head = ("; " if rnd.random() < 0.5 else "\n") * bool(entry) + (f"{label}: " if label else "")
+            text += [head, "".join(force) + f" {unit}", tail]
+            expected += [head, "".join(force) + " Н" if unit == "Н" else "".join(part if part in ("–", " ± ") else _newtons(part, unit) for part in force), tail]
+        if not any(unit in "".join(text) for unit in ("кгс", "kgf", "lbf", "lbs")):
+            continue
+        assert pull_force_newtons("".join(text)) == "".join(expected).strip(), text
+        text.insert(rnd.choice(range(2, len(text) + 1, 3)), rnd.choice((" {}", " {} шт", " ({})", " № {}", " MAX{}", " {}-й", " {} кг")).format(number()))
+        assert pull_force_newtons("".join(text)) is None, text
+
+
+def test_a_cell_of_any_length_is_read_at_once():
+    for text in ("1+" * 20_000 + "1 кгс", "22 AWG: 5 кгс " * 2_000, "5" + " " * 20_000 + "кгс", "1" * 20_000 + " кгс", "5 кгс - " * 5_000, "AWG " * 20_000 + "5 кгс", "UL1007 " * 5_000 + "5 кгс"):
+        started = time.perf_counter()
+        pull_force_newtons(text)
+        assert time.perf_counter() - started < 3, text[:20]
+
+
+def test_a_load_writes_the_force_of_a_size_and_refuses_the_one_it_cannot_read(loader):  # noqa: F811
+    sessions, _tokens, _client, load = loader
+    report = load("ter", [{"fields": {"terArticle": "NEW-1", "terPullForceMin": "0,5 мм²: 5 кгс\n22+20 AWG: 6 кгс", "terPullForceMax": "0,5 мм²: 7 кгс"}},
+                          {"fields": {"terArticle": "NEW-2", "terPullForceMin": "28 AWG: 2; 26 AWG: 3 кгс"}},
+                          {"fields": {"terArticle": "NEW-3", "terPullForceMin": "28 AWG: 9,8"}}]).json()
+    assert [(item["key"], item["reason"]) for item in report["refused"]] == [
+        ("NEW-2", "terPullForceMin: в «28 AWG: 2; 26 AWG: 3 кгс» не понять, какие числа — усилие в кгс или фунтах; запишите его в ньютонах")]
+    stored = _ter(sessions)
+    assert (stored["NEW-1"].fields["terPullForceMin"], stored["NEW-1"].fields["terPullForceMax"]) == ("0,5 мм²: 49\n22+20 AWG: 58,8", "0,5 мм²: 68,6")
+    assert "NEW-2" not in stored and stored["NEW-3"].fields["terPullForceMin"] == "28 AWG: 9,8"
 
 
 def test_card_keys_come_from_the_sheet_columns_and_nothing_is_guessed():

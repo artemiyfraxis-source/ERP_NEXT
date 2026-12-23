@@ -818,7 +818,10 @@ def _ter_cell(name: str, value: Any) -> Any:
         raise RowRefused(f"{name}: {TECHNOLOGIST_REASON}")
     folded = _folded(name)
     if name in ("terPullForceMin", "terPullForceMax") or folded.startswith("усилие обрыва"):
-        return pull_force_newtons(text)
+        force = pull_force_newtons(text)
+        if force is None:
+            raise RowRefused(f"{name}: в «{text}» не понять, какие числа — усилие в кгс или фунтах; запишите его в ньютонах")
+        return force
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
         awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
         if awg is None:
