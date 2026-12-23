@@ -6,6 +6,7 @@ import cmath
 import math
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -26,7 +27,8 @@ from tests.production.test_vna_sessions import session_plan
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import env, measure, port, post, session_path, state, straight  # noqa: F401
 from tests.workflows.test_vna_bench_api_more import _si_grid_session
-from tests.workflows.test_vna_fixture_chain import content_of, network, oriented
+from tests.workflows.test_vna_bench_orientation import kb_bench, lopsided
+from tests.workflows.test_vna_fixture_chain import content_of, network, oriented, profile_points
 
 STEP = (18e9 - 1e6) / 2000   # the shop's grid: … 10 998,389 and 11 007,388 МГц, no point at 11 ГГц
 GRID = [1e6 + STEP * i for i in range(2001)]
@@ -121,6 +123,7 @@ def test_a_kb_behind_a_tnc_adapter_is_corrected_inside_its_band(env, monkeypatch
     inside = [max(vswr(a), vswr(b)) for a, b in zip(data.s11, data.s22)]
     assert float(record.max_vswr) == round(max(inside), 4) and record.verdict == "pass" and record.complete
     assert item["verdict"]["code"] == "pass" and item["verdict"]["instrument_check"]["status"] == "ok"
+    assert [point["vswr"] for point in item["trace"]] == pytest.approx(inside) and item["trace"][-1]["mhz"] == pytest.approx(LAST)
     # Truthful: the judged band is the norm's, no frequency is rounded up to it, nothing is said of a limit of the stand.
     assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (1.0, 11000.0) and record.points == len(inside)
     assert float(record.max_vswr_mhz) == LAST == item["verdict"]["worst_mhz"]
@@ -160,6 +163,36 @@ def test_a_file_that_begins_inside_the_band_is_refused_as_before(env, monkeypatc
     view = _si_grid_session(env)
     refusal = post(env, session_path(view, "/plan"), {"target": target}, expect=409)["detail"]
     assert refusal["code"] == "adapter_uncharacterized" and "ни файл, ни норма не покрывают полосу изделия 1 МГц–11 ГГц" in refusal["message"]
+
+
+@pytest.mark.parametrize("short", [("СИ.054",), ("СИ.055",), ("СИ.054", "СИ.055")])
+def test_a_short_file_behind_a_long_one_is_corrected_with_it(env, monkeypatch, short):  # noqa: F811
+    """The chain of the shop, on both ports: a 3,5 мм розетка – розетка on the permanent adapter, measured over the whole grid, then
+    the adapter of the item's own series, on one port or on both measured to the end of the band only (3 ГГц here)."""
+    ids, target = kb_bench(env, monkeypatch, "instrument")
+    moment = env["clock"].now + timedelta(minutes=2)
+    with env["sessions"]() as session:
+        for number in ("СИ.054", "СИ.055"):
+            session.add(ProductionInstrumentFileRow(
+                id=uuid4(), instrument_id=ids[number], kind="Прочее", uploaded_at=moment,
+                file_name=f"Замер ВАЦ S50180, АКМ, {env['clock'].now:%d.%m.%Y}, {number}.s2p",
+                content=content_of(network([f for f in GRID if number not in short or f <= 3e9], 1.0)),
+                uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+    points = profile_points(env)
+    precise, plain = lopsided(points), network(points, 1.0)
+    chain = [precise, plain, kb(points), oriented(plain, True), oriented(precise, True)]   # side 1 toward the port on both ports
+    env["stub"].sweep = lambda _profile: content_of(cascade(chain))
+    view = state(env)
+    measure(env, view, target)
+    env["stub"].drive()
+    with env["sessions"]() as session:
+        record = session.scalar(select(ProductionVswrMeasurementRow))
+        data = read_touchstone(bytes(record.content), record.file_name)
+    adapters = {a["inventory_number"]: a for a in record.file_meta["capture_settings"]["adapters"]}
+    assert all(a["correction"] for a in adapters.values()) and "uncertainty_extra" not in record.file_meta
+    assert {number for number, a in adapters.items() if "в полосе изделия" in a["evidence"]} == set(short)
+    assert off(data) < 1e-3 and data.frequencies[-1] == pytest.approx(2997.834e6, abs=1e3) and record.complete
 
 
 def test_a_file_of_the_whole_grid_corrects_the_whole_sweep(env, monkeypatch):  # noqa: F811
