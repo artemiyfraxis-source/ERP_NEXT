@@ -1,6 +1,8 @@
 from dataclasses import replace
 from decimal import Decimal
 
+import pytest
+
 from app.modules.references.technology import (
     TerminalRecord,
     OperationWorkload,
@@ -9,6 +11,7 @@ from app.modules.references.technology import (
     WireSection,
     crimp_entry,
     fold_wire_section,
+    matching_terminal_records,
     operation_minutes,
     parse_crimp_profiles,
     resolve_terminal,
@@ -342,3 +345,53 @@ def test_scaled_height_down_forms_and_missing_value():
     tolerance = replace(MOLEX, crimp_height="16 AWG: 1,10 ± 0,05")
     item = resolve_terminal((tolerance,), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
     assert (item.crimp_height, item.calculated) == ("0,99 ± 0,05", True)
+
+
+# ── An article by any decimal sign (#1622, coordinator 23.12.2026) ──
+
+LUG = TerminalRecord(article="НВИ 2.5-4", maker="КВТ", kind="обжимная клемма", applicator="M32", awg_from="16", awg_to="14", mm2_from="1,5", mm2_to="2,5",
+                     pull_force_min="16 AWG: 135; 14 AWG: 200")
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НВИ 2.5-4", "НВИ 2,5-4"), ("НВИ 2,5-4", "НВИ 2.5-4"), ("НВИ 2.5-4", "нви 2,5 - 4"),
+    ("РПИ-М(н) 1,5-(6,3)", "РПИ-М(н) 1.5-(6,3)"),  # one of its two signs written the other way
+    ("НВИ 2.5-4", "КВТ НВИ 2,5-4"),  # after the maker's name
+    ("SYM-001T-P0.6", "SYM-001T-P0,6(N)"), ("SYM-001T-P0.6", "JST SYM-001T-P0,6(N)"),  # JST's reel mark
+])
+def test_an_article_finds_its_row_whichever_decimal_sign_it_is_written_with(stored, asked):
+    other = replace(LUG, article="НВИ 1.5-4")
+    for row in (replace(LUG, article=stored), replace(LUG, article="REEL-1", article_bag=stored)):
+        assert matching_terminal_records((other, row), asked, any_sign=True) == (row,)
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),), any_sign=True).pull_force == "135"
+        assert matching_terminal_records((other, row), asked) == ()  # a caller that does not ask for it — as before
+        assert resolve_terminal((other, row), asked, (wire_section("НВ4 1,5"),)).pull_force == ""
+
+
+@pytest.mark.parametrize(("stored", "asked"), [
+    ("НШВ 10-12", "НШВ 1,0-12"), ("НВИ 25-4", "НВИ 2,5-4"), ("НШВ 1,0-12", "НШВ 10-12"),  # ten times the copper
+    ("НКИ 12.5", "НКИ 1-2,5"), ("НВИ 2.54", "НВИ 2,5-4"), ("X 1-25.4", "X 12,5.4"),  # where one number ends and the next begins
+    ("X1.2", "X1, 2"), ("X1.2", "X1 ,2"), ("X1,2", "X1. 2 3"),  # a list, not a decimal sign
+])
+def test_another_number_is_another_terminal(stored, asked):
+    assert matching_terminal_records((replace(LUG, article=stored),), asked, any_sign=True) == ()
+
+
+def test_an_article_of_several_rows_by_its_sign_is_nobodys():
+    """«НВИ 2.5-4» and «НВИ 2.5/4» are two articles of the base: whose norm «НВИ 2,5-4» asks for the order of the rows must not decide."""
+    dot, slash = LUG, replace(LUG, article="НВИ 2.5/4", pull_force_min="16 AWG: 140")
+    for rows in ((dot, slash), (slash, dot)):
+        assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=True) == ()
+        assert matching_terminal_records((*rows, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == ()
+    # A row per section of one article is one terminal; so is the row beside another number.
+    thin, thick = replace(LUG, awg_to="16"), replace(LUG, article="нви 2.5-4", awg_from="14")
+    assert matching_terminal_records((thin, thick, replace(LUG, article="НВИ 2.54")), "НВИ 2,5-4", any_sign=True) == (thin, thick)
+
+
+def test_an_article_that_is_found_is_found_as_before():
+    """Both spellings in the base: each card has the row it writes, letter by letter — nobody's row changes."""
+    dot, comma = LUG, replace(LUG, article="НВИ 2,5-4", pull_force_min="16 AWG: 140")
+    for rows in ((dot, comma), (comma, dot)):
+        for any_sign in (False, True):
+            assert matching_terminal_records(rows, "НВИ 2.5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2.5 4", any_sign=any_sign) == (dot,)
+            assert matching_terminal_records(rows, "НВИ 2,5-4", any_sign=any_sign) == matching_terminal_records(rows, "нви 2,5 4", any_sign=any_sign) == (comma,)
