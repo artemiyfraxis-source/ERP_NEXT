@@ -159,6 +159,26 @@ def test_a_refusing_server_leaves_the_local_erp_running(tmp_path):
 
 
 @pytest.mark.skipif(POWERSHELL is None, reason="нужен PowerShell")
+@pytest.mark.parametrize(("script", "arguments", "given"), [
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {}),
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {"ERP_SERVER": "127.0.0.1"}),
+    ("move-local-db.ps1", ["-SourceZone", "Europe/Berlin"], {"ERP_SERVER_USER": "nobody"}),
+    ("push.ps1", ["-Server", "127.0.0.1"], {}),
+], ids=["move", "move-without-the-user", "move-without-the-address", "push-without-the-user"])
+def test_without_the_server_in_the_environment_nothing_is_called(tmp_path, script, arguments, given):
+    bin_dir, log = tmp_path / "bin", tmp_path / "calls.log"
+    _stand_ins(bin_dir)
+    # Called from a script, as from a window: with -File Windows PowerShell leaves $PSScriptRoot empty in the defaults of push.ps1.
+    call = tmp_path / "call.ps1"
+    call.write_text(f"[Console]::OutputEncoding = [Text.Encoding]::UTF8\n& '{SCRIPT.with_name(script)}' {' '.join(arguments)}\n",
+                    encoding="utf-8-sig")
+    done = _powershell(call, bin_dir, **{"ERP_SERVER": "", "ERP_SERVER_USER": "", "CALLS": str(log), "SAYS": "0", "NO_COLOR": "1", **given})
+    assert done.returncode != 0 and not log.exists()
+    said = "".join((done.stdout + done.stderr).replace("|", " ").split())  # the console breaks lines anywhere, pwsh with a «|»
+    assert "ERP_SERVER_USER" in said
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="нужен PowerShell")
 def test_a_free_server_lets_the_move_go_on(tmp_path):
     (tmp_path / "demo" / "backend" / "erp.stop").mkdir(parents=True)  # erp.stop cannot be written: the move ends right there
     done, calls, demo = _move(tmp_path, server_says=0)

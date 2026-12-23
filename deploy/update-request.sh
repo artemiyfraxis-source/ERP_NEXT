@@ -10,6 +10,11 @@ key=$ERP_HOME/config/github-deploy-key
 seen=$ERP_HOME/status/update-request.seen
 slug=${ERP_GITHUB_REPO:-$(printf '%s' "$REPO" | sed 's#^.*github\.com[:/]##; s#\.git$##')}
 github_api=${ERP_GITHUB_API:-https://api.github.com}
+# An update cut off half-way is repaired within 2 minutes, not at the next scheduled run. Never beside a running one.
+if grep -qs '^switching' "$ERP_HOME/status/update-switch"; then
+  ( flock -n 9 || exit 0
+    bash "$(cd "$(dirname "$0")" && pwd)/recover.sh" ) 9>>"$ERP_HOME/status/auto-update.lock"
+fi
 [ -f "$key" ] || exit 0
 export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 # Every GitHub step is time-bounded (19.11.2026: a stalled fetch hung 33 min and blocked the release). On a timeout we

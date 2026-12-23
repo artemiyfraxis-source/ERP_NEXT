@@ -141,6 +141,36 @@ def test_normalizer_dry_run_writes_nothing_and_reports_counts(env, tmp_path):  #
     assert _snapshot(sessions) == before
 
 
+@pytest.fixture
+def normalizer(env, monkeypatch):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    monkeypatch.setattr("app.database.build_engine", lambda url: sessions.kw["bind"])
+    return sessions, lambda *arguments: address_normalize.main([*arguments, "--database-url", "sqlite://"])
+
+
+def test_normalizer_without_a_report_name_writes_into_the_report_folder(normalizer, monkeypatch, tmp_path):
+    sessions, run = normalizer
+    monkeypatch.setenv("ERP_REPORT_DIR", str(tmp_path))
+    assert run("--apply") == 0
+    names = sorted(path.name for path in tmp_path.iterdir())
+    assert len(names) == 2 and names[0].startswith("address-normalize-") and names[1].endswith(".csv")
+    with sessions() as session:
+        assert session.scalar(select(ShipmentRow)).carrier == "СДЭК"
+
+
+@pytest.mark.parametrize("folder", ["ERP_REPORT_DIR", "--report"])
+def test_normalizer_changes_nothing_when_its_report_cannot_be_written(normalizer, monkeypatch, tmp_path, capsys, folder):
+    sessions, run = normalizer
+    before, missing = _snapshot(sessions), tmp_path / "нет такой папки"
+    if folder == "ERP_REPORT_DIR":
+        monkeypatch.setenv(folder, str(missing))
+    named = ["--report", str(missing / "r.csv")] if folder == "--report" else []
+    assert run("--apply", *named) == 2
+    assert "база не тронута" in capsys.readouterr().err
+    assert _snapshot(sessions) == before
+
+
 def test_normalizer_apply_keeps_closed_shipment_closed_and_audits(env):  # noqa: F811
     client, sessions = env
     _dirty_world(client, sessions)

@@ -89,6 +89,7 @@ services:
       ERP_AUTO_MIGRATE: ${ERP_AUTO_MIGRATE:-0}
       SUPPLYMAP_SOURCE_REPOSITORY: /opt/supplymap
       ERP_DEVICE_LOG_DIR: /app/data/import/devices
+      ERP_REPORT_DIR: /app/data/import   # where a one-off command without a path puts its report
       # uvicorn worker processes (backend/docker-entrypoint.sh); 1 = one process, as before 26.10.2026. Each process has
       # its own pool of ERP_DB_POOL_SIZE + ERP_DB_MAX_OVERFLOW connections — db max_connections must cover them all.
       ERP_API_WORKERS: ${ERP_API_WORKERS:-8}

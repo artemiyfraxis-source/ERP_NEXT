@@ -236,3 +236,13 @@ def test_the_schema_offers_the_card_columns_before_any_row_has_them(coax_api):
     assert schema["key"] == ["coaxArticle", "coaxWire"]
     assert set(COAX_CARD_COLUMNS) <= set(schema["sheet_columns"])
     assert {"L1", "Тип пина"} <= set(schema["sheet_columns"])
+
+
+def test_without_a_file_name_the_export_goes_to_the_report_folder(monkeypatch, tmp_path, capsys):
+    from app.modules.references.coax_connectors import EXPORT_FILE, main
+
+    monkeypatch.setenv("ERP_REPORT_DIR", str(tmp_path))
+    assert main([]) == 0
+    assert [path.name for path in tmp_path.iterdir()] == [EXPORT_FILE.name]
+    assert main(["--export", str(tmp_path / "нет" / "x.json")]) == 2
+    assert "Файл не записан" in capsys.readouterr().err

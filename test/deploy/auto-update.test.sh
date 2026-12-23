@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # the stubs' own variables
 # deploy/auto-update.sh and deploy/update-request.sh against a local git repository: what the public update-status.json
 # says after a failed update, and whose approval of a destructive migration counts. GitHub's API, systemctl and flock are
 # stubs, update.sh is a fake one inside the repository.
@@ -19,10 +20,8 @@ native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else pri
 
 bin=$work/bin; mkdir -p "$bin"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$bin/flock"
-# shellcheck disable=SC2016  # the variables belong to the stubs
 printf '#!/usr/bin/env bash\necho "$*" >> "$ERP_HOME/systemctl.log"\n' > "$bin/systemctl"
 printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$py" > "$bin/python3"
-# shellcheck disable=SC2016
 printf '#!/usr/bin/env bash\necho "${!#}" >> "$ERP_HOME/curl.log"\n[ "$API_CODE" != 000 ] || exit 28\ncat "$ERP_HOME/run.json"; printf "\\n%%s" "$API_CODE"\n' > "$bin/curl"
 chmod +x "$bin"/*
 
@@ -79,6 +78,50 @@ run_update
 check "exit 1" [ "$rc" = 1 ]
 check "says so, without git's output" status_is 's["kind"] == "fetch" and s["reason"] == "сервер не достучался до GitHub" and "log" not in s'
 
+# --- the site before GitHub: auto-update.sh beside a recover.sh of its own --------------------------------------------
+beside() {  # exit-code [last line] — the installed deploy/ with a recover.sh that answers so
+  mkdir -p "$ERP_HOME/app/deploy"
+  cp "$repo/deploy/auto-update.sh" "$repo/deploy/update-request.sh" "$ERP_HOME/app/deploy/"
+  printf '#!/usr/bin/env bash\necho called >> "$ERP_HOME/recover.calls"\necho "%s"\nexit %s\n' "${2:-}" "$1" > "$ERP_HOME/app/deploy/recover.sh"
+}
+run_installed() { out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$origin" bash "$ERP_HOME/app/deploy/auto-update.sh" 2>&1); rc=$?; }
+installed() { git -C "$origin" rev-parse --short=7 HEAD > "$ERP_HOME/app/REVISION"; }
+no_update() { [ ! -e "$ERP_HOME/app.new" ]; }
+
+case_name="the newest version is installed, the site is down for good"
+new_version installed-down 'exit 0'; installed
+beside 1 "САЙТ НЕ ПОДНЯТ: контейнеры не запустились"
+touch "$ERP_HOME/update-now"; run_installed
+check "exit 1, not «уже последняя версия»" [ "$rc" = 1 ]
+check "the request is answered with the reason" status_is 's["kind"] == "start" and s["reason"] == "САЙТ НЕ ПОДНЯТ: контейнеры не запустились"'
+check "no result says it went well" [ ! -e "$ERP_HOME/status/update-result.json" ]
+beside 0; run_installed
+check "the site is back: exit 0" [ "$rc" = 0 ]
+check "the banner is taken off" [ ! -e "$ERP_HOME/status/update-status.json" ]
+
+case_name="data waits for the owner"
+new_version waits 'exit 0'
+beside 2 "САЙТ НЕ ПОДНЯТ: сверка не прошла — ждёт решения владельца"
+touch "$ERP_HOME/update-now"; run_installed
+check "exit 1" [ "$rc" = 1 ]
+check "a new version is not installed over it" no_update
+check "the reason says who decides" status_is '"решения владельца" in s["reason"]'
+
+case_name="the site is down and there is a new version"
+new_version down-new 'exit 0'
+beside 1 "САЙТ НЕ ПОДНЯТ: x"; run_installed
+check "the update goes on: exit 0" [ "$rc" = 0 ]
+check "it was unpacked" [ -d "$ERP_HOME/app.new" ]
+
+case_name="a run killed during the update is an attempt"
+new_version killed 'kill -9 $PPID'
+beside 0
+for _ in 1 2 3; do run_installed; done
+check "three attempts are counted" [ "$(cut -d' ' -f2 "$ERP_HOME/status/auto-update.state")" = 3 ]
+rm -rf "$ERP_HOME/app.new"; run_installed
+check "the fourth scheduled run does not start it" no_update
+check "but looks at the site" [ "$(wc -l < "$ERP_HOME/recover.calls")" -eq 4 ]
+
 # --- update-request.sh -----------------------------------------------------------------------------------------------
 requests=$work/requests.git
 git init -q -b update-request "$requests"
@@ -98,6 +141,16 @@ ask() {  # api-code
 }
 approved() { tr -d '\n' < "$ERP_HOME/status/migration-approved"; }
 started() { [ -e "$ERP_HOME/update-now" ]; }
+
+case_name="the 2-minute timer and a cut-off update"
+new_home timer; beside 0
+timer() { out=$(PATH="$bin:$PATH" ERP_GIT_REPO="$requests" bash "$ERP_HOME/app/deploy/update-request.sh" 2>&1); rc=$?; }
+calls() { [ "$(cat "$ERP_HOME/recover.calls" 2>/dev/null | wc -l)" -eq "$1" ]; }
+timer; check "no mark: the site is left alone" calls 0
+echo "hold a b c 1" > "$ERP_HOME/status/update-switch"; timer
+check "waiting for the owner: left alone" calls 0
+echo "switching a b c 1" > "$ERP_HOME/status/update-switch"; timer
+check "cut off: repaired" calls 1
 
 case_name="first run only remembers"
 new_home request; request "запрос"

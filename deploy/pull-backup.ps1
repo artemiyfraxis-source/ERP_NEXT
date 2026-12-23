@@ -70,7 +70,7 @@ function Get-Hash256([string]$ShaFile) {
 
 function Pull-One([string]$Kind) {
     $name = Get-NewestRemote
-    if (-not $name) { [void]$Results.Add("$Kind=нет копий на сервере"); return }
+    if (-not $name) { throw 'на сервере нет ни одной копии (или сервер их не показал)' }
     $dir = Join-Path $Dest $Kind
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     if ((Test-Path (Join-Path $dir $name)) -and (Test-Path (Join-Path $dir ($name + '.sha256')))) {

@@ -11,6 +11,14 @@ passed=0 failed=0
 # update.sh waits 15 s before it repeats a build or a fetch: a no-op `sleep` for the cases that fail there.
 mkdir -p "$work/nosleep" && printf '#!/usr/bin/env bash\nexit 0\n' > "$work/nosleep/sleep" && chmod +x "$work/nosleep/sleep"
 
+# A clock that jumps half an hour ahead once the rehearsal is torn down.
+mkdir -p "$work/late"
+cat > "$work/late/date" <<S
+#!/usr/bin/env bash
+if [ "\$*" = +%s ] && [ -e "\$STUB_STATE/late" ]; then echo \$((\$("$(command -v date)" +%s) + 1800)); else exec "$(command -v date)" "\$@"; fi
+S
+chmod +x "$work/late/date"
+
 setup() {  # name db_rev plan — fresh ERP_HOME: app (running, old1234) + app.new (new5678)
   home=$work/$1
   mkdir -p "$home/app" "$home/app.new" "$home/status" "$home/backups" "$home/config" "$home/stub"
@@ -105,14 +113,42 @@ check "result step images" result_has '"step": "images"'
 check "nothing of the production touched" [ -z "$(prod_calls)" ]
 check "code not switched" rev_is app old1234
 
+case_name="late before the production is touched"
+setup late 0088_x "head 0088_x"
+ERP_UPDATE_STARTED=$(($(date +%s) - 26 * 60)); export ERP_UPDATE_STARTED
+run_update
+unset ERP_UPDATE_STARTED
+check "exit 1" [ "$rc" = 1 ]
+check "result step time" result_has '"step": "time"'
+check "nothing of the production touched" [ -z "$(prod_calls)" ]
+check "code not switched" rev_is app old1234
+
+case_name="late after the rehearsal"
+setup late-rehearsal 0088_x $'head 0089_y\npending 0089_y 0'
+export STUB_CLOCK_JUMP=1
+PATH="$work/late:$PATH" run_update
+unset STUB_CLOCK_JUMP
+check "exit 1" [ "$rc" = 1 ]
+check "the rehearsal ran" has "-p erp-rehearsal"
+check "result step time" result_has '"step": "time"'
+check "api and worker not stopped" prod_hasnt "stop api worker"
+check "code not switched" rev_is app old1234
+check "no mark of a cut-off update" [ ! -e "$ERP_HOME/status/update-switch" ]
+
 case_name="issued passwords and a transferred database leave import/"
 setup private 0088_x "head 0088_x"
 mkdir -p "$ERP_HOME/import/devices" "$ERP_HOME/config/logins"
+echo outside > "$ERP_HOME/outside"; chmod 644 "$ERP_HOME/outside"; ln -s "$ERP_HOME/outside" "$ERP_HOME/import/logins-link.csv" 2>/dev/null
 echo new > "$ERP_HOME/import/logins.csv"; echo old > "$ERP_HOME/import/logins-20261001-120000.csv"
 echo kept > "$ERP_HOME/config/logins/logins.csv"; echo db > "$ERP_HOME/import/real.db"; echo stock > "$ERP_HOME/import/lots.csv"
 run_update
 check "exit 0" [ "$rc" = 0 ]
-check "import/ keeps only the rest" [ "$(cd "$ERP_HOME/import" && echo *)" = "devices lots.csv" ]
+links="devices lots.csv"; [ ! -L "$ERP_HOME/import/logins-link.csv" ] || links="devices logins-link.csv lots.csv"
+[ -L "$ERP_HOME/import/logins-link.csv" ] || rm -f "$ERP_HOME/import/logins-link.csv" "$ERP_HOME/config/logins/logins-link.csv"
+check "import/ keeps only the rest" [ "$(cd "$ERP_HOME/import" && echo *)" = "$links" ]
+check "a link is not followed" bash -c "[ \"\$(cat '$ERP_HOME/outside')\" = outside ] && [ ! -e '$ERP_HOME/config/logins/logins-link.csv' ]"
+check "nor are the modes of its target changed" [ "$(stat -c %a "$ERP_HOME/outside")" = 644 ]
+check "nothing left half-moved" [ -z "$(find "$ERP_HOME/config" -name '.moving-*')" ]
 check "the lists are in config/logins, none replaced" bash -c "cd '$ERP_HOME/config/logins' && [ \"\$(cat logins.csv)\" = kept ] && [ \"\$(cat logins-20*-*-*_*.csv)\" = new ] && [ \"\$(cat logins-20261001-120000.csv)\" = old ]"
 check "the database is in config/" [ "$(cat "$ERP_HOME/config/real.db")" = db ]
 check "new lists are written to config/logins" prod_has "config/logins:/logins api python -m app.modules.identity.issue_logins --out /logins/logins.csv"

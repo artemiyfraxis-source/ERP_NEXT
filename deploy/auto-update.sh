@@ -11,7 +11,9 @@
 #      next two runs, then left until the next commit (`erp-update now` always tries). The database is NOT rolled back automatically: the
 #      backup taken in step 4 is in backups/daily (restore.sh) if a migration of the failed version broke data.
 # Full log of the last run: $ERP_HOME/status/update-last.log; history: journalctl -u erp-auto-update.
+# Before anything else recover.sh looks whether the site answers and whether an earlier update was cut off half-way.
 set -uo pipefail
+ERP_UPDATE_STARTED=$(date +%s); export ERP_UPDATE_STARTED   # update.sh keeps within systemd's limit by it
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 REPO=${ERP_GIT_REPO:-git@github.com:artemiyfraxis-source/ERP_NEXT.git}
 key=$ERP_HOME/config/github-deploy-key
@@ -55,6 +57,21 @@ PY
   chmod 644 "$status_dir/update-result.json.tmp" && mv "$status_dir/update-result.json.tmp" "$status_dir/update-result.json"
 }
 
+# 0. The site first: a run must not say «уже последняя версия» over a site that is down.
+bash "$(cd "$(dirname "$0")" && pwd)/recover.sh" >"$status_dir/recover.log" 2>&1; up=$?
+cat "$status_dir/recover.log"
+if [ "$up" = 0 ]; then
+  [ -f "$status" ] && clear_status start
+else
+  # An earlier update's own reason stays, unless somebody waits for an answer to a request.
+  if [ ! -f "$status" ] || [ -f "$ERP_HOME/update-now" ] || [ "$up" = 2 ]; then
+    down=$(grep '^САЙТ НЕ ПОДНЯТ' "$status_dir/recover.log" | tail -1)
+    write_status start "${down:-САЙТ НЕ ПОДНЯТ, журнал на сервере}" ""
+  fi
+  # The data waits for the owner: an update over it would put the site up unchecked.
+  if [ "$up" = 2 ]; then rm -f "$ERP_HOME/update-now"; exit 1; fi
+fi
+
 # 1. Fetch.
 fetch_log=$status_dir/fetch.log
 # Bounded in time (19.11.2026: an unbounded fetch hung 33 min). Fails here, before backup/migration, so nothing is half-applied.
@@ -77,6 +94,7 @@ full=$(git -C "$src" rev-parse origin/main)
 current=$(cat "$ERP_HOME/app/REVISION" 2>/dev/null || echo none)
 # 2. Up to date (REVISION may be a short sha written by push.ps1).
 if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
+  if [ "$up" != 0 ]; then rm -f "$ERP_HOME/update-now"; echo "$current установлена, но сайт не отвечает"; exit 1; fi
   [ -f "$status" ] && clear_status update
   # A button/`erp-update now` request must get an answer, or the workflow waits for its whole timeout (20.11.2026,
   # runs 44665483896 and 44723206031: main had already been installed). A scheduled run (no request) stays silent.
@@ -91,7 +109,8 @@ read -r failed_rev attempts _ 2>/dev/null < "$state" || { failed_rev=""; attempt
 if [ "$attempts" -ge 3 ] && [ ! -f "$ERP_HOME/update-now" ]; then exit 0; fi
 rm -f "$ERP_HOME/update-now"
 
-# 3. Update.
+# 3. Update. Counted before it starts: a run cut off by systemd is an attempt too.
+attempts=$((attempts + 1)); echo "$full $attempts $(date +%s)" > "$state"
 short=$(git -C "$src" rev-parse --short=7 "$full")
 echo "== $(date -Is) обновление $current → $short" | tee "$log"
 rm -rf "$ERP_HOME/app.new"; mkdir -p "$ERP_HOME/app.new"
@@ -103,12 +122,12 @@ if bash "$ERP_HOME/app.new/deploy/update.sh" >>"$log" 2>&1; then
 fi
 
 # 4. Failure: back to the previous code.
-attempts=$((attempts + 1)); echo "$full $attempts $(date +%s)" > "$state"
 reason=$(grep '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО' "$log" | tail -1)   # update.sh's own words; any other line may quote data
 if [ -d "$ERP_HOME/app.prev" ] && [ "$(cat "$ERP_HOME/app/REVISION" 2>/dev/null)" = "$short" ]; then
   echo "== откат на $(cat "$ERP_HOME/app.prev/REVISION")" >>"$log"
   rm -rf "$ERP_HOME/app.failed"; mv "$ERP_HOME/app" "$ERP_HOME/app.failed"; mv "$ERP_HOME/app.prev" "$ERP_HOME/app"
-  (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1
+  (cd "$ERP_HOME/app/deploy" && ./erp.sh build api && ./erp.sh up -d) >>"$log" 2>&1 &&
+    { grep -qs '^hold' "$status_dir/update-switch" || rm -f "$status_dir/update-switch"; }
 fi
 retry=""; [ "$attempts" -lt 3 ] && retry="повтор при следующем обновлении ($attempts из 3), сразу: erp-update now"
 write_status update "${reason:-версия $short не поднялась, журнал на сервере: erp-update status}" "$retry"

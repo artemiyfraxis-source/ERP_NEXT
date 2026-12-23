@@ -280,6 +280,10 @@ case "${1:-}" in
   --pre-restore) named pre-restore "$root/pre-restore" "$KEEP_PRE_RESTORE" "${2:-}" "${3:-}"; exit ;;
   --health) health; exit ;;
 esac
+# Folders made before 23.12.2026 close here, not at their next dump (some get one a year).
+for folder in daily weekly monthly intraday manual pre-update pre-restore; do
+  [ ! -d "$root/$folder" ] || chmod 700 "$root/$folder" 2>/dev/null || true
+done
 failed=0
 if ! fresh; then
   log "последней удачной копии нет или она старше $MAX_AGE_HOURS ч — копия сейчас"

@@ -22,14 +22,16 @@ only_refusal() { case "$out" in *secret*) return 1 ;; backup-read:*) return 0 ;;
 # --- backup-read.sh --------------------------------------------------------------------------------------------------
 mkdir -p "$daily" "$BACKUP_ROOT/manual"
 read_backup newest
-check "no dumps yet: an empty answer" [ "$rc" = 0 ] && [ -z "$out" ]
+check "no dumps yet: an empty answer" [ "$rc" = 0 ]
+check "no dumps yet: an empty answer (2)" [ -z "$out" ]
 new=erp_2026-12-22_030000.dump old=erp_2026-12-21_030000.dump
 head -c 70000 /dev/urandom > "$daily/$new"; printf '\r\n\032\377\376\000end' >> "$daily/$new"
 echo old > "$daily/$old"; touch "$daily/$old"   # written later, named earlier
 (cd "$daily" && sha256sum "$new" > "$new.sha256")
 echo secret > "$BACKUP_ROOT/manual/erp_2026-12-23_120000.dump"; echo part > "$daily/.erp_2026-12-23_030000.dump.part"
 read_backup newest
-check "the newest by name" [ "$rc" = 0 ] && [ "$out" = "$new" ]
+check "the newest by name" [ "$rc" = 0 ]
+check "the newest by name (2)" [ "$out" = "$new" ]
 read_backup "sudo -n bash /opt/erp/app/deploy/backup-read.sh newest"
 check "the same from the whole command line" [ "$out" = "$new" ]
 bash "$repo/deploy/backup-read.sh" "get $new" > "$work/got"
@@ -95,9 +97,14 @@ for SSH_KIND in limited admin; do
 done
 : > "$work/ssh.log"
 pull limited
-check "the same dump is not taken twice" [ "$rc" = 0 ] && [ "$(wc -l < "$work/ssh.log")" -eq 1 ]
+check "the same dump is not taken twice" [ "$rc" = 0 ]
+check "the same dump is not taken twice (2)" [ "$(wc -l < "$work/ssh.log")" -eq 1 ]
 echo "0000000000000000000000000000000000000000000000000000000000000000  $new" > "$daily/$new.sha256"
 pull broken
 check "a wrong sum: exit 1" [ "$rc" = 1 ]
 check "and no dump is kept" [ -z "$(find "$work/broken" -name 'erp_*')" ]
+rm -f "$daily"/erp_*
+pull empty
+check "no dumps on the server: exit 1" [ "$rc" = 1 ]
+check "and the log says so" grep -q 'СБОЙ.*на сервере нет ни одной копии' "$work/empty/pull-backup.log"
 finish ""
