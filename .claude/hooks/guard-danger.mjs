@@ -32,6 +32,26 @@ const decide = (permissionDecision, permissionDecisionReason) => {
   }));
   process.exit(0);
 };
+// A worker subagent never reaches the owner's local preview (API 8021, web 5176) — neither by naming those ports nor by
+// leaving a demo / shot script or the dev server on its defaults, which ARE those ports (23.12.2026: a shot run
+// without its API port had its proxy on 8021; owner on this guard: «реши сам»). Only `erp-worker` subagents: the hook
+// input carries `agent_id` for a subagent and `agent_type` = the card's name; the main session is never touched.
+if (input.agent_id && input.agent_type === "erp-worker") {
+  const reserved = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])?:(?:8021|5176)\b|(?:--port|-p|\bport|ERP_API_PORT|ERP_WEB_PORT|-?ApiPort|-?WebPort)["']?[=\s:]+["']?(?:8021|5176)\b/i;
+  if (reserved.test(cmd)) {
+    decide("deny", "Порты 8021 и 5176 — локальный просмотр владельца. Возьми порты из брифа.");
+  }
+  const ownApi = /ERP_URL\s*=\s*["']?https?:\/\/[^\s"']*:\d+|ERP_API_PORT\s*=\s*["']?\d+|-ApiPort\s+\d+/i;
+  const demoScript = /scripts[\\/]demo[\\/][\w-]+\.(?:mjs|sh|ps1|py)\b/;
+  const devServer = /\bvite(?:\s+(?:dev|serve|preview))?(?=\s*(?:$|[;&|]|--))|\bnpm\s+run\s+(?:dev|preview)\b/;
+  const ownWeb = /--port[=\s]+\d+|-WebPort\s+\d+/i;
+  if (demoScript.test(cmd) && !ownApi.test(cmd)) {
+    decide("deny", "Скрипт стенда или снимков без своего адреса уйдёт на 8021 (просмотр владельца). Назови порт из брифа: ERP_URL=http://127.0.0.1:<порт> или ERP_API_PORT=<порт>.");
+  }
+  if (devServer.test(cmd) && !(ownApi.test(cmd) && ownWeb.test(cmd))) {
+    decide("deny", "Сервер разработки без своих портов встанет на 5176 с прокси на 8021 (просмотр владельца). Назови оба: ERP_API_PORT=<порт API> … --port <порт сайта> из брифа.");
+  }
+}
 const git = (args) => {
   for (const cwd of [input.cwd, process.cwd()].filter(Boolean)) {
     try {
