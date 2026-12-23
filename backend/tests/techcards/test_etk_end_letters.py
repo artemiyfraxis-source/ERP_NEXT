@@ -2307,7 +2307,10 @@ def test_a_link_the_edit_form_drops_is_no_difference_of_the_edit():
     line = next(tool for tool in stored["card"]["tooling"] if tool["section"] == "Оборудование")
     del line["equipment_model_id"]
     assert _same_whole(stored, fresh) and [item["field"] for item in _return_changes(stored, fresh)] == ["Станок"]
+    # Another link is an identity too (`etk_refresh.without_identity`): the text says the machine, the builder's line brings its link.
     line["equipment_model_id"] = "станок-2"
+    assert _same_whole(stored, fresh) and [item["field"] for item in _return_changes(stored, fresh)] == ["Станок"]
+    line["name"] = "Другой станок"
     assert not _same_whole(stored, fresh)
 
 
