@@ -16,8 +16,11 @@ from dataclasses import dataclass
 VAT_RATES = (5.0, 7.0, 10.0, 18.0, 20.0, 22.0)  # tried when the row does not say its own
 KOPECK = 0.011  # a printed sum is rounded to a kopeck
 HALF_KOPECK = 0.005  # …and so is a printed price: ½ kopeck a piece
-SAME_RATIO = 0.0015  # one discount on several rows, after the rounding
-DISCOUNT = (0.5, 0.995)  # a price printed before the discount; 1/10, 1/100, 1/1000 is a lost comma, never a discount
+SAME_RATIO = 0.0015  # one discount or one way of rounding on several rows
+ALIKE_ROWS = 3
+# A price printed before a discount or a surcharge, or rounded in the seller's own way (four such documents of the shop
+# had 37 of the 47 rows that did not multiply); 1/10, 1/100, 1/1000 is a lost comma, never one of these.
+ADJUSTED = (0.5, 1.5)
 
 # What the storekeeper is told to do with the row; «» — nothing.
 CHECK_QUANTITY = "проверьте количество по документу"
@@ -78,8 +81,8 @@ def _range(row: RowMoney, factor: float, total: float) -> tuple[float, float] | 
 
 
 def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list[RowCheck]:
-    """The doubt about each row. `money_expected` — the form always prints prices and sums (УПД, СФ, ТОРГ-12); a М-15
-    without any is complete as it is."""
+    """The doubt about each row. `money_expected` — a row without a price or a sum was read in part: other
+    rows have them, or the form always prints them; a ТОРГ-12 or a М-15 without any price is complete as it is."""
     # Per row: the readings of the form it fits, with the sum each compares.
     fitting: list[dict[str, tuple[float, float]] | None] = []
     ratios: list[float | None] = []
@@ -109,9 +112,9 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
             found.append(RowCheck())
         elif form in fits:
             found.append(RowCheck(fits=_range(row, *fits[form])))
-        elif ratio is not None and DISCOUNT[0] <= ratio <= DISCOUNT[1] and sum(
-                other is not None and abs(other - ratio) <= SAME_RATIO * ratio for other in ratios) >= 3:
-            found.append(RowCheck())  # one discount on several rows: no misread digit repeats itself so
+        elif ratio is not None and ADJUSTED[0] <= ratio <= ADJUSTED[1] and sum(
+                other is not None and abs(other - ratio) <= SAME_RATIO * ratio for other in ratios) >= ALIKE_ROWS:
+            found.append(RowCheck())  # no misread digit repeats itself so
         else:
             found.append(RowCheck(CHECK_QUANTITY))
     return found

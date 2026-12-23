@@ -198,7 +198,7 @@ NET_FROM_PRICE = "без НДС = кол-во × цена"
 PRICE_FROM_NET = "цена = без НДС / кол-во"
 GROSS_FROM_NET = "с НДС = без НДС + НДС"
 PRICE_WITH_VAT = "цена указана с НДС"
-MONEY_KINDS = ("UPD", "INVOICE", "TORG12_INVOICE", "TORG12", "CORRECTION")  # their rows always print a price and sums
+MONEY_KINDS = ("UPD", "INVOICE")  # their rows always print a price and sums; a ТОРГ-12 is often printed without prices
 
 
 def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[LineMoney, list[str], list[str]]:
@@ -307,7 +307,7 @@ def row_money(line: Any) -> RowMoney:
 def row_checks(kind: str, lines: Sequence[Any]) -> list[RowCheck]:
     """What of each row of one document the storekeeper checks before accepting it, by the arithmetic of them all."""
     rows = [row_money(line) for line in lines]
-    money = kind in MONEY_KINDS or any(value is not None for row in rows for value in (row.price, row.net, row.gross))
+    money = kind in MONEY_KINDS or any(row.price is not None and (row.net, row.gross) != (None, None) for row in rows)
     return check_rows(rows, money_expected=money)
 
 

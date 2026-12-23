@@ -110,7 +110,7 @@ def check_delivery(claims: Sequence[Claim], rows: Sequence[UpdRow], proposal: Pr
         why = [doubts[index] for index, _ in own if index in doubts]
         if not why:
             continue
-        read = _read(claim, own, by_index, owners)
+        read = _read(claim, own, by_index)
         if read is not None and claim.document_quantity == read:
             if not claim.confirmed:
                 raise QuantityRefused(f"{claim.line.legacy_id}: " + CONFIRM.format(read=number_text(read), doubt=why[0]))
@@ -124,8 +124,7 @@ def check_delivery(claims: Sequence[Claim], rows: Sequence[UpdRow], proposal: Pr
     return Verdict(readings, tuple(_decisions(doubts, by_index, owners, shares)))
 
 
-def _read(claim: Claim, own: Sequence[tuple[int, Decimal | None]], rows: Mapping[int, UpdRow],
-          owners: Mapping[int, list[Claim]]) -> Decimal | None:
+def _read(claim: Claim, own: Sequence[tuple[int, Decimal | None]], rows: Mapping[int, UpdRow]) -> Decimal | None:
     """The number the document gave this line: the whole of a row that is only its, its share of a divided one."""
     total = Decimal(0)
     for index, share in own:
@@ -157,7 +156,7 @@ def _decisions(doubts: Mapping[int, str], rows: Mapping[int, UpdRow], owners: Ma
                 yield name, claim.document_quantity * (row.invoice_quantity or row.quantity or whole) / whole
             else:
                 yield name, claim.document_quantity
-        elif all(_read(claim, shares[claim.line.id], rows, owners) == claim.document_quantity for claim in claims) and sum(
+        elif all(_read(claim, shares[claim.line.id], rows) == claim.document_quantity for claim in claims) and sum(
                 (share or Decimal(0) for claim in claims for own, share in shares[claim.line.id] if own == index),
                 Decimal(0)) == comparable(row, claims[0].line.unit)[0]:
             yield name, None

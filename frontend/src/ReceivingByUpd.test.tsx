@@ -309,6 +309,19 @@ describe("a doubtful quantity of the УПД", () => {
   };
   const sentLines = (calls: Call[]) => calls.find((call) => call.path === "/api/receiving/upd/accept")?.body?.lines as { id: string; document_quantity: string; fact_quantity: string; read_quantity?: string; confirmed?: boolean; upd_rows?: unknown }[] | undefined;
 
+  it("an unread row says so instead of «не пришло», and asks for the number once it is ticked", async () => {
+    mockApi({ "POST /api/receiving/upd/proposal": () => json({ ...proposal,
+      lines: proposal.lines.map((item, index) => index === 0 ? { ...item, ticked: false, check: true, document_quantity: "", read_quantity: "", rows: [{ index: 0, quantity: "0" }] } : item),
+      rows: proposal.rows.map((row, index) => index === 0 ? { ...row, check: true, quantity: "" } : row) }) });
+    await scanInReceiving();
+    const row = screen.getByLabelText("Пришло: XH-2P · Разъём XH").closest("tr")!;
+    expect(within(row).getByText("кол-во не прочитано")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Пришло: XH-2P · Разъём XH"));
+    expect(within(row).getByText("проверьте количество по документу")).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: /^Верно/ })).toBeNull();
+    expect(screen.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(null);
+  });
+
   it("is asked for when it was not read at all, never shown as the ordered one — an answer without the marks too", async () => {
     const unread: UpdProposal = { ...proposal,
       lines: proposal.lines.map((item, index) => index === 0 ? { ...item, ticked: true, document_quantity: "", rows: [{ index: 0, quantity: "0" }] } : item) };

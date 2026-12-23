@@ -1058,7 +1058,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return <>
       <span className="wr-rule-line">
         {mark}
-        <span className="tabular">По УПД: {line.original?.invoice_quantity || "не прочитано"} {line.original?.invoice_unit}</span>
+        <span className="tabular">По УПД: {line.original?.invoice_quantity ? `${line.original.invoice_quantity} ${line.original.invoice_unit ?? ""}` : "не прочитано"}</span>
         <span className="wr-rule-sep" aria-hidden="true">·</span>
         <span className={ruleBad ? "wr-status-bad" : "wr-status-muted"}>{ruleText}</span>
         {line.rule?.warning && <span className="wr-status-warn">{line.rule.warning}</span>}

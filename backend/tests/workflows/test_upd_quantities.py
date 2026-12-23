@@ -286,5 +286,7 @@ def test_the_fallback_reader_checks_its_rows_by_the_same_arithmetic():
 def test_a_row_the_model_read_without_its_money_is_asked_about():
     lines = model_view([page(RIGHT, {**item("KK-7", 4), "price": None}, {**item("ZZ-9", 4), "net": None, "gross": None})]).lines
     assert [line.check for line in lines] == ["", CHECK_UNREAD, CHECK_UNREAD]
-    bare = {"docKind": "M15", "lines": [{"seq": 1, "name": "Провод", "qty": 5, "unit": "м"}]}
-    assert [line.check for line in model_view([bare]).lines] == [""], "a М-15 prints no money"
+    for kind, fields in (("M15", {}), ("TORG12", {"net": 50, "gross": 60})):  # printed without prices, as many are
+        bare = {"docKind": kind, "lines": [{"seq": seq, "name": f"Провод {seq}", "qty": 5, "unit": "м", **fields}
+                                             for seq in (1, 2)]}
+        assert [line.check for line in model_view([bare]).lines] == ["", ""]

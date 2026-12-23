@@ -38,6 +38,8 @@ def test_one_discount_on_several_rows_is_a_form_and_a_lost_comma_never_is():
     assert texts(*discounted) == ["", "", ""]
     assert texts(*discounted[:2]) == [CHECK_QUANTITY] * 2
     assert texts(*discounted, row(9, 20, 133)) == ["", "", "", CHECK_QUANTITY]
+    # Rounded in the seller's own way: ten rows of a document 0,3 % off, all alike.
+    assert texts(row(100, 10, 997), row(300, 4, 1196.4), row(50, 20, 997), row(10, 100, 1000)) == [""] * 4
     # «25,000» read as 25000 in every row: the same ratio everywhere, and every number is wrong.
     assert texts(row(25000, 4, 100), row(3000, 7, 21), row(8000, 2, 16)) == [CHECK_QUANTITY] * 3
 

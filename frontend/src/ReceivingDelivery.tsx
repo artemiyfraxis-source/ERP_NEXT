@@ -462,7 +462,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                     <td id={`check-${id}`} data-label="Сверка" className={doubt !== null ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{doubt !== null ? <>
                       <span>проверьте количество по документу</span>
                       {doubt && <button type="button" className="secondary small" disabled={locked} aria-label={`Верно, ${doubt} ${row.line.unit}: ${title}`} onClick={() => edit(id, { document: doubt })}>Верно: {formatNumber(doubt)} {row.line.unit}</button>}
-                    </> : !row.ticked ? "не пришло" : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
+                    </> : !row.ticked ? (toCheck(row) === "" ? "кол-во не прочитано" : "не пришло") : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
                     {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
                       <td className="cat" data-label="Категория">
                         <select data-category={id} className={grn.grn_category ? undefined : "unset"} aria-label={`Категория ГРН: ${title}`} title={grn.grn_category ? undefined : "Задайте «Категорию для всех» выше или свою — здесь"} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
