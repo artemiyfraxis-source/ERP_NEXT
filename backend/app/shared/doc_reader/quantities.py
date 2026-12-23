@@ -80,9 +80,21 @@ def _range(row: RowMoney, factor: float, total: float) -> tuple[float, float] | 
     return (low, high) if high - low >= 1 else None
 
 
+def _own_ratio(rows: Sequence[RowMoney], ratios: Sequence[float | None]) -> float | None:
+    """The one ratio of the sum to quantity × price that several rows of the document share: the seller's discount or
+    his way of rounding. Taken from the largest of them, where a kopeck weighs least."""
+    best: list[int] = []
+    for ratio in ratios:
+        if ratio is None or not ADJUSTED[0] <= ratio <= ADJUSTED[1]:
+            continue
+        alike = [index for index, other in enumerate(ratios) if other is not None and abs(other - ratio) <= SAME_RATIO * ratio]
+        best = max(best, alike, key=len)
+    return ratios[max(best, key=lambda index: rows[index].net)] if len(best) >= ALIKE_ROWS else None
+
+
 def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list[RowCheck]:
-    """The doubt about each row. `money_expected` — a row without a price or a sum was read in part: other
-    rows have them, or the form always prints them; a ТОРГ-12 or a М-15 without any price is complete as it is."""
+    """The doubt about each row. `money_expected` — the document prints prices and sums, so a row without
+    them was read in part."""
     # Per row: the readings of the form it fits, with the sum each compares.
     fitting: list[dict[str, tuple[float, float]] | None] = []
     ratios: list[float | None] = []
@@ -104,6 +116,8 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
     if form != "net" and counts[form] < 2:
         form = "net"
 
+    own = _own_ratio(rows, ratios)
+
     found: list[RowCheck] = []
     for row, fits, ratio in zip(rows, fitting, ratios):
         if not row.quantity or (fits is None and money_expected):
@@ -112,9 +126,8 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
             found.append(RowCheck())
         elif form in fits:
             found.append(RowCheck(fits=_range(row, *fits[form])))
-        elif ratio is not None and ADJUSTED[0] <= ratio <= ADJUSTED[1] and sum(
-                other is not None and abs(other - ratio) <= SAME_RATIO * ratio for other in ratios) >= ALIKE_ROWS:
-            found.append(RowCheck())  # no misread digit repeats itself so
+        elif own is not None and ratio is not None and (abs(ratio - own) <= SAME_RATIO * own or _fits(row, own, row.net)):
+            found.append(RowCheck(fits=_range(row, own, row.net)))  # no misread digit repeats itself so
         else:
             found.append(RowCheck(CHECK_QUANTITY))
     return found

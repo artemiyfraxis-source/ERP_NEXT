@@ -198,7 +198,7 @@ NET_FROM_PRICE = "без НДС = кол-во × цена"
 PRICE_FROM_NET = "цена = без НДС / кол-во"
 GROSS_FROM_NET = "с НДС = без НДС + НДС"
 PRICE_WITH_VAT = "цена указана с НДС"
-MONEY_KINDS = ("UPD", "INVOICE")  # their rows always print a price and sums; a ТОРГ-12 is often printed without prices
+MONEY_KINDS = ("UPD", "INVOICE")  # a ТОРГ-12 or a М-15 is often printed without prices
 
 
 def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[LineMoney, list[str], list[str]]:
@@ -304,11 +304,22 @@ def row_money(line: Any) -> RowMoney:
                     None if GROSS_FROM_NET in line.fixes else line.gross, line.vat_rate)
 
 
-def row_checks(kind: str, lines: Sequence[Any]) -> list[RowCheck]:
-    """What of each row of one document the storekeeper checks before accepting it, by the arithmetic of them all."""
+def _has_money(rows: Sequence[RowMoney]) -> bool:
+    return any(row.price is not None and (row.net, row.gross) != (None, None) for row in rows)
+
+
+def row_checks(lines: Sequence[Any]) -> list[RowCheck]:
+    """What of each row of one document the storekeeper checks before accepting it, by the arithmetic of them all. A
+    document without a price in any row says nothing about one row more than about another (`money_unread`); a service
+    («Доставка» with a dash for its quantity) is not taken in."""
     rows = [row_money(line) for line in lines]
-    money = kind in MONEY_KINDS or any(row.price is not None and (row.net, row.gross) != (None, None) for row in rows)
-    return check_rows(rows, money_expected=money)
+    checks = check_rows(rows, money_expected=_has_money(rows))
+    return [RowCheck() if getattr(line, "is_service", False) else check for line, check in zip(lines, checks)]
+
+
+def money_unread(kind: str, lines: Sequence[Any]) -> bool:
+    """A УПД or a СФ, whose form has prices and sums, came without them in every row."""
+    return kind in MONEY_KINDS and bool(lines) and not _has_money([row_money(line) for line in lines])
 
 
 def totals_differ(rows: float, total: float) -> bool:

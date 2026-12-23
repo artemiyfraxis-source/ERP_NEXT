@@ -164,7 +164,7 @@ def reading_lines(doc: closing.ParsedDoc, types: Sequence[str] = ITEM_TYPES_CANO
     (the model's, else read off the name), the pack said in words (`upd_lines.item_line`), our short name, the type
     (only one of the stock dictionary) and the maker; a row without a name and a code is dropped."""
     lines = []
-    for row, check in zip(doc.lines, closing.row_checks(doc.kind, doc.lines)):
+    for row, check in zip(doc.lines, closing.row_checks(doc.lines)):
         name, code = _text(row.name, 1000), _text(row.article, 64)
         if not (name or code):
             continue

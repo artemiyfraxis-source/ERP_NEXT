@@ -289,4 +289,10 @@ def test_a_row_the_model_read_without_its_money_is_asked_about():
     for kind, fields in (("M15", {}), ("TORG12", {"net": 50, "gross": 60})):  # printed without prices, as many are
         bare = {"docKind": kind, "lines": [{"seq": seq, "name": f"Провод {seq}", "qty": 5, "unit": "м", **fields}
                                              for seq in (1, 2)]}
-        assert [line.check for line in model_view([bare]).lines] == ["", ""]
+        assert [line.check for line in model_view([bare]).lines] == ["", ""] and model_view([bare]).missing == ""
+    unread = model_view([page({**item("A-1", 5), "price": None, "net": None, "gross": None},
+                              {**item("B-2", 7), "price": None, "net": None, "gross": None})])
+    assert [line.check for line in unread.lines] == ["", ""], "every row is as good as the others: one line says it"
+    assert unread.missing == "Цены или суммы не прочитаны ни в одной строке — сверьте количество каждой с документом"
+    delivery = {"name": "Доставка груза", "qty": None, "price": None, "net": 300, "gross": 360}
+    assert [line.check for line in model_view([page(RIGHT, delivery, {**RIGHT, "qty": None})]).lines] == ["", "", CHECK_UNREAD]

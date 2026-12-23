@@ -38,6 +38,7 @@ from .upd_lines import UpdLine, check_answer, expected_rows, parse_upd_lines
 MODEL_FAILED = "Модель распознавания не ответила — скан прочитан запасным способом, сверьте строки"
 PAGES_FAILED = "Модель не прочитала стр. {pages} — они прочитаны запасным способом, сверьте их строки"
 CHECK_ROWS = "Проверьте количество: строки № {rows} — кол-во × цена не равно сумме или прочитано не всё"
+NO_MONEY = "Цены или суммы не прочитаны ни в одной строке — сверьте количество каждой с документом"
 TEXT_ENGINE = "текст PDF"
 _HEADER = ("supplier", "inn", "upd_number", "upd_date", "invoice_number", "invoice_date", "prd_number", "prd_date")
 
@@ -91,6 +92,10 @@ def missing_text(numbers: Sequence[str], total: float | None = None, rows_total:
     return f"В документе {document}, прочитано {read} — {advice}"
 
 
+def with_money_note(missing: str, unread: bool) -> str:
+    return ". ".join(part for part in (missing, NO_MONEY if unread else "") if part)
+
+
 def _checks(lines: Sequence[UpdLine]) -> tuple[str, ...]:
     note = check_note(line.number for line in lines if line.check)
     return (note,) if note else ()
@@ -126,6 +131,7 @@ def model_view(pages: Sequence[dict | None], types: Sequence[str] = ITEM_TYPES_C
     found = receipt_llm.reading_header(doc)
     lines = tuple(receipt_llm.reading_lines(doc, types))
     missing = missing_text([line.number for line in lines], doc.total_gross, doc.rows_gross)
+    missing = with_money_note(missing, closing.money_unread(doc.kind, doc.lines))
     return ScanReading(found, lines, header_note(found), "", engine, tuple(pages), _checks(lines), missing)
 
 

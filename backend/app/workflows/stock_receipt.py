@@ -34,7 +34,7 @@ from app.modules.receiving.domain import ReceivingStatus
 from app.modules.receiving.infrastructure import ReceivingLineRow as RC
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.modules.warehouse.infrastructure import StockLotRow
-from app.modules.warehouse.scan_reading import missing_text
+from app.modules.warehouse.scan_reading import missing_text, with_money_note
 from app.modules.warehouse.upd_lines import check_answer
 from app.shared.doc_reader import closing
 from app.workflows.article_key import code_key
@@ -191,13 +191,23 @@ def _registry_checks(row: UpdDocumentRow, lines: list[UpdLineRow]) -> dict[int, 
     has its own numbers, and a quantity a storekeeper confirmed is his."""
     if row.origin == "edo":
         return {}
-    kind = next((code for code, label in closing.KIND_LABELS.items() if label == row.kind), "UPD")
-    if all(line.price is None and line.net is None and line.gross is None for line in lines):
-        kind = "OTHER"  # read without the model: the registry has no money of any row, so nothing of one is missing
-    rows = [SimpleNamespace(qty=_float(line.quantity), price=_float(line.price), net=_rubles(line.net),
-                            gross=_rubles(line.gross), vat_rate=line.vat_rate or "", fixes=line.fixes or "") for line in lines]
-    return {line.seq: check_answer(check.text, check.fits) for line, check in zip(lines, closing.row_checks(kind, rows))
+    return {line.seq: check_answer(check.text, check.fits) for line, check in zip(lines, closing.row_checks(_as_read(lines)))
             if not upd_scans.confirmed(line)}
+
+
+def _as_read(lines: list[UpdLineRow]) -> list[SimpleNamespace]:
+    """The registry's rows with the reader's field names, sums in rubles."""
+    return [SimpleNamespace(qty=_float(line.quantity), price=_float(line.price), net=_rubles(line.net), gross=_rubles(line.gross),
+                            vat_rate=line.vat_rate or "", fixes=line.fixes or "", is_service=line.is_service) for line in lines]
+
+
+def _missing(row: UpdDocumentRow, lines: list[UpdLineRow]) -> str:
+    """What the scan has and its reading does not: rows, money."""
+    grosses = [line.gross for line in lines]
+    text = missing_text([str(line.seq) for line in lines], _rubles(row.total_gross),
+                        _rubles(sum(grosses)) if grosses and None not in grosses else None)
+    form = next((code for code, label in closing.KIND_LABELS.items() if label == row.kind), "")
+    return with_money_note(text, closing.money_unread(form, _as_read(lines)))
 
 
 def _float(value: Decimal | None) -> float | None:
@@ -254,14 +264,10 @@ def upd_document(
             ))
             manual = [line for line in lines if line.source == "manual"]
             checks = {} if manual else _registry_checks(row, lines)
-            total = None if manual or row.origin == "edo" or row.total_gross is None else row.total_gross / 100
-            grosses = [line.gross for line in lines]
             return {
                 "id": row.id,
                 # A document typed by the buyer or sent by ЭДО has all its rows; one read off a scan may miss some.
-                "missing": "" if manual or row.origin == "edo" else missing_text(
-                    [str(line.seq) for line in lines], total,
-                    sum(grosses) / 100 if grosses and None not in grosses else None),
+                "missing": "" if manual or row.origin == "edo" else _missing(row, lines),
                 "supplier": str(header["seller_name"] or ""),
                 "inn": str(header["seller_inn"] or ""),
                 "upd_number": str(header["number"] or ""),

@@ -654,7 +654,8 @@ def test_rows_missing_from_the_reading_are_counted_against_the_document():
     without_sums = [{**row, "seq": seq, "price": None, "net": None, "vat": None, "gross": None}
                     for row, seq in ((first, 1), (second, 3))]
     assert model_view([{**PAGE_1, "lines": without_sums}]).missing == (
-        "В документе 3 строки, прочитано 2 — недостающие строки сверьте с документом")
+        "В документе 3 строки, прочитано 2 — недостающие строки сверьте с документом. Цены или суммы не прочитаны ни в одной "
+        "строке — сверьте количество каждой с документом")
     # «№ 110» of a two-row document is a misread number, not a hundred lost rows.
     assert model_view([{**PAGE_1, "lines": [first, {**second, "seq": 110}], "totalGross": 2074}]).missing == ""
 
@@ -668,8 +669,8 @@ def test_rows_missing_from_the_reading_are_counted_against_the_document():
     ({"qty": 1259, "price": 10, "net": 12500, "gross": 15250}, True),  # 0,7 % off: the registry's 1 % lets it pass
     ({"qty": 5, "price": 500, "net": 12500, "gross": 15250}, True),  # «25» lost its «2»
     ({"qty": 3, "price": 500, "net": None, "gross": 18300}, True),
-    ({"qty": 3, "price": None, "net": 1500, "gross": 1830}, True),  # a part of the row was not read
-    ({"qty": 3, "price": 500, "net": None, "gross": None}, True),
+    ({"qty": 3, "price": None, "net": 1500, "gross": 1830}, False),  # nothing to compare with in the whole document:
+    ({"qty": 3, "price": 500, "net": None, "gross": None}, False),  # one line above the table says so
     ({"qty": 2, "price": 100, "net": 122, "gross": 122, "vatRate": "без НДС"}, True),
 ])
 def test_a_quantity_is_doubtful_only_when_no_printed_sum_agrees(row, doubtful):
