@@ -1,10 +1,13 @@
 import re
 
+import pytest
+
 from app.modules.techcards.connector_catalog_data import CATALOG_FAMILIES, CATALOG_SERIES
 from app.modules.techcards.connector_housings import CATALOG_SAMPLES, FAMILIES, housing_of
 from app.modules.techcards.connector_series import (
     CATEGORIES, JST_SERIES, MAKERS, connector_series, find_in_series, terminals_for, wire_range,
 )
+from app.workflows.terminal_crimp import crimp_display
 
 from .test_project_cards import project_techcards_api  # noqa: F401 — the shared API fixture
 
@@ -249,6 +252,38 @@ def test_the_force_of_two_wires_in_one_contact_is_shown_as_theirs():
     assert (a["crimp_height"], a["pull_force"]) == ("24 AWG: 0,85; 22+22 AWG: 1,00–1,10", "24 AWG: 29,3–35; 22+22 AWG: 44,1–50; сдвоенный провод 20 AWG: 63,7")
     assert (b["crimp_height"], b["pull_force"]) == ("24 AWG: 0,85; 2 x 22 AWG: 1,10", "24 AWG: 15; 2 x 22 AWG: 44")
     assert c["pull_force"] == "22 AWG: 40–45; Сдвоенный провод:; 22 AWG: 80–90"
+
+
+@pytest.mark.parametrize(("low", "high", "shown"), [
+    # «от» has the pair and one wire, «до» only the pair — and the other way round (review of #1622, round 6: «22 AWG: 40–50»).
+    ("22 AWG: 40\nСдвоенный провод:\n22 AWG: 44", "Сдвоенный провод:\n22 AWG: 50", "22 AWG: 40; Сдвоенный провод:; 22 AWG: 44–50"),
+    ("Сдвоенный провод:\n22 AWG: 44", "22 AWG: 45\nСдвоенный провод:\n22 AWG: 50", "22 AWG: 45; Сдвоенный провод:; 22 AWG: 44–50"),
+    ("22 AWG: 40", "22 AWG: 45\nСдвоенный провод:\n22 AWG: 50", "22 AWG: 40–45; Сдвоенный провод:; 22 AWG: 50"),
+    ("Сдвоенный провод:\n22 AWG: 44", "22 AWG: 50", "22 AWG: 50; Сдвоенный провод:; 22 AWG: 44"),
+    # Two wires and three: each under its own words, said again where the others stand between.
+    ("Сдвоенный провод:\n22 AWG: 44\nСтроенный провод:\n22 AWG: 60", "Строенный провод:\n22 AWG: 70", "Сдвоенный провод:; 22 AWG: 44; Строенный провод:; 22 AWG: 60; Строенный провод:; 22 AWG: 70"),
+    ("Сдвоенный провод:\n22 AWG: 44\n20 AWG: 60", "Сдвоенный провод:\n20 AWG: 70\n18 AWG: 90", "Сдвоенный провод:; 22 AWG: 44; 20 AWG: 60–70; 18 AWG: 90"),
+    ("22 AWG: 40\nСдвоенный провод 0,5+0,5 мм²\n80", "22 AWG: 45\nСдвоенный провод 0,5+0,5 мм²\n90", "22 AWG: 40–45; Сдвоенный провод 0,5+0,5 мм²; 80–90"),
+    # A footnote for two wires stays with its cell; the other cell has none.
+    ("22 AWG: 40", "22 AWG: 50*\n* для двух проводов", "22 AWG: 40; 22 AWG: 50*; * для двух проводов"),
+    ("22 AWG: 40*\n* для двух проводов", "22 AWG: 50*\n* для двух проводов", "22 AWG: 40*–50*; * для двух проводов"),
+    # Without words for several wires — as before.
+    ("50", "70", "50–70"), ("24 AWG: 29,3; 22 AWG: 40", "22 AWG: 45", "24 AWG: 29,3; 22 AWG: 40–45"), ("", "24 AWG: 70", "24 AWG: 70"),
+])
+def test_a_force_of_two_wires_is_never_the_end_of_one_wires_range(low, high, shown):
+    assert crimp_display("", low, high)["pull_force"] == shown
+
+
+def test_a_force_noted_beside_a_height_stands_under_the_same_words():
+    for cell, height, force in (
+        ("Сдвоенный провод:\n22 AWG: 1,10 (44 Н)", "Сдвоенный провод:; 22 AWG: 1,10", "Сдвоенный провод:; 22 AWG: 44"),
+        ("24 AWG: 0,85 (15 Н)\nСдвоенный провод:\nUL1007:\n22 AWG: 1,10 (44 Н)\n20 AWG: 1,20", "24 AWG: 0,85; Сдвоенный провод:; UL1007:; 22 AWG: 1,10; 20 AWG: 1,20",
+         "24 AWG: 15; Сдвоенный провод:; UL1007:; 22 AWG: 44"),
+        ("24 AWG: 0,85 (15 Н)\nСдвоенный провод:\n22 AWG: 1,10", "24 AWG: 0,85; Сдвоенный провод:; 22 AWG: 1,10", "24 AWG: 15"),
+        ("24 AWG: 0,85 (15 Н); 22 AWG: 0,95 (40 Н)", "24 AWG: 0,85; 22 AWG: 0,95", "24 AWG: 15; 22 AWG: 40"),
+    ):
+        shown = crimp_display(cell, "", "")
+        assert (shown["crimp_height"], shown["pull_force"]) == (height, force)
 
 
 def test_terminal_payload_carries_insulation_crimp_height_per_awg():
