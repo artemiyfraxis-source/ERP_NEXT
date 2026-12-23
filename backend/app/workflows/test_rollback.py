@@ -51,7 +51,7 @@ from sqlalchemy.orm import Session
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.domain import FinishBasis, ProductionStatus
-from app.modules.production.downtime import REASON_NAMES, DowntimeReason, moscow
+from app.modules.production.downtime import REASON_NAMES, DowntimeReason
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
@@ -76,7 +76,7 @@ from app.modules.production.launchable import stage_name
 from app.modules.production.plan import PLAN_KINDS, kit_stage_key
 from app.modules.production.traceability import BoxStatus, WorkStatus
 from app.shared.advisory_lock import lock_project_run
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -174,29 +174,29 @@ class Plan:
 
 
 def parse_moment(text: str) -> datetime:
-    """«2026-10-13 16:00» или «13.10.2026 16:00» — московское время."""
+    """«2026-10-13 16:00» или «13.10.2026 16:00» — время цеха."""
     value = str(text or "").strip()
     for pattern in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y %H:%M", "%Y-%m-%d"):
         try:
-            return datetime.strptime(value, pattern).replace(tzinfo=MOSCOW)
+            return datetime.strptime(value, pattern).replace(tzinfo=SHOP_TZ)
         except ValueError:
             continue
-    raise RollbackError(f"Не понял момент «{value}»: нужен вид 2026-10-13 16:00 (московское время)")
+    raise RollbackError(f"Не понял момент «{value}»: нужен вид 2026-10-13 16:00 (время цеха)")
 
 
 def _db(session: Session, value: datetime) -> datetime:
-    """Момент для сравнения в SQL: SQLite хранит московское время без пояса, PostgreSQL — с поясом."""
+    """Момент для сравнения в SQL: SQLite хранит время цеха без пояса, PostgreSQL — с поясом."""
     if session.get_bind().dialect.name == "sqlite":
-        return moscow(value).replace(tzinfo=None)
-    return moscow(value)
+        return shop_moment(value).replace(tzinfo=None)
+    return shop_moment(value)
 
 
 def _at(value: datetime | None) -> str:
-    return f"{moscow(value):%d.%m %H:%M}" if value is not None else "—"
+    return f"{shop_moment(value):%d.%m %H:%M}" if value is not None else "—"
 
 
 def _same(left: datetime | None, right: datetime | None) -> bool:
-    return left is not None and right is not None and moscow(left) == moscow(right)
+    return left is not None and right is not None and shop_moment(left) == shop_moment(right)
 
 
 def _count(value: Decimal) -> str:
@@ -540,15 +540,15 @@ def _collect_later_outputs(session, scope: Scope, plan: Plan, read: _Reader) -> 
     earliest: dict[UUID, datetime] = {}
     by_task: dict[UUID, datetime] = {}
     for output in session.scalars(select(ProductionOutputRow).where(ProductionOutputRow.id.in_(plan.output_ids))):
-        if output.operation_id not in earliest or moscow(output.finished_at) < moscow(earliest[output.operation_id]):
+        if output.operation_id not in earliest or shop_moment(output.finished_at) < shop_moment(earliest[output.operation_id]):
             earliest[output.operation_id] = output.finished_at
-        if output.task_id not in by_task or moscow(output.finished_at) < moscow(by_task[output.task_id]):
+        if output.task_id not in by_task or shop_moment(output.finished_at) < shop_moment(by_task[output.task_id]):
             by_task[output.task_id] = output.finished_at
     for operation_id, moment in earliest.items():
         for other in session.scalars(select(ProductionOutputRow).where(
             ProductionOutputRow.operation_id == operation_id, ProductionOutputRow.id.notin_(plan.output_ids),
         )):
-            if moscow(other.finished_at) > moscow(moment):
+            if shop_moment(other.finished_at) > shop_moment(moment):
                 plan.conflicts.append(
                     f"{read.task_label(other.task_id)} · {read.operation_label(operation_id)} — после тестовой сдачи "
                     f"{_at(moment)} по этой операции сдал(а) {read.name(other.operator_id)} {_at(other.finished_at)} "
@@ -559,7 +559,7 @@ def _collect_later_outputs(session, scope: Scope, plan: Plan, read: _Reader) -> 
             AuditEventRow.aggregate_id == task_id, AuditEventRow.actor_id.notin_(scope.actor_ids),
             AuditEventRow.event_type.in_(TASK_DEPENDENT_TYPES),
         )):
-            if moscow(row.occurred_at) > moscow(moment):
+            if shop_moment(row.occurred_at) > shop_moment(moment):
                 plan.conflicts.append(
                     f"{read.task_label(task_id)}: после тестовой сдачи {row.actor_name} "
                     f"{EVENT_NAMES.get(row.event_type, row.event_type)} {_at(row.occurred_at)}"
@@ -744,7 +744,7 @@ def _plan_box_revert(session, scope: Scope, plan: Plan, read: _Reader, row, box:
     current = state.get(box.id, box.status)
     later = [item for item in session.scalars(select(AuditEventRow).where(
         AuditEventRow.aggregate_id == box.id, AuditEventRow.actor_id.notin_(scope.actor_ids),
-    )) if moscow(item.occurred_at) > moscow(row.occurred_at)]
+    )) if shop_moment(item.occurred_at) > shop_moment(row.occurred_at)]
     reasons = [f"{item.actor_name} {EVENT_NAMES.get(item.event_type, item.event_type)} её {_at(item.occurred_at)}" for item in later]
     if current != after:
         reasons.append(f"сейчас она «{current}»")
@@ -772,7 +772,7 @@ def _previous_status(session, task_id: UUID, moment: datetime, event_id: UUID) -
     for item in session.scalars(select(AuditEventRow).where(
         AuditEventRow.aggregate_id == task_id, AuditEventRow.event_type.in_(STATUS_AFTER),
     ).order_by(AuditEventRow.occurred_at, AuditEventRow.id)):
-        if item.id == event_id or moscow(item.occurred_at) > moscow(moment):
+        if item.id == event_id or shop_moment(item.occurred_at) > shop_moment(moment):
             break
         previous = STATUS_AFTER[item.event_type]
     return previous
@@ -786,7 +786,7 @@ def _closure(session, task: ProductionTaskRow, moment: datetime, event_id: UUID)
     for item in session.scalars(select(AuditEventRow).where(
         AuditEventRow.aggregate_id == task.id, AuditEventRow.event_type.in_(CLOSING_TYPES),
     ).order_by(AuditEventRow.occurred_at, AuditEventRow.id)):
-        if item.id == event_id or moscow(item.occurred_at) > moscow(moment):
+        if item.id == event_id or shop_moment(item.occurred_at) > shop_moment(moment):
             break
         closing = item
     basis = FinishBasis.DELIVERY.value if task.handed_to else FinishBasis.STAGES.value
@@ -811,7 +811,7 @@ def _plan_status_revert(session, scope: Scope, plan: Plan, read: _Reader, row, s
     later = [item for item in session.scalars(select(AuditEventRow).where(
         AuditEventRow.aggregate_id == task.id, AuditEventRow.actor_id.notin_(scope.actor_ids),
         AuditEventRow.event_type.in_(TASK_DEPENDENT_TYPES),
-    )) if moscow(item.occurred_at) > moscow(row.occurred_at)]
+    )) if shop_moment(item.occurred_at) > shop_moment(row.occurred_at)]
     current = state.get(task.id, task.status)
     reasons = [f"{item.actor_name} {EVENT_NAMES.get(item.event_type, item.event_type)} {_at(item.occurred_at)}" for item in later]
     if current != after:
@@ -853,7 +853,7 @@ def _launched_after(session, read: _Reader, task: ProductionTaskRow, row, after:
         other.number for other in session.scalars(select(ProductionTaskRow).where(
             ProductionTaskRow.id != task.id, ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
         ))
-        if kit_stage_key(other.project, other.item) == key and moscow(other.created_at) > moscow(row.occurred_at)
+        if kit_stage_key(other.project, other.item) == key and shop_moment(other.created_at) > shop_moment(row.occurred_at)
     )
     if not later:
         return []
@@ -983,7 +983,7 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
         id=uuid4(), aggregate_id=actor_id, event_type=EVENT_TYPE,
         actor=Actor(id=actor_id, name=f"откат теста: {scope.actor_names}", department=""),
         occurred_at=now, details={
-            "since": moscow(scope.since).isoformat(), "until": moscow(scope.until).isoformat(),
+            "since": shop_moment(scope.since).isoformat(), "until": shop_moment(scope.until).isoformat(),
             "actors": sorted(str(item) for item in scope.actor_ids),
             "employee": scope.employee_name, "employee_id": str(scope.employee_id) if scope.employee_id else None,
             "lines": plan.lines, "kept": plan.kept,
@@ -999,7 +999,7 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
 
 def report(plan: Plan, scope: Scope, *, applied: bool) -> str:
     who = f"нажимал(и) {scope.actor_names}" + (f", за сотрудника {scope.employee_name}" if scope.employee_name else "")
-    out = [f"Откат теста: {who}; окно {moscow(scope.since):%d.%m.%Y %H:%M} – {moscow(scope.until):%d.%m.%Y %H:%M} (МСК)"]
+    out = [f"Откат теста: {who}; окно {shop_moment(scope.since):%d.%m.%Y %H:%M} – {shop_moment(scope.until):%d.%m.%Y %H:%M} (время цеха)"]
     if plan.conflicts:
         out.append("ОТКАЗ — от тестовых действий уже зависят чужие, ничего не изменено:")
         out.extend(f"  ! {line}" for line in plan.conflicts)
@@ -1043,8 +1043,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Откатить тестовые нажатия в «Заданиях» (в том числе «за сотрудника») за окно времени, не трогая "
                     "работу цеха. Сначала --dry-run.",
     )
-    parser.add_argument("--since", required=True, help="начало окна, МСК: \"2026-10-13 16:00\"")
-    parser.add_argument("--until", help="конец окна, МСК (по умолчанию — сейчас)")
+    parser.add_argument("--since", required=True, help="начало окна по времени цеха: \"2026-10-13 16:00\"")
+    parser.add_argument("--until", help="конец окна по времени цеха (по умолчанию — сейчас)")
     parser.add_argument("--actor", help="кто нажимал: e-mail, логин, ФИО или id")
     parser.add_argument("--as-employee", dest="employee", help="за кого работали: ФИО, логин или id")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -1057,7 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
     if not url:
         print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
         return 2
-    now = moscow_now()
+    now = shop_now()
     try:
         since = parse_moment(args.since)
         until = parse_moment(args.until) if args.until else now

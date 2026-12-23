@@ -6,7 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
-import { formatServerClock, serverDay, viewerDay } from "./serverTime";
+import { addDays, formatServerClock, shopToday, viewerDay } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
@@ -15,15 +15,7 @@ const STALE_TEXT = "План изменился — обновите предл�
 // Номер будущего задания в расчёте (backend autoplan.NEW_TASK_PREFIX): номер ПЗ дадут при применении.
 const NEW_PREFIX = "Новое · ";
 
-function pad(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function isoDay(date: Date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** Момент плана по часам смотрящего: день, «дд.мм» и «чч:мм». */
+/** Момент плана по часам цеха: день, «дд.мм» и «чч:мм». */
 function parts(value: string) {
   const day = viewerDay(value);
   return day ? { day, short: `${day.slice(8, 10)}.${day.slice(5, 7)}`, time: formatServerClock(value) } : { day: value, short: value, time: "" };
@@ -213,8 +205,8 @@ export function AutoplanPanel({ close, onApplied, projectDeadlines = {}, preset 
     ...(result?.preview.new_tasks ?? []).map((task) => [task.task_id, { project: task.project, item: task.index }] as const),
   ]), [context, result]);
   const leftoversFor = (item: AutoplanProposal) => leftoverMatches(semi.rows ?? [], { ...item, ...(kbOf.get(item.task_id) ?? { project: "", item: "" }) });
-  const today = serverDay(new Date());
-  const maxDay = serverDay(Date.now() + ((context?.max_days ?? 56) - 1) * 86_400_000);
+  const today = shopToday();
+  const maxDay = addDays(today, (context?.max_days ?? 56) - 1);
 
   function request(): AutoplanRequest {
     const date = dateTo ? { date_to: dateTo } : {};

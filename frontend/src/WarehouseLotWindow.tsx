@@ -10,7 +10,7 @@ import { MisreceiptToFinishedWindow } from "./MisreceiptToFinished";
 import { PageWindow } from "./PageWindow";
 import { purposeCode, purposeLabel, PURPOSE_LABELS, usePurposeLabel } from "./purposeLabels";
 import { VIA_LABELS, purchasingItemsApi, type ItemBrief, type ItemRow } from "./purchasingItemsApi";
-import { formatServerDateTime, parseServerTime, serverDay } from "./serverTime";
+import { formatServerDateTime, parseServerTime, serverDay, shopToday } from "./serverTime";
 import { StockLinkDialog } from "./StockLinkDialog";
 import { SuggestInput } from "./SuggestInput";
 import { stockQuantity, UndoLast } from "./WarehouseScan";
@@ -209,7 +209,7 @@ function dialogError(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-/** «2026-12-09» of a moment by the shop's calendar (Moscow): a business day, never shifted by the viewer's zone. */
+/** «2026-12-09» of a moment by the shop's calendar: a business day, never shifted by the viewer's zone. */
 const localDay = (moment: Date) => serverDay(moment);
 
 /** «2026-12-09» → «09.12.2026». */
@@ -252,7 +252,7 @@ function WriteoffDialog({ lot, disabled, mutate, onClose }: {
   const [quantity, setQuantity] = useState("");
   const [reason, setReason] = useState(WRITEOFF_REASONS[0]);
   const [purpose, setPurpose] = useState("");
-  const today = localDay(new Date());
+  const today = shopToday();
   const [date, setDate] = useState(today);
   const received = useReceiptDay(lot);
   const [error, setError] = useState("");

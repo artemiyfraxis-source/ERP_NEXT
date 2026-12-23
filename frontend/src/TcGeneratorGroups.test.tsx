@@ -16,15 +16,15 @@ vi.setConfig({ testTimeout: 150_000 });
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const records = (rows: Array<Record<string, string>>) => ({ metadata: null, columns: [], records: rows.map((fields, i) => ({ id: `r${i}`, fields })) });
 
-const base = { source_calculation: "", deadline: null, manual_operation_keys: [], created_at: "2026-10-17T10:00:00+03:00" };
+const base = { source_calculation: "", deadline: null, manual_operation_keys: [], created_at: "2026-10-17T10:00:00+02:00" };
 const issued: ProjectTechcard = {
   ...base, id: "40000000-0000-0000-0000-000000000713", version: 40, project: "713К.4", item_index: "КБ1", product_name: "Кабельная сборка  Жгут НВ4",
-  status: "Выдана", revision: 35, updated_at: "2026-12-10T18:35:13+03:00", issued_at: "2026-10-16T15:45:22+03:00",
+  status: "Выдана", revision: 35, updated_at: "2026-12-10T18:35:13+01:00", issued_at: "2026-10-16T15:45:22+02:00",
   document: { build_config: { tab: "complex", gen_state: genSnapshot(DSA.components, harness(DSA), {}, {}) } } as ProjectTechcard["document"],
 };
 const empty: ProjectTechcard = {
   ...base, id: "40000000-0000-0000-0000-000000007131", version: 1, project: "713К.4.1", item_index: "КБ1", product_name: "Кабельная сборка Жгут НВ4",
-  status: "Черновик", revision: 0, updated_at: "2026-12-09T10:00:00+03:00", issued_at: null, document: null,
+  status: "Черновик", revision: 0, updated_at: "2026-12-09T10:00:00+01:00", issued_at: null, document: null,
 };
 const kit: KitsetBom = {
   project: "713К.4.1", index: "КБ1", name: empty.product_name, run: "0", part_qty: "1", calc_source: "", calc_ops: [],

@@ -24,7 +24,7 @@ from app.modules.production.vna_planner import (RfAsset, _find_port_adapters, ba
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
 from app.modules.references.coax_vswr import cable_card, components_of, customer_of, parse_number, table_covers
-from app.shared.clock import MOSCOW, as_utc, moscow_now
+from app.shared.clock import SHOP_TZ, as_utc, shop_now
 from app.shared.http_auth import Principal, production_overview_principal
 from .coax_vswr_api import CoaxRefs, _task_etk, coax_config, task_norm
 from .otk_sample import ETK_UNREAD_REFUSAL, read_task_etk
@@ -141,7 +141,7 @@ def stand_loss_defined(norm, top_mhz: float) -> bool:
 @router.get("/vna-plan")
 def vna_plan_view(task_id: UUID, operation_id: UUID, instrument_id: UUID,
                   principal: Annotated[Principal, Depends(production_overview_principal)],
-                  now: Annotated[datetime, Depends(moscow_now)],
+                  now: Annotated[datetime, Depends(shop_now)],
                   factory: Annotated[Callable, Depends(production_uow_factory)],
                   techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
                   refs_factory: Annotated[Callable | None, Depends(references_uow_factory)]):
@@ -212,7 +212,7 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID, _principal:
         # band, `adapter_file_problem`) — asked of every card of one piece with confirmed data, as the bench asks it.
         selected = registry[instrument_id]
         model = vna_model(f"{selected.name} {selected.doc_designation or ''}") or VNA_MODEL
-        today = as_utc(now).astimezone(MOSCOW).date()
+        today = as_utc(now).astimezone(SHOP_TZ).date()
         # The mating resource is asked of the stand adapters only: the permanent port adapters, as the planner picks them,
         # sit inside the calibration (coordinator 22.12.2026: no stop by their resource until the owner decides). A plan
         # the planner refuses for those adapters keeps its own reason.

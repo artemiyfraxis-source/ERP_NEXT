@@ -17,7 +17,7 @@ afterEach(() => { vi.restoreAllMocks(); openDowntimes.items = []; openDowntimes.
 
 const group: CuttingGroup = {
   id: "group-1", number: "РЗ-0001", version: 1, recipe_version: 1, recipe_key: "recipe", project: "708К.", site: "ЦАР",
-  state: "open", membership_frozen: false, planned_start: "2026-11-17T09:00:00+03:00", planned_finish: "2026-11-17T13:00:00+03:00", norm_seconds: 14400,
+  state: "open", membership_frozen: false, planned_start: "2026-11-17T09:00:00+01:00", planned_finish: "2026-11-17T13:00:00+01:00", norm_seconds: 14400,
   rows: Array.from({ length: 4 }, (_, index) => ({
     id: `member-${index}`, task_id: `task-${index}`, operation_id: `op-${index}`, task_version: 1,
     task_number: `ПЗ-${index + 1}`, project: "708К.", item: `КБ${index + 1}`, name: `Кабель ${index + 1}`, position: index,
@@ -27,7 +27,7 @@ const group: CuttingGroup = {
       { text: "Разъём А", material: "Трубка", qty: "1" }, { text: "Разъём В", material: "Трубка", qty: "1" },
     ],
     good: "0", defects: "0", membership_state: "active", state: "assigned", operator_ids: ["operator"],
-    planned_start: "2026-11-17T09:00:00+03:00", planned_finish: "2026-11-17T10:00:00+03:00", norm_seconds: 3600,
+    planned_start: "2026-11-17T09:00:00+01:00", planned_finish: "2026-11-17T10:00:00+01:00", norm_seconds: 3600,
     boxes: [], etk_url: `/api/production/my/tasks/task-${index}/operations/op-${index}/etk`,
   })),
 };
@@ -132,7 +132,7 @@ it("submits all KB quantities atomically and keeps the retry key and form after 
 it("fills «Готово» of the КБ of that length from the ОБ.019 count, wires per ПФ taken into account", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/cutting/group-1")
     ? json({ runs: [{ run_id: "w1", inventory: "ОБ.019", length_mm: "700", count: 20, runs: 2, unknown: false,
-      closed_at: "2026-11-19T10:05:00+03:00", closed_by: "Слава" }] })
+      closed_at: "2026-11-19T10:05:00+01:00", closed_by: "Слава" }] })
     : json({ group: working, outputs: [] }));
   render(<CuttingGroupCard group={{ ...working, kind: "cut", rows: plain(group.rows) }} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
@@ -476,7 +476,7 @@ it("«Готово» waits for the ОБ.019 count; unavailable — said and enab
   // Two КБ of 700 мм: a run of 20 fills 15 and 5; КБ1 handed in → the server offers what is left, read again.
   const same = { ...cut, rows: cut.rows.map((row, index) => ({ ...row, blank_quantity: "15", cables_per_assembly: "1", cut_length_mm: index === 1 ? 700 : row.cut_length_mm })) };
   const run = (count: number) => json({ runs: [{ run_id: "w1", inventory: "ОБ.019", length_mm: "700", count, runs: 1, unknown: false,
-    closed_at: "2026-11-19T10:05:00+03:00", closed_by: "Слава" }] });
+    closed_at: "2026-11-19T10:05:00+01:00", closed_by: "Слава" }] });
   answer = async () => run(20);
   const view = render(<CuttingGroupCard group={same} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
@@ -702,7 +702,7 @@ it("MYOPS-14: «Простой…» before «Начать» posts the group down
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1, reason: "no_material", comment: "" });
   // The open downtime comes from the shop's open downtimes (the group has no session yet).
   openDowntimes.items = [{ id: "d1", task_id: "task-1", operation_id: "op-1", operator_id: "operator", reason: "no_material",
-    reason_name: "Нет материала", comment: "", started_at: "2026-12-17T12:20:00+03:00", open: true }];
+    reason_name: "Нет материала", comment: "", started_at: "2026-12-17T12:20:00+01:00", open: true }];
   rerender(<CuttingGroupCard group={{ ...group, version: 2 }} readOnly={false} performerId="operator" renderInstruction={() => null} />);
   expect(await screen.findByText(/^Простой · Нет материала · с \d\d:\d\d$/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Закончить простой" })).toHaveClass("primary");

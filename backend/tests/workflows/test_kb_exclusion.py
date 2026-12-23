@@ -23,7 +23,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitExclusionRow
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve as reserve_flow
@@ -66,7 +66,7 @@ def stand():
     app.state.fulfillment_uow_factory = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)
     app.state.shipping_uow_factory = lambda: SqlAlchemyShippingUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     card = _card()
     with app.state.techcards_uow_factory() as uow:
         uow.kitsets.save(card)
@@ -74,7 +74,7 @@ def stand():
     queue_kitset_shipping(card, ACTOR, NOW, app.state.shipping_uow_factory)
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         delattr(app.state, name)
     engine.dispose()
@@ -138,7 +138,7 @@ def test_exclusion_drops_the_goods_row_writes_the_journal_and_keeps_who_when_why
     assert answer.status_code == 200, answer.text
     body = answer.json()
     assert body["version"] == before + 1 and body["index"] == "КБ2" and body["goods"] is True
-    assert body["excluded"] == {"who": "Технолог", "at": NOW.replace(tzinfo=MOSCOW).isoformat(), "reason": "заказчик отказался"}
+    assert body["excluded"] == {"who": "Технолог", "at": NOW.replace(tzinfo=SHOP_TZ).isoformat(), "reason": "заказчик отказался"}
     assert body["journal"] == "КБ2 снята с заказа: заказчик отказался" and body["reserve_error"] == ""
     assert sorted(_goods()) == ["КБ1", "КБ3"]  # «Заказано» КБ2 ушло из готовой продукции
     [row] = _exclusions(sessions)
@@ -377,15 +377,15 @@ def test_a_goods_row_held_by_a_row_the_check_does_not_read_is_movement_not_a_con
 
 # ── доработки после ревью (11.12.2026) ───────────────────────────────────────
 
-def test_the_exclusion_moment_is_aware_moscow_time_in_the_command_and_the_card(stand):
+def test_the_exclusion_moment_is_aware_shop_time_in_the_command_and_the_card(stand):
     client, _sessions = stand
 
     answer = _exclude(client)
 
-    assert answer.json()["excluded"]["at"] == "2026-12-10T10:00:00+03:00"
+    assert answer.json()["excluded"]["at"] == "2026-12-10T10:00:00+01:00"   # время цеха (Берлин, зима)
     card = client.get(f"/api/techcards/kitsets/{PROJECT}").json()
     assert {item["index"]: item["excluded"] and item["excluded"]["at"] for item in card["assemblies"]}["КБ2"] == (
-        "2026-12-10T10:00:00+03:00")
+        "2026-12-10T10:00:00+01:00")
 
 
 def test_the_run_of_an_excluded_kb_cannot_be_changed_nor_previewed(stand):

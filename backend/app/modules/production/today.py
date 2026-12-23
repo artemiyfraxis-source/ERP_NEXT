@@ -68,8 +68,8 @@ def resolve_site(viewer_site: str | None, full_access: bool, wanted: str | None)
 
 
 def day_bounds(day: date, now: datetime) -> tuple[datetime, datetime]:
-    start = datetime.combine(day, time.min, now.tzinfo)
-    return start, start + timedelta(days=1)
+    """[00:00 дня, 00:00 следующего дня) в поясе `now` — 23, 24 или 25 часов, не «+ 24 ч»."""
+    return datetime.combine(day, time.min, now.tzinfo), datetime.combine(day + timedelta(days=1), time.min, now.tzinfo)
 
 
 def live(task: ProductionTask) -> bool:

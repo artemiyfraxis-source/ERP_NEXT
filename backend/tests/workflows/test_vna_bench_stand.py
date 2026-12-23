@@ -226,6 +226,7 @@ def test_a_declared_link_that_will_not_be_used_is_accepted_and_says_why(bench): 
         file = session.scalar(select(ProductionInstrumentFileRow).where(ProductionInstrumentFileRow.instrument_id == old))
         day = bench["clock"].now - timedelta(days=400)
         file.file_name = f"Замер ВАЦ S50180, АКМ, {day:%d.%m.%Y}, ВО.057.s2p"
+        file.measured_local = day.replace(tzinfo=None)      # день замера хранится штампом (0271), имя файла его не меняет
         session.commit()
     adapters = bench["adapters"]
     automatic = plan(bench, TARGET)

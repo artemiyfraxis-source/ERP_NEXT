@@ -22,7 +22,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import manual_kitset
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -57,10 +57,10 @@ def api():
         roles=frozenset({"receiver"}),
         permissions={"fulfillment": "edit", "handout": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), factory
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     engine.dispose()
 

@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, Uuid, delete, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import Base
 
 from .resource_assignments import MachineBinding, PhysicalAllocation
@@ -78,7 +78,7 @@ def _utc(value: datetime):
 
 def _moment(value: datetime):
     # Production's legacy naive wall times are shop times, not fabricated UTC timestamps.
-    return value.replace(tzinfo=MOSCOW) if value.tzinfo is None else value
+    return value.replace(tzinfo=SHOP_TZ) if value.tzinfo is None else value
 
 
 class SqlAlchemyProductionResources:
@@ -285,7 +285,7 @@ class SqlAlchemyProductionResources:
         if owner is not None:
             held = self.session.get(ResourceReservationRow, (owner.kind, owner.id, resource.kind.value, resource.key))
             if held is not None:
-                since, until = _moment(_utc(held.start)).astimezone(MOSCOW), _moment(_utc(held.finish)).astimezone(MOSCOW)
+                since, until = _moment(_utc(held.start)).astimezone(SHOP_TZ), _moment(_utc(held.finish)).astimezone(SHOP_TZ)
                 holder += f", {since:%d.%m %H:%M}–{until:%H:%M}" if since.date() == until.date() else f", {since:%d.%m %H:%M}–{until:%d.%m %H:%M}"
         text = f"{error}: {what}" + (f" — {holder}" if holder else "")
         return ResourceConflict(text, resource=resource, owner=owner, active=error.active)

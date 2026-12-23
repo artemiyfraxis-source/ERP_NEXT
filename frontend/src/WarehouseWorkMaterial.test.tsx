@@ -8,8 +8,8 @@ const JOB: ManualJob = {
   status: "done", status_text: "Завершена", tone: "ok", purpose: "Образцы", wire: "Провод", contact: "", length_mm: "500",
   quantity_planned: null, reference_id: null, count_source: "manual", count_text: "Вручную", good: 20, defect: 0,
   defect_reason: "", machine_count: null, material: "pending", material_text: "Ждёт решения склада", material_tone: "warn",
-  material_note: "", cancel_reason: "", operator: "Монтажник", finished_by: "Монтажник", started_at: "2020-01-01T10:00:00+03:00",
-  finished_at: "2020-01-01T11:00:00+03:00", version: 7,
+  material_note: "", cancel_reason: "", operator: "Монтажник", finished_by: "Монтажник", started_at: "2020-01-01T10:00:00+01:00",
+  finished_at: "2020-01-01T11:00:00+01:00", version: 7,
 };
 const VIEW: ManualJobMaterialView = {
   job: JOB, site: "ЦАР", pieces: 20, length_mm: "500", wire: { label: "Провод", lots: [{ id: "lot", version: 9,

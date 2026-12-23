@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -65,12 +66,13 @@ def card_lots(uow: Any, cards: Sequence[ProjectTechcard], issued: IssuedLots | N
 
 def card_view(
     card: ProjectTechcard, identify: Callable[[str], str] | None = None, lots: EtkLots | None = None,
-    templates: Sequence[OperationCardTemplate] = (), frozen: bool = False,
+    templates: Sequence[OperationCardTemplate] = (), frozen: bool = False, revision_local: datetime | None = None,
 ) -> dict[str, Any]:
     """The card as the screens read it: the document enriched with parts (ГРН by the current `lots` bindings),
     housings and the route scheme; operation cards nobody edited by hand come from their `templates` as they are now
     (etk_live), each operation says where its card came from. `frozen` — the document is a stored revision: shown as
-    it was issued, without the live templates."""
+    it was issued, without the live templates. `revision_local` — the stamp of the card's current revision: who has no
+    right to the revision journal (a fitter in «Мои задания») sees and prints the same date from it."""
     issued = card.status is TechcardStatus.ISSUED
     if frozen:
         document = card.document
@@ -96,6 +98,8 @@ def card_view(
         "created_at": card.created_at.isoformat(),
         "updated_at": card.updated_at.isoformat(),
         "issued_at": card.issued_at.isoformat() if card.issued_at else None,
+        "issued_local": card.issued_local.isoformat() if card.issued_local else None,
+        "revision_local": revision_local.isoformat() if revision_local else None,
         "review_note": card.review_note or None,
     }
 
@@ -108,7 +112,8 @@ def card_views(
     operations name read in one go."""
     lots = card_lots(uow, cards, issued) if cards else {}
     templates = load_templates(getattr(uow, "operation_cards", None), [card.document for card in cards])
-    return [card_view(card, identify, lots.get(card.id), templates, frozen) for card in cards]
+    stamps = uow.techcards.revision_stamps(cards)
+    return [card_view(card, identify, lots.get(card.id), templates, frozen, stamps.get(card.id)) for card in cards]
 
 
 def served_snapshot(document: Mapping[str, Any] | None, manual_keys: Sequence[str] = ()) -> Mapping[str, Any] | None:
@@ -155,7 +160,9 @@ def issued_card_for_item(uow: UnitOfWork, project: str, item: str) -> ProjectTec
 def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[ProjectTechcard, dict[str, Any]]:
     """The card as a task launched with `revision` sees it: the stored document of that revision, plus the notice for
     the screen — `pinned` (the revision shown), `current`, `newer` (a later revision exists), `fallback` (why the
-    current document is shown instead: the task predates pinning or the revision row is missing; else None)."""
+    current document is shown instead: the task predates pinning or the revision row is missing; else None). The card
+    returned carries the NUMBER of the revision whose document it shows: the sheet and the print name that one, with its
+    own date (`revision_stamps`), never the current number over an old document."""
     current = card.revision
     info: dict[str, Any] = {"pinned": revision, "current": current, "newer": False, "fallback": None}
     if revision is None:
@@ -168,7 +175,7 @@ def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[
         info["fallback"] = f"Ревизия {revision} не найдена — показана текущая ЭТК"
         return card, info
     info["newer"] = current > revision
-    return replace(card, document=row.document), info
+    return replace(card, document=row.document, revision=row.revision), info
 
 
 # What a revision may change and still be «only the acceptance norm» (owner 02.12.2026): the VSWR norm, band, loss and

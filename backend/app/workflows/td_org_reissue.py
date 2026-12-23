@@ -34,7 +34,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.td_issues import (
     ORG_CODE, ROLE_LABELS, STATUS_LABELS, SYSTEM_ACTOR, TdIssue, TdIssueInput, normcontrol, with_signers,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows.td_auto import approve_issue, default_signers
 
 OLD_ORG = "ФРАК"
@@ -118,7 +118,7 @@ def _one(uow: Any, issue_id, now: datetime, apply: bool) -> ReissueLine | None:
 
 def reissue(sessions: sessionmaker[Session], *, apply: bool = False, now: datetime | None = None) -> list[ReissueLine]:
     """Действующие выпуски под OLD_ORG → строка итога на карту; `apply` — записать (каждая карта отдельно)."""
-    now = now or moscow_now()
+    now = now or shop_now()
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         todo = [issue.id for issue in uow.td_issues.active_of_org(OLD_ORG)]
     lines: list[ReissueLine] = []

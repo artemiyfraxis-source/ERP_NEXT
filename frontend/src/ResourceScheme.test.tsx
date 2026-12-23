@@ -3,9 +3,10 @@ import { expect, it, vi } from "vitest";
 import type { BoardTask } from "./api";
 import type { GhostSlot, KbRef, PfCandidate, PfNode } from "./resourceBoardTypes";
 import { ResourceScheme, type ResourceSchemeProps } from "./ResourceScheme";
+import { parseServerTime } from "./serverTime";
 
 const kb: KbRef = { task: { id: "t1", project: "708К", item: "КБ1", quantity: 10, run: "12" } as unknown as BoardTask, isFuture: false };
-const at = (hhmm: string) => new Date(`2026-12-08T${hhmm}:00`).getTime();
+const at = (hhmm: string) => parseServerTime(`2026-12-08T${hhmm}:00`)!.getTime();
 
 function node(key: string, position: number, level: number, inputs: string[], over: Partial<PfNode> = {}): PfNode {
   return { key, taskId: "t1", techcardId: null, position, title: `Этап ${position}`, ops: "Резка · Обжим", seconds: 7200, inputs, final: false, level, state: "free", slots: [], ...over };

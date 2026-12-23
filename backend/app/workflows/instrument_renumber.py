@@ -43,7 +43,7 @@ from app.modules.production.instrument_number_history import (
 from app.modules.production.quality import INSTRUMENT_RENUMBERED
 from app.modules.production.traceability import InstrumentCategory, MeasurementInstrument, instrument_number_key
 from app.modules.techcards.infrastructure import RefreshRequestRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -222,7 +222,7 @@ def run(engine: Engine, *, apply: bool = False) -> RenumberReport:
         if not apply:
             session.rollback()
             return report
-        now = moscow_now()
+        now = shop_now()
         audit = SqlAlchemyAuditRepository(session)
         for rename in report.renames:
             stored = repository.get(rename.instrument_id)

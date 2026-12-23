@@ -7,7 +7,7 @@ import { serverMoment } from "./masterBoardModel";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
 // Вторник 08.12.2026, 09:00 (местное время).
-const NOW = new Date("2026-12-08T09:00:00").getTime();
+const NOW = new Date("2026-12-08T09:00:00+01:00").getTime();
 
 const people: ProductionOperator[] = [
   { id: "p1", name: "Иванов И.", site: "ЦАР" },
@@ -68,7 +68,7 @@ describe("pfNodes", () => {
       { id: "c", position: 3, code: "", inputs: ["a"], shares: [share("p3")] },
       { id: "d", position: 4, code: "", inputs: ["b", "c"] },
     ]);
-    const nodes = pfNodes(t, plan({ now: new Date("2026-12-08T10:30:00").getTime() }));
+    const nodes = pfNodes(t, plan({ now: new Date("2026-12-08T10:30:00+01:00").getTime() }));
     expect(nodes.map((node) => node.state)).toEqual(["done", "progress", "assigned", "free"]);
     expect(nodes[2].slots[0].operatorName).toBe("Сидоров С.");
     expect(nodes[2].slots[0].finish - nodes[2].slots[0].start).toBe(2 * 3600_000);
@@ -92,7 +92,7 @@ describe("fastestFor", () => {
     expect(result.map((item) => item.operatorId)).toEqual(["p2", "p3", "p1"]);
     expect(result[0].start).toBe(NOW);
     expect(result[0].finish).toBe(NOW + 3600_000);
-    expect(result[2].start).toBeGreaterThanOrEqual(new Date("2026-12-08T15:00:00").getTime());
+    expect(result[2].start).toBeGreaterThanOrEqual(new Date("2026-12-08T15:00:00+01:00").getTime());
   });
 
   it("inputs gate the start: no earlier than the end of the input ПФ", () => {
@@ -100,7 +100,7 @@ describe("fastestFor", () => {
     const t = task([{ id: "a", position: 1, code: "", inputs: [], shares: [share] }, { id: "b", position: 2, code: "", inputs: ["a"] }]);
     const result = fastestFor("b", pfNodes(t, plan()), t, plan());
     expect(result.length).toBe(3);
-    for (const item of result) expect(item.start).toBeGreaterThanOrEqual(new Date("2026-12-08T12:00:00").getTime());
+    for (const item of result) expect(item.start).toBeGreaterThanOrEqual(new Date("2026-12-08T12:00:00+01:00").getTime());
   });
 
   it("a fitter without a skill is blocked and listed after the others", () => {
@@ -120,7 +120,7 @@ describe("fastestFor", () => {
     const t = task(DIAMOND);
     const result = fastestFor("a", pfNodes(t, plan({ absences })), t, plan({ absences }));
     expect(result.at(-1)?.operatorId).toBe("p2");
-    expect(result.at(-1)?.start).toBeGreaterThanOrEqual(new Date("2026-12-10T09:00:00").getTime());
+    expect(result.at(-1)?.start).toBeGreaterThanOrEqual(new Date("2026-12-10T09:00:00+01:00").getTime());
   });
 });
 

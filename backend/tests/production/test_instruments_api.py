@@ -13,6 +13,8 @@ from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 
 BASE = {"inventory_number": "TEST-CABLE.001.2", "name": "Тестовый кабельный тестер", "instrument_type": "Тестер"}
 EVIDENCE = {"verification_number": "TEST-PV", "verified_at": "2026-09-01T00:00:00", "verification_due": "2027-09-01T00:00:00"}
+# Даты поверки — календарные дни: API отдаёт их «YYYY-MM-DD», что бы ни прислал клиент (instrument_validity).
+EVIDENCE_SHOWN = {**EVIDENCE, "verified_at": "2026-09-01", "verification_due": "2027-09-01"}
 PENDING = "Поверка не подтверждена"
 
 
@@ -72,7 +74,7 @@ def test_legacy_active_payload_keeps_its_contract(production_api):
     assert result.status_code == 200, result.text
     instrument = result.json()["instrument"]
     assert instrument["status"] == "Действует"
-    assert all(instrument[key] == value for key, value in EVIDENCE.items())
+    assert all(instrument[key] == value for key, value in EVIDENCE_SHOWN.items())
 
 
 @pytest.mark.parametrize("extra", [
@@ -255,3 +257,35 @@ def test_patch_requires_quality_permission(production_api):
     item = create(client)
     _as({"production": "edit"})
     assert client.patch(f"/api/production/instruments/{item['id']}", json={"version": 1, "name": "Правка"}).status_code == 403
+
+
+def test_a_save_with_the_same_verification_days_keeps_the_stored_values_and_a_new_day_stores_noon(production_api):
+    from datetime import datetime
+
+    from app.modules.production.infrastructure import ProductionInstrumentRow
+
+    client, _ = production_api
+    _as({"quality": "edit", "production": "view"})
+    created = client.post("/api/production/instruments", json={**BASE, **EVIDENCE}).json()["instrument"]
+    with app.state.production_uow_factory() as uow:   # новая запись — полдень дня по времени цеха
+        row = uow.session.get(ProductionInstrumentRow, UUID(created["id"]))
+        assert (row.verified_at.hour, row.verification_due.hour) == (12, 12)
+        # Запись, сделанная до перехода (SQLite хранит время без пояса): полночь дня
+        row.verified_at, row.verification_due = datetime(2026, 9, 1), datetime(2027, 9, 1)
+        uow.session.commit()
+    url = f"/api/production/instruments/{created['id']}"
+    same = client.patch(url, json={"version": 1, **EVIDENCE_SHOWN, "storage_location": "ОТК"})
+    assert same.status_code == 200, same.text
+    assert {key: same.json()["instrument"][key] for key in EVIDENCE_SHOWN} == EVIDENCE_SHOWN
+    with app.state.production_uow_factory() as uow:   # тот же день — значение не переписано
+        row = uow.session.get(ProductionInstrumentRow, UUID(created["id"]))
+        assert (row.verified_at, row.verification_due) == (datetime(2026, 9, 1), datetime(2027, 9, 1))
+        events = uow.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.instrument_updated")).all()
+        assert set(events[-1].details["changes"]) == {"storage_location"}
+    moved = client.patch(url, json={"version": 2, "verification_due": "2027-09-02"})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["instrument"]["verification_due"] == "2027-09-02"
+    with app.state.production_uow_factory() as uow:   # сменился день — обе даты полднем своего дня
+        row = uow.session.get(ProductionInstrumentRow, UUID(created["id"]))
+        assert (row.verified_at, row.verification_due) == (datetime(2026, 9, 1, 12), datetime(2027, 9, 2, 12))

@@ -22,10 +22,10 @@ from app.shared.bulk_import import (
     row_key,
     run_import,
 )
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.identity import Actor
 
-NOW = datetime(2026, 10, 12, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 12, 10, 0, tzinfo=SHOP_TZ)
 TOKEN = Actor(id=UUID(int=7), name="API: Загрузчик разъёмов", department="Токен API")
 CONNECTORS = ImportTable(
     name="connectors", key_fields=("Артикул",), fields=frozenset({"Артикул", "Контактов", "Шаг", "Серия"}),

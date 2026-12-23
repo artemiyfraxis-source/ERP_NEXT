@@ -8,10 +8,10 @@ import type { QcBoxRework, QcRejectionPiece, QcRejectionPieces } from "./quality
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const piece = (n: number, state: QcRejectionPiece["state"], rework_box: QcRejectionPiece["rework_box"] = null): QcRejectionPiece => ({
-  serial_id: `s${n}`, position: n, number: `FRX.831К.КБ4.${n}`, short: `.КБ4.${n}`, state, released_at: "2026-12-22T09:00:00+03:00", closed_at: null, closed_by: null, rework_box });
+  serial_id: `s${n}`, position: n, number: `FRX.831К.КБ4.${n}`, short: `.КБ4.${n}`, state, released_at: "2026-12-22T07:00:00+01:00", closed_at: null, closed_by: null, rework_box });
 const reject = (list: QcRejectionPiece[], disposition: "Доработка" | "Списание" = "Доработка"): QcRejectionPieces => ({
   inspection_id: "r47", defect_number: "Б-0047", box: "831К.КБ4-02", rejected: list.length, version: "v5", counts: {}, pieces: list,
-  decision: { id: "d", disposition, decided_by: "Мастер", decided_at: "2026-12-22T09:00:00+03:00", act_reference: "А-1" },
+  decision: { id: "d", disposition, decided_by: "Мастер", decided_at: "2026-12-22T07:00:00+01:00", act_reference: "А-1" },
   task: { id: "t1", number: "ПЗ-0831", project: "831К", item: "831К..КБ4", name: "Кабельная сборка", quantity: 50 } });
 /** Строка брака в ответе «Моих заданий» — форма шага T2. */
 const listed = (extra: Partial<QcBoxRework> = {}): QcBoxRework => ({ inspection_id: "r47", defect_number: "Б-0047", reason: "у разъёма X2", version: "v5", items: [],

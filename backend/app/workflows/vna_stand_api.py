@@ -47,7 +47,7 @@ from app.modules.production.vna_planner import rf_data_unconfirmed
 from app.modules.production.vna_port_adapters import port_planes
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import Profile
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 
 from .vna_stand import (MAX_LINKS, SOURCES, Adapter, Face, Link, LinkResult, PortResult, PortSide, combine_port,
                         link_status, mates, mating_key, validate_declared)
@@ -320,8 +320,9 @@ def card_lines(uow, ids) -> dict[str, dict]:
     """The window's card line «до 11 ГГц · ресурс 88 из 500 · контроль до …» of adapters that are not declared on the stand
     (the partners of a pair, #1578), under the names of a stand link (`_stand_view`): {card id: {f_max_ghz, resource_used,
     resource_limit, control_due}}, None where the card has no data. The resource is that of the busier side, as everywhere
-    on the bench: a pair mates both sides of the partner. The day of the measurement is read from the head of the newest
-    file by the rule of `characterization`: a whole file takes 60 ms, and every partner of the list is asked."""
+    on the bench: a pair mates both sides of the partner. The day of the measurement is that of the newest file by
+    the rule of `characterization` — its stamp; only the head of the file is read: a whole one takes 60 ms, and every partner
+    of the list is asked."""
     uuids = [UUID(str(i)) for i in ids]
     details = RfRepository(uow.session).list()
     out = {}
@@ -330,12 +331,13 @@ def card_lines(uow, ids) -> dict[str, dict]:
                                  resource_used=used if limit else None, resource_limit=limit or None, control_due=None)
     file = ProductionInstrumentFileRow
     latest = [file_id for _, file_id in RfRepository(uow.session).latest_characterization_file_ids(uuids)]
-    for card_id, name, uploaded_at, head in uow.session.execute(select(
-            file.instrument_id, file.file_name, file.uploaded_at,
+    for card_id, name, uploaded_at, measured_local, calibrated_local, head in uow.session.execute(select(
+            file.instrument_id, file.file_name, file.uploaded_at, file.measured_local, file.calibrated_local,
             func.substr(file.content, 1, _FILE_HEAD, type_=file.content.type)).where(file.id.in_(latest))) if latest else ():
         whole_lines = head if len(head) < _FILE_HEAD else head[:head.rfind(b"\n") + 1]
         measured = characterization(SimpleNamespace(file_name=name, content=whole_lines, uploaded_at=uploaded_at,
-                                                    uploaded_by_name=""))
+                                                    uploaded_by_name="", measured_local=measured_local,
+                                                    calibrated_local=calibrated_local))
         if measured is not None and (due := next_control_date(measured.measured_on)) is not None:
             out[str(card_id)]["control_due"] = due.isoformat()
     return out
@@ -354,10 +356,10 @@ def plane_for(uow, snapshot: dict, vna_id) -> list[tuple[Face | None, str]]:
 
 
 def _context(row, now: datetime | None) -> tuple[date, float, str]:
-    """(today in Moscow, the top of the band the links must hold, the VNA model): a КБ session — its band; else 0 — no
+    """(today in shop time, the top of the band the links must hold, the VNA model): a КБ session — its band; else 0 — no
     item chosen yet, its own top decides (review #1548: the grid's 18 ГГц would refuse a 12 ГГц link a 6 ГГц item uses),
     so `/state` judges the frequency softly and the plan judges it at the item's top."""
-    today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+    today = as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date()
     assembly = (row.snapshot or {}).get("assembly")
     top = float(assembly["band_mhz"][1]) * 1e6 if assembly and assembly.get("band_mhz") else 0.0
     return today, top, (row.snapshot or {}).get("vna_model") or bench.VNA_MODEL

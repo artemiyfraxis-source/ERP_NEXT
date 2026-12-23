@@ -12,7 +12,7 @@ import cmath
 import re
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -1007,9 +1007,9 @@ def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F8
     with bench["sessions"]() as session:
         key = UUID(bench["adapters"]["Y"])
         old = session.scalar(select(ProductionInstrumentFileRow).where(ProductionInstrumentFileRow.instrument_id == key))
-        content, name = bytes(old.content), old.file_name
+        content = bytes(old.content)
     edit(bench, lambda session, _row: setattr(session.scalar(select(ProductionInstrumentFileRow).where(
-        ProductionInstrumentFileRow.instrument_id == key)), "file_name", name.replace(name.split(", ")[2], "01.01.2025")))
+        ProductionInstrumentFileRow.instrument_id == key)), "measured_local", datetime(2025, 1, 1)))   # день замера — штамп (0271)
     says("repeat.own_expired", sent(bench, f"/items/{item()}/connections"))
     file_of(bench, key, "ВО.050", content=content)
     says("repeat.own_file", sent(bench, f"/items/{item()}/connections"))

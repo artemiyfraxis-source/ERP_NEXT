@@ -75,8 +75,8 @@ it("окно коробов: количество в месте читается
   expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
 });
 
-it("«просрочена» считается по дню цеха: в 22:30 UTC 10.12 в цехе уже 11.12, срок 10.12 прошёл", () => {
-  vi.useFakeTimers({ now: new Date("2026-12-10T22:30:00Z") });
+it("«просрочена» считается по дню цеха: в 23:30 UTC 10.12 в цехе уже 11.12, срок 10.12 прошёл", () => {
+  vi.useFakeTimers({ now: new Date("2026-12-10T23:30:00Z") });
   expect(overdue({ ...shipment, deadline: "2026-12-10", status: "Новая" })).toBe(true);
   expect(overdue({ ...shipment, deadline: "2026-12-11", status: "Новая" })).toBe(false);
 });

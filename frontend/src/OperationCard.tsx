@@ -13,6 +13,7 @@ import { SAFETY_HEAD, TcCardEditForm } from "./TcCardEditForm";
 import { OperationUsageBlock, useOperationUsage, usageSaveNote } from "./OperationUsage";
 import { PageWindow } from "./PageWindow";
 import "./techcards.css";
+import { formatServerDateTime } from "./serverTime";
 
 type Fields = Record<string, string>;
 /** Машина / инструмент / аппликатор: подпись поля → модели БД.ОБ, из которых выбирают (как в ячейке таблицы операций). */
@@ -349,7 +350,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
       <section className="tr-block" aria-label="Оснастка и расходники"><h4>Оснастка и расходники</h4><ToolingBySection tooling={template.document.tooling} /></section>
       <Steps template={template} />
       {template.document.defects && <DefectsView text={template.document.defects} code={template.code} alwaysOpen />}
-      {template.changed_at && <div className="tr-foot">{`Изменено ${new Date(template.changed_at).toLocaleString("ru-RU")}${template.changed_by ? ` · ${template.changed_by}` : ""}`}</div>}
+      {template.changed_at && <div className="tr-foot">{`Изменено ${formatServerDateTime(template.changed_at)}${template.changed_by ? ` · ${template.changed_by}` : ""}`}</div>}
     </>}
   </article>;
 }

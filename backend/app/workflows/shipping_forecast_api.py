@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app.modules.production.api import closed_kbs, production_uow_factory, techcards_uow_factory
 from app.modules.production.application import UnitOfWork
-from app.shared.clock import moscow_today
+from app.shared.clock import shop_today
 from app.shared.http_auth import Principal, shipping_view_principal
 from app.workflows.production_workload_api import _shipping, workload
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/shipping/forecast", tags=["shipping"])
 @router.get("")
 def forecast(
     principal: Annotated[Principal, Depends(shipping_view_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],

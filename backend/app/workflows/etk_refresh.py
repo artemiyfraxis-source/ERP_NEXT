@@ -61,7 +61,7 @@ from app.modules.techcards.project_cards import (
     REVIEW_NOTE_PREFIX, OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus,
     TechcardValidationError, operation_key, stale_manual_content,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested, publish_notification
 from app.shared.identity import Actor
@@ -158,7 +158,7 @@ def _enqueue_on_flush(session: Session, _context: object, _instances: object) ->
                 RefreshRequestRow.reason == reason, RefreshRequestRow.processed_at.is_(None)).limit(1))
         if pending is None:
             session.add(RefreshRequestRow(
-                id=uuid4(), reason=reason, payload={"tables": sorted(tables)}, created_at=moscow_now()))
+                id=uuid4(), reason=reason, payload={"tables": sorted(tables)}, created_at=shop_now()))
 
 
 event.listen(Session, "before_flush", _enqueue_on_flush)
@@ -506,7 +506,7 @@ def run_refresh(
     """One batch: every pending request, every card with `inputs`. `everything` — check the cards even without
     requests (a deploy with a changed builder). `norms` — bring the БД.ОП time norms (None — `ETK_NORM_REFRESH`);
     `only_norms` — the norm pass alone: only the cards the norms change, every card checked, the requests stay pending."""
-    now = now or moscow_now()
+    now = now or shop_now()
     norms = norm_refresh_enabled() if norms is None else norms
     norms = norms or only_norms
     everything = everything or only_norms
@@ -656,7 +656,7 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     replaced = {record_id: {**record.fields, **{edit.field: edit.value for edit in plan}}} if plan else None
     try:
         _count_reissued(result, record_keys(record), after, replaced, references_factory, techcards_factory,
-                        now or moscow_now(), REISSUE_BUDGET_S if budget is None else budget)
+                        now or shop_now(), REISSUE_BUDGET_S if budget is None else budget)
     except Exception:  # information only: said on screen, the action stays possible
         logging.exception("«В архив»: the issued ETKs of record %s could not be checked", record_id)
         result["failed"] = True

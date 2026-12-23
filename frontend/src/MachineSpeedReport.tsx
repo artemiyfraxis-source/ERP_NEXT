@@ -9,6 +9,7 @@ import {
 } from "./machineSpeedApi";
 import { PageWindow } from "./PageWindow";
 import "./normFact.css";
+import { addDays, serverDay, shopNow, type MomentInput } from "./serverTime";
 
 /** Раздел «Станки» в «Норме и факте» (владелец, 20.11.2026): скорость станков по истории работы (ОБ.019 пишет её, пока на связи)
  *  против циклограммы БД.ОП, наладка, простои и предложение новой скорости. «Принять» пишет ячейки циклограммы. */
@@ -16,12 +17,10 @@ import "./normFact.css";
 const DAYS = 30;
 const ETK_NOTE_FALLBACK = "Выпущенные ЭТК с этой операцией получат новую ревизию автоматически";
 
-function isoDay(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-export function lastMachineDays(today = new Date()): { since: string; until: string } {
-  return { since: isoDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DAYS - 1))), until: isoDay(today) };
+/** Последние 30 дней цеха по сегодня включительно. */
+export function lastMachineDays(today: MomentInput = shopNow()): { since: string; until: string } {
+  const until = serverDay(today);
+  return { since: addDays(until, -(DAYS - 1)), until };
 }
 
 /** Секунды: «6,27 с», «2 мин», «1 ч 05 мин». */

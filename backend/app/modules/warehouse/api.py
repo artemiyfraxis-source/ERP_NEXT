@@ -13,7 +13,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.article_maker import split_article_maker
 from app.shared.article_match import compact
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import (
     Principal,
     require_section,
@@ -311,7 +311,7 @@ def _arrival_days(uow: UnitOfWork, lots: list[StockLot]) -> dict[UUID, date | No
 
 
 def _received(arrived: dict[UUID, date | None], lot: StockLot) -> dict:
-    """`received_on` — the day of acceptance (Moscow, ISO), null when the data has none; `received_legacy` — the lot was
+    """`received_on` — the day of acceptance (shop time, ISO), null when the data has none; `received_legacy` — the lot was
     carried over from the old system: it came before the transfer, the day is not known."""
     day = arrived.get(lot.id)
     return {"received_on": day.isoformat() if day else None, "received_legacy": lot.id in arrived and day is None}
@@ -382,7 +382,7 @@ def material_owners(
 def add_material_owner(
     payload: MaterialOwnerPayload,
     principal: Annotated[Principal, Depends(material_owners_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return {"owner": _guarded(lambda: create_owner(uow_factory(), payload.display_name, payload.legal_identity,
@@ -393,7 +393,7 @@ def add_material_owner(
 def record_quality_decision(
     lot_id: UUID, payload: QualityDecisionPayload,
     principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(lambda: decide_quality(DecideQualityCommand(
@@ -618,7 +618,7 @@ def rack_layout(_principal: Annotated[Principal, Depends(warehouse_view_principa
 def save_rack_layout(
     payload: RackLayoutPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """portalStock05PlacesSave / stock05PlacesSave_: те же проверки и то же сообщение; правка — в журнал.
@@ -754,7 +754,7 @@ def article_info(
 def add_batches(
     payload: ManualStockPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     if any(item.grn_category == GrnCategory.OLD for item in payload.items):  # 0266: only «Поставка» checks the purchase
@@ -818,7 +818,7 @@ def writeoff(
     lot_id: UUID,
     payload: WriteOffPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(
@@ -843,7 +843,7 @@ def return_to_stock(
     lot_id: UUID,
     payload: ReturnWriteOffPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(
@@ -867,7 +867,7 @@ def move(
     lot_id: UUID,
     payload: MovePayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(
@@ -893,7 +893,7 @@ class UndoPayload(BaseModel):
 def undo_last_preview(
     lot_id: UUID,
     principal: Annotated[Principal, Depends(warehouse_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """What «Отменить последнее» would take back, or why nothing can be."""
@@ -911,7 +911,7 @@ def undo_last(
     lot_id: UUID,
     payload: UndoPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """«Отменить последнее»: own write-off / return / move of the last 10 minutes, taken back by a
@@ -928,7 +928,7 @@ def correct_location(
     lot_id: UUID,
     payload: CorrectLocationPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(
@@ -950,7 +950,7 @@ def edit_identity(
     lot_id: UUID,
     payload: EditIdentityPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     return _run(
@@ -974,7 +974,7 @@ def edit_row(
     lot_id: UUID,
     payload: EditRowPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """SUPPLYMAP portalStock05Edit: the whole row by hand — admin and storekeeper (portalStock05CanFix_)."""
@@ -1006,7 +1006,7 @@ def edit_row(
 def move_storage_location(
     payload: MoveLocationPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     try:
@@ -1082,7 +1082,7 @@ def item_types(
 def put_item_types(
     payload: ItemTypesPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """portalStock05TypesSave — admin and storekeeper (portalStock05FixGuard_)."""
@@ -1094,7 +1094,7 @@ def put_item_types(
 def rename_type(
     payload: ItemTypeRenamePayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """portalStock05TypeRename — the type in every stock row, each row journaled."""
@@ -1140,7 +1140,7 @@ def export_stock(
 def import_stock_table(
     payload: ReferenceImportPayload,
     principal: Annotated[Principal, Depends(warehouse_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
     """portalStock05Bulk — the administrator only. apply=false is the preview."""

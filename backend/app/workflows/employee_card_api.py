@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.modules.identity.approval_pin import approval_pin_set_at
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal, require_section
 
 from .employee_card import employee_card
@@ -43,7 +43,7 @@ def _card(user_id: UUID, request: Request, now: datetime) -> dict:
 def my_card(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     return _card(principal.actor.id, request, now)
 
@@ -66,7 +66,7 @@ def _worktime(user_id: UUID, month: str | None, request: Request, now: datetime)
 def my_worktime(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     month: Annotated[str | None, Query(description="Месяц ГГГГ-ММ; не задан — текущий")] = None,
 ) -> dict:
     """Рабочее время: месяц по дням и баланс года (`app.workflows.worktime`)."""
@@ -78,7 +78,7 @@ def worktime_of(
     user_id: UUID,
     _principal: Annotated[Principal, Depends(staffdir_view_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     month: Annotated[str | None, Query(description="Месяц ГГГГ-ММ; не задан — текущий")] = None,
 ) -> dict:
     return _worktime(user_id, month, request, now)
@@ -89,7 +89,7 @@ def card_of(
     user_id: UUID,
     _principal: Annotated[Principal, Depends(staffdir_view_principal)],
     request: Request,
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     card = _card(user_id, request, now)
     # «Разрешительный ПИН» для администратора: задан ли и с какого дня (сам ПИН не хранится и не отдаётся). Чужая карточка

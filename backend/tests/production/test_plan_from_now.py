@@ -24,7 +24,8 @@ from app.modules.production.dispatch import DispatchCalendar, Progress, local, p
 from app.modules.production.domain import DEFAULT_SHIFT, OperationShare, ProductionOperation, ProductionTask, link_inputs
 from app.modules.production.execution import ManualOutputCommand, record_manual_output
 from app.modules.production.scheduling import schedule_task
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
+from tests.factories import browser_moment
 from tests.factories import Actor
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
@@ -36,7 +37,7 @@ STAGES = [("OP-1", "Резка", 315, 0), ("OP-2", "Монтаж", 315, 0), ("OP
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 9, day, hour, minute, tzinfo=MOSCOW)  # 21.09.2026 — понедельник
+    return datetime(2026, 9, day, hour, minute, tzinfo=SHOP_TZ)  # 21.09.2026 — понедельник
 
 
 def wall(value: datetime) -> str:
@@ -44,7 +45,7 @@ def wall(value: datetime) -> str:
 
 
 def clock(value: datetime) -> None:
-    app.dependency_overrides[moscow_now] = lambda: value
+    app.dependency_overrides[shop_now] = lambda: value
 
 
 def people(*rows: tuple[UUID, str]) -> None:
@@ -68,7 +69,7 @@ def operation(task: dict, position: int) -> dict:
 def assign(client, task: dict, position: int, operator_ids, start: str | None) -> dict:
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation(task, position)['id']}/assign",
-        json={"version": task["version"], "operator_ids": [str(value) for value in operator_ids], "requested_start": start},
+        json={"version": task["version"], "operator_ids": [str(value) for value in operator_ids], "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -77,7 +78,7 @@ def assign(client, task: dict, position: int, operator_ids, start: str | None) -
 def share(client, task: dict, position: int, operator_id: UUID, start: str | None, quantity: int) -> dict:
     response = client.post(
         f"/api/production/tasks/{task['id']}/operations/{operation(task, position)['id']}/share",
-        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": start},
+        json={"version": task["version"], "operator_id": str(operator_id), "quantity": quantity, "requested_start": browser_moment(start)},
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -113,7 +114,7 @@ def crew_task(client, operator_id: UUID) -> dict:
     clock(at(21, 9))
     people((SECOND, "second"))
     task = launch_from_card(client, "past-crew-v1", "614К.1", "КБ1", 10, STAGES).json()["task"]
-    task = assign(client, task, 1, (operator_id, SECOND), "2026-09-21T09:00:00+03:00")["task"]
+    task = assign(client, task, 1, (operator_id, SECOND), "2026-09-21T09:00:00+02:00")["task"]
     task = assign(client, task, 2, (SECOND,), None)["task"]
     task = assign(client, task, 3, (SECOND,), None)["task"]
     assert windows(task)[(1, str(SECOND))] == ("2026-09-21T09:00", "2026-09-21T09:30")
@@ -165,8 +166,8 @@ def test_removal_waits_for_an_input_that_is_ready_later_than_now(production_api)
     people((SECOND, "second"), (THIRD, "third"))
     task = launch_from_card(client, "past-input-v1", "614К.1", "КБ2", 10, STAGES[:2]).json()["task"]
     # Этап 1 мастер поставил на четверг 14:00, этап 2 бригадой — нарочно внахлёст на понедельник.
-    task = assign(client, task, 1, (operator_id,), "2026-09-24T14:00:00+03:00")["task"]
-    task = assign(client, task, 2, (SECOND, THIRD), "2026-09-21T09:00:00+03:00")["task"]
+    task = assign(client, task, 1, (operator_id,), "2026-09-24T14:00:00+02:00")["task"]
+    task = assign(client, task, 2, (SECOND, THIRD), "2026-09-21T09:00:00+02:00")["task"]
     clock(at(24, 10))
 
     remove(client, task, 2, THIRD)
@@ -244,7 +245,7 @@ def test_old_client_without_confirm_saves_as_before_and_sees_the_past_warning(pr
     task = fresh(client, task["id"])
     clock(at(24, 11))
 
-    saved = assign(client, task, 3, (SECOND,), "2026-09-21T10:30:00+03:00")
+    saved = assign(client, task, 3, (SECOND,), "2026-09-21T10:30:00+02:00")
 
     assert saved["task"]["version"] == task["version"] + 1
     assert any(text.startswith("Старт 21.09.2026 10:30 — в прошлом") for text in saved["warnings"])
@@ -267,8 +268,8 @@ def test_manual_output_on_an_old_share_plans_the_remainder_from_now(production_a
     people((SECOND, "second"))
     task = launch_from_card(client, "past-made-v1", "708К.2", "КБ1", 10, STAGES[:2]).json()["task"]
     # Двое на одной операции по штукам: оператор 6 шт, второй 4 шт; этап 2 — у оператора после своей доли.
-    task = share(client, task, 1, operator_id, "2026-09-21T09:00:00+03:00", 6)["task"]
-    task = share(client, task, 1, SECOND, "2026-09-21T09:00:00+03:00", 4)["task"]
+    task = share(client, task, 1, operator_id, "2026-09-21T09:00:00+02:00", 6)["task"]
+    task = share(client, task, 1, SECOND, "2026-09-21T09:00:00+02:00", 4)["task"]
     task = assign(client, task, 2, (operator_id,), None)["task"]
     clock(at(24, 11))
 
@@ -291,7 +292,7 @@ def test_manual_output_after_the_shift_starts_the_remainder_next_morning(product
     client, operator_id = production_api
     clock(at(21, 9))
     task = launch_from_card(client, "past-made-v2", "708К.2", "КБ2", 10, STAGES[:1]).json()["task"]
-    task = share(client, task, 1, operator_id, "2026-09-21T09:00:00+03:00", 10)["task"]
+    task = share(client, task, 1, operator_id, "2026-09-21T09:00:00+02:00", 10)["task"]
     clock(at(25, 18))
 
     manual(client, task, 1, 5, operator_id)
@@ -343,7 +344,7 @@ def test_autocalc_flags_a_stale_kept_plan_as_outdated(production_api):
     clock(at(21, 9))
     _skills(client, operator_id)
     task = launch_from_card(client, "past-auto-v2", "614К.1", "КБ5", 10, STAGES).json()["task"]
-    task = assign(client, task, 1, (operator_id,), "2026-09-21T09:00:00+03:00")["task"]
+    task = assign(client, task, 1, (operator_id,), "2026-09-21T09:00:00+02:00")["task"]
     command = dict(task_id=UUID(task["id"]), expected_version=task["version"], max_crew=1, actor=MASTER, now=at(24, 11))
 
     kept = preview_auto_schedule(AutoScheduleCommand(replan=False, **command), app.state.production_uow_factory())[0]
@@ -490,7 +491,7 @@ def test_removal_does_not_leave_a_hole_before_not_started_work(production_api):
     client, operator_id = production_api
     task = crew_task(client, operator_id)
     other = launch_from_card(client, "past-hole-v1", "614К.1", "КБ7", 10, STAGES[:1]).json()["task"]
-    assign(client, other, 1, (SECOND,), "2026-09-24T11:00:00+03:00")
+    assign(client, other, 1, (SECOND,), "2026-09-24T11:00:00+02:00")
     clock(at(24, 11, 20))
 
     removed = remove(client, fresh(client, task["id"]), 1, operator_id)
@@ -1251,7 +1252,7 @@ def test_stage_with_an_unready_input_gets_one_before_previous_notice(production_
     clock(at(21, 9))
     people((SECOND, "second"))
     task = launch_from_card(client, "past-input-v2", "614К.1", "КБ12", 10, STAGES[:2]).json()["task"]
-    task = assign(client, task, 1, (SECOND,), "2026-09-24T14:00:00+03:00")["task"]
+    task = assign(client, task, 1, (SECOND,), "2026-09-24T14:00:00+02:00")["task"]
 
     _, plan = _assign(UUID(task["id"]), task["version"], UUID(operation(task, 2)["id"]), (operator_id,),
                       at(24, 12), at(24, 11), confirm=False)
@@ -1289,7 +1290,7 @@ def test_legacy_check_without_an_exact_machine_names_the_work_and_the_time(produ
     client, operator_id = production_api
     clock(at(21, 9))
     task = launch_from_card(client, "legacy-v1", "614К.1", "КБ13", 10, STAGES[:1]).json()["task"]
-    assign(client, task, 1, (operator_id,), "2026-09-24T10:00:00+03:00")
+    assign(client, task, 1, (operator_id,), "2026-09-24T10:00:00+02:00")
     sessions = app.state.production_uow_factory().session_factory
 
     with sessions() as session, pytest.raises(ResourceConflict) as refused:

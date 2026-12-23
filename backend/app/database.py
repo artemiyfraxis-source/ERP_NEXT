@@ -4,9 +4,10 @@ from collections.abc import Callable
 import os
 
 from fastapi import FastAPI
-from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from .shared.persistence import shop_zone_session
 from .modules.requests.application import UnitOfWork
 from .modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from .modules.procurement.application import (
@@ -99,13 +100,20 @@ def pool_options() -> dict[str, int]:
     return options
 
 
+def session_options(database_url: str) -> dict:
+    """Connection arguments. PostgreSQL gets none: `options` given here would REPLACE the ones of the URL (a schema, a
+    timeout) and of `PGOPTIONS`; the session zone is set right after the connect (`shop_zone_session`)."""
+    return {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+
+
 def build_engine(database_url: str) -> Engine:
-    options: dict = {"pool_pre_ping": True}
-    if database_url.startswith("sqlite"):
-        options["connect_args"] = {"check_same_thread": False}
-    else:
+    options: dict = {"pool_pre_ping": True, "connect_args": session_options(database_url)}
+    if not database_url.startswith("sqlite"):
         options.update(pool_options())
-    return create_engine(database_url, **options)
+    engine = create_engine(database_url, **options)
+    if engine.dialect.name == "postgresql":
+        event.listen(engine, "connect", shop_zone_session, insert=True)
+    return engine
 
 
 def build_uow_factory(engine: Engine) -> Callable[[], UnitOfWork]:

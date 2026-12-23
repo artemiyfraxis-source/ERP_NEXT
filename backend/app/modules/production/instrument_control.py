@@ -1,7 +1,7 @@
 """Next control of a measured instrument: the earlier of 12 months or 100 matings since the last measurement
 (СТО ФРАК-002-2026 п. 15.3; РЭ ч. 1 п. 4.5, РЭ АКМ п. 6.2.3). Both numbers live in rf-norms.json → `recheck`.
 
-Matings are counted from the start of the measurement day, Moscow time: a margin of the measurement's own matings,
+Matings are counted from the start of the measurement day, shop time: a margin of the measurement's own matings,
 never a shortfall. The «initial» entry (history before the counter) is not a mating after the measurement."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 from .instrument_norms import norms_data
 
@@ -27,7 +27,7 @@ def next_control_date(measured_on: date) -> date | None:
 
 
 def control_since(measured_on: date) -> datetime:
-    return datetime.combine(measured_on, time.min, tzinfo=MOSCOW)
+    return datetime.combine(measured_on, time.min, tzinfo=SHOP_TZ)
 
 
 def _date(value: date) -> str:

@@ -16,8 +16,9 @@ from app.modules.production.cutting_infrastructure import CuttingGroupRow, Cutti
 from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.production.launchable import launch_operations, launch_route
 from app.modules.techcards.project_cards import ProjectTechcard
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment, shop_now
 from app.shared.http_auth import Principal, authenticated_principal
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from tests.production.test_api import production_api, MASTER_ID  # noqa: F401
 from tests.production.test_launch_race import race, interleave  # noqa: F401
 
@@ -522,11 +523,41 @@ def test_group_uses_issued_project_spelling_without_changing_recipe_identity(pro
     assert detail.status_code == 200, detail.text
     assert detail.json()["group"]["project"] == "708К."
     assigned = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
-        "version": group["version"], "operator_ids": [str(operator)], "requested_start": NOW.isoformat()})
+        "version": group["version"], "operator_ids": [str(operator)], "requested_start": browser_moment(NOW)})
     assert assigned.status_code == 200, assigned.text
     mine = client.get("/api/production/my", params={"operator_id": str(operator)})
     assert mine.status_code == 200, mine.text
     assert mine.json()["cutting_groups"][0]["project"] == "708К."
+
+
+@pytest.mark.parametrize("now,midnight,starts", [
+    # Экран шлёт день группы полуночью цеха: рабочий день — начало смены этого дня.
+    ("2026-12-22T14:00", "2026-12-23T00:00:00+01:00", "2026-12-23T09:00+01:00"),
+    ("2026-12-22T14:00", "2026-12-26T00:00:00+01:00", "2026-12-28T09:00+01:00"),      # суббота — понедельник
+    ("2027-03-26T14:00", "2027-03-29T00:00:00+02:00", "2027-03-29T09:00+02:00"),      # после перевода часов 28.03
+    ("2027-03-26T14:00", "2027-03-28T00:00:00+01:00", "2027-03-29T09:00+02:00"),      # воскресенье перевода часов
+    # «Сегодня», когда смена уже идёт: с начала сегодняшней смены, то есть в прошлом (так было и до перехода на Берлин).
+    ("2026-12-22T14:00", "2026-12-22T00:00:00+01:00", "2026-12-22T09:00+01:00"),
+])
+def test_a_group_sent_with_the_midnight_of_a_day_starts_with_that_days_shift(production_api, now, midnight, starts):
+    client, operator = production_api
+    before = app.dependency_overrides[shop_now]
+    app.dependency_overrides[shop_now] = lambda: datetime.fromisoformat(now).replace(tzinfo=SHOP_TZ)
+    try:
+        batch(client, [issue("КБ1"), issue("КБ2")])
+        [group] = groups(client)
+        answer = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+            "version": group["version"], "operator_ids": [str(operator)], "requested_start": midnight})
+    finally:
+        app.dependency_overrides[shop_now] = before
+    assert answer.status_code == 200, answer.text
+    # Старт в прошлом у группы не предупреждает: наружу идут только предупреждения о станке.
+    assert answer.json()["warnings"] == []
+    with app.state.production_uow_factory() as uow:
+        windows = sorted((task.operation(member.operation_id).planned_start, task.operation(member.operation_id).planned_finish)
+                         for member in uow.cutting.members(UUID(group["id"])) for task in [uow.production.get(member.task_id)])
+    assert as_utc(shop_moment(windows[0][0])) == as_utc(datetime.fromisoformat(starts))
+    assert windows[1][0] >= windows[0][1] > windows[0][0]      # вторая КБ — следом за первой
 
 
 def test_group_numbers_are_global_and_joining_does_not_consume_a_number(production_api):
@@ -991,3 +1022,151 @@ def test_equipment_rename_does_not_change_recipe_key():
     assert one is not None and two is not None, (why, why2)
     assert one.key == two.key and one.snapshot == two.snapshot
     assert one.tooling[0][0]["name"] != two.tooling[0][0]["name"]  # display data stays available
+
+
+# ── ключ рецепта и пояс цеха (22.12.2026) ─────────────────────────────────
+
+OLD_ZONE, SHOP_TEXT, UTC_TEXT = "2026-11-17T10:00:00.120000+03:00", "2026-11-17T08:00:00.120000+01:00", "2026-11-17T07:00:00.120000Z"
+
+
+def with_card_dates(value, *, length="100", **options):
+    """An issued ETK stored with the view's `card_changed_at` text (a whole-document save keeps what the page sent)."""
+    doc = document(length=length, **options)
+    for op in doc["operations"]:
+        op["card_changed_at"] = value
+    return doc
+
+
+def test_the_recipe_key_takes_the_instant_of_the_card_not_its_text():
+    keys = {recipe(with_card_dates(text))[0].key for text in (OLD_ZONE, SHOP_TEXT, UTC_TEXT)}
+    assert len(keys) == 1
+    # Перевод часов: один момент летом и зимой записан с разным смещением — рецепт тот же; другой момент — другой.
+    spring = ("2027-03-28T03:30:00+02:00", "2027-03-28T02:30:00+01:00", "2027-03-28T01:30:00+00:00")
+    assert len({recipe(with_card_dates(text))[0].key for text in spring}) == 1
+    first, second = "2027-10-31T02:30:00+02:00", "2027-10-31T02:30:00+01:00"   # повторный час — два разных момента
+    assert recipe(with_card_dates(first))[0].key != recipe(with_card_dates(second))[0].key
+    # Дата или время без пояса момента не называют — ключ прежний, по тексту.
+    assert recipe(with_card_dates("2026-11-17"))[0].key == recipe(document())[0].key
+    assert recipe(with_card_dates("2026-11-17"))[0].snapshot["operations"][0]["card_revision"] == "2026-11-17"
+
+
+def test_a_group_stored_with_the_old_zone_text_still_takes_the_same_recipe(production_api, monkeypatch):
+    """Группа, созданная до перехода: ключ — по тексту «…+03:00». Новое задание с той же картой («…+01:00») встаёт в неё,
+    а не заводит вторую; своё значение группа меняет только при этом, без миграции."""
+    from app.modules.production import cutting as module
+
+    client, _ = production_api
+    monkeypatch.setattr(module, "_moment_key", lambda value: str(value or "").strip())   # код до перехода
+    batch(client, [issue("КБ1", with_card_dates(OLD_ZONE))])
+    [old] = groups(client)
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(old["id"]))
+        stored, snapshot = row.recipe_key, row.recipe
+        assert snapshot["operations"][0]["card_revision"] == OLD_ZONE and module.digest(snapshot) == stored
+    monkeypatch.undo()
+
+    current = recipe(with_card_dates(SHOP_TEXT))[0].key
+    assert stored != current and module.stored_key(stored, snapshot) == current
+    assert module.stored_key("чужой ключ", snapshot) == "чужой ключ"      # не свой дайджест — не трогаем
+    assert groups(client)[0]["recipe_key"] == current
+    with app.state.production_uow_factory() as uow:   # чтение ничего не переписало
+        assert uow.cutting.get(UUID(old["id"])).recipe_key == stored
+
+    batch(client, [issue("КБ2", with_card_dates(SHOP_TEXT, length="120"))])
+    [group] = groups(client)
+    assert group["id"] == old["id"] and len(group["rows"]) == 2
+    with app.state.production_uow_factory() as uow:
+        assert uow.cutting.get(UUID(old["id"])).recipe_key == current
+
+
+@pytest.fixture
+def old_group(production_api, monkeypatch):
+    """Группа КБ1 + КБ2, записанная до перехода: ключ и снимок — по тексту «…+03:00»; карточки те же."""
+    from app.modules.production import cutting as module
+
+    client, operator = production_api
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_moment_key", lambda value: str(value or "").strip())
+        cards = [issue("КБ1", with_card_dates(OLD_ZONE)), issue("КБ2", with_card_dates(OLD_ZONE, length="120"))]
+        batch(client, cards)
+        [group] = groups(client)
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(group["id"]))
+        assert row.recipe_key != row.current_key == recipe(with_card_dates(SHOP_TEXT))[0].key
+        stored = row.recipe_key
+    return client, operator, group["id"], stored, cards
+
+
+def stored_group(identifier):
+    with app.state.production_uow_factory() as uow:
+        row = uow.cutting.get(UUID(identifier))
+        return row.recipe_key, row.version, row.state
+
+
+def reissued(card, doc):
+    with app.state.techcards_uow_factory() as uow:
+        current = uow.techcards.get(card.id)
+        uow.techcards.save(current.rebuild(doc, NOW))
+        uow.commit()
+
+
+def test_an_old_key_does_not_make_the_group_stale_for_the_bulk_refresh(old_group):
+    from app.workflows.cutting_group_existing import refresh_etk
+
+    _client, _operator, identifier, stored, _cards = old_group
+    for dry_run in (True, False):
+        found = refresh_etk("708К.", factory=app.state.production_uow_factory, techcards_factory=app.state.techcards_uow_factory,
+                            actor=Actor(id=MASTER_ID, name="Мастер", department="Производство"), now=NOW, dry_run=dry_run)
+        assert [item["group_id"] for item in found["current"]] == [identifier], found
+        assert not found["refreshed"] and not found["refused"]
+    assert stored_group(identifier)[0] == stored
+
+
+def test_a_refresh_without_a_change_leaves_the_old_group_as_it_is(old_group):
+    client, _operator, identifier, stored, _cards = old_group
+    before = stored_group(identifier)
+    group = groups(client)[0]
+    answer = client.post(f"/api/production/cutting-groups/{identifier}/refresh-etk", json={"version": group["version"]})
+    assert answer.status_code == 200, answer.text
+    assert stored_group(identifier) == before and before[0] == stored
+
+
+def test_a_reissued_card_with_the_shop_zone_text_keeps_its_old_group(old_group):
+    client, _operator, identifier, _stored, cards = old_group
+    reissued(cards[0], with_card_dates(SHOP_TEXT, length="130"))
+    group = groups(client)[0]
+    answer = client.post(f"/api/production/cutting-groups/{identifier}/refresh-etk", json={"version": group["version"]})
+    assert answer.status_code == 200, answer.text
+    [only] = groups(client)
+    assert only["id"] == identifier and [row["membership_state"] for row in only["rows"]] == ["active", "active"]
+    assert sorted(row["cut_length_mm"] for row in only["rows"]) == ["120", "130"]
+
+
+def test_regrouping_moves_a_row_into_the_old_group_of_the_same_recipe(old_group):
+    client, _operator, identifier, _stored, _cards = old_group
+    other = issue("КБ3", with_card_dates(SHOP_TEXT, strip=4))
+    # Трое в исходной группе: меняется один, группа остаётся за двумя другими.
+    batch(client, [other, *(issue(index, with_card_dates(SHOP_TEXT, strip=4)) for index in ("КБ4", "КБ5"))])
+    source = next(item for item in groups(client) if item["id"] != identifier)
+    reissued(other, with_card_dates(SHOP_TEXT, length="140"))
+    answer = client.post(f"/api/production/cutting-groups/{source['id']}/refresh-etk", json={"version": source["version"]})
+    assert answer.status_code == 200, answer.text
+    home = next(item for item in groups(client) if item["id"] == identifier)
+    assert sorted(row["item"] for row in home["rows"] if row["membership_state"] == "active") == ["КБ1", "КБ2", "КБ3"]
+
+
+def test_the_plan_preview_joins_a_new_task_to_the_old_group(old_group):
+    from types import SimpleNamespace
+
+    from app.modules.production.cutting_application import planning_groups
+
+    _client, operator, identifier, _stored, _cards = old_group
+    doc = with_card_dates(SHOP_TEXT, length="150")
+    task = SimpleNamespace(operations=launch_operations(launch_route(doc).steps, 10))
+    new = SimpleNamespace(card=SimpleNamespace(project="708К.", index="КБ4", document=doc), task=task)
+    with app.state.production_uow_factory() as uow:
+        members = [member.operation_id for member in uow.cutting.members(UUID(identifier))]
+        found, _options = planning_groups(uow, {"new": new}, {*members, *(op.id for op in task.operations)},
+                                          uow.cutting.get(UUID(identifier)).site, (operator,),
+                                          Actor(id=MASTER_ID, name="Мастер", department="Производство"))
+    assert len(found) == 1 and set(members) < set(found[0]) and len(found[0]) == 3

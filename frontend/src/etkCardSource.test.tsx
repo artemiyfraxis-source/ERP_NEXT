@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkPrintPages } from "./etkPrint";
-import { etkCardSourceNote, etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
+import { etkCardSourceNote, etkCardsChangedNote, etkCardsNote, etkEditMoment } from "./etkCardSource";
 import { changedLinesOnly } from "./EtkReturnToTemplate";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
@@ -32,7 +32,7 @@ function card(source: string, changedAt = ""): ProjectTechcard {
 
 function mockFetch() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const body = String(input).includes("/operations/") && init?.method === "PUT" ? { ...card("template", "2026-10-17T12:00:00+03:00"), version: 4, revision: 2 } : { items: [] };
+    const body = String(input).includes("/operations/") && init?.method === "PUT" ? { ...card("template", "2026-10-17T12:00:00+02:00"), version: 4, revision: 2 } : { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
 }
@@ -41,7 +41,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it("names where the card comes from: the template with its date, a hand edit in this ETK, the copy of the build", () => {
   // «По шаблону» — состояние по умолчанию: служебной строки нет (ЭТК-VIS-1, 11.12).
-  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+03:00" })).toBe("");
+  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+02:00" })).toBe("");
   expect(etkCardSourceNote({ card_source: "template", card_changed_at: "" })).toBe("");
   expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-10-17T09:30:00" })).toBe("правлена в ТК 17.10");
   expect(etkCardSourceNote({ card_source: "snapshot" })).toBe("копия на момент сборки");
@@ -50,7 +50,7 @@ it("names where the card comes from: the template with its date, a hand edit in 
 
 it("shows the note under the operation title and prints the same line", () => {
   mockFetch();
-  render(<EtkSheet card={card("template", "2026-10-17T12:00:00+03:00")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
+  render(<EtkSheet card={card("template", "2026-10-17T12:00:00+02:00")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
 
   expect(screen.queryByText(/по шаблону/)).not.toBeInTheDocument();  // состояние по умолчанию — без служебной строки
   expect(screen.getByText("операция 1 из 1")).toHaveAttribute("title", "CUT_WIRE");
@@ -105,6 +105,29 @@ it("одна строка на операции ЭТК ПФ: даты шабло
   expect(etkCardsNote([tpl(1), { position: 2, source: "edited", changed_at: "2026-10-16T14:30:00" }, { position: 3, source: "snapshot", changed_at: "" }]))
     .toBe("по шаблону · правлена в ТК 16.10 · копия на момент сборки");
   expect(etkCardsNote([])).toBe("");
+});
+
+it("правка без пояса — отметка прежнего сервера (UTC+3): день цеха, а не день старых часов", () => {
+  // 22.12 00:30 прежнего сервера — 21.12 22:30 в цеху; летом разница час.
+  for (const at of ["2026-12-22T00:30:00", "22.12.2026 00:30", "2026-12-21T22:30:00+01:00", "2026-12-21T21:30:00Z"]) {
+    expect(etkEditMoment(at)?.toISOString(), at).toBe("2026-12-21T21:30:00.000Z");
+    expect(etkCardSourceNote({ card_source: "edited", card_changed_at: at }), at).toBe("правлена в ТК 21.12");
+    expect(etkCardsNote([{ position: 1, source: "edited", changed_at: at }]), at).toBe("правлена в ТК 21.12");
+  }
+  expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-07-02T00:30:00" })).toBe("правлена в ТК 01.07");
+  expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-07-02T01:30:00" })).toBe("правлена в ТК 02.07");
+  // Только дата — день как есть; не дата — пустого момента нет.
+  expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-12-22" })).toBe("правлена в ТК 22.12");
+  for (const none of ["", null, undefined, "17.12.2026", "вчера"]) expect(etkEditMoment(none)).toBeNull();
+  // Момент шаблона — момент сервера: 23:30 UTC — уже следующий день цеха.
+  expect(etkCardsNote([tpl(1, "2026-10-15T23:30:00Z")])).toBe("по шаблону от 16.10");
+});
+
+it("та же версия карточки, записанная с другим смещением, — не «изменена после начала»", () => {
+  const started = [tpl(1, "2026-12-15T10:00:00Z"), { position: 2, source: "edited", changed_at: "2026-12-17T12:00:00" }];
+  const live = [tpl(1, "2026-12-15T11:00:00+01:00"), { position: 2, source: "edited", changed_at: "2026-12-17T10:00:00+01:00" }];
+  expect(etkCardsChangedNote({ live, started })).toBe("");
+  expect(etkCardsChangedNote({ live: [tpl(1, "2026-12-15T11:01:00+01:00")], started })).toBe("шаблон изменён после начала");
 });
 
 it("шаблон, изменённый после начала, виден; не начинали или всё как было — пусто", () => {

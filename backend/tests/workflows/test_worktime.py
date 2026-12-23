@@ -20,7 +20,7 @@ from app.modules.production.application import Absence, LaunchProductionCommand,
 from app.modules.production.domain import DEFAULT_SHIFT, ProductionOperation
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.production.traceability import ProductionOutput, WorkSession, WorkStatus
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import create_schema
 from app.workflows.worktime import DEBT, SOURCE, WorkSpan, parse_month, worked_by_day, worktime
 from tests.factories import Actor
@@ -70,7 +70,7 @@ def erp():
 
 def msk(month: int, day: int, hour: int, minute: int = 0, year: int = 2026) -> datetime:
     """Московское время → UTC, как хранит выработка."""
-    return datetime(year, month, day, hour, minute, tzinfo=MOSCOW).astimezone(timezone.utc)
+    return datetime(year, month, day, hour, minute, tzinfo=SHOP_TZ).astimezone(timezone.utc)
 
 
 def launch(erp, operators=(FITTER,)):
@@ -365,7 +365,7 @@ def api(erp):
         setattr(app.state, name, getattr(erp, factory))
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     def login(name: str) -> TestClient:
         client = TestClient(app)
@@ -374,7 +374,7 @@ def api(erp):
         return client
 
     yield login
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in (*STATE, "cookie_secure", "identity_clock"):
         if hasattr(app.state, name):
             delattr(app.state, name)
