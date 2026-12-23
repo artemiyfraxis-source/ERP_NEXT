@@ -240,7 +240,7 @@ export interface StandPair {
   fault: string;
 }
 
-/** Переход, выбранный до сеанса. */
+/** Переход, выбранный для СИ или пары до сеанса. */
 export interface StandChosen extends StandPart { id: string; reversed?: boolean | null }
 export interface StandInput {
   /** Выбрано до сеанса и на стенде ещё не стоит: порт сверяют с этим, что бы план о нём ни сказал. */
@@ -406,8 +406,7 @@ export function buildStandChain(input: StandInput): StandChain {
   const nameOf = (id: string): StandPart => {
     const known = choices.find((entry) => entry.instrument_id === id) ?? [...declaredOf(1), ...declaredOf(2)].find((entry) => entry.instrument_id === id);
     if (known) return { number: known.number, name: known.name, text: known.text, article: known.article, serial_number: known.serial_number, grn: known.grn };
-    const card = fixtures?.find((entry) => entry.id === id), told = card ? undefined : plan?.adapters?.find((entry) => entry.instrument_id === id);   // реестр ещё не пришёл — назовёт план
-    if (told) return { number: told.number, name: told.name, text: told.text || told.name, article: told.article, serial_number: told.serial_number, grn: told.grn };
+    const card = fixtures?.find((entry) => entry.id === id);
     return { number: card?.inventory_number ?? "…", name: card?.name, text: card?.name ?? "", article: card?.article, serial_number: card?.serial_number, grn: card?.warehouse_grn };
   };
   type Drawn = StandPart & { id: string; reversed?: boolean | null };
@@ -544,12 +543,11 @@ export const aheadDrawn = (plan: VnaPlanParts | null, chain: StandChain | null):
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
 /** `other` — подтверждён в этом сеансе, но для другого изделия: паре его молча не берём. */
 export type StandTodo = { kind: "confirm"; other?: boolean; ports: { port: 1 | 2; rows: StandRow[] }[] }
-  /** `chosen` — выбранное до сеанса ещё не стоит. */
-  | { kind: "swap"; chosen?: boolean; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
+  | { kind: "swap"; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
 export function standTodo(chain: StandChain): StandTodo | null {
   const views = chain.views ?? [];
   // Выбор до сеанса — раньше любого «подтвердить»: иначе одно нажатие записало бы переход, вместо которого человек взял другой.
-  if (views.some((view) => view.contested)) return !chain.item || chain.block ? null : { kind: "swap", chosen: true, ports: views.filter((view) => view.contested || !view.rows.some((row) => row.carried) && view.rows.some((row) => row.extra || row.state === "proposed")).map((view) => ({ port: view.port, remove: view.rows.filter((row) => row.extra), put: view.rows.filter((row) => row.index === null) })) };
+  if (views.some((view) => view.contested)) return !chain.item || chain.block ? null : { kind: "swap", ports: views.filter((view) => view.contested || !view.rows.some((row) => row.carried) && view.rows.some((row) => row.extra || row.state === "proposed")).map((view) => ({ port: view.port, remove: view.rows.filter((row) => row.extra), put: view.rows.filter((row) => row.index === null) })) };
   const carried = views.map((view) => ({ port: view.port, rows: view.rows.filter((row) => row.carried) })).filter((one) => one.rows.length);
   if (carried.length) return { kind: "confirm", ports: carried };
   if (!chain.item || chain.block) return null;   // отказ плана сам говорит, что мешает

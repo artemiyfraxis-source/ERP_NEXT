@@ -33,13 +33,6 @@ export function bareTarget(target: VnaBenchTarget): VnaBenchTarget {
   const { left: _left, right: _right, ...bare } = target;
   return bare;
 }
-/** Конец порта стал другим — и выбранные руками переходы больше ни при чём; пара остаётся: её от портов не выбирают. */
-export function unpicked(target: VnaBenchTarget): VnaBenchTarget {
-  if (target.kind === "instrument") return bareTarget(target);
-  const next = { ...target } as Record<string, unknown>;
-  for (const key of ["port1", "port2", "chain1", "chain2", "chain_confirmed"]) delete next[key];
-  return next as unknown as VnaBenchTarget;
-}
 /** Паре сервер переходы не подбирает, но называет, чем закрыть каждый порт, снятые — первыми: показываем с ними. null — нечего. */
 function pairLinksAhead(target: VnaBenchTarget, plan: VnaPlanBefore): VnaBenchTarget | null {
   if (target.kind !== "instrument" || !target.pair_with || plan.refusal?.code !== "no_adapter") return null;
@@ -70,8 +63,8 @@ const looksFree = ({ device, restore_fence }: VnaBenchState) => device.agent_onl
 
 /** Отказы, которые может снять другой набор переходов на портах. Нет нормы, ЭТК или карточки — порты ни при чём, и спрашивать незачем. */
 const BY_PORTS = new Set(["no_adapter", "not_mating", "adapter_uncharacterized", "adapter_band", "pair_invalid", "station_setup"]);
-const portsMayHelp = (target: VnaBenchTarget, plan: VnaPlanBefore): boolean => Boolean(plan.refusal && BY_PORTS.has(plan.refusal.code))
-  && !(target.kind === "instrument" && !target.pair_with && plan.pair_choices?.length);   // сначала пара: чужую серию порты не закроют
+const portsMayHelp = (target: VnaBenchTarget, plan: VnaPlanBefore): boolean => target.kind === "instrument" && Boolean(plan.refusal && BY_PORTS.has(plan.refusal.code))
+  && !(!target.pair_with && plan.pair_choices?.length);   // сначала пара: чужую серию порты не закроют
 const offPorts = (choice: StandPortChoice): Ports => ([1, 2] as const).filter((port) => choice.options[port] && choice.off[port]);
 /** Другие наборы «на кабеле / снят», которые разрешает сервер; ближайшие к нынешнему — первыми. */
 export function otherSets(choice: StandPortChoice | null): Ports[] {
@@ -84,7 +77,7 @@ export function otherSets(choice: StandPortChoice | null): Ports[] {
 async function findPorts(ask: Ask, target: VnaBenchTarget, fields: VnaBenchSessionInput, choice: StandPortChoice | null, still: () => boolean): Promise<Ports | null> {
   for (const without of otherSets(choice)) {
     const { without_port_adapter: _now, ...rest } = fields;
-    const found = await planAhead(ask, unpicked(target), without.length ? { ...rest, without_port_adapter: without } : rest, still);
+    const found = await planAhead(ask, bareTarget(target), without.length ? { ...rest, without_port_adapter: without } : rest, still);
     if (!still()) return null;
     if (!found.plan.refusal) return without;
   }
@@ -97,11 +90,8 @@ export function portsWords(choice: StandPortChoice, without: Ports, step = false
     ? `${take} переход ${choice.options[port]!.number} с порта ${port}` : `${put} переход ${choice.options[port]!.number} на порт ${port}`).join(" и ");
   return words && `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
-/** Другой переход на порту до сеанса: стенда ещё нет, выбор живёт в самой цели — сервер ставит его выше своего подбора. */
-export function withChosen(target: VnaBenchTarget, port: 1 | 2, links: VnaStandLinkInput[]): VnaBenchTarget {
-  const ids = links.map((link) => link.instrument_id);
-  if (target.kind === "assembly") return { ...target, [port === 1 ? "port1" : "port2"]: ids[0] ?? null };
-  if (target.kind === "adhoc") return { ...target, [port === 1 ? "chain1" : "chain2"]: ids, chain_confirmed: undefined };   // другой порт подбирает сервер
+/** Другой переход СИ или пары на порту до сеанса: стенда ещё нет, выбор живёт в самой цели — сервер ставит его выше своего подбора. */
+export function withChosen(target: Extract<VnaBenchTarget, { kind: "instrument" }>, port: 1 | 2, links: VnaStandLinkInput[]): Extract<VnaBenchTarget, { kind: "instrument" }> {
   const own = links.length ? links.map((link) => withSide({ instrument_id: link.instrument_id }, link.reversed)) : null;
   return { ...target, left: port === 1 ? own : target.left ?? null, right: port === 2 ? own : target.right ?? null };
 }
@@ -114,7 +104,7 @@ export function refusedChoice(was: VnaPlanBefore, next: VnaPlanBefore, chosen: r
 }
 
 /** Пока сервер отвечал, изменился стенд или изделие: принять ответ нельзя, а молча закрыть окно — тоже. */
-const AGAIN = "Пока сервер отвечал, состояние стенда изменилось — повторите выбор";
+export const AGAIN = "Пока сервер отвечал, состояние стенда изменилось — повторите выбор";
 interface Asked { found: PlanBefore | null; error: string; at: VnaBenchState | null;
   /** Другой набор «на кабеле / снят», с которым изделие меряется. */
   ports: Ports | null;
