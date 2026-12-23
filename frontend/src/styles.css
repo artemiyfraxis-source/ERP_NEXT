@@ -3698,14 +3698,13 @@ textarea.cell-edit-input { min-height: 62px; resize: vertical; }
   --zg-ok: #1e7e34;
   --zg-arrival: #1565c0;
   --zg-block-wait: #b7791f;
-  --zg-span-pct: 32%;
+  --zg-due: #aab4b3;
   --zg-note: #6b7689;
 }
 /* 16" и уже: день — 16 px, чтобы рядом с колонками листа календарь показал пять недель (аудит 10.10, ПП-2). */
 @media (max-width: 1700px) { :root { --zg-day: 16px; } }
-.zg-panel .plan-section-head { display: flex; align-items: baseline; gap: 12px; }
-.zg-span { color: var(--muted-foreground); font-size: var(--zg-font); }
-.zg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 8px 0 6px; }
+.zg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 8px; }
+.zg-period { font-size: var(--zg-font); font-weight: 600; white-space: nowrap; }
 .zg-toolbar > input { width: 220px; height: 28px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: var(--zg-font); }
 .zg-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--zg-font); font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
 .zg-toggle input { width: 14px; height: 14px; margin: 0; }
@@ -3721,7 +3720,8 @@ textarea.cell-edit-input { min-height: 62px; resize: vertical; }
 .zg-key-today { width: 10px; height: 12px; border-radius: 2px; border: 1px solid var(--primary); background: var(--zg-today-bg); }
 .zg-key-note { width: 6px; height: 6px; border-radius: 50%; background: var(--zg-note); }
 .zg-key-arrival { width: 6px; height: 6px; border-radius: 50%; background: var(--zg-arrival); }
-.zg-key-span { width: 18px; height: 8px; border-radius: 3px; background: color-mix(in srgb, var(--zg-c0) var(--zg-span-pct), transparent); }
+.zg-key-bar.zg-key-late { background: var(--zg-late); }
+.zg-key-span { width: 18px; height: 2px; background: var(--zg-due); }
 .zg-key-deadline { width: 3px; height: 12px; background: var(--zg-late); }
 .zg-key-manual { width: 0; height: 0; border-top: 6px solid var(--primary); border-left: 6px solid transparent; }
 .zg-toolbar .zg-columns { padding: 4px 10px; font-size: var(--zg-font); }
@@ -3794,10 +3794,15 @@ textarea.cell-edit-input { min-height: 62px; resize: vertical; }
 .zg-table td.zg-center { padding: 0 2px; }
 .zg-ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; }
 .zg-col-comment { color: var(--fg-blue-7); }
-.zg-col-customer .zg-link { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; border: 0; padding: 0; background: none; color: var(--foreground); font-size: var(--zg-font); text-align: left; white-space: nowrap; }
+/* Длинный заказчик и причина — переносом в две-три строки, а не многоточием (P7). */
+.zg-table td:is(.zg-col-customer, .zg-col-reason) { white-space: normal; }
+.zg-col-customer .zg-link { display: block; max-width: 100%; border: 0; padding: 0; background: none; color: var(--foreground); font-size: var(--zg-font); line-height: 1.1; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .zg-col-customer .zg-link:hover { color: var(--primary); text-decoration: underline; }
-.zg-table td.zg-col-project { padding: 0; background: color-mix(in srgb, var(--zg-color) 18%, var(--card)); }
-.zg-project { width: 100%; height: 100%; min-height: 0; border: 0; background: none; padding: 0 4px 0 9px; color: var(--foreground); font-size: var(--zg-font); font-weight: 700; text-align: left; box-shadow: inset 4px 0 0 var(--zg-color); }
+.zg-table td.zg-col-project { padding: 0; }
+/* Цвет проекта — только когда у него есть плановые работы (P6): у остальных полосы нет, и метить нечего. */
+.zg-has-work > td.zg-col-project { background: color-mix(in srgb, var(--zg-color) 18%, var(--card)); }
+.zg-project { width: 100%; height: 100%; min-height: 0; border: 0; background: none; padding: 0 4px 0 9px; color: var(--foreground); font-size: var(--zg-font); font-weight: 700; text-align: left; }
+.zg-has-work .zg-project { box-shadow: inset 4px 0 0 var(--zg-color); }
 span.zg-project { display: block; }
 button.zg-project:hover { text-decoration: underline; }
 .zg-project { position: relative; }
@@ -3829,8 +3834,29 @@ button.zg-project:hover { text-decoration: underline; }
 .zg-mark.manual::after { content: ""; position: absolute; top: -1px; right: -1px; border-top: 5px solid var(--primary); border-left: 5px solid transparent; }
 .zg-legend i.zg-key-mark { display: inline-flex; margin-right: -2px; }
 
+/* «Что решить»: значок блокера, причина и кнопка действия в одной ячейке. */
+.zg-why { display: flex; align-items: center; gap: 8px; }
+.zg-why .zg-block-btn { flex: none; width: 18px; }
+.zg-why-text { flex: 1; min-width: 0; line-height: 1.15; overflow-wrap: anywhere; }
+.zg-why-text[data-tone="danger"] { color: var(--zg-late); font-weight: 600; }
+.zg-why-text[data-tone="warning"] { color: var(--zg-soon); font-weight: 600; }
+.zg-why button.small { flex: none; min-height: 22px; padding: 1px 8px; font-size: var(--zg-font); }
+/* «Готовность к запуску»: четыре знака одной кнопкой; зелёный — да, серый — нет. */
+.zg-table td.zg-col-launch { padding: 0; }
+.zg-flag.zg-launch { display: flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--foreground); }
+.zg-launch .zg-mark { width: auto; height: 18px; padding: 0 4px; font-size: var(--zg-font-sm); font-weight: 500; }
+.zg-launch .zg-mark.on { background: var(--zg-ok-bg); font-weight: 700; }
+.zg-pop.zg-pop-launch { width: 430px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; }
+.zg-launch-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.zg-launch-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 5px 0; border-top: 1px solid var(--border); }
+.zg-launch-list li > span { display: grid; }
+.zg-launch-list b { font-weight: 600; }
+.zg-launch-list small { color: var(--muted-foreground); font-size: 12px; }
+.zg-launch-list button.on { opacity: 1; border-color: var(--primary); background: var(--bg-teal-9); color: var(--foreground); }
+
 /* Готовность: тонкая полоса и число справа. */
 .zg-ready { display: flex; align-items: center; gap: 4px; }
+.zg-ready.zg-center { justify-content: center; }
 .zg-ready i { flex: 1; min-width: 0; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--primary) var(--zg-ready, 0%), var(--zg-track) var(--zg-ready, 0%)); }
 .zg-ready b { order: 1; min-width: 27px; font-size: var(--zg-font-sm); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
 .zg-ready.full i { background: var(--zg-ok); }
@@ -3868,11 +3894,13 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 /* Календарь: тонкая сетка, полоса работ цветом проекта со скруглёнными концами. */
 .zg-table td.zg-day { position: relative; padding: 0; border-right-color: var(--zg-grid); text-align: center; font-size: var(--zg-font-sm); font-weight: 700; color: var(--fg-blue-7); overflow: visible; text-overflow: clip; }
 .zg-bar { position: absolute; top: 6px; bottom: 6px; left: 0; right: -1px; background: var(--zg-color); }
-/* Срок: полоса цветом проекта (светлее работ) до дедлайна; просрочка — тоном «опоздание». Работы рисуются поверх. */
-.zg-span-bar { position: absolute; top: 6px; bottom: 6px; left: 0; right: -1px; background: color-mix(in srgb, var(--zg-color) var(--zg-span-pct), transparent); }
-.zg-span-bar.zg-span-late { background: color-mix(in srgb, var(--zg-late) var(--zg-span-pct), transparent); }
+.zg-work-late > .zg-bar { background: var(--zg-late); }
+/* Срок: тонкая серая линия до дедлайна; просрочка — красная и толще (P6). Работы рисуются поверх. */
+.zg-span-bar { position: absolute; top: calc(50% - 1px); left: 0; right: -1px; height: 2px; background: var(--zg-due); }
+.zg-span-bar.zg-span-late { top: calc(50% - 2px); height: 4px; background: var(--zg-late); }
 .zg-week > .zg-span-bar { left: var(--zg-span-from, 0%); right: min(var(--zg-span-to, 0%), 100%); }
 .zg-off > .zg-bar { background: color-mix(in srgb, var(--zg-color) 50%, white); }
+.zg-off.zg-work-late > .zg-bar { background: color-mix(in srgb, var(--zg-late) 50%, white); }
 .zg-work-start > .zg-bar { left: 2px; border-radius: 4px 0 0 4px; }
 .zg-work-end > .zg-bar { right: 2px; border-radius: 0 4px 4px 0; }
 .zg-work-start.zg-work-end > .zg-bar { border-radius: 4px; }
@@ -3917,14 +3945,14 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 @media (pointer: coarse) {
   :root { --zg-row: 40px; --zg-day: 26px; --zg-week: 52px; --zg-days-h: 34px; }
   .zg-table .zg-project, .zg-table .zg-link { min-height: 0; }
-  .zg-bar, .zg-span-bar { top: 9px; bottom: 9px; }
+  .zg-bar { top: 9px; bottom: 9px; }
   .zg-toolbar > input { height: 40px; }
   .zg-toggle input { width: 20px; height: 20px; }
   .zg-pop button { min-height: 40px; }
   .zg-toolbar .zg-legend-btn { min-width: 40px; height: 40px; }
   .zg-hints-row { height: 34px; }
   .zg-hints { top: 2px; }
-  .zg-hint { height: 28px; border-radius: 14px; }
+  .zg-hint { height: 28px; min-height: 0; border-radius: 14px; }
   .zg-block-btn { min-width: 40px; min-height: 40px; }
 }
 
