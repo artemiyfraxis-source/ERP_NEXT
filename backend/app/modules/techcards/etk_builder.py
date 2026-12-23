@@ -3992,6 +3992,7 @@ def _card_missing_mark() -> str:
 NORM_GAPS_KEY = "gaps"
 _WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY = "сечение провода не определено", "сечения провода нет в базе", "в строке базы она не заполнена"
 _NO_ENTRY, _NO_ENTRIES = "в строке нет значения для этого сечения", "в строке нет значения для этих сечений"  # of one section, of several
+_FOR_SEVERAL = "в ячейке есть нормы для нескольких проводов — нормы для одного провода нет"
 
 
 def _quoted(names: object) -> str:
@@ -4014,7 +4015,7 @@ def _norm_gap_words(gap: Mapping[str, Any]) -> tuple[str, str] | None:
                          else f"сумма сечений вне диапазона производителя {limit} (допуск ±10 %)" if joint
                          else f"вне диапазона производителя {limit}"),
         "no_value": (section, _ROW_EMPTY), "no_entry": (section, _NO_ENTRY), "no_range": (section, "диапазон в строке не заполнен"),
-        "ambiguous_entry": (section, f"в базе разные нормы, одинаково близкие к нему: {nearest}"),
+        "ambiguous_entry": (section, f"в базе разные нормы, одинаково близкие к нему: {nearest}"), "for_several": (section, _FOR_SEVERAL),
         "no_section": (together, f"сечение не определено: {wires}") if joint else (wires, _WIRE_UNKNOWN),
         "section_from_name": (together if joint else wires, (f"сечения {wires} нет в базе" if joint else _WIRE_NOT_IN_BASE)
                               + f", в названии {proposed}: внесите его в строку провода"),
@@ -4073,8 +4074,8 @@ WIRE_SIMILAR_WARNING = "не найден в БД; похож"
 # A wire Ø typed in the card that the base gives otherwise (review #1452): the typed one stays, the warning says both.
 WIRE_TYPED_WARNING = "оставлено введённое в карте"
 # Missing norms nothing told of before 23.12.2026: of a wire of unknown section, of a row the base keeps empty or fills for other
-# sections. Their crimps never had a number: one that loses it changes in more than its warnings.
-UNTOLD_NORM_WARNINGS = (_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY, _NO_ENTRY, _NO_ENTRIES)
+# sections or for several wires. Their crimps never had a number: one that loses it changes in more than its warnings.
+UNTOLD_NORM_WARNINGS = (_WIRE_UNKNOWN, _WIRE_NOT_IN_BASE, _ROW_EMPTY, _NO_ENTRY, _NO_ENTRIES, _FOR_SEVERAL)
 SECTION_UNCONFIRMED_WARNING = "не подтверждено базой"
 _UNCONFIRMED = re.compile(rf"^(Операция \d+ \(.+?\): сечение провода «.+?») {SECTION_UNCONFIRMED_WARNING}")
 QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING, WIRE_TYPED_WARNING, *UNTOLD_NORM_WARNINGS, SECTION_UNCONFIRMED_WARNING)

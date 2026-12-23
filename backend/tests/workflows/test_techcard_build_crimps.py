@@ -255,12 +255,12 @@ def test_a_contact_made_for_two_wires_takes_the_makers_norm_of_these_two():
     assert norm == {"applicator": "SLF/M42", "crimpHeight": "1,00–1,10", "pullForce": "44,1", "bySection": [
         {"section": "0,7 мм² (два провода)", "crimpHeight": "1,00–1,10", "pullForce": "44,1", "applicator": "SLF/M42", "rangeOnly": False,
          "found": True, "wires": ["НВ4 0,35 красный", "НВ4 0,35 чёрный"], "strip": "3,0 - 3,5"}]}
-    # A pair he does not list, and one wire: no number, and the listed wires in the reason.
-    for wires, section in ((("НВ4 0,2", "НВ4 0,2"), "0,4 мм² (два провода)"), (("НВ4 0,35",), "0,35 мм² (22 AWG)")):
+    # A pair he does not list, and one wire: no number; the listed wires in the reason of the pair.
+    for wires, told in ((("НВ4 0,2", "НВ4 0,2"), {"section": "0,4 мм² (два провода)", "reason": "out_of_range", "joint": True, "listed": "22+22, 22+20, 20+20 AWG"}),
+                        (("НВ4 0,35",), {"section": "0,35 мм² (22 AWG)", "reason": "for_several"})):
         bare = _norm(_op("SLF-42T-P1.3E", *wires, double=len(wires) > 1), (contact,))
         assert (bare["crimpHeight"], bare["pullForce"], bare["bySection"][0]["found"], bare["bySection"][0]["strip"]) == ("", "", False, "3,0 - 3,5")
-        assert [(gap["section"], gap["reason"], gap["listed"], "range" in gap, "nearest" in gap) for gap in bare["gaps"]] == [
-            (section, "out_of_range", "22+22, 22+20, 20+20 AWG", False, False)]
+        assert bare["gaps"] == [{**told, "wires": list(dict.fromkeys(wires))}]
 
 
 def test_a_norm_written_for_two_wires_never_reaches_an_operation_of_one():
@@ -269,7 +269,7 @@ def test_a_norm_written_for_two_wires_never_reaches_an_operation_of_one():
     contact = TerminalRecord.from_fields({**cells, "terCrimpHeight": "24 AWG: 0,85; сдвоенный провод 22 AWG: 1,10"})
     one = _norm(_op("T-22", "UL1007 22AWG", "UL1007 24AWG"), (contact,))
     assert (one["crimpHeight"], one["pullForce"]) == ("24 AWG: 0,85", "24 AWG: 29,3")
-    assert one["gaps"] == [{"section": "22 AWG", "reason": "no_entry", "wires": ["UL1007 22AWG"]}]
+    assert one["gaps"] == [{"section": "22 AWG", "reason": "for_several", "wires": ["UL1007 22AWG"]}]
     pair = _op("T-22", "UL1007 22AWG к", "UL1007 22AWG ч", double=True)
     assert (_norm(pair, (contact,))["crimpHeight"], "gaps" in _norm(pair, (contact,))) == ("1,10", False)
     # Two different heights for these two wires: neither, and the reason says for what they are given.

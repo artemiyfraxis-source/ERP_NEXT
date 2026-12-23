@@ -37,16 +37,19 @@ def test_an_entry_ends_with_its_value_and_never_after_a_word():
     for words in ("сдвоенный провод 22 AWG", "2 x 22 AWG", "два провода 22 AWG", "провод ПВХ 22 AWG", "для 22 AWG", "22 AWG + 22 AWG", "сдвоенный провод 24–22 AWG"):
         for cell in (f"24 AWG: 0,85; {words}: 1,10", f"{words}: 1,10"):
             assert norm(cell) == cell and [p.awg_low for p in parse_crimp_profiles(cell)] == [24] * cell.startswith("24")
-    # Glued with a space: cut after a whole value, before the words of the next label.
+    # Glued with a space: cut after a whole value where a size follows; before words it stays as it is — they may belong to either side.
     for value in ("0,85", "0,85–0,95", "0,85 ± 0,05", "0,85–0,95 (15 Н)", "0,85 мм", "—", "макс. 0,85", "1,0 (UL1061) / 1,1 (UL1007)", "0,85 x 1,2"):
-        for label in ("22 AWG", "2 x 22 AWG", "сдвоенный провод 22 AWG", "24–22 AWG", "0,5 мм²", "2 провода по 0,5 мм²"):
+        for label in ("22 AWG", "24–22 AWG", "0,5 мм²", "22 AWG (2 провода)", "22+20 AWG"):
             assert norm(f"26 AWG: {value} {label}: 1,1") == f"26 AWG: {value}; {label}: 1,1"
-    for value in ("0,85 медный", "0,85 реф.", "0,85 2", "0,85 +"):  # not a whole value: one entry, as the sheet has it
+        for label in ("2 x 22 AWG", "сдвоенный провод 22 AWG", "2 провода по 0,5 мм²", "медный 22 AWG"):
+            assert norm(f"26 AWG: {value} {label}: 1,1") == f"26 AWG: {value} {label}: 1,1"
+    for value in ("0,85 медный", "0,85 реф.", "0,85 2"):  # not a whole value: one entry, as the sheet has it
         assert [p.awg_low for p in parse_crimp_profiles(f"24 AWG: {value} 22 AWG: 1,1")] == [24] and ";" not in norm(f"24 AWG: {value} 22 AWG: 1,1")
     # Cut by a line break — or by this form before: the entry goes on.
-    assert norm("22 +\n20 AWG: 1,1; 2 x; 24 AWG: 0,9; 18 AWG:\n1,3; (2 провода)") == "22+20 AWG: 1,1; 2 x 24 AWG: 0,9; 18 AWG: 1,3 (2 провода)"
-    assert norm("22 AWG:; 20 AWG: 1,1") == "22 AWG:; 20 AWG: 1,1"  # no value, and another label
-    assert norm("Обжим: 2 x 2,5 мм²: 1,1, 24 AWG: 0,85. 2 провода: 22 AWG: 1,2") == "Обжим: 2 x 2,5 мм²: 1,1; 24 AWG: 0,85; 2 провода: 22 AWG: 1,2"
+    assert norm("22 +\n20 AWG: 1,1; 2 x; 24 AWG: 0,9; 18 AWG: 1,3; (2 провода)") == "22+20 AWG: 1,1; 2 x 24 AWG: 0,9; 18 AWG: 1,3 (2 провода)"
+    assert norm("для 2\nпроводов: 22 AWG: 1,1\n22\n+20 AWG: 1,2\nx2") == "для 2 проводов: 22 AWG: 1,1; 22+20 AWG: 1,2 x2"
+    assert norm("22 AWG: 8\nпровод ПВХ\n20 AWG: 9; 18 AWG:; 16 AWG: 1,1") == "22 AWG: 8; провод ПВХ; 20 AWG: 9; 18 AWG:; 16 AWG: 1,1"  # a value, and a line of words
+    assert norm("Обжим: 2 x 2,5 мм²: 1,1, 24 AWG: 0,85. 22 AWG: 1,2") == "Обжим: 2 x 2,5 мм²: 1,1; 24 AWG: 0,85; 22 AWG: 1,2"
 
 
 @pytest.mark.parametrize("cell", [

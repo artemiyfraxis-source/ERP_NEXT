@@ -74,8 +74,8 @@ GAPS = [
      "нет нормы терминала T-1 для 0,26 мм² (два провода) — сумма сечений отличается от ближайшего сечения строки, 22 AWG (0,33 мм²), больше чем на 10 %"),
     ({"section": "0,4 мм² (два провода)", "reason": "out_of_range", "wires": ["W1", "W2"], "joint": True, "listed": "22+22, 22+20, 20+20 AWG"},
      "нет нормы терминала T-1 для 0,4 мм² (два провода) — производитель даёт нормы только для соединений 22+22, 22+20, 20+20 AWG"),
-    ({"section": "22 AWG", "reason": "out_of_range", "wires": ["W1"], "listed": "22+22, 22+20, 20+20 AWG"},
-     "нет нормы терминала T-1 для 22 AWG — производитель даёт нормы только для соединений 22+22, 22+20, 20+20 AWG"),
+    ({"section": "22 AWG", "reason": "for_several", "wires": ["W1"]},
+     "нет нормы терминала T-1 для 22 AWG — в ячейке есть нормы для нескольких проводов — нормы для одного провода нет"),
     ({"section": "20 AWG", "reason": "no_value", "wires": ["W1"]}, "нет нормы терминала T-1 для 20 AWG — в строке базы она не заполнена"),
     ({"section": "1 мм² (18 AWG)", "reason": "no_entry", "wires": ["W1"]},
      "нет нормы терминала T-1 для 1 мм² (18 AWG) — в строке нет значения для этого сечения"),
@@ -113,8 +113,8 @@ def test_every_reason_is_one_sentence_and_the_screen_recognises_it(gap, text):
 def test_no_reason_of_the_norm_lookup_is_left_without_words():
     from app.modules.references import technology
     reasons = {value for name, value in vars(technology).items() if name in (
-        "NO_ROW", "AMBIGUOUS_ROW", "OUT_OF_RANGE", "NO_VALUE", "NO_ENTRY", "AMBIGUOUS_ENTRY", "NO_RANGE", "NO_SECTION", "SECTION_FROM_NAME", "SECTION_UNCONFIRMED", "PAIRING_UNKNOWN", "PAIRING_DIFFERS")}
-    assert len(reasons) == 12 and reasons == {gap["reason"] for gap, _text in GAPS}
+        "NO_ROW", "AMBIGUOUS_ROW", "OUT_OF_RANGE", "NO_VALUE", "NO_ENTRY", "FOR_SEVERAL", "AMBIGUOUS_ENTRY", "NO_RANGE", "NO_SECTION", "SECTION_FROM_NAME", "SECTION_UNCONFIRMED", "PAIRING_UNKNOWN", "PAIRING_DIFFERS")}
+    assert len(reasons) == 13 and reasons == {gap["reason"] for gap, _text in GAPS}
 
 
 def test_sections_with_one_reason_share_a_sentence_and_the_untold_ones_keep_the_old_line():

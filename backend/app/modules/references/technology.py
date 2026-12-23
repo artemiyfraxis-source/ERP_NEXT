@@ -11,6 +11,7 @@ from math import log
 import re
 from types import MappingProxyType
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
+import unicodedata
 
 from .equipment import parse_inventory
 from .lugs import LUG, ter_kind_of
@@ -251,14 +252,36 @@ class CrimpEntry:
 # («28–24 AWG»), or several wires in one contact: the size of each («22+20 AWG», «сдвоенный провод 1,0+0,5 мм²») or one size and
 # how many wires of it («сдвоенный провод 0,5 мм²», «2 x 22 AWG», «22 AWG (2 провода)»). A cell is typed by hand: no repetition here
 # may overlap another one, and every one inside a label is bounded — else a long cell of «1/1/1/…» stops the server.
-_SIZE, _UNIT = r"\d+(?:[.,]\d+)?", r"(?:AWG|[мm]{2}\s*[2²])"
+_SIZE = r"\d+(?:[.,]\d+)?"
+_UNIT = r"(?:AWG|[мm]{2}(?:\s*²|2(?!\d)|\s+2(?=\s*(?:[:()+–—;,-]|$))))"  # «0,5 мм 2:», but «1,05 мм 22 AWG: …» and «1,05 мм 2 x 22 AWG: …»
 _SIZES = rf"{_SIZE}(?:(?:(?:\s*{_UNIT})?\s*\+\s*{_SIZE}){{1,7}}|\s*[–—-]\s*{_SIZE})?\s*{_UNIT}"
-_SEVERAL_WORDS = (r"\b(?:(?:сдв|спаренн|двойн|парн|double|twin|строенн|тройн)\w*+(?!\s*(?:изол|insul))"  # «двойная изоляция» is of one wire
-                  r"|(?:[2-6](?:-[xх])?|дв[ае]|двух|три|тр[её]х|четыр\w*)(?=\s*(?:провод|wire|(?:пров|пр|шт)\b)))")
-_TIMES_SIGN = r"(?:(?<![\d.,])[2-6]\s*[xх×*](?![^\W\d_])|(?<![^\W\d_])[xх×*]\s*[2-6](?![.,]?\d))"  # not «x 2,5», not «max 2»
+# The words for several wires, by their beginnings, as whole words, and as a number beside a noun («2пр», «2-х проводов», «2 жилы»;
+# «7 жил» are the strands of one), beside a times sign («2 x», «×2») or added up («22+20», `_PLUS`). Read by `_says_several`.
+_NUMBER_OF = r"(?<![\d.,мm])"  # a number of its own, not the «2» of «0,5 мм2 провод»
+_SEVERAL_WORDS = (
+    r"(?:(?:сдв|дво[йе]н|дв[уе]х|двуж|спар[ек]|парн|дубл|вдво|\bстро[ей]н|\bтро[йе]н|\bтр[её]х|\bчетыр|сплайс|splic|doubl|dupl|\btwin|\bdual|\btripl)\w*"
+    r"|\b(?:сд|дв(?:а|е|ум|умя|ое|оих|оим|оими)?|пар(?:а|ы|у|е|ой|ою|ам|ами|ах)|тр(?:и|ём|ем|емя|ое|оих)|пят(?:ь|и|ью)|шест(?:ь|и|ью)"
+    r"|dbl|two|pairs?|three|four)\b"
+    rf"|{_NUMBER_OF}(?:[2-9]\s*-?\s*(?:[хx]\s*-?\s*)?(?:провод\w*|wire\w*|пр(?:ов)?\b)|[1-9]\d\s*провод(?:а|ов|ами|ам|ах)\b)"
+    rf"|{_NUMBER_OF}[2-6]\s*-?\s*(?:[хx]\s*-?\s*)?(?:жил\w*|шт\w*|в\b))")
+_TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖]|\*(?=\s*(?:\d|$))|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «мм 2*»
+               r"|(?:[×✕✖*]|(?:(?<![^\W\d_])|(?<=AWG)|(?<=²))[хx])\s*[2-6](?![.,]?\d))")  # «x2», «22AWGx2»; not «x 2,5», not «max 2»
 _SEVERAL, _TIMES = re.compile(_SEVERAL_WORDS, re.IGNORECASE), re.compile(_TIMES_SIGN, re.IGNORECASE)
-_HOW_MANY = {"сд": 2, "сп": 2, "дв": 2, "па": 2, "do": 2, "tw": 2, "ст": 3, "тр": 3, "че": 4}  # by the first letters
-_BESIDE_SEVERAL = re.compile(r"(?:провод|wire|обжим|сечени|кажд)\w*|\b(?:пров|пр|шт|по|на|под|для)\b|[\s().,:–—-]+", re.IGNORECASE)
+_PLUS = re.compile(rf"{_SIZE}(?:\s*{_UNIT})?(?:\s*\+\s*(?:{_UNIT}\s*)?{_SIZE}(?:\s*{_UNIT})?){{1,7}}", re.IGNORECASE)
+_LATIN, _CYRILLIC = "aceopxykmtbhACEOPXYKMTBH", "асеорхукмтвнАСЕОРХУКМТВН"  # one letter to the eye
+_LOOKALIKES = (str.maketrans(_LATIN, _CYRILLIC), str.maketrans(_CYRILLIC, _LATIN))
+# The words for ONE wire: only they give the cell back to it (`_says_single`). «1 x» — beside a size.
+_SINGLE_WORDS = (r"(?:(?:одиночн|одинарн)\w*(?:\s+(?:провод|жил)\w*)?|\bод(?:ин|на|ного|ной|ну|ному|ним)\s+(?:провод|жил)\w*"
+                 r"|\bsingle\b(?![\s-]*wire[\s-]*seal)(?:[\s-]*wires?\b)?"
+                 r"|(?:^|(?<=[(;])\s*|\b(?:для|на|под|в)\s+)1\s*-?\s*(?:провод\w*|пр(?:ов)?\b|жил[аеуы]?\b|жильн\w*)"  # not «2151002-1 провод ПВХ»
+                 rf"|(?<![^\s(])1\s*[хx×*]\s*(?={_SIZE}\s*{_UNIT}))")
+_NOT_SINGLE = re.compile(r"\+|\b(?:не|кроме|вместо|not|non|except)\b", re.IGNORECASE)
+_SINGLE, _SINGLE_LABEL = re.compile(_SINGLE_WORDS, re.IGNORECASE), re.compile(rf"^{_SINGLE_WORDS}[\s:,.]*", re.IGNORECASE)
+_HOW_MANY = (("сд", 2), ("дв", 2), ("спар", 2), ("пар", 2), ("дубл", 2), ("вдв", 2), ("do", 2), ("du", 2), ("db", 2), ("tw", 2), ("pa", 2),
+             ("стр", 3), ("тр", 3), ("th", 3), ("tr", 3), ("че", 4), ("fo", 4), ("пя", 5), ("ше", 6))  # by the beginning; «сплайс» does not say
+_BESIDE_SEVERAL = re.compile(r"\b(?:провод(?:а|ы|ов|ами|ам|ах)?|жил(?:а|ы|ами|ам|ах)?|wires?|обжим(?:а|е)?|сечени\w*|кажд\w*|пров|пр|шт|по|на|под|для)\b"
+                             r"|[\s().,:–—-]+", re.IGNORECASE)
+_CABLE = re.compile(r"(?:жиль|провод)н\w*", re.IGNORECASE)  # «3-жильный»: the cable, not the wires of a contact
 _NOTED = re.compile(rf"\(\s*({_SIZE}(?:\s*[+–—-]\s*{_SIZE})*)\s*[мm]{{2}}\s*[2²]\s*\)", re.IGNORECASE)
 _ENTRY = re.compile(rf"^(.*?)(?<![\d.,])({_SIZES})([^:]{{0,120}}):(.*)$", re.IGNORECASE)
 _LABEL_WITHIN = re.compile(rf"{_UNIT}[^:]{{0,120}}:", re.IGNORECASE)
@@ -266,113 +289,135 @@ _LABEL_WITHIN = re.compile(rf"{_UNIT}[^:]{{0,120}}:", re.IGNORECASE)
 _NOTES = r"(?:\s*(?:мм|[НN])\b\.?)?(?:\s*\([^()]*\))*"
 _NUMBER = rf"(?:(?:макс|мин|max|min)\.?\s*)?{_SIZE}{_NOTES}"
 _VALUE = rf"(?:—{_NOTES}|{_NUMBER}(?:\s*[–—±/xх×+-]+\s*{_NUMBER})*)"
-_GLUED = re.compile(rf"(:\s*{_VALUE})[.,]?\s+(?=(?:{_SEVERAL_WORDS}[^\d;\n]{{0,60}}){{0,2}}(?:{_TIMES_SIGN}[^\d;\n]{{0,60}})?{_SIZES}[^:;\n]{{0,120}}:)", re.IGNORECASE)
+_GLUED = re.compile(rf"(:\s*{_VALUE})[.,]?\s+(?={_SIZES}[^:;\n]{{0,120}}:)", re.IGNORECASE)
 _VALUED = re.compile(r"[\d—]")
-_GOES_ON = re.compile(r"(?:\+|\b[2-6]\s*[xх×*])$", re.IGNORECASE)
+# What a line break or a «;» tears: «22 +» and «2 x» go on; «2» or «2-х» and, under it, «провода»; «22» and «+20 AWG»; «(2 провода)», «x2».
+_GOES_ON = re.compile(r"(?:\+|\b[2-6]\s*[хx×✕✖*])$", re.IGNORECASE)
+_COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*[хx]?)?$", re.IGNORECASE)
+_ITS_NOUN = re.compile(r"-?\s*(?:[хx]\b\s*-?\s*)?(?:провод|жил|wire|шт|(?:пр(?:ов)?|в)\b)|[хx×✕✖*]", re.IGNORECASE)
+_OF_THE_ENTRY_ABOVE = re.compile(r"^(?:\(.*|[хx×✕✖*]\s*[2-6])$", re.IGNORECASE)
 _FORCE_NOTE = re.compile(rf"\(\s*({_SIZE}(?:\s*[–—-]\s*{_SIZE})?)\s*Н?\s*\)\s*$", re.IGNORECASE)
+
+
+def _says_several(text: str) -> bool:
+    """The text speaks of several wires in one contact: by a word or a times sign, in either alphabet («cдвоенный» with a Latin c),
+    or by sizes added up — «22+20 AWG», «0,5+0,5»; «1,10 +0,05» is a height and its tolerance."""
+    text = unicodedata.normalize("NFKC", text).replace("\u00ad", "")
+    if any(pattern.search(read) for read in (text, *map(text.translate, _LOOKALIKES)) for pattern in (_SEVERAL, _TIMES)):
+        return True
+    for found in _PLUS.finditer(text):
+        sizes = [_decimal(size) for size in re.findall(_SIZE, re.sub(_UNIT, " ", found[0], flags=re.IGNORECASE))]
+        if re.search(_UNIT, found[0], re.IGNORECASE) or re.match(r"[^\d:]*:", text[found.end():]) or min(sizes) * 4 >= max(sizes):
+            return True
+    return False
+
+
+def _says_single(text: str) -> bool:
+    """The text says in so many words that it is for one wire: «одиночный провод»; not «не для одиночных», not «1 провод + 1 провод»."""
+    return bool(_SINGLE.search(text)) and not _NOT_SINGLE.search(text)
+
+
+def _torn(above: str, part: str) -> bool:
+    """A line break or a «;» stands inside a label or a number of wires here: `part` goes on with what is above it."""
+    if (count := _COUNT_ALONE.search(above)) and _ITS_NOUN.match(part):
+        return not ((entry := _ENTRY.match(above)) and entry[4].strip() == count[0])  # «22 AWG: 2» is a height
+    return bool(_GOES_ON.search(above) or re.match(r"\+\s*\d", part)
+                or (_OF_THE_ENTRY_ABOVE.match(part) and _says_several(part) and not _ENTRY.match(part)))
 
 
 def _cell_parts(value: object) -> list[str]:
     """The entries of a cell — for the norm and for the display alike: split at «;» and line breaks, and where the sheet glued a
-    label to the value before it. Only its value ends an entry: after a word, «22 +», «2 x» or «22 AWG:» it goes on — cut there,
-    «сдвоенный провод 22 AWG: 1,10» would be a norm of one wire (coordinator 23.12.2026)."""
+    size to the whole value before it. Never after a word, «22 +» or «2 x»: on one line the word may belong to either side, and the
+    form saves what it shows — «сдвоенный провод; 22 AWG: 1,10» reads worse than the cell did (coordinator 23.12.2026)."""
     parts: list[str] = []
     for item in re.split(r"\n|;", _GLUED.sub(r"\1\n", str(value or "").replace("\\n", "\n"))):
         if not (part := " ".join(item.split())):
             continue
-        if parts and (_GOES_ON.search(parts[-1]) or (parts[-1].endswith(":") and not _ENTRY.match(part))
-                      or (part.startswith("(") and _SEVERAL.search(part) and not _ENTRY.match(part))):  # «(2 провода)» of the entry above
+        if parts and _torn(parts[-1], part):
             parts[-1] = f"{parts[-1]} {part}"
         else:
             parts.append(part)
     return parts
 
 
-def _read_parts(value: object) -> list[tuple[str, str]]:
-    """The entries of a cell, each as it is written and as it reads under its heading: words on a line of their own or before a
-    colon («Сдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20») are said of every entry up to the next heading. Under other words
-    («Одиночный провод:») an entry for several wires («2 x 22 AWG») speaks for itself."""
-    parts, said = [], ""
+def _cell_groups(value: object) -> list[list[str]]:
+    """The entries of a cell, each with the pieces a «;» inside its brackets cuts off: «22 AWG: 1,10 (обжим; 2 провода)»."""
+    groups: list[list[str]] = []
+    depth = 0
     for part in _cell_parts(value):
-        if entry := _ENTRY.match(part):
-            words, heads = entry[1].rpartition(":")[0], ":" in entry[1]
-        else:
-            words, heads = part, part.endswith(":") or not (part.startswith("(") or _VALUED.search(_SEVERAL.sub("", part)))
-        if heads:
-            said = words.strip(" :")
-        own = heads or not said or (not _SEVERAL.search(said) and (label := _label(part)) and label.wires)
-        parts.append((part, part if own else f"{said} {part}"))
-    return parts
+        groups[-1].append(part) if depth else groups.append([part])
+        depth = max(0, depth + part.count("(") - part.count(")"))
+    return groups
 
 
-@dataclass(frozen=True)
-class _Label:
-    """What an entry of a cell says it is for."""
-    sizes: tuple[tuple[str, str], ...] = ()  # («22», «AWG») — one, the two ends of a range, or of each wire of «22+20 AWG»
-    ranged: bool = False
-    noted: tuple[Decimal, ...] = ()  # «18 AWG (0,75 мм²)»: the sections the maker himself means, mm²
-    wires: int = 0  # how many wires in one contact it is for; 0 — it does not say
-    clear: bool = False  # it says nothing else; «провод ПВХ 22 AWG» — whom that is for the cell alone cannot tell
-    text: str = ""
-    value: str = ""
-
-
-def _how_many(words: Iterable[str]) -> set[int]:
-    return {int(digit[0]) if (digit := re.search(r"\d", word)) else _HOW_MANY[word[:2].casefold()] for word in words}
-
-
-@lru_cache(maxsize=16_384)
-def _label(part: str) -> _Label | None:
-    """The label of an entry; None — a value alone, for no size and no number of wires («0,85», «9,8–19,6»)."""
-    if not (found := _ENTRY.match(part)):
-        counts = _how_many(_SEVERAL.findall(part))
-        return _Label(wires=max(counts), text=part, value=part if _VALUED.search(_SEVERAL.sub("", part)) else "") if counts else None
-    before, written, after, value = found.groups()
-    given = re.findall(rf"({_SIZE})\s*({_UNIT})?", written, re.IGNORECASE)
-    units = ["AWG" if (unit or given[-1][1]).upper() == "AWG" else "мм²" for _size, unit in given]
-    note = _NOTED.search(after) if set(units) == {"AWG"} else None
-    noted = tuple(_decimal(size) for size in re.findall(_SIZE, note[1])) if note else ()
-    noted = noted if len(noted) == len(given) else ()
-    words = before + (after.replace(note[0], " ") if noted else after)
-    times = _TIMES.findall(words)  # beside a size only: «1,10 x 1,80» in a value is a height and a width
-    counts = _how_many([*times, *_SEVERAL.findall(f"{words} {value}")]) | ({len(given)} if "+" in written else set())
-    rest = _BESIDE_SEVERAL.sub("", _SEVERAL.sub("", _TIMES.sub("", words))) if counts else words.strip()
-    # «1,10 (2 провода)» is said of this entry; «1,10 сдвоенный провод» may begin the next one.
-    loose = _LABEL_WITHIN.search(value) or _SEVERAL.search(re.sub(r"\([^()]*\)", " ", value))
-    return _Label(
-        sizes=tuple((size.replace(".", ","), unit) for (size, _unit), unit in zip(given, units)),
-        ranged="+" not in written and len(given) > 1, noted=noted, wires=max(counts, default=0),
-        clear=not (rest or loose or len(counts) > 1 or (times and "+" in written)),
-        text=part if _SEVERAL.search(value) else f"{before}{written}{after}".strip(), value=value.strip(),
-    )
+def _for_one_wire(value: object) -> tuple[list[str], list[str]]:
+    """The entries of a cell ONE wire may take, and those held back from it. Fail-safe, by the place alone
+    (coordinator 23.12.2026): from the first word for several wires — before a value or after it — to the end of the cell nothing
+    is for one wire, whatever the layout: a heading, a sub-heading, a line of words, the same line; until the cell says
+    «одиночный провод» — of what follows, or of the entry in whose brackets it stands."""
+    parts: list[str] = []
+    held: list[str] = []
+    several = False
+    for group in _cell_groups(value):
+        text = "; ".join(group)
+        if _says_several(text):
+            several = True
+        elif several and _says_single(text):
+            several = False
+            before, entry = text[:_SINGLE.search(text).start()], _ENTRY.match(text)
+            its_own = entry and not entry[1] and not _LABEL_WITHIN.search(entry[4]) and before.count("(") > before.count(")")
+            if not its_own:
+                held, group = [*held, before] if before.strip() else held, [text[len(before):]]
+        (held if several else parts).extend(group)
+    return parts, held
 
 
 def _text_for_one_wire(value: object) -> str:
-    """A cell as one wire reads it: without the entries for several wires in one contact — "", when it has no other value; any
-    other cell as it is."""
-    text, parts = str(value or ""), _read_parts(value)
-    others = [part for part, read in parts if not ((label := _label(read)) and label.wires)]
-    if len(others) == len(parts):
-        return text
-    return "; ".join(others) if any(map(_VALUED.search, others)) else ""
+    """A cell without a list by AWG as one wire reads it: whole, or only the entries it may take — "", when none of them has a value."""
+    parts, held = _for_one_wire(value)
+    if not held:
+        return str(value or "")
+    return "; ".join(parts) if any(map(_VALUED.search, parts)) else ""
 
 
 @lru_cache(maxsize=16_384)  # `section_pull_force` reads the cells of every other contact for one section
 def parse_crimp_profiles(value: str) -> tuple[CrimpProfile, ...]:
     """The entries of a cell for ONE wire, by AWG: «24 AWG: …», «28–24 AWG: …»."""
     profiles = []
-    for part, read in _read_parts(value):
-        match = re.match(r"^\s*(\d+)(?:\s*[–—-]\s*(\d+))?\s*AWG\s*:\s*(.*)$", part, re.IGNORECASE)
-        if not match or ((label := _label(read)) and label.wires):  # «22 AWG: 1,10 (2 провода)», «Сдвоенный провод:» above it
-            continue
-        first = int(match.group(1))
-        second = int(match.group(2) or first)
-        body = match.group(3)
-        pull = re.search(r"\(([^)]*)\)\s*$", body)
-        height = body[:pull.start()].strip() if pull else body.strip()
-        pull_force = re.sub(r"\s*Н\s*$", "", pull.group(1), flags=re.IGNORECASE).strip() if pull else ""
-        profiles.append(CrimpProfile(max(first, second), min(first, second), height, pull_force))
+    for part in _for_one_wire(value)[0]:
+        if profile := _crimp_profile(_SINGLE_LABEL.sub("", part) if _says_single(part) else part):
+            profiles.append(profile)
     return tuple(profiles)
+
+
+def _crimp_profile(part: str) -> CrimpProfile | None:
+    """An entry by AWG alone, «24 AWG: …» or «28–24 AWG: …»; the text in brackets after its value is the pull-out force."""
+    match = re.match(r"^\s*(\d+)(?:\s*[–—-]\s*(\d+))?\s*AWG\s*:\s*(.*)$", part, re.IGNORECASE)
+    if not match:
+        return None
+    first = int(match.group(1))
+    second = int(match.group(2) or first)
+    body = match.group(3)
+    pull = re.search(r"\(([^)]*)\)\s*$", body)
+    height = body[:pull.start()].strip() if pull else body.strip()
+    pull_force = re.sub(r"\s*Н\s*$", "", pull.group(1), flags=re.IGNORECASE).strip() if pull else ""
+    return CrimpProfile(max(first, second), min(first, second), height, pull_force)
+
+
+def crimp_lines(value: object) -> list[tuple[str, str, str]]:
+    """Every entry of a cell for a table to show, in the order of the cell: (label, value, the force in brackets after it) — «22+22
+    AWG» and «2 x 22 AWG» under their own words, so that nobody reads a pair's value as one wire's; without a label — under ""."""
+    lines = []
+    for part in map("; ".join, _cell_groups(normalize_crimp_text(value))):
+        if profile := _crimp_profile(part):
+            label = "–".join(map(str, dict.fromkeys((profile.awg_high, profile.awg_low)))) + " AWG"
+            lines.append((label, profile.height, profile.pull_force))
+        elif entry := _ENTRY.match(part):
+            force = _FORCE_NOTE.search(entry[4])
+            lines.append((f"{entry[1]}{entry[2]}{entry[3]}".strip(), (entry[4][:force.start()] if force else entry[4]).strip(), force[1] if force else ""))
+        else:
+            lines.append(("", part, ""))
+    return lines
 
 
 _AWG_LABEL = re.compile(r"^(\d+)\s*[–—-]\s*(\d+)(\s*AWG)", re.IGNORECASE)
@@ -410,7 +455,7 @@ def normalize_terminal_fields(fields: Mapping[str, str]) -> dict[str, str]:
 
 
 def crimp_entry(value: str, awg: int) -> CrimpEntry:
-    """What a cell gives ONE wire. A cell without a list by AWG — its whole text, but never an entry for several wires."""
+    """What a cell gives ONE wire. A cell without a list by AWG — its whole text, but nothing said for several wires."""
     profiles, text = parse_crimp_profiles(value), _text_for_one_wire(value).strip()
     if not profiles and (text or not str(value or "").strip()):
         return CrimpEntry(text, "", False, False)
@@ -654,6 +699,7 @@ AMBIGUOUS_ROW = "ambiguous_row"  # two active rows of the article (`TerminalMatc
 OUT_OF_RANGE = "out_of_range"
 NO_VALUE = "no_value"  # the cells of the row are empty
 NO_ENTRY = "no_entry"  # they are filled, and the row holds the section, but none of their entries is for it
+FOR_SEVERAL = "for_several"  # they are for several wires in one contact, with this wire's size among them or with nothing else: none for one
 AMBIGUOUS_ENTRY = "ambiguous_entry"  # different norms that name sections or wires equally near to those of a joint: none is taken
 NO_RANGE = "no_range"  # they are filled, the range of the row is not («17–»): which wires it is for nobody can say
 NO_SECTION = "no_section"  # the section of the wire, or of one of the wires of a joint, is unknown
@@ -901,6 +947,66 @@ def _ratio(one: Decimal, other: Decimal) -> Decimal:
     return max(one / other, other / one)
 
 
+def _read_parts(value: object) -> list[str]:
+    """The entries of a cell as several wires in one contact read them: words on a line of their own or before a colon («Сдвоенный
+    провод: 22 AWG: 1,10; 20 AWG: 1,20») are said of every entry up to the next heading. Under other words («Одиночный провод:») an
+    entry for several wires («2 x 22 AWG») speaks for itself."""
+    parts, said = [], ""
+    for part in map("; ".join, _cell_groups(value)):
+        if entry := _ENTRY.match(part):
+            words, heads = entry[1].rpartition(":")[0], ":" in entry[1]
+        else:
+            words, heads = part, part.endswith(":") or not (part.startswith("(") or _VALUED.search(_SEVERAL.sub("", part)))
+        if heads:
+            said = words.strip(" :")
+        own = heads or not said or (not _says_several(said) and _says_several(part))
+        parts.append(part if own else f"{said} {part}")
+    return parts
+
+
+@dataclass(frozen=True)
+class _Label:
+    """What an entry of a cell says it is for, to several wires in one contact."""
+    sizes: tuple[tuple[str, str], ...] = ()  # («22», «AWG») — one, the two ends of a range, or of each wire of «22+20 AWG»
+    ranged: bool = False
+    noted: tuple[Decimal, ...] = ()  # «18 AWG (0,75 мм²)»: the sections the maker himself means, mm²
+    together: bool = False  # it speaks of several wires in one contact
+    wires: int = 0  # how many; 0 — it does not say, or says two numbers
+    clear: bool = False  # it says nothing else; «провод ПВХ 22 AWG» — whom that is for the cell alone cannot tell
+    text: str = ""
+    value: str = ""
+
+
+def _how_many(words: Iterable[str]) -> set[int]:
+    return {int(digits[0]) if (digits := re.search(r"\d+", word)) else next((count for stem, count in _HOW_MANY if word.casefold().startswith(stem)), 0)
+            for word in words}
+
+
+@lru_cache(maxsize=16_384)
+def _label(part: str) -> _Label | None:
+    """The label of an entry; None — a value alone, for no size and no number of wires («0,85», «9,8–19,6»)."""
+    if not (found := _ENTRY.match(part)):
+        return _Label(together=True, text=part, value=part if _VALUED.search(_SEVERAL.sub("", part)) else "") if _says_several(part) else None
+    before, written, after, value = found.groups()
+    given = re.findall(rf"({_SIZE})\s*({_UNIT})?", written, re.IGNORECASE)
+    units = ["AWG" if (unit or given[-1][1]).upper() == "AWG" else "мм²" for _size, unit in given]
+    note = _NOTED.search(after) if set(units) == {"AWG"} else None
+    noted = tuple(_decimal(size) for size in re.findall(_SIZE, note[1])) if note else ()
+    noted = noted if len(noted) == len(given) else ()
+    words, bracketed = before + (after.replace(note[0], " ") if noted else after), " ".join(re.findall(r"\([^()]*\)", value))
+    times = _TIMES.findall(words)
+    counts = _how_many([*times, *_SEVERAL.findall(words), *_SEVERAL.findall(bracketed), *_TIMES.findall(bracketed)]) | ({len(given)} if "+" in written else set())
+    together = _says_several(part)
+    rest = _BESIDE_SEVERAL.sub("", _SEVERAL.sub("", _TIMES.sub("", words))) or _CABLE.search(words) if together else words.strip()
+    # «1,10 (2 провода)» is said of this entry; «1,10 сдвоенный провод» may begin the next one, «1,10 x 2» may be a width.
+    loose = _LABEL_WITHIN.search(value) or _says_several(re.sub(r"\([^()]*\)", " ", value))
+    return _Label(
+        sizes=tuple((size.replace(".", ","), unit) for (size, _unit), unit in zip(given, units)), ranged="+" not in written and len(given) > 1,
+        noted=noted, together=together, wires=min(counts) if len(counts) == 1 else 0, clear=not (rest or loose or (times and "+" in written)),
+        text=part if _says_several(value) else f"{before}{written}{after}".strip(), value=value.strip(),
+    )
+
+
 @dataclass(frozen=True)
 class _CellEntry:
     """An entry of a cell as several wires in one contact read it: the sections it names, mm² with their words («22 AWG (0,33 мм²)»,
@@ -937,7 +1043,7 @@ def _entry_together(label: _Label, value: str, pull_force: str) -> _CellEntry:
     """An entry for several wires in one contact. Which ones — by the size of each, or by one size and how many; a range of sizes
     or other words do not say it: such an entry is nobody's, and yet the maker lists his joints."""
     sizes = label.noted or tuple(_awg_copper(size) if unit == "AWG" else _decimal(size) for size, unit in label.sizes)
-    if not label.clear or label.ranged or not all(sizes):
+    if not label.clear or not label.wires or label.ranged or not all(sizes):
         return _CellEntry(value, pull_force, f"«{label.text}»", together=True)
     times, alike = 1 if len(sizes) > 1 else label.wires, len({unit for _size, unit in label.sizes}) == 1
     names = "+".join([size if alike else f"{size} {unit}" for size, unit in label.sizes] * times) + (f" {label.sizes[0][1]}" if alike else "")
@@ -962,11 +1068,11 @@ def _entry_of_section(record: TerminalRecord, label: _Label, value: str, pull_fo
 def _cell_entries(record: TerminalRecord, value: str, gost_awg: Mapping[str, int] | None) -> list[_CellEntry]:
     """The entries of a cell that say what they are for; a text that does not («0,85», «9,8–19,6») has none."""
     entries = []
-    for label in filter(None, (_label(read) for _part, read in _read_parts(value))):
+    for label in filter(None, map(_label, _read_parts(value))):
         force = _FORCE_NOTE.search(label.value)
         text, pull_force = (label.value[:force.start()] if force else label.value).strip(), force[1] if force else ""
         text = "" if text == "—" else text
-        entries.append(_entry_together(label, text, pull_force) if label.wires else _entry_of_section(record, label, text, pull_force, gost_awg))
+        entries.append(_entry_together(label, text, pull_force) if label.together else _entry_of_section(record, label, text, pull_force, gost_awg))
     return entries
 
 
@@ -998,10 +1104,10 @@ def _gap(
     item: TerminalSectionResolution, candidates: Sequence[TerminalRecord], record: TerminalRecord | None, section: WireSection,
 ) -> TerminalSectionResolution:
     """Why one wire has no norm of a terminal the base has."""
-    cell = (record.crimp_height or record.pull_force_min).strip() if record else ""
-    if record and cell and not _text_for_one_wire(cell):  # all of it is for several wires in one contact (JST SLF-42T-P1.3E)
-        listed = _listed_joints(entry for value in (record.crimp_height, record.pull_force_min) for entry in _cell_entries(record, value, None))
-        return replace(item, reason=OUT_OF_RANGE if listed else NO_ENTRY, listed=listed)
+    left, held = _for_one_wire(record.crimp_height or record.pull_force_min) if record else ([], [])
+    sizes = {_decimal(size) for part in held if (entry := _ENTRY.match(part)) for size in re.findall(_SIZE, entry[2])}
+    if held and (not any(map(_VALUED.search, left)) or Decimal(section.awg) in sizes or section.mm2 in sizes):
+        return replace(item, reason=FOR_SEVERAL)
     stated = _range_words(candidates)
     if record is None and stated and not _within_range(candidates, section):
         return replace(item, reason=OUT_OF_RANGE, range=stated)

@@ -8,6 +8,7 @@ from app.modules.references.technology import (
     AMBIGUOUS_ENTRY,
     AMBIGUOUS_ROW,
     ARCHIVED_TWIN,
+    FOR_SEVERAL,
     NO_ENTRY,
     NO_RANGE,
     NO_ROW,
@@ -568,7 +569,7 @@ def test_a_list_of_wires_together_is_no_norm_of_one_wire_nor_of_an_unknown_one()
         one = resolve_terminal((PAIRS,), PAIRS.article, (wire_section(name, SIZES),))
         [row] = one.by_section
         assert (row.crimp_height, row.pull_force, row.found, row.calculated) == ("", "", False, False)
-        assert (row.reason, row.listed, one.crimp_height, one.pull_force) == (OUT_OF_RANGE, "22+22, 22+20, 20+20 AWG", "", "")
+        assert (row.reason, row.listed, one.crimp_height, one.pull_force) == (FOR_SEVERAL, "", "", "")
     thin = resolve_terminal((PAIRS,), PAIRS.article, (wire_section("UL1007 28AWG"),)).by_section[0]
     assert (thin.reason, thin.range, thin.listed) == (OUT_OF_RANGE, "22–20 AWG (0,3–0,5 мм²)", "")
     unknown = resolve_terminal((PAIRS,), PAIRS.article, (WireSection(),))
@@ -579,7 +580,7 @@ def test_a_list_of_wires_together_is_no_norm_of_one_wire_nor_of_an_unknown_one()
     row = _joint(both, "UL1007 20AWG", "UL1007 20AWG")
     assert (row.crimp_height, row.pull_force) == ("1,2", "")
     assert _joint(both, "UL1007 22AWG", "UL1007 26AWG").listed == "20+20 AWG"  # 0,46 мм²: near 20 AWG, but the maker lists his joints
-    assert _joint(both, "UL1007 18AWG").reason == NO_ENTRY
+    assert _joint(both, "UL1007 18AWG").reason == NO_ENTRY  # neither for one 18 AWG nor for several
 
 
 def test_wires_together_are_known_each_by_its_copper():
@@ -623,10 +624,12 @@ def test_one_wire_of_that_row_is_read_by_its_awg_as_before():
     assert (_joint(SPLICED, "НВ4 1").reason, _joint(SPLICED, "НВ4 1").found) == (NO_ENTRY, False)
 
 
-# ── 23.12.2026: words for several wires make an entry of a joint, never of one wire (review of #1622, round 4) ──
+# ── 23.12.2026: from the first word for several wires to the end of the cell nothing is for ONE wire (coordinator, rounds 4–5 of #1622) ──
+# Whatever the layout; the property over a grammar of cells — `test_crimp_cells.py`.
 
 TWO_AWG = ["сдвоенный провод 22 AWG", "Сдвоенный 22 AWG", "сдв. провод 22 AWG", "двойной обжим 22 AWG", "2 x 22 AWG", "2х22 AWG", "2 × 22 AWG", "два провода 22 AWG",
-           "2 провода по 22 AWG", "2-х проводов 22 AWG", "double wire 22 AWG", "22 AWG (2 провода)", "22 AWG x2", "2 x 22 AWG (0,33 мм²)", "22+22 AWG", "22 AWG + 22 AWG"]
+           "2 провода по 22 AWG", "2-х проводов 22 AWG", "двумя проводами 22 AWG", "2пр 22 AWG", "2 жилы 22 AWG", "две жилы 22 AWG", "пара 22 AWG", "парный провод 22 AWG",
+           "double wire 22 AWG", "twin 22 AWG", "dual 22 AWG", "two wires 22 AWG", "22 AWG (2 провода)", "22 AWG x2", "2 x 22 AWG (0,33 мм²)", "22+22 AWG", "22 AWG + 22 AWG"]
 TWO_MM2 = ["сдвоенный провод 0,5 мм²", "2 x 0,5 мм²", "2х0,5 мм2", "два провода 0,5 мм²", "0,5 мм² (сдвоенный провод)", "сдвоенный провод 0,5 + 0,5 мм²"]
 BOTH = replace(SPLICED, awg_from="24", awg_to="18", mm2_from="0,2", mm2_to="1", applicator="AP-1")
 
@@ -636,13 +639,13 @@ def _as_written_and_as_saved(cell: str) -> tuple[TerminalRecord, TerminalRecord]
     return replace(BOTH, crimp_height=cell), replace(BOTH, crimp_height=normalize_crimp_text(cell))
 
 
-@pytest.mark.parametrize("between", ["; ", "\n", " "])
+@pytest.mark.parametrize("between", ["; ", "\n"])
 @pytest.mark.parametrize("label", TWO_AWG)
 def test_an_awg_entry_for_two_wires_serves_exactly_these_two_and_never_one(label, between):
     for record in _as_written_and_as_saved(f"24 AWG: 0,85{between}{label}: 1,10"):
         assert _joint(record, "UL1007 24AWG").crimp_height == "0,85"
         one = _joint(record, "UL1007 22AWG")
-        assert (one.crimp_height, one.found, one.reason) == ("", False, NO_ENTRY)
+        assert (one.crimp_height, one.found, one.reason) == ("", False, FOR_SEVERAL)
         for pair in (("UL1007 22AWG", "UL1007 22AWG"), ("НВ4 0,35", "UL1007 22AWG")):
             assert (_joint(record, *pair).crimp_height, _joint(record, *pair).range_only) == ("1,10", False)
         # 0,33 мм² together is the copper of ONE 22 AWG; three wires; two others.
@@ -651,7 +654,7 @@ def test_an_awg_entry_for_two_wires_serves_exactly_these_two_and_never_one(label
             assert (row.crimp_height, row.found, row.reason, row.listed) == ("", False, OUT_OF_RANGE, "22+22 AWG")
 
 
-@pytest.mark.parametrize("between", ["; ", "\n", " "])
+@pytest.mark.parametrize("between", ["; ", "\n"])
 @pytest.mark.parametrize("label", TWO_MM2)
 def test_an_entry_by_mm2_for_two_wires_serves_exactly_these_two_and_never_one(label, between):
     for record in _as_written_and_as_saved(f"0,35 мм²: 1,20{between}{label}: 1,52 ± 0,05"):
@@ -662,71 +665,124 @@ def test_an_entry_by_mm2_for_two_wires_serves_exactly_these_two_and_never_one(la
             assert (row.crimp_height, row.reason, row.listed) == ("", OUT_OF_RANGE, "0,5+0,5 мм²")
 
 
-@pytest.mark.parametrize(("cell", "listed"), [
-    ("сдвоенный провод 22 AWG: 80", "22+22 AWG"), ("2 x 0,5 мм²: 80; 3 x 0,2 мм²: 90", "0,5+0,5 мм², 0,2+0,2+0,2 мм²"), ("80 (сдвоенный провод)", "«80 (сдвоенный провод)»"),
+@pytest.mark.parametrize("label", [label for label in TWO_AWG if label[0] != "2" or label.startswith(("2 ", "2х", "2п", "2-"))])
+def test_glued_to_the_value_before_it_the_word_may_belong_to_either_side(label):
+    """On one line «22 AWG: 1,10 сдвоенный 20 AWG: 1,20» can be read both ways: nobody takes either number, and the form keeps the text."""
+    for cell in (f"24 AWG: 0,85 {label}: 1,10", f"24 AWG: 0,85 сдвоенный {label}: 1,10; 20 AWG: 1,20"):
+        for record in _as_written_and_as_saved(cell):
+            for wires in (("UL1007 22AWG",), ("UL1007 20AWG",), ("UL1007 26AWG", "UL1007 24AWG"), ("UL1007 24AWG",) * 2):
+                assert _joint(record, *wires).crimp_height == "", record.crimp_height
+
+
+@pytest.mark.parametrize("cell", [
+    "Сдвоенный провод 0,5+0,5 мм²\n1,45 ± 0,05",  # the label on one line, its value on the next
+    "Сдвоенный провод (UL1007)\n22 AWG: 1,10\n20 AWG: 1,20", "Сдвоенный провод:\nUL1007:\n22 AWG: 1,10\nUL1061:\n20 AWG: 1,05",  # sub-headings
+    "Сдвоенный провод:\nбез уплотнителя\n22 AWG: 1,10\n20 AWG: 1,20", "Сдвоенный провод:\nПВХ: 22 AWG: 1,10\n20 AWG: 1,20", "Пара проводов:\n22 AWG: 1,10\n20 AWG: 1,20",
+    "22 AWG: 1,10 (x2); 20 AWG: 1,20", "22 AWG: 1,10 (пара); 20 AWG: 1,20", "22 AWG: 1,10 (2 жилы)\n20 AWG: 1,20", "22 AWG: 1,10 x2\n20 AWG: 1,20", "22 AWG: 1,10\nx2\n20 AWG: 1,20",
+    "22 AWG: 1,10 (обжим; 2 провода); 20 AWG: 1,20", "двa провода 22 AWG: 1,10; 20 AWG: 1,20", "dоuble 22 AWG: 1,10; 20 AWG: 1,20",  # a Latin «a», a Cyrillic «о»
+    "2 x 22 AWG: 1,10\n1,30 мм 20 AWG: 1,20 (провод ПВХ; single)", "2\nпровода 22 AWG: 1,10; 20 AWG: 1,20", "2-х\nпроводов 22 AWG: 1,10; 20 AWG: 1,20", "медный: 2\nпр. 22 AWG: 1,10; 20 AWG: 1,20",
+    "22\n+20 AWG: 1,10", "22 AWG: 1,10 сдвоенный 20 AWG: 1,20",
+    "22AWGx2: 1,10; 20 AWG: 1,20", "0,5мм²x2: 1,10; 20 AWG: 1,20", "AWG 22 + AWG 20: 1,10; 20 AWG: 1,20",
+    "1,5+0,22+0,14 мм²: 1,10; 20 AWG: 1,20", "4+0,5: 1,10; 20 AWG: 1,20", "2 x 22 AWG: 1,10; инструмент 2151002-1 провод ПВХ; 20 AWG: 1,20", "0,5+0,5: 1,45", "22+20\n1,05",
+    "сплайс 22 AWG: 1,10; 20 AWG: 1,20", "cдвоенный 22 AWG: 1,10; 20 AWG: 1,20",  # a Latin «c»
+    "сдвоенный провод ПВХ 22 AWG: 1,10\nпровод ФЭП 20 AWG: 1,20\n20 AWG: 1,20",
 ])
-def test_a_cell_only_for_several_wires_gives_one_wire_nothing(cell, listed):
+def test_one_wire_takes_nothing_from_the_first_word_for_several_wires_on(cell):
+    for before in ("", "24 AWG: 0,85; ", "24 AWG: 0,85\n"):
+        for record in _as_written_and_as_saved(before + cell):
+            for name in ("UL1007 22AWG", "UL1007 20AWG", "НВ4 0,5"):
+                row = _joint(record, name)
+                assert (row.crimp_height, row.found) == ("", False), record.crimp_height
+                assert row.reason in (FOR_SEVERAL, NO_ENTRY) and (before or row.reason == FOR_SEVERAL)
+            assert _joint(record, "UL1007 24AWG").crimp_height == ("0,85" if before else "")  # what stands before is its own
+
+
+def test_the_cell_says_when_it_is_for_one_wire_again():
+    for back in ("Одиночный провод:\n22 AWG: 0,95\n20 AWG: 1,05", "одиночный провод 22 AWG: 0,95; 20 AWG: 1,05", "один провод 22 AWG: 0,95; 20 AWG: 1,05", "1 провод: 22 AWG: 0,95; 20 AWG: 1,05",
+                 "single wire 22 AWG: 0,95; 20 AWG: 1,05", "1 x 22 AWG: 0,95; 20 AWG: 1,05"):
+        for record in _as_written_and_as_saved(f"24 AWG: 0,85; 2 x 22 AWG: 1,10; 18 AWG: 1,40\n{back}"):
+            assert [_joint(record, f"UL1007 {awg}AWG").crimp_height for awg in (24, 22, 20, 18)] == ["0,85", "0,95", "1,05", ""], record.crimp_height
+            assert _joint(record, "UL1007 22AWG", "UL1007 22AWG").crimp_height == "1,10"
+            thin = _joint(record, "UL1007 26AWG", "UL1007 24AWG")  # 0,33 мм²: the cell lists its joints
+            assert (thin.crimp_height, thin.listed) == ("", "22+22 AWG")
+    # It is said of what follows; in the brackets of an entry — of that entry.
+    for cell, given in (("2 x 22 AWG: 1,10\n1,30 одиночный провод 20 AWG: 1,05", {20: "1,05", 24: ""}), ("2 x 22 AWG: 1,10; 24 AWG: 0,90 single 20 AWG: 1,05", {20: "1,05", 24: ""}),
+                        ("2 x 22 AWG: 1,10; 24 AWG: 0,90 (одиночный); 20 AWG: 1,05", {24: "0,90", 20: "1,05"}),
+                        ("2 x 22 AWG: 1,10; 24 AWG: 0,90 UL1007 18 AWG: 1,30 (один провод); 20 AWG: 1,05", {24: "", 18: "", 20: "1,05"})):
+        for record in _as_written_and_as_saved(cell):
+            assert {awg: _joint(record, f"UL1007 {awg}AWG").crimp_height for awg in given} == given
+    # Not a word for one wire: a seal's name, a denial, a sum — or one beside a word for several.
+    for word in ("single-wire-seal 2-4", "не одиночный провод:", "не для одиночных проводов", "1 провод + 1 провод:", "одиночный или сдвоенный провод:"):
+        assert _joint(replace(BOTH, crimp_height=f"2 x 22 AWG: 1,10\n{word}\n20 AWG: 1,05"), "UL1007 20AWG").found is False
+
+
+@pytest.mark.parametrize("cell", ["сдвоенный провод 22 AWG: 80", "2 x 0,5 мм²: 80; 3 x 0,2 мм²: 90", "80 (сдвоенный провод)", "Сдвоенный провод\n80"])
+def test_a_cell_only_for_several_wires_gives_one_wire_nothing(cell):
     for forces in (False, True):
         record = replace(BOTH, crimp_height="" if forces else cell, pull_force_min=cell if forces else "")
         one = resolve_terminal((record,), record.article, (wire_section("НВ4 0,5", SIZES),), SIZES)
-        assert (one.crimp_height, one.pull_force, one.by_section[0].reason, one.by_section[0].listed) == ("", "", OUT_OF_RANGE, listed)
+        assert (one.crimp_height, one.pull_force, one.by_section[0].reason) == ("", "", FOR_SEVERAL)
         unknown = resolve_terminal((record,), record.article, (WireSection(),))
         assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("", "", False)
-    # Listed with a dash: no wires to name, and the row's range is not the reason.
-    dash = _joint(replace(BOTH, crimp_height="22+22 AWG: —; 2 x 20 AWG: —"), "UL1007 22AWG")
-    assert (dash.reason, dash.listed, dash.range) == (NO_ENTRY, "", "")
-    # What is left without them are words alone («Одиночный провод:», and under it nothing): no value of one wire.
-    assert _joint(replace(BOTH, crimp_height=f"{cell}\nОдиночный провод:"), "НВ4 0,5").found is False
-    # Beside a value for one wire: that value alone, for a wire of unknown section too.
-    both = replace(BOTH, crimp_height="", pull_force_min=f"60; {cell}", pull_force_max=f"{cell}; 75")
+    # What is left without them are words alone: no value of one wire.
+    assert _joint(replace(BOTH, crimp_height=f"{cell}\nОдиночный провод:"), "НВ4 0,5").reason == FOR_SEVERAL
+    # Before a value for several wires: that value alone, for a wire of unknown section too.
+    both = replace(BOTH, crimp_height="", pull_force_min=f"60; {cell}", pull_force_max=f"75; {cell}")
     assert _joint(both, "НВ4 0,5").pull_force == "60 - 75"
     unknown = resolve_terminal((replace(both, crimp_height=f"0,85; {cell}"),), both.article, (WireSection(),))
     assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("0,85", "60 - 75", True)
 
 
+def test_a_norm_of_several_wires_is_neither_the_base_of_a_calculated_one_nor_a_force_of_the_section():
+    """20 AWG is thicker than the table: +10 % of its thickest section for ONE wire, 24 AWG; the force — of other contacts' one wire."""
+    record = replace(BOTH, awg_to="22", crimp_height="24 AWG: 0,80\nСдвоенный провод:\n22 AWG: 1,10")
+    other = replace(_contact("J-1", "TE", "63,7"), pull_force_min="20 AWG: 63,7\nПара:\n20 AWG: 120")
+    row = resolve_terminal((record, other), record.article, (wire_section("UL1007 20AWG"),)).by_section[0]
+    assert (row.crimp_height, row.height_from, row.pull_force) == ("0,88", "24 AWG", "63,7")
+
+
 @pytest.mark.parametrize("cell", [
-    "24 AWG: 0,85\nСдвоенный провод:\n22 AWG: 1,10\n20 AWG: 1,20", "24 AWG: 0,85; сдвоенный провод; 22 AWG: 1,10; 20 AWG: 1,20",  # so today's form cuts it
-    "Сдвоенный провод\n22 AWG: 1,10\n20 AWG:\n1,20\nОдиночный провод\n24 AWG: 0,85", "24 AWG: 0,85; 22 +; 22 AWG: 1,10; 2 x\n20 AWG: 1,20",
-    "24 AWG: 0,85\n22 AWG: 1,10\n(2 провода)\n20 AWG: 1,20 (2 провода)",
-    "24 AWG: 0,85 Сдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20", "2 провода: 22 AWG: 1,10, 20 AWG: 1,20\nОдиночный провод:\n24 AWG: 0,85",
-    "24 AWG: 0,85\nСдвоенный провод\n(справочно)\n22 AWG: 1,10\n20 AWG: 1,20",
-    "Одиночный провод:\n24 AWG: 0,85 Двойной обжим: 2 провода по 22 AWG: 1,10\n2 x 20 AWG: 1,20",
-    "Обжим: 2 провода 22 AWG: 1,10; 2 провода 20 AWG: 1,20; 24 AWG: 0,85",  # the words of an entry of its own head no list
+    "24 AWG: 0,85\nСдвоенный провод:\n22 AWG: 1,10\n20 AWG: 1,20", "24 AWG: 0,85; сдвоенный провод; 22 AWG: 1,10; 20 AWG: 1,20",  # so the form of today cuts it
+    "Сдвоенный провод\n22 AWG: 1,10\n20 AWG: 1,20\nОдиночный провод\n24 AWG: 0,85", "24 AWG: 0,85; 22 +; 22 AWG: 1,10; 2 x\n20 AWG: 1,20",
+    "24 AWG: 0,85\n22 AWG: 1,10\n(2 провода)\n20 AWG: 1,20 (2 провода)", "24 AWG: 0,85\nПара проводов:\n22 AWG: 1,10\n20 AWG: 1,20",
+    "24 AWG: 0,85\nСдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20", "2 провода: 22 AWG: 1,10, 20 AWG: 1,20\nОдиночный провод:\n24 AWG: 0,85",
+    "24 AWG: 0,85\nСдвоенный провод\n(справочно)\n22 AWG: 1,10\n20 AWG: 1,20", "24 AWG: 0,85; 22 AWG: 1,10 (обжим; 2 провода); 2 x 20 AWG: 1,20",
+    "Одиночный провод:\n24 AWG: 0,85\nДвойной обжим: 2 провода по 22 AWG: 1,10\n2 x 20 AWG: 1,20",
 ])
-def test_words_on_a_line_of_their_own_are_said_of_the_entries_under_them(cell):
+def test_a_heading_for_two_wires_gives_two_wires_the_entries_under_it(cell):
     for record in _as_written_and_as_saved(cell):
         assert _joint(record, "UL1007 24AWG").crimp_height == "0,85"
-        assert [_joint(record, name).reason for name in ("UL1007 22AWG", "UL1007 20AWG")] == [NO_ENTRY] * 2
+        assert [_joint(record, name).reason for name in ("UL1007 22AWG", "UL1007 20AWG")] == [FOR_SEVERAL] * 2
         assert _joint(record, "UL1007 22AWG", "UL1007 22AWG").crimp_height.startswith("1,10")
         assert _joint(record, "UL1007 20AWG", "UL1007 20AWG").crimp_height.startswith("1,20")
         assert _joint(record, "UL1007 26AWG", "UL1007 24AWG").listed == "22+22, 20+20 AWG"
 
 
-@pytest.mark.parametrize("heading", ["Сдвоенный провод (ПВХ):", "Сдвоенный провод, TE 114-18081:", "Двойной обжим, инструмент 2151002-1:"])
+@pytest.mark.parametrize("heading", ["Сдвоенный провод (ПВХ):", "Сдвоенный провод, TE 114-18081:", "Двойной обжим, инструмент 2151002-1:", "Сдвоенный провод (UL1007)"])
 @pytest.mark.parametrize("between", ["\n", " "])
 def test_a_heading_with_other_words_leaves_its_entries_to_nobody(heading, between):
     for record in _as_written_and_as_saved(f"24 AWG: 0,85\n{heading}{between}22 AWG: 1,10; 20 AWG: 1,20"):
         assert [_joint(record, name).crimp_height for name in ("UL1007 24AWG", "UL1007 22AWG", "UL1007 20AWG")] == ["0,85", "", ""]
         for pair in (("UL1007 22AWG",) * 2, ("UL1007 20AWG",) * 2, ("UL1007 26AWG", "UL1007 24AWG")):
-            assert (_joint(record, *pair).crimp_height, _joint(record, *pair).reason) == ("", OUT_OF_RANGE)
+            assert _joint(record, *pair).crimp_height == "" and _joint(record, *pair).reason in (OUT_OF_RANGE, NO_ENTRY)
 
 
 @pytest.mark.parametrize(("label", "listed"), [
     ("сдвоенный провод 24–22 AWG", None), ("сдвоенный провод ПВХ 22 AWG", None), ("2 x 22+20 AWG", None), ("сдвоенный провод 22+22+22 AWG", None),
-    ("20 AWG (2 x 0,25 мм²)", None), ("22 AWG (0,3–0,35 мм²) x2", None), ("сдвоенный провод ≤0,35 мм²", None), ("2 x 22 AWG*", None),
-    ("22 AWG: 1,10 сдвоенный", "22 AWG: 1,10 сдвоенный: 1,10"),
+    ("20 AWG (2 x 0,25 мм²)", None), ("22 AWG (0,3–0,35 мм²) x2", None), ("сдвоенный провод ≤0,35 мм²", None), ("2 x 22 AWG*", None), ("сплайс 22 AWG", None),
+    ("3-жильный 22 AWG", None), ("cдвоенный провод 22 AWG", None), ("22 AWG: 1,10 сдвоенный", "22 AWG: 1,10 сдвоенный: 1,10"),
 ])
 def test_an_entry_for_several_wires_that_does_not_say_which_is_nobodys(label, listed):
     """Named as the row writes it: the technologist reads it himself, the ETK takes no number from it."""
     for record in _as_written_and_as_saved(f"24 AWG: 0,85; {label}: 1,10"):
-        assert _joint(record, "UL1007 22AWG").reason == _joint(record, "UL1007 20AWG").reason == NO_ENTRY
+        assert (_joint(record, "UL1007 22AWG").found, _joint(record, "UL1007 20AWG").found) == (False, False)
         for pair in (("UL1007 22AWG",) * 2, ("UL1007 24AWG",) * 2, ("UL1007 26AWG", "UL1007 24AWG"), ("НВ4 0,25",) * 2):
             row = _joint(record, *pair)
             assert (row.crimp_height, row.found, row.reason, row.listed) == ("", False, OUT_OF_RANGE, f"«{listed or label}»")
 
 
-@pytest.mark.parametrize("label", ["провод ПВХ 22 AWG", "для 22 AWG", "22/20 AWG", "22 AWG (TXL)", "до 0,35 мм²", "0,35 мм² (FLU)", "1 x 22 AWG", "провод ПВХ 24–20 AWG",
-                                   "22 AWG (max 2)", "22 AWG (7x0,25)"])
+@pytest.mark.parametrize("label", ["провод ПВХ 22 AWG", "для 22 AWG", "22/20 AWG", "22 AWG (TXL)", "до 0,35 мм²", "0,35 мм² (FLU)", "провод ПВХ 24–20 AWG",
+                                   "22 AWG (max 2)", "22 AWG (7x0,25)", "22 AWG (7 жил)", "встроенный 22 AWG", "0,35 мм2 провод ПВХ", "0,35 мм² (провод UL1007)", "0,35 мм2*"])
 def test_an_entry_with_other_words_is_not_taken_for_a_joint(label):
     """What else it asks for the cell alone cannot tell: no norm, never a guess (coordinator 23.12.2026)."""
     for record in _as_written_and_as_saved(f"24 AWG: 0,85; {label}: 1,10"):
@@ -741,14 +797,8 @@ def test_an_entry_with_other_words_is_not_taken_for_a_joint(label):
         assert _joint(one, "UL1007 22AWG").crimp_height == text  # one wire: the whole text, as before
 
 
-def test_a_height_and_a_width_are_no_number_of_wires():
-    record = replace(BOTH, crimp_height="24 AWG: 0,85 x 2; 22 AWG: 2 x 1,8")
-    assert [_joint(record, name).crimp_height for name in ("UL1007 24AWG", "UL1007 22AWG")] == ["0,85 x 2", "2 x 1,8"]
-    assert _joint(record, "UL1007 26AWG", "UL1007 24AWG").crimp_height == "2 x 1,8"
-
-
 def test_words_above_a_list_are_said_of_a_joint_as_on_one_line():
-    """One wire reads its AWG under any heading, as before; for a joint «Провод ПВХ:» above «22 AWG» is «провод ПВХ 22 AWG»."""
+    """One wire reads its AWG under any heading that is not for several, as before; for a joint «Провод ПВХ:» above «22 AWG» is «провод ПВХ 22 AWG»."""
     thin = ("UL1007 26AWG", "UL1007 24AWG")  # 0,33 мм²
     for heading in ("Провод ПВХ:", "Провод ПВХ", "Провод UL1007:", "Одиночный провод:"):
         for record in _as_written_and_as_saved(f"{heading}\n24 AWG: 0,85\n22 AWG: 0,95\n2 x 22 AWG: 1,10"):
@@ -756,16 +806,17 @@ def test_words_above_a_list_are_said_of_a_joint_as_on_one_line():
             assert (_joint(record, "UL1007 22AWG", "UL1007 22AWG").crimp_height, _joint(record, *thin).listed) == ("1,10", "22+22 AWG")
         alone = _joint(replace(BOTH, crimp_height=f"{heading}\n24 AWG: 0,85\n22 AWG: 0,95"), *thin)
         assert (alone.crimp_height, alone.reason) == ("", NO_ENTRY)
-    # On one line the first entry has the words in its label: one wire is read by the others alone, as before.
-    line = replace(BOTH, crimp_height="Одиночный провод: 24 AWG: 0,85; 22 AWG: 0,95; 2 x 22 AWG: 1,10")
-    assert (_joint(line, "UL1007 22AWG").crimp_height, _joint(line, "UL1007 22AWG", "UL1007 22AWG").crimp_height) == ("0,95", "1,10")
 
 
-@pytest.mark.parametrize("label", ["0,5 мм² (двойная изоляция)", "3-жильный кабель 0,5 мм²", "0,5 мм² (7 жил)"])
-def test_words_of_the_cable_are_no_number_of_wires_in_a_contact(label):
-    record = replace(BOTH, crimp_height=f"0,35 мм²: 1,0; {label}: 1,1")
-    assert _joint(record, "НВ4 0,5").crimp_height == record.crimp_height  # the whole cell, as before
-    assert (_joint(record, "НВ4 0,25", "НВ4 0,25").reason, _joint(record, "НВ4 0,5", "НВ4 0,5").reason) == (NO_ENTRY, NO_ENTRY)
+def test_what_only_looks_like_several_wires_stays_a_value_of_one():
+    """A tolerance, a height with a width, the strands of a wire: read as before. «x 2» may be a width of 2 мм — then there is no norm, never a guess."""
+    for value in ("1,10 +0,05", "1,10 +0,05/-0,02", "1,10+0,05", "1,10 x 1,80", "1,10 (7 жил)", "1,10 (26x0,16)", "80 +10"):
+        record = replace(BOTH, crimp_height=f"24 AWG: 0,85; 22 AWG: {value}; 20 AWG: 1,20")
+        assert _joint(record, "UL1007 22AWG").crimp_height == value.split(" (")[0] and _joint(record, "UL1007 20AWG").crimp_height == "1,20"
+        assert _joint(replace(BOTH, crimp_height=value), "UL1007 22AWG").crimp_height == value
+    width = replace(BOTH, crimp_height="24 AWG: 0,85; 22 AWG: 1,10 x 2; 20 AWG: 1,20")
+    assert [_joint(width, f"UL1007 {awg}AWG").crimp_height for awg in (24, 22, 20)] == ["0,85", "", ""]
+    assert _joint(width, "UL1007 22AWG", "UL1007 22AWG").listed == "«22 AWG: 1,10 x 2»"
 
 
 def test_a_joint_takes_the_nearest_of_two_sections_within_ten_percent():

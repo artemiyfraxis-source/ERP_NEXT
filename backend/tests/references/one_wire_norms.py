@@ -1,0 +1,96 @@
+"""What ONE wire gets from every row of the repository's БД.ТЕР, for every wire of its БД.ПРОВ (`backend/data/reference-mirror`).
+
+The snapshot `fixtures/one_wire_norms_main.tsv` is what the code of main answers; `test_crimp_cells.py` compares ours with it. Made so
+(the file runs with the code of either branch):
+
+    git archive origin/main backend | tar -x -C <folder>
+    cd <folder>/backend && PYTHONPATH=. python -X utf8 <repository>/backend/tests/references/one_wire_norms.py <repository>/backend/tests/references/fixtures/one_wire_norms_main.tsv
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+from app.modules.references import technology
+from app.modules.references.load_mirror import BUNDLED_MIRROR
+
+# height, force, applicator and «height calculated from» of the wire's own row; then what the operation prints
+Norm = tuple[str, str, str, str, str, str]
+COLUMNS = ("article", "wires", "height", "force", "applicator", "calculated from", "printed height", "printed force")
+
+
+def _mirror(name: str) -> str:
+    return (Path(BUNDLED_MIRROR) / name).read_text(encoding="utf-8-sig")
+
+
+def wires() -> dict[str, technology.WireSection]:
+    """The sizes of the wires of БД.ПРОВ from the thinnest, as a card reads them: by the name, else by the row
+    (`techcard_build._enrich_side`). Wires of one AWG and one section are one here: the lookup knows no more of them."""
+    table = technology.parse_spr_kab_tsv(_mirror("СПР.КАБ.tsv"))["kab_awg"]
+    gost = technology.gost_awg_from_wire_table(dict(zip(table["header"], row)) for row in table["rows"])
+    headers, *rows = technology.parse_mirror_rows(_mirror("БД.ПРОВ.tsv"))
+    sizes = {}
+    for row in rows:
+        fields = dict(zip(headers, row))
+        section = technology.wire_section(fields.get("Марка") or "", gost)
+        section = section if section.label else technology.row_wire_section(fields, gost)
+        mm2 = format(section.mm2.normalize(), "f").replace(".", ",") if section.mm2 else "—"
+        sizes[f"{section.awg or '—'} AWG {mm2} мм²"] = section
+    return dict(sorted(sizes.items(), key=lambda item: (item[1].mm2, -item[1].awg)))
+
+
+def one_wire_norms() -> dict[tuple[str, str], Norm]:
+    """(article of БД.ТЕР, size of a wire of БД.ПРОВ) → its norm."""
+    headers, records = technology.sheet_snapshot_records("ter", technology.parse_mirror_rows(_mirror("БД.ТЕР.tsv")))
+    snapshot = technology.import_supplymap_snapshot({
+        "meta": {"schemaVersion": technology.TECH_SNAPSHOT_SCHEMA_VERSION, "columnHeadersByTab": {"ter": headers}}, "records": records})
+    terminals = tuple(technology.TerminalRecord.from_fields(record.fields) for record in snapshot.records)
+    sizes, norms = wires(), {}
+    for article in dict.fromkeys(terminal.article for terminal in terminals if terminal.article):
+        for name, section in sizes.items():
+            result = technology.resolve_terminal(terminals, article, (section,))
+            row = result.by_section[0] if result.by_section else None
+            norms[article, name] = (*((row.crimp_height, row.pull_force, row.applicator, row.height_from) if row else ("",) * 4),
+                                    result.crimp_height, result.pull_force)
+    return norms
+
+
+def _runs(numbers: list[int]) -> str:
+    """1, 2, 3, 7 → «1-3,7»."""
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return ",".join(str(low) if low == high else f"{low}-{high}" for low, high in runs)
+
+
+def write(path: Path, norms: dict[tuple[str, str], Norm]) -> None:
+    """A line per article and answer; the wires that get it — by their numbers in the list on top."""
+    order = {name: number for number, name in enumerate(dict.fromkeys(name for _article, name in norms), 1)}
+    of: dict[tuple[str, Norm], list[int]] = {}
+    for (article, name), norm in norms.items():
+        of.setdefault((article, norm), []).append(order[name])
+    cell = lambda text: text.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")  # noqa: E731
+    lines = [f"# {number}\t{name}" for name, number in order.items()] + ["\t".join(COLUMNS)]
+    lines += ["\t".join((cell(article), _runs(numbers), *map(cell, norm))) for (article, norm), numbers in of.items()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def read(path: Path) -> dict[tuple[str, str], Norm]:
+    lines = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()]
+    order = {int(first[2:]): name for first, name, *_ in lines if first.startswith("# ")}
+    norms = {}
+    for article, runs, *norm in lines[len(order) + 1:]:
+        article, *norm = (technology.parse_mirror_rows(text)[0][0] for text in (article, *norm))
+        for run in runs.split(","):
+            low, _dash, high = run.partition("-")
+            for number in range(int(low), int(high or low) + 1):
+                norms[article, order[number]] = tuple(norm)
+    return norms
+
+
+if __name__ == "__main__":
+    write(Path(sys.argv[1]), one_wire_norms())
