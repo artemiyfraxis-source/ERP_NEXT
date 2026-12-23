@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from app.shared.clock import as_utc
+from app.shared.clock import as_utc, elapsed
 
 Status = Literal["ok", "warn", "red"]
 
@@ -141,7 +141,7 @@ def assess(
         ))
     topics: list[TopicHealth] = []
     for item in sorted(pending, key=lambda item: item.oldest_at):
-        age = max(now - item.oldest_at, timedelta(0))
+        age = max(elapsed(item.oldest_at, now), timedelta(0))
         status = "red" if age > pending_alert_after else "ok"
         if status == "red":
             problems.append(f"Очередь «{item.topic}»: сообщение ждёт {_minutes(age)}")

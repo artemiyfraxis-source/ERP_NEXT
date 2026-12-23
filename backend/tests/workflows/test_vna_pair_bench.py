@@ -286,7 +286,7 @@ def test_a_pair_is_refused_in_words(env):
     points = pair.points
     sockets = card(env, "СИ.055", (port(male=False), port(male=False)), data=network(points, 1.0))
     assert refused(right=dict(instrument_id=str(sockets)))[1] == (
-        "СИ.055 не стыкуется с СИ.051 — проверьте порядок или «сторона 2 к ВАЦ»")
+        "СИ.055 не стыкуется с СИ.051 — проверьте порядок или «сторона 1 к ВАЦ»")
     assert refused() == (None, None)
 
 

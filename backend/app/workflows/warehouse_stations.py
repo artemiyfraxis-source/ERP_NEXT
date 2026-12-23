@@ -25,15 +25,10 @@ from sqlalchemy import select
 from app.modules.warehouse.devices import DeviceRow, PrinterRow
 from app.modules.warehouse.mfp_names import is_network_port, model_of, physical_groups, scanner_belongs  # noqa: F401  (model_of: public)
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
+from app.shared.clock import elapsed
 
 LABELS_NAME = "Принтер этикеток"
 STALE_AFTER = timedelta(hours=24)
-
-
-def _aware(moment: datetime | None, now: datetime) -> datetime | None:
-    if moment is None:
-        return None
-    return moment.replace(tzinfo=now.tzinfo) if moment.tzinfo is None else moment
 
 
 class _Clock:
@@ -45,28 +40,22 @@ class _Clock:
         self.online = {}
         if now is not None:
             for machine, seen, legacy in session.execute(select(ScanAgentRow.machine_id, ScanAgentRow.last_seen, ScanAgentRow.legacy)):
-                moment = _aware(seen, now)
-                self.online[machine] = moment is not None and not legacy and now - moment <= LIVE_FOR
+                self.online[machine] = seen is not None and not legacy and elapsed(seen, now) <= LIVE_FOR
 
     def live(self, machine: str, present: bool, seen: datetime | None) -> bool:
         if self.now is None:
             return bool(present)
-        moment = _aware(seen, self.now)
-        return bool(present) and self.online.get(machine, False) and moment is not None and self.now - moment <= LIVE_FOR
+        return bool(present) and self.online.get(machine, False) and seen is not None and elapsed(seen, self.now) <= LIVE_FOR
 
     def gone(self, machine: str, present: bool, seen: datetime | None) -> bool:
         if self.now is None:
             return False
         if not present:
             return True  # the agent's last report said absent: moved or unplugged — no card, online or not (owner 03.12)
-        moment = _aware(seen, self.now)
-        if self.online.get(machine, False):
-            return False
-        return moment is not None and moment < self.now - STALE_AFTER
+        return not self.online.get(machine, False) and self.expired(seen)
 
     def expired(self, seen: datetime | None) -> bool:
-        moment = _aware(seen, self.now) if self.now is not None else None
-        return moment is not None and moment < self.now - STALE_AFTER
+        return self.now is not None and seen is not None and elapsed(seen, self.now) > STALE_AFTER
 
 
 def _state(printer: bool | None, scanner: bool | None) -> dict:

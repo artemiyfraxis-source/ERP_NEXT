@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, Uuid, select, text, update
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.shared.clock import shop_ago, shop_ahead
 from app.shared.events import AuditEvent
 from app.shared.persistence import Base
 
@@ -92,7 +93,7 @@ def agent_executes_commands(version: str) -> bool:
 
 def expire_commands(session, now: datetime) -> None:
     session.execute(update(PrinterCommandRow).where(PrinterCommandRow.status == "pending",
-        PrinterCommandRow.created_at < now - COMMAND_WAIT).values(status="failed", finished_at=now, message=NOT_TAKEN)
+        PrinterCommandRow.created_at < shop_ago(now, COMMAND_WAIT)).values(status="failed", finished_at=now, message=NOT_TAKEN)
         .execution_options(synchronize_session=False))
     session.execute(update(PrinterCommandRow).where(PrinterCommandRow.status == "taken",
         PrinterCommandRow.lease_until < now).values(status="failed", finished_at=now, lease_until=None, message=NOT_REPORTED)
@@ -165,7 +166,7 @@ def claim_command(uow, *, machine_id: str, token_id: UUID, now: datetime) -> dic
             return None
         attempt = str(uuid4())
         taken = session.execute(update(PrinterCommandRow).where(PrinterCommandRow.id == candidate.id, PrinterCommandRow.status == "pending")
-            .values(status="taken", taken_at=now, lease_until=now + COMMAND_LEASE, attempt=attempt, claim_token_id=token_id)
+            .values(status="taken", taken_at=now, lease_until=shop_ahead(now, COMMAND_LEASE), attempt=attempt, claim_token_id=token_id)
             .execution_options(synchronize_session=False))
         result = None
         if taken.rowcount == 1:

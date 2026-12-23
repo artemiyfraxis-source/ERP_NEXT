@@ -33,6 +33,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.shared.clock import shop_ago, shop_ahead
 from app.shared.persistence import Base
 
 from .domain import WarehouseValidationError
@@ -248,7 +249,7 @@ def _printer(session, machine_id: str, printer: str, now: datetime):
 
     return session.scalar(select(PrinterRow).join(ScanAgentRow).where(
         PrinterRow.machine_id == machine_id, PrinterRow.name == printer, PrinterRow.kind == "document",
-        PrinterRow.present.is_(True), PrinterRow.last_seen >= now - LIVE_FOR, ScanAgentRow.legacy.is_(False)))
+        PrinterRow.present.is_(True), PrinterRow.last_seen >= shop_ago(now, LIVE_FOR), ScanAgentRow.legacy.is_(False)))
 
 
 def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, source: str, copies: int, actor,
@@ -318,7 +319,7 @@ def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, 
         session = _session(uow)
         if _printer(session, machine_id, printer, now) is None:
             raise WarehouseValidationError("МФУ сейчас не на связи — проверьте, что МФУ и ПК включены")
-        rows = [DocumentPrintJobRow(id=uuid4(), created_at=now + timedelta(microseconds=position),
+        rows = [DocumentPrintJobRow(id=uuid4(), created_at=shop_ahead(now, timedelta(microseconds=position)),
                                     created_by=actor.name[:255] or "—", requester_id=actor.id, title=title, source=source,
                                     pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), pages=pages, copies=copies,
                                     target_machine_id=machine_id, target_printer=printer, status="pending", error="",
@@ -387,7 +388,7 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
         session = _session(uow)
         _expire(session, now)
         session.execute(delete(DocumentPrintJobRow).where(DocumentPrintJobRow.status.in_(FINISHED),
-                                                          DocumentPrintJobRow.finished_at < now - KEEP_FINISHED))
+                                                          DocumentPrintJobRow.finished_at < shop_ago(now, KEEP_FINISHED)))
         result = None
         for _attempt in range(5):  # another poll may take the same row between the read and the write
             candidate = session.scalar(select(DocumentPrintJobRow.id).where(
@@ -398,7 +399,7 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
                 break
             attempt = str(uuid4())
             taken = session.execute(update(DocumentPrintJobRow).where(DocumentPrintJobRow.id == candidate,
-                DocumentPrintJobRow.status == "pending").values(status="taken", taken_at=now, lease_until=now + LEASE,
+                DocumentPrintJobRow.status == "pending").values(status="taken", taken_at=now, lease_until=shop_ahead(now, LEASE),
                 attempt=attempt, claim_token_id=token_id).execution_options(synchronize_session=False))
             if taken.rowcount == 1:
                 row = session.get(DocumentPrintJobRow, candidate, populate_existing=True)
@@ -454,9 +455,9 @@ def extend(uow, job_id: UUID, *, machine_id: str, token_id: UUID, attempt: str, 
             raise PrintJobClosed("Попытка печати устарела")
         if row.status != "taken":
             raise PrintJobClosed("Задание уже не ждёт печати")
-        row.lease_until = now + LEASE
+        row.lease_until = lease_until = shop_ahead(now, LEASE)
         uow.commit()
-        return now + LEASE
+        return lease_until
 
 
 def cancel(uow, job_id: UUID, now: datetime) -> dict:

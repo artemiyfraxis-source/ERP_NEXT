@@ -32,8 +32,10 @@ def _batch(sessions, now):
     with sessions.begin() as session:
         session.add(MarkingProfileRow(id=profile_id, inventory_number="ОБ.101", name="Тест", version=1,
                                      calibrated=False, geometry=presets()[-1][2]))
+        session.flush()   # PostgreSQL checks the foreign keys: the profile, the batch, then its jobs
         session.add(MarkingBatchRow(id=batch_id, created_by=uuid4(), created_at=now, idempotency_key="batch",
             fingerprint="0" * 64, profile_id=profile_id, manifest={}, total=2, reason=""))
+        session.flush()
         for sequence in (1, 2):
             add_marking_job(session, batch_id=batch_id, sequence=sequence, png=png, geometry=geometry,
                 machine_id="pc-1", printer="Godex EZ2350i", actor=Actor(uuid4(), "Тест", ""), now=now)

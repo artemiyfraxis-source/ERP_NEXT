@@ -82,7 +82,7 @@ export interface VnaBenchStep {
 /** Что сейчас выполняет агент: экран показывает «Выполняется: …» и опрашивает состояние. */
 export interface VnaBenchCommand { label: string; state: "queued" | "running"; since: string }
 
-/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1. */
+/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — развёрнута: к порту 1 смотрит её сторона 2, к порту 2 — сторона 1. */
 export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
 
 /** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
