@@ -31,17 +31,6 @@ def _intake(request: Request) -> Callable[[], object]:
     return factory
 
 
-def _act_sources(request: Request, act_ids: list) -> dict:
-    """Партии-источники актов перевода ошибочного прихода в ГП (0259) — одним запросом на весь список."""
-    factory = getattr(request.app.state, "shipping_uow_factory", None)
-    sessions = getattr(factory() if callable(factory) else None, "session_factory", None)
-    if not callable(sessions) or not act_ids:
-        return {}
-    from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
-    with sessions() as session:
-        return SqlAlchemyFinishedGoodsRepository(session).misreceipt_sources(act_ids)
-
-
 def _act_corrections(request: Request, act_ids: list) -> dict:
     """Исправления позиции (0272) по актам — одним запросом на весь список."""
     factory = getattr(request.app.state, "shipping_uow_factory", None)
@@ -77,7 +66,6 @@ def list_intake(
     перевода ошибочного прихода — `sources`: складские партии и партии поставщика, из которых он принят."""
     from .receiving_stock import GRN_FIELDS, json_value
     rows = production_intake(intake)
-    sources = _act_sources(request, [act.id for row in rows for act in row.acts])
     takes = _act_takes(request, [act.id for row in rows for act in row.acts])
     corrected = _act_corrections(request, [act.id for row in rows for act in row.acts])
     return {"rows": [{
@@ -96,13 +84,21 @@ def list_intake(
         "remaining": _number(row.remaining),
         "good_id": str(row.good.id) if row.good else None, "good_version": row.good.version if row.good else None,
         "grn": row.good.grn if row.good else None, "location": row.location,
+        # Решения ОТК по изделиям КБ, штук; null — изделий в ERP нет (ОТК ведут вне ERP). `excess` — на сколько
+        # принятое складом больше годных, `outside` — сколько принято вне заданий ERP, `cancelled` —
+        # изделия отменённых заданий. Только справка, ничего не запрещает.
+        "otk": {
+            "accepted": row.otk.accepted, "rework": row.otk.rework, "rejected": row.otk.rejected,
+            "undecided": row.otk.undecided, "cancelled": row.otk.cancelled,
+            "excess": _number(row.otk_excess), "outside": _number(row.otk_outside),
+        } if row.otk else None,
         "acts": [{
             **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
             "grn": act.grn, "quantity": _number(act.net), "received_at": act.received_at.isoformat(), "location": act.location,
             "actor": act.actor,
             "taken": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[0]), "shipped": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[1]),
             **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
-                            for item in sources[act.id]]} if act.id in sources else {}),
+                            for item in row.act_sources[act.id]]} if act.id in row.act_sources else {}),
             **({"corrections": [correction_note(note) for note in corrected[act.id]]} if act.id in corrected else {}),
         } for act in row.acts],
         "tasks": [{
