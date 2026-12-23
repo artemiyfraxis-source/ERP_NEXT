@@ -749,7 +749,7 @@ class ProductionInstrumentRow(Base):
         CheckConstraint(INSTRUMENT_CATEGORY_KIND_CHECK, name="ck_production_instruments_category_kind"),
         CheckConstraint("json_type(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="sqlite"),
         CheckConstraint("json_typeof(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="postgresql"),
-        Index("uq_production_instruments_vna_app", "id", "vna_app", unique=True),   # the key of a control adapter: its VNA (0270)
+        Index("uq_production_instruments_vna_app", "id", "vna_app", unique=True),   # the key of a control adapter: its VNA (0274)
         Index("uq_production_instruments_serial_number", "serial_number", unique=True,
               sqlite_where=text("trim(serial_number) <> ''"),
               postgresql_where=text("trim(serial_number) <> ''")),

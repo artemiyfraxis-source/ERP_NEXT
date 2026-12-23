@@ -709,7 +709,7 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     assert retry(env, view, 409, capture=dict(standard_id=str(uuid4())), check_id=check)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
-    # Swept and judged: what refuses now is the journal, not the lost sweep. Once C4 names the curve (0270) — «passed» again.
+    # Swept and judged: what refuses now is the journal, not the lost sweep. Once C4 names the curve (0274) — «passed» again.
     repeated = state(env)["session"]["checks"][0]
     assert (repeated["status"], repeated["refusal"]["message"]) == ("refused", NO_REFERENCE)
 
