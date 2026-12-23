@@ -307,6 +307,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.kb_progress_changed": "Ход КБ изменён",
   "production.leave_absences_synced": "Отсутствия по отпускам обновлены",
   "production.machine_bound": "Станок привязан",
+  "production.machine_channel": "Обмен агента станка с сервером изменился",
   "production.machine_etk_corrected": "ЭТК станка исправлена",
   "production.machine_norm_accepted": "Норма станка принята",
   "production.manual_job_counted": "Ручная работа учтена",

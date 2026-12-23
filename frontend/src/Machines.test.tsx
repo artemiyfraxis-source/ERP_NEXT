@@ -585,3 +585,12 @@ it("the «no analyser» banner is not shown when an Arinst analyser is known, an
   await screen.findByText("СИ.001");
   expect(screen.queryByText(/Анализатор не подключён: в реестре СИ/)).toBeNull();
 });
+
+it("says in «Подключение» how the agent and the server confirm the exchange; an old server without the field shows no line", () => {
+  const text = "прежний, по токену — обновите агент на ПК";
+  const { rerender } = render(<Ob019CardView card={card({ channel: { signed: false, signed_only: false, text } })} />);
+  const fold = screen.getByText("Подключение", { selector: "summary" }).closest("details")!;
+  expect(within(fold).getByText("Обмен с сервером").nextElementSibling).toHaveTextContent(text);
+  rerender(<Ob019CardView card={card({})} />);
+  expect(screen.queryByText("Обмен с сервером")).toBeNull();
+});

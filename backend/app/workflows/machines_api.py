@@ -20,7 +20,9 @@
   words keyed by area («D5006», «H60», «W80»).
 - `POST /api/production/machines/agent/events` — the same bridge, after its first snapshot bound it (409 before):
   append-only records of an ОБ.099 press `{proto, inventory, machine_id, crimps: [{key, at, result, peak, …}],
-  alarms: [{key, at, text}]}` → `{ok, crimps, alarms}` (how many were new; a key already stored is ignored)."""
+  alarms: [{key, at, text}]}` → `{ok, crimps, alarms}` (how many were new; a key already stored is ignored).
+- Instead of the Bearer token an agent may sign its requests, and then ERP signs the answers (machine_channel.py). The
+  live card's `channel` says which form the agent uses."""
 
 from __future__ import annotations
 
@@ -58,6 +60,7 @@ from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from app.workflows.marking_labels import STATUS_LABELS
 from app.workflows.instrument_catalog import ReferenceInstrumentCatalog
+from app.workflows.machine_channel import SNAPSHOTS, Form, agent_post, channel_view, note_form, refuse_token_form
 from app.workflows.ob019_setup import wire_label
 from app.workflows.warehouse_stations import stations
 from app.shared.http_auth import TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, require_section
@@ -86,6 +89,7 @@ ARINST_PRESENCE_VERSION = (2, 9, 7)  # from this agent «arinst» means the anal
 
 
 def bridge_principal(
+    _form: Form,  # first: a signed request gets its principal here
     principal: Annotated[Principal, Security(authenticated_principal, scopes=[TOKEN_SCOPE_PREFIX + rules.SCOPE])],
 ) -> Principal:
     if not principal.service:
@@ -538,7 +542,7 @@ EVENT_TEXTS = {"production.machine_bound": "Агент станка привяз
                # Writes and corrections (slice 4, machine_writes_api.py) carry their own line.
                **{f"production.machine_{event}": "{text}" for event in (
                    "write_queued", "write_done", "write_failed", "offset_set", "etk_corrected", "run_verified", "run_closed",
-                   "run_count_fixed", "counters_reset")}}
+                   "run_count_fixed", "counters_reset", "channel")}}
 JOURNAL_LIMIT = 30
 
 
@@ -861,6 +865,7 @@ def machine_card(equipment_id: UUID, _principal: Reader, factory: Factory, now: 
             "plc_seen_at": _moment(snapshot.last_state_at, now) if snapshot else None,
             # The last words stay visible when the link is lost, marked by `link` and `reported_at` as old.
             "live": rules.decode(link.kind, snapshot),
+            "channel": channel_view(session, link),
         }
         if link.kind == ob099.KIND:
             card["today"] = ob099.today(session, link.equipment_id, now)
@@ -871,11 +876,13 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
-@router.post("/agent/report")
-def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, factory: Factory, now: Now) -> dict:
+@agent_post(router, "/agent/report")
+def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, form: Form, factory: Factory,
+                 now: Now) -> dict:
     inventory = _inventory(payload.inventory)
     if inventory not in rules.SUPPORTED:
         raise HTTPException(status_code=403, detail=f"{payload.inventory} не подключается к ERP")
+    refuse_token_form(inventory, form)
     info = rules.BridgeInfo(machine_id=payload.machine_id, pc_name=payload.pc_name, ip_lan=payload.ip_lan,
                             ip_seen=_client_ip(request), bridge_version=payload.bridge_version,
                             service_version=payload.service_version)
@@ -910,15 +917,17 @@ def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, facto
             # A lost re-send stops counting the moment the panel holds another job (production/machine_runs.watch_lost).
             machine_runs.watch_lost(session, link.equipment_id, rules.snapshot_words(
                 session.get(rules.MachineSnapshotRow, link.equipment_id)), now, counter_before)
+        note_form(uow, link, SNAPSHOTS, form, bridge.actor, now)
         uow.commit()
     return {"ok": True, "accepted": accepted, "bound": bound}
 
 
-@router.post("/agent/events")
-def agent_events(payload: EventsPayload, bridge: Bridge, factory: Factory, now: Now) -> dict:
+@agent_post(router, "/agent/events")
+def agent_events(payload: EventsPayload, bridge: Bridge, form: Form, factory: Factory, now: Now) -> dict:
     inventory = _inventory(payload.inventory)
     if rules.SUPPORTED.get(inventory) != ob099.KIND:
         raise HTTPException(status_code=403, detail=f"{payload.inventory} не присылает поштучные записи")
+    refuse_token_form(inventory, form)
     with factory() as uow:
         session = uow.session
         try:

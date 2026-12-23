@@ -170,6 +170,8 @@ interface MachineCardBase {
   error_raw?: string | null;
   /** Когда ПЛК отвечал в последний раз (ISO); null — не отвечал. */
   plc_seen_at?: string | null;
+  /** Чем агент станка подтверждает обмен с сервером: подписью или прежним токеном; нет поля — старый сервер. */
+  channel?: { signed: boolean; signed_only: boolean; text: string };
 }
 
 export interface MachineCard extends MachineCardBase {
