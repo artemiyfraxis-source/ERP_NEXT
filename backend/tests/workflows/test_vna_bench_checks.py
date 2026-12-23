@@ -16,7 +16,8 @@ from app.modules.production.rf_interfaces import RfInterface
 from app.modules.production.vna_check_infrastructure import VnaCheckAnnulmentRow, VnaCheckRow
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
-from app.shared.clock import as_utc, MOSCOW
+from app.shared.clock import shop_moment
+from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_checks as checks
 from tests.workflows import test_vna_bench_api as stand
 from tests.workflows.test_vna_bench_api import (KIT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
@@ -301,7 +302,7 @@ def recalibrate(env):  # noqa: F811
 
 
 def shop(moment) -> str:
-    return f"{as_utc(moment).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+    return f"{shop_moment(moment):%d.%m.%Y %H:%M}"
 
 
 def left_out(note: str) -> list[str]:
@@ -449,6 +450,31 @@ def test_a_load_out_at_both_ports_is_repeated_at_both_for_one_reason(monthly):
     control_heartbeat(monthly["agent"])
     calibrate_from_waiting(monthly, state(monthly))
     assert {**check_of(monthly), "version": over["version"]} == over   # a finished repeat is read the same under any calibration
+
+
+@pytest.mark.parametrize("waits_for", ["a piece", "a card changed", "labels in doubt", "nothing"])
+def test_a_refused_press_counts_a_joint_only_when_a_piece_was_asked_for(monthly, monkeypatch, waits_for):
+    """The calibration is over, «Измерить» refused: the piece was on the port all the same. With no piece asked for there was none."""
+    cables = [monthly["ids"][key] for key in ("cable1", "cable2")]
+    if waits_for == "labels in doubt":
+        monkeypatch.setattr(stand, "KIT", [dict(type="OPEN", label="OPEN 1"), dict(type="OPEN", label="OPEN 2"), *KIT[2:]])
+    begin(monthly)
+    press(monthly, times={"labels in doubt": 0, "nothing": 21}.get(waits_for, 1))
+    if waits_for == "a card changed":
+        with monthly["sessions"]() as session:
+            session.get(RfInterfaceRow, (cables[1], 2)).series = "N"
+            session.commit()
+    before = [matings(monthly, cable) for cable in cables]
+    monthly["clock"].now += timedelta(hours=4, minutes=1)
+    control_heartbeat(monthly["agent"])
+    view = state(monthly)
+    refusal = post(monthly, session_path(view, f"/checks/{view['session']['checks'][0]['id']}/next"),
+                   {"version": view["session"]["version"]}, 409)
+    assert refusal["detail"]["code"] == "calibration_expired"
+    assert [matings(monthly, cable) - count for cable, count in zip(cables, before)] == [1 if waits_for == "a piece" else 0, 0]
+    with monthly["sessions"]() as session:
+        assert not session.scalar(select(func.count()).select_from(AuditEventRow).where(
+            AuditEventRow.event_type == "production.vna_bench_matings_not_counted"))
 
 
 def test_a_repeated_piece_is_screwed_on_anew_and_the_ledger_counts_it(monthly):

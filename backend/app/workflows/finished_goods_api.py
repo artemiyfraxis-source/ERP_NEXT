@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from app.modules.shipping.api import _good_result as _base_good_result, _number, _run, correction_note
 from app.modules.shipping.domain import GOODS_STATE_LABELS, MOVE_KIND_LABELS, GoodsState, LotOrigin
 from app.modules.shipping.infrastructure import SqlAlchemyItemCorrectionRepository
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, shipping_view_principal, shipping_warehouse_principal
 
 from .finished_goods import (
@@ -135,7 +135,7 @@ def list_from_production(
 def accept_from_production(
     payload: AcceptBatchPayload,
     principal: Annotated[Principal, Depends(shipping_warehouse_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     flow: Annotated[Callable[[], object], Depends(_flow)],
 ) -> dict:
@@ -156,7 +156,7 @@ def accept_from_production(
 def receive_good(
     good_id: UUID, payload: AcceptOnePayload,
     principal: Annotated[Principal, Depends(shipping_warehouse_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     flow: Annotated[Callable[[], object], Depends(_flow)],
 ) -> dict:
     good = _guarded(lambda: accept_one(AcceptOneCommand(
@@ -254,7 +254,7 @@ def _lot_result(view: StockLotView) -> dict:
 def receive_finished_stock(
     payload: StockLotPayload,
     principal: Annotated[Principal, Depends(shipping_warehouse_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     flow: Annotated[Callable[[], object], Depends(_flow)],
 ) -> dict:
     """Приход ГП на склад без заказа: партия со своим ГРН (этикетка — `POST /intake/{grn}/label`). Повтор с тем же

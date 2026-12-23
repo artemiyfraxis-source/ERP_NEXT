@@ -15,7 +15,7 @@ from app.main import app
 from app.modules.procurement.infrastructure import ProcurementLineRow, SqlAlchemyProcurementUnitOfWork
 from app.modules.purchasing.infrastructure import OrderFactRow, SqlAlchemyPurchasingUnitOfWork
 from app.modules.purchasing.orders import column_of
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.procurement_stock import SqlAlchemyProcurementStockUnitOfWork
@@ -46,10 +46,10 @@ def orders_api():
     app.state.procurement_stock_uow_factory = lambda: SqlAlchemyProcurementStockUnitOfWork(sessions)
     app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
     _as("Петров")
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("procurement_uow_factory", "procurement_stock_uow_factory", "purchasing_uow_factory"):
         delattr(app.state, name)
     engine.dispose()

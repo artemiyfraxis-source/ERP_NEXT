@@ -18,7 +18,7 @@ from app.modules.references.domain import TechOperationTab
 from app.modules.references.importers import FILL_EMPTY_COLOR_ROWS, FILL_EMPTY_NO_ROW, hookup_seed, import_hookups
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR, load_mirror
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.references.test_cable_structure import _seed_gauges
 from tests.references.test_cables import _mirror
@@ -219,7 +219,7 @@ def test_api_fill_empty_dry_run_then_write(tmp_path, sessions):  # noqa: F811
     app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ACTOR, email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     try:
         client = TestClient(app)
         payload = _load(CUT)
@@ -235,5 +235,5 @@ def test_api_fill_empty_dry_run_then_write(tmp_path, sessions):  # noqa: F811
         assert client.post("/api/references/import/coax?dry_run=1&fill_empty=1", json={"rows": []}).status_code == 422
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         del app.state.references_uow_factory

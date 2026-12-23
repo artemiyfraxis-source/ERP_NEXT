@@ -33,7 +33,7 @@ from app.modules.references.equipment import CODE_KEY, INV_KEY, TOOL_KEY, inv_ke
 from app.modules.references.equipment import field as pick
 from app.modules.references.domain import EQUIPMENT_TABS
 from app.modules.references.technology import RETIRED_EQUIPMENT_TYPES, repoint_calc_unit, retired_unit
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 BASE_KEY = "Для базы"
@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = build_engine(url)
     try:
         plan = run(build_references_uow_factory(engine)(), Actor(id=uuid.uuid4(), name="чистка оборудования", department=""),
-                   moscow_now(), apply=args.apply)
+                   shop_now(), apply=args.apply)
     finally:
         engine.dispose()
     print(format_plan(plan, applied=args.apply))

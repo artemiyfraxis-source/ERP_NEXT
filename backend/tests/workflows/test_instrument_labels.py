@@ -245,7 +245,7 @@ def test_agent_aware_and_naive_time_match(production_api):
     client, _ = production_api
     _, sessions = setup(client)
     with sessions() as session:
-        assert instrument_labels.label_agent_in(session, datetime(2026, 9, 22, 6, tzinfo=UTC))["online"]
+        assert instrument_labels.label_agent_in(session, datetime(2026, 9, 22, 7, tzinfo=UTC))["online"]  # 09:00 цеха (UTC+2)
         assert instrument_labels.label_agent_in(session, NOW + timedelta(minutes=2))["online"]
         assert not instrument_labels.label_agent_in(session, NOW + timedelta(minutes=2, seconds=1))["online"]
         # 22.12.2026: the agent polled while a long request worked — its heartbeat is later than the request's `now`.

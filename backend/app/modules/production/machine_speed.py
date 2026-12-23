@@ -36,7 +36,7 @@ from statistics import median
 from typing import Iterable, Mapping, Protocol, Sequence
 from uuid import UUID
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ, as_utc
 
 from .norm_fact import FAST, MIN_FACTS, SLOW, quartiles
 
@@ -87,7 +87,7 @@ class SpeedRow(Protocol):
 
 def aware(value: datetime) -> datetime:
     """SQLite gives a stored moment back naive in shop time, PostgreSQL aware (machine_runs.aware)."""
-    return value.replace(tzinfo=MOSCOW) if value.tzinfo is None else value
+    return value.replace(tzinfo=SHOP_TZ) if value.tzinfo is None else value
 
 
 # --- БД.ОП cyclogram: a port of frontend/src/opFields.ts (cycleTimes / withCycleTimes / linearPiece) ---
@@ -291,7 +291,7 @@ def cap_seconds(norm: Decimal | None) -> float:
 
 def interval(a: SpeedRow, b: SpeedRow, cap: float) -> tuple[str | None, float, int]:
     """(kind, Δt s, pieces) of the interval a→b: kind «running», a stop reason, or None — not counted."""
-    seconds = (aware(b.recorded_at) - aware(a.recorded_at)).total_seconds()
+    seconds = (as_utc(aware(b.recorded_at)) - as_utc(aware(a.recorded_at))).total_seconds()  # по UTC, не по стене
     if a.boot != b.boot:
         return "offline", seconds, 0
     pieces = b.counter_total - a.counter_total
@@ -350,7 +350,7 @@ def segments(rows: Iterable[SpeedRow], norms: Mapping[tuple[UUID, str], Decimal 
             current.ended_at = moment
             if kind == "running":
                 if pieces > 0 and current.setup_open:
-                    elapsed = (aware(previous.recorded_at) - current.started_at).total_seconds()
+                    elapsed = (as_utc(aware(previous.recorded_at)) - as_utc(current.started_at)).total_seconds()
                     current.setup_seconds = max(elapsed - current.setup_stops, 0.0)
                     current.setup_open = False
                 current.running_seconds += seconds

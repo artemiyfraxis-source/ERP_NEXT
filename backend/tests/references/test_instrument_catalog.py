@@ -12,7 +12,7 @@ from app.database import build_references_uow_factory, build_production_uow_fact
 from app.main import app
 from app.modules.references.infrastructure import EquipmentMeasuringRow, SqlAlchemyTechOperationRepository
 from app.modules.references.domain import ReferenceValidationError, TechOperationTab
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow
 from app.shared import bulk_import
@@ -43,7 +43,7 @@ def catalog_api(database, monkeypatch):
     app.state.references_uow_factory = build_references_uow_factory(engine)
     app.state.production_uow_factory = build_production_uow_factory(engine)
     as_user({"erpref": "edit", "quality": "edit", "production": "view"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, 23, 12)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 11, 23, 12)
     yield TestClient(app)
     for key, value in old.items():
         if value is None:
@@ -51,7 +51,7 @@ def catalog_api(database, monkeypatch):
         else:
             setattr(app.state, key, value)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     engine.dispose()
 
 

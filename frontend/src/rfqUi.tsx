@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { shopToday } from "./serverTime";
 
 /** Small pieces the «Запросы КП» screens share: number formats and the dialog frame. Numbers come as strings. */
 
@@ -10,11 +11,8 @@ export const money = (value: string | number | null | undefined) => (value === n
 export const quantity = (value: string | number | null | undefined) =>
   value === null || value === undefined ? "—" : Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 6 });
 export const decimalInput = (value: string) => value.replace(/\s/g, "").replace(",", ".");
-export const localToday = () => {
-  const now = new Date();
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-};
+/** «Сегодня» цеха «2026-12-22» — день, который подставляется в поля дат. */
+export const localToday = () => shopToday();
 
 export function Dialog({ title, wide = false, className = "", onClose, children }: {
   title: string; wide?: boolean; className?: string; onClose: () => void; children: ReactNode;

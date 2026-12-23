@@ -62,7 +62,9 @@ const coarsePointer = () => { try { return !!window.matchMedia?.("(pointer: coar
  * операции ЭТК перенумеруются по порядку блоков (источник раньше потребителя, `onMove`), схема становится ручной;
  * «Отменить» (Ctrl+Z) возвращает последнюю правку. Схема не по правилам сервера не принимается — «Так нельзя: …».
  */
-export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange, error, notice, skipped, renderOp, derive = deriveRoute, defaultOpen = true, timeSource = "время из последней сборки ЭТК", onMove, orderChanged = false, onResetOrder, art = EMPTY_ART, blockView = false, preview }: {
+export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange, error, notice, skipped, renderOp, derive = deriveRoute, defaultOpen = true, timeSource = "время из последней сборки ЭТК", onMove, orderChanged = false, onResetOrder, art = EMPTY_ART, blockView = false, preview, endB = "В" }: {
+  /** Буква стороны В в именах ПФ по правилам карты («Б» — правила 7). */
+  endB?: string;
   /** Операции, которые попадут в сборку: номер, название, норма на партию (null — ЭТК ещё не собиралась). */
   ops: RouteOp[];
   /** Наименование изделия — второй строкой у «Готового кабеля». */
@@ -165,7 +167,7 @@ export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange
   const asBlocks = blockView || editing || value !== null;
   const gen = useMemo((): { cards: ViewCard[]; links: Array<{ id: string; from: string; to: string; qty: number | null }> } => (asBlocks
     ? blockCards(route, ops, (item) => blockTitle(item, ops, finalName, blockView), blockView ? routeLevels(route) : new Map<string, string>())
-    : genCards(route, ops)), [route, ops, asBlocks, blockView, finalName]);
+    : genCards(route, ops, endB)), [route, ops, asBlocks, blockView, finalName, endB]);
   const blockOf = new Map(route.blocks.flatMap((item) => item.ops.map((position) => [position, item.key] as const)));
   // Схема ПФ называет изделие в самой карточке — второй строкой его не повторяем.
   const subtitle = (card: ViewCard) => (!blockView && card.final && finalName.trim() ? finalName.trim() : "");

@@ -54,7 +54,7 @@ from app.modules.production.qc_items import (
 from app.modules.production.traceability import SerialUnit
 from app.modules.production.vswr import VswrVerdict
 from app.modules.techcards.td_sto import sto_section_defects
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 
 from .batch_passport import print_batch_when_complete
@@ -67,7 +67,7 @@ Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 ReadFactory = Annotated[Callable[[], Any], Depends(production_read_uow_factory)]
 Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 
 def _warehouse(request: Request) -> Callable[[], Any] | None:

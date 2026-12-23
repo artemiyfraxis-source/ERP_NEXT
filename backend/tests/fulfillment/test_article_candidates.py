@@ -16,7 +16,7 @@ from app.main import app
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.shared import article_match
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows import article_bindings_report
@@ -115,10 +115,10 @@ def api():
         actor=Actor(name="Кладовщик", department="Склад"), email="receiver@example.test", roles=frozenset({"receiver"}),
         permissions={"fulfillment": "edit", "handout": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), factory, sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     engine.dispose()
 

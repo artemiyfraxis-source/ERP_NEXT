@@ -17,7 +17,7 @@ from app.modules.production.baseline import (
     TOLERANCE, BaselineLine, PlanBaseline, TaskFact, deviation, first_start, take_baseline, task_window,
 )
 from app.modules.production.domain import ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 
 NOW = datetime(2026, 10, 13, 12, 0)
@@ -175,8 +175,8 @@ def test_overdelivery_is_not_negative_shortfall():
 
 
 def test_aware_and_naive_moments_compare():
-    from app.modules.production.baseline import MOSCOW
-    item = deviation(_line(), _fact(started=(START + timedelta(hours=2)).replace(tzinfo=MOSCOW)), NOW)
+    from app.shared.clock import SHOP_TZ
+    item = deviation(_line(), _fact(started=(START + timedelta(hours=2)).replace(tzinfo=SHOP_TZ)), NOW)
 
     assert item.start_delay == timedelta(hours=2)
 
@@ -247,7 +247,7 @@ def test_baseline_tables_keep_rows_and_refuse_bad_ones_and_updates(tmp_path, mon
 
 
 def _at(day: int, hour: int, minute: int = 0) -> None:
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, day, hour, minute)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, day, hour, minute)
 
 
 def _planned_task(client, operator_id, key="baseline-v1", quantity=10, index="КБ1"):
@@ -288,14 +288,14 @@ def test_api_fixes_a_baseline_and_shows_a_late_start_and_short_delivery(producti
     # План сдвигается после фиксации — снимок нет.
     planned_start = datetime.fromisoformat(row["planned_start"]).replace(tzinfo=None)
     start_at = planned_start + timedelta(hours=3)
-    app.dependency_overrides[moscow_now] = lambda: start_at
+    app.dependency_overrides[shop_now] = lambda: start_at
     _as(MASTER_ID, "Артемий", {"admin"}, {})
     behalf = {"on_behalf_of": str(operator_id)}
     started = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/work/start", params=behalf, json={})
     assert started.status_code == 200, started.text
     session_id = started.json()["session"]["id"]
     finish_at = start_at + timedelta(hours=1)
-    app.dependency_overrides[moscow_now] = lambda: finish_at
+    app.dependency_overrides[shop_now] = lambda: finish_at
     submitted = client.post(f"/api/production/work/{session_id}/submit", params=behalf, json={"good_quantity": "7"})
     assert submitted.status_code == 200, submitted.text
 
@@ -308,7 +308,7 @@ def test_api_fixes_a_baseline_and_shows_a_late_start_and_short_delivery(producti
 
     # Плановый конец прошёл, сдано 7 из 10 — недодано 3 и конец позже.
     later = datetime.fromisoformat(row["planned_finish"]).replace(tzinfo=None) + timedelta(days=1)
-    app.dependency_overrides[moscow_now] = lambda: later
+    app.dependency_overrides[shop_now] = lambda: later
     row = client.get("/api/production/plan/baseline").json()["rows"][0]
     assert row["short"] is True and row["shortfall"] == "3" and row["late_finish"] is True
 

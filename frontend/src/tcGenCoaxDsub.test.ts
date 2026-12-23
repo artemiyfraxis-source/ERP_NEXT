@@ -249,7 +249,9 @@ it("review 4: a form whose only difference under rules 3 is the operation names 
   const after = makeGen(d, { ...S, genRules: 3 }).buildConfig() as { ops: Array<Record<string, unknown>>; genRules?: number };
   expect(after.ops.map(({ label: _label, ...rest }) => rest)).toEqual(before.ops);
   expect(after.ops.every((op) => !!op.label)).toBe(true);
-  expect(makeGen(d, S).rulesDiff_()).toEqual([]);
+  // Правила 7: перевод меняет ещё буквы концов — окно называет их; названия в листе — сопутствующей строкой, как раньше.
+  expect(makeGen(d, S).rulesDiff_().map((r) => [r.what, r.before, r.after])).toEqual([
+    ["Буквы концов провода в подписях", "А и В", "А и Б"], ["Названия операций в листе ЭТК — по форме, не по карте", "", "3 операции"]]);
 });
 
 it("high-density D-Sub is recognised before ordinary D-Sub; DB-9/15/25/37/50 stay SDR_DB", async () => {

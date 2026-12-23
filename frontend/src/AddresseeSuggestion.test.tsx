@@ -12,7 +12,7 @@ const empty = {
 };
 const filled = { ...empty, version: 3, receiver: "Своя", shipping_point: "Тула", carrier: "СДЭК" };
 const past = (project: string, point: string, source = "project") => ({
-  source, project, customer: "ООО «МЕГАТРОН»", updated_at: "2026-11-03T09:00:00+03:00",
+  source, project, customer: "ООО «МЕГАТРОН»", updated_at: "2026-11-03T09:00:00+01:00",
   addressee: { ...empty, project, receiver: "Мегатрон", shipping_point: point, contact: "Иван", phone: "+7 903 111-22-33", carrier: "СДЭК", terms: "ДОСТАВКА ТК" },
 });
 

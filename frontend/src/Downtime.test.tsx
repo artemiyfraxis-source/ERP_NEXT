@@ -11,7 +11,7 @@ function json(body: unknown, status = 200) {
 function downtime(overrides: Partial<Downtime> = {}): Downtime {
   return {
     id: "d1", task_id: "t1", operation_id: "o1", operator_id: "u1", operator_name: "Элина", whole_task: false,
-    reason: "no_material", reason_name: "Нет материала", comment: "нет МГТФ", started_at: "2026-10-13T10:00:00+03:00",
+    reason: "no_material", reason_name: "Нет материала", comment: "нет МГТФ", started_at: "2026-10-13T10:00:00+02:00",
     started_by_name: "Элина", ended_at: null, ended_by_name: "", open: true, seconds: 1500,
     project: "П3-0007", task_number: "ПЗ-0001", item: "КБ1", stage: "Резка",
     ...overrides,
@@ -146,8 +146,8 @@ it("formats durations and week periods", () => {
   expect(downtimeDuration(0)).toBe("0 мин");
   expect(downtimeDuration(1500)).toBe("25 мин");
   expect(downtimeDuration(3900)).toBe("1 ч 05 мин");
-  expect(presetPeriod("week", new Date(2026, 9, 15))).toEqual({ from: "2026-10-12", to: "2026-10-15" });
-  expect(presetPeriod("today", new Date(2026, 9, 15))).toEqual({ from: "2026-10-15", to: "2026-10-15" });
+  expect(presetPeriod("week", new Date("2026-10-15T00:00:00+02:00"))).toEqual({ from: "2026-10-12", to: "2026-10-15" });
+  expect(presetPeriod("today", new Date("2026-10-15T00:00:00+02:00"))).toEqual({ from: "2026-10-15", to: "2026-10-15" });
 });
 
 it("shows a short note without buttons on the other cards of a stopped task", async () => {

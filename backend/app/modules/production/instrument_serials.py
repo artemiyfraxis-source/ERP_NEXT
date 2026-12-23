@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 import re
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 from .domain import ProductionValidationError
 from .rf_interfaces import RfDetails, propose_details

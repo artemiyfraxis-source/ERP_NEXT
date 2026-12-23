@@ -366,6 +366,9 @@ export type GenState = {
    *  открытый и не тронутый, собирается байт в байт как раньше («Пересобрать» без правок ревизию не выпускает, #1364).
    *  Новая форма и первая настоящая правка технолога ставят текущую версию. */
   genRules?: number;
+  /** Собранная карта писала концы «А/Б» (`build_config.endLetters`, правила 7): буквы остаются и тогда, когда метка правил в сборке
+   *  опущена до 3 (нет операции INS_TUT_long) — пересборка такой карты не возвращает «В». Нет поля — буквы по `genRules`. */
+  endLetters?: typeof END_LETTERS_AB_;
   /** «Взять марку из БД» (14.12.2026): артикул строки состава (`compMarkKey`; id строки позиционный — `kit-N` — и сдвигается
    *  вместе с составом) → марка БД.ПРОВ, которую технолог принял вместо написанного в
    *  составе наименования («ПВВС 4x0,35» → «ПВВС 4×0,35 PVC»). Состав в расчёте не меняется — меняется то, что уйдёт в карту. */
@@ -548,6 +551,51 @@ function withSerialTemplate_(D: GenData, S: GenState): GenState {
   return { ...S, coax: { ...S.coax, marks: S.coax.marks.map((mark) => (mark.serial ? { ...mark, text } : mark)) } };
 }
 
+/** Метки по КД хранят «Что маркируем» словами («Разъём В1 (XHP-2)»): у разъёма без обозначения это имя конца — оно идёт за
+ *  правилами карты («Разъём Б1» по правилам 7, прежние — «В1»), и карта, переведённая на новые правила, не печатает «В1»
+ *  рядом с «Б1». Имя, которое носит разъём по чертежу (обозначение «Б1» / «В1» у любого конца), — не запасное: такая метка
+ *  указывает на него и не переименовывается; занято новое имя — метка остаётся с прежним (markName_).
+ *  Надпись метки (`text`, печатается на трубке) меняется только явным переводом карты (`convert`) и возвратом: имя конца, что
+ *  подставила «По разъёмам», идёт следом; другая надпись и позиция состава (`kit` — трубка с готовой надписью) — как есть.
+ *  Перевод запоминает строку (`old`), и «Вернуть прежние» возвращает её до буквы — и ту, где «Б1» набрали до перевода руками;
+ *  у строки, добавленной уже после него, памяти нет — имя конца в ней возвращается к «В1», как его пишут прежние правила. */
+export function withEndNames_(S: GenState, ab = endLettersAB_(S), convert = false): GenState {
+  if (!S.markRows?.length) return S;
+  const real = new Set(S.endpoints.map((e) => (e.label || "").trim()).filter(Boolean));
+  const renames = S.endpoints.filter((e) => e.side === "B").flatMap((e, i) => ((e.label || "").trim() ? [] : [[`${ab ? "В" : "Б"}${i + 1}`, `${ab ? "Б" : "В"}${i + 1}`]]))
+    .filter(([from, to]) => !real.has(from) && !real.has(to));
+  let changed = false;
+  const markRows = S.markRows.map((row) => {
+    const hit = renames.find(([from]) => markTargetIs(row.target || "", from));
+    const target = hit ? row.target.replace(` ${hit[0]}`, ` ${hit[1]}`) : row.target;
+    const { old, ...own } = row;
+    if (!hit && !(ab ? convert : old)) return row;
+    changed = true;
+    // Возврат: к имени конца могли добавить «№ изделия» («Б1{№}») — меняется только имя, номер остаётся.
+    const bare = ab ? row.text : row.text.replace(/\{№(?::[1-6])?\}/g, "");
+    const text = hit && !row.kit && bare.trim() === hit[0] ? row.text.replace(hit[0], hit[1]) : row.text;
+    if (ab && convert) return { ...own, target, text, old: { target: row.target, text: row.text } };
+    return ab ? { ...row, target } : { ...own, target, text, ...old };
+  });
+  return changed ? { ...S, markRows } : S;
+}
+
+/** Перевод карты на последние правила («Перевести», настройки чужой карты): метки — withEndNames_. Карта уже с «А/Б» (метка
+ *  правил опущена до 3) переводится без смены надписей: «В1» на ней набрали руками. */
+export const convertRules_ = (S: GenState): GenState => withEndNames_({ ...S, genRules: GEN_RULES_ }, true, !endLettersAB_(S));
+
+/** «По разъёмам» второй раз: строка разъёма без обозначения, у которого метка с именем конца уже есть («В1» или «Б1» — карта
+ *  могла сменить правила, а надпись остаться), не дописывается — иначе на разъём напечатают две трубки. */
+export function newMarkRows_(current: MarkRow[], rows: MarkRow[], connectors: Array<{ key?: string; name: string }>): MarkRow[] {
+  return rows.filter((row) => {
+    const end = connectors.find((c) => markTargetIs(row.target, c.name)), key = end ? end.key ?? end.name : "";
+    const names = end ? [key, endNameOf_(key, true)] : [];
+    return !names.includes(row.text.trim()) || !current.some((have) => have.target.trim() === row.target.trim() && names.includes(have.text.trim()));
+  });
+}
+
+/** Имена полей припусков коаксиала (`name` в форме): поле находится по ним, подпись «Запас В/Б» меняется с правилами карты. */
+export const COAX_ALLOWANCE_KEY_ = { A: "coax-allowance-a", B: "coax-allowance-b" } as const;
 /** Cut length is always derived from the finished length, never from the previous cut. */
 export function coaxCutLength(coax: GenState["coax"]): number | null {
   if (coax.lengthBasis !== "finished") return parseDecimal_(coax.len) || null;
@@ -556,10 +604,11 @@ export function coaxCutLength(coax: GenState["coax"]): number | null {
   return values.reduce<number>((sum, v) => sum + v!, 0);
 }
 
-export function coaxLengthProblem(coax: GenState["coax"]): string {
+/** `endB` — буква стороны В по правилам карты («Б» — правила 7). */
+export function coaxLengthProblem(coax: GenState["coax"], endB = "В"): string {
   if (coax.lengthBasis !== "finished") return "";
   if (coaxCutLength(coax) !== null) return coaxLengthConfirmation(coax);
-  return "Для длины готового изделия задайте L и припуски L+ сторон А и В (БД.КОАКС или вручную).";
+  return `Для длины готового изделия задайте L и припуски L+ сторон А и ${endB} (БД.КОАКС или вручную).`;
 }
 
 export function coaxLengthConfirmation(coax: GenState["coax"]): string {
@@ -933,12 +982,12 @@ export const SHIELD_METHOD_OPTIONS_: Array<[ShieldMethod, string]> = [["", "не
 export const COAX_MARK_RE_ = /(?:^|[^\p{L}\d])(?:РК|RK)\s*-?\s*\d{2,3}\s*-\s*\d|(?:^|[^\p{L}\d])RG\s*-?\s*\d{1,3}(?!\d)|коакс/iu;
 /** Размеры разделки коаксиала для названия операции: «оболочка 20 мм, оплётка 10 мм, диэлектрик 3 мм»; у сторон разные —
  *  «оболочка А 20 мм, В 15 мм, …»; длины нет («—») — «?». */
-export function coaxLayersText_(jacket: { a: string; b: string }, braid: { a: string; b: string }, core: { a: string; b: string }): string {
+export function coaxLayersText_(jacket: { a: string; b: string }, braid: { a: string; b: string }, core: { a: string; b: string }, letterB = "В"): string {
   const mm = (v: string) => (!v || v === "—" ? "? мм" : `${v.replace(".", ",")} мм`);
   const part = (title: string, v: { a: string; b: string }) => {
     const both = [v.a, v.b].filter(Boolean);
     if (!both.length) return "";
-    return new Set(both).size === 1 ? `${title} ${mm(both[0])}` : `${title} А ${mm(v.a)}, В ${mm(v.b)}`;
+    return new Set(both).size === 1 ? `${title} ${mm(both[0])}` : `${title} А ${mm(v.a)}, ${letterB} ${mm(v.b)}`;
   };
   return [part("оболочка", jacket), part("оплётка", braid), part("диэлектрик", core)].filter(Boolean).join(", ");
 }
@@ -1053,12 +1102,12 @@ export function applyOpOrder(ops: OpSpec[], order: string[]): OpSpec[] {
 
 /** Размеры разделки кабеля в оболочке для названия операции: «оболочка 20 мм, жилы 3,5 мм»; у сторон разные —
  *  «оболочка 20 мм, жилы А 3,5 мм, В 5 мм»; длины нет («—») — «?». */
-export function jacketCoreText_(jacket: { a: string; b: string }, core: { a: string; b: string }): string {
+export function jacketCoreText_(jacket: { a: string; b: string }, core: { a: string; b: string }, letterB = "В"): string {
   const mm = (v: string) => (!v || v === "—" ? "? мм" : `${v.replace(".", ",")} мм`);
   const part = (title: string, v: { a: string; b: string }) => {
     const both = [v.a, v.b].filter(Boolean);
     if (!both.length) return "";
-    return new Set(both).size === 1 ? `${title} ${mm(both[0])}` : `${title} А ${mm(v.a)}, В ${mm(v.b)}`;
+    return new Set(both).size === 1 ? `${title} ${mm(both[0])}` : `${title} А ${mm(v.a)}, ${letterB} ${mm(v.b)}`;
   };
   return [part("оболочка", jacket), part("жилы", core)].filter(Boolean).join(", ");
 }
@@ -1130,7 +1179,13 @@ const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
  *  ТУТ на чашки по Ø провода, состав вне операций целиком, ствол и бандаж, ветви на стороне В, 2РМ и детали корпуса.
  *  3 — 17.12, G3 (tcGenGroups): одинаковые концы одного ПФ — операцией «× N», компаунд — заливкой. Сборка без версии
  *  (`GenState.genRules`) идёт по прежним правилам; по версии 2 — без «× N» и заливки (карты версии 2 уже собирались). */
-export const GEN_RULES_ = 6;
+export const GEN_RULES_ = 7;
+/** Правила 7 (22.12): концы провода в подписях операций, категориях, именах ПФ и заголовках формы — «А» / «Б» (было «А» / «В»,
+ *  у коаксиала — латинская «(B)»); сборка несёт `endLetters: "АБ"`, по нему лист ЭТК и сервер пишут те же буквы. Ключи концов
+ *  «А1» / «В1» (endKey_, связи ЭТК), `side` "A"/"B" и поля lenA/lenB не меняются. Карты версии 6 и ниже собираются, как собирались. */
+export const GEN_RULES_LETTERS_ = 7;
+/** Значение `build_config.endLetters` карты по правилам 7: концы «А» и «Б». */
+export const END_LETTERS_AB_ = "АБ" as const;
 /** Правила 6 (21.12, OPS-PICK, ревизия справочника операций 17.12): операция выбирается по справочнику — шаг терминала
  *  числом (две строки монтажа терминалов: до 1,2 мм и от 1,25 мм), слитые строки (MR10 / MR30, GX12 / GX16, оплётка) — по
  *  оставшемуся коду, лента вручную — INS_tape, провода, зачищенные до обжима, — PRS_TERMINAL_press, разъём без своей карты
@@ -1206,12 +1261,13 @@ export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
   return [...groups.values()].map((list) => (list.length === 1 ? list[0]
     : { what: base(list[0].what), before: list[0].before, after: list[0].after, path: list[0].path, paths: list.map((r) => r.path).filter(Boolean) }));
 }
+/** Названия полей сборки в окне перевода; «{B}» — буква стороны В по правилам карты (configDiff_). */
 const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
   tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
   art: "артикул", len: "длина, мм", count: "шт", cupTube: "ТУТ на чашки",
   // G4: коаксиал — кабель в оболочке с оплёткой; оплётки на контакты.
-  strip: "разделка", lenA: "оболочка / зачистка А, мм", lenB: "оболочка / зачистка В, мм", coreA: "жилы / диэлектрик А, мм", coreB: "жилы / диэлектрик В, мм",
-  braidA: "оплётка А, мм", braidB: "оплётка В, мм", a: "сторона А", b: "сторона В", shieldNote: "экран", shieldBundle: "оплётки на контакты",
+  strip: "разделка", lenA: "оболочка / зачистка А, мм", lenB: "оболочка / зачистка {B}, мм", coreA: "жилы / диэлектрик А, мм", coreB: "жилы / диэлектрик {B}, мм",
+  braidA: "оплётка А, мм", braidB: "оплётка {B}, мм", a: "сторона А", b: "сторона {B}", shieldNote: "экран", shieldBundle: "оплётки на контакты",
   contacts: "контакты", method: "способ", machine: "станок", cardWant: "карта по правилу", wireIdxs: "провода",
   // G3: операция «× N» и заливка компаундом.
   epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
@@ -1237,7 +1293,9 @@ const rulesText_ = (v: unknown) => {
   return (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
 };
 /** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
-export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map()): RulesChange[] {
+/** `endB` — буква стороны В в названиях полей окна («Б» — карта после перевода на правила 7). */
+export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map(), endB = "В"): RulesChange[] {
+  const fieldRu = (key: string) => (RULES_FIELD_RU_[key] || key).replace("{B}", endB);
   const out: RulesChange[] = [];
   type Ctx = { op?: string; pf?: Map<string, string>; edge?: string };
   const blocks = (cfg: unknown) => new Map(((((cfg as { route?: { blocks?: Array<{ key: string; name?: string }> } })?.route?.blocks) || []).map((x) => [x.key, x.name || x.key])));
@@ -1300,8 +1358,8 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
       return;
     }
     const last = path[path.length - 1] || "";
-    const field = RULES_FIELD_RU_[last] || last;
-    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map((p) => RULES_FIELD_RU_[p] || p).join(" · ");
+    const field = fieldRu(last);
+    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map(fieldRu).join(" · ");
     const what = path[0] === "ops" ? (last === "label" ? "Название операции" : `Операция «${ctx.op}»: ${inner || field}`)
       : path[0] === "route" && path[1] === "blocks" ? (last === "name" ? "Название ПФ" : `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: ${field}`)
         : path[0] === "route" && path[1] === "edges" ? (ctx.edge ? `Стрелка ПФ ${ctx.edge}: ${field}` : `Стрелки ПФ: ${field}`)
@@ -1422,7 +1480,17 @@ function endpointOpKey_(side: Side, ordinal: number, kind: "prs" | "ins" | "sold
   if (kind === "ins") return "insTerm" + base;
   return "prsTerm" + base;
 }
+/** Буква стороны в КЛЮЧЕ конца («А1», «В1» — endKey_, связи ЭТК etk_links, etkEndpoint): не меняется — по ней находятся
+ *  сохранённые связи. Подписи по прежним правилам (6 и ниже) пишут ту же букву; по правилам 7 — endLetterRu_. */
 export const sideRu_ = (s: string) => (s === "B" ? "В" : "А");
+/** Буква конца, которую читает человек (подписи, категории, имена ПФ, заголовки формы): `ab` — «А» / «Б» (правила 7), иначе
+ *  прежние «А» / «В». */
+export const endLetterRu_ = (s: string, ab: boolean) => (s === "B" ? (ab ? "Б" : "В") : "А");
+/** ИМЯ конца для людей из КЛЮЧА («А1», «В1» — хранится в связях, распиновке, ПФ и не меняется): по правилам 7 — «А1» / «Б1»,
+ *  по прежним — сам ключ. Обозначение по чертежу (X1, XS2), когда оно есть, подставляет вызывающий. */
+export const endNameOf_ = (key: string, ab: boolean) => (ab && key.startsWith("В") ? `Б${key.slice(1)}` : key);
+/** Карта пишет концы «А/Б»: выбраны правила 7 и выше (`genRules`, не опущенные rules_) или собранная карта уже писала их. */
+export const endLettersAB_ = (S: Pick<GenState, "genRules" | "endLetters">) => (S.genRules || 0) >= GEN_RULES_LETTERS_ || S.endLetters === END_LETTERS_AB_;
 
 /** Контакты провода у разъёма по жилам (владелец 12.10: жилы одного кабеля — на разные разъёмы стороны): k-я позиция —
  *  k-я жила (кабелей × жил), null — эта жила сюда не идёт. Запись — как раньше, «1, 2, 3» или «1-6» с первой жилы
@@ -1540,8 +1608,21 @@ export const isReferenceMark = (D: GenData, name: unknown): boolean => {
   return !!key && (D.cableRecords || []).some((rec) => markKey(rec.mark) === key);
 };
 
-export function makeGen(D: GenData, S: GenState) {
+/** Что напечатают на проводах — по операциям сборки: трубка и лента маркиратора — `markTexts`, лазер — надписи партий резки, где он
+ *  есть (обжим при резке, хвосты и кабели в оболочке он не метит), по одной на печать. */
+const wirePrints_ = (ops: OpSpec[]): string[] => ops.flatMap((op) => {
+  if (op.wireMarks && op.markTexts) return op.markTexts;
+  const laser = op.laserMark;
+  if (!laser || (op.type !== "cutWire" && op.type !== "cutWireStrip")) return [];
+  return (op.cutUnits || []).flatMap(() => (laser.mode === "full" ? [laser.middle] : [laser.front, laser.back])).filter(Boolean);
+});
+
+/** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): только для окна перевода (rulesDiff_), чтобы отделить смену
+ *  букв от остальных отличий. */
+export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } = {}) {
   S = withSerialTemplate_(D, S);
+  // Только карты с буквами «А/Б»: у прежних правил «Что маркируем» — как набрано, байт в байт.
+  if (endLettersAB_(S)) S = withEndNames_(S, !opts.oldLetters);
   const marks = S.compMarks || {};
   const taken = (c: Comp) => (c.art ? marks[compMarkKey(c.art)] : undefined);
   if (Object.keys(marks).length && D.components?.some(taken)) D = { ...D, components: D.components.map((c) => (taken(c) ? { ...c, name: taken(c)! } : c)) };
@@ -1674,6 +1755,13 @@ export function makeGen(D: GenData, S: GenState) {
     return allIdx.filter((i) => set.has(i));
   }
   const endKey_ = (ep: Endpoint) => sideRu_(ep.side) + endpointOrdinal_(ep);
+  /** Правила 7: буква конца в подписях — «А» / «Б» (выбранные правила, не опущенные: метка 3 без INS_TUT_long буквы не меняет). */
+  const lettersAB_ = () => !opts.oldLetters && endLettersAB_(S);
+  const endRu_ = (s: string) => endLetterRu_(s, lettersAB_());
+  /** Имя конца для людей без обозначения по чертежу: «А1» / «Б1» по правилам 7 (ключ endKey_ — всегда «А1» / «В1»). */
+  const endName_ = (ep: Endpoint) => endRu_(ep.side) + endpointOrdinal_(ep);
+  /** «А и В» / «А и Б» — обе стороны словами подписи. */
+  const bothRu_ = () => `А и ${endRu_("B")}`;
   /** Правила генератора с 17.12 (версия 2 и выше) или прежние — снимок выданной карты без правок. */
   /** Правила, по которым форма собирается на деле. Правила 6 без операции INS_TUT_long (карта и строка БД.ОП) в справочнике
    *  недоступны: сборка целиком идёт по правилам 3 — с той же меткой 3, что пишет buildConfig (операции и метка не
@@ -1746,19 +1834,19 @@ export function makeGen(D: GenData, S: GenState) {
     const by = new Map<string, Endpoint[]>();
     S.endpoints.forEach((e) => { const d = connDesignation_(e.label); const key = `${d.toLowerCase()}${sheetRules_() ? `|${e.side}` : ""}`; if (d) by.set(key, [...(by.get(key) || []), e]); });
     return [...by.values()].filter((list) => list.length > 1).map((list) =>
-      `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endKey_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
+      `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endName_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
   }
   /** Разъём в названиях операций (b3, 17.12): обозначение по чертежу («X8», «XS1»), если задано, иначе ключ формы «А1».
    *  Подпись-название («GIMBAL», надпись метки «I3») — не обозначение: названия остаются с ключом, как до 17.12. */
   const epName_ = (ep: Endpoint) => {
     const own = newRules_() ? designationOf_(ep) : "";
-    if (!own) return endKey_(ep);
+    if (!own) return endName_(ep);
     // Правила 5: то же обозначение на другой стороне — в названии одиночной операции со стороной («X1 (сторона А)»).
     const onOther = sheetRules_() && S.endpoints.some((e) => e.side !== ep.side && connDesignation_(e.label).toLowerCase() === own.toLowerCase());
-    return onOther ? `${own} (сторона ${sideRu_(ep.side)})` : own;
+    return onOther ? `${own} (сторона ${endRu_(ep.side)})` : own;
   };
   /** Обозначение разъёма в списках «X1…X10» (без стороны: её называет операция). */
-  const epBare_ = (ep: Endpoint) => (newRules_() && designationOf_(ep)) || endKey_(ep);
+  const epBare_ = (ep: Endpoint) => (newRules_() && designationOf_(ep)) || endName_(ep);
   /** Подпись разъёма в таблице соединений: «Сложная сборка» — как задана; «Межплатная» — только обозначение по чертежу
    *  (поле появилось 17.12; подпись, оставшаяся от другой вкладки, соединения не меняет). */
   const connLabel_ = (ep: Endpoint) => (isComplex_() ? (ep.label || "").trim() : newRules_() ? designationOf_(ep) : "");
@@ -1819,7 +1907,7 @@ export function makeGen(D: GenData, S: GenState) {
       // Жилы кабеля разведены по нескольким разъёмам стороны (А1 — жилы 1–6, А2 — 7–12 … ↔ В1…В4): первый разъём держит
       // не все жилы, и сравнивать с ним нечего. Предупреждение — только когда у какой-то жилы действительно нет пары (b10, 17.12).
       if (lonely > 0 && (paired !== count(from) || paired < Math.max(...ends.map(count)))) {
-        warnings.push(`${wire || "Провод"}: на ${endKey_(from.ep)} ${count(from)} конт., на ${rest.map((x) => endKey_(x.ep)).join(" + ")} ${onRest} — ` +
+        warnings.push(`${wire || "Провод"}: на ${endName_(from.ep)} ${count(from)} конт., на ${rest.map((x) => endName_(x.ep)).join(" + ")} ${onRest} — ` +
           `соединения по порядку только для ${paired}.`);
       }
     });
@@ -2537,7 +2625,7 @@ export function makeGen(D: GenData, S: GenState) {
         const ep = unitEndpoint_(w, e.unit, other);
         if (ep) {
           const pin = corePinsOf_(ep, e.idx)[e.unit];
-          return { art, from: `${(ep.label || "").trim() || endKey_(ep)}${pin != null ? ` конт. ${pin}` : ""}`, end: e };
+          return { art, from: `${(ep.label || "").trim() || endName_(ep)}${pin != null ? ` конт. ${pin}` : ""}`, end: e };
         }
         const next = all.find((x) => x !== sp && x.ends.some((y) => y.idx === e.idx && y.unit === e.unit && y.side === other));
         if (next) return { art, from: `к ${spliceName(S, next)}`, end: e };
@@ -2725,7 +2813,7 @@ export function makeGen(D: GenData, S: GenState) {
     const eps = endpointsOnSide_(side);
     if (!eps.some((e) => e.method === "crimp") || !crimpCutBlock_(side)) return "";
     const tail = " — обжим вручную";
-    const head = `сторона ${sideRu_(side)}: `;
+    const head = `сторона ${endRu_(side)}: `;
     const wiresOf = (list: Endpoint[]) => {
       const routed = new Set(list.flatMap(routedWireIdxs_));
       return activeWires_().filter((w) => routed.has(w.idx)).reduce((n, w) => n + (Number(w.qty) || 1), 0);
@@ -2757,14 +2845,15 @@ export function makeGen(D: GenData, S: GenState) {
     if (!cuts.length) return [];
     const ends = (o: OpSpec) => activeWires_().filter((w) => (o.wireIdxs || []).includes(w.idx))
       .reduce((n, w) => n + (o.wireUnits?.[w.idx] ?? unitCount_(w)), 0);
-    const where = (o: OpSpec) => (o.crimpEpIdB ? "А и В" : sideRu_(o.side || "A"));
+    // Группы — по ключу стороны ("A", "B", "AB"), буква — только в тексте (правила 7: «Б»).
+    const where = (o: OpSpec) => (o.crimpEpIdB ? "AB" : o.side === "B" ? "B" : "A");
     const groups: string[] = [];
-    ["А", "В", "А и В"].forEach((key) => {
+    ["A", "B", "AB"].forEach((key) => {
       const list = cuts.filter((o) => where(o) === key).map((o) => `${o.crimpTerms || "?"}: ${ends(o)} пр.`);
-      if (list.length) groups.push(`${key} — ${list.join(", ")}`);
+      if (list.length) groups.push(`${key === "AB" ? bothRu_() : endRu_(key)} — ${list.join(", ")}`);
     });
     const manual = crimpCutActiveSides_().flatMap((side) => endpointsOnSide_(side).filter((e) => crimpCutEpBlock_(e) === "applicator")
-      .map((e) => { const t = getCompById(e.termId); return `${t ? t.art || t.name : "?"} (${sideRu_(side)})`; }));
+      .map((e) => { const t = getCompById(e.termId); return `${t ? t.art || t.name : "?"} (${endRu_(side)})`; }));
     const joined = isComplex_() && ((S.splices || []).length || (S.tails || []).length);
     return [...groups, ...(manual.length ? [`вручную, нет аппликатора автомата: ${[...new Set(manual)].join(", ")}`] : []),
       ...(joined ? ["концы в сростках и хвостах не обжимаются"] : [])];
@@ -2899,17 +2988,17 @@ export function makeGen(D: GenData, S: GenState) {
       && (!byWire || routedWireIdxs_(e).indexOf(wIdx as number) >= 0)) || null;
     const saA = parseLengthVal_(solderEp("A")?.solderAllow || "");
     const saB = parseLengthVal_(solderEp("B")?.solderAllow || "");
-    const solderParts = [saA ? `пайка ст.А: +${saA}` : null, saB ? `пайка ст.В: +${saB}` : null];
+    const solderParts = [saA ? `пайка ст.А: +${saA}` : null, saB ? `пайка ст.${endRu_("B")}: +${saB}` : null];
     if (mode === "inner") {
       const lpA = terA ? parseLengthVal_(terA.lPlus) : 0;
       const lpB = terB ? parseLengthVal_(terB.lPlus) : 0;
       return { total: lpA + lpB + saA + saB, noData: hasTermSelected && !terA && !terB,
-        parts: [lpA ? `L+ ст.А: ${lpA}` : null, lpB ? `L+ ст.В: ${lpB}` : null, ...solderParts].filter(Boolean) as string[] };
+        parts: [lpA ? `L+ ст.А: ${lpA}` : null, lpB ? `L+ ст.${endRu_("B")}: ${lpB}` : null, ...solderParts].filter(Boolean) as string[] };
     }
     const lmA = terA ? parseLengthVal_(terA.lMinus) : 0;
     const lmB = terB ? parseLengthVal_(terB.lMinus) : 0;
     return { total: -(lmA + lmB) + saA + saB, noData: hasTermSelected && !terA && !terB,
-      parts: [lmA ? `L− ст.А: ${lmA}` : null, lmB ? `L− ст.В: ${lmB}` : null, ...solderParts].filter(Boolean) as string[] };
+      parts: [lmA ? `L− ст.А: ${lmA}` : null, lmB ? `L− ст.${endRu_("B")}: ${lmB}` : null, ...solderParts].filter(Boolean) as string[] };
   }
   /** updateCutLength_: длина реза при общей длине + подпись формулы. */
   function cutLengthInfo() {
@@ -3048,7 +3137,7 @@ export function makeGen(D: GenData, S: GenState) {
           const r = t ? terRange_(findTerRecord_(t.art)) : null;
           if (!t || !r) return;
           const fit = wireFitsTerminal_(g, r);
-          if (!fit.ok) warns.push("• «" + (c.name || c.art) + "» (" + fit.basis + ") вне диапазона терминала " + side + " «" + (t.name || t.art) + "» (" + fit.range + ")");
+          if (!fit.ok) warns.push("• «" + (c.name || c.art) + "» (" + fit.basis + ") вне диапазона терминала " + (lettersAB_() ? endRu_(side) : side) + " «" + (t.name || t.art) + "» (" + fit.range + ")");
         });
       });
     });
@@ -3145,7 +3234,7 @@ export function makeGen(D: GenData, S: GenState) {
   function complexWarning() {
     const nA = endpointsOnSide_("A").length, nB = endpointsOnSide_("B").length;
     if (isComplex_() || !(nA > 1 || nB > 1 || isComplexKit_())) return "";
-    return `⚠ Состав сложнее межплатной 1+1 (разъёмов на сторону: А — ${nA}, В — ${nB}). `
+    return `⚠ Состав сложнее межплатной 1+1 (разъёмов на сторону: А — ${nA}, ${endRu_("B")} — ${nB}). `
       + "Разводку жил, сростки, заделку концов, наконечники и герметизацию ведёт вкладка «Сложная сборка».";
   }
 
@@ -3292,7 +3381,7 @@ export function makeGen(D: GenData, S: GenState) {
     const marks = coaxFakraMarks_();
     if (machineSides.length) {
       ops.push({ type: "coaxCut", opKey: flow ? "coaxFakraCutStrip" : "coaxCutStrip", units: cables,
-        label: `Резка с разделкой (${machineSides.map((sd) => sd === "A" ? "А" : "В").join(" и ")})`,
+        label: `Резка с разделкой (${machineSides.map(endRu_).join(" и ")})`,
         tmplHint: "CUT_COAX+2strip", machine: COAX_MACHINES[coaxMachine_()].model, stripSides: machineSides });
     } else ops.push({ type: "coaxCut", opKey: "coaxCut", label: `Резка кабеля${x(cables)}`, units: cables,
       tmplHint: hasOperation_(COAX_CUT_CODE_) ? COAX_CUT_CODE_ : "CUT_WIRE_auto", tmplWant: COAX_CUT_CODE_ });
@@ -3315,7 +3404,7 @@ export function makeGen(D: GenData, S: GenState) {
       bulkhead: "Надеть ТТК, гильзу и шайбу", hfm: "Подготовить опорные гильзы" };
     const ttk = coaxBomTtk_();
     const ttkEnds = ends.filter(([, e]) => e.kind === "bulkhead").length;
-    const side = (s: Side) => (s === "B" ? "В" : "А");
+    const side = endRu_;
     ends.forEach(([sideKey, end]) => {
       const n = end.kind === "hfm" ? cables : 1;
       const cards = FAKRA_CARDS_[end.kind!];
@@ -3415,35 +3504,37 @@ export function makeGen(D: GenData, S: GenState) {
     // Резка и разделка — до всего остального (владелец 14.10): либо резка с разделкой на роторном станке одной
     // операцией, либо резка, разделка А, разделка В; резка ТУТ — после них.
     const stripB = sideB || S.coax.stripB;
+    // Сторона В в подписях коаксиала — латинская «B» (так собирались выданные карты); правила 7 — «Б».
+    const sdName = (sd: Side) => (sd === "B" ? (lettersAB_() ? "Б" : "B") : "А");
     if (S.coax.stripMode !== "separate") {
       const machine = COAX_MACHINES[coaxMachine_()];
       ops.push({ type: "coaxCut", opKey: "coaxCutStrip", cat: "Резка с разделкой",
-        label: sideB ? "Резка с разделкой (А и В)" : stripB ? "Резка с разделкой (А) и зачисткой (В)" : "Резка с разделкой (А)",
+        label: sideB ? `Резка с разделкой (${bothRu_()})` : stripB ? `Резка с разделкой (А) и зачисткой (${endRu_("B")})` : "Резка с разделкой (А)",
         tmplHint: stripB ? "CUT_COAX+2strip" : "CUT_COAX+1strip", machine: machine.model, stripSides: stripB ? ["A", "B"] : ["A"] });
     } else {
       // Своя карта резки коаксиала (CUT_COAX_auto); пока её или строки БД.ОП нет — прежняя карта провода с пометкой.
       ops.push({ type: "coaxCut", opKey: "coaxCut", label: "Резка кабеля",
         tmplHint: hasOperation_(COAX_CUT_CODE_) ? COAX_CUT_CODE_ : "CUT_WIRE_auto", tmplWant: COAX_CUT_CODE_ });
       ops.push({ type: "coaxStrip", side: "A", opKey: "coaxStripA", label: "Разделка коаксиала (А)", tmplHint: "STRIP_COAX_auto" });
-      if (sideB) ops.push({ type: "coaxStrip", side: "B", opKey: "coaxStripB", label: "Разделка коаксиала (B)", tmplHint: "STRIP_COAX_auto" });
-      else if (S.coax.stripB) ops.push({ type: "coaxStrip", side: "B", opKey: "coaxStripB", label: "Зачистка стороны B (голый конец)", tmplHint: "STRIP_COAX_auto" });
+      if (sideB) ops.push({ type: "coaxStrip", side: "B", opKey: "coaxStripB", label: `Разделка коаксиала (${sdName("B")})`, tmplHint: "STRIP_COAX_auto" });
+      else if (S.coax.stripB) ops.push({ type: "coaxStrip", side: "B", opKey: "coaxStripB", label: `Зачистка стороны ${sdName("B")} (голый конец)`, tmplHint: "STRIP_COAX_auto" });
     }
     if (printed) ops.push(coaxLabelPrint_());
     if (tutOn) ops.push({ type: "coaxCutTut", opKey: printed ? "coaxProtectCut" : "coaxCutTut", label: `Резка ${printed ? "прозрачной " : ""}ТУТ${x(marks)}`, units: marks, tmplHint: "CUT_TUT_short", ...(printed ? { protective: true } : {}) });
     if (endTut) ops.push({ type: "coaxCutTut", opKey: "coaxCutTut", label: `Резка ТУТ${x(ends)}`, units: ends, tmplHint: "CUT_TUT_short", endTut: true });
-    const pinOp = (sd: Side, pin: string): OpSpec => ({ type: "coaxPin", side: sd, opKey: "coaxPin" + sd, label: `Пайка центрального контакта (${sd === "B" ? "B" : "А"})`, tmplHint: pinHint(pin) });
+    const pinOp = (sd: Side, pin: string): OpSpec => ({ type: "coaxPin", side: sd, opKey: "coaxPin" + sd, label: `Пайка центрального контакта (${sdName(sd)})`, tmplHint: pinHint(pin) });
     // Обжимной центральный контакт (владелец 19.10) — опрессовка на жилу своей операцией, не пайка. Только своя карта
     // PRS_PIN_coax (свод 708К. 4/5): карта обжима экрана PRS_SLEEVE_coax давала пину инструкцию и матрицу HEX гильзы.
     // Нет карты — сборка остановлена (fakraTemplateProblem_), а не подмена.
     const crimpOp = (sd: Side): OpSpec => ({ type: "coaxPinCrimp", side: sd, opKey: "coaxPinCrimp" + sd,
-      label: `Опрессовка центрального контакта (${sd === "B" ? "B" : "А"})`,
+      label: `Опрессовка центрального контакта (${sdName(sd)})`,
       tmplHint: COAX_PIN_CRIMP_CODE_, tmplWant: COAX_PIN_CRIMP_CODE_ });
     // Цанговый центральный контакт (владелец 16.10, «не требует пайки») — пайки пина нет, жилу зажимает корпус.
     const pushPin = (sd: Side, pin: string) => {
       if (pin === COAX_PIN_CRIMP) ops.push(crimpOp(sd));
       else if (pin !== COAX_PIN_COLLET) ops.push(pinOp(sd, pin));
     };
-    const housingLabel = (sd: Side, pin: string) => `Монтаж корпуса (${sd === "B" ? "B" : "А"})${pin === COAX_PIN_COLLET ? " — цанговый контакт, без пайки" : ""}`;
+    const housingLabel = (sd: Side, pin: string) => `Монтаж корпуса (${sdName(sd)})${pin === COAX_PIN_COLLET ? " — цанговый контакт, без пайки" : ""}`;
     const insTutOp = (): OpSpec | null => (tutOn ? { type: "coaxInsTut", opKey: printed ? "coaxProtectIns" : "coaxInsTut",
       label: tube ? `Надвинуть прозрачную ТУТ на маркировочную трубку${x(marks)}` : `Монтаж ${printed && S.coax.serialMark ? "прозрачной " : ""}ТУТ${x(marks)}`,
       units: marks, tmplHint: "INS_TUT", ...(printed ? { protective: true } : {}) } : null);
@@ -3454,7 +3545,6 @@ export function makeGen(D: GenData, S: GenState) {
     const nCrimp = (["A", ...(sideB ? ["B"] : [])] as Side[]).filter((sd) => !clampSides.includes(sd) && !solderSides.includes(sd)).length;
     const nClamp = clampSides.length;
     // «Надеть» (владелец 19.10): на обжимной стороне — втулка экрана, на прижимной — гайка, шайба и уплотнитель; одной операцией на обе стороны.
-    const sdName = (sd: Side) => (sd === "B" ? "B" : "А");
     const crimpSides = (["A", ...(sideB ? ["B"] : [])] as Side[]).filter((sd) => !clampSides.includes(sd) && !solderSides.includes(sd));
     const putOnLabel = !nClamp ? `Монтаж втулки экрана${x(nCrimp)}`
       : !nCrimp ? `Надеть гайку, шайбу, уплотнитель и зажимное кольцо${x(nClamp)}`
@@ -3511,7 +3601,7 @@ export function makeGen(D: GenData, S: GenState) {
     return cables > 1 ? ops.map((op) => {
       if (!cableWork.has(op.type)) return op;
       const units = (op.units || 1) * cables;
-      return { ...op, units, ...(op.label ? { label: op.label.replace(/×\d+(?=\s*(?:\([АВAB]\))?$)/, `×${units}`) } : {}) };
+      return { ...op, units, ...(op.label ? { label: op.label.replace(/×\d+(?=\s*(?:\([АВБAB]\))?$)/, `×${units}`) } : {}) };
     }) : ops;
   }
 
@@ -3593,11 +3683,11 @@ export function makeGen(D: GenData, S: GenState) {
       if (at.kind !== "lug") continue;
       const key = `end.${wireEndKey(end)}`, mat = topologyMaterial_(at.material);
       const strip: OpSpec = { type: "stripCable", opKey: `${key}.strip`, tmplHint: "STRIP_WIRE", cat: "Разделка",
-        label: `Зачистка под наконечник ${mat.art} — конец ${sideRu_(end.side)}, ${at.strip} мм`, physicalEnds: [end],
+        label: `Зачистка под наконечник ${mat.art} — конец ${endRu_(end.side)}, ${at.strip} мм`, physicalEnds: [end],
         wireIdxs: [end.idx], wireUnits: { [end.idx]: 1 },
         tutCount: 1, strip: { a: end.side === "A", b: end.side === "B", lenA: end.side === "A" ? at.strip : "", lenB: end.side === "B" ? at.strip : "" }, dependsOn: cuts(end) };
       lugOps.push(strip, { type: "prsTerm", opKey: `${key}.crimp`, tmplHint: lugCardCode_(at.crimp) || undefined, cat: "Опрессовка наконечников",
-        label: `Опрессовка наконечника ${mat.art} — конец ${sideRu_(end.side)}`, side: end.side, physicalEnds: [end], endMaterial: mat,
+        label: `Опрессовка наконечника ${mat.art} — конец ${endRu_(end.side)}`, side: end.side, physicalEnds: [end], endMaterial: mat,
         termArt: mat.art, lugEnds: [{ idx: end.idx, units: 1 }], dependsOn: [strip.opKey] });
     }
     ops.push(...lugOps.map((o) => ({ ...o, dependsOn: o.dependsOn || [] })));
@@ -3621,15 +3711,15 @@ export function makeGen(D: GenData, S: GenState) {
       const common = { side, physicalEnds: connected, wireIdxs: [w.idx], dependsOn: cutKeys };
       if (!stripped) prep.push({ ...common, type: "stripCable", opKey: `${key}.jacket`, cat: "Разделка",
         tmplHint: stripCableTmpl_(getCompById(w.compId), wireScreened_(w)), tutCount: Math.max(1, Math.round(w.qty)),
-        label: `Разделка оболочки кабеля ${w.idx + 1}, конец ${sideRu_(side)} — ${jacket} мм`,
+        label: `Разделка оболочки кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${jacket} мм`,
         strip: { a: side === "A", b: side === "B", lenA: side === "A" ? jacket : "", lenB: side === "B" ? jacket : "" } });
       if (wireScreened_(w)) prep.push({ ...common, type: "stripCable", opKey: `${key}.shield`, cat: "Разделка",
         tmplHint: hasTemplateCode_(SHIELD_CODE_) ? SHIELD_CODE_ : "STRIP_CABLE_sheld", tutCount: shieldCount_(w),
-        label: `Подготовка экрана кабеля ${w.idx + 1}, конец ${sideRu_(side)}`, dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
+        label: `Подготовка экрана кабеля ${w.idx + 1}, конец ${endRu_(side)}`, dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
       const unused = cableEnds_(side).find((c) => c.w.idx === w.idx)?.unused || [];
       if (unused.length) prep.push({ ...common, type: "endCap", opKey: `${key}.idle`, cat: "Подготовка", tmplHint: "INS_END_CAP", tutCount: unused.length,
         physicalEnds: unused.map((unit) => ({ idx: w.idx, unit, side })),
-        label: `Обрезка и изоляция незадействованных жил кабеля ${w.idx + 1}, конец ${sideRu_(side)} — ${unused.length} шт`,
+        label: `Обрезка и изоляция незадействованных жил кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${unused.length} шт`,
         dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
       for (const ep of eps) {
         if (isRjEndpoint_(ep) || (ep.method === "crimp" && ep.otp)) continue;
@@ -3638,7 +3728,7 @@ export function makeGen(D: GenData, S: GenState) {
         const len = ep.method === "solder" ? ep.solderStrip.trim() || DEFAULT_LEN_MM_ : epStripLen_(ep);
         prep.push({ ...common, type: "stripCable", opKey: `${key}.cores.${ep.id}`, cat: "Разделка", tmplHint: "STRIP_WIRE",
           physicalEnds: own, tutCount: own.length, wireUnits: { [w.idx]: own.length },
-          label: `Зачистка жил кабеля ${w.idx + 1}, конец ${sideRu_(side)} — ${len} мм`,
+          label: `Зачистка жил кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${len} мм`,
           strip: { a: side === "A", b: side === "B", lenA: side === "A" ? len : "", lenB: side === "B" ? len : "" },
           dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
       }
@@ -3648,7 +3738,7 @@ export function makeGen(D: GenData, S: GenState) {
         const len = spliceStripMm(S);
         prep.push({ ...common, type: "stripCable", opKey: `${key}.cores.splice`, cat: "Разделка", tmplHint: "STRIP_WIRE",
           physicalEnds: spliceCores, tutCount: spliceCores.length, wireUnits: { [w.idx]: spliceCores.length },
-          label: `Зачистка жил под сросток, кабель ${w.idx + 1}, конец ${sideRu_(side)} — ${len} мм`,
+          label: `Зачистка жил под сросток, кабель ${w.idx + 1}, конец ${endRu_(side)} — ${len} мм`,
           strip: { a: side === "A", b: side === "B", lenA: side === "A" ? len : "", lenB: side === "B" ? len : "" },
           dependsOn: prep.length ? [prep[prep.length - 1].opKey] : cutKeys });
       }
@@ -3763,9 +3853,9 @@ export function makeGen(D: GenData, S: GenState) {
     const ops: OpSpec[] = [{ type: "cutWire", opKey: "reworkCut", label: "Резка давальческого изделия", tmplHint: "CUT_WIRE_hand" }];
     const sides: Side[] = r.ends === "AB" ? ["A", "B"] : [r.ends];
     if (r.treatment !== "none") for (const side of sides) {
-      ops.push({ type: "stripCable", opKey: `reworkStrip${side}`, side, label: `Зачистка конца ${sideRu_(side)}`, tmplHint: "STRIP_WIRE",
+      ops.push({ type: "stripCable", opKey: `reworkStrip${side}`, side, label: `Зачистка конца ${endRu_(side)}`, tmplHint: "STRIP_WIRE",
         strip: { a: side === "A", b: side === "B", lenA: side === "A" ? r.stripLen : "", lenB: side === "B" ? r.stripLen : "" } });
-      if (r.treatment === "tin") ops.push({ type: "tin", opKey: `reworkTin${side}`, side, label: `Лужение конца ${sideRu_(side)}`, tmplHint: "SDR_tin", units: 1 });
+      if (r.treatment === "tin") ops.push({ type: "tin", opKey: `reworkTin${side}`, side, label: `Лужение конца ${endRu_(side)}`, tmplHint: "SDR_tin", units: 1 });
     }
     if (r.mark) ops.push({ type: "insMark", opKey: "reworkMark", label: "Маркировка изделия", tmplHint: "INS_MARK", marks: markSpecs(r.markRows, D.components) });
     return ops;
@@ -3841,7 +3931,7 @@ export function makeGen(D: GenData, S: GenState) {
     Object.keys(jg).forEach((k, i) => {
       const g = jg[k], c = g[0].comp, n = g.reduce((s, x) => s + x.count, 0);
       cuts.push({ type: "cutTut", opKey: "cutJs" + (i + 1), tmplHint: "CUT_TUT_short", cat: "Резка",
-        label: `Резка ${tubeKind_(c)} на место разделки ${g.map((x) => sideRu_(x.side)).join(", ")} — ${n}×${g[0].len} мм`,
+        label: `Резка ${tubeKind_(c)} на место разделки ${g.map((x) => endRu_(x.side)).join(", ")} — ${n}×${g[0].len} мм`,
         tutArt: c.art || c.name || "", tutName: c.name || c.art || "", tutCount: n, tutSegs: [{ len: g[0].len, count: n }] });
     });
     it.harness.forEach((s, i) => cuts.push({ type: "cutTut", opKey: "cutHs" + (i + 1), tmplHint: "CUT_TUT_short", cat: "Резка",
@@ -3859,7 +3949,7 @@ export function makeGen(D: GenData, S: GenState) {
     };
     // «ТУТ 6/3мм», «ТТК 6/2»; артикул без вида трубки — с видом впереди.
     const tube = (c: Comp) => { const name = c.art || c.name || ""; return /^\s*(?:тут|ттк)/i.test(name) ? name : `${tubeKind_(c)} ${name}`; };
-    byComp(it.jacket).forEach((g) => parts.push(`${tube(g[0].comp)} на место разделки ${g.map((x) => sideRu_(x.side)).join(", ")} — ${g.reduce((s, x) => s + x.count, 0)} шт`));
+    byComp(it.jacket).forEach((g) => parts.push(`${tube(g[0].comp)} на место разделки ${g.map((x) => endRu_(x.side)).join(", ")} — ${g.reduce((s, x) => s + x.count, 0)} шт`));
     byComp(it.conn).forEach((g) => parts.push(`${tube(g[0].comp)} поверх разъёма ${g.map((x) => x.tag).join(", ")} — ${g.length} шт`));
     it.harness.forEach((s) => parts.push(`${s.comp.art || s.comp.name} ${allRjEndpoints_() ? "на кабель под хвостовики RJ" : "на жгут"} — ${s.cnt} шт`));
     const tubes = parts.length;
@@ -3872,8 +3962,8 @@ export function makeGen(D: GenData, S: GenState) {
       parts.push(own.length ? `${own.join(", ")} на ${epName_(ep)}` : `детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`);
     });
     if (!parts.length) return null;
-    const sides = (["A", "B"] as Side[]).filter((side) => endpointsOnSide_(side).length).map(sideRu_);
-    const where = sides.length === 2 ? " (стороны А и В)" : sides.length ? ` (сторона ${sides[0]})` : "";
+    const sides = (["A", "B"] as Side[]).filter((side) => endpointsOnSide_(side).length).map(endRu_);
+    const where = sides.length === 2 ? ` (стороны ${bothRu_()})` : sides.length ? ` (сторона ${sides[0]})` : "";
     const pieces = it.jacket.reduce((s, x) => s + x.count, 0) + it.conn.length + it.harness.reduce((s, x) => s + x.cnt, 0);
     // Только детали корпуса (правила 3): норма карты INS_TUT — норма трубки, своей строки БД.ОП нет — «не задано» (noNorm).
     return { type: "insTut", opKey: "insSleeves", tmplHint: "INS_TUT", cat: "Монтаж", harness: true, tutCount: pieces,
@@ -3895,7 +3985,7 @@ export function makeGen(D: GenData, S: GenState) {
   function sleeveWarning_(): string {
     const sides = sleeveCrimpCutConflict_();
     if (!sides.length) return "";
-    return `Трубку надо надеть до обжима — обжим на станке для ${sides.length === 2 ? "сторон А и В" : `стороны ${sideRu_(sides[0])}`} отключите или наденьте трубку до резки.`;
+    return `Трубку надо надеть до обжима — обжим на станке для ${sides.length === 2 ? `сторон ${bothRu_()}` : `стороны ${endRu_(sides[0])}`} отключите или наденьте трубку до резки.`;
   }
   /** Усадка трубок у сторон: рукав поверх разъёма — после последней операции своего разъёма (монтаж, пайка, сборка
    *  корпуса), трубка на место разделки — после последней операции своей стороны. */
@@ -3917,7 +4007,7 @@ export function makeGen(D: GenData, S: GenState) {
       const n = perSide[x.side] = (perSide[x.side] || 0) + 1;
       ops.splice(last >= 0 ? last + 1 : ops.length, 0, { type: "heatTut", opKey: "heatJs" + x.side + (n > 1 ? n : ""), side: x.side,
         tmplHint: isGlueSleeve_(x.comp) ? "HEAT_TTK_short" : "HEAT_TYT_short", cat: "Усадка", tutCount: x.count,
-        label: `Усадка ${tubeKind_(x.comp)} на месте разделки ${sideRu_(x.side)} — ${x.count} шт` });
+        label: `Усадка ${tubeKind_(x.comp)} на месте разделки ${endRu_(x.side)} — ${x.count} шт` });
     });
   }
   /** Кабель в оболочке (владелец 15.10: «на многожильном проводе обжим сначала с двух сторон а потом монтаж»): когда
@@ -4163,14 +4253,14 @@ export function makeGen(D: GenData, S: GenState) {
           const epA = g.crimpA[0], epB = g.crimpB[0];
           const terms = artOf(epA) === artOf(epB) ? artOf(epA) : `${artOf(epA)} / ${artOf(epB)}`;
           ops.push({ type: "cutWireCrimp", opKey: key, side: "A", crimpEpId: epA.id, crimpEpIdB: epB.id, crimpEpIds: many(g.crimpA), crimpEpIdsB: many(g.crimpB),
-            crimpTerms: terms, label: cutLabel(ws, `Резка с обжимом А и В (${terms})`),
+            crimpTerms: terms, label: cutLabel(ws, `Резка с обжимом ${bothRu_()} (${terms})`),
             ...own, tmplHint: hasTemplateCode_(CRIMP_BOTH_CODE_) ? CRIMP_BOTH_CODE_ : "CUT_WIRE+1crimp", tmplWant: CRIMP_BOTH_CODE_, strip });
         } else if (g.crimpA.length || g.crimpB.length) {
           const crimpSide: Side = g.crimpA.length ? "A" : "B", list = g.crimpA.length ? g.crimpA : g.crimpB, crimpEp = list[0];
           const term = artOf(crimpEp);
           // С лужением свободного конца тем же станком (BZW-5.0+Z) отдельной операции «Лужение» у этих проводов нет.
           ops.push({ type: "cutWireCrimp", opKey: key, side: crimpSide, crimpEpId: crimpEp.id, crimpEpIds: many(list), crimpTerms: term,
-            label: cutLabel(ws, `Резка с обжимом ${sideRu_(crimpSide)} (${term})${g.tin ? " и лужением" : (crimpSide === "A" ? hasB : hasA) ? ` и зачисткой ${sideRu_(crimpSide === "A" ? "B" : "A")}` : ""}`),
+            label: cutLabel(ws, `Резка с обжимом ${endRu_(crimpSide)} (${term})${g.tin ? " и лужением" : (crimpSide === "A" ? hasB : hasA) ? ` и зачисткой ${endRu_(crimpSide === "A" ? "B" : "A")}` : ""}`),
             ...own, tmplHint: g.tin ? CRIMP_TIN_CODE_ : "CUT_WIRE+1crimp", strip, ...(g.tin ? { tin: true } : {}) });
         } else if (g.tail) {
           // Хвосты «сросток → облуженный конец» (владелец 16.10): резка, зачистка конца под сросток и хвоста, лужение хвоста —
@@ -4181,8 +4271,8 @@ export function makeGen(D: GenData, S: GenState) {
           ops.push({ type: "cutWire", opKey: key, label: cutLabel(ws, "Резка"), ...own, tmplHint: "CUT_WIRE_auto", cat: "Резка", ...laser });
         } else {
           // Ротор — только оболочка: её длина в названии (жилы зачищает своя операция у разъёма).
-          const sizes = !g.rot ? "" : g.ca || g.cb ? `: ${coaxLayersText_({ a: g.a, b: g.b }, { a: g.ca?.braid || "", b: g.cb?.braid || "" }, { a: g.ca?.core || "", b: g.cb?.core || "" })}`
-            : `: ${jacketCoreText_({ a: g.a, b: g.b }, { a: "", b: "" })}`;
+          const sizes = !g.rot ? "" : g.ca || g.cb ? `: ${coaxLayersText_({ a: g.a, b: g.b }, { a: g.ca?.braid || "", b: g.cb?.braid || "" }, { a: g.ca?.core || "", b: g.cb?.core || "" }, endRu_("B"))}`
+            : `: ${jacketCoreText_({ a: g.a, b: g.b }, { a: "", b: "" }, endRu_("B"))}`;
           // Многожильный кабель на роторе (713К.4, 10.12): своя карта «Резка с разделкой многожильного кабеля»
           // (CUT_CABLE+Nstrip); пока её нет в библиотеке — коаксиальная карта ротора с пометкой «вместо … — нет карты».
           const cableCard = g.rot && ws.some((w) => wireCores_(w) > 1) ? `CUT_CABLE+${n}strip` : "";
@@ -4260,7 +4350,7 @@ export function makeGen(D: GenData, S: GenState) {
           // Экран, заведённый на контакт, скручивают в вывод под контакт; остальные — скручивают и изолируют.
           const total = count(shielded);
           const onPin = Math.min(total, shielded.reduce((s, x) => s + x.shieldPins.length, 0));
-          const where = [...new Set(shielded.flatMap((x) => x.shieldPins.map((p) => `${endKey_(p.ep)}·${p.pin}`)))].join(", ");
+          const where = [...new Set(shielded.flatMap((x) => x.shieldPins.map((p) => `${endName_(p.ep)}·${p.pin}`)))].join(", ");
           // Без контакта: «на корпус» (WireEntry.shieldTo) — вывод на корпус, иначе изолировать.
           const free = total - onPin;
           const toCase = Math.min(free, count(shielded.filter((x) => x.w.shieldTo === "case" && !x.shieldPins.length)));
@@ -4336,7 +4426,7 @@ export function makeGen(D: GenData, S: GenState) {
             label: `Опрессовка ${LUG_RE_.test(term.art || term.name || "") ? "наконечников" : "терминалов"} ${tag}`
               + (ep.double ? ` (${epPer_(ep) > 2 ? "по " + epPer_(ep) + " провода" : "двойной обжим"})` : epDoublePins_(ep).length ? ` (двойной обжим: конт. ${epDoublePins_(ep).join(", ")})` : "")
               + (ep.fold && isComplex_() ? " (жила сложена)" : ""),
-            cat: `Опрессовка терминалов (${sideRu_(side)})`, tmplHint: lugTmplHint_(term.art || term.name) || prsCard || undefined,
+            cat: `Опрессовка терминалов (${endRu_(side)})`, tmplHint: lugTmplHint_(term.art || term.name) || prsCard || undefined,
             termArt: term.art || term.name || "", firstTerm: !firstTermSeen });
           firstTermSeen = true;
         }
@@ -4346,7 +4436,7 @@ export function makeGen(D: GenData, S: GenState) {
             label: `Монтаж RJ ${tag} — ${conn.art || conn.name}`, tmplHint: cat === "cat5" ? "INS_RJ_cat5" : "INS_RJ_cat6/7", termArt: "" });
         } else if (conn) {
           ops.push({ type: "insTerm", opKey: endpointOpKey_(side, ord, "ins"), side, ord, epId: ep.id,
-            label: `Монтаж в разъём ${tag} — ${conn.art || conn.name}`, cat: `Монтаж терминалов (${sideRu_(side)})`,
+            label: `Монтаж в разъём ${tag} — ${conn.art || conn.name}`, cat: `Монтаж терминалов (${endRu_(side)})`,
             ...(insCard ? { tmplHint: insCard } : {}), termArt: term ? (term.art || term.name || "") : "" });
         }
       }
@@ -4672,7 +4762,7 @@ export function makeGen(D: GenData, S: GenState) {
       const missing = wires.filter((w) => !pinned(w)).length;
       if (!missing) return [];
       const art = conn ? conn.art || conn.name || "" : "";
-      const where = `${endKey_(ep)}${ep.label ? ` «${ep.label}»` : ""}${art ? ` (${art})` : ""}`;
+      const where = `${endName_(ep)}${ep.label ? ` «${ep.label}»` : ""}${art ? ` (${art})` : ""}`;
       return [`${NO_PINOUT_} — разъём ${where}: провода без номеров гнёзд (${missing} из ${wires.length})`];
     });
   }
@@ -4711,10 +4801,17 @@ export function makeGen(D: GenData, S: GenState) {
     return (S.markRows || []).filter((row) => markRowActive(row) && markIsTp80e(row.material) && !(kdMarkDia_(row.target) > 0))
       .map((row) => `Ø под меткой «${row.text.trim() || row.target.trim()}» неизвестен — взята трубка Ø ${mmRu(big)}`);
   }
+  /** Имя разъёма в метках по КД: обозначение, без него — имя конца («Б1»); занято оно обозначением другого разъёма — ключ
+   *  («В1»), чтобы два разъёма не звались одинаково (по прежним правилам имя и ключ — одно и то же). */
+  const markName_ = (ep: Endpoint): string => {
+    const own = (ep.label || "").trim(), name = own || endName_(ep);
+    return !own && name !== endKey_(ep) && S.endpoints.some((e) => (e.label || "").trim() === name) ? endKey_(ep) : name;
+  };
+  const markEp_ = (target: string): Endpoint | null => S.endpoints.find((ep) => markTargetIs(target, markName_(ep))) || null;
   /** Разъём (или наконечник с обозначением) метки по «Что маркируем»: «Разъём X1 (DB-9F)». */
   function kdMarkEp_(target: string): Endpoint | null {
     if (!target || target === WHOLE_HARNESS) return null;
-    return S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endKey_(ep))) || null;
+    return markEp_(target);
   }
   /** Ø трубки TP80E под метку по КД (KD_MARK_TUBE_SIZES_MM по Ø под меткой). */
   const kdMarkTubeMm_ = (row: MarkRow): number => kdMarkTubeMm(kdMarkDia_(row.target));
@@ -4729,8 +4826,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Обозначение разъёма в метке: надпись его метки изделия (10.12, G14: «A6», «I3» — как на ветви), иначе то, что задал
    *  технолог («XS1»), иначе X1, X2… подряд — сторона А, потом В, как в схеме ПФ. */
   const xDesig_ = (ep: Endpoint) => {
-    const own = (ep.label || "").trim();
-    const name = own || endKey_(ep);
+    const own = (ep.label || "").trim(), name = markName_(ep);
     const mark = S.mark ? (S.markRows || []).find((row) => row.text.trim() && !/[|{]/.test(row.text) && markTargetIs(row.target, name)) : undefined;
     return mark?.text.trim() || own || `X${[...endpointsOnSide_("A"), ...endpointsOnSide_("B")].findIndex((e) => e.id === ep.id) + 1}`;
   };
@@ -4767,13 +4863,13 @@ export function makeGen(D: GenData, S: GenState) {
       const at = physicalAt_({ idx: w.idx, unit: k, side });
       if (at.kind === "splice") { const sp = (S.splices || []).find((x) => x.id === at.spliceId); return { text: sp ? wireMarkThroughSplice_(sp, { idx: w.idx, unit: k, side }) : at.label }; }
       const pin = wireMarkPin_(w, k, side);
-      return pin ? { text: pin } : { why: `свободный конец ${sideRu_(side)}` };
+      return pin ? { text: pin } : { why: `свободный конец ${endRu_(side)}` };
     }
     const join = endJoined(S, w.idx, k, side);
-    if (join === "tail") return { why: `свободный конец ${sideRu_(side)}` };
+    if (join === "tail") return { why: `свободный конец ${endRu_(side)}` };
     if (join === "splice") { const sp = (S.splices || []).find((x) => x.ends.some((e) => e.idx === w.idx && e.unit === k && e.side === side)); return { text: sp ? wireMarkThroughSplice_(sp, { idx: w.idx, unit: k, side }) : "С?" }; }
     const pin = wireMarkPin_(w, k, side);
-    return pin ? { text: pin } : { why: `конец ${sideRu_(side)} не задан` };
+    return pin ? { text: pin } : { why: `конец ${endRu_(side)} не задан` };
   }
   /** Провода с известными обоими концами (по две метки на каждый) и пропущенные с причиной. */
   function wireMarkList_(): { rows: WireMarkRow[]; skipped: WireMarkSkip[] } {
@@ -4997,7 +5093,7 @@ export function makeGen(D: GenData, S: GenState) {
     const where = ends.every((e) => /banana|банан/i.test(connArtOf_(e))) ? "во вход провода собранных корпусов штекеров" : "";
     // Правила 5: концы двух сторон с одинаковыми обозначениями — диапазоном на каждую сторону («X1…X10 (сторона А), X1…X10 (сторона В)»).
     const sidesOf = (["A", "B"] as Side[]).map((side) => ({ side, names: ends.filter((e) => e.side === side).map(epBare_) })).filter((x) => x.names.length);
-    const listText = sheetRules_() && sidesOf.length > 1 ? sidesOf.map((x) => `${rangeText_(x.names)} (сторона ${sideRu_(x.side)})`).join(", ") : "";
+    const listText = sheetRules_() && sidesOf.length > 1 ? sidesOf.map((x) => `${rangeText_(x.names)} (сторона ${endRu_(x.side)})`).join(", ") : "";
     const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0, where, listText), potEnds: ends.map((e) => e.id) };
     // Заливают собранный и принятый конец (ТУТ не надвигают на незастывший компаунд). ПФ заливки: все залитые концы в одном
     // ПФ — в нём; в разных (ветви, сростки в стволе) — в изделии, куда сходятся все ПФ (ревью 1495). Место — после пайки и
@@ -5058,7 +5154,7 @@ export function makeGen(D: GenData, S: GenState) {
     const nameOf = (id: string) => { const ep = epById_(id); return ep ? epBare_(ep) : id; };
     const sideWord = (op: OpSpec) => {
       const ep = op.epId ? epById_(op.epId) : null;
-      return ep && epBare_(ep) !== endKey_(ep) ? `сторона ${sideRu_(ep.side)}` : "";
+      return ep && epBare_(ep) !== endName_(ep) ? `сторона ${endRu_(ep.side)}` : "";
     };
     return groupEndOps_(ops, { ownerOf, endSig, opSig, nameOf, sideWord });
   }
@@ -5317,8 +5413,7 @@ export function makeGen(D: GenData, S: GenState) {
     // ── Маркировка-трубки: к разъёму по «Что маркируем» («Разъём 5 (SMR-02V-B)») ──
     const markTubes = S.mark ? markTubeSplit(S.markRows || [], comps(), { tubeMm: kdMarkTubeMm_, tubeName: kdMarkTubeName_ }).tubes : [];
     const epOfTarget = (raw: string) => {
-      const target = raw.trim();
-      return S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endKey_(ep))) || null;
+      return markEp_(raw.trim());
     };
     /** Перечень меток в названии операции: до правил 5 — все по одной в кавычках; с ними — «N шт: X7, X1…X8, …» (список в 79 меток
      *  не лезет в заголовок, полный перечень — таблица меток операции). */
@@ -5434,7 +5529,7 @@ export function makeGen(D: GenData, S: GenState) {
      *  «Резка + обжим А и В — X4→X6», «Резка хвостов + лужение»). */
     const cutName = (o: OpSpec): string => {
       const eps = (ids: string[] | undefined, id: string | undefined) => (ids?.length ? ids : id ? [id] : []).map((x) => epById_(x));
-      if (o.type === "cutWireCrimp" && o.crimpEpIdB) return `Резка + обжим А и В — ${xList(eps(o.crimpEpIds, o.crimpEpId))}→${xList(eps(o.crimpEpIdsB, o.crimpEpIdB))}`;
+      if (o.type === "cutWireCrimp" && o.crimpEpIdB) return `Резка + обжим ${bothRu_()} — ${xList(eps(o.crimpEpIds, o.crimpEpId))}→${xList(eps(o.crimpEpIdsB, o.crimpEpIdB))}`;
       if (o.type === "cutWireCrimp") {
         const other = o.side === "A" ? o.strip?.b : o.strip?.a;
         const ends = xList(eps(o.crimpEpIds, o.crimpEpId));
@@ -5456,7 +5551,7 @@ export function makeGen(D: GenData, S: GenState) {
     };
     const level = (key: string) => (key === FINAL ? 4 : key.startsWith("pf-spl") ? 3 : 2);
     const names = new Map<string, string>();
-    branches.forEach((ep) => names.set(epKey(ep), connBlocks.length ? `Разъём ${xTag(ep)} собран` : `Ветвь ${xTag(ep)}, сторона ${sideRu_(ep.side)}`));
+    branches.forEach((ep) => names.set(epKey(ep), connBlocks.length ? `Разъём ${xTag(ep)} собран` : `Ветвь ${xTag(ep)}, сторона ${endRu_(ep.side)}`));
     groups.forEach((g) => names.set(g.key, g.name));
     const endBlock = (w: WireEntry, k: number, side: Side): string | null => {
       const join = isComplex_() ? endJoined(S, w.idx, k, side) : null;
@@ -5676,7 +5771,7 @@ export function makeGen(D: GenData, S: GenState) {
     const finalOn: string[] = [];
     let finalPieces = 0;
     const tube = (c: Comp) => { const name = artOf(c); return /^\s*(?:тут|ттк)/i.test(name) ? name : `${tubeKind_(c)} ${name}`; };
-    sleeves.jacket.forEach((x) => { finalOn.push(`${tube(x.comp)} на место разделки ${sideRu_(x.side)} — ${x.count} шт`); finalPieces += x.count; });
+    sleeves.jacket.forEach((x) => { finalOn.push(`${tube(x.comp)} на место разделки ${endRu_(x.side)} — ${x.count} шт`); finalPieces += x.count; });
     sleeves.conn.filter((x) => !branchOf(x.ep)).forEach((x) => { finalOn.push(`${tube(x.comp)} поверх разъёма ${x.tag}`); finalPieces += 1; });
     // Метки изделия (G09, 10.12) — своей операцией «Надеть метки» с таблицей «метка → куда» сразу после трубок, до монтажа разъёмов.
     const finalMarks = markTubes.filter((t) => markBlock(t) === FINAL);
@@ -5700,7 +5795,7 @@ export function makeGen(D: GenData, S: GenState) {
     // Свободный конец у трубки на ствол есть всегда: ветви — на одной стороне, разъёмы другой монтируются в изделии после
     // неё, а ПФ «Разъём X собран» рукав на ствол отменяет (connBlocks).
     const sideList_ = (side: Side) => rangeText_([...new Set(endpointsOnSide_(side).filter((e) => !!e.connId).map(epBare_))]);
-    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_, sheetRules_() ? { sides: { A: sideList_("A"), B: sideList_("B") } } : null));
+    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_, sheetRules_() ? { sides: { A: sideList_("A"), B: sideList_("B") } } : null, endRu_("B")));
     shrinkLayers.filter((layer) => layer.trunk).forEach((layer, i) => finalOps.push(...shrinkLayerOps_(layer.comp, layer.len, `Trunk${i ? i + 1 : ""}`, "на ствол", "на стволе", "ствол")));
     finalOps.push(...kept.filter((o) => blockOf(o) === FINAL && !prepKeys(o) && o !== heatHs));
     // Усадка термоусадки на жгуте — после пайки и обжима концов (раньше шла сразу за надеванием).
@@ -5776,7 +5871,8 @@ export function makeGen(D: GenData, S: GenState) {
     const cat = spec.cat || OP_CATEGORY_MAP[opKey];
     if (!cat) return "";
     const n = (s: string) => (s || "").replace(/\(A\)/g, "(А)").replace(/\(B\)/g, "(В)").toLowerCase().replace(/[_\-|.+()\s]+/g, " ").trim();
-    const stripSide = (s: string) => s.replace(/ [ав]$/, "");
+    // Буква стороны в конце категории: «(А)», «(В)»; по правилам 7 карта пишет «(Б)».
+    const stripSide = (s: string) => s.replace(lettersAB_() ? / [авб]$/ : / [ав]$/, "");
     const targetBase = stripSide(n(cat));
     if (!targetBase) return "";
     const ec = (t: Tmpl) => {
@@ -6069,7 +6165,10 @@ export function makeGen(D: GenData, S: GenState) {
     // (когда карту добавят) окно «Перевести» должно её предложить, а не считать карту уже новой.
     // Правила 6 без INS_TUT_long: метка 3, и операции по правилам 3 (rules_). Правила 4–5 — прежняя метка 3 (как до правил 6).
     const stamped = S.genRules && S.genRules >= GEN_RULES_TUT_LONG_ && !hasOperation_(TUT_LONG_CODE_) ? GEN_RULES_GROUPS_ : S.genRules;
-    const cfg = stamped ? { ...cfg0, genRules: stamped } : cfg0;
+    const cfg1 = stamped ? { ...cfg0, genRules: stamped } : cfg0;
+    // Правила 7: буквы концов «А/Б» — своим полем, по выбранным правилам (S.genRules): метка правил может быть опущена до 3
+    // (нет INS_TUT_long), а подписи всё равно с «Б» — лист ЭТК и сервер читают буквы отсюда, не из метки. Карты 6 и ниже — без поля.
+    const cfg = lettersAB_() ? { ...cfg1, endLetters: END_LETTERS_AB_ } : cfg1;
     const otk = otkControl_(S);
     return otk ? { ...cfg, otkControl: otk } : cfg;
   }
@@ -6175,17 +6274,17 @@ export function makeGen(D: GenData, S: GenState) {
       const entriesOf = (ep: Endpoint) => { const routed = new Set(routedWireIdxs_(ep)); return activeWires.filter((x) => routed.has(x.idx)); };
       const showFar = (e: Endpoint, label: string) => (far: { end: string; label: string; pin: number }) => {
         const farEp = S.endpoints.find((x) => endKey_(x) === far.end);
-        const name = far.label || far.end;
-        const shown = farEp && (name === (e.label || "").trim() || name === label.replace(/ \(.\)$/, "")) && farEp.side !== e.side ? `${name} (${sideRu_(farEp.side)})` : name;
+        const name = far.label || endNameOf_(far.end, lettersAB_());
+        const shown = farEp && (name === (e.label || "").trim() || name === label.replace(/ \(.\)$/, "")) && farEp.side !== e.side ? `${name} (${endRu_(farEp.side)})` : name;
         return `${shown}:${far.pin}`;
       };
       // Одно обозначение у концов разных сторон (КД «Xn → Xn», заливка обеих сторон) — со стороной: «X1 (А)», иначе в таблице
       // два «X1» читались бы одним концом на два провода.
-      const own = (e: Endpoint) => (e.label || "").trim() || endKey_(e);
+      const own = (e: Endpoint) => (e.label || "").trim() || endName_(e);
       const twice = new Set(eps.map(own).filter((name, i, all) => all.indexOf(name) !== i));
       eps.forEach((e) => {
         const det = routedDetail_(e);
-        const label = twice.has(own(e)) ? `${own(e)} (${sideRu_(e.side)})` : own(e);
+        const label = twice.has(own(e)) ? `${own(e)} (${endRu_(e.side)})` : own(e);
         det.wires.forEach((w0, i) => {
           const w = w0 as Record<string, unknown>;
           const { qty, ...same } = w;
@@ -6346,7 +6445,7 @@ export function makeGen(D: GenData, S: GenState) {
       const batchSnap = (id: string, ids?: string[]) => {
         const snap = epSnap(epById_(id));
         if (!ids || ids.length < 2) return snap;
-        const labels = ids.map((x) => epById_(x)).filter((e): e is Endpoint => !!e).map((e) => (e.label || "").trim() || endKey_(e));
+        const labels = ids.map((x) => epById_(x)).filter((e): e is Endpoint => !!e).map((e) => (e.label || "").trim() || endName_(e));
         return { ...snap, label: labels.join(", ") };
       };
       if (spec.crimpEpId) { op.side = spec.side; op.ep = batchSnap(spec.crimpEpId, spec.crimpEpIds); }
@@ -6381,7 +6480,7 @@ export function makeGen(D: GenData, S: GenState) {
         // таблица концов — строка на провод конца: обозначение по чертежу, провод, контакт. `epKey` нет: связи — у таблицы.
         const eps = spec.epIds.map(epById_).filter((e): e is Endpoint => !!e);
         op.side = spec.side; op.firstTerm = !!spec.firstTerm;
-        op.ep = { ...epSnap(eps[0] || null), label: eps.map((e) => (e.label || "").trim() || endKey_(e)).join(", ") };
+        op.ep = { ...epSnap(eps[0] || null), label: eps.map((e) => (e.label || "").trim() || endName_(e)).join(", ") };
         op.epIds = spec.epIds; op.units = spec.epIds.length;
         const { wires: merged, rows, unclear } = endRows_(eps);
         op.wires = merged;
@@ -6449,7 +6548,7 @@ export function makeGen(D: GenData, S: GenState) {
   function fakraWarnings_(): string[] {
     const w: string[] = [];
     const fk = coaxFakra_();
-    if (fk?.extra) w.push(`В составе ${fk.extra + 2} конца FAKRA/HFM, в карте два (А и В) — лишние строки состава (дубль?) не учтены.`);
+    if (fk?.extra) w.push(`В составе ${fk.extra + 2} конца FAKRA/HFM, в карте два (${bothRu_()}) — лишние строки состава (дубль?) не учтены.`);
     (fk?.orphans || []).forEach((art) => w.push(`Деталь «${art}» без своего разъёма в составе — в операции не вошла.`));
     getActiveOpsFakra_().filter((spec) => !spec.side && !pickTemplateForOp_(spec)).forEach((spec) => w.push(`Нет карты операции «${spec.label}» в библиотеке — операции не будет в «Создать».`));
     if (S.coax.tutEnabled && bomTut_() && !comps().some((x) => /маркировк/i.test(x.type || ""))) w.push("В составе нет строки «Маркировка» — ТУТ под метки нарезан на 3 по КД, сверьте.");
@@ -6483,7 +6582,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (!cx.cableLength) w.push("Не указана длина кабеля — норма резки будет пустой.");
       else if (S.coax.lengthBasis !== "finished" && S.coaxLenFrom) w.push(`Длина кабеля взята из ${S.coaxLenFrom === "calc" ? "расчёта" : "состава"} (в наименовании сборки её нет) — сверьте с КД.`);
       ([["A", cx.sideA], ["B", cx.sideB]] as const).forEach(([s, sd]) => {
-        if (sd && sd.article && !sd.type) w.push("Сторона " + s + ": разъём «" + sd.article + "» не найден в БД.КОАКС — размеры/время не подтянутся.");
+        if (sd && sd.article && !sd.type) w.push("Сторона " + (lettersAB_() ? endRu_(s) : s) + ": разъём «" + sd.article + "» не найден в БД.КОАКС — размеры/время не подтянутся.");
       });
       if (isFakra_()) w.push(...fakraWarnings_());
       if (S.coax.markMaterial === "tape" && coaxMarkDefaults(comps()).tape)
@@ -6506,14 +6605,16 @@ export function makeGen(D: GenData, S: GenState) {
    *  переключателем поля в сборку не идут и не проверяются. */
   /** Числовые поля формы, которые сейчас идут в сборку: подпись поля (как `aria-label` на экране), введённый текст и
    *  правило числа. Скрытые переключателем поля в сборку не идут и не проверяются. */
-  function numberFields_(): Array<{ label: string; text: unknown; rule?: NumberRule }> {
-    const f: Array<{ label: string; text: unknown; rule?: NumberRule }> = [];
-    const add = (label: string, text: unknown, rule?: NumberRule) => { if (String(text ?? "").trim()) f.push({ label, text, ...(rule ? { rule } : {}) }); };
+  /** Числовые поля формы: `label` — как подписано поле (aria-label), `key` — имя поля (`name`), по которому форма его находит,
+   *  когда подпись меняется с правилами карты (буква стороны). */
+  function numberFields_(): Array<{ label: string; text: unknown; rule?: NumberRule; key?: string }> {
+    const f: Array<{ label: string; text: unknown; rule?: NumberRule; key?: string }> = [];
+    const add = (label: string, text: unknown, rule?: NumberRule, key?: string) => { if (String(text ?? "").trim()) f.push({ label, text, ...(rule ? { rule } : {}), ...(key ? { key } : {}) }); };
     const LEN: NumberRule = { length: true }, INT: NumberRule = { integer: true, min: 1 };
     if (S.tab === "rework") return f;
     if (S.tab === "coax") {
       if (S.coax.lengthBasis === "finished") {
-        add("Длина по КД", S.coax.finishedLength, LEN); add("Запас А", S.coax.lPlusA); add("Запас В", S.coax.lPlusB);
+        add("Длина по КД", S.coax.finishedLength, LEN); add("Запас А", S.coax.lPlusA, undefined, COAX_ALLOWANCE_KEY_.A); add(`Запас ${endRu_("B")}`, S.coax.lPlusB, undefined, COAX_ALLOWANCE_KEY_.B);
       } else add("Длина коакс-кабеля", S.coax.len, LEN);
       if (S.coax.tutEnabled) add("Длина ТУТ", S.coax.tutLen);
     } else {
@@ -6525,6 +6626,7 @@ export function makeGen(D: GenData, S: GenState) {
         if (w.jacketShrink && (w.jacketShrink.A || w.jacketShrink.B)) add(`Длина трубки на срез оболочки, кабель ${n + 1}`, w.jacketShrink.len);
       });
       S.endpoints.forEach((ep) => {
+        // Подпись поля — с ключом («Зачистка В1»), по ней форма находит поле; человеку её называет fieldText_ («Зачистка Б1»).
         const name = endKey_(ep);
         if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
         else {
@@ -6561,10 +6663,20 @@ export function makeGen(D: GenData, S: GenState) {
     return f;
   }
   /** Первое поле с неверным числом: «Поле «Длина по чертежу»: «150,5,» — не число…». */
-  function numberFieldProblem_(): { field: string; error: string } | null {
-    for (const { label, text, rule } of numberFields_()) {
+  /** Подпись поля формы (aria-label, по ней поле находится) — словами для людей: ключ конца этой формы — его именем
+   *  («Зачистка В1» → «Зачистка Б1» по правилам 7). Часть после «:» (название операции, провод) не трогается. */
+  function fieldText_(label: string): string {
+    const [head, ...rest] = label.split(":");
+    const words = head.split(/(?=[ ,])/).map((word) => {
+      const ep = S.endpoints.find((e) => word === ` ${endKey_(e)}`);
+      return ep ? ` ${endName_(ep)}` : word;
+    });
+    return [words.join(""), ...rest].join(":");
+  }
+  function numberFieldProblem_(): { field: string; error: string; fieldKey?: string } | null {
+    for (const { label, text, rule, key } of numberFields_()) {
       const error = numberInputProblem_(text, rule);
-      if (error) return { field: label, error: `Поле «${label}»: ${error}.` };
+      if (error) return { field: label, error: `Поле «${fieldText_(label)}»: ${error}.`, ...(key ? { fieldKey: key } : {}) };
     }
     return null;
   }
@@ -6625,37 +6737,75 @@ export function makeGen(D: GenData, S: GenState) {
    *  `path` — где отличие в build_config (проверка полноты: каждое отличие сборки — строка здесь). */
   function rulesDiff_(): RulesChange[] {
     if (!rulesBehind_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
-    const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
+    const converted = convertRules_(S), next = makeGen(D, converted);
+    // Те же новые правила, но с прежними буквами концов: отличие сборки, которого нет у неё, — только смена букв (правила 7),
+    // в окне — одной строкой «Буквы концов провода», а не переименованием каждой операции.
+    const plain = makeGen(D, converted, { oldLetters: true });
     let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
-    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [];
+    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [], opsPlain: OpSpec[] = [];
+    let lettersBefore: unknown, lettersAfter: unknown, realPaths = new Set<string>();
     try {
-      const { genRules: _was, ...own } = buildConfig();
+      const { genRules: _was, endLetters: lb, ...own } = buildConfig();
       before = own;
-      const { genRules: _rules, ...rest } = next.buildConfig();
+      const { genRules: _rules, endLetters: la, ...rest } = next.buildConfig();
       after = rest;
-      opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
+      const { genRules: _plainRules, endLetters: _plainLetters, ...plainCfg } = plain.buildConfig();
+      realPaths = new Set(configDiff_(before, plainCfg).map((row) => row.path));
+      lettersBefore = lb; lettersAfter = la;
+      opsBefore = getActiveOps(); opsAfter = next.getActiveOps(); opsPlain = plain.getActiveOps();
     } catch { return []; }
+    const letterPaths: string[] = [];
     const names = new Map(opsBefore.map((o) => [o.opKey, o.label]));
+    const plainLabel = new Map(opsPlain.map((o) => [o.opKey, o.label]));
     // «Межплатная» по правилам 3 пишет названия операций в сборку (G4), прежние правила — нет: лист ЭТК называет
     // операцию по нему, а не по карте; другое название — переименование с прежним названием формы.
     const LABEL_ROW = "Названия операций в листе ЭТК — по форме, не по карте";
-    const labelled = configDiff_(before, after, names).map((row) => {
+    const labelled = configDiff_(before, after, names, endLetterRu_("B", !!lettersAfter)).filter((row) => {
+      if (lettersBefore === lettersAfter || realPaths.has(row.path)) return true;
+      letterPaths.push(row.path);
+      return false;
+    }).map((row) => {
       const key = /^ops\.\[(.+)\]\.label$/.exec(row.path)?.[1];
       if (!key || row.before !== "" || !names.has(key)) return row;
-      return names.get(key) === row.after ? { ...row, what: LABEL_ROW } : { ...row, before: names.get(key) || "" };
+      // Та же подпись, но с новой буквой конца — та же строка: смену букв называет строка букв.
+      return names.get(key) === row.after || names.get(key) === plainLabel.get(key) ? { ...row, what: LABEL_ROW } : { ...row, before: names.get(key) || "" };
     });
     // Те же названия, что на форме, — одной строкой на все операции (места — в `paths`).
     const same = labelled.filter((row) => row.what === LABEL_ROW);
-    const cfgRows = [...labelled.filter((row) => row.what !== LABEL_ROW),
+    const letterRows: RulesChange[] = lettersBefore === lettersAfter ? [] : [{ what: "Буквы концов провода в подписях",
+      before: lettersBefore ? "А и Б" : "А и В", after: lettersAfter ? "А и Б" : "А и В", path: "endLetters", paths: ["endLetters", ...letterPaths] }];
+    // Надпись метки — то, что напечатают на трубке: своей строкой, а не внутри «букв концов» (`path` пустой — место в них уже названо).
+    const printed = (title: string, where: string, n: number, was: string[], will: string[]) => {
+      const list = (texts: string[]) => { const all = [...new Set(texts)]; return `${all.slice(0, 6).join(", ")}${all.length > 6 ? ` … ещё ${all.length - 6}` : ""}`; };
+      if (n) letterRows.push({ what: `${title} — ${n} ${pluralRu(n, "метка", "метки", "меток")} (печатается на ${where})`, before: list(was), after: list(will), path: "" });
+    };
+    if (letterRows.length && S.mark) {
+      const at = S.markRows.flatMap((row, i) => (row.text !== converted.markRows[i].text ? [i] : []));
+      printed("Надпись на метке", "трубке", at.length, at.map((i) => S.markRows[i].text.trim()), at.map((i) => converted.markRows[i].text));
+    }
+    // Метки на проводах берут надпись метки разъёма («XS1.1 to В1.2»): её смена печатается и на проводе.
+    if (letterRows.length) {
+      const less = (a: string[], b: string[]) => { const rest = [...b]; return a.filter((text) => { const i = rest.indexOf(text); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
+      const was = wirePrints_(opsBefore), will = wirePrints_(opsAfter), gone = less(was, will), came = less(will, was);
+      printed("Маркировка проводов", "проводе", gone.length, gone, came);
+    }
+    const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
       ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
         path: same[0].path, paths: same.map((row) => row.path) }] : [])];
     // Название операции, которого нет в сборке (операция без карточки — в ЭТК не идёт, в списке формы есть), — тоже строкой.
-    const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
-    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
+    const told = new Set([...cfgRows.map((r) => r.path), ...letterPaths].filter((p) => p.startsWith("ops.") && p.endsWith(".label")).map((p) => p.split(".")[1]));
+    // Переименование только буквой конца — в строке букв, не отдельно.
+    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label && plainLabel.get(o.opKey) !== names.get(o.opKey))
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
     let unusedBefore: string[] = [];
-    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
+    try { const v = validate(); warnBefore = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unused = v.unusedOther || []; } catch { /* то же */ }
+    // Предупреждения, отличные только буквой конца (тот же порядок у сборки с прежними буквами), — в строке букв.
+    if (lettersBefore !== lettersAfter) {
+      let warnPlain: string[] = [];
+      try { const v = plain.validate(); warnPlain = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); } catch { /* то же */ }
+      if (warnPlain.length === warnAfter.length) warnAfter = warnAfter.map((w, i) => (warnBefore.includes(warnPlain[i]) ? warnPlain[i] : w));
+    }
     // Одни названия операций в листе (G4) — не повод предлагать перевод: сборка и ЭТК иначе те же.
     if (cfgRows.every((row) => row.what === LABEL_ROW) && !renamed.length && warnAfter.every((w) => warnBefore.includes(w))
       && warnBefore.every((w) => warnAfter.includes(w)) && unused.every((line) => unusedBefore.includes(line)) && unusedBefore.every((line) => unused.includes(line))) return [];
@@ -6665,11 +6815,11 @@ export function makeGen(D: GenData, S: GenState) {
       ...unused.filter((line) => !unusedBefore.includes(line)).map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" })),
       ...unusedBefore.filter((line) => !unused.includes(line)).map((line) => ({ what: "Состав вне операций — войдёт в операции", before: line, after: "", path: "kitNotInOperations" }))];
   }
-  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[]; unusedOther?: string[] } {
+  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; fieldKey?: string; unusedKit?: string[]; unusedOther?: string[] } {
     const problems = topologyProblems_();
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
     const numberProblem = numberFieldProblem_();
-    if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, warnings: [] };
+    if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, ...(numberProblem.fieldKey ? { fieldKey: numberProblem.fieldKey } : {}), warnings: [] };
     if (S.tab === "coax" && S.coax.connColor && S.coax.connColor.method !== "none" && !S.coax.connColor.color.trim()) {
       return { cfg: {} as Record<string, unknown>, error: coaxMarkDefaults(comps()).conflict
         ? "В составе несколько цветов маркера-краски — выберите цвет." : "Укажите цвет маркировки разъёмов.", warnings: [] as string[] };
@@ -6687,7 +6837,7 @@ export function makeGen(D: GenData, S: GenState) {
     // ЭТК теряла метки, а прозрачная ТУТ становилась обычной. Стоп, пока метки не попадут в операцию печати.
     if (S.tab === "coax" && S.coax.marks?.some((mark) => mark.text.trim()) && !getActiveOps().some((op) => op.coaxMarks?.length))
       return { cfg: {} as Record<string, unknown>, error: isFakra_() ? COAX_MARKS_UNPRINTED_FAKRA_ : COAX_MARKS_UNPRINTED_, warnings: [] as string[] };
-    const lengthProblem = S.tab === "coax" ? coaxLengthProblem(S.coax) : "";
+    const lengthProblem = S.tab === "coax" ? coaxLengthProblem(S.coax, endRu_("B")) : "";
     if (lengthProblem) return { cfg: {} as Record<string, unknown>, error: lengthProblem, warnings: [lengthProblem] };
     const missingCards = fakraTemplateProblem_();
     if (missingCards) return { cfg: {} as Record<string, unknown>, error: missingCards, warnings: [] as string[] };
@@ -6729,13 +6879,16 @@ export function makeGen(D: GenData, S: GenState) {
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
-    coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
+    endName_, fieldText_, coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
     wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
-    /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
+    /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе имя А1/В1, по правилам 7 — А1/Б1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
-      return { name: (e.label || "").trim() || endKey_(e), art: conn ? conn.art || conn.name || "" : "" };
+      // Имя для людей (метка печатается в ЭТК: «Разъём Б1»); поиск конца по метке понимает и ключ, и имя (kdMarkEp_).
+      // `key` — ключ конца, когда имя без обозначения по чертежу отличается от него («Б1» при ключе «В1», правила 7).
+      const own = (e.label || "").trim(), name = markName_(e), key = endKey_(e);
+      return { ...(!own && key !== name ? { key } : {}), name, art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,
     wireQtyFromTerms_: (wires: Comp[]) => {
       // Кабель в оболочке (жил больше одной по наименованию или по записи БД.ПРОВ): терминалы — по жилам, не по кабелям.

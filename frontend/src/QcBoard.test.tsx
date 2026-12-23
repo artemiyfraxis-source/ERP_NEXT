@@ -6,11 +6,11 @@ import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcC
 
 const counts = (extra: Partial<QcCounts> = {}): QcCounts => ({ items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0, ...extra });
 const kb = (extra: Partial<QcProjectKb> = {}): QcProjectKb => ({
-  task_id: "t1", task_number: "ПЗ-0412", kb: "КБ4", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 8, handed_at: "2026-12-07T08:30:00+03:00",
+  task_id: "t1", task_number: "ПЗ-0412", kb: "КБ4", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 8, handed_at: "2026-12-07T08:30:00+01:00",
   control: "КСВН каждое", escalated: false, vswr_mode: "all", vswr_norm: 1.5, batch: false, counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }),
   last_accepted_at: null, done: false, ...extra,
 });
-const hot: QcProject = { key: "831К.1", project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: "2026-12-07T08:30:00+03:00", active: true,
+const hot: QcProject = { key: "831К.1", project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: "2026-12-07T08:30:00+01:00", active: true,
   counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }), kbs: [kb()] };
 const calm: QcProject = { key: "713К.4", project: "713К.4", customer: "", deadline: null, last_handed_at: null, active: true,
   counts: counts({ items: 6, waiting: 6 }), kbs: [kb({ task_id: "t2", kb: "КБ3", item: "713К.4..КБ3", name: "Жгут питания", vswr_mode: "none", counts: counts({ items: 6, waiting: 6 }) })] };
@@ -24,13 +24,13 @@ const harness = { id: "t2", number: "ПЗ-0413", project: "713К.4", item: "713�
 const item = (position: number, state: QcBoardItem["state"], extra: Partial<QcBoardItem> = {}): QcBoardItem => ({
   serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ4.${position}`, short: `.КБ4.${position}`,
   state, state_name: state, attempt: 1, version: 0, review_version: 0, reason: "", defect_number: null, defect_character: "", defect_description: "",
-  decided_at: "2026-12-07T10:02:00+03:00", inspector: "Соколова Е.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, ...extra,
+  decided_at: "2026-12-07T10:02:00+01:00", inspector: "Соколова Е.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, ...extra,
 });
 const itemsGroup = (items: QcBoardItem[]): QcBoardGroup => ({ key: "t1:rejected", column: "rejected", kind: "items", task, control: "КСВН каждое",
-  handed_at: "2026-12-07T08:30:00+03:00", items, vswr: null });
-const defectGroup: QcBoardGroup = { key: "defect:d1", column: "rejected", kind: "defect", task: harness, control: "", handed_at: "2026-12-07T09:05:00+03:00", items: [], vswr: null,
+  handed_at: "2026-12-07T08:30:00+01:00", items, vswr: null });
+const defectGroup: QcBoardGroup = { key: "defect:d1", column: "rejected", kind: "defect", task: harness, control: "", handed_at: "2026-12-07T09:05:00+01:00", items: [], vswr: null,
   defect: { id: "d1", number: "Б-0412", version: 1, quantity: 2, character: "Повреждение", description: "Пережат кабель", operator: "Петров И." } };
-const rejectGroup: QcBoardGroup = { key: "inspection:r1", column: "rejected", kind: "box_reject", task: harness, control: "", handed_at: "2026-12-07T11:00:00+03:00", items: [], vswr: null,
+const rejectGroup: QcBoardGroup = { key: "inspection:r1", column: "rejected", kind: "box_reject", task: harness, control: "", handed_at: "2026-12-07T11:00:00+01:00", items: [], vswr: null,
   rejection: { id: "r1", defect_number: "Б-0413", rejected: 1, character: "Обрыв цепи", description: "Нет прозвонки", inspector: "Соколова Е.", box: "К-109" } };
 const board: QcBoard = {
   groups: [itemsGroup([item(3, "rejected", { defect_number: "Б-0414", defect_character: "Несоответствие КСВН", defect_description: "КСВН 2,10 при норме ≤ 1,50" }), item(5, "waiting")]), defectGroup, rejectGroup],

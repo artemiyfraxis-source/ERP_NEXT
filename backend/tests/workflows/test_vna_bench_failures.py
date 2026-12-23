@@ -14,13 +14,15 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.vna_check_infrastructure import NO_REFERENCE
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
-from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, URL, _events, _legacy_border_assembly,  # noqa: F401
+from app.workflows.vna_bench_checks import KIT_AGENT
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, KIT, URL, _events, _legacy_border_assembly,  # noqa: F401
                                                 _legacy_border_item, assembly_session, calibrate, capture, connect_next,
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
                                                 second_cable, session_path, state, straight_bench, tokens_api)
@@ -972,6 +974,253 @@ def test_another_object_on_the_screen_takes_the_first_one_off_the_cables(env, fi
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
     assert api.PENDING_CONNECTION not in _untouched(env)[3]
+
+
+@pytest.mark.parametrize("refused", ["a check", "ports", "calibration"])
+@pytest.mark.parametrize("first", ["not read", "sweep hung", "sweep unsent"])
+def test_what_would_take_the_item_off_does_so_even_refused(env, first, refused):  # noqa: F811
+    """The control standard is on the cables, the check is refused (it has no reference curve); so are the adapter that is not in the
+    register and a calibration from an old page. The item after it is another connection."""
+    calibrate(env)
+    if first == "not read":
+        env["stub"].corrupt = 1
+    else:
+        fail(env, "capture", *((NOT_SENT, 3) if first == "sweep unsent" else (HUNG, 1)))
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    version = {"version": view["session"]["version"]}
+    if refused == "a check":
+        post(env, session_path(view, "/checks"), {**version, "kind": "weekly"}, 409)
+    elif refused == "ports":
+        post(env, session_path(view, "/ports"), {**version, "port1": str(uuid4())}, 404)
+    else:
+        post(env, session_path(view, "/steps/calibration"), {"version": 1}, 409)
+    assert state(env)["session"]["state"] == view["session"]["state"]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+
+
+def _on_the_cables(env):  # noqa: F811
+    return [matings(env, env["ids"][cable]) for cable in ("cable1", "cable2")]
+
+
+def test_a_refusal_about_the_request_leaves_the_item_on_and_counts_nothing(env):  # noqa: F811
+    """No reason given, an old page: press again. The sweep of the accepted press counts the connection — one."""
+    calibrate(env)
+    measure(env, state(env))
+    env["stub"].drive()
+    start = _on_the_cables(env)
+    measure(env, state(env), expect=409, reason=" ")
+    post(env, session_path(state(env), "/items"), {"version": 1, "target": dut(env), "reason": "проверка"}, 409)
+    assert _on_the_cables(env) == start and api.REFUSED_BOOKED not in _untouched(env)[3]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + 1 for count in start]
+
+
+@pytest.mark.parametrize("then", ["the same item", "twelve idle hours"])
+def test_an_item_refused_for_the_calibration_has_worn_the_cables(env, then):  # noqa: F811
+    """The calibration is over: the item comes off for the ACM, and no sweep will ever count it. At once — nobody has to settle anything
+    later, not even the watchdog that closes an idle session."""
+    calibrate(env)
+    start = _on_the_cables(env)
+    _over(env)
+    for _ in range(2):
+        assert measure(env, state(env), expect=409)["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == [count + 1 for count in start]
+    if then == "twelve idle hours":
+        env["clock"].now += timedelta(hours=13)
+        control_heartbeat(env["agent"])
+        assert state(env)["session"] is None
+        assert _on_the_cables(env) == [count + 1 for count in start]
+        return
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    assert api.REFUSED_BOOKED not in _untouched(env)[3]
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert _on_the_cables(env) == [count + 1 + 1 + 1 for count in start]   # the refused one, the ACM, the item again
+
+
+def test_a_lost_item_refused_for_the_calibration_is_on_record_already(env):  # noqa: F811
+    """Its connection is counted when the calibration begins; the refused press is about the very same one."""
+    calibrate(env)
+    start = _on_the_cables(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    _over(env)
+    assert measure(env, state(env), expect=409)["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == start
+    post(env, session_path(state(env), "/steps/calibration"), {"version": state(env)["session"]["version"]})
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + 1 + 1 for count in start]   # the lost one and the ACM
+
+
+def _over(env):  # noqa: F811
+    """The calibration is over: four hours and five minutes later."""
+    env["clock"].now += timedelta(hours=4, minutes=5)
+    control_heartbeat(env["agent"])
+
+
+@pytest.mark.parametrize("first, worn", [("not read", 0), ("lost, another one looked at", 1), ("connection 2 lost", 1)])
+def test_a_refused_press_and_the_connection_before_it(env, first, worn):  # noqa: F811
+    """On record already — an unread sweep of the very object; not — when something else has been on the cables since, or each press of a
+    series is a connection of its own («поверните на 120° и подключите снова»)."""
+    calibrate(env)
+    item = None
+    if first == "not read":
+        env["stub"].corrupt = 1
+        measure(env, state(env))
+        env["stub"].drive()
+    elif first == "connection 2 lost":
+        measure(env, state(env))
+        env["stub"].drive()
+        _legacy_border_item(env)
+        item = state(env)["session"]["items"][0]
+        fail(env, "capture", HUNG, times=1)
+        connect_next(env, item)
+        heal(env)
+    else:
+        fail(env, "capture", HUNG, times=1)
+        measure(env, state(env))
+        env["stub"].drive()
+        heal(env)
+        view = state(env)
+        post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": dict(
+            kind="instrument", instrument_id=str(env["ids"]["standard"]))})
+    start = _on_the_cables(env)
+    _over(env)
+    view = state(env)
+    if item is None:
+        refused = measure(env, view, expect=409)
+    else:
+        refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, 409)
+    assert refused["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == [count + worn for count in start]
+
+
+def test_the_screen_of_the_page_does_not_forget_what_is_booked(env):  # noqa: F811
+    """`/preview` is nobody's decision: between two refused presses on the same item it changes nothing."""
+    calibrate(env)
+    _over(env)
+    measure(env, state(env), expect=409)
+    start, view = _on_the_cables(env), state(env)
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": dut(env)})
+    assert _untouched(env)[3][api.REFUSED_BOOKED]
+    measure(env, state(env), expect=409)
+    assert _on_the_cables(env) == start
+
+
+def test_while_the_acm_is_on_the_cables_a_second_tab_wears_nothing(env):  # noqa: F811
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    start = _on_the_cables(env)
+    assert measure(env, state(env), expect=409)["detail"]["code"] == "device_busy"   # not «нет калибровки»
+    assert _on_the_cables(env) == start
+
+
+@pytest.mark.parametrize("connection, meanwhile, joints, marked", [
+    (1, "the same, refused", 1, True), (1, "the same, accepted", 1, False), (1, "another one, accepted", 2, False),
+    (1, "its screen", 1, False), (2, "the same, accepted", 1, False), (2, "another one, accepted", 2, False)])
+def test_what_a_second_tab_does_before_the_wear_is_written(env, monkeypatch, connection, meanwhile, joints, marked):  # noqa: F811
+    """Two tabs, or a request sent again after a timeout: the second one comes in between the refusal of the first and its own write.
+    The same press is one joint — refused as well, or accepted: then its sweep counts it. After anything else accepted the refused one
+    is still counted, without a mark: the next press is another connection."""
+    calibrate(env)
+    path, said = "/items", dict(target=dut(env))
+    if connection == 2:
+        measure(env, state(env))
+        env["stub"].drive()
+        _legacy_border_item(env)
+        path, said = f"/items/{state(env)['session']['items'][0]['id']}/connections", {}
+    start, view, book, inside = _on_the_cables(env), state(env), api._book_refused, []
+
+    def press(expect=200, **more):
+        return post(env, session_path(view, path), {"version": view["session"]["version"], **said, **more}, expect)
+
+    def an_old_plan():
+        assert press(409, chain_token="old")["detail"]["code"] == "chain_changed"
+    second = {"the same, refused": an_old_plan, "the same, accepted": press, "its screen": lambda: preview(env, view),
+              "another one, accepted": lambda: measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))}
+
+    def booked(*args):
+        if not inside:
+            inside.append(1)
+            second[meanwhile]()
+        return book(*args)
+    monkeypatch.setattr(api, "_book_refused", booked)
+    an_old_plan()
+    assert inside and (api.REFUSED_BOOKED in _untouched(env)[3]) == marked
+    env["stub"].drive()
+    assert _on_the_cables(env) == [count + joints for count in start]
+    assert not _events(env, "production.vna_bench_matings_not_counted")
+
+
+@pytest.mark.parametrize("audit", [True, False])
+def test_a_wear_that_could_not_be_written_is_named_for_the_hand(env, monkeypatch, audit):  # noqa: F811
+    """The refusal is the answer all the same, even if the audit cannot be written either."""
+    calibrate(env)
+    _over(env)
+    start = _on_the_cables(env)
+
+    def broken(*_args):
+        raise ProductionValidationError("Журнал сочленений недоступен")
+    monkeypatch.setattr(api, "_count", broken)
+    if not audit:
+        monkeypatch.setattr(api, "_name_uncounted", broken)
+    assert measure(env, state(env), expect=409)["detail"]["code"] == "calibration_expired"
+    assert _on_the_cables(env) == start
+    with env["sessions"]() as session:
+        events = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.vna_bench_matings_not_counted")).all()
+        assert [(one["instrument_id"], one["delta"]) for event in events for one in event.details["matings"]] == [
+            (str(env["ids"][cable]), 1) for cable in ("cable1", "cable2") if audit]
+
+
+def test_an_empty_number_and_none_are_one_assembly():
+    target = lambda number: api.Target(kind="adhoc", connector_a="A", connector_b="B", cable="C", length_mm=1, factory_number=number)  # noqa: E731
+    assert api._target_subject(target("")) == api._target_subject(target(None)) != api._target_subject(target("FRX.M.1"))
+
+
+@pytest.mark.parametrize("kind, port, ends", [("monthly", "p1", [1, 0]), ("monthly", "p2", [0, 1]), ("weekly", "", [1, 1])])
+def test_a_refused_phase_of_a_check_has_worn_its_own_port(env, kind, port, ends):  # noqa: F811
+    """OPEN on a port, the calibration is over, «Измерить» refused: OPEN comes off for the ACM — one mating on that port, none on the
+    other; the control standard stands between both."""
+    calibrate(env)
+    if kind == "weekly":
+        with env["sessions"]() as session:
+            row = session.scalar(select(VnaSessionRow))
+            session.add(ProductionInstrumentFileRow(
+                id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
+                content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
+            session.commit()
+    control_heartbeat(env["agent"], version=KIT_AGENT)
+    view = state(env)
+    post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": kind})
+    env["stub"].drive()
+
+    def go_on(expect=200):
+        view = state(env)
+        check = view["session"]["checks"][0]
+        return post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]}, expect)
+    waiting = lambda: next(p for p in state(env)["session"]["checks"][0]["phases"] if p["status"] == "pending")  # noqa: E731
+    while not waiting()["key"].endswith(port):
+        env["stub"].connected = ("kit", next(s for s in KIT if s["type"] == waiting()["key"].split("_")[0].upper()))
+        go_on()
+        env["stub"].drive()
+    start = _on_the_cables(env)
+    _over(env)
+    for _ in range(2):
+        assert go_on(409)["detail"]["code"] == "calibration_expired"
+    assert [now - count for now, count in zip(_on_the_cables(env), start)] == ends
 
 
 @pytest.mark.parametrize("number", [None, "FRX.M.1"])

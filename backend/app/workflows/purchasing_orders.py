@@ -23,7 +23,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -39,9 +38,9 @@ from app.modules.purchasing.infrastructure import (
     SupplierRow,
 )
 from app.modules.receiving.infrastructure import ReceivingLineRow
+from app.shared.clock import shop_day
 from app.shared.persistence import AuditEventRow
 
-_MOSCOW = ZoneInfo("Europe/Moscow")
 _CHUNK = 500
 _ARCHIVE = "Архив ВК"
 _ACCEPTED = "Принято"
@@ -112,7 +111,7 @@ def _day(value) -> date | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.astimezone(_MOSCOW).date() if value.tzinfo is not None else value.date()
+        return shop_day(value)
     return value
 
 

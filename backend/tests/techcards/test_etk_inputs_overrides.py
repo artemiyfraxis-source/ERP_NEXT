@@ -16,14 +16,14 @@ from app.modules.techcards.application import (
 )
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import operation_key
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import create_schema
 from tests.factories import Actor
 from tests.techcards.library import load_library
 from tests.techcards.test_operation_card_api import _template
 from tests.techcards.test_scheme_corrections import GENERATOR
 
-NOW = datetime(2026, 10, 19, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 19, 12, 0, tzinfo=SHOP_TZ)
 ACTOR = Actor(name="Технолог", department="Цех")
 
 

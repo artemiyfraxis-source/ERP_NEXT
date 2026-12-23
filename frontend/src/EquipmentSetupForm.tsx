@@ -53,7 +53,7 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
   return <PageWindow size="l" label="Назначить наладку" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault(); if (busy) return;
     if (!selected || !machine || !recipe || !executorId) { setError("Выберите операцию, станок, исполнителя и версию рецепта"); return; }
-    // The viewer's clock, as the setup list shows it (09.12.2026: 08:00 МСК typed, 06:00 listed in Berlin).
+    // The shop's clock on any PC, as the setup list shows it: 08:00 typed is 08:00 in the shop.
     const planned_start = localInputMoment(start), planned_finish = localInputMoment(finish);
     if (!Number.isFinite(Date.parse(planned_start)) || Date.parse(planned_finish) <= Date.parse(planned_start)) { setError("Конец наладки должен быть позже начала"); return; }
     const payload = { expected_version: 0 as const, operation: selected.operation, machine_id: machine.id, technician_id: executorId, recipe: { recipe_id: recipe.recipe_id, version: recipe.version }, planned_start, planned_finish };

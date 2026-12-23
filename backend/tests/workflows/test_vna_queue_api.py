@@ -11,7 +11,7 @@ from sqlalchemy import event, update
 from app.main import app
 from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_instrument_control import _upload_measurement
 from tests.production.test_instrument_matings import create
@@ -50,7 +50,7 @@ def _set_status(task, status):
 def test_an_empty_queue_is_an_answer_not_an_error(production_api):  # noqa: F811
     client, _ = production_api
     _as({"quality": "edit"})
-    assert _queue(client) == {"generated_at": "2026-09-22T09:00:00+03:00", "waiting_total": 0, "tasks": [], "instruments": []}
+    assert _queue(client) == {"generated_at": "2026-09-22T09:00:00+02:00", "waiting_total": 0, "tasks": [], "instruments": []}
 
 
 def test_a_running_task_waits_with_the_norm_text_and_its_units(production_api):  # noqa: F811
@@ -142,17 +142,17 @@ def test_instruments_whose_control_is_due_are_listed_and_unused_cards_are_not(pr
     with app.state.production_uow_factory().session_factory.begin() as session:
         from app.modules.production.infrastructure import ProductionInstrumentRow
         session.execute(update(ProductionInstrumentRow).where(ProductionInstrumentRow.id == UUID(skipped)).values(status="Не используется"))
-    fixture_clock = app.dependency_overrides.get(moscow_now)
+    fixture_clock = app.dependency_overrides.get(shop_now)
     try:
-        app.dependency_overrides[moscow_now] = lambda: datetime(2026, 12, 1, 9, 0)   # замер 16.11.2026 — срок 16.11.2027
+        app.dependency_overrides[shop_now] = lambda: datetime(2026, 12, 1, 9, 0)   # замер 16.11.2026 — срок 16.11.2027
         assert _queue(client)["instruments"] == []
-        app.dependency_overrides[moscow_now] = lambda: datetime(2027, 11, 1, 9, 0)    # до срока 15 дней — «подходит»
+        app.dependency_overrides[shop_now] = lambda: datetime(2027, 11, 1, 9, 0)    # до срока 15 дней — «подходит»
         soon = _queue(client)["instruments"]
         assert {row["inventory_number"] for row in soon} == {"СИ.006", "СИ.007"} and {row["state"] for row in soon} == {"soon"}
-        app.dependency_overrides[moscow_now] = lambda: datetime(2027, 11, 17, 9, 0)   # срок прошёл
+        app.dependency_overrides[shop_now] = lambda: datetime(2027, 11, 17, 9, 0)   # срок прошёл
         due = _queue(client)["instruments"]
     finally:
-        app.dependency_overrides[moscow_now] = fixture_clock
+        app.dependency_overrides[shop_now] = fixture_clock
     assert [(row["inventory_number"], row["state"], row["due_on"]) for row in due] == [
         ("СИ.006", "overdue", "2027-11-16"), ("СИ.007", "overdue", "2027-11-16")]
     assert due[0]["line"].startswith("контроль просрочен") and due[0]["serial_number"] is None

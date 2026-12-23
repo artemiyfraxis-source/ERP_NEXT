@@ -24,6 +24,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
+from .instrument_characterization import measurement_stamps
 from .instrument_serials import InstrumentSerialContext
 from . import instrument_number_history
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
@@ -778,6 +779,15 @@ class ProductionInstrumentRow(Base):
 
 
 REFERENCE_CURVE_CHECK = "NOT is_reference OR lower(file_name) LIKE '%.s2p'"
+MEASURED_LOCAL_CHECK = "lower(file_name) NOT LIKE '%.s2p' OR measured_local IS NOT NULL"
+
+
+def _file_stamp(index: int):
+    """Штамп замера (0) или калибровки (1) нового файла — из его же содержимого, один раз при записи (0271)."""
+    def value(context):
+        row = context.get_current_parameters()
+        return measurement_stamps(row["file_name"], row["content"], row["uploaded_at"])[index]
+    return value
 
 
 class ProductionInstrumentFileRow(Base):
@@ -789,6 +799,7 @@ class ProductionInstrumentFileRow(Base):
         # The weekly control check compares a control standard with its reference curve (СТО ФРАК-002-2026, разд. 14):
         # at most one per instrument, and only a Touchstone measurement file (0201_instrument_reference_curve).
         CheckConstraint(REFERENCE_CURVE_CHECK, name="ck_production_instrument_files_reference"),
+        CheckConstraint(MEASURED_LOCAL_CHECK, name="ck_production_instrument_files_measured_local"),
         Index("uq_production_instrument_files_reference", "instrument_id", unique=True,
               sqlite_where=text("is_reference"), postgresql_where=text("is_reference")),
         # The target of the composite FK of an owner's concession (0227): the file belongs to that instrument.
@@ -802,6 +813,8 @@ class ProductionInstrumentFileRow(Base):
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     uploaded_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("identity_users.id", ondelete="RESTRICT"), nullable=False)
     is_reference: Mapped[bool] = mapped_column(Boolean(), nullable=False, server_default=false())
+    measured_local: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True, default=_file_stamp(0))
+    calibrated_local: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True, default=_file_stamp(1))
 
 
 class ProductionQcInspectionRow(Base):
@@ -1766,6 +1779,9 @@ class SqlAlchemyCalendarRepository:
             id=item.id, operator_id=item.operator_id, from_date=item.from_date,
             to_date=item.to_date, kind=item.kind,
         ) for item in absences if item.leave_request_id is None)
+        self.replace_shift(shift)
+
+    def replace_shift(self, shift: WorkShift) -> None:
         def minutes(value: time) -> int:
             return value.hour * 60 + value.minute
         row = self.session.get(ProductionShiftRow, 1)
@@ -2785,7 +2801,8 @@ class SqlAlchemyInstrumentFileRepository:
         return InstrumentFile(id=row.id, instrument_id=row.instrument_id, kind=InstrumentFileKind(row.kind),
                               file_name=row.file_name, size=size, uploaded_at=uploaded_at,
                               uploaded_by=row.uploaded_by, uploaded_by_name=name,
-                              content=row.content if content else None, is_reference=bool(row.is_reference))
+                              content=row.content if content else None, is_reference=bool(row.is_reference),
+                              measured_local=row.measured_local, calibrated_local=row.calibrated_local)
 
     def list(self) -> list[InstrumentFile]:
         return [self._domain(row) for row in self.session.execute(self._query().order_by(

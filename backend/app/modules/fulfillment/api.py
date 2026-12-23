@@ -13,7 +13,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.shared import article_match
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import (
     Principal,
     authenticated_principal,
@@ -409,7 +409,7 @@ def requests(
     http_request: Request,
     _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     after: UUID | None = None,
     starts: bool = False,
@@ -661,7 +661,7 @@ def _print_response(
 def print_issue(
     request_id: UUID,
     _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _print_response(request_id, uow_factory, now, _issue_sheet)
@@ -681,7 +681,7 @@ def _issue_sheet(request: FulfillmentRequest, now: datetime, uow: UnitOfWork) ->
 def print_return_sheet(
     request_id: UUID,
     _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _print_response(request_id, uow_factory, now, lambda request, now, _uow: build_issue_return_sheet(request, now))
@@ -691,7 +691,7 @@ def print_return_sheet(
 def create(
     payload: CreatePayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
@@ -721,7 +721,7 @@ def bind(
     line_id: UUID,
     payload: BindPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: bind_lot(BindLotCommand(
@@ -747,7 +747,7 @@ def correct_unit(
     line_id: UUID,
     payload: CorrectUnitPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """A need written in the wrong unit, before any lot is bound: unit + quantity + reason (422 in Russian otherwise),
@@ -764,7 +764,7 @@ def unbind(
     line_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: unbind_lot(UnbindLotCommand(
@@ -795,7 +795,7 @@ def mark_off_book(
     line_id: UUID,
     payload: OffBookPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«есть, но не заведено»: the waiting position passes without a lot and without a stock movement; `quantity`
@@ -809,7 +809,7 @@ def clear_off_book(
     line_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _off_book(request_id, line_id, payload, principal, now, uow_factory, False)
@@ -833,7 +833,7 @@ def mark_absent(
     line_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«нет на складе»: the storekeeper confirms the part is absent — the line stays open as a shortage, supply is told
@@ -847,7 +847,7 @@ def clear_absent(
     line_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _absent(request_id, line_id, payload, principal, now, uow_factory, False)
@@ -858,7 +858,7 @@ def bind_lots_for_project(
     project: str,
     payload: ProjectBindPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """One item gets one or several ГРН for every КБ of the project at once (owner 05.10.2026): КБ1, КБ2 … КБ10, lots
@@ -1026,7 +1026,7 @@ def _position(position: FoundPosition) -> dict:
 @router.get("/found")
 def projects_found(
     _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
     project: Annotated[list[str], Query()],
 ) -> dict:
@@ -1059,7 +1059,7 @@ def projects_found(
 def project_found(
     project: str,
     _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Окно проекта: каждая позиция открытых заявок проекта (КБ по порядку) — «найдено» (точные выдаваемые партии
@@ -1117,7 +1117,7 @@ def take_items_route(
     project: str,
     payload: TakeItemsPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=255)] = None,
 ) -> dict:
@@ -1156,7 +1156,7 @@ def absent_items_route(
     project: str,
     payload: AbsentItemsPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Нет на складе» / снять отметку из «⋯» строки «Весь заказ»: все ждущие строки позиции во всех КБ одной
@@ -1178,7 +1178,7 @@ def absent_items_route(
 def request_found(
     request_id: UUID,
     _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Окно заявки: её строки с теми же группами, что в окне проекта, — у ждущей строки, чья партия лежит на складе,
@@ -1193,7 +1193,7 @@ def take_lines_route(
     http_request: Request,
     payload: TakeLinesPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Взять отмеченные» — всё или с отчётом: каждая отмеченная строка из «найдено» получает свои точные партии; строку,
@@ -1236,7 +1236,7 @@ def scan_grn(
     project: str,
     payload: ScanGrnPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Скан этикетки ГРН: партия → ждущая позиция проекта с тем же артикулом, КБ по порядку. Не ГРН, нет такой
@@ -1253,7 +1253,7 @@ def scan_grn_any_project(
     http_request: Request,
     payload: ScanGrnAnyPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Скан ГРН с доски без выбранного проекта: партия идёт в проект, который её держит или владеет ею, иначе где её
@@ -1296,7 +1296,7 @@ def undo_scan_grn(
     project: str,
     payload: UndoScanPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Отменить скан» одной транзакцией по `scan_id`: привязки и взятое из «Со склада» и резерва техкарты читаются из
@@ -1318,7 +1318,7 @@ def bind_found_route(
     project: str,
     payload: BindFoundPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Набрать найденное»: группы пересчитываются в транзакции, каждая позиция группы «найдено» (или выбранные
@@ -1355,7 +1355,7 @@ def ready(
     request_id: UUID,
     payload: ReadyPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     location = _handout_location(payload)
@@ -1373,7 +1373,7 @@ def complete(
     request_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: complete_kit(
@@ -1386,7 +1386,7 @@ def close(
     request_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: close_issued(
@@ -1398,7 +1398,7 @@ def close(
 def delete(
     request_id: UUID,
     principal: Annotated[Principal, Depends(fulfillment_admin_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     try:
@@ -1426,7 +1426,7 @@ def issue(
     request_id: UUID,
     payload: IssuePayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: issue_fulfillment(_issue_command(request_id, payload, principal, now), uow_factory()))
@@ -1437,7 +1437,7 @@ def issue_picked_route(
     request_id: UUID,
     payload: IssuePayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Выдать набранное» (owner 17.11.2026): the picked lines of a kit at «Новая»/«Недоукомплектован» are issued,
@@ -1512,7 +1512,7 @@ def issue_portion_route(
     request_id: UUID,
     payload: IssuePortionPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Выдать на N шт» (owner 07.12.2026): the share of every position for N more pieces is written off and handed
@@ -1559,7 +1559,7 @@ def confirm_over_report_route(
     request_id: UUID,
     payload: PiecesPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Сдано больше, чем выдано» confirmed: the КБ shrinks by `pieces`, the reserve the rest no longer needs goes back
@@ -1600,7 +1600,7 @@ def close_remainder_route(
     request_id: UUID,
     payload: CloseRemainderPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Закрыть остаток» of a «Выдана частично» kit (production stopped): the reserve not handed out goes back to its
@@ -1640,7 +1640,7 @@ class IssueBatchPayload(BaseModel):
 def issue_selected(
     payload: IssueBatchPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Hand out the whole order or any of its КБ in one transaction (owner 06.10.2026): «Укомплектован» kits are sent
@@ -1673,7 +1673,7 @@ def returned(
     request_id: UUID,
     payload: ReturnedPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: mark_returned(MarkReturnedCommand(
@@ -1690,7 +1690,7 @@ def complete_return_route(
     request_id: UUID,
     payload: CompleteReturnPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: complete_return(CompleteReturnCommand(
@@ -1713,7 +1713,7 @@ def return_to_stock_route(
     request_id: UUID,
     payload: CompleteReturnPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Вернуть на склад» (owner 08.12.2026) from «Готово» or «Выдана частично» (a legacy «КБ Выдана» keeps its old
@@ -1739,7 +1739,7 @@ def extra_issue(
     request_id: UUID,
     payload: ExtraIssuePayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
@@ -1762,7 +1762,7 @@ def back_to_kitting(
     request_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Вернуть в комплектацию»: «Готов к выдаче» → «Укомплектован», reserves stay on their lots."""
@@ -1776,7 +1776,7 @@ def cancel(
     request_id: UUID,
     payload: VersionPayload,
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: cancel_fulfillment(

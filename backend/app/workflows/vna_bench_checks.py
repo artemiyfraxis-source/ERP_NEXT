@@ -36,16 +36,16 @@ from app.modules.production.vna_checks import (control_standard, flex, journal_n
 from app.modules.production.vna_dsp import read_touchstone, resample, select_band, summary, TRACES, TwoPort
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_screens import item_limits, number_text, screen as bench_screen
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRepository, VnaSessionRow
 from app.modules.production.vswr import CONFIRMATION_REASON_MAX, remeasure_reason
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.scan_agents import ScanAgentRow
-from app.shared.clock import as_utc, MOSCOW
+from app.shared.clock import as_utc, shop_moment
 from .instrument_label_kinds import GENDERS, MEASURES
-from .vna_bench_api import (_act, _add, _card, _check_grid, _command_for, _commands, _file_data, _gates, _journal, _one,
-                            _open_series, _planes, _profile, _refusal, _rf_of, _run_screen, _run_steps, _runs, _screen, _version,
-                            CHECK_NAMES, CHECKS, PREFIX, Refusal, Version)
+from .vna_bench_api import (_act, _add, _capture_entries, _card, _check_grid, _command_for, _commands, _file_data, _gates,
+                            _journal, _one, _open_series, _planes, _Press, _profile, _refusal, _rf_of, _run_screen, _run_steps,
+                            _runs, _screen, _version, CHECK_NAMES, CHECKS, PREFIX, Refusal, Version)
 from .vna_measurement_api import Factory, Now, Person
 
 router = APIRouter(tags=["production"])
@@ -415,7 +415,7 @@ def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
         series.setdefault(made.group_id, []).append(made)
 
     def moment(value) -> str:
-        return f"{as_utc(bench.aware(value, now)).astimezone(MOSCOW):%d.%m.%Y %H:%M}"   # the shop clock (#1596 renames it)
+        return f"{shop_moment(bench.aware(value, now)):%d.%m.%Y %H:%M}"
     found = []
     for rows in series.values():
         if said := out_text(rows):
@@ -540,7 +540,27 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
                 steps.insert(0, bench.screen_step(_run_screen(row, check_id), meta))
         steps.insert(0, bench.step("device_status", item=meta))   # the same ACM, «Кор», ±1 °C before each phase
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == check_id,
+                press=_Press(f"check {check_id}", lambda uow, row: _phase_matings(uow, row, check_id)))
+
+
+def _phase_matings(uow, row, check_id: str) -> list[dict]:
+    """What the sweep of the phase that waits would count: a measure on one port, a pass or the control standard between both.
+    Nothing when the check waits for no connection — it is over, its kit is not read yet, a newer one was begun, a card no longer
+    says which piece goes on the port: a refused press connected nothing then."""
+    run = next((r for r in _runs(row) if r["run_id"] == check_id and r["kind"] in CHECK_NAMES), None)
+    monthly = run is not None and run["kind"] == "kit_standards"
+    if run is None or (monthly and _last_monthly(row) != check_id):
+        return []
+    counted = _series_rows(row, VnaSessionRepository(uow.session).items(row.id, check_id))
+    try:
+        phases = _phases(uow, row, run, counted, _commands(uow, row))
+    except ProductionValidationError:
+        return []
+    waiting = next((p for p in phases if p["row"] is None), None)
+    if waiting is None or (monthly and waiting["definition"] is None):
+        return []
+    return _capture_entries(row, {**run, "target": waiting["target"], "connection_no": 1})[1]
 
 
 @router.post(PREFIX + "/sessions/{session_id}/checks/{check_id}/repeat")

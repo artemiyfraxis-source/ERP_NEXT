@@ -8,7 +8,7 @@ import { pressBuild } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 1, project: "P-100", item_index: "КБ1", product_name: "Жгут XHP 150мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-09-23T10:00:00+03:00", updated_at: "2026-09-23T10:00:00+03:00", issued_at: null,
+  created_at: "2026-09-23T10:00:00+02:00", updated_at: "2026-09-23T10:00:00+02:00", issued_at: null,
 };
 
 function json(body: unknown, status = 200) {
@@ -210,14 +210,14 @@ const schemeNames = () => [...scheme().querySelectorAll(".rc-op-name")].map((nam
 it("USB: cards name the operations in Russian, codes stay in the hint, the replaced card is noted and В1 is in the finished cable", async () => {
   mountUsb();
   await screen.findByText("Схема полуфабрикатов");
-  expect(screen.getAllByText("Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2")).toHaveLength(2); // список и схема
+  expect(screen.getAllByText("Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2")).toHaveLength(2); // список и схема
   expect(cardTitles()).toEqual(["Нарезанные и обжатые провода", "Сторона А собрана", "Готовый кабель"]);
   expect(scheme().textContent).not.toMatch(/CUT_WIRE|INS_terminal/);
   const cut = schemeOp(/Резка с обжимом/);
   expect(cut.getAttribute("title")).toContain("Карта CUT_WIRE+1crimp");
   expect(cut.getAttribute("title")).toContain("вместо CUT_WIRE+2crimp — нет карты");
   expect(cut).toHaveTextContent("заменена");
-  expect(schemeCards()[2].querySelector(".rc-op-name")).toHaveTextContent("Монтаж в разъём В1 — I-DS1071-SCB02X5");
+  expect(schemeCards()[2].querySelector(".rc-op-name")).toHaveTextContent("Монтаж в разъём Б1 — I-DS1071-SCB02X5");
   expect(schemeCards()[2].querySelector(".rc-sub")).toHaveTextContent(USB_NAME);
   expect(screen.getByText(/^3 карточки · 3 операции/)).toHaveTextContent("время — после первой сборки ЭТК");
   // Внутренние имена типов операций на экран не попадают.
@@ -228,17 +228,17 @@ it("USB: «Выше» on a block reorders the operations, the build sends that o
   const { onBuild, view } = mountUsb();
   await screen.findByText("Схема полуфабрикатов");
   fireEvent.click(screen.getByRole("button", { name: "Изменить схему" }));
-  fireEvent.click(schemeOp(/Монтаж в разъём В1/));
-  fireEvent.click(within(screen.getByRole("region", { name: "Блок «Монтаж в разъём В1 — I-DS1071-SCB02X5»" })).getByRole("button", { name: "↑ Выше" }));
+  fireEvent.click(schemeOp(/Монтаж в разъём Б1/));
+  fireEvent.click(within(screen.getByRole("region", { name: "Блок «Монтаж в разъём Б1 — I-DS1071-SCB02X5»" })).getByRole("button", { name: "↑ Выше" }));
   // Список операций и схема — в новом порядке; шаблоны операций остались при них. Сторона В собирается раньше,
   // готовый кабель — после стороны А.
-  expect(opList()).toEqual(["Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
+  expect(opList()).toEqual(["Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём Б1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
   // «Изменить схему» рисует карточкой каждый блок; готово — карточки по стадиям.
-  expect(cardTitles()).toEqual(["Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
+  expect(cardTitles()).toEqual(["Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём Б1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5"]);
   fireEvent.click(screen.getByRole("button", { name: "Готово" }));
-  expect(cardTitles()).toEqual(["Нарезанные и обжатые провода", "Сторона В собрана", "Готовый кабель"]);
+  expect(cardTitles()).toEqual(["Нарезанные и обжатые провода", "Сторона Б собрана", "Готовый кабель"]);
   expect(schemeNames()).toEqual([
-    "Резка с обжимом А и В (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём В1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5",
+    "Резка с обжимом А и Б (SXH-001T-P0.6N) — Провод НВ4 0,2", "Монтаж в разъём Б1 — I-DS1071-SCB02X5", "Монтаж в разъём А1 — I-DS1071-SCB02X5",
   ]);
   expect(screen.getByText("свой порядок операций")).toBeInTheDocument();
   await build();
@@ -255,7 +255,7 @@ it("USB: «Выше» on a block reorders the operations, the build sends that o
   vi.restoreAllMocks();
   mountUsb({ version: 2, document: { kit: { part_quantity: "200" }, operations: [], warnings: [], build_config: config } });
   await screen.findByText("Схема полуфабрикатов");
-  expect(opList()[1]).toBe("Монтаж в разъём В1 — I-DS1071-SCB02X5");
+  expect(opList()[1]).toBe("Монтаж в разъём Б1 — I-DS1071-SCB02X5");
   fireEvent.click(screen.getByRole("button", { name: "Вернуть порядок генератора" }));
   expect(opList()[1]).toBe("Монтаж в разъём А1 — I-DS1071-SCB02X5");
   expect(screen.queryByText("свой порядок операций")).not.toBeInTheDocument();

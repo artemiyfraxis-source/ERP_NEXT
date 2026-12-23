@@ -11,7 +11,7 @@ vi.setConfig({ testTimeout: 30_000 });
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000077", version: 1, project: "621К.2", item_index: "КБ1", product_name: "Кабель TC-BLS-5-BLS-5-400-RLB",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-14T10:00:00+03:00", updated_at: "2026-10-14T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-14T10:00:00+02:00", updated_at: "2026-10-14T10:00:00+02:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const DS5 = { art: "I-DS1071-SCB01X5", family: "Connfly DS1071", title: "Connfly DS1071", pitch: 2, rows: 1, cols: 5, n: 5, kind: "grid", color: "#efe6cf",
@@ -193,7 +193,7 @@ it("the shield of a screened cable: a choice in the pinout — insulate, to the 
   prov = LIYCY("белый, коричневый, зелёный, жёлтый");
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
   const choice = await screen.findByRole("combobox", { name: "Экран 1.Э" });
-  await waitFor(() => expect(palette()).toHaveTextContent("А1·4 → В1·4"));
+  await waitFor(() => expect(palette()).toHaveTextContent("А1·4 → Б1·4"));
   expect(choice).toHaveValue("insulate");
   expect(palette()).toHaveTextContent("скрутить и изолировать");
   fireEvent.change(choice, { target: { value: "case" } });

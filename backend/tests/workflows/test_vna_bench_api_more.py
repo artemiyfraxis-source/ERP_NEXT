@@ -1227,14 +1227,14 @@ def _real_plan(env, task_id, operation_id):
 def _bench_judges(env, card_id, band_hz=(1e6, 3e9)):
     """What the bench itself says of this card standing first after СИ.050/051 (corrected) — `_judge_adapter`."""
     from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
-    from app.shared.clock import MOSCOW, as_utc
+    from app.shared.clock import SHOP_TZ, as_utc
     from app.workflows import vna_bench_api as bench_api
 
     with SqlAlchemyProductionUnitOfWork(env["sessions"]) as uow:
         card, rf = bench_api._card(uow, card_id)
         adapter = {}
         points = [band_hz[0] + (band_hz[1] - band_hz[0]) * i / 400 for i in range(401)]
-        today = as_utc(env["clock"].now).astimezone(MOSCOW).date()
+        today = as_utc(env["clock"].now).astimezone(SHOP_TZ).date()
         bench_api._judge_adapter(uow, adapter, card, rf, today, band_hz, points, None, "S50180")
     return adapter, f"Переход стенда {card.inventory_number}: {bench_api._unbounded_text(adapter)}"
 

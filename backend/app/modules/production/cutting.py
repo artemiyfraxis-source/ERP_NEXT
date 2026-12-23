@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
 from typing import Callable, Mapping, Sequence
 from uuid import UUID
+
+from app.shared.clock import as_utc
 
 from .domain import ProductionOperation, unit_factors
 from .plan import normalize_project_number
@@ -63,6 +66,32 @@ def pf_kind(types_and_printing: Sequence[tuple[str, bool]]) -> str:
 
 def digest(value: object) -> str:
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _moment_key(value: object) -> str:
+    """A moment inside a recipe key by its INSTANT: «2026-07-01T09:00:00+02:00», «…T08:00:00+01:00» and «…T07:00:00Z» are one
+    template version, whatever zone (or side of a clock change) its text was written in. A date or a zone-less text is
+    kept as written — it names no instant."""
+    text = str(value or "").strip()
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    return as_utc(moment).isoformat() if moment.utcoffset() is not None else text
+
+
+def stored_key(recipe_key: str, snapshot: Mapping | None) -> str:
+    """The key of a STORED group as a launch computes it now. Groups written before 22.12.2026 hold `card_revision` as the
+    text of the old session zone, so their key names the same recipe differently: it is recomputed from the group's own
+    snapshot, nothing is rewritten. A key that is not the digest of its snapshot (older code) stays as it is — «Обновить
+    из ЭТК» adopts the current one, as before."""
+    operations = (snapshot or {}).get("operations")
+    if not isinstance(operations, list) or not all(isinstance(op, Mapping) for op in operations):
+        return recipe_key
+    fixed = [{**op, "card_revision": _moment_key(op["card_revision"])} if "card_revision" in op else op for op in operations]
+    if fixed == operations or digest(snapshot) != recipe_key:
+        return recipe_key
+    return digest({**snapshot, "operations": fixed})
 
 
 def number(value: object) -> str:
@@ -426,7 +455,7 @@ def _pf_recipe(project: str, site: str, document: Mapping, operations: Sequence[
             _equipment_identity_extras(fields, parameters)
             recipes.append({"type": kind, "code": _required(op.get("code"), "код операции"),
                             "template_id": _required(op.get("template_id"), "шаблон операции"),
-                            "card_revision": op.get("card_changed_at") or digest(card),
+                            "card_revision": _moment_key(op.get("card_changed_at")) or digest(card),
                             "card": card, "parameters": parameters, "fields": fields})
         if recipe_kind_ == CUT:
             snapshot = {"version": RECIPE_VERSION, "project": normalize_project_number(project), "site": site,

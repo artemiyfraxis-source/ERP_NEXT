@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.operations.domain import Notification
 from app.modules.operations.infrastructure import SqlAlchemyOperationsUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
@@ -35,7 +35,7 @@ def operations_api():
         roles=frozenset({"staff"}),
         permissions={},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 12, 0)
     with factory() as uow:
         uow.notifications.add(Notification.create(
             recipient_email="staff@example.test",
@@ -68,7 +68,7 @@ def operations_api():
         session.commit()
     yield TestClient(app), actor
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.operations_uow_factory
     engine.dispose()
 

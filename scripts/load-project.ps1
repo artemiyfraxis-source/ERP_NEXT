@@ -12,5 +12,5 @@ $keyPath = Join-Path $backend 'google-key.path'
 if (-not (Test-Path $keyPath)) { throw 'Нет ключа Google: один раз scripts\update-local.ps1 -Key путь\к\ключу.json' }
 Set-Location $backend
 $env:ERP_DATABASE_URL = "sqlite+pysqlite:///$DbFile"
-& $py -X utf8 ..\scripts\projects_import.py load @Numbers --key (Get-Content $keyPath -Raw).Trim()
+& $py -X utf8 ..\scripts\projects_import.py load @Numbers --key (Get-Content $keyPath -Raw).Trim() --source-zone Europe/Moscow
 exit $LASTEXITCODE

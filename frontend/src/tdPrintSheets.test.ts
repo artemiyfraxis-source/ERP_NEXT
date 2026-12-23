@@ -241,6 +241,16 @@ it("при изменении в основной надписи — номер 
   expect(marks.some(([, n, total]) => n === "3" && total === "3")).toBe(true);
 });
 
+it("дата утверждения — штамп, с которым выпуск утверждён, а не пересчёт момента", () => {
+  const night = { approved_at: "2026-11-01T23:30:00+01:00", approved_local: "2026-11-02T01:30:00" };
+  const issued = model({ change_no: 2, notice_no: "ИЗВ-2", ...night });
+  issued.changes = [{ ...issued.changes![0], approved_at: "2026-10-20T23:30:00+02:00", approved_local: "2026-10-21T00:30:00" }];
+  const kit = buildTdKitHtml(issued);
+  expect(kit).toContain("<td>02.11.2026</td>");
+  expect(kit).toContain("21.10.2026");
+  expect(kit).not.toMatch(/01\.11\.2026|20\.10\.2026/);
+});
+
 it("в комплекте нет латинских кодов видов операций", () => {
   expect(html).not.toMatch(/[A-Za-z]+_[A-Za-z0-9_]+/);
   expect(html).not.toContain("CUT_WIRE");

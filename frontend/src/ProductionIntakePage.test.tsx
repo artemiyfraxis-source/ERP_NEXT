@@ -54,7 +54,7 @@ function stub() {
     return json({});
   }));
 }
-beforeEach(() => { vi.useFakeTimers({ now: new Date(2026, 10, 9, 12), toFake: ["Date"] }); window.localStorage.clear(); forgetPersonalViews(); intakeRows = ROWS; shipments = []; forecast = {}; setRightsPrincipal(null); stub(); });
+beforeEach(() => { vi.useFakeTimers({ now: new Date("2026-11-09T12:00:00+01:00"), toFake: ["Date"] }); window.localStorage.clear(); forgetPersonalViews(); intakeRows = ROWS; shipments = []; forecast = {}; setRightsPrincipal(null); stub(); });
 afterEach(() => { cleanup(); setRightsPrincipal(null); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); });
 
 const column = (name: string) => screen.getByRole("region", { name });

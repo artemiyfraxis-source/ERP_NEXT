@@ -45,7 +45,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0270_vna_control_standard"
-down_revision = "0272_item_corrections"
+down_revision = "0271_issued_local_stamps"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

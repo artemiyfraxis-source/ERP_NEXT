@@ -194,7 +194,9 @@ export function opMinutes(op: ManualOp, partQty: number): number {
 /** Параметры операции генератора одной строкой для экрана: длины, зачистка, терминал, разъём, ТУТ, коакс — только то, что задано. */
 export function genParams(gen: Record<string, unknown>): string {
   const parts: string[] = [];
-  const side = str(gen.side) === "A" ? "А" : str(gen.side) === "B" ? "В" : "";
+  // Буква стороны В — по правилам карты, из которой пришла операция (`endLetters` операции, правила 7 — «Б»).
+  const letterB = str(gen.endLetters) === "АБ" ? "Б" : "В";
+  const side = str(gen.side) === "A" ? "А" : str(gen.side) === "B" ? letterB : "";
   if (side) parts.push(`сторона ${side}`);
   const wires = list(gen.wires);
   if (wires.length) {
@@ -205,7 +207,7 @@ export function genParams(gen: Record<string, unknown>): string {
   if (strip) {
     // Пустая длина не показывается.
     const a = strip.a ? str(strip.lenA) : "", b = strip.b ? str(strip.lenB) : "";
-    const ends = [a && `А ${a}`, b && `В ${b}`].filter(Boolean);
+    const ends = [a && `А ${a}`, b && `${letterB} ${b}`].filter(Boolean);
     if (ends.length) parts.push(`зачистка ${ends.join(", ")} мм`);
   }
   const ep = gen.ep && typeof gen.ep === "object" ? gen.ep as Record<string, unknown> : null;

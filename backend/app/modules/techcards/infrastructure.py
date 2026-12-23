@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, exists, func, not_, or_, select,
+    tuple_,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
 from sqlalchemy.orm.exc import StaleDataError
@@ -15,7 +16,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from . import card_holds
 from .card_holds import Hold
 
-from app.shared.persistence import Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
+from app.shared.persistence import Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository, wall_stamp_of
 from app.shared.advisory_lock import lock_project_run
 from app.shared.project_number import digit_stem, normalize_project_number
 
@@ -40,6 +41,7 @@ class ProjectTechcardRow(Base):
     __table_args__ = (
         Index("ux_techcard_projects_project_item", "project", "item_index", unique=True),
         Index("ix_techcard_projects_status_updated", "status", "updated_at"),
+        CheckConstraint("(issued_at IS NULL) = (issued_local IS NULL)", name="ck_techcard_projects_issued_local"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -56,6 +58,7 @@ class ProjectTechcardRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    issued_local: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True, default=wall_stamp_of("issued_at"))
     # № проекта для сравнения (`normalize_project_number` ≡ `kitsets.project_key`): карты проекта — по индексу.
     # Ставится при записи `project`; NULL — строка мимо ORM (читается и сверяется в Python).
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
@@ -92,6 +95,8 @@ class TechcardRevisionRow(Base):
     reason: Mapped[str] = mapped_column(Text(), nullable=False)
     actor_name: Mapped[str] = mapped_column(String(255), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Штамп выпущенной ревизии — стенные часы цеха, с которыми она выпущена (0271): его печатает лист ЭТК.
+    issued_local: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=wall_stamp_of("occurred_at"))
     document: Mapped[dict] = mapped_column(JSON, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
     diff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -254,6 +259,7 @@ class SqlAlchemyTechcardRepository:
             created_at=row.created_at,
             updated_at=row.updated_at,
             issued_at=row.issued_at,
+            issued_local=row.issued_local,
             inputs=row.inputs,
             overrides=with_override_fingerprints(row.overrides, document),
             review_note=row.review_note,
@@ -352,6 +358,7 @@ class SqlAlchemyTechcardRepository:
             "created_at",
             "updated_at",
             "issued_at",
+            "issued_local",
             "inputs",
             "overrides",
             "review_note",
@@ -373,6 +380,7 @@ class SqlAlchemyTechcardRepository:
                 document=revision.document,
                 source=revision.source,
                 diff=revision.diff,
+                issued_local=revision.issued_local,
             )
         )
 
@@ -490,9 +498,21 @@ class SqlAlchemyTechcardRepository:
                 document=row.document,
                 source=row.source,
                 diff=row.diff,
+                issued_local=row.issued_local,
             )
             for row in rows
         ]
+
+    def revision_stamps(self, cards: Sequence[ProjectTechcard]) -> dict[UUID, datetime]:
+        """Время, с которым выпущена текущая ревизия каждой карты (`issued_local`), — одним запросом, без документов;
+        у черновика (ревизия 0) записи нет."""
+        current = [(card.id, card.revision) for card in cards if card.revision > 0]
+        found: dict[UUID, datetime] = {}
+        for start in range(0, len(current), 400):
+            rows = self.session.execute(select(TechcardRevisionRow.project_card_id, TechcardRevisionRow.issued_local).where(
+                tuple_(TechcardRevisionRow.project_card_id, TechcardRevisionRow.revision).in_(current[start:start + 400])))
+            found.update({card_id: stamp for card_id, stamp in rows})
+        return found
 
     def last_revision(self, card_id: UUID) -> TechcardRevision | None:
         """The latest revision's header — number, reason, who, when, source, diff — without its document (a refusal or
@@ -500,7 +520,7 @@ class SqlAlchemyTechcardRepository:
         row = self.session.execute(
             select(TechcardRevisionRow.id, TechcardRevisionRow.revision, TechcardRevisionRow.reason,
                    TechcardRevisionRow.actor_name, TechcardRevisionRow.occurred_at, TechcardRevisionRow.source,
-                   TechcardRevisionRow.diff)
+                   TechcardRevisionRow.diff, TechcardRevisionRow.issued_local)
             .where(TechcardRevisionRow.project_card_id == card_id)
             .order_by(TechcardRevisionRow.revision.desc())
             .limit(1)
@@ -509,7 +529,7 @@ class SqlAlchemyTechcardRepository:
             return None
         return TechcardRevision(
             id=row.id, project_card_id=card_id, revision=row.revision, reason=row.reason, actor_name=row.actor_name,
-            occurred_at=row.occurred_at, document={}, source=row.source, diff=row.diff,
+            occurred_at=row.occurred_at, document={}, source=row.source, diff=row.diff, issued_local=row.issued_local,
         )
 
     def sketches(self, card_id: UUID) -> list[OperationSketch]:
@@ -618,13 +638,16 @@ class SqlAlchemyOperationCardRepository:
         )
         return [self._domain(row) for row in rows]
 
-    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str) -> int:
+    def edit(self, code: str, edit: OperationRecordEdit, *, changed_at: datetime, changed_by: str,
+             over: OperationCardTemplate | None = None) -> int:
         """One record = one operation code = one template (SUPPLYMAP tcRecordSave_). Returns how many templates were
-        changed (0 — no such code)."""
-        row = self.session.scalars(
-            select(OperationCardTemplateRow).where(OperationCardTemplateRow.code == code)
-        ).first()
-        if row is None:
+        changed (0 — no such code). `over` — the template the edit was made over: the row is read anew and locked, and an
+        edit over other contents changes nothing (0), so of two saves at once the second is refused, not the first lost."""
+        query = select(OperationCardTemplateRow).where(OperationCardTemplateRow.code == code)
+        if over is not None:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        row = self.session.scalars(query).first()
+        if row is None or (over is not None and self._domain(row).document() != over.document()):
             return 0
         row.edited = edit.as_json()
         row.edited_at = changed_at

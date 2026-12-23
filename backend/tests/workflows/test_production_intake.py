@@ -31,7 +31,7 @@ from app.modules.shipping.domain import FinishedGood, MoveContext
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.modules.techcards.kitsets import KitAssembly, Kitset
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows.finished_goods import KbProduction, TaskShare
@@ -86,7 +86,7 @@ def intake_api():
         actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}),
         permissions={"shipping_goods": "edit", "warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     shop = _task("708К.4", "КБ1", 50, number="ПЗ-1")
     site = _task("708К.4", "КБ2", 10, number="ПЗ-2", site="ЖУК")
     done = _task("708К.4", "КБ10", 5, number="ПЗ-3", status=ProductionStatus.DONE)
@@ -150,7 +150,7 @@ def intake_api():
     )
     yield client, engine
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 

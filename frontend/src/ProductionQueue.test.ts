@@ -4,16 +4,18 @@ import type { ProductionOperation, ProductionTask } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
 
 describe("shop day and queue headers (walk 08.12, OP-2)", () => {
-  it("takes the shop's Moscow calendar day, not the viewer's clock", () => {
-    // 22:30 in Berlin on 08.12 is already 09.12 at the shop.
-    expect(shopDay(new Date("2026-12-08T21:30:00Z"))).toBe("2026-12-09");
+  it("takes the shop's calendar day, not the viewer's clock", () => {
+    // 18:30 in New York on 08.12 is already 09.12 at the shop (00:30, Berlin).
+    expect(shopDay(new Date("2026-12-08T23:30:00Z"))).toBe("2026-12-09");
+    expect(shopDay(new Date("2026-12-08T22:30:00Z"))).toBe("2026-12-08");
     expect(shopDay("2026-12-09T00:30:00")).toBe("2026-12-09");
     expect(shopDay("2026-12-10")).toBe("2026-12-10");
     expect(shopDay(null)).toBeNull();
   });
 
-  it("turns a naive server time into a Moscow instant", () => {
-    expect(instant("2026-12-09T14:46:40")).toBe("2026-12-09T11:46:40.000Z");
+  it("turns a naive server time into the shop's instant (Berlin, +01:00 in winter, +02:00 in summer)", () => {
+    expect(instant("2026-12-09T14:46:40")).toBe("2026-12-09T13:46:40.000Z");
+    expect(instant("2026-07-09T14:46:40")).toBe("2026-07-09T12:46:40.000Z");
     expect(instant(null)).toBeNull();
   });
 

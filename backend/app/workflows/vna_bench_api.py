@@ -106,7 +106,7 @@ from app.modules.warehouse.scan_jobs import ScanJobClosed
 from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment
 from app.shared.http_auth import Principal
 from app.workflows.otk_passport_print import passport_queue_principal
 from app.shared.stored_files import file_response
@@ -478,7 +478,7 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
         except ScanJobClosed as error:
             refusal = dict(code=_agent_code(str(error)), message=str(error))
     if refusal and refusal["code"] == "vna_not_connected":
-        seen = (f" Последний раз виден {as_utc(bench.aware(last_device.last_seen, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+        seen = (f" Последний раз виден {_shop_text(last_device.last_seen, now)}"
                 f" на {last_pc.pc_name or last_pc.machine_id}." if last_device else "")
         refusal["message"] = f"ВАЦ не подключён.{seen} Включите ВАЦ, подключите USB и запустите S2VNA."
     model = row.snapshot.get("vna_model") if row else (vna_model(f"{vna.name} {vna.doc_designation or ''}") if vna else "")
@@ -509,8 +509,9 @@ CLOSE_WITHOUT_VNA_AFTER = timedelta(minutes=10)
 CLOSE_WITHOUT_VNA_AGENT = "2.15.0"   # older agents drop owner.json on `aborted` without restoring the settings
 
 
-def _moscow(moment, now) -> str:
-    return f"{as_utc(bench.aware(moment, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+def _shop_text(moment, now) -> str:
+    """«22.12 14:05» — момент по времени цеха (все часы ERP — время цеха, пояс не подписывается)."""
+    return f"{as_utc(bench.aware(moment, now)).astimezone(SHOP_TZ):%d.%m %H:%M}"
 
 
 def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | None:
@@ -533,7 +534,7 @@ def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | 
     since = device.last_seen if device else max((c.created_at for c in open_commands), default=row.updated_at)
     if as_utc(bench.aware(since, now)) > as_utc(now) - CLOSE_WITHOUT_VNA_AFTER:
         return Refusal("too_early", "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после "
-                       + _moscow(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
+                       + _shop_text(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
     version = agent.version if agent else ""
     if version_tuple(version) < version_tuple(CLOSE_WITHOUT_VNA_AGENT):
         pc = (agent.pc_name or agent.machine_id) if agent else row.machine_id
@@ -1515,7 +1516,7 @@ def _recheck_adapters(uow, row, desc: dict, now) -> None:
     """Before a re-measure: each adapter of the item, corrected or not, is within its mating resource; each corrected one
     still has the same file, and it still holds (СТО 12.5.3)."""
     _refuse_worn(uow, desc.get("adapters") or [])
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     model = row.snapshot.get("vna_model") or bench.VNA_MODEL
     for adapter in desc.get("adapters") or []:
         if not adapter.get("correction", True):   # ручная цепочка: переход без поправки файлом не проверяется
@@ -2022,7 +2023,7 @@ HISTORY_LIMIT = 500
 @router.get(PREFIX + "/history")
 def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None = None,
             date_from: date | None = None, date_to: date | None = None):
-    """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по Москве."""
+    """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по времени цеха."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "Дата «с» позже даты «по»")
     with _refusals(), factory() as uow:
@@ -2037,9 +2038,9 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                  .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
         if date_from:
-            query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+            query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, SHOP_TZ)))
         if date_to:
-            query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+            query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, SHOP_TZ)))
         found = uow.session.execute(query).all()
         rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
                      serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
@@ -2062,9 +2063,9 @@ def _adhoc_history(uow, vna_id, date_from, date_to) -> list[dict]:
              .join(v, v.id == b.session_id).where(v.instrument_id == vna_id, b.kind == "adhoc")
              .order_by(b.created_at.desc()).limit(HISTORY_LIMIT + 1))
     if date_from:
-        query = query.where(b.created_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+        query = query.where(b.created_at >= as_utc(datetime.combine(date_from, time.min, SHOP_TZ)))
     if date_to:
-        query = query.where(b.created_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+        query = query.where(b.created_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, SHOP_TZ)))
     rows = []
     for r in uow.session.execute(query).all():
         result, desc = r.result or {}, r.adhoc or {}
@@ -2097,7 +2098,8 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
 
 
 def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False,
-         again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False):
+         again: Callable[[VnaSessionRow, dict], bool] | None = None, disconnects: bool = False,
+         press: _Press | None = None):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
     `admin_ok`: an administrator may act on someone else's session too (journaled under his name).
@@ -2106,21 +2108,23 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     that still shows it, and the next sweep corrected by the file of one that is not on the port (review #1587).
     `again`: is the request about the item (of a lost connection) once more, through the same adapters? Its next sweep is of the
     same connection.
+    `press`: the operator has connected something and says so («Измерить», «Снять»): refused for its joints or for the calibration, it
+    was a connection all the same (`_book_refused`).
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port."""
-    leaving = False
+    leaving, version, start = False, 0, 0
     with _refusals():
         with factory() as uow:
             _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
         _expire(factory, now, session_id=session_id)
-        if again is not None:
-            _another_on_the_cables(factory, session_id, again)
+        if again is not None or disconnects:
+            _another_on_the_cables(factory, session_id, again or _never)
         try:
             with factory() as uow:
                 row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
                 repository = VnaSessionRepository(uow.session)
                 repository.lock(row)
-                lost, over, start = None, False, len(row.steps)
+                lost, over, version, start = None, False, row.version, len(row.steps)
                 if row.state == "recovery_required" and not recovery:
                     lost = _lost_connection(uow, row)
                     if automatic and lost is not None:
@@ -2147,19 +2151,49 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                     # A new sweep carries the key itself, or is of another connection; without one this stays on the cables.
                     row.snapshot = _with_pending(row.snapshot, before if at is None and not disconnects else None)
                     uow.session.flush()
+                if REFUSED_BOOKED in row.snapshot and not automatic:
+                    row.snapshot = {k: v for k, v in row.snapshot.items() if k != REFUSED_BOOKED}
+                    uow.session.flush()
                 state = _state(uow, principal, now, row=row)
                 uow.commit()
                 return state
-        except Refusal as refusal:
-            if leaving and refusal.code == "chain_changed":
-                _leave_the_old_chain(factory, session_id, now)
+        except Exception as refusal:   # refused, whatever it was: nothing has been queued
+            code = getattr(refusal, "code", "")
+            if press is not None and code in OFF_THE_CABLES:
+                with _after_a_refusal(session_id, "the wear is not on record"):
+                    _book_refused(factory, session_id, press, again or _never, version, start, now)
+            if leaving and code == "chain_changed":
+                _leave_the_old_chain(factory, session_id, press, again or _never, now)
+            if again is not None or disconnects:
+                with _after_a_refusal(session_id, "kit fixtures not taken off"):
+                    _nothing_is_mounted(factory, session_id, again or _never)
             raise
 
 
-def _leave_the_old_chain(factory, session_id, now) -> None:
+@contextmanager
+def _after_a_refusal(session_id, what: str):
+    """Somebody has acted meanwhile, the database is gone: the refusal of this request is the answer all the same."""
+    try:
+        yield
+    except Exception:
+        LOG.exception("VNA: after a refusal %s, session %s", what, session_id)
+
+
+class _Press(NamedTuple):
+    """What the operator has connected before he pressed: who it is, and the matings its accepted sweep would count."""
+    subject: str
+    matings: Callable[[object, VnaSessionRow], list[dict]]
+
+
+def _never(_row, _item) -> bool:
+    return False   # an ACM, the measure of a check, another adapter: not the object that was on the cables
+
+
+def _leave_the_old_chain(factory, session_id, press: _Press | None, again, now) -> None:
     """A new start after a failed step was refused because the adapters have changed («замените переход на порту»): the failed
     step ran through the old ones, so it is over for good — «Повторить» would correct the sweep by an adapter that is no
-    longer on the port — and a lost sweep stays counted, else the plan would go on showing the adapter it used up (#1580)."""
+    longer on the port — and a lost sweep stays counted, else the plan would go on showing the adapter it used up (#1580).
+    The press was about that very connection: the mark of `_book_refused`, or pressed again it would be counted once more."""
     with factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
@@ -2167,6 +2201,8 @@ def _leave_the_old_chain(factory, session_id, now) -> None:
         if row.state != "recovery_required" or not bench.leavable(row):
             return   # somebody else has acted meanwhile
         if (lost := _lost_connection(uow, row)) is not None:
+            if press is not None and _on_record(uow, row, again):
+                row.snapshot = {**row.snapshot, REFUSED_BOOKED: press.subject}
             _count_connection(uow, row, lost, now)
         repository.leave(row, now)
         uow.commit()
@@ -2723,7 +2759,7 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
     → adapters in order from each VNA port toward the КБ, with file, SHA-256, `correction` and the reason or evidence."""
     high_hz = float(band_mhz[1]) * 1e6
     grid = bench.session_grid(profile)
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     adapters = []
     for connection in chains["measurement_connections"]:
         side = "left" if connection["port"] == 1 else "right"
@@ -2852,7 +2888,7 @@ def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
     if not adapters:
         return assembly
     _refuse_worn(uow, adapters)
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     band = assembly["band_mhz"]
     grid = bench.session_grid(_profile(row))
     fresh = []
@@ -2906,7 +2942,7 @@ def _refuse_awaiting_controller(uow, task_id: UUID, position: int) -> None:
     """12.4.1: while the position's re-measure is again «на границе», only the controller's decision closes the series."""
     serial = uow.serials.by_position(task_id, position)
     if serial is not None and awaiting_controller(valid_now(uow.vswr.latest_for_serial(serial.id))):
-        raise Refusal("stale", AWAITING_CONTROLLER)
+        raise Refusal("awaiting_controller", AWAITING_CONTROLLER)
 
 
 class _Lost(NamedTuple):
@@ -2970,11 +3006,15 @@ def _count_at_the_end(uow, row, now) -> None:
         entries = _capture_entries(row, lost.item, stand_api.declared_orientation(uow, row.snapshot))[1]
         _count_connection(uow, row, lost, now)
     except (*JUDGE_ERRORS, SQLAlchemyError) as error:
-        LOG.exception("VNA matings not counted, session %s", row.id)
-        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_matings_not_counted",
-                                 actor=_actor(row.snapshot), occurred_at=now,
-                                 details={"session_id": str(row.id), "connection": lost.key, "error": str(error)[:500], "matings": [
-                                     {"instrument_id": str(e["instrument_id"]), "end": e["end"], "delta": e["delta"]} for e in entries]}))
+        _name_uncounted(uow, row, lost.key, entries, error, now)
+
+
+def _name_uncounted(uow, row, connection: str, entries: list[dict], error: Exception, now) -> None:
+    LOG.error("VNA matings not counted, session %s", row.id, exc_info=error)
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_matings_not_counted",
+                             actor=_actor(row.snapshot), occurred_at=now,
+                             details={"session_id": str(row.id), "connection": connection, "error": str(error)[:500], "matings": [
+                                 {"instrument_id": str(e["instrument_id"]), "end": e["end"], "delta": e["delta"]} for e in entries]}))
 
 
 def _repeated(uow, row, lost: _Lost, at: int) -> None:
@@ -3044,15 +3084,92 @@ def _another_on_the_cables(factory, session_id, again) -> None:
     with factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
-        if row.state != "recovery_required" and PENDING_CONNECTION not in row.snapshot:
+        if row.step >= len(row.steps) and PENDING_CONNECTION not in row.snapshot:
             return
         repository.lock(row)
         kept = _pending_connection(row)
-        lost = _lost_connection(uow, row) if kept is None and row.state == "recovery_required" else None
+        lost = _lost_connection(uow, row) if kept is None else None   # its sweep may still be running: asked from an old page
         if (kept or lost) is None or again(row, (kept or lost).item) or lost is not None and _is_over(row, lost):
             return
         row.snapshot = _with_pending(row.snapshot, lost and lost._replace(item=None))
         uow.commit()
+
+
+def _nothing_is_mounted(factory, session_id, again) -> None:
+    """«Характеристика мер»: a refused «Снять» for another subject (a refused calibration too) — what the last one had left on the
+    cables is not known to be there any more, and nothing says what is. The next connection counts every joint of its own; a write
+    of its own, the refusal has taken back the rest. A lost piece takes note of it in its own step (`taken_off`): counted later, it
+    must not put its fixtures back (`_still_mounted`), and «Повторить» screws them on again (`_mated_anew`)."""
+    with factory() as uow:
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        last = next((item for s in reversed(row.steps) if (item := s.get("item") or {}).get("kind") == "kit_characterization"), None)
+        if last is None or again(row, last):
+            return
+        repository.lock(row)
+        lost = _next_sweep(row, row.step)   # lost, or still running (asked from an old page)
+        if lost is not None:
+            row.steps = [{**s, "item": {**s["item"], "taken_off": True}} if i == lost else s for i, s in enumerate(row.steps)]
+        row.snapshot = {**row.snapshot, "characterization": {**row.snapshot["characterization"], "mounted": None}}
+        uow.commit()
+
+
+def _mated_anew(row, at: int) -> None:
+    """«Повторить» for a piece whose fixtures were taken off since: also the ones that stood on the cables before its first press
+    come on again — their joints with the cables join the matings of the repeated sweep, and they stay mounted after it."""
+    item = {k: v for k, v in (row.steps[at].get("item") or {}).items() if k != "taken_off"}
+    if item.get("kind") != "kit_characterization":
+        return
+    matings = list(item.get("matings") or ())
+    for index, fixture in ((item.get("mounted") or {}).get("cables") or {}).items():
+        if fixture not in matings:
+            matings += [_plane_end(row.snapshot["cables"][int(index)]), fixture]
+    row.steps = [{**s, "item": {**item, "matings": matings}} if i == at else s for i, s in enumerate(row.steps)]
+
+
+# 3. a connection whose press was refused
+REFUSED_BOOKED = "refused_booked"   # the snapshot: whom the last such mating was booked for, until anything is accepted
+# After these the object comes off the cables or is screwed on anew: another adapter, side or fixture; the ACM of a new calibration;
+# a check first; the controller decides. Its press said that it was connected, and no sweep will ever count it. Any other refusal
+# books nothing: it is about the request (an old page, busy, no reason given) — the object stays, its sweep counts it. «Кор», the
+# temperatures — an answer of the instrument, not of a press: its sweep is dropped and counted at once (`_count_at_the_end`).
+OFF_THE_CABLES = {
+    "chain_changed", "no_adapter", "not_mating", "adapter_uncharacterized", "no_fixture_file", "station_setup", "pair_invalid",
+    "calibration_expired", "profile_changed", "other_calibration", "control_failed", "no_band", "awaiting_controller"}
+
+
+def _on_record(uow, row, again) -> bool:
+    """Is the object of this press, through the very same adapters, on record already — by its lost or its pending connection?"""
+    known = _pending_connection(row) or _lost_connection(uow, row)
+    return known is not None and not _is_over(row, known) and _inheritable(known.item) and again(row, known.item)
+
+
+def _book_refused(factory, session_id, press: _Press, again, version: int, start: int, now) -> None:
+    """The ends of the cables the refused press has worn: what the accepted one would have counted, by the same functions. A write of
+    its own, before any other of this refusal, and once for the same object until something is accepted. `version`, `start` — the
+    session at the refusal and its next step. What could not be written is named in the audit, to be entered by hand."""
+    worn = []
+    try:
+        with factory() as uow:
+            row = VnaSessionRepository(uow.session).hold(session_id)   # two tabs, a request sent again: one after the other
+            if (row.purpose != "bench" or row.snapshot.get("source") == "arinst" or row.snapshot.get(REFUSED_BOOKED) == press.subject
+                    or _on_record(uow, row, again)):
+                return
+            accepted = row.version != version   # something, since the refusal
+            if accepted and any(s["op"] == "capture" and again(row, s.get("item") or {}) for s in row.steps[start:]):
+                return   # this very object: its sweep counts the joint
+            planes = [_plane_end(cable) for cable in row.snapshot["cables"]]
+            worn = [dict(**plane, delta=1, kind="measurement") for entry in press.matings(uow, row)
+                    if (plane := dict(instrument_id=entry["instrument_id"], end=entry["end"])) in planes]
+            if worn:   # a piece on a fixture that stands already wears neither cable; pressed again it still does not
+                _count(uow, f"vna-refused-{uuid4()}", worn, row, now)
+            if not accepted:
+                row.snapshot = {**row.snapshot, REFUSED_BOOKED: press.subject}
+            uow.commit()
+    except (*JUDGE_ERRORS, SQLAlchemyError) as error:
+        with factory() as uow:
+            _name_uncounted(uow, VnaSessionRepository(uow.session).get(session_id), f"refused: {press.subject}", worn, error, now)
+            uow.commit()
 
 
 def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
@@ -3065,8 +3182,8 @@ def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
 def _still_mounted(snapshot: dict, item: dict) -> dict:
     """«Характеристика мер»: what stays on the cables after this connection (`_kit_connections`) — known to the session only
     once the connection is counted, else the next «Снять» would take the fixture for mounted and count it zero times."""
-    if item.get("kind") != "kit_characterization" or item.get("mounted") is None:   # queued before 22.12.2026: kept already
-        return snapshot
+    if item.get("kind") != "kit_characterization" or item.get("mounted") is None or item.get("taken_off"):
+        return snapshot   # queued before 22.12.2026: kept already; or something else has been on the cables since
     return {**snapshot, "characterization": {**snapshot["characterization"], "mounted": item["mounted"]}}
 
 
@@ -3300,6 +3417,7 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
             if _is_over(row, connection):   # another object was on the cables since: this is another connection
                 connection = connection._replace(key=str(uuid4()))
                 row.snapshot = _with_pending(row.snapshot, None)
+                _mated_anew(row, _next_sweep(row, row.step))
             _repeated(uow, row, connection, _next_sweep(row, row.step))
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
@@ -3678,7 +3796,7 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
             if key in permanent:
                 raise ValueError(f"{number} стоит на порту постоянно и входит в калибровку — оснасткой его не указывают")
             if _is_sma_ff(fixture_rf):
-                raise ValueError(f"{number}: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм "
+                raise _NotMating(f"{number}: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм "
                                  "розетка – розетка")
             cards[key] = (fixture_card, fixture_rf)
     mismatch = "{} не стыкуется с {} — проверьте порядок или «сторона 2 к ВАЦ»"
@@ -3691,11 +3809,11 @@ def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, tod
             inner = _toward_item(side, fixture.reversed)
             outer = _end_face(fixture_rf, "A" if inner == "B" else "B")
             if previous[1] and outer and not _mates(previous[1], outer):
-                raise ValueError(mismatch.format(fixture_card.inventory_number, previous[0]))
+                raise _NotMating(mismatch.format(fixture_card.inventory_number, previous[0]))
             previous = (fixture_card.inventory_number, _end_face(fixture_rf, inner))
         number, face = (ends or {}).get(side) or (item.inventory_number, _end_face(item_rf, "A" if side == "left" else "B"))
         if previous[1] and face and not _mates(previous[1], face):
-            raise ValueError(mismatch.format(previous[0], number))
+            raise _NotMating(mismatch.format(previous[0], number))
     if refusal := _worn_refusal([dict(instrument_id=key, number=one.inventory_number) for key, (one, _) in cards.items()],
                                 _worn(uow, list(cards)), stand_api.ANOTHER_OF_THE_KIND):
         return "adapter_uncharacterized", refusal
@@ -3743,6 +3861,10 @@ def _instrument_chain_text(row, fixtures: list[dict]) -> tuple[str, str]:
 # No standards of the other series (BNC …) are bought yet: the item A (SMA → BNC) is screwed to a partner B (BNC → SMA)
 # by their foreign faces, the pair is measured SMA to SMA through the usual chains and split into halves by
 # `vna_pair_split` (matched junction — an estimate with a widened U); each half goes to its own card.
+
+class _NotMating(ValueError):
+    """The chain of a СИ that does not screw together as it was put: the plan's refusal `not_mating`."""
+
 
 class _PairRefusal(ValueError):
     """A pair that cannot be measured as one: the plan's refusal `pair_invalid`."""
@@ -3922,7 +4044,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             desc["band_mhz"] = [profile.start_hz / 1e6, top / 1e6]
             choices: dict = {}
             ends = [("A", desc["connector_a"]), ("B", desc["connector_b"])]
-            today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+            today = as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date()
             files: dict = {}
             # T4b: the stand's mounted links that still fit this assembly's sides, preferred by the selection below.
             declared = (stand_api.kept_ids(uow, row, [stand_api.item_face(_coax_interface(coax_rows, article))
@@ -4024,8 +4146,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     low = min(((item, rf), (partner, partner_rf)), key=lambda one: fmax(*one))
                     top = fmax(*low, target.fmax_ghz)
                 known["stand"] = stand = _item_stand(uow, row, item, rf, sides, ends)
-                fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(MOSCOW))
-                                                .astimezone(MOSCOW).date(), top=top, model=model, ends=ends)
+                fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(SHOP_TZ))
+                                                .astimezone(SHOP_TZ).date(), top=top, model=model, ends=ends)
                 if isinstance(fixtures, tuple):
                     return refused(*fixtures)
                 # A side without a fixture is on the port itself: it must fit there as well (owner's bench 22.12.2026).
@@ -4051,6 +4173,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 plan, meta = instrument()
             except _PairRefusal as error:
                 plan, meta = refused("pair_invalid", str(error))
+            except _NotMating as error:
+                plan, meta = refused("not_mating", str(error))
             except (ProductionValidationError, VnaDataError, ValueError) as error:
                 plan, meta = refused(bench.refusal_code(str(error), "invalid"), str(error))
             if choices is not None:   # only an item with a face of another series: the plan of others stays as it was
@@ -4219,7 +4343,7 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
     and it is judged (file, 12 months / 100 matings, applicability, grid) like the planner's own."""
     adapters = [dict(a) for a in assembly.get("adapters") or []]
     details = RfRepository(uow.session).list()
-    today = as_utc(now).astimezone(MOSCOW).date()
+    today = as_utc(now).astimezone(SHOP_TZ).date()
     band = assembly["band_mhz"]
     grid = bench.session_grid(_profile(row))
     for side, key in (("left", "port1"), ("right", "port2")):
@@ -4666,7 +4790,7 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
     chain: dict[str, list[dict]] = {}
     mounted = (stand_api.reaching(uow, row, [stand_api.face_of(p) if p else None for p in (
                    item_rf.interfaces if item_rf is not None and len(item_rf.interfaces) == 2 else (None, None))],
-                                  today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
+                                  today=as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date(),
                                   top_hz=_item_top(item, item_rf, row, target))
                if any(stand_api.selectable_links(row.snapshot).values()) else {})
     planes = _planes(row, details)
@@ -4807,10 +4931,10 @@ def _stand(uow, vna, row, bench_cables=None) -> dict:
 def _gates(uow, row, now, kind):
     """СТО п. 11.5 and разд. 14 before an item; the device itself is read again by the item's first step."""
     _planar_only(row)
+    if row.state != "ready":   # first: while the ACM is on the cables there is no calibration, and nothing else is on them
+        raise Refusal("device_busy", "Прибор выполняет команду — дождитесь её окончания")
     if refusal := bench.calibration_refusal(row.calibrated_at, now):
         raise Refusal(bench.refusal_code(refusal), refusal)
-    if row.state != "ready":
-        raise Refusal("device_busy", "Прибор выполняет команду — дождитесь её окончания")
     check = uow.session.get(VnaCheckRow, row.calibration_check_id)
     if check is None or not check.passed or check.kind != "session":
         raise Refusal("calibration_expired", "Проверка калибровки не пройдена — откалибруйте заново")
@@ -4991,7 +5115,19 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
                                                 **extra), now, error="")
     return _act(factory, session_id, principal, now, action, again=lambda row, item: _same_target(item, payload.target)
-                and _same_links(row, item, payload.target))
+                and _same_links(row, item, payload.target), press=_Press(
+                    _target_subject(payload.target), lambda _uow, row: _capture_entries(row, _first_connection(payload.target.kind))[1]))
+
+
+def _first_connection(kind: str) -> dict:
+    """The item of a refused «Измерить», which has no plan: whatever adapters it wanted, a first connection mates both cables."""
+    return dict(kind=kind, instrument_id="", connection_no=1, fixtures=[], assembly=dict(adapters=[]), adhoc={})
+
+
+def _target_subject(target: Target) -> str:
+    return json.dumps(target.model_dump(mode="json", include={
+        "kind", "instrument_id", "pair_with", "task_id", "position", "connector_a", "connector_b", "cable", "length_mm",
+        "factory_number", "left", "right", "port1", "port2", "chain1", "chain2"}), ensure_ascii=False, sort_keys=True)
 
 
 def _same_target(item: dict, target: Target) -> bool:
@@ -5021,7 +5157,7 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
         if not rows:
             raise Refusal("stale", "Первое подключение ещё не оценено")
         last, head = rows[-1], {k: v for k, v in run.items() if k != "first_step"}
-        restarted = last.result.get("calibration", {}).get("check_id") != str(row.calibration_check_id)
+        restarted = _restarted(row, last)
         if run["kind"] == "instrument":
             if rows[0].verdict != "border" or len(rows) >= bench.REPEATS:
                 raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
@@ -5045,7 +5181,7 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
             if last.verdict != "border":
                 raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
             if last.result.get("repeat_of") is not None:   # even after a recalibration: the controller decides
-                raise Refusal("stale", "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» "
+                raise Refusal("awaiting_controller", "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» "
                                        "(СТО п. 12.4)")
             origin = restarted
             number = 1 if origin else last.connection_no + 1
@@ -5072,7 +5208,21 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
             holding = deembed if deembed["ports"] else None
         steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
         repository.append(row, steps, now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id)
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id,
+                press=_Press(f"run {item_id}", lambda uow, row: _next_connection_matings(uow, row, item_id)))
+
+
+def _restarted(row, last) -> bool:
+    """One calibration per decision: after a new one the series begins again with connection 1."""
+    return last.result.get("calibration", {}).get("check_id") != str(row.calibration_check_id)
+
+
+def _next_connection_matings(uow, row, item_id: str) -> list[dict]:
+    """«Дальше»: the adapters have stayed on the cables since the first connection of the series, the object alone was turned."""
+    run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] in ITEMS), None)
+    rows = VnaSessionRepository(uow.session).items(row.id, item_id)
+    number = 2 if rows and not _restarted(row, rows[-1]) else 1
+    return [] if run is None else _capture_entries(row, {**run, "target": "dut", "connection_no": number})[1]
 
 
 def _last_group(rows):
@@ -5245,7 +5395,7 @@ def _print_labels(uow, repository, run, last, actor: Actor, now, *, press: bool 
     try:
         with uow.session.begin_nested():
             queued = queue_instrument_labels_in(uow.session, ids, 1, actor, now,
-                                                today=as_utc(now).astimezone(MOSCOW).date(), wait_for_printer=True, press=press)
+                                                today=as_utc(now).astimezone(SHOP_TZ).date(), wait_for_printer=True, press=press)
     except LabelPrinting as error:
         raise Refusal("label_printing", str(error)) from error
     except LabelAgentOffline as error:
@@ -5475,7 +5625,7 @@ def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInp
             raise Refusal("busy", "Идёт замер этой сборки — номер можно поменять после него")
         if issued := _passport_issued(rows):
             raise Refusal("passport_issued", f"Паспорт сборки уже выдан ({issued['by']}, "
-                                             f"{datetime.fromisoformat(issued['at']).astimezone(MOSCOW):%d.%m.%Y %H:%M})"
+                                             f"{shop_moment(datetime.fromisoformat(issued['at'])):%d.%m.%Y %H:%M})"
                                              " — заводской № не меняется")
         old, new = _run_number(run, rows), payload.factory_number
         if old == new:
@@ -5752,7 +5902,7 @@ def _adhoc_calibration(uow, row, measured=None) -> dict | None:
 def _calibration_day(row, measured) -> str | None:
     stamp = ((measured.result or {}).get("calibration") or {}).get("calibrated_at") if measured is not None else None
     when = datetime.fromisoformat(stamp) if stamp else row.calibrated_at
-    return as_utc(when).astimezone(MOSCOW).date().isoformat() if when else None
+    return as_utc(when).astimezone(SHOP_TZ).date().isoformat() if when else None
 
 
 def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
@@ -5774,6 +5924,22 @@ def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
     return dict(parameters=parameter_rows(None, ends, length_m, desc["cable"], standard, card, wire),
                 mechanical=mechanical_rows(card), climatic=climatic_rows(card, wire),
                 electrical=electrical_rows(card, wire, band_to))
+
+
+def _passport_dates(issued: dict | None, measured_at: datetime, item_id: UUID) -> tuple[str, str, date]:
+    """Номер, момент решения и дата паспорта своей сборки — по дате замера. Паспорт, выданный по этому же замеру до
+    хранения тела, строится заново: его номер и дата остаются выданными — замер около полуночи после смены пояса цеха
+    приходится на другой день, а бумага уже у заказчика."""
+    suffix = f"-{item_id.hex[:6].upper()}"
+    number, day = f"{measured_at:%d.%m.%Y}{suffix}", measured_at.date()
+    kept = str((issued or {}).get("number") or "")
+    if kept != number and kept.endswith(suffix):
+        try:
+            day = datetime.strptime(kept.removesuffix(suffix), "%d.%m.%Y").date()
+        except ValueError:
+            return number, measured_at.isoformat(), measured_at.date()
+        return kept, day.isoformat(), day
+    return number, measured_at.isoformat(), day
 
 
 def _adhoc_passport(uow, row, run, now, refs=None):
@@ -5802,7 +5968,8 @@ def _adhoc_passport(uow, row, run, now, refs=None):
         raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
                                    + last.result["confirmation_required"])
     worst = max(group, key=lambda it: it.result["worst_vswr"])
-    desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
+    desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(SHOP_TZ)
+    passport_number, decided_at, issued_day = _passport_dates(issued, measured_at, last.id)
     norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
     if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
         norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
@@ -5847,13 +6014,13 @@ def _adhoc_passport(uow, row, run, now, refs=None):
                      vswr_verdict=verdict, measurement=measurement,
                      instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
                      calibration=_adhoc_calibration(uow, row, worst), power_dbm=_profile(row).power_dbm,
-                     attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
-        verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
+                     attempts=len(group), inspector=inspector, inspected_at=decided_at)],
+        verdict=verdict, inspector=inspector, inspected_at=decided_at,
         # Дата паспорта — дата замера (как у КБ): перепечатка выданного даёт тот же лист.
-        certificate=dict(issued_on=measured_at.date().isoformat(), made_on=None, made_on_source=None, customer=None,
+        certificate=dict(issued_on=issued_day.isoformat(), made_on=None, made_on_source=None, customer=None,
                          order_number="", quantity=1, **rows_),
         # Сборка без задания: номер паспорта — дата замера и короткий номер записи; заводской № — данный человеком.
-        adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}",
+        adhoc=dict(number=passport_number,
                    # Ручная цепочка: переходы без поправки (их отражение вошло в результат) и кто задал цепочку.
                    note=_uncorrected_note((last.adhoc or desc).get("adapters")),
                    chain_set_by=(last.adhoc or desc).get("chain_set_by"),
@@ -6000,7 +6167,7 @@ def complete_command(uow, row, command_id, payload, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
         elif item.get("mounted") is not None:
             decision["snapshot"] = _still_mounted(decision.get("snapshot") or row.snapshot, item)
-        if unread and "calibrated_at" not in decision:
+        if unread and "calibrated_at" not in decision and not _is_over(row, _Lost(_connection_key(row, command, item), True, item)):
             # The file came broken: nothing is wrong between the cables, it stays there. Any other refusal is about what was
             # measured — «Пару нельзя разделить… Пересоберите пару», «Неустойчивое исключение оснастки» — and it is re-screwed.
             broken = _Lost(_connection_key(row, command, item), True, item)
@@ -6766,9 +6933,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
             if payload.fixtures:
                 raise ValueError("Оснастку снимают напрямую между концами кабелей")
             card = _fixture_card(uow, payload.fixture_id)
-            matings, mounted = _kit_connections(row, characterization, {
-                0: dict(instrument_id=str(card.id), end=_fixture_end(1)),
-                1: dict(instrument_id=str(card.id), end=_fixture_end(2))}, [])
+            matings, mounted = _kit_connections(row, characterization, *_kit_arrangement(payload, None))
             meta = bench.run("kit_characterization", subject="fixture", band=band, instrument_id=str(card.id),
                              number=card.inventory_number, name=card.name, matings=matings, mounted=mounted)
             hint = f"Оснастка {card.inventory_number} — {kc.fixture_hint(_numbers(row))}"
@@ -6796,14 +6961,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                 fixtures.append(dict(instrument_id=str(card.id), number=card.inventory_number, reversed=fixture.reversed,
                                      command_id=found["command_id"], artifact_id=found["artifact_id"],
                                      sha256=found["sha256"]))
-            arrangement, inner = {}, []
-            if not fixtures:
-                arrangement = {0: "piece", 1: "piece"} if piece.kind == "THRU" else {0: "piece"}
-            for port, fixture in enumerate(fixtures, 1):
-                facing = kc.cable_side(port, fixture["reversed"])
-                arrangement[port - 1] = dict(instrument_id=fixture["instrument_id"], end=_fixture_end(facing))
-                inner.append(dict(instrument_id=fixture["instrument_id"], end=_fixture_end(3 - facing)))
-            matings, mounted = _kit_connections(row, characterization, arrangement, inner)
+            matings, mounted = _kit_connections(row, characterization, *_kit_arrangement(payload, piece.kind))
             meta = bench.run("kit_characterization", subject="piece", band=band, standard_id=str(piece.id),
                              piece_label=piece.piece_label, piece_kind=piece.kind, piece_gender=piece.gender,
                              fixtures=fixtures, matings=matings, mounted=mounted)
@@ -6812,7 +6970,28 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
         # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, error="")
-    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload))
+    return _act(factory, session_id, principal, now, action, again=lambda _row, item: _same_capture(item, payload), press=_Press(
+        payload.model_dump_json(exclude={"version"}), lambda uow, row: _kit_matings(uow, row, payload)))
+
+
+def _kit_arrangement(subject: KitSubject, kind: str | None) -> tuple[dict, list[dict]]:
+    """What stands on which cable for this «Снять» and the fixture sides a piece of this `kind` is screwed onto (`_kit_connections`)."""
+    if subject.fixture_id is not None:   # an F–F fixture itself, side 1 on port 1
+        return {index: dict(instrument_id=str(subject.fixture_id), end=_fixture_end(index + 1)) for index in (0, 1)}, []
+    if not subject.fixtures:
+        return ({0: "piece", 1: "piece"} if kind == "THRU" else {0: "piece"}), []
+    arrangement, inner = {}, []
+    for port, fixture in enumerate(subject.fixtures, 1):
+        facing = kc.cable_side(port, fixture.reversed)
+        arrangement[port - 1] = dict(instrument_id=str(fixture.instrument_id), end=_fixture_end(facing))
+        inner.append(dict(instrument_id=str(fixture.instrument_id), end=_fixture_end(3 - facing)))
+    return arrangement, inner
+
+
+def _kit_matings(uow, row, subject: KitSubject) -> list[dict]:
+    """What the accepted «Снять» would have mated: a fixture that stands already is not put on again."""
+    piece = uow.session.get(RfKitStandardRow, subject.standard_id) if subject.standard_id is not None else None
+    return _kit_connections(row, row.snapshot.get("characterization") or {}, *_kit_arrangement(subject, piece and piece.kind))[0]
 
 
 def _same_capture(item: dict, subject: KitSubject) -> bool:

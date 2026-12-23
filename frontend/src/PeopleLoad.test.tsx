@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProductionAbsence, ProductionOperator, ProductionShift, ProductionTask } from "./api";
 import { LoadLegend, PeopleLoadGrid, absenceLabel, dayPart, loadLevel, loadThresholdsText, peopleLoad, shiftCapacity } from "./PeopleLoad";
-import { BERLIN, MOSCOW, inBrowserZone } from "./test/browserZone";
+import { BERLIN, NEW_YORK, YEKATERINBURG, inBrowserZone } from "./test/browserZone";
+import { formatServerClock } from "./serverTime";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:00", breaks: [], effective_hours: "7" };
 const busy = { id: "o1", name: "Иванов Иван", site: "ЦАР" } as unknown as ProductionOperator;
@@ -13,7 +14,7 @@ const task = {
   operations: [{ id: "op1", position: 1, stage: "Опрессовка", description: "", state: "не начата", operator_ids: ["o1"], shares: [share], planned_start: share.planned_start, planned_finish: share.planned_finish }],
 } as unknown as ProductionTask;
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-05T10:00:00")); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-05T10:00:00+02:00")); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const renderGrid = (absences: ProductionAbsence[] = []) => render(<PeopleLoadGrid operators={[busy, idle]} tasks={[task]} absences={absences} holidays={[]} shift={shift} week={0} onWeekChange={() => {}} />);
@@ -43,9 +44,9 @@ it("панель дня показывает часть операции в эт
 });
 
 it("dayPart режет окно сменой дня", () => {
-  const item = { start: new Date("2026-10-05T16:08:00").getTime(), finish: new Date("2026-10-06T15:57:00").getTime() } as Parameters<typeof dayPart>[0];
+  const item = { start: new Date("2026-10-05T16:08:00+02:00").getTime(), finish: new Date("2026-10-06T15:57:00+02:00").getTime() } as Parameters<typeof dayPart>[0];
   const second = dayPart(item, "2026-10-06", shift);
-  expect(new Date(second.start).getHours()).toBe(9);
+  expect(formatServerClock(second.start)).toBe("09:00");
   expect(second.resumed).toBe("пн");
   expect(second.continues).toBe("");
 });
@@ -73,7 +74,7 @@ it("легенда — примеры из реальной смены и пор
 });
 
 it("затянувшаяся взятая доля — загрузка от «сейчас» на остаток, план истёк (владелец, 22.10)", () => {
-  vi.setSystemTime(new Date("2026-10-07T09:00:00"));
+  vi.setSystemTime(new Date("2026-10-07T09:00:00+02:00"));
   // Взял 05.10, план кончился 06.10 15:57, не сдал: 10 × 360 с = 1 ч чистых → 07.10 9:00–10:09 (1 ч из 7).
   const taken = { ...share, started_at: "2026-10-05T16:08:00", output: "0" };
   const late = {
@@ -102,16 +103,16 @@ it("5,6 ч из 8-часовой смены — «частично», а не «
   expect(screen.getByText("8/8").className).toContain("full");
 });
 
-it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("граница дня и смена — по часам цеха в любом поясе браузера (%s)", (_, zone) => {
+it.each([["Берлин", BERLIN], ["Нью-Йорк", NEW_YORK], ["Екатеринбург", YEKATERINBURG]])("граница дня и смена — по часам цеха в любом поясе браузера (%s)", (_, zone) => {
   inBrowserZone(zone, () => {
     const late = { ...task, deadline: "2026-10-05" } as ProductionTask;
     const [person] = peopleLoad([busy], [late], ["2026-10-05", "2026-10-06"], shift);
     const [item] = person.items;
-    expect(item.start).toBe(Date.parse("2026-10-05T16:08:00+03:00"));
-    // Смена 09:00–17:00 цеха: вторая часть окна начинается в 09:00 МСК, а не в 09:00 по часам браузера.
+    expect(item.start).toBe(Date.parse("2026-10-05T16:08:00+02:00"));
+    // Смена 09:00–17:00 цеха: вторая часть окна начинается в 09:00 цеха, а не в 09:00 по часам браузера.
     const second = dayPart(item, "2026-10-06", shift);
-    expect(second.start).toBe(Date.parse("2026-10-06T09:00:00+03:00"));
-    expect(second.finish).toBe(Date.parse("2026-10-06T15:57:00+03:00"));
+    expect(second.start).toBe(Date.parse("2026-10-06T09:00:00+02:00"));
+    expect(second.finish).toBe(Date.parse("2026-10-06T15:57:00+02:00"));
     // ДЛ 05.10 — до полуночи цеха; окно до 06.10 — позже дедлайна.
     expect(item.late).toBe(true);
   });
@@ -120,7 +121,7 @@ it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("граница д
 it("inBrowserZone — только синхронный run: асинхронный получил бы настоящий Date уже после первого await", () => {
   // @ts-expect-error — промис как результат run запрещён и типом.
   expect(() => inBrowserZone(BERLIN, async () => 1)).toThrow("run должен быть синхронным");
-  expect(new Date("2026-10-05T09:00:00").getTime()).toBe(Date.parse("2026-10-05T09:00:00+03:00"));
+  expect(new Date("2026-10-05T09:00:00+02:00").getTime()).toBe(Date.parse("2026-10-05T09:00:00+02:00"));
 });
 
 it("«Только занятые» включено по умолчанию, свободных не показывает (PP-19)", () => {

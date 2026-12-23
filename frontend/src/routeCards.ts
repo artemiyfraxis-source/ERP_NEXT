@@ -329,7 +329,7 @@ export type GenLink = { id: string; from: GenStage; to: GenStage; qty: number | 
 
 /** `printed` — в схеме есть и ПФ TP80E «Напечатанная маркировка»: ПФ Godex называется по тому, что в нём (зеркало backend
     `pf_split._title`). */
-function genTitle(stage: GenStage, final: boolean, ops: RouteOp[], printed = false): string {
+function genTitle(stage: GenStage, final: boolean, ops: RouteOp[], printed = false, endB = "В"): string {
   if (stage === "printed") return "Напечатанная маркировка";
   if (stage === "labels") {
     if (ops.length && ops.every(isTapeLabels)) return "Этикетки";
@@ -349,13 +349,13 @@ function genTitle(stage: GenStage, final: boolean, ops: RouteOp[], printed = fal
   if (stage === "tubes") return "Нарезанные трубки";
   if (CRIMP_STAGES.has(stage) && !final) {
     if (ops.length && ops.every((op) => CONTACT_SOLDERS.has(op.type))) {
-      return `Кабель с центральным контактом${stage === "crimpedA" ? ", сторона А" : stage === "crimpedB" ? ", сторона В" : ""}`;
+      return `Кабель с центральным контактом${stage === "crimpedA" ? ", сторона А" : stage === "crimpedB" ? `, сторона ${endB}` : ""}`;
     }
     if (!ops.some((op) => op.type === "prsTerm")) return "Провода со сростками";
-    return stage === "crimpedA" ? "Обжатые провода, сторона А" : stage === "crimpedB" ? "Обжатые провода, сторона В" : "Обжатые провода";
+    return stage === "crimpedA" ? "Обжатые провода, сторона А" : stage === "crimpedB" ? `Обжатые провода, сторона ${endB}` : "Обжатые провода";
   }
   if (final) return "Готовый кабель";
-  return stage === "A" ? "Сторона А собрана" : stage === "B" ? "Сторона В собрана" : "Отделка";
+  return stage === "A" ? "Сторона А собрана" : stage === "B" ? `Сторона ${endB} собрана` : "Отделка";
 }
 
 /** Карточки схемы генератора поверх её блоков (схема ЭТК не меняется): блок — в карточке полуфабриката своей последней
@@ -364,7 +364,8 @@ function genTitle(stage: GenStage, final: boolean, ops: RouteOp[], printed = fal
     разделка А, разделка В, пайка А…) карточек не связывает; сторона А идёт в обжим стороны В после неё (провода
     проходят через сторону), «Обжатые провода» до первой стороны всегда идут из нарезанных, обжим стороны без
     входа — тоже. Число штук на связи — когда под ней одна стрелка (или все с одним числом). */
-export function genCards(route: Route, ops: readonly RouteOp[]): { cards: GenCard[]; links: GenLink[]; cardOf: Map<string, GenStage> } {
+/** `endB` — буква стороны В в именах ПФ по правилам карты («Б» — правила 7). */
+export function genCards(route: Route, ops: readonly RouteOp[], endB = "В"): { cards: GenCard[]; links: GenLink[]; cardOf: Map<string, GenStage> } {
   const stages = opStages(ops);
   const byPosition = new Map(ops.map((op) => [op.position, op]));
   const cardOf = new Map<string, GenStage>();
@@ -382,7 +383,7 @@ export function genCards(route: Route, ops: readonly RouteOp[]): { cards: GenCar
     const final = stage === finalStage;
     return {
       id: stage, kind: final ? "final" : SOURCE_STAGES.has(stage) || CRIMP_STAGES.has(stage) ? "semiFinished" : "assembly",
-      title: genTitle(stage, final, cardOps, present.includes("printed")), blocks: blocks.map((block) => block.key), ops: cardOps, final,
+      title: genTitle(stage, final, cardOps, present.includes("printed"), endB), blocks: blocks.map((block) => block.key), ops: cardOps, final,
     };
   });
   // Ход сборки — по первой операции карточки в ЭТК (технолог мог поставить сторону В раньше А); финал — последний.
@@ -552,7 +553,8 @@ export const coresWord = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? "жи�
     проводов по контактам. Сторона без разъёма — «своб. конец». */
 export function schemeArt(specs: readonly OpSpec[], ends: readonly PinoutEnd[], units: readonly PinUnit[],
   housings: Record<string, ConnectorHousing | null>, free: FreeSide | null, cables: readonly ArtCable[] = []): GenArt {
-  const keyOf = new Map(ends.map((end) => [end.id, end.key]));
+  // Подпись провода — именем конца («Б1» по правилам 7), не ключом.
+  const keyOf = new Map(ends.map((end) => [end.id, end.name ?? end.key]));
   const sideOf = new Map(ends.map((end) => [end.id, end.side]));
   const cuts = specs.filter((spec) => CUT_TYPES.has(spec.type));
   const single = units.map((unit): WireThumb => {
@@ -606,7 +608,9 @@ export function schemeArt(specs: readonly OpSpec[], ends: readonly PinoutEnd[], 
     const byPin: Record<number, string> = {};
     // Торец рисуется основным цветом выбранной жилы (как схема распиновки), иначе — цветом из наименования.
     units.forEach((unit) => { const pin = unit.at[end.id]; if (pin != null && !byPin[pin]) byPin[pin] = unit.baseName ?? unit.name; });
-    return { key: end.key, label: `${end.key} · ${end.conn || "разъём не выбран"}`, housing: housings[end.conn] ?? null, byPin: Object.keys(byPin).length ? byPin : null };
+    // `key` торца печатается под рисунком (RouteCanvas) — имя конца, как в подписи.
+    const name = end.name ?? end.key;
+    return { key: name, label: `${name} · ${end.conn || "разъём не выбран"}`, housing: housings[end.conn] ?? null, byPin: Object.keys(byPin).length ? byPin : null };
   });
   return { wires, tubes, crimped, crimpedBy: { A: crimpedOn(["A"]), B: crimpedOn(["B"]) }, faces: { A: face("A"), B: face("B") } };
 }

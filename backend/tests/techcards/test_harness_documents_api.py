@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, Kitset
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -44,7 +44,7 @@ def client():
     factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)  # noqa: E731
     app.state.techcards_uow_factory = factory
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     with factory() as uow:
         uow.kitsets.save(Kitset(
             project=PROJECT, customer="ООО Заказчик", calc_source="", updated_at=NOW, updated_by="Технолог",
@@ -53,7 +53,7 @@ def client():
         uow.commit()
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 

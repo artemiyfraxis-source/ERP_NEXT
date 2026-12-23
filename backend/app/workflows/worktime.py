@@ -7,7 +7,7 @@
 - отработано — по данным выработки: закрытые сессии человека (`finished − started − pause`). Исправление выработки
   (`correction_of_id`) сессии не имеет и времени не добавляет: цепочка исправлений считается один раз — временем своей
   сессии и за её исполнителем. Пересекающиеся сессии сливаются: время слитого отрезка — не больше его длины по часам.
-  День — московский; сессия через полночь делится по дням;
+  День — по времени цеха (23 или 25 часов в дни перевода часов); сессия через полночь делится по дням;
 - переработка дня — отработано сверх нормы (работа в выходной — целиком);
 - зарегистрированный отгул (заявление `day_off`) стоит норму смены за каждый рабочий день смены в нём;
 - баланс — с 1 января года месяца по конец месяца, на следующий год не переносится (как норма отпуска); меньше нуля —
@@ -27,7 +27,7 @@ from uuid import UUID
 
 from app.modules.identity.leave import KIND_LABELS, LeaveKind, LeaveStatus
 from app.modules.production.domain import WorkShift
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_midnight, shop_moment
 
 SOURCE = "по данным выработки"
 NOTE = "Переработка справочная: не согласована и не оплачивается."
@@ -44,12 +44,12 @@ _LIMIT = 10_000
 
 
 def _local(now: datetime) -> datetime:
-    """Время в Москве; без пояса (тесты, SQLite) — уже московское."""
-    return now.astimezone(MOSCOW) if now.tzinfo is not None else now.replace(tzinfo=MOSCOW)
+    """Время цеха; без пояса (тесты, SQLite) — уже время цеха."""
+    return shop_moment(now)
 
 
 def parse_month(value: str | None, now: datetime) -> date:
-    """`YYYY-MM` → первое число месяца; не задан — текущий месяц по Москве. Неверный формат — `ValueError`."""
+    """`YYYY-MM` → первое число месяца; не задан — текущий месяц по времени цеха. Неверный формат — `ValueError`."""
     if value is None or not value.strip():
         today = _local(now).date()
         return today.replace(day=1)
@@ -75,14 +75,14 @@ def _span_days(from_date: date, to_date: date, start: date, stop: date) -> Itera
 
 
 def _midnight(day: date) -> datetime:
-    return datetime(day.year, day.month, day.day, tzinfo=MOSCOW)
+    return shop_midnight(day)
 
 
 def _hours(seconds: float) -> float:
     return round(seconds / 3600, 2)
 
 
-# ── Отработано: сессии выработки → секунды по московским дням ─────────────
+# ── Отработано: сессии выработки → секунды по дням цеха ─────────────
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,8 @@ class WorkSpan:
 
 def worked_by_day(sessions: Iterable[WorkSpan], start: date, stop: date) -> dict[date, float]:
     """Сессии → секунды по дням `[start, stop)`. Пересекающиеся сессии сливаются в отрезок; время отрезка — сумма чистого
-    времени его сессий, но не больше длины отрезка. Отрезок через полночь делится по дням пропорционально длине."""
+    времени его сессий, но не больше длины отрезка. Отрезок через полночь делится по дням пропорционально длине.
+    Секунды считаются по UTC: разность двух моментов одного пояса — по часам на стене, в день перевода часов она врёт."""
     clusters: list[list[Any]] = []  # [начало, конец, чистые секунды]
     for item in sorted(sessions, key=lambda item: item.started):
         if item.finished <= item.started:
@@ -108,14 +109,14 @@ def worked_by_day(sessions: Iterable[WorkSpan], start: date, stop: date) -> dict
     window_start, window_stop = _midnight(start), _midnight(stop)
     result: dict[date, float] = {}
     for begin, end, net in clusters:
-        length = (end - begin).total_seconds()
+        length = (as_utc(end) - as_utc(begin)).total_seconds()
         rate = min(length, max(net, 0.0)) / length
-        cursor = max(begin, window_start).astimezone(MOSCOW)
+        cursor = max(begin, window_start).astimezone(SHOP_TZ)
         end = min(end, window_stop)
         while cursor < end:
             day = cursor.date()
             boundary = min(_midnight(day + timedelta(days=1)), end)
-            seconds = (boundary - cursor).total_seconds() * rate
+            seconds = (as_utc(boundary) - as_utc(cursor)).total_seconds() * rate
             if seconds > 0:
                 result[day] = result.get(day, 0.0) + seconds
             cursor = boundary

@@ -10,7 +10,7 @@ from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.procurement.domain import ProcurementStatus
 from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.production.infrastructure import ProductionDefectRow, ProductionOperationOperatorRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401  (fixture)
@@ -117,7 +117,7 @@ def test_the_masters_rows_match_the_shop_now_and_the_unassigned_pf(production_ap
         uow.session.add(request)
         uow.commit()
         request_id = str(request.id)
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 25, 15, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 25, 15, 0)
     # Мастер участка — сам сотрудник базы: его площадка решает, что он видит.
     master = Actor(name="Мастер", department="Производство", id=UUID("10000000-0000-0000-0000-000000000003"))
     _as(MASTER, master)

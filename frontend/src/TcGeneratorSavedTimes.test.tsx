@@ -10,7 +10,7 @@ import { toCheck } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000041", version: 1, project: "P-41", item_index: "КБ1", product_name: "Жгут XHP 150мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-12-18T10:00:00+03:00", updated_at: "2026-12-18T10:00:00+03:00", issued_at: null,
+  created_at: "2026-12-18T10:00:00+01:00", updated_at: "2026-12-18T10:00:00+01:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const kitOf = (extra: KitsetBom["components"] = []): KitsetBom => ({
@@ -113,4 +113,44 @@ it("отпечаток из другой сессии не сходится с �
   render(<TcGenerator card={saved(config)} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf()} />);
   expect(await screen.findByText(/изменились разъём, терминал или число/)).toBeInTheDocument();
   await waitFor(() => expect(prs()).toHaveValue("30"));
+});
+
+/** Карта, собранная по правилам 6, с временем 88, введённым у операции конца В («Опрессовка терминалов В1»). */
+async function savedOldRules(): Promise<Record<string, unknown>> {
+  const fresh = await savedConfig();
+  const old = JSON.parse(JSON.stringify(fresh)) as Record<string, unknown> & { gen_state: { S: Record<string, unknown> } };
+  old.genRules = 6; delete old.endLetters;
+  old.gen_state.S.genRules = 6; old.gen_state.S.times = {};
+  const onBuild = vi.fn().mockResolvedValue(true);
+  const form = render(<TcGenerator card={saved(old)} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kitOf()} />);
+  const field = await screen.findByLabelText("Подготовка, сек: Опрессовка терминалов В1");
+  await waitFor(() => expect(field).toHaveValue("30"));
+  fireEvent.change(field, { target: { value: "88" } });
+  toCheck();
+  fireEvent.click(await screen.findByRole("button", { name: /^(Сохранить черновик ЭТК|Пересобрать)/ }));
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+  form.unmount();
+  return onBuild.mock.calls[0][0] as Record<string, unknown>;
+}
+
+it("перевод карты на правила 7 («В1» → «Б1» в названии операции) не снимает введённое время; «Вернуть прежние» — тоже", async () => {
+  mock();
+  const config = await savedOldRules();
+  expect(config).not.toHaveProperty("endLetters");
+  render(<TcGenerator card={saved(config)} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf()} />);
+  await waitFor(() => expect(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов В1")).toHaveValue("88"));
+  fireEvent.click(screen.getByRole("button", { name: /Перевести на новые/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Перевести" }));
+  await waitFor(() => expect(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов Б1")).toBeInTheDocument());
+  await settle();
+  expect(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов Б1")).toHaveValue("88");
+  expect(screen.queryByText(/введённое снято/)).not.toBeInTheDocument();
+  // Время, введённое уже по правилам 7, переживает и возврат к прежним.
+  fireEvent.change(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов Б1"), { target: { value: "99" } });
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть прежние" }));
+  await waitFor(() => expect(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов В1")).toHaveValue("99"));
+  await settle();
+  expect(screen.getByLabelText("Подготовка, сек: Опрессовка терминалов В1")).toHaveValue("99");
+  expect(screen.queryByText(/введённое снято/)).not.toBeInTheDocument();
 });

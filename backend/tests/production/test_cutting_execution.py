@@ -10,7 +10,7 @@ from app.main import app
 from app.modules.production.infrastructure import ProductionWorkSessionRow, ProductionOutputRow
 from app.modules.production.resource_assignment_infrastructure import SqlAlchemyProductionResources
 from app.modules.production.resource_infrastructure import ActiveResourceRow, ResourceGenerationRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_cutting_groups import batch, document, issue, groups, NOW
 
@@ -229,10 +229,10 @@ def test_member_single_start_conflicts_with_group_and_reverse(assigned):
 
 
 def test_group_downtime_pauses_one_timer(assigned):
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     try:
         client, operator, group = start(assigned)
-        app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=2)
+        app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=2)
         paused = action(client, operator, group, "downtime/start", reason="other", comment="Настройка")
         assert paused.status_code == 200, paused.text
         group = paused.json()["group"]
@@ -248,13 +248,13 @@ def test_group_downtime_pauses_one_timer(assigned):
         assert client.post("/api/production/downtime", params={"on_behalf_of": str(operator)}, json={
             "task_id": group["rows"][1]["task_id"], "reason": "equipment"}).status_code == 422
         assert action(client, operator, group, "submit", rows=quantities(group)).status_code == 422
-        app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=7)
+        app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=7)
         resumed = action(client, operator, group, "downtime/stop")
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["group"]["session"]["pause_seconds"] == 300
         assert resumed.json()["group"]["downtime"] is None
     finally:
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
 
 
 def test_start_replay_second_operator_and_member_started_elsewhere(assigned):
@@ -333,10 +333,10 @@ def test_rejects_fractional_pieces(assigned, field):
 def test_partial_submissions_count_shared_elapsed_time_once(assigned):
     from app.modules.production.infrastructure import ProductionWorkTimeLogRow
     client, operator, group = start(assigned)
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=4)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=4)
     first = action(client, operator, group, "submit", rows=quantities(group, (2, 0), (4, 0)))
     assert first.status_code == 200, first.text
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=10)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=10)
     final = action(client, operator, first.json()["group"], "submit", rows=quantities(group, (8, 0), (6, 0)))
     assert final.status_code == 200, final.text
     with app.state.production_uow_factory() as uow:

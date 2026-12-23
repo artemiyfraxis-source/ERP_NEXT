@@ -14,10 +14,10 @@ function json(body: unknown, status = 200) {
 const LONG = "Плавно погрузить зачищенный конец провода в расплавленный припой. Внимание: не погружать провод до самой изоляции. "
   + "Оставить технологический зазор для исключения затекания припоя под оболочку. Время выдержки в припое — минимально необходимое для смачивания.";
 const sheets = [
-  { id: "sdr", title: "SDR_tin | Лужение", category: "Лужение", description: "", size: "35×18", updatedAt: "2026-12-18T15:40:00+03:00", savedBy: "Орлова" },
-  { id: "seal", title: "SEAL | Герметизация", category: "Герметизация", description: "", size: "24×18", updatedAt: "2026-12-01T10:00:00+03:00", savedBy: "" },
+  { id: "sdr", title: "SDR_tin | Лужение", category: "Лужение", description: "", size: "35×18", updatedAt: "2026-12-18T15:40:00+01:00", savedBy: "Орлова" },
+  { id: "seal", title: "SEAL | Герметизация", category: "Герметизация", description: "", size: "24×18", updatedAt: "2026-12-01T10:00:00+01:00", savedBy: "" },
   { id: "cut", title: "CUT_WIRE+1crimp | Автомат резка + опрессовка", category: "Автомат резка + опрессовка",
-    description: "Шаблон ERP (в БД.ТК SUPPLYMAP его нет)", size: "37×18", updatedAt: "2026-12-01T10:00:00+03:00", savedBy: "" },
+    description: "Шаблон ERP (в БД.ТК SUPPLYMAP его нет)", size: "37×18", updatedAt: "2026-12-01T10:00:00+01:00", savedBy: "" },
 ];
 const library = [
   { id: "sdr", code: "SDR_tin", title: "SDR_tin | Лужение", name: "Лужение", category: "Лужение", steps: 8, tooling: 4 },
@@ -32,7 +32,7 @@ const sdrCard = {
 };
 const sdrDraft = {
   id: "d1", draftSheet: "Черновик — SDR_tin | Лужение", existingTemplateId: "sdr", title: "SDR_tin | Лужение", category: "Лужение",
-  description: "", createdAt: "2026-12-21T10:00:00+03:00", createdBy: "Орлова", updatedAt: "2026-12-21T10:00:00+03:00",
+  description: "", createdAt: "2026-12-21T10:00:00+01:00", createdBy: "Орлова", updatedAt: "2026-12-21T10:00:00+01:00",
   rows: [["SDR_tin | Лужение"], ["Операция", "1", "Нанести флюс"]], reopened: false, stale: false,
 };
 
@@ -156,7 +156,7 @@ it("Missed (broken): × with typed grid input asks the shared question; «Вер
 it("a changed cell is written with the draft's «Изменён» (base_updated_at), then saved into the template", async () => {
   const calls = mockApi((path, method) => {
     if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(sdrDraft, 201);
-    if (path === "/api/techcards/template-sheets/drafts/d1" && method === "PUT") return json({ ...sdrDraft, updatedAt: "2026-12-21T10:05:00+03:00" });
+    if (path === "/api/techcards/template-sheets/drafts/d1" && method === "PUT") return json({ ...sdrDraft, updatedAt: "2026-12-21T10:05:00+01:00" });
     if (path === "/api/techcards/template-sheets/drafts/d1/save") return json({ action: "updated", id: "sdr", title: "SDR_tin | Лужение", sizeLabel: "2 x 7" });
     return undefined;
   });
@@ -169,7 +169,7 @@ it("a changed cell is written with the draft's «Изменён» (base_updated_
 
   expect(await screen.findByText("Шаблон обновлён: SDR_tin | Лужение")).toBeInTheDocument();
   const put = calls.find((call) => call.method === "PUT")?.body as { rows: string[][]; base_updated_at: string };
-  expect(put.base_updated_at).toBe("2026-12-21T10:00:00+03:00");
+  expect(put.base_updated_at).toBe("2026-12-21T10:00:00+01:00");
   expect(put.rows[1].slice(0, 3)).toEqual(["Операция", "1", "Нанести флюс кистью"]);
   expect(calls.find((call) => call.path.endsWith("/save"))?.body).toEqual({ title: "SDR_tin | Лужение", category: "Лужение", description: "" });
 });
@@ -246,12 +246,12 @@ it("TCT-1: a draft stale at open says so at once: the grid is read-only, «Со�
 });
 
 it("a draft closed from another window (saved unchanged there) keeps the typed grid and writes it into a new draft", async () => {
-  const fresh = { ...sdrDraft, id: "d7", updatedAt: "2026-12-21T10:20:00+03:00" };
+  const fresh = { ...sdrDraft, id: "d7", updatedAt: "2026-12-21T10:20:00+01:00" };
   let opened = 0;
   const calls = mockApi((path, method, body) => {
     if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(opened++ === 0 ? sdrDraft : fresh, 201);
     if (path === "/api/techcards/template-sheets/drafts/d1" && method === "PUT") return json("Черновик не найден (уже сохранён или удалён?).", 404);
-    if (path === "/api/techcards/template-sheets/drafts/d7" && method === "PUT") return json({ ...fresh, rows: (body as { rows: string[][] }).rows, updatedAt: "2026-12-21T10:21:00+03:00" });
+    if (path === "/api/techcards/template-sheets/drafts/d7" && method === "PUT") return json({ ...fresh, rows: (body as { rows: string[][] }).rows, updatedAt: "2026-12-21T10:21:00+01:00" });
     return undefined;
   });
   renderSheets();
@@ -275,14 +275,14 @@ it("a draft closed from another window (saved unchanged there) keeps the typed g
   expect(within(next).getByLabelText("Ячейка 2:3")).not.toHaveAttribute("readonly");
   expect(within(next).getByLabelText("Ячейка 2:3")).toHaveValue("Ввод, который нельзя терять");
   const put = calls.find((call) => call.method === "PUT" && call.path.endsWith("/d7"))?.body as { rows: string[][]; base_updated_at: string };
-  expect(put.base_updated_at).toBe("2026-12-21T10:20:00+03:00");
+  expect(put.base_updated_at).toBe("2026-12-21T10:20:00+01:00");
   expect(put.rows[1][2]).toBe("Ввод, который нельзя терять");
   expect(new URLSearchParams(window.location.search).get("draft")).toBe("d7");
 });
 
 it("TCT-1: a reopened draft says whose it is and stays editable", async () => {
   mockApi((path, method) => (path === "/api/techcards/template-sheets/drafts" && method === "POST"
-    ? json({ ...sdrDraft, reopened: true, createdAt: "2026-12-08T14:05:00+03:00" }, 201) : undefined));
+    ? json({ ...sdrDraft, reopened: true, createdAt: "2026-12-08T14:05:00+01:00" }, 201) : undefined));
   renderSheets();
   fireEvent.click(within(await screen.findByRole("table")).getByText("Лужение"));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Лист Лужение" })).getByRole("button", { name: "Править лист" }));

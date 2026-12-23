@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -1041,8 +1041,8 @@ def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], revi
     if not found:
         return NOT_ESCALATED
     at, text, serial_id = min(found, key=lambda item: _aware(item[0]))
-    # SQLite отдаёт время без пояса — оно уже московское; PostgreSQL — с поясом: показываем по Москве.
-    shown = at.astimezone(MOSCOW) if at.tzinfo is not None else at
+    # SQLite отдаёт время без пояса — оно уже время цеха; PostgreSQL — с поясом: показываем по времени цеха.
+    shown = at.astimezone(SHOP_TZ) if at.tzinfo is not None else at
     return Escalation(True, f"Сплошной контроль: {text} ({shown:%d.%m.%Y %H:%M})", serial_id, at)
 
 

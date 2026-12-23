@@ -351,7 +351,7 @@ it("прежние расхождения учёта названы отдель
 
 const note = (over: Partial<ItemCorrectionNote> = {}): ItemCorrectionNote => ({
   id: "c1", version: 1, from: "КБ7", to: "КБ5", from_grn: ACT, to_grn: NEW, quantity: "58", total: "58", unit: "шт", reason: "приняли КБ5 как КБ7",
-  actor: "Руководитель", created_at: "2026-12-22T14:10:00+03:00", undone_at: null, undone_by: "", undo_reason: "", ...over,
+  actor: "Руководитель", created_at: "2026-12-22T12:10:00+01:00", undone_at: null, undone_by: "", undo_reason: "", ...over,
 });
 
 it("отмена: сначала показывает, что вернётся; без причины не уходит; с причиной — версия и причина", async () => {
@@ -394,7 +394,7 @@ it("исправление тем временем изменили: списо�
 
 it("«Исправления позиций»: новые сверху, часть в этой отправке — «30 из 58», отменённое — кем и почему; нет исправлений — ничего", () => {
   const onUndo = vi.fn();
-  const older = note({ id: "c0", to: "КБ6", to_grn: "FRX.26.000017", created_at: "2026-12-22T13:52:00+03:00", undone_at: "2026-12-22T14:02:00+03:00", undone_by: "Руководитель", undo_reason: "выбрали не ту КБ" });
+  const older = note({ id: "c0", to: "КБ6", to_grn: "FRX.26.000017", created_at: "2026-12-22T11:52:00+01:00", undone_at: "2026-12-22T12:02:00+01:00", undone_by: "Руководитель", undo_reason: "выбрали не ту КБ" });
   const { container, rerender } = render(<ItemCorrections notes={[older, note({ quantity: "30" })]} onUndo={onUndo} />);
   const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
   expect(rows.map((row) => cells(row).slice(0, 5))).toEqual([

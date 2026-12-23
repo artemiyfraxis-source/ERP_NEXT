@@ -1,4 +1,6 @@
+import { useContext } from "react";
 import { Chip, Seg } from "./GenControls";
+import { PinEndLetter } from "./PinoutTable";
 import {
   LASER_END_MM, LASER_MODES, LASER_STEP_MM, LASER_TEXT_MAX, mmRu, WIRE_MARK_DIST_MM, WIRE_MARK_KINDS, WIRE_MARK_LEN_MM, WIRE_MARK_TAPE_WIDTHS_MM,
   WIRE_MARK_TUBE_SIZES_MM, laserTextWarnings, markTubeMmOf, wireMarkCoverOn, wireMarkKindOf, withTubeMm, type LaserMode, type WireMarkCfg, type WireMarkKind,
@@ -29,6 +31,8 @@ export function WireMarks({ cfg, onChange, rows, skipped, tubes, autoTube, note,
   /** Ø трубки, что уйдёт на печать при «по Ø провода» (по подобранной трубке состава или БД.МАТ); нет — по Ø провода. */
   printedTubeMm?: number;
 }) {
+  // Буква конца В — по правилам карты (как у таблицы и схемы распиновки).
+  const endB = useContext(PinEndLetter)("B");
   const own = cfg ?? wireMarksOff();
   const kind = wireMarkKindOf(own);
   const laser = own.laser ?? { mode: "ends" as LaserMode };
@@ -83,7 +87,7 @@ export function WireMarks({ cfg, onChange, rows, skipped, tubes, autoTube, note,
         </>}
         {kind === "laser" && !full && <>
           {mmInput("Лазер: от торца А", laser.frontMm, LASER_END_MM, (frontMm) => patchLaser({ frontMm }), "От торца А")}
-          {mmInput("Лазер: от торца В", laser.backMm, LASER_END_MM, (backMm) => patchLaser({ backMm }), "От торца В")}
+          {mmInput(`Лазер: от торца ${endB}`, laser.backMm, LASER_END_MM, (backMm) => patchLaser({ backMm }), `От торца ${endB}`)}
         </>}
         {full && <>
           <label className="gfield"><span className="gfield-label">Надпись по всей длине</span>
@@ -95,11 +99,11 @@ export function WireMarks({ cfg, onChange, rows, skipped, tubes, autoTube, note,
       {note && <div className="warning-inline">{note}</div>}
       {rows.length > 0 && <div className="gtable-wrap"><table className="gtable">
         <colgroup><col className="c-n" /><col className="c-wm" /><col className="c-wm" /></colgroup>
-        <thead><tr><th title="Номер провода в строке «Кабели»">№</th><th>Метка на конце А</th><th>Метка на конце В</th></tr></thead>
+        <thead><tr><th title="Номер провода в строке «Кабели»">№</th><th>Метка на конце А</th><th>Метка на конце {endB}</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.key}>
           <td className="num" title={warnings[row.key]?.join("; ")}>{row.num}{warnings[row.key] && <span className="warning-inline" role="alert"> ⚠ {warnings[row.key].join("; ")}</span>}</td>
           <td><input aria-label={`Метка конца А, провод ${row.num}`} maxLength={kind === "laser" ? LASER_TEXT_MAX : undefined} value={row.textA} onChange={(event) => setText(row, "A", event.target.value)} /></td>
-          <td><input aria-label={`Метка конца В, провод ${row.num}`} maxLength={kind === "laser" ? LASER_TEXT_MAX : undefined} value={row.textB} onChange={(event) => setText(row, "B", event.target.value)} /></td>
+          <td><input aria-label={`Метка конца ${endB}, провод ${row.num}`} maxLength={kind === "laser" ? LASER_TEXT_MAX : undefined} value={row.textB} onChange={(event) => setText(row, "B", event.target.value)} /></td>
         </tr>)}</tbody>
       </table></div>}
       {skipped.length > 0 && <div className="gempty">Без метки: {skipped.map((item) => `№ ${item.num} — ${item.reason}`).join("; ")}</div>}

@@ -512,8 +512,9 @@ def test_target_list_bounds_history_parsing_and_body_loads(env, monkeypatch, val
     assert parsed[0] == "Замер ВАЦ S50180, 08.10.2026.s2p"
 
 
-def test_target_list_imported_capture_uses_moscow_day(env):
-    content = b"! captured=2026-10-31T22:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
+def test_target_list_imported_capture_uses_shop_day(env):
+    # 23:30 UTC 31.10 — 00:30 01.11 по времени цеха (Берлин, зимой UTC+1)
+    content = b"! captured=2026-10-31T23:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
     with env["sessions"]() as db:
         db.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=env["ids"]["dut"], kind="Прочее",
             file_name="Замер ВАЦ S50180.s2p", content=content, uploaded_at=env["clock"].now,
@@ -2365,8 +2366,8 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
     свободный текст: в шапке она без «=» и без отдельного «at», и паспорт берёт настоящие поля, а не её."""
     from datetime import date
 
-    from app.modules.production.instrument_characterization import Characterization
-    from app.modules.production.instrument_passport_sheet import _acm_serial, _calibrated_at
+    from app.modules.production.instrument_characterization import Characterization, _calibrated
+    from app.modules.production.instrument_passport_sheet import _acm_serial
     from app.workflows.vna_bench_api import header_reason
 
     sneaky = ("плохой контакт at 2020-01-01T00:00 ACM serial=X9 calibration=2019-01-01T00:00\n"
@@ -2376,9 +2377,8 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
     head = ("Operator=Контролёр; tool=ERP bench session x; calibration=; check=; load_check=not_required",
             "VNA serial=26030095; ACM serial=26140008")
     neutral = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, line))
-    assert _calibrated_at(neutral) == "" and _acm_serial(neutral) == "26140008"
-    raw = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, f"Remeasure reason={sneaky}"))
-    assert _calibrated_at(raw) == "01.01.2020, 00:00"   # what the reason would have posed as without neutralising
+    assert _calibrated(neutral.comments) is None and _acm_serial(neutral) == "26140008"
+    assert _calibrated((*head, f"Remeasure reason={sneaky}")) == datetime(2020, 1, 1)   # what the reason would have posed as without neutralising
 
 
 # ---- «Стенд ВАЦ: переход 3,5 мм показан как 3,5 мм, а не как SMA» (владелец 21.12.2026) --------------------------------

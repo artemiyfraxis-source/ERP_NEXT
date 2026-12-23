@@ -4,7 +4,7 @@ import {
   type InstrumentConcessionState, type InstrumentFile, type InstrumentFileKind, type InstrumentMatingsSnapshot,
   type InstrumentMeasurement, type InstrumentRfDetails, type ProductionInstrument, type RfInterface,
 } from "./api";
-import { formatDateTime, formatDay, formatMoment, formatNumber } from "./format";
+import { formatDateTime, formatDay, formatMoment, formatNumber, formatRecordedDay } from "./format";
 import { InstrumentConcession } from "./InstrumentConcession";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 import { matingTone } from "./InstrumentMatings";
@@ -173,8 +173,8 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
     { label: "ГРН", value: record.warehouse_grn || "—" },
     ...(record.doc_designation.trim() ? [{ label: "Обозначение для документов", value: record.doc_designation }] : []),
     ...(record.measurement_category?.trim() ? [{ label: "Категория измерений", value: record.measurement_category }] : []),
-    ...(!noVerification && record.verified_at ? [{ label: category === "ИО" ? "Дата аттестации" : "Дата поверки", value: formatDay(record.verified_at) }] : []),
-    ...(!noVerification && record.verification_due ? [{ label: words.due, value: formatDay(record.verification_due) }] : []),
+    ...(!noVerification && record.verified_at ? [{ label: category === "ИО" ? "Дата аттестации" : "Дата поверки", value: formatRecordedDay(record.verified_at) }] : []),
+    ...(!noVerification && record.verification_due ? [{ label: words.due, value: formatRecordedDay(record.verification_due) }] : []),
     ...(!noVerification && record.verification_number ? [{ label: words.number, value: record.verification_number }] : []),
     ...(Number(record.quantity) !== 1 ? [{ label: "Количество, шт", value: formatNumber(record.quantity) }] : []),
     ...(record.vna_app ? [{ label: "Программа ВАЦ", value: record.vna_app }] : []),

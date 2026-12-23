@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal
 from app.shared.stored_files import file_response
 from app.workflows import purchasing_documents_receiving as receiving_flow
@@ -31,7 +31,7 @@ CHAIN_PAGE_SIZE = 150
 _NOTE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 Uow = Annotated[Callable, Depends(purchasing_uow_factory)]
 ReceivingUow = Annotated[Callable | None, Depends(receiving_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Viewer = Annotated[Principal, Depends(procurement_view_principal)]
 Editor = Annotated[Principal, Depends(procurement_edit_principal)]
 UpdId = Annotated[str, Path(pattern=r"^[\w-]{1,128}$")]

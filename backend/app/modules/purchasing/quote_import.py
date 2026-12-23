@@ -25,6 +25,7 @@ from pypdf import PdfReader
 from sqlalchemy import or_, select
 
 from app.shared.article_maker import split_article_maker
+from app.shared.clock import shop_today
 from app.shared.identity import Actor
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 from app.workflows.article_key import code_key
@@ -736,7 +737,7 @@ def parse_quote(uow: Any, actor: Actor, rfq_id: UUID, text: str, supplier_id: UU
     lines = apply_packs(match_lines(lines[:500], targets, aliases), targets)
     matched = [line for line in lines if line.rfq_line_id]
     with uow:
-        header = _header_supplier(uow.session, read_header(text, today or date.today()), rfq_id, supplier_id)
+        header = _header_supplier(uow.session, read_header(text, today or shop_today()), rfq_id, supplier_id)
     return {
         "header": header,
         "source": source, "vat_included": not without_vat, "default_vat_rate": rfq_service.num(default_vat),
