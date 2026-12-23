@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ScanReader } from "./scanKeys";
+import { SCAN_TAIL_MS, ScanReader } from "./scanKeys";
 
 /* Esc. Окно закрывается по Esc и тогда, когда фокус упал в никуда (поле на месте исчезло): документ слушаем только
    если цель Esc — `<body>`/`<html>`/ничто. Сфокусированный элемент вне окна (палитра Ctrl+K, чужой попап) сам
@@ -113,7 +113,7 @@ function useScanGuard(active: boolean, overlay: { current: HTMLElement | null },
       const target = event.target instanceof Element ? event.target : null;
       if (target && (own.contains(target) && target.closest(EDITABLE) || inLayerOver(target, own))) { keys.forget(); return; }
       const key = keys.read(event);
-      if (key?.end && (key.typed || key.tail)) {   // без набора перед ней — нажатие человека
+      if (key?.end && (key.typed || key.sinceEnd <= SCAN_TAIL_MS)) {   // без набора перед ней — нажатие человека
         keys.take(event);
         event.preventDefault(); event.stopImmediatePropagation();
         setRefused(true);

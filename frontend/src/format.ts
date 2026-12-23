@@ -99,7 +99,7 @@ export function formatNumber(value: number | string | null | undefined, options:
 }
 
 /** Доля допуска в проверке ВАЦ, 1 — предел: «0,42», «1,31»; у самого предела — со столькими знаками, чтобы от него отличалась: 1,004 и
- *  1,0004 — уже вне допуска. Так же её пишет сервер (`vna_bench_checks.share_text`). */
+ *  1,0004 — уже вне допуска. По тому же правилу её пишет сервер (`vna_bench_checks.share_text`), только без нулей в конце: «0,4». */
 export function toleranceShare(share: number): string {
   let digits = 2;
   while (digits < 6 && Number(share.toFixed(digits)) === 1) digits += 1;

@@ -90,6 +90,35 @@ it.each([["Enter", ["Enter"]], ["Tab и Enter", ["Tab", "Enter"]], ["пробе�
   }
 });
 
+it("the second end of a scan that lags behind the first does not send a reason typed before it; a person does, a second later", () => {
+  for (const [first, lag] of [["Tab", 400], [" ", 400], ["Tab", 900]] as const) {
+    const submit = vi.fn();
+    const view = render(<Form initial="Загрязнение соединителей" submit={submit} />);
+    clock += 2000;
+    keys([...CODE, first], 8);
+    keys(["Enter"], lag);
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    keys(["Enter"], 1100);
+    expect(submit).toHaveBeenCalledTimes(1);
+    view.unmount();
+  }
+  const submit = vi.fn();
+  render(<Form initial="Загрязнение" submit={submit} />);
+  clock += 2000;
+  keys([...CODE, "Tab"], 8);
+  keys(["Enter"], 600);
+  expect(submit).not.toHaveBeenCalled();
+  keys(["Enter"], 600);   // секунда — от первого конца: повторные нажатия её не продлевают
+  expect(submit).toHaveBeenCalledTimes(1);
+  submit.mockClear();
+  clock += 2000;
+  keys([...CODE, "Enter"], 8);
+  keys([..." ещё"].slice(1), 110);
+  keys(["Enter"], 110);   // после скана дописали руками — Enter уже свой, секунду не ждёт
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
 it("a person types as before: slowly, two keys at once, and in a hurry on a page that was busy", () => {
   const submit = vi.fn();
   render(<Form submit={submit} />);

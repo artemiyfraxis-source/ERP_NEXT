@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { latinKeys } from "./FulfillmentPick";
-import { SCAN_MAX_LENGTH, SCAN_MIN_LENGTH, ScanReader } from "./scanKeys";
+import { SCAN_MAX_LENGTH, SCAN_MIN_LENGTH, SCAN_PAUSE_MS, ScanReader } from "./scanKeys";
 
 /* Сканер штрихкода «в клавиатуру» на экране стенда ВАЦ: работает везде на странице, без выбора поля. Как узнаётся скан — `scanKeys`.
 
@@ -47,7 +47,11 @@ export function useHandTyped(value: string, onValue: (text: string) => void) {
   const fromScanner = (event: ReactKeyboardEvent): boolean => {
     const key = keys.read(event.nativeEvent);
     if (!key) return false;
-    if (key.end && (key.scanned || key.tail)) { keys.take(event.nativeEvent); event.preventDefault(); return true; }
+    if (key.end && (key.scanned || key.sinceEnd <= SCAN_PAUSE_MS)) {
+      if (key.scanned) keys.take(event.nativeEvent);   // срок — от первого конца: повторные Enter его не продлевают
+      event.preventDefault();
+      return true;
+    }
     if (!key.sign) return false;
     if (key.code.length === 1) before.current = value;
     if (key.code.length < SCAN_MIN_LENGTH) { setRefused(false); return false; }

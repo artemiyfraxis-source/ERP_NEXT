@@ -10,7 +10,8 @@ export const SCAN_MIN_LENGTH = 4;
 export const SCAN_MAX_LENGTH = 128;
 /** Enter радиосканера отстаёт от кода: в пределах этой паузы (мс) он ещё его конец. */
 export const SCAN_PAUSE_MS = 1000;
-/** Второй конец того же скана (Tab и Enter, пробел и Enter) идёт за первым не позже, мс. */
+/** Второй конец того же скана (Tab и Enter, пробел и Enter) идёт за первым не позже, мс: после него вопросу отвечает уже человек. Полю со
+ *  словами спешить некуда — там ждут столько же, сколько отставший Enter, SCAN_PAUSE_MS. */
 export const SCAN_TAIL_MS = 100;
 
 /** Сканер шлёт Shift перед заглавной буквой: это не знак и не разрыв. */
@@ -30,8 +31,8 @@ export interface ScanKey {
   code: string;
   /** Перед ней — скан: не меньше SCAN_MIN_LENGTH знаков в темпе сканера, последний — не раньше SCAN_PAUSE_MS назад. */
   scanned: boolean;
-  /** Второй конец скана, первый уже приняли (`take`). */
-  tail: boolean;
+  /** Сколько прошло с конца скана, который уже приняли (`take`), если после него ничего не набирали, мс: второй его конец идёт следом. */
+  sinceEnd: number;
 }
 
 /** Клавиши одного слушателя подряд. Время — самой клавиши (`timeStamp`), а не обработчика: занятая страница отдаёт набранное пачкой, и
@@ -49,15 +50,16 @@ export class ScanReader {
     if (MODIFIERS.has(event.key)) { if (pause <= SCAN_MAX_GAP_MS) this.last = at; return null; }
     if (pause > SCAN_PAUSE_MS) this.typed = 0;
     const sign = event.key.length === 1, end = ENDS.has(event.key), typed = this.typed;
-    const scanned = this.code.length >= SCAN_MIN_LENGTH && pause <= SCAN_PAUSE_MS, tail = end && at - this.taken <= SCAN_TAIL_MS;
+    const scanned = this.code.length >= SCAN_MIN_LENGTH && pause <= SCAN_PAUSE_MS, sinceEnd = at - this.taken;
     if (sign) {
+      if (!end) this.taken = Number.NEGATIVE_INFINITY;   // набирают дальше — уже человек
       this.code = pause > SCAN_MAX_GAP_MS ? event.key : this.code + event.key;
       if (typed || !end) this.typed += 1;   // пробел сам по себе — нажатие, а не набор
       this.last = at;
     }
     const code = this.code;
     if (!sign) this.code = "";
-    return { sign, end, typed, code, scanned, tail };
+    return { sign, end, typed, code, scanned, sinceEnd };
   }
 
   /** Эту клавишу приняли за конец скана: набранное перед ней кончилось. */
