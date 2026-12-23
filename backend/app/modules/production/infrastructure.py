@@ -19,7 +19,9 @@ from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyFinishedGoodsRepository
 from app.shared.advisory_lock import lock_key, lock_project_run
-from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
+from app.shared.persistence import (
+    AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository, purge_allowed,
+)
 
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
@@ -46,6 +48,7 @@ from .genealogy import (
     build_genealogy,
 )
 from .archive_numbers import ArchiveItem, stored_number_candidates
+from .vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
 from .traceability import factory_project
 from .qc_pieces import BoxJournal, PieceOutcome, RejectedPiece, box_journal
 from .traceability import (
@@ -367,7 +370,8 @@ def _sql_in(column: str, values: tuple[str, ...]) -> str:
 
 
 # Migration 0101_production_stage_history added these checks (and a PostgreSQL/SQLite trigger refusing UPDATE:
-# the journal only grows; DELETE stays for a deleted project); 0110_stage_warehouse_accepted re-points them at the
+# the journal only grows; its rows go only with a deleted project or a rollback, under `purge_allowed`, 0273);
+# 0110_stage_warehouse_accepted re-points them at the
 # 8-stage ladder and the one closed-project word «Отменён» (old rows stay as written — NOT VALID — and read as the
 # new words via `stage_alias` / `terminal_alias`); 0161_ladder_markers_blockers re-points the stage checks at the
 # short ladder (owner 29.10) and adds the blocker check (СТОП · ОЖИД ИНФ · ОЖИД КОМПЛ; old «Этап КБ» marker words and
@@ -1597,14 +1601,33 @@ class SqlAlchemyProductionRepository:
         ).group_by(ProductionSerialRow.task_id))
         return {task_id: number for task_id, number in rows}
 
+    def evidenced(self, task_ids) -> set[UUID]:
+        """Задания, за изделиями которых стоят записи: замер КСВН, проверка ОТК, сеанс ВАЦ или подключение в нём. `worked` их
+        не видит: ВАЦ и ОТК берут и изделие, по которому в «Заданиях» никто не нажал «Начать». Такие записи не удаляются
+        (0273), значит, и задание тоже. Паспорт без замера или приёмки не выдаётся — отдельно не ищется."""
+        ids = list(task_ids)
+        if not ids:
+            return set()
+        serial = ProductionSerialRow
+        found = set(self.session.scalars(select(serial.task_id).where(serial.task_id.in_(ids), or_(
+            select(ProductionVswrMeasurementRow.id).where(ProductionVswrMeasurementRow.serial_id == serial.id).exists(),
+            select(ProductionQcReviewRow.id).where(ProductionQcReviewRow.serial_id == serial.id).exists(),
+        )).distinct()))
+        for column in (VnaSessionRow.task_id, VnaBenchItemRow.task_id):
+            found.update(self.session.scalars(select(column).where(column.in_(ids)).distinct()))
+        return found
+
     def delete(self, task_id: UUID) -> None:
-        """Delete an unworked task and its route under the same project lock as packing."""
-        self._lock_projects((task_id,))
+        """Delete an unworked task and its route under the same project lock as packing, and under the lock of its row: a
+        measurement being recorded holds only that one — it is waited for and seen below."""
+        self.lock(task_id)
         if SqlAlchemyCuttingRepository(self.session).preserve_task(task_id):
             raise ProductionValidationError("Задание входит в историю резки — используйте отмену")
         numbered = self.printed_factory_numbers([task_id]).get(task_id)
         if numbered is not None:
             raise ProductionValidationError(f"У задания напечатан заводской номер {numbered} — используйте отмену")
+        if self.evidenced([task_id]):
+            raise ProductionValidationError("По изделиям задания есть замер, проверка ОТК или сеанс ВАЦ — используйте отмену")
         if self.resources is not None:
             self.resources.remove_task(task_id)
         operations = select(ProductionOperationRow.id).where(ProductionOperationRow.task_id == task_id)
@@ -1613,7 +1636,8 @@ class SqlAlchemyProductionRepository:
         self.session.execute(delete(ProductionSerialRow).where(ProductionSerialRow.task_id == task_id))
         self.session.execute(delete(ProductionTaskTeamRow).where(ProductionTaskTeamRow.task_id == task_id))
         self.session.execute(delete(ProductionOperationRow).where(ProductionOperationRow.task_id == task_id))
-        self.session.execute(delete(ProductionTaskRow).where(ProductionTaskRow.id == task_id))
+        with purge_allowed(self.session, "task_deleted"):   # строки базового плана уходят каскадом (0118)
+            self.session.execute(delete(ProductionTaskRow).where(ProductionTaskRow.id == task_id))
 
 
 class SqlAlchemyDeliveryRepository:
@@ -1935,9 +1959,10 @@ class SqlAlchemyPlanEventRepository:
         names = self._names(project)
         if not names:
             return 0
-        return self.session.execute(
-            delete(ProductionPlanEventRow).where(ProductionPlanEventRow.project.in_(names))
-        ).rowcount or 0
+        with purge_allowed(self.session, "project_deleted"):
+            return self.session.execute(
+                delete(ProductionPlanEventRow).where(ProductionPlanEventRow.project.in_(names))
+            ).rowcount or 0
 
     def lock_journal(self, project: str) -> None:
         """Serialize writers of one project's journal for the rest of this transaction (PostgreSQL advisory lock on a
