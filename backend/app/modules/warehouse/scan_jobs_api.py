@@ -49,6 +49,7 @@ from .scan_jobs import (
     fail_job,
     get_job,
     save_result,
+    vna_control_allowed,
 )
 from .scan_recognition import (
     ScanSources,
@@ -451,7 +452,7 @@ def scan_agent_claim(
     machine_id = _queue(lambda: agent_machine(uow_factory(), _agent.actor.id, who.machine_id))
     machine_id = scan_agents.touch(uow_factory(), machine_id=machine_id, host=who.host, ip_seen=_client_ip(request),
                                    now=now)
-    if "vna_control" in kinds:
+    if "vna_control" in kinds and vna_control_allowed(uow_factory(), _agent.actor.id, _agent.scopes):
         from app.workflows.vna_measurement_api import claim_session_command
 
         command = _queue(lambda: claim_session_command(uow_factory, machine_id, who.observed_vna_serial, now))
@@ -482,9 +483,14 @@ def scan_agent_heartbeat(
             vna=payload.vna.model_dump() if payload.vna else None, vna_sources=payload.vna_sources)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    devices.control_heartbeat(uow_factory(), machine_id,
-                              payload.vna_control.model_dump() if payload.vna_control else None, now,
-                              inventory=payload.vna_controls.model_dump() if payload.vna_controls else None,
+    from app.workflows.scan_agent_install import renew_agent_key
+
+    renew_agent_key(uow_factory(), _agent.actor.id, now)
+    # A key without the bench right offers no bench: the server must never route a session to this PC.
+    bench = vna_control_allowed(uow_factory(), _agent.actor.id, _agent.scopes)
+    control, controls = (payload.vna_control, payload.vna_controls) if bench else (None, None)
+    devices.control_heartbeat(uow_factory(), machine_id, control.model_dump() if control else None, now,
+                              inventory=controls.model_dump() if controls else None,
                               candidates=[item.model_dump() for item in payload.arinst_candidates]
                               if payload.arinst_candidates is not None else None)
     devices.printer_heartbeat(uow_factory(), machine_id, [item.model_dump() for item in payload.printers], now)
