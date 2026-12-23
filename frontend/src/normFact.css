@@ -38,3 +38,4 @@
 .ms-cells th { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
 .ms-cells .num { text-align: right; font-variant-numeric: tabular-nums; }
 .ms-actions { display: flex; gap: 8px; }
+.nf-head > .nf-muted { font-size: 13px; }
