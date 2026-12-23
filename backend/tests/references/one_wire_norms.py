@@ -40,16 +40,19 @@ def wires() -> dict[str, technology.WireSection]:
     return dict(sorted(sizes.items(), key=lambda item: (item[1].mm2, -item[1].awg)))
 
 
-def one_wire_norms() -> dict[tuple[str, str], Norm]:
-    """(article of БД.ТЕР, size of a wire of БД.ПРОВ) → its norm."""
+def terminals() -> tuple[technology.TerminalRecord, ...]:
     headers, records = technology.sheet_snapshot_records("ter", technology.parse_mirror_rows(_mirror("БД.ТЕР.tsv")))
     snapshot = technology.import_supplymap_snapshot({
         "meta": {"schemaVersion": technology.TECH_SNAPSHOT_SCHEMA_VERSION, "columnHeadersByTab": {"ter": headers}}, "records": records})
-    terminals = tuple(technology.TerminalRecord.from_fields(record.fields) for record in snapshot.records)
-    sizes, norms = wires(), {}
-    for article in dict.fromkeys(terminal.article for terminal in terminals if terminal.article):
+    return tuple(technology.TerminalRecord.from_fields(record.fields) for record in snapshot.records)
+
+
+def one_wire_norms() -> dict[tuple[str, str], Norm]:
+    """(article of БД.ТЕР, size of a wire of БД.ПРОВ) → its norm."""
+    rows, sizes, norms = terminals(), wires(), {}
+    for article in dict.fromkeys(row.article for row in rows if row.article):
         for name, section in sizes.items():
-            result = technology.resolve_terminal(terminals, article, (section,))
+            result = technology.resolve_terminal(rows, article, (section,))
             row = result.by_section[0] if result.by_section else None
             norms[article, name] = (*((row.crimp_height, row.pull_force, row.applicator, row.height_from) if row else ("",) * 4),
                                     result.crimp_height, result.pull_force)

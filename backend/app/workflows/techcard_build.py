@@ -1401,11 +1401,11 @@ def _enrich_side(
     resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps), gost_awg)
     by_key = {section.key: section for section, _wires in crimps if section.key}
 
-    def section_strip(key: str) -> str:
+    def section_strip(key: str, found: bool) -> str:
         section = by_key.get(key)
         record = terminal_record_for_section(candidates, section) if section else None
-        if record is None and section is not None and section.wires > 1:
-            # The strip is the contact's, whatever is crimped into it: a joint without a norm keeps it.
+        if record is None and section is not None and (section.wires > 1 or found):
+            # The strip is the contact's, whatever is crimped into it: a joint without a norm keeps it, a wire its list names has it.
             own = {row.strip.strip() for row in candidates} - {""}
             return own.pop() if len(own) == 1 else ""
         return record.strip.strip() if record else ""
@@ -1431,7 +1431,7 @@ def _enrich_side(
                 "rangeOnly": item.range_only,
                 "found": item.found,
                 "wires": section_wires(item.key),
-                "strip": section_strip(item.key),
+                "strip": section_strip(item.key, item.found),
                 # Outside the maker's table (owner 10.12.2026): what is calculated and from what — only then the keys.
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
                 **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),

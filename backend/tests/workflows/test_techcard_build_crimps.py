@@ -263,6 +263,18 @@ def test_a_contact_made_for_two_wires_takes_the_makers_norm_of_these_two():
         assert bare["gaps"] == [{**told, "wires": list(dict.fromkeys(wires))}]
 
 
+def test_a_wire_named_by_a_list_in_mm2_has_the_contacts_strip_and_one_beyond_it_says_what_it_is_calculated_from():
+    """TE 5-1534116-1 of the mirror: the list gives 0,35–0,5 мм², the row's range ends at 0,35."""
+    contact = TerminalRecord(article="5-1534116-1", maker="TE", applicator="AP-5", strip="3,5", awg_from="24", awg_to="22", mm2_from="0,2", mm2_to="0,35", crimp_height="0,35 - 0,5 мм2: 0,80")
+    norm = _norm(_op("5-1534116-1", "НВ4 0,5"), (contact,))
+    assert norm == {"applicator": "AP-5", "crimpHeight": "0,80", "pullForce": "", "bySection": [
+        {"section": "0,5 мм² (20 AWG)", "crimpHeight": "0,80", "pullForce": "", "applicator": "AP-5", "rangeOnly": True, "found": True, "wires": ["НВ4 0,5"], "strip": "3,5"}]}
+    [thick] = _norm(_op("5-1534116-1", "НВ4 0,75"), (contact,))["bySection"]
+    assert (thick["crimpHeight"], thick["crimpHeightFrom"], thick["found"]) == ("0,88", "0,5 мм²", False)
+    [told] = [text for text in build_etk(enrich_terminal_norms({"partQty": 1, "ops": [_op("5-1534116-1", "НВ4 0,75")]}, (contact,), SIZES), CARDS)["warnings"] if "5-1534116-1" in text]
+    assert "для 0,75 мм² (18 AWG) расчётная, вне диапазона производителя — высота обжима от 0,5 мм² +10 %, отрыв не задан" in told
+
+
 def test_a_norm_written_for_two_wires_never_reaches_an_operation_of_one():
     """«сдвоенный провод 22 AWG: 1,10» was found for one 22 AWG wire, without a warning (review of #1622, round 4)."""
     cells = {"terArticle": "T-22", "terApplicator": "AP-1", "awgFrom": "24", "awgTo": "22", "terPullForceMin": "24 AWG: 29,3"}
