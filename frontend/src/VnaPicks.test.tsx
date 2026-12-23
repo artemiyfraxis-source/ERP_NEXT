@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi } from "./api";
 import { VnaBench } from "./VnaBench";
@@ -242,9 +242,8 @@ it("the bench changes while the choice is on its way: the window stays and asks 
   try {
     const { reply, dialog } = await chooseSlowly();
     vi.mocked(vnaBenchApi.state).mockImplementation(async () => ({ ...state(), device: { ...DEVICE, refusal: { code: "agent_old", message: "Агент старый" } } }) as unknown as VnaBenchState);
-    await vi.advanceTimersByTimeAsync(10500);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10500); });   // опрос состояния
     reply();
-    const dbg = () => `${Boolean(dialog())} | ${document.querySelector(".vb-lamp")?.textContent} | ${vi.mocked(vnaBenchApi.planBefore).mock.calls.length} | ${vi.mocked(vnaBenchApi.state).mock.calls.length} | ${all(".vb-scheme").map((one) => one.textContent?.slice(0, 160)).join(" ## ")}`; const one = dbg(); await vi.advanceTimersByTimeAsync(100); console.log(one, "\n=>", dbg());
     await waitFor(() => expect(dialog()?.querySelector("[role=alert]")).toHaveTextContent("Пока сервер отвечал, состояние стенда изменилось — повторите выбор"));
     expect(scheme()).toHaveTextContent("TST-914");
   } finally { vi.useRealTimers(); }
