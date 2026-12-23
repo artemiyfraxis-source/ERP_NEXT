@@ -96,6 +96,12 @@ def list_intake(
         "remaining": _number(row.remaining),
         "good_id": str(row.good.id) if row.good else None, "good_version": row.good.version if row.good else None,
         "grn": row.good.grn if row.good else None, "location": row.location,
+        # Решения ОТК по изделиям КБ, штук; null — изделий в ERP нет (ОТК ведут вне ERP). `defects_taken` — среди
+        # принятого складом точно есть доработка или брак. Только справка: приёмку ничего из этого не запрещает.
+        "otk": {
+            "accepted": row.otk.accepted, "rework": row.otk.rework, "rejected": row.otk.rejected,
+            "undecided": row.otk.undecided, "defects_taken": row.otk_defects_taken,
+        } if row.otk else None,
         "acts": [{
             **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
             "grn": act.grn, "quantity": _number(act.net), "received_at": act.received_at.isoformat(), "location": act.location,

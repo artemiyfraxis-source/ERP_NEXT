@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { shippingApi, type ShipmentLine } from "./api";
-import { QualityChip } from "./GrnFields";
+import { ActState, OtkFactsText } from "./IntakeOtk";
 import { GrnLink, type MenuItem } from "./IntakeBoardView";
 import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint, type Mutate } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
@@ -356,7 +356,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <div className="board-table-wrap"><table className="board-table">
         <thead><tr>{takeable.length > 0 && <th aria-label="Принять"></th>}<th>КБ</th><th>Наименование</th>{production
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
-          : <><th>ГРН</th><th>Качество</th><th>Принято</th><th className="num">На складе</th><th className="num">Можно упаковать</th><th>Разрешение</th></>}</tr></thead>
+          : <><th>ГРН</th><th>Состояние</th><th>ОТК</th><th>Принято</th><th className="num">На складе</th><th className="num">Можно упаковать</th><th>Разрешение</th></>}</tr></thead>
         <tbody>{card.kbs.map((kb) => production
           ? <tr key={kb.item_index}>{takeable.length > 0 && <td className="bt-check">{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td><td className="num" data-label="Заказано">{formatNumber(num(kb.needed))}</td><td className="num" data-label="Запущено">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}{num(kb.needed) > 0 && num(kb.launched) > num(kb.needed) && <span className="muted"> · сверх заказа {formatNumber(Math.round((num(kb.launched) - num(kb.needed)) * 100) / 100)}</span>}</td>
             <td className="num" data-label="Сдано цехом">{handedOf(kb) > 0 ? formatNumber(handedOf(kb)) : dash}</td><td className="num" data-label="Принято">{num(kb.accepted) > 0 ? formatNumber(num(kb.accepted)) : dash}</td>
@@ -371,7 +371,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
                 onClick={() => onRollback(kb, share.act!, share.quantity)}>Откатить…</button></>}
               {share?.act && canFix && <> <button type="button" className="link-button item-fix-open" title="Приняли не ту КБ: штуки акта перейдут на верную" aria-label={`Исправить позицию ${kb.item_index}, акт ${share.act.grn}`}
                 onClick={() => openFix(`${card.project} ${kb.item_index}`, [{ grn: share.act!.grn, quantity: share.act!.quantity, unit: kb.unit, item: kb.item_index }])}>Исправить позицию…</button></>}</td>
-            <td data-label="Качество">{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <QualityChip passport={share.act} /> : dash}</td>
+            <td data-label="Состояние">{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <ActState act={share.act} /> : dash}</td>
+            <td data-label="ОТК">{index === 0 ? <OtkFactsText row={kb} /> : ""}</td>
             <td data-label="Принято">{share?.act ? formatDay(share.act.received_at) : dash}</td>
             <td className="num" data-label="На складе">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
             <td className="num" data-label="Можно упаковать">{index === 0 ? formatNumber(permittedPack(kb)) : ""}</td>

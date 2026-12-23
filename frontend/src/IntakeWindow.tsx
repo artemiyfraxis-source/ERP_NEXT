@@ -1,4 +1,4 @@
-import { QualityChip } from "./GrnFields";
+import { ActState, OtkFactsText } from "./IntakeOtk";
 import { useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { PageWindow } from "./PageWindow";
@@ -112,7 +112,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <table className="grid compact intake-window-table">
-        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num">Сдано, не принято</th><th className="num">Остаток</th><th className="num">Принять, шт</th><th>Место хранения</th></tr></thead>
+        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num">Сдано, не принято</th><th className="num">Остаток</th><th>ОТК</th><th className="num">Принять, шт</th><th>Место хранения</th></tr></thead>
         <tbody>{rows.map((row) => {
           const key = keyOf(row);
           return <tr key={key}>
@@ -120,6 +120,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
             <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
             <td className="num">{row.needed}</td><td className="num">{row.accepted}</td>
             <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
+            <td className="intake-otk"><OtkFactsText row={row} /></td>
             <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
               value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key))); }} />
@@ -205,7 +206,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
 
   return <PageWindow label={`Акт приёмки ${act.grn}`} close={close} size="m">
     <section className="panel intake-window intake-act">
-      <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><QualityChip passport={act} quietLegacy />
+      <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><ActState act={act} />
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <dl className="intake-act-facts">
@@ -216,6 +217,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
         <div><dt>Место хранения</dt><dd>{act.location || "—"}</dd></div>
         <div><dt>Принял</dt><dd>{act.actor || "—"}</dd></div>
         <div><dt>Сдано цехом по заданиям</dt><dd>{formatNumber(num(row.delivered))} {row.unit}</dd></div>
+        <div className="wide"><dt>ОТК</dt><dd><OtkFactsText row={row} /></dd></div>
         {sources.length > 0 && <div className="wide"><dt>Из партий склада (ошибочный приход)</dt><dd>
           {sources.map((item) => `${item.grn}${item.series ? ` · партия ${item.series}` : ""} — ${formatNumber(num(item.quantity))}`).join("; ")}</dd></div>}
       </dl>

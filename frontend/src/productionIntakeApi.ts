@@ -19,6 +19,9 @@ export interface IntakeAct extends GrnPassport {
   corrections?: ItemCorrectionNote[];
 }
 
+/** Решения ОТК по изделиям КБ, штук. `defects_taken` — среди принятого складом точно есть доработка или брак. */
+export interface OtkFacts { accepted: number; rework: number; rejected: number; undecided: number; defects_taken: boolean }
+
 export interface IntakeRow {
   project: string;
   customer: string;
@@ -49,6 +52,8 @@ export interface IntakeRow {
   grn: string | null;
   location: string;
   tasks: IntakeTask[];
+  /** `null` — изделий КБ в ERP нет, ОТК ведут вне ERP; поля нет — ответ старого сервера. */
+  otk?: OtkFacts | null;
   acts?: IntakeAct[];
 }
 

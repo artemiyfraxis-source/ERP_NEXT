@@ -55,6 +55,7 @@ from app.modules.techcards.kitsets import Kitset
 from app.modules.techcards.project_cards import TechcardStatus
 
 from .finished_goods import KbProduction, TaskShare, read_delivered
+from .goods_qc import OtkFacts, read_otk_facts
 from .production_plan import excluded_indexes, issued_runs, kit_stage_facts, project_kits
 from .project_registry import CLOSED_PROJECT_STATUS
 from .production_intake_packing import order_quantities
@@ -104,6 +105,18 @@ class IntakeRow:
     pack_auto_allowed: bool = False
     # Принято излишком — партиями запаса сверх заказа КБ (0232): из сданного цехом, но не в КБ; второй раз не предлагается.
     surplus: Decimal = ZERO
+    # Что ОТК сказал про изделия КБ (`goods_qc`); None — изделий в ERP нет, ОТК ведут вне ERP.
+    otk: OtkFacts | None = None
+
+    @property
+    def taken_from_shop(self) -> Decimal:
+        """Принято складом от цеха: в КБ и излишком; переданное в КБ из запаса без заказа (0233) — не от цеха."""
+        return self.accepted - (self.good.transferred if self.good is not None else ZERO) + self.surplus
+
+    @property
+    def otk_defects_taken(self) -> bool:
+        """Счёт доказывает, что среди принятого складом есть изделия на доработке или брак ОТК (только предупреждение)."""
+        return self.otk is not None and self.otk.defects_taken(self.taken_from_shop, max(self.launched, self.delivered))
 
     @property
     def remaining(self) -> Decimal:
@@ -111,8 +124,7 @@ class IntakeRow:
         цеха или этап «в работе») — заказанное (или сданное цехом, если сдано больше) минус принятое (владелец 28.10.2026:
         «всё, что в работе, можно принять»); не запущена — сданное цехом минус принятое. Принятое — от цеха: переданное
         в КБ из запаса без заказа (0233) в предел не входит, как у `accept_into_stock`."""
-        transferred = self.good.transferred if self.good is not None else ZERO
-        taken = self.accepted - transferred + self.surplus
+        taken = self.taken_from_shop
         if self.tasks or self.stage in ACCEPT_WITHOUT_TASKS_STAGES:
             return max(max(self.needed, self.delivered) - taken, ZERO)
         return max(self.delivered - taken, ZERO)
@@ -169,6 +181,8 @@ class IntakeFacts:
     pack_permissions: Mapping[tuple[str, str], PackPermission] = field(default_factory=dict)
     # id строки ГП → штук, принятых излишком (`finished_goods_stock_lots`, origin 'surplus').
     surplus: Mapping[UUID, Decimal] = field(default_factory=dict)
+    # `kit_stage_key` КБ → решения ОТК по её изделиям (`goods_qc.read_otk_facts`).
+    otk: Mapping[str, OtkFacts] = field(default_factory=dict)
 
 
 def is_closed(snapshot: PlanProjectSnapshot, journal: ProjectJournal | None) -> bool:
@@ -283,6 +297,7 @@ def intake_rows(facts: IntakeFacts) -> list[IntakeRow]:
                 pack_auto_allowed=auto_allowed,
                 acts=tuple(act for act in facts.acts.get(good.id, ()) if act.net > 0) if good else (),
                 surplus=facts.surplus.get(good.id, ZERO) if good else ZERO,
+                otk=facts.otk.get(key),
             ))
     return sorted(rows, key=lambda row: (
         row.deadline is None, row.deadline or date.max, normalize_project_number(row.project), natural_key(row.item_index),
@@ -354,6 +369,9 @@ class SqlAlchemyIntakeUnitOfWork:
         return {(row.project_key, row.item_index): SqlAlchemyPackPermissionRepository._domain(row)
                 for row in self._session().scalars(select(PackPermissionRow))}
 
+    def otk_facts(self, projects: Collection[str]) -> dict[str, OtkFacts]:
+        return read_otk_facts(self._session(), projects)
+
     def boxes(self, task_ids: Collection[UUID]) -> list[BoxFact]:
         if not task_ids:
             return []
@@ -402,6 +420,7 @@ def read_intake(uow) -> IntakeFacts:
         worked=frozenset(uow.production.worked(task_ids)),
         pack_permissions=uow.pack_permissions(),
         surplus=uow.goods.surplus_totals([good.id for good in goods]),
+        otk=uow.otk_facts(active),
     )
 
 
