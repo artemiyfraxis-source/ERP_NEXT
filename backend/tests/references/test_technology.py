@@ -719,8 +719,8 @@ def test_no_word_gives_the_cell_back_to_one_wire(cell):
 @pytest.mark.parametrize("cell", [
     *(f"{heading}\n22 AWG: 1,10\n20 AWG: 1,20" for heading in ("Более одного провода", "Более\nодного провода:", "Оба провода:", "Провода вместе", "Совместный обжим:", "Групповой обжим", "2 в 1:", "По 2:",
                                                              "Multi-wire", "Провода 22 и 20 AWG вместе:", "Параллельно:")),
-    *(f"22 AWG: 1,10 ({note}); 20 AWG: 1,20" for note in ("2 кабеля", "2 pcs", "2 conductors", "в паре", "22/22", "22&22")),
-    *(f"{label}: 1,10; 20 AWG: 1,20" for label in ("22/22 AWG", "22 / 22 AWG", "22&22 AWG", "22 и 22 AWG", "22 AWG и 22 AWG", "22/22", "22 /\n22 AWG", "22\nи 22 AWG", "22-22 AWG", "22/20 AWG", "(2) 22 AWG", "2-22 AWG", "2 @ 22 AWG", "2#22 AWG", "2 AWG 22")),
+    *(f"22 AWG: 1,10 ({note}); 20 AWG: 1,20" for note in ("2 кабеля", "2 pcs", "2 conductors", "в паре", "22/22", "22&22", "2", "для 2", "с другим проводом")),
+    *(f"{label}: 1,10; 20 AWG: 1,20" for label in ("22/22 AWG", "22 / 22 AWG", "22&22 AWG", "22 и 22 AWG", "22 AWG и 22 AWG", "22/22", "22 /\n22 AWG", "22\nи 22 AWG", "22-22 AWG", "22/20 AWG", "(2) 22 AWG", "2-22 AWG", "2 @ 22 AWG", "2#22 AWG", "2 AWG 22", "22 AWG (2)", "22\\22 AWG")),
 ])
 def test_other_words_and_signs_for_several_wires_hold_the_cell_back_too(cell):
     """What the reviewer found unrecognised in round 6, and its kin (the lists of `test_crimp_cells.py`)."""
@@ -876,7 +876,7 @@ def test_words_above_a_list_are_said_of_a_joint_as_on_one_line():
 def test_what_only_looks_like_several_wires_stays_a_value_of_one():
     """A tolerance, a height with a width, the strands of a wire: read as before. «x 2» may be a width of 2 мм — then there is no norm, never a guess."""
     for value in ("1,10 +0,05", "1,10 +0,05/-0,02", "1,10+0,05", "1,10 x 1,80", "1,10 (7 жил)", "1,10 (26x0,16)", "80 +10", "1,0 / 1,1", "не более 1,10", "1,10 (по 5 Н)", "1,10 (7/0,25)",
-                  "1,10 (для каждого сечения)", "1,10 (многожильный)", "1,10 (провод 2,5 мм²)", "1,10 (один провод 4 мм²)", "1,10 (провод 2)"):
+                  "1,10 (для каждого сечения)", "1,10 (многожильный)", "1,10 (провод 2,5 мм²)", "1,10 (один провод 4 мм²)", "1,10 (провод 2)", "1,10 (на 5 Н больше)", "1,10 (для 4 мм²)", "1,10 (для 3 класса)", "1,10 (для 5 Н)", "1,10 (для 2 мм)"):
         record = replace(BOTH, crimp_height=f"24 AWG: 0,85; 22 AWG: {value}; 20 AWG: 1,20")
         assert _joint(record, "UL1007 22AWG").crimp_height == value.split(" (")[0] and _joint(record, "UL1007 20AWG").crimp_height == "1,20"
         assert _joint(replace(BOTH, crimp_height=value), "UL1007 22AWG").crimp_height == value

@@ -34,7 +34,8 @@ SEVERAL = [mark.strip() for mark in """
     более чем один провод, 2пр, 2 пр., 2 пров., 2 провода, 2-х проводов, 2 жилы, 2-х жил, 2 кабеля, 3 кабеля, 2 пары, 2 шт, 2 шт., 2 в 1, 2 в один контакт, 2 в контакт, по 2, По 2 шт,
     x2, х2, ×2, X2, x 2, 2x, 2х, 2×, 2 x, 2 Х, 3 x, 2 @, double, Double wire, dbl, twin, dual, duplex, two wires, three wires, four wires, triple, both wires, pair, pairs, couple, several wires,
     multi-wire, Multi-wire, multiple wires, together, joined, splice, bundle, combined, parallel, grouped, each wire, more than one wire, more than 1 wire, total section, 2 wires, 2-wire,
-    2 pcs, 2 pcs., pcs, 2 pieces, 2 conductors, conductors, 2 cores, дважды, удвоенный, twice, проводов 2, жил - 2, кол-во проводов: 2, количество 2, qty 2, n=2, cдвоенный провод, двa провода, oба провода""".split(",")]
+    2 pcs, 2 pcs., pcs, 2 pieces, 2 conductors, conductors, 2 cores, дважды, удвоенный, twice, проводов 2, жил - 2, кол-во проводов: 2, количество 2, qty 2, n=2,
+    для 2, на 2, for 2, 2-й провод, с другим проводом, ещё один провод, cдвоенный провод, двa провода, oба провода""".split(",")]
 WORDS = ["провод ПВХ", "без уплотнителя", "медный", "UL1007", "FLRY", "по каталогу", "инструмент 2151002-1", "справочно", "TE 114-18081", "лужёный провод",
          # said of one wire, or of the make of it: none of them gives the cell back
          "одиночный провод", "Одиночный", "один провод", "1 провод", "single", "Single wire", "Одинарная изоляция", "1-жильный", "одиночный — 1,05", "1 x", "7 жил", "многожильный", "не более 1,10",
@@ -42,7 +43,7 @@ WORDS = ["провод ПВХ", "без уплотнителя", "медный",
 LABELS = ["22 AWG", "20 AWG", "24AWG", "18 AWG", "22 AWG", "20 AWG", "24–20 AWG", "28 - 22 AWG", "0,5 мм²", "0,35 мм2", "18 AWG (0,75 мм²)", "22 awg"]
 TOGETHER = ["22+22 AWG", "22 + 20 AWG", "0,5+0,5 мм²", "0,5 мм² + 0,35 мм²", "22 AWG+20 AWG", "20+20+22 AWG", "2,5+0,22+0,14 мм²", "AWG 22 + AWG 20", "4+0,5 мм²",
             "22/22 AWG", "22 / 20 AWG", "22/22", "22&22 AWG", "22 & 20 AWG", "22 и 22 AWG", "22 AWG и 20 AWG", "22 and 22 AWG", "0,5/0,5 мм²", "22-22 AWG", "2-22 AWG", "(2) 22 AWG",
-            "2#22 AWG", "2 AWG 22"]
+            "2#22 AWG", "2 AWG 22", "22\\22 AWG", "22|20 AWG"]
 FOOTNOTES = [("*", "*"), ("**", "**"), ("†", "†"), ("#", "#"), ("¹", "¹"), (" 1)", "1)"), (" (1)", "(1)"), (" (прим.)", "Прим.:")]  # after the value, before the note
 WIRES = [wire_section(name, SIZES) for name in ("UL1007 24AWG", "UL1007 22AWG", "UL1007 20AWG", "UL1007 18AWG", "НВ4 0,5", "НВ4 0,35")] + [WireSection()]
 
@@ -103,8 +104,8 @@ class Grammar:
             text = f"{label} {mark}: {shown}"
         elif form == 8:
             text = f"{pick(WORDS)} {mark} {words}{label}: {shown}"
-        elif form == 9:  # without a space: «2x22 AWG», «22 AWGx2», «0,5 мм²×2»
-            text = (f"{pick(['2x', '2х', '2×', '3x'])}{label}" if self.random.random() < .5 else f"{label}{pick(['x2', 'х2', '×2'])}") + f": {shown}"
+        elif form == 9:  # without a space: «2x22 AWG», «22 AWGx2», «0,5 мм²×2»; «22 AWG (2)»
+            text = f"{pick(['2x', '2х', '2×', '3x'])}{label}: {shown}" if self.random.random() < .5 else f"{label}{pick(['x2', 'х2', '×2', ' (2)'])}: {shown}"
         return Item(text, number, True)
 
     def words_alone(self, several: bool) -> Item:

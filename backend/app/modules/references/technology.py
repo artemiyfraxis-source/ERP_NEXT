@@ -259,6 +259,8 @@ _SIZES = rf"{_SIZE}(?:(?:(?:\s*{_UNIT})?\s*\+\s*{_SIZE}){{1,7}}|\s*[–—-]\s*{
 # The words for several wires in one contact, read by `_says_several`. No list of words is ever complete: a new one goes here and
 # into the lists of `tests/references/test_crimp_cells.py`.
 _NUMBER_OF = r"(?<![\d.,мm])"  # a number of its own, not the «2» of «0,5 мм2 провод»
+# «по 2,5 мм²», «на 5 Н», «для 3 класса» count no wires — in either alphabet, as `_says_several` reads them.
+_NOT_OF_WIRES = rf"(?![.,]\d|\s*(?:{_UNIT}|[мm]{{2}}|[НHN]\b|[кk]г|lb|%|[кk]л(?:[аa][сc]|\b)|[сc]l[аa]ss|[тt]ип))"
 _SEVERAL_WORDS = "|".join((
     # by the beginning: сдвоенный, двойной, спаренный, параллельно, совместный, групповой, twin, multi-wire
     r"(?:сдв|дво[йе]н|дв[уе]х|двуж|дважд|удво|спар[ек]|парн|паралл|дубл|дупл|вдво|втро|вчетв|нескольк|совместн|групп|комбин|суммарн|сращ|скру[чт]|пуч[ко]|связк|сплайс|мульти"
@@ -268,24 +270,27 @@ _SEVERAL_WORDS = "|".join((
     r"|вместе|сумма|dbl|two|twice|both|pairs?|three|four|together|total|pcs|conductors)\b",
     # two words: «более одного», «больше 1 провода» (not «не более 1,10»), «каждый провод» (not «каждого сечения»), «общее сечение»
     r"\b(?:более|больше|свыше)\s+(?:чем\s+)?(?:один|одн\w*|1\s+(?:провод|жил)\w*)|\bmore\s+than\s+(?:one|1\s+wire)\b|>\s*1\s*(?:провод|жил|wire)\w*",
-    r"\b(?:кажд\w*|each)\b(?!\s+(?:сечен|размер|size|section))|\bобщ\w*\s+(?:сечен|площад)\w*|\b(?:соединени\w*|втор\w*|много)\s+(?:провод|жил)\w*",
-    # a number beside a noun: «2пр», «2-х проводов», «2 жилы», «2 кабеля», «2 pcs» («7 жил» are the strands of one); «2 в 1», «по 2:»
+    r"\b(?:кажд\w*|each)\b(?!\s+(?:сечен|размер|size|section))|\bобщ\w*\s+(?:сечен|площад)\w*|\b(?:соединени\w*|втор\w*|2-?о?[йя]|друг\w*|много)\s+(?:провод|жил)\w*"
+    r"|\bещ[её]\s+(?:один|одн|провод|жил)\w*",
+    # a number beside a noun: «2пр», «2-х проводов», «2 жилы», «2 кабеля», «2 pcs» («7 жил» are the strands of one); «2 в 1», «по 2:», «для 2»
     rf"{_NUMBER_OF}(?:[2-9]\s*-?\s*(?:[хx]\s*-?\s*)?(?:провод\w*|кабел\w*|wire\w*|conductor\w*|пр(?:ов)?\b)|[1-9]\d\s*(?:провод|кабел)(?:а|я|ов|ей|ами|ями|ам|ям|ах|ях)\b)",
     rf"{_NUMBER_OF}[2-6]\s*-?\s*(?:[хx]\s*-?\s*)?(?:жил\w*|шт\w*|пар\w*|pairs?\b|core\w*|pcs?\b|piece\w*|в\s+(?:один|одн|контакт|терминал|наконечник|гильз|клемм)\w*)",
-    rf"(?<![\d.,])[2-9]\s*в\s*1\b(?![.,]?\d)|\bпо\s*[2-9]\b(?![.,]\d|\s*(?:{_UNIT}|мм|[НN]\b|%|[–—-]\s*\d))",  # not «по 2,5 мм²», «по 5 Н»
+    rf"(?<![\d.,])[2-9]\s*в\s*1\b(?![.,]?\d)|\b(?:по|для|на|под|при|из|for|of)\s*[2-9]\b{_NOT_OF_WIRES}(?!\s*[–—-]\s*\d)",
     # the number after its noun: «проводов 2», «кол-во проводов: 2», «n=2»; not «провод 2», a wire by its number
-    rf"\b(?:провод(?:а|ов|ами|ам)|жил|wires)\s*[=–—-]?\s*[2-6]\b(?![.,]\d|\s*(?:{_UNIT}|мм|[НN]\b))|(?:\b(?:кол-?во|количество|qty)\W*(?:(?:провод|жил|wire)\w*)?\W*|\bn\s*=\s*)[2-6]\b(?![.,]\d)",
-    # the American way: «(2) 22 AWG», «2#22 AWG», «2 AWG 22», «2-22 AWG» (a range of sizes is not so wide); «2 22 AWG» may be a force of 2 Н and the next size
-    r"\(\s*[2-6]\s*\)\s*#?\s*\d{1,2}\s*AWG|(?<![\d.,])[2-6](?:\s*[–—-]\s*#?\s*(?:1[4-9]|2\d|3\d)|\s*#\s*\d{2})\s*AWG|(?<![\d.,])[2-6]\s*AWG\s*#?\d{2}\b",
+    rf"\b(?:провод(?:а|ов|ами|ам)|жил|wires)\s*[=–—-]?\s*[2-6]\b{_NOT_OF_WIRES}|(?:\b(?:кол-?во|количество|qty)\W*(?:(?:провод|жил|wire)\w*)?\W*|\bn\s*=\s*)[2-6]\b{_NOT_OF_WIRES}",
+    # «22 AWG (2)»: no force is so small; the American way: «(2) 22 AWG», «2#22 AWG», «2 AWG 22», «2-22 AWG» (a range of sizes is not
+    # so wide). Not «2 22 AWG»: «30 AWG: 2 22 AWG: 9» is a force and the next size
+    r"\(\s*[23]\s*\)|\(\s*[2-6]\s*\)\s*#?\s*\d{1,2}\s*AWG|(?<![\d.,])[2-6](?:\s*[–—-]\s*#?\s*(?:1[4-9]|2\d|3\d)|\s*#\s*\d{2})\s*AWG|(?<![\d.,])[2-6]\s*AWG\s*#?\d{2}\b",
 ))
 _TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖@]|\*(?=\s*\d)|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «5*», a force with a footnote
                r"|(?:[×✕✖*]|(?:(?<![^\W\d_])|(?<=AWG)|(?<=²))[хx])\s*[2-6](?![.,]?\d))")  # «x2», «22AWGx2»; not «x 2,5», not «max 2»
 _SEVERAL, _TIMES = re.compile(_SEVERAL_WORDS, re.IGNORECASE), re.compile(_TIMES_SIGN, re.IGNORECASE)
 _TIMES_OF_LABEL = re.compile(rf"{_TIMES_SIGN}|{_NUMBER_OF}[2-6]\s*\*\s*$", re.IGNORECASE)  # in the words of a label its size is cut off: «2*»
-# Sizes side by side: added up — «22+20 AWG», «2,5+0,22+0,14 мм²» — or as a pair, «22/22», «22&20 AWG», «22 и 22 AWG», «22-22 AWG».
+# Sizes side by side: added up — «22+20 AWG», «2,5+0,22+0,14 мм²» — or as a pair, «22/22», «22&20 AWG», «22 и 22 AWG», «22-22 AWG». Not «22, 22 AWG»:
+# «30 AWG: 22, 22 AWG: 44» is a force and the next size.
 _SUM = re.compile(rf"{_SIZE}(?:\s*{_UNIT})?(?:\s*\+\s*(?:{_UNIT}\s*)?{_SIZE}(?:\s*{_UNIT})?){{1,7}}", re.IGNORECASE)
 _SHORT = r"\d{1,2}(?:[.,]\d+)?"
-_PAIR = re.compile(rf"(?<![\d.,/-])(?=({_SHORT})\s*({_UNIT})?\s*(/|&|\bи\b|\band\b|[–—хx×-])\s*({_SHORT})(?![.,]?\d)(\s*{_UNIT})?)", re.IGNORECASE)  # every two, «1 x 22 и 22»
+_PAIR = re.compile(rf"(?<![\d.,/-])(?=({_SHORT})\s*({_UNIT})?\s*([/\\|&]|\bи\b|\band\b|[–—хx×-])\s*({_SHORT})(?![.,]?\d)(\s*{_UNIT})?)", re.IGNORECASE)  # every two, «1 x 22 и 22»
 _LATIN, _CYRILLIC = "aceopxykmtbhACEOPXYKMTBH", "асеорхукмтвнАСЕОРХУКМТВН"  # one letter to the eye
 _LOOKALIKES = (str.maketrans(_LATIN, _CYRILLIC), str.maketrans(_CYRILLIC, _LATIN))
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))  # a soft hyphen, marks without a width
@@ -318,9 +323,9 @@ _TEARS = tuple((re.compile(rf"(?:{above})$", re.IGNORECASE), re.compile(below, r
     (r"\+", r"(?:AWG\s*)?\d"), (r"", r"\+\s*(?:AWG\s*)?\d"), (r"\b[2-6]\s*[хx×✕✖@]|^[2-6]\s*\*", rf"AWG\s*\d|{_SIZES}"),  # «22 +» and «20 AWG»; «22» and «+ 20 AWG»; «2 x» and «22 AWG»
     (r"^[хx×✕✖]|\bпо", r"[2-6]\b(?![.,]\d)"), (r"\b[2-9]\s*в", _INTO), (r">\s*1", _NOUN),  # «x», «по» and «2»; «2 в» and «1»; «>1» and «провода»
 ))
-_COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*[хx]?)?$", re.IGNORECASE)  # «2», «2-х» and, under it, «проводов»
+_COUNT_ALONE = re.compile(r"(?<![^\s(])(?<![хx×✕✖*±/+–—-]\s)[2-9](?:\s*-\s*(?:[хx]|о?[йя])?)?$", re.IGNORECASE)  # «2», «2-х» and, under it, «проводов»
 _ITS_NOUN = re.compile(rf"-?\s*(?:[хx]\b\s*-?\s*)?(?:{_NOUN}|в\s+(?:{_INTO}))|[хx×✕✖*@]", re.IGNORECASE)
-_SIGN_LAST, _SIGN_FIRST = re.compile(r"\s*(?:[/&]|\bи|\band)$", re.IGNORECASE), re.compile(r"(?:[/&]|и\b|and\b)\s*(?:AWG\s*)?\d", re.IGNORECASE)
+_SIGN_LAST, _SIGN_FIRST = re.compile(r"\s*(?:[/\\|&]|\bи|\band)$", re.IGNORECASE), re.compile(r"(?:[/\\|&]|и\b|and\b)\s*(?:AWG\s*)?\d", re.IGNORECASE)
 _SIZE_LAST = re.compile(rf"\d\s*(?:{_UNIT})?$", re.IGNORECASE)
 _OF_THE_ENTRY_ABOVE = re.compile(r"^(?:\((?!\s*\d{1,2}\s*\)).*|[хx×✕✖*]\s*[2-6])$", re.IGNORECASE)  # «(2 провода)», «x2»; not «(1) для двух проводов»
 _DIGITS = re.compile(r"\d+")
