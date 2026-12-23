@@ -172,7 +172,7 @@ describe("on the form", () => {
     // Провод зачищает пресс — длина, какой её пишет база.
     expect([field().getAttribute("placeholder"), end.getByText("из БД").textContent]).toEqual(["2,0 - 2,5", "из БД"]);
     preStripped();
-    expect([field().getAttribute("placeholder"), end.getByText("из БД 2,0–2,5").closest("label")!.title]).toEqual(["2,5", "В БД.ТЕР — 2,0 - 2,5 мм. Станок резки ставит одно число: большее."]);
+    expect([field().getAttribute("placeholder"), end.getByText("из БД 2,0–2,5").closest("label")!.title]).toEqual(["2,5", "В БД.ТЕР — 2,0–2,5 мм. Станок резки ставит одно число: большее."]);
     // Число из базы — не своя длина: писать его поверх диапазона не предлагается.
     expect(end.queryByRole("button", { name: "Записать в БД" })).not.toBeInTheDocument();
     fireEvent.change(field(), { target: { value: "3" } });
