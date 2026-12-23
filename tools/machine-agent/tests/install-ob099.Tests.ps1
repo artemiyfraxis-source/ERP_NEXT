@@ -3,23 +3,24 @@
 # BZW2.5 is not touched.
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
-. (Join-Path $root 'install-ob099.ps1') -Unit 1 -Dir 'D:\fraxis-ob099'
+. (Join-Path $root 'install-ob099.ps1') -Unit 1 -Dir 'D:\fraxis-ob099' -Server 'https://erp.example'
 
 Describe 'OB.099 agent task' {
     It 'keeps its own parameters after loading the OB.019 installer' {
         $Dir | Should Be 'D:\fraxis-ob099'
-        $Server | Should Be 'http://192.168.1.85'
+        $Server | Should Be 'https://erp.example'
+        $Channel | Should Be 'signed'
         $TaskName | Should Be 'Fraxis OB099.1 agent'
     }
     $mysql = 'D:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe'
-    $arguments = Get-Ob099Arguments 'D:\fraxis-ob099\ob099-agent.ps1' '1' 'http://192.168.1.85' 'D:\fraxis-ob099' $mysql
+    $arguments = Get-Ob099Arguments 'D:\fraxis-ob099\ob099-agent.ps1' '1' 'https://erp.example' 'D:\fraxis-ob099' $mysql
     It 'runs the agent without a window for its press with the token, state, log and the pinned mysql.exe' {
         $arguments | Should Match '-WindowStyle Hidden'
         $arguments | Should Match '-NonInteractive'
-        $arguments | Should Match '-File "D:\\fraxis-ob099\\ob099-agent\.ps1" -Unit 1 -Server http://192\.168\.1\.85 '
+        $arguments | Should Match '-File "D:\\fraxis-ob099\\ob099-agent\.ps1" -Unit 1 -Server https://erp\.example '
         $arguments | Should Match '-TokenPath "D:\\fraxis-ob099\\agent\.token"'
         $arguments | Should Match '-StatePath "D:\\fraxis-ob099\\state\.json"'
-        $arguments | Should Match '-LogPath "D:\\fraxis-ob099\\agent\.log" '
+        $arguments | Should Match '-LogPath "D:\\fraxis-ob099\\agent\.log" -Channel signed '
         $arguments | Should Match '-MysqlExe "D:\\Program Files\\MySQL\\MySQL Server 8\.0\\bin\\mysql\.exe"$'
         $arguments -match '-Once' | Should Be $false
     }
@@ -31,6 +32,18 @@ Describe 'OB.099 agent task' {
         $xml.Task.Triggers.TimeTrigger.Repetition.Interval | Should Be 'PT5M'
         ($null -ne $xml.Task.Triggers.BootTrigger) | Should Be $true
         $xml.Task.Actions.Exec.Arguments | Should Be $arguments
+    }
+}
+
+Describe 'server address' {
+    It 'takes https; plain http only when told so' {
+        { Assert-ServerUrl 'https://erp.example' $false } | Should Not Throw
+        { Assert-ServerUrl 'http://erp.example' $true } | Should Not Throw
+        foreach ($url in @('', 'http://erp.example', 'erp.example', 'https://')) { { Assert-ServerUrl $url $false } | Should Throw }
+        { Assert-ServerUrl '' $true } | Should Throw
+    }
+    It 'installs the exchange script next to the agent' {
+        [IO.File]::ReadAllText((Join-Path $root 'install-ob099.ps1')) | Should Match 'Copy-Item -Force \(Join-Path \$here ''erp-channel\.ps1''\)'
     }
 }
 

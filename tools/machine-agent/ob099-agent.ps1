@@ -16,6 +16,7 @@ param(
     [int]$HeartbeatSec = 5,
     [int]$EventsSec = 5,
     [int]$AlarmsSec = 30,
+    [ValidateSet('signed', 'token')][string]$Channel = 'signed',
     [switch]$Once
 )
 # ERP agent of OB.099, the BZW servo crimp press (ERP_NEXT, section "Stanki", slice 5): READ ONLY, stage 0 of
@@ -29,9 +30,11 @@ param(
 #  3. the alarm journal `alarmrecord` of MySQL bzw2.5 as erp_ro (SELECT only; password file on the PC, never in git)
 #  -> POST /api/production/machines/agent/events. The offset moves only after ERP accepted the batch, so the log file
 #     itself is the queue: no line is lost while the network or ERP is down, a resend is deduplicated by ERP.
-# API token scope machine:report. The file is ASCII on purpose (OB.099 in Cyrillic is built from code points).
+# API token scope machine:report; the exchange is signed both ways (1.1.0, erp-channel.ps1 next to this file). The file is ASCII on purpose (OB.099 in Cyrillic is built from code points).
 $ErrorActionPreference = 'Stop'
-$script:AgentVersion = '1.0.3'
+$script:AgentRunAs = $MyInvocation.InvocationName   # before the dot-source below: it may replace $MyInvocation
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'erp-channel.ps1')
+$script:AgentVersion = '1.1.0'
 $script:Proto = 1
 $script:Inventory = [string][char]0x041E + [string][char]0x0411 + '.099.' + $Unit
 
@@ -405,33 +408,12 @@ function New-Events($Crimps, $Alarms) {
 
 function ConvertTo-Body($Value) { return (ConvertTo-Json $Value -Depth 6 -Compress) }
 
-# POST JSON to ERP; returns the HTTP status (0 = no answer). Never throws.
+# POST JSON to ERP; returns the HTTP status (0 = no answer, or none that ERP signed). Never throws.
 function Send-Json([string]$Path, [string]$Body, [string]$Token) {
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $request = [System.Net.HttpWebRequest]::Create(($Server.TrimEnd('/')) + $Path)
-        $request.Method = 'POST'; $request.ContentType = 'application/json; charset=utf-8'; $request.Timeout = 10000
-        $request.Headers.Add('Authorization', 'Bearer ' + $Token)
-        $bytes = [Text.Encoding]::UTF8.GetBytes($Body)
-        $request.ContentLength = $bytes.Length
-        $stream = $request.GetRequestStream(); $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
-        $response = $request.GetResponse(); $code = [int]$response.StatusCode; $response.Close()
-        return $code
-    } catch [System.Net.WebException] {
-        $failed = $_.Exception.Response
-        if ($failed) {
-            $code = [int]$failed.StatusCode
-            try { $text = (New-Object IO.StreamReader($failed.GetResponseStream())).ReadToEnd() } catch { $text = '' }
-            Write-AgentLog ('ERP ' + $code + ' ' + $Path + ' ' + $text)
-            $failed.Close()
-            return $code
-        }
-        Write-AgentLog ('ERP unreachable: ' + $_.Exception.Message)
-        return 0
-    } catch {
-        Write-AgentLog ('ERP error: ' + $_.Exception.Message)
-        return 0
-    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $answer = Send-ErpRequest $Server $Path $Body $Token $Channel 10000
+    if ($answer['error']) { Write-AgentLog $answer['error'] }
+    return $answer['code']
 }
 
 function Test-ShouldSend([string]$Fingerprint, [string]$LastFingerprint, [datetime]$LastSent, [datetime]$Now) {
@@ -474,7 +456,7 @@ function Start-Agent {
     $state = Read-AgentState (Get-Date)
     $boot = [guid]::NewGuid().ToString(); $seq = 0L; $bound = $false
     $last = ''; $lastSent = [datetime]::MinValue; $nextEvents = [datetime]::MinValue; $nextAlarms = [datetime]::MinValue
-    Write-AgentLog ('start ' + $script:AgentVersion + ' server ' + $Server + ' PLC ' + $PlcHost + ':' + $PlcPort + ' log ' + $CrimpLogDir)
+    Write-AgentLog ('start ' + $script:AgentVersion + ' server ' + $Server + ' PLC ' + $PlcHost + ':' + $PlcPort + ' log ' + $CrimpLogDir + ' channel ' + $Channel)
     while ($true) {
         $started = Get-Date
         $snapshot = Read-PlcSnapshot
@@ -497,7 +479,7 @@ function Start-Agent {
     }
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
+if ($script:AgentRunAs -ne '.') {
     while ($true) {
         try { Start-Agent; if ($Once) { break } } catch { Write-AgentLog ('AGENT ERROR ' + $_.Exception.Message); if ($Once) { throw }; Start-Sleep -Seconds 10 }
     }
