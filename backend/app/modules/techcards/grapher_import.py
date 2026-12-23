@@ -7,14 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
-from io import BytesIO
-import json
 import re
 from typing import Any, Callable, Mapping, Sequence
-from zipfile import BadZipFile, ZipFile
 
 from .harness import SheetRow, match_sheet, parse_design, route_ops, wire_ops
 from .harness.derive import ImpliedOp, block_of, covering_ops, end_title, wire_color, wire_material
+from .harness.exchange import SNAPSHOT_PATH, ExportRefused, parse_snapshot, snapshot_bytes
 from .harness.model import HarnessDesign, Side, Wire
 from .harness.rules import (
     COVERING_KINDS, HarnessRuleError, blank_cut, covering_length, covering_segments, covering_wires, sheath_strip,
@@ -22,10 +20,8 @@ from .harness.rules import (
 )
 
 
-SNAPSHOT_PATH = "project/snapshot.json"
 SNAPSHOT_FORMAT = 4
 SOURCE_COMMIT = "e63befb85edb79f0c1635ac8314539ac24d2486a"
-MAX_EXPORT_BYTES = 30 * 1024 * 1024
 
 
 class GrapherImportError(ValueError):
@@ -557,22 +553,13 @@ def import_snapshot(
 def read_export(
     content: bytes, filename: str, components: Sequence[GrapherComponent] = (), sheet: Sequence[SheetRow] = (),
 ) -> dict[str, Any]:
-    if not content:
-        raise GrapherImportError("Файл пустой")
-    if len(content) > MAX_EXPORT_BYTES:
-        raise GrapherImportError("Файл больше 30 МБ")
     try:
-        if filename.lower().endswith(".json"):
-            payload = content
-        else:
-            with ZipFile(BytesIO(content)) as archive:
-                try:
-                    payload = archive.read(SNAPSHOT_PATH)
-                except KeyError as error:
-                    raise GrapherImportError(f"В архиве нет {SNAPSHOT_PATH}") from error
-        snapshot = json.loads(payload.decode("utf-8"))
-    except (BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise GrapherImportError("Не удалось разобрать экспорт TECHMAP-GRAPHER") from error
+        payload = snapshot_bytes(content, filename)
+        if payload is None:
+            raise GrapherImportError(f"В архиве нет {SNAPSHOT_PATH}")
+        snapshot = parse_snapshot(payload)
+    except ExportRefused as error:
+        raise GrapherImportError(str(error)) from error
     if not isinstance(snapshot, Mapping):
         raise GrapherImportError("Корень snapshot.json должен быть объектом")
     return import_snapshot(snapshot, components, sheet)

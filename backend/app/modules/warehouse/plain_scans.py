@@ -18,11 +18,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from app.shared.clock import shop_ago
+from app.shared.pdf_pages import more_pages_than
 
 from .application import UnitOfWork
 from .domain import WarehouseValidationError
 from .infrastructure import WarehouseReceiptFileRow
-from .receipts_application import SCAN_FILE_LIMIT, as_pdf, checked_scan
+from .receipts_application import MERGED_PAGES_MAX, SCAN_FILE_LIMIT, as_pdf, checked_scan
 from .scan_jobs import (
     CANCELLED, DONE, FAILED, OPEN_STATUSES, ScanJob, ScanJobRow, _expire, _session, create_job, fail_job,
     finish_with_file, open_for_result,
@@ -33,6 +34,7 @@ COLORS = ("color", "gray")
 DPIS = (150, 300, 600)
 PAGES_MAX = 50
 RECENT = 20
+TOO_LONG = f"В скане больше {MERGED_PAGES_MAX} страниц — начните новый скан"
 TOO_BIG = "Скан больше 20 МБ — выберите меньшее разрешение или ч/б"
 
 
@@ -70,25 +72,34 @@ def start(uow_factory, *, machine_id: str, scanner: str, color: str, dpi: int, a
 
 
 def _pdf_pages(content: bytes) -> int:
+    """Pages of a kept scan; WarehouseValidationError — more than MERGED_PAGES_MAX, told before they are read."""
     from pypdf import PdfReader
-    from pypdf.errors import PyPdfError
 
     try:
-        return len(PdfReader(BytesIO(content)).pages)
-    except (PyPdfError, ValueError, OSError):
+        reader = PdfReader(BytesIO(content))
+        if more_pages_than(reader, MERGED_PAGES_MAX):
+            raise WarehouseValidationError(TOO_LONG)
+        return len(reader.pages)
+    except WarehouseValidationError:
+        raise
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files: kept as it came, as one page
         return 1
 
 
 def _joined(first: bytes, second: bytes) -> bytes:
     from pypdf import PdfReader, PdfWriter
-    from pypdf.errors import PyPdfError
 
     writer = PdfWriter()
     try:
         for content in (first, second):
-            for page in PdfReader(BytesIO(content)).pages:
+            reader = PdfReader(BytesIO(content))
+            if more_pages_than(reader, MERGED_PAGES_MAX - len(writer.pages)):
+                raise WarehouseValidationError(TOO_LONG)
+            for page in reader.pages:
                 writer.add_page(page)
-    except (PyPdfError, ValueError, OSError):
+    except WarehouseValidationError:
+        raise
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files
         raise WarehouseValidationError("Предыдущие страницы скана не читаются — начните новый скан") from None
     buffer = BytesIO()
     writer.write(buffer)
@@ -120,10 +131,10 @@ def store_plain_scan(uow: UnitOfWork, job_id: UUID, file_name: str, content: byt
             content = _joined(earlier, content)
         if len(content) > SCAN_FILE_LIMIT:
             raise WarehouseValidationError(TOO_BIG)
+        pages = _pdf_pages(content) if kind == "application/pdf" else 1
     except WarehouseValidationError as error:
         fail_job(uow, job_id, error=str(error), now=now)
         raise
-    pages = _pdf_pages(content) if kind == "application/pdf" else 1
     file_id = uuid4()
     with uow:
         session = uow.session

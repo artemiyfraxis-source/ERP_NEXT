@@ -88,6 +88,19 @@ Go through each line; a line that does not apply → «n/a» in the report, neve
   nor fan out unbounded writes; a change of prod counts or states comes with a read-only counting script (outside the
   repo) for the coordinator.
 - Screens: a «было → где теперь» table for every action the old screen had; you looked at every after-shot.
+- A draft runs no CI. Besides the affected tests run the guards and the build (no full pytest, no full vitest):
+  `npm test` in the worktree ROOT (never in `frontend/` — that is all of vitest); server code —
+  `pytest tests/shared/test_clock.py -n 0`; frontend — `npx vitest run src/noMoscowTime.test.ts src/timeGuard.test.ts`,
+  then in `frontend/` `npm run build && npm run build:tcgen`. An import from outside `frontend/` needs its `COPY` in
+  the Dockerfile `web` stage. Report only what finished: «tests are running» is not «passed».
+- A late answer or a reload never applies an action (measure, accept, print, record) to another item; after the view
+  closes, a pending response starts no further action. Test a late answer and two reloads in a row.
+- Unless the brief says so, each value a reader or importer returns reads as on `main` or is marked unread — never
+  another value. List the differences (count on the data you have, else «unknown») before the final push.
+- A warning derived from counts says only what the counts prove; where it cannot tell cases apart, word it so that it
+  is true for every such case.
+- Scanner input: an on-screen button that records or spends something keeps no focus after the press and ignores
+  Enter and Tab+Enter from a scanner burst; a reason field counts only typed text.
 
 ## Commit, push, draft PR
 - Stage explicit paths only (`git -C <wt> add backend/app/modules/<m> frontend/src/<file> …`); never `git add -A`,

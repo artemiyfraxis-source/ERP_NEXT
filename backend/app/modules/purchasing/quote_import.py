@@ -27,6 +27,7 @@ from sqlalchemy import or_, select
 from app.shared.article_maker import split_article_maker
 from app.shared.clock import shop_today
 from app.shared.identity import Actor
+from app.shared.pdf_layout import incomplete_font, numbers_in_place, widths_by_character
 from app.shared.pdf_text import PdfLimitExceeded, pdf_text
 from app.workflows.article_key import code_key
 
@@ -598,6 +599,12 @@ def match_lines(lines: list[ImportedLine], targets: Sequence[Target], aliases: d
 # ── entry point ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 
+def _fonts(page) -> list:
+    resources = page.get("/Resources")
+    fonts = resources.get_object().get("/Font") if resources is not None else None
+    return [font.get_object() for font in fonts.get_object().values()] if fonts is not None else []
+
+
 def _layout_text(content: bytes) -> str:
     """The text layer laid out as on the page (pypdf «layout», like `pdftotext -layout`): a table row is one line,
     its columns are runs of spaces. Reads what the small extractor cannot — FPDF's single-byte fonts with a
@@ -607,8 +614,17 @@ def _layout_text(content: bytes) -> str:
         reader = PdfReader(io.BytesIO(content))
         if reader.is_encrypted and not reader.decrypt(""):
             return ""  # a real password: nothing to read
-        pages = [page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or ""
-                 for page in reader.pages[:LAYOUT_PAGES]]
+        pages = []
+        counted: set[int] = set()
+        for page in reader.pages[:LAYOUT_PAGES]:
+            for font in _fonts(page):
+                if incomplete_font(font):  # its columns cannot be laid out: the small extractor's text is used
+                    return ""
+                if id(font) not in counted:  # one font of the file on several pages
+                    counted.add(id(font))
+                    numbers_in_place(font)
+                    widths_by_character(font)
+            pages.append(page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or "")
     except Exception:  # a damaged or exotic file: the small extractor's text, if any, is used instead
         log.info("quote PDF: layout text failed", exc_info=True)
         return ""

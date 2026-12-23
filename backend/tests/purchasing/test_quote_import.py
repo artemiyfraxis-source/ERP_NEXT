@@ -1,6 +1,7 @@
 """«КП из PDF и текста»: pack rules (port of Roller_Buyer quote-import.test.ts), text lines, and the import endpoint."""
 
 import base64
+from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
@@ -132,6 +133,71 @@ def test_a_pdf_protected_with_an_empty_password_is_read_laid_out():
     assert pdf_text(content) == ""
     [read] = qi.read_text_lines(qi.text_of_pdf(content))[0]
     assert (read.source_article, read.qty, read.price) == ("0029110063", 25, Decimal("111.55"))
+
+
+def test_the_columns_of_a_cyrillic_single_byte_font_are_counted_as_before():
+    """The names of an offer are cut by these columns, and the shop's learned names are such cuts: pypdf 7 counts the
+    letters of such a font exactly, which moves the columns and cuts the same names elsewhere."""
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject
+
+    from app.shared.pdf_layout import widths_by_character
+
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/TrueType"),
+        NameObject("/BaseFont"): NameObject("/ArialMT"), NameObject("/FirstChar"): NumberObject(32),
+        NameObject("/Widths"): ArrayObject(NumberObject(300 + code) for code in range(32, 256)),
+        NameObject("/FontDescriptor"): DictionaryObject({NameObject("/MissingWidth"): NumberObject(600)}),
+        NameObject("/Encoding"): DictionaryObject({
+            NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
+            NameObject("/Differences"): ArrayObject([NumberObject(192), NameObject("/afii10017")])})})
+    widths_by_character(font)
+    assert (font["/FirstChar"], len(font["/Widths"])) == (0, 256)
+    assert [float(font["/Widths"][code]) for code in (ord("A"), ord("7"), 192, 193)] == [365, 355, 600, 493]
+
+
+def test_the_space_of_a_font_is_left_as_the_font_states_it():
+    """The space's width decides which pieces of a line are put together: with a made-up one the name of a row went to
+    the end of the row before it."""
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+    from app.shared.pdf_layout import widths_by_character
+
+    composite = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Type0"), NameObject("/BaseFont"): NameObject("/ABCDEF+Arial"),
+        NameObject("/Encoding"): NameObject("/Identity-H"),
+        NameObject("/DescendantFonts"): ArrayObject([DictionaryObject({
+            NameObject("/Subtype"): NameObject("/CIDFontType2"), NameObject("/DW"): NumberObject(1000),
+            NameObject("/W"): ArrayObject([NumberObject(36), ArrayObject([NumberObject(667)])])})])})
+    before = repr(composite)
+    widths_by_character(composite)
+    assert repr(composite) == before
+
+    names = DecodedStreamObject()  # a subset font renumbers its glyphs: code 33 is the space, 32 is «A»
+    names.set_data(b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+                   b"2 beginbfchar\n<20> <0041>\n<21> <0020>\nendbfchar\nendcmap")
+    subset = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/TrueType"), NameObject("/BaseFont"): NameObject("/ABCDEF+Arial"),
+        NameObject("/FirstChar"): NumberObject(32), NameObject("/ToUnicode"): names,
+        NameObject("/Widths"): ArrayObject([NumberObject(667), NumberObject(278)]),
+        NameObject("/FontDescriptor"): DictionaryObject({NameObject("/MissingWidth"): NumberObject(750)})})
+    widths_by_character(subset)
+    assert [float(subset["/Widths"][code]) for code in (32, 33)] == [667, 278]
+
+
+def test_a_font_without_its_widths_leaves_the_pdf_to_the_small_extractor():
+    """`identity_pdf`'s composite font names no descendant (no glyph widths): laid out with made-up widths, a name would
+    fall apart into columns — the name and the date come from the small extractor's text."""
+    text = qi.text_of_pdf(identity_pdf([
+        "Счет на оплату № ЭТ-10234 от 2 октября 2026 г.",
+        "1 SHR-02V-S-B Корпус разъёма SHR-02V-S-B (JST) 200 шт 3,66 732,00",
+        "2 510471000 Разъём Molex 51047-1000 Picoblade 10 pin 50 шт 12,20 610,00",
+    ]))
+    header = qi.read_header(text, date(2026, 12, 23))
+    assert (header["number"], header["date"]) == ("ЭТ-10234", "2026-10-02")
+    assert [(line.source_name, line.qty, line.price) for line in qi.read_rows(text)[0][0]] == [
+        ("SHR-02V-S-B Корпус разъёма SHR-02V-S-B (JST)", 200, Decimal("3.66")),
+        ("510471000 Разъём Molex 51047-1000 Picoblade 10 pin", 50, Decimal("12.20")),
+    ]
 
 
 def test_import_text_matches_lines_and_converts_packs(rfq_api):

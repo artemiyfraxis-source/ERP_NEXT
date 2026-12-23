@@ -259,11 +259,14 @@ def a4_placement(width: float, height: float) -> tuple[float, float, float, floa
     return target_w, target_h, scale, (target_w - width * scale) / 2, (target_h - height * scale) / 2
 
 
-def _fit_a4(page):
+def _fit_a4(page, writer):
     """Лист → А4 той же ориентации (`a4_placement`); лист, который уже А4, идёт как есть — его рамка ГОСТ и так в 5 мм
     от края."""
     from pypdf import PageObject, Transformation
 
+    # pypdf 7 changes the content only of a page that belongs to a writer. One writer for all the sheets of a file: the
+    # fonts and pictures they share go into the print file once.
+    page = writer.add_page(page)
     page.transfer_rotation_to_content()
     box = page.mediabox
     width, height = float(box.width), float(box.height)
@@ -299,11 +302,14 @@ class Part:
 def parts(drawings: list[Drawing], *, paper: str, copies: int) -> list[Part]:
     """Листы выбранных файлов по порядку → части очереди: ≤ PAGES_MAX листов, листов × копий ≤ SHEETS_MAX, ≤ PDF_LIMIT
     байт. Ни один лист не пропадает: часть больше 20 МБ делится пополам, лист больше 20 МБ сам по себе — отказ."""
+    from pypdf import PdfWriter
+
     per_job = min(document_print.PAGES_MAX, document_print.SHEETS_MAX // copies)
     sheets: list[tuple[object, str, str]] = []  # (лист, КБ, файл)
     for drawing in drawings:
+        writer = PdfWriter()
         for page in _reader(drawing.content or b"").pages:
-            sheets.append((_fit_a4(page) if paper == "a4" else page, drawing.index, drawing.name))
+            sheets.append((_fit_a4(page, writer) if paper == "a4" else page, drawing.index, drawing.name))
     result: list[Part] = []
 
     def emit(chunk: list[tuple[object, str, str]]) -> None:
