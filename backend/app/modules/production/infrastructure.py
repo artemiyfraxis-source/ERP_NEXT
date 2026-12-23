@@ -2759,7 +2759,7 @@ class SqlAlchemyInstrumentRepository:
         return self._domain(row) if row is not None else None
 
     def control_adapter_number(self, instrument_id: UUID) -> str | None:
-        """The adapter that checks this VNA now (0270): a key holds the VNA's card to its program as long as it does."""
+        """The adapter that checks this VNA now (0274): a key holds the VNA's card to its program as long as it does."""
         from .vna_control_infrastructure import VnaControlRepository   # it imports this module
         standard = VnaControlRepository(self.session).active(instrument_id)
         card = self.session.get(ProductionInstrumentRow, standard.adapter_id) if standard is not None else None
