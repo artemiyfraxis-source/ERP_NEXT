@@ -208,8 +208,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    if (ahead && chain.wanted.includes(port)) return <span className="need">{rest > 14.2 * size.row ? `нужен переход на порт ${port}` : "нужен переход"}</span>;
-    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+    if (ahead && !can && chain.wanted.includes(port)) return <span className="need">{rest > 14.2 * size.row ? `нужен переход на порт ${port}` : "нужен переход"}</span>;
+    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && (ahead || !view.rows.some((row) => row.index === null)) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
       onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > (named ? 14.2 : 12.1) * size.row ? named ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
@@ -267,7 +267,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...(ahead ? [] : mateFacts(pair.partner))]),
         <div key="mw" className={`c mate-word${pair.fault || pair.open ? " bad" : ""}`} style={at("mate", ahead ? 7 : 9)} title={pair.fault || pair.open || undefined}>{pair.fault ? "не годится" : pair.open ? "не стыкуется" : "в паре"}</div>]
         : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
-          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} ahead={ahead} style={at("mate", 3, ahead ? 6 : 7)} />])}
+          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} ahead={ahead && !editable} style={at("mate", 3, !ahead ? 7 : editable ? 5 : 6)} />])}
       {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);

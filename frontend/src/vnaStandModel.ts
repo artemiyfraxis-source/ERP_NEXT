@@ -506,7 +506,7 @@ export function buildStandChain(input: StandInput): StandChain {
 }
 
 /** Как стенд будет стоять при замере, пока сеанса нет: постоянные переходы — как выбрано для калибровки, дальше — переходы плана и изделие.
- *  Только рисунок: `views` нет — кнопок на нём не будет. */
+ *  Выбирают на нём из того же, что и на стенде: дополняют или меняют переходы плана. */
 export function aheadStand(input: Omit<StandInput, "session">, choice: StandPortChoice | null): StandChain {
   const { state, plan, targetCard, fixtures } = input;
   const permanent = (port: 1 | 2, real: VnaBenchCablePart[] | undefined): VnaBenchCablePart[] => { const card = choice?.options[port];
@@ -517,7 +517,13 @@ export function aheadStand(input: Omit<StandInput, "session">, choice: StandPort
     return { ...row, ...(one ? { number: one.number || row.number, article: one.article || row.article, serial_number: one.serial_number || row.serial_number, grn: one.grn || row.grn } : {}), facing: one?.side_to_port ?? null, corrected: plan?.refusal ? null : one ? one.corrected ?? one.characterized : null }; };
   // Пара «если захотите» — забота сеанса; здесь только нужное: пара, без которой не измерить, и выбранная.
   const pair = chain.pair && (chain.pair.gap || chain.pair.partner) ? chain.pair : null;
-  return { ...chain, pair, item: chain.item && { ...chain.item, known: Boolean(targetCard || fixtures) }, drawn: { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) }, views: null, stage: "calibrated", ahead: true };
+  const drawn = { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) };
+  const view = (port: 1 | 2): StandPortView => ({ port, line: "", rows: drawn[port], proposal: null,
+    links: drawn[port].map((row) => withSide({ instrument_id: row.id, source: "picked" as const }, row.reversed)) });   // дополняют цепочку плана, а не ставят вместо неё
+  // Уже занятые планом — не предлагаются: один переход на два места не поставить.
+  const taken = (port: 1 | 2, id: string) => drawn[port].some((row) => row.id === id) ? "в плане" : drawn[port === 1 ? 2 : 1].some((row) => row.id === id) ? `по плану на порту ${3 - port}` : "";
+  const candidates: StandChain["candidates"] = (port, index, replacing) => chain.candidates(port, replacing ? index : 0, replacing)?.map((one) => ({ ...one, standing: taken(port, one.id) })) ?? null;
+  return { ...chain, pair, candidates, item: chain.item && { ...chain.item, known: Boolean(targetCard || fixtures) }, drawn, views: [view(1), view(2)], stage: "calibrated", ahead: true };
 }
 
 /** Есть ли что рисовать: отказ не про переходы (нет ЭТК, нормы, карточки) — замера не будет, и схемы тоже. */

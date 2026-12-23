@@ -222,14 +222,17 @@ const overview = (count, fail = false) => ({ task: { id: TASK, number: "ПЗ-041
 // План до сеанса (docs/design/vna-plan-before-2026-12-23): изделие выбрано, сеанса нет. С открытым сеансом окно прежнее — `ahead-uncal…`, `ahead-expired`.
 const turnedTo = (one, port, corrected = true) => ({ ...planned(port === 1 ? "A" : "B", one), corrected, characterized: corrected, reversed: port === 2, side_to_port: 1, turnable: true });
 const aheadKb = plan([turnedTo(ff1, 1), { ...turnedTo(ff2, 2), grn: "" }]), before = { session: null, calibration: noCalibration, stand: skeleton, due };
-const pairAhead = no(aloneSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, aloneSaid, [{ ...partners[0], reversed: true, measured: false }]));
+const pairAhead = (target) => target?.pair_with ? { ...pairPlan, pair_choices: partners, adapters: [turnedTo(ff1, 1)], stand: { can_build: true, reason: "", ports: [side(1, "SMA вилка", "ВО.912", "3,5 мм розетка", true), side(2, "SMA розетка", "ВО.913", "3,5 мм вилка", true)] } }
+  : no(aloneSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, aloneSaid, [{ ...partners[0], reversed: true, measured: false }]));
 const noFile = "Переход ВО.915: файл снят до 5 000 МГц, норма изделия — до 6 000 МГц: не покрыто 5–6 ГГц";
-const fileShort = { ...aheadKb, refusal: { code: "adapter_uncharacterized", message: noFile, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: noFile }] } };
+const byPorts = (_target, opens) => opens?.without_port_adapter?.includes(2) ? plan([turnedTo(ff1, 1)]) : { ...aheadKb, refusal: { code: "adapter_uncharacterized", message: noFile, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: noFile }] } };
 const offline = { ...device, agent_online: false, vna_online: false, s2vna_ready: null, acm: null, temperatures: null };
-/** Оба порта уже закрыты «розетка – розетка», стороне TNC нужен ещё один переход: пара не нужна. */
-const addPlan = (target) => { const sides = { pair_series: "TNC", pair_choices: partners }, both = [turnedTo(ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }];
-  return !target?.left ? { ...no("Стороны изделия не стыкуются с портами", side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false)), ...sides, adapters: null, fixture_suggestion: { ...siPlan.fixture_suggestion } }
-    : { ...refusedSide(sideSaid, [closing("ВО.973", true)]), ...sides, adapters: both.map((one) => ({ ...one, characterized: false, corrected: undefined })) }; };
+/** Оба порта уже закрыты «розетка – розетка», стороне TNC нужен ещё один переход — и он снят: пара не нужна. */
+const [toItem, toPort] = [{ ...turnedTo(ff1, 1) }, { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }], tncEnd = { ...closing("ВО.973", true), end: "B", characterized: true, corrected: true, side_to_port: 1, turnable: false };
+const addPlan = (target) => { const right = target?.right?.map((one) => one.instrument_id) ?? [], sides = { pair_series: "TNC", pair_choices: partners };
+  if (!target?.left) return { ...no("Стороны изделия не стыкуются с портами", side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false)), ...sides, adapters: null, fixture_suggestion: { ...siPlan.fixture_suggestion } };
+  if (right.includes("ВО.973")) return { ...pairPlan, ...sides, adapters: [toItem, toPort, tncEnd], stand: { can_build: true, reason: "", ports: [side(1, "SMA вилка", "ВО.914", "3,5 мм розетка", true), side(2, "TNC вилка", "ВО.973", "TNC розетка", true)] } };
+  return { ...refusedSide(sideSaid, [closing("ВО.973", true)]), ...sides, adapters: [toItem, toPort].map((one) => ({ ...one, characterized: false, corrected: undefined })) }; };
 Object.assign(scenes, {
   "ahead-off": { state: { ...before, device: offline }, scan: kb, plan: aheadKb, closed: { code: "agent_offline", message: "Агент на ПК прибора не отвечает: проверьте, что ПК включён" } },
   "ahead-ready": { state: before, scan: kb, plan: aheadKb },
@@ -240,8 +243,13 @@ Object.assign(scenes, {
   "ahead-bare": { state: before, scan: kb, plan: plan([]) },
   "ahead-si": { state: before, scan: si, plan: (target) => ({ ...siPlan, adapters: target?.left ? [turnedTo(ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }] : [] }) },
   "ahead-add": { state: before, scan: tnc, plan: addPlan },
+  "ahead-add-taken": { state: before, scan: tnc, plan: addPlan, steps: ["Поставить переход на порт 2", "Поставить ВО.973"] },
   "ahead-pair": { state: before, scan: tnc, plan: pairAhead },
-  "ahead-nofile": { state: before, scan: kb, plan: fileShort },
+  "ahead-pair-list": { state: before, scan: tnc, plan: pairAhead, press: "Выбрать парный переход" },
+  "ahead-pair-taken": { state: before, scan: tnc, plan: pairAhead, steps: ["Выбрать парный переход", "Взять в пару ВО.975"] },
+  "ahead-other": { state: before, scan: kb, plan: aheadKb, press: "Другой вместо ВО.914" },
+  "ahead-nofile": { state: before, scan: kb, plan: (target) => byPorts(target, {}) },
+  "ahead-ports": { state: before, scan: kb, plan: byPorts },
   "ahead-noetk": { state: before, scan: kb, noNorm: true, plan: { ...refused("no_norm", "План замера КБ не готов: в ЭТК нет нормы КСВН"), adapters: [], band_mhz: null, points: null, ifbw_hz: null, power_dbm: null } },
   "ahead-lost": { state: before, scan: kb, planFails: true },
   "queue-empty": { state: before, queue: { generated_at: at("14:40"), waiting_total: 0, tasks: [], instruments: [] } },
@@ -268,7 +276,7 @@ for (const [width, height] of sizes) {
       if (pathname.endsWith("/history")) return json(route, history);
       if (pathname.endsWith("/resolve")) return json(route, { candidates: scene.scan ? [scene.scan] : [] });
       if (pathname.endsWith("/plan") && scene.planFails) return json(route, { detail: "Сервер не ответил" }, 503);
-      if (pathname.endsWith("/plan")) { const answer = typeof scene.plan === "function" ? scene.plan(route.request().postDataJSON().target) : scene.plan ?? usual;
+      if (pathname.endsWith("/plan")) { const { target, ...opens } = route.request().postDataJSON(), answer = typeof scene.plan === "function" ? scene.plan(target, opens) : scene.plan ?? usual;
         return json(route, pathname.includes("/sessions/") ? answer : { ...answer, target_refusal: answer.refusal ?? null, refusal: scene.closed ?? answer.refusal ?? null }); }
       if (scene.after && pathname.endsWith("/stand")) { stood = true; return json(route, { ...full, ...scene.after }); }
       if (scene.refuse && pathname.endsWith("/sessions")) { stood = true; return json(route, { detail: scene.refuse }, 409); }
