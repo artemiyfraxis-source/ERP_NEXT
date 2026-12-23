@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
+import sqlite3
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid, event, inspect, select
+from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid, event, inspect, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, InvalidRequestError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -142,6 +144,44 @@ def note_written_version(session: Session, stored: Any) -> None:
 def _forget_read_versions(session: Session, transaction: SessionTransaction) -> None:
     if transaction.parent is None:
         session.info.pop(_READ_VERSIONS, None)
+
+
+_PURGE_REASON = "erp.allow_purge"  # the setting the delete guards of migration 0273 read
+
+
+@event.listens_for(Engine, "connect")
+def _purge_reason_for_sqlite(dbapi_connection, record) -> None:
+    """SQLite has no session settings: there the guards ask the connection itself, through a function."""
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        info = record.info
+        dbapi_connection.create_function("erp_allow_purge", 0, lambda: info.get(_PURGE_REASON))
+
+
+@contextmanager
+def purge_allowed(session: Session, reason: str) -> Iterator[None]:
+    """The only way past the delete guards of a project's journal, the work-time log and the baseline lines (0273): rows
+    deleted inside the block pass, in this transaction and nowhere else. It opens no UPDATE and no other evidence table.
+    `reason` names the purge; what was removed the caller writes to the audit journal. Blocks do not nest."""
+    if not reason.strip():
+        raise ValueError("A purge of history rows needs its reason")
+    if session.get_bind().dialect.name == "postgresql":
+        setting = text(f"SELECT set_config('{_PURGE_REASON}', :reason, true)")  # true — SET LOCAL
+        session.execute(setting, {"reason": reason})
+        try:
+            yield
+        except BaseException:
+            # A failed statement has broken the transaction: it can only roll back, and the setting goes with it.
+            with suppress(DBAPIError, InvalidRequestError):
+                session.execute(setting, {"reason": ""})
+            raise
+        session.execute(setting, {"reason": ""})
+        return
+    info = session.connection().info
+    info[_PURGE_REASON] = reason
+    try:
+        yield
+    finally:
+        del info[_PURGE_REASON]
 
 
 class SqlAlchemyAuditRepository:
