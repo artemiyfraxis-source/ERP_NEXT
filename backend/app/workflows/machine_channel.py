@@ -42,7 +42,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.modules.identity.application import API_TOKEN_TOUCH, service_principal
 from app.modules.production import machines as rules
-from app.shared.clock import as_utc, moscow_now
+from app.shared.clock import as_utc, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
 from app.shared.persistence import AuditEventRow
@@ -150,7 +150,7 @@ def _verify(request: Request, credential: str, body: bytes, now: datetime) -> Pr
         return service_principal(token)
 
 
-async def channel_form(request: Request, now: Annotated[datetime, Depends(moscow_now)]) -> str:
+async def channel_form(request: Request, now: Annotated[datetime, Depends(shop_now)]) -> str:
     """Resolved before the token gate: a signed request gets its token's service principal here (the session middleware
     knows only `Bearer`), any other goes on as it came."""
     scheme, _, credential = request.headers.get("authorization", "").partition(" ")

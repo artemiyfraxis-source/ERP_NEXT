@@ -8,7 +8,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -21,6 +21,7 @@ from sqlalchemy import select
 from app.main import app
 from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import AuditEventRow
 from app.workflows import machine_channel as channel
 from tests.identity.test_api_tokens import _csrf, _issue, tokens_api  # noqa: F401
@@ -203,6 +204,19 @@ def test_a_request_is_good_once_and_for_a_short_time(machine):
     assert late.status_code == 401 and late.signed  # signed: it brings the server's time
     agent.shift += int(late.headers[channel.ANSWER_HEADER].split(".")[0]) - (int(clock().timestamp()) + agent.shift)
     assert agent.post(NEXT, RUNNER).json()["command"]["id"] == command
+
+
+def test_the_window_is_counted_in_instants_when_the_clocks_go_back(machine):
+    """25.10.2026 the shop wall clock goes 02:59:50 → 02:00:00: an old request stays old, a fresh one is fresh."""
+    _sessions, clock, _admin, _ob019, secret, _ = machine
+    clock.now = datetime(2026, 10, 25, 0, 59, 50, tzinfo=UTC).astimezone(SHOP_TZ)
+    agent = Agent(secret, clock)
+    assert agent.report().status_code == 200
+    sent = int(clock().timestamp())
+    clock.now = datetime(2026, 10, 25, 1, 0, 10, tzinfo=UTC).astimezone(SHOP_TZ)
+    assert agent.post(NEXT, RUNNER, at=sent).status_code == 200  # 20 s old
+    clock.now = datetime(2026, 10, 25, 1, 59, 50, tzinfo=UTC).astimezone(SHOP_TZ)  # the same wall time, an hour later
+    assert agent.post(NEXT, RUNNER, at=sent).status_code == 401
 
 
 def test_used_requests_are_remembered_across_processes_and_forgotten_later(tmp_path):
