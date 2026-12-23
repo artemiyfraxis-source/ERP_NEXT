@@ -3,6 +3,10 @@
 Раньше эти строки «только дополнялись», потому что так написан код. Теперь изменение и удаление отклоняет триггер — кто бы их ни
 послал: код ERP, команда, следующая миграция или psql.
 
+Построчный триггер TRUNCATE не видит, поэтому в PostgreSQL у каждой из этих таблиц есть ещё один, на всю команду, с тем же отказом,
+что и на удаление. Он срабатывает и на пустой таблице, и когда до неё доходит CASCADE от родителя. В SQLite TRUNCATE нет, а DELETE
+без WHERE при триггере идёт по строкам.
+
 Строка не меняется и не удаляется, исключений нет:
 - `audit_events`; `production_vswr_measurements`, `production_vswr_files`, `production_vswr_traces`; `production_qc_inspections`;
   `production_vna_artifacts`; `identity_document_acks`; `identity_leave_signatures`;
@@ -16,12 +20,13 @@
   ключа к ПК.
 
 История, которая уходит вместе с проектом, заданием или тестом: `production_plan_events`, `production_work_time_log`,
-`production_plan_baseline_lines` (изменение запрещают 0101, 0105 и 0118). DELETE проходит только в транзакции, где названа причина:
+`production_plan_baseline_lines` (изменение запрещают 0101, 0105 и 0118). Удалить можно только в транзакции, где названа причина:
 `SET LOCAL erp.allow_purge = '<причина>'`; с концом транзакции исключение кончается, изменение оно не открывает. В коде ERP причину
 называет одна функция — `app.shared.persistence.purge_allowed`. В SQLite настроек сессии нет, там причину отдаёт функция соединения
 `erp_allow_purge()`; соединение без неё удалить не может. Сам триггер ничего не записывает: кто и что убрал, пишет в журнал команда.
 
-Чего триггер не видит: TRUNCATE (им `scripts/sqlite_to_postgres.py` заливает пустой сервер) и суперпользователя, снявшего триггер.
+Чего триггер не видит: команд, меняющих саму таблицу (DROP TABLE, DROP COLUMN, смена типа), и суперпользователя, который его снял
+или отключил.
 
 Миграция, которой нужно дописать колонку в эти строки, снимает триггер и возвращает тем же текстом (образец — 0271). Пересборка
 таблицы в SQLite (batch_alter_table) её триггеры теряет: такая миграция создаёт их заново. Тексты триггеров — только здесь;
@@ -46,7 +51,7 @@ DESTRUCTIVE = False
 REFUSE = "evidence_row_refuse"
 KEPT = "не меняется и не удаляется (0273)"
 
-# Изменение и удаление — отказ всегда.
+# Изменение и удаление — отказ всегда. «Удаление» здесь и ниже — DELETE и TRUNCATE.
 FROZEN = {
     "audit_events": f"Журнал действий только дополняется: запись {KEPT}",
     "production_vswr_measurements": f"Замер КСВН {KEPT}: новый замер — новая попытка изделия",
@@ -72,7 +77,7 @@ PURGED = {
 DECISIONS, INSTALLS = "production_qc_decisions", "warehouse_scan_agent_installs"
 
 
-def _guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
+def _row_guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
     """(таблица, событие, когда отказ — None: всегда, текст отказа)."""
     postgres = dialect == "postgresql"
     differs = "IS DISTINCT FROM" if postgres else "IS NOT"
@@ -93,6 +98,15 @@ def _guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
     yield INSTALLS, "DELETE", "OLD.used_at IS NOT NULL", "Использованная установка агента не удаляется (0273)"
 
 
+def _guards(dialect: str) -> Iterator[tuple[str, str, str | None, str]]:
+    """Построчные отказы и — в PostgreSQL — отказ в TRUNCATE рядом с каждым отказом в DELETE."""
+    for table, event, condition, message in _row_guards(dialect):
+        yield table, event, condition, message
+        if event == "DELETE" and dialect == "postgresql":
+            # Строк команда не показывает: условие остаётся только там, где оно — названная причина.
+            yield table, "TRUNCATE", condition if table in PURGED else None, message
+
+
 def _name(table: str, event: str) -> str:
     return f"{table}_no_{event.lower()}"
 
@@ -101,7 +115,8 @@ def _text(dialect: str, table: str, event: str, condition: str | None, message: 
     head = f"CREATE TRIGGER {_name(table, event)} BEFORE {event} ON {table}"
     when = f" WHEN ({condition})" if condition else ""
     if dialect == "postgresql":
-        return f"{head} FOR EACH ROW{when} EXECUTE FUNCTION {REFUSE}('{message}')"
+        level = "STATEMENT" if event == "TRUNCATE" else "ROW"
+        return f"{head} FOR EACH {level}{when} EXECUTE FUNCTION {REFUSE}('{message}')"
     return f"{head}{when} BEGIN SELECT RAISE(ABORT, '{message}'); END"
 
 

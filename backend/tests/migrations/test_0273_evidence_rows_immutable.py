@@ -22,7 +22,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool, StaticPool
@@ -61,7 +61,7 @@ MIGRATION = evidence_migration()
 AFTER, BEFORE = MIGRATION.revision, MIGRATION.down_revision
 ENGINES = ("sqlite", "postgresql")
 
-# What the database answers to an UPDATE and to a DELETE, table by table.
+# What the database answers to an UPDATE and to a DELETE or a TRUNCATE, table by table.
 REFUSALS = {
     "audit_events": ("Журнал действий только дополняется", "Журнал действий только дополняется"),
     "production_vswr_measurements": ("Замер КСВН не меняется", "Замер КСВН не меняется и не удаляется"),
@@ -131,13 +131,13 @@ def _rows(engine, table: str) -> list[tuple]:
         return [tuple(row) for row in connection.execute(text(f"SELECT * FROM {table} ORDER BY 1, 2"))]
 
 
-def _guards(engine) -> dict[tuple[str, str], str]:
-    """Every trigger and trigger function of the schema with its definition."""
-    query = ("SELECT 'trigger', name, sql FROM sqlite_master WHERE type = 'trigger'" if engine.dialect.name == "sqlite" else
+def _guards(bind) -> dict[tuple[str, str], str]:
+    """Every trigger and trigger function of the schema with its definition; `bind` — an engine or an open connection."""
+    query = ("SELECT 'trigger', name, sql FROM sqlite_master WHERE type = 'trigger'" if bind.dialect.name == "sqlite" else
              "SELECT 'trigger', tgname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
              "WHERE NOT t.tgisinternal AND c.relnamespace = current_schema()::regnamespace UNION ALL "
              "SELECT 'function', proname, prosrc FROM pg_proc WHERE pronamespace = current_schema()::regnamespace")
-    with engine.connect() as connection:
+    with nullcontext(bind) if isinstance(bind, Connection) else bind.connect() as connection:
         return {(kind, name): definition for kind, name, definition in connection.execute(text(query))}
 
 
@@ -202,6 +202,24 @@ def test_an_evidence_row_is_neither_changed_nor_deleted(base, table):
     assert _rows(base.engine, table) == base.rows[table]   # neither the migration nor an attempt touched a row
 
 
+@pytest.mark.parametrize("table", sorted(REFUSALS))
+def test_an_evidence_table_is_not_emptied_at_once(base, table):
+    """No row trigger sees a TRUNCATE: it has its own. SQLite has no such command; there it is a DELETE without WHERE."""
+    _refused(base.engine, REFUSALS[table][1],
+             f"TRUNCATE {table} CASCADE" if base.engine.dialect.name == "postgresql" else f"DELETE FROM {table}")
+    assert _rows(base.engine, table) == base.rows[table]
+
+
+def test_a_truncated_parent_does_not_take_the_evidence_along(base):
+    """TRUNCATE … CASCADE follows every key, not only the cascading ones — and a named purge does not open it."""
+    if base.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no TRUNCATE")
+    for parent in ("production_tasks", "identity_users", "identity_leave_requests"):
+        with Session(base.engine) as session, pytest.raises(DBAPIError, match=r"\(0273\)"):
+            with purge_allowed(session, "проверка"):
+                session.execute(text(f"TRUNCATE {parent} CASCADE"))
+
+
 def test_a_box_decision_is_amended_with_its_inspection_kept(base):
     """«Исправить решение» and «Списать остаток доработки» overwrite the decision; the journal keeps the previous one."""
     with base.engine.connect() as connection:
@@ -245,20 +263,28 @@ def test_a_deleted_leave_request_does_not_take_its_signatures_along(base):
 @pytest.mark.parametrize("table", PURGED)
 def test_a_named_purge_deletes_history_inside_its_block_only(base, table):
     refusal = REFUSALS[table][1]
-    with Session(base.engine) as session:
-        with purge_allowed(session, "проверка"):
-            assert session.execute(text(f"DELETE FROM {table} WHERE {_one(table)}")).rowcount == 1
-        with pytest.raises(DBAPIError, match=refusal):   # the same transaction, after the block
-            session.execute(text(f"DELETE FROM {table}"))
-        session.rollback()
-        with pytest.raises(DBAPIError, match=refusal):   # the next transaction of the same connection
-            session.execute(text(f"DELETE FROM {table}"))
+    ways = [(f"DELETE FROM {table} WHERE {_one(table)}", f"DELETE FROM {table}", len(base.rows[table]) - 1)]
+    if base.engine.dialect.name == "postgresql":
+        ways.append((f"TRUNCATE {table}", f"TRUNCATE {table}", 0))
+    for purge, again, left in ways:
+        with Session(base.engine) as session:
+            with purge_allowed(session, "проверка"):
+                session.execute(text(purge))
+                assert session.scalar(text(f"SELECT count(*) FROM {table}")) == left
+            with pytest.raises(DBAPIError, match=refusal):   # the same transaction, after the block
+                session.execute(text(again))
+            session.rollback()
+            with pytest.raises(DBAPIError, match=refusal):   # the next transaction of the same connection
+                session.execute(text(again))
     assert _rows(base.engine, table) == base.rows[table]
 
 
 def test_the_exception_opens_neither_an_update_nor_another_table(base):
-    refused = [(REFUSALS[table][1], f"DELETE FROM {table}") for table in sorted(REFUSALS.keys() - set(PURGED))]
+    others = sorted(REFUSALS.keys() - set(PURGED))
+    refused = [(REFUSALS[table][1], f"DELETE FROM {table}") for table in others]
     refused += [(REFUSALS[table][0], f"UPDATE {table} SET {KEY.get(table, 'id')} = {KEY.get(table, 'id')}") for table in PURGED]
+    if base.engine.dialect.name == "postgresql":
+        refused += [(REFUSALS[table][1], f"TRUNCATE {table} CASCADE") for table in others]
     for message, statement in refused:
         with Session(base.engine) as session, pytest.raises(DBAPIError, match=message):
             with purge_allowed(session, "проверка"):
@@ -318,13 +344,16 @@ def test_a_connection_outside_the_erp_cannot_purge_on_sqlite(base):
 def test_only_the_named_purgers_use_the_exception():
     """A new purge is a decision, not a side effect: it is added here with its reason."""
     users, setters = {}, set()
-    for path in (BACKEND / "app").rglob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        name = path.relative_to(BACKEND / "app").as_posix()
-        if calls := source.count("purge_allowed("):
-            users[name] = calls
-        if "allow_purge" in source:
-            setters.add(name)
+    for folder in (BACKEND / "app", BACKEND.parent / "scripts", BACKEND.parent / "deploy"):
+        for path in folder.rglob("*"):
+            if path.suffix not in {".py", ".sh", ".sql", ".ps1", ".mjs"}:
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            name = path.relative_to(folder).as_posix()
+            if calls := source.count("purge_allowed("):
+                users[name] = calls
+            if "allow_purge" in source:
+                setters.add(name)
     assert setters == {"shared/persistence.py"}
     assert users == {
         "shared/persistence.py": 1,                  # its definition
@@ -343,7 +372,7 @@ def test_the_downgrade_takes_away_exactly_what_the_upgrade_added(base):
     expected = {("trigger", f"{table}_no_delete") for table in REFUSALS}
     expected |= {("trigger", f"{table}_no_update") for table in REFUSALS.keys() - REFUSED_BEFORE}
     if base.engine.dialect.name == "postgresql":
-        expected.add(("function", "evidence_row_refuse"))
+        expected |= {("trigger", f"{table}_no_truncate") for table in REFUSALS} | {("function", "evidence_row_refuse")}
     assert after.keys() - base.guards.keys() == expected
     assert {key: after[key] for key in base.guards} == base.guards   # the older refusals stay as they were
 
@@ -366,21 +395,6 @@ def test_the_head_still_has_every_guard(sqlite_before, tmp_path):
     assert {"production_plan_events_no_update", "production_work_time_log_no_update", "production_plan_baselines_no_update",
             "production_plan_baseline_lines_no_update", "trg_production_passport_immutable",
             "trg_production_batch_passport_immutable"} <= guards
-
-
-def test_a_schema_built_from_the_models_has_the_same_guards():
-    """`tests/evidence_guards.py`: otherwise most suites would pass without the guards production has. A test that makes
-    an old row takes them off one table and gets them back."""
-    engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    whole = _guards(engine)
-    assert sorted(whole.values()) == sorted(MIGRATION.statements("sqlite"))
-    with Session(engine) as session:
-        with evidence_unlocked(session, "audit_events"):
-            assert whole.keys() - _guards(engine).keys() == {("trigger", "audit_events_no_update"), ("trigger", "audit_events_no_delete")}
-        session.commit()
-    assert _guards(engine) == whole
-    engine.dispose()
 
 
 def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path):
@@ -513,6 +527,35 @@ class Shop:
                 planned_norm_seconds=60))
             session.commit()
         return session_id
+
+
+def test_a_schema_built_from_the_models_has_the_same_guards(shop):
+    """`tests/evidence_guards.py`: otherwise most suites would pass without the guards production has."""
+    dialect = shop.engine.dialect.name
+    triggers = {name for kind, name in _guards(shop.engine) if kind == "trigger"}
+    assert triggers == {statement.split()[2] for statement in MIGRATION.statements(dialect) if statement.startswith("CREATE TRIGGER")}
+    if dialect == "postgresql":   # an empty table is no exception
+        assert _rows(shop.engine, "production_vna_artifacts") == []
+        _refused(shop.engine, REFUSALS["production_vna_artifacts"][1], "TRUNCATE production_vna_artifacts CASCADE")
+
+
+def test_an_old_row_is_made_with_the_guards_off_one_table(shop):
+    """`evidence_unlocked`, the way of the suites: rewritten inside the block, refused again after it."""
+    row = AuditEventRow(id=uuid4(), aggregate_id=ACTOR.id, event_type="проверка", actor_id=ACTOR.id, actor_name=ACTOR.name,
+                        actor_department="", occurred_at=NOW, details={})
+    shop.add(row)
+    whole = _guards(shop.engine)
+    with shop.sessions() as session:
+        with evidence_unlocked(session, "audit_events"):
+            off = whole.keys() - _guards(session.connection()).keys()
+            session.get(AuditEventRow, row.id).details = {"прежняя": "форма"}
+        session.commit()
+    events = ("update", "delete", "truncate") if shop.engine.dialect.name == "postgresql" else ("update", "delete")
+    assert off == {("trigger", f"audit_events_no_{event}") for event in events}
+    assert _guards(shop.engine) == whole
+    with shop.sessions() as session:
+        assert session.get(AuditEventRow, row.id).details == {"прежняя": "форма"}
+    _refused(shop.engine, REFUSALS["audit_events"][1], "DELETE FROM audit_events")
 
 
 def _lines_of(shop, task) -> int:
