@@ -6,6 +6,8 @@ import base64
 import math
 import re
 from contextlib import contextmanager
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -139,6 +141,20 @@ def test_a_decision_over_two_files_says_what_the_measurement_said(production_api
     assert said(passport_of(client, task)) == before == ("1223 точки, 1,0 МГц – 11 ГГц.", "0,001 – 11 ГГц")
     (_label, points), = vswr_series(check)
     assert len(points) == 401 and max(points, key=lambda point: point[1]) == (record["max_vswr_mhz"], record["max_vswr"]) == (11000.0, points[-1][1])
+
+
+@pytest.mark.parametrize("meta, asked", [
+    ({}, 1), ({"decision_of": 2}, 2), ({"confirmation_of": 2}, 2),
+    ({"decision_of": 2, "confirmation_of": 3}, 2)],      # 3, the decision on the border confirmed, has no points: they are those of 2
+    ids=["a measurement", "on the border", "confirmed", "both"])
+def test_the_points_of_a_decision_are_asked_of_the_measurement(meta, asked):
+    found = []
+    vswr_rows = SimpleNamespace(samples=lambda key: found.append(key.int) or {"S11": ((1e6, 1.1), (2e6, 1.2), (3e6, 1.3))})
+    row = SimpleNamespace(id=UUID(int=1), file_meta={key: str(UUID(int=value)) for key, value in meta.items()}, traces=(), loss_peak_db=None,
+                          band_from_mhz=1, band_to_mhz=2)
+    assert coax_vswr_api._judged(SimpleNamespace(vswr=vswr_rows), row) == {
+        "points": 2, "band_mhz": [1.0, 2.0], "trace": [{"mhz": 1.0, "vswr": 1.1}, {"mhz": 2.0, "vswr": 1.2}]}
+    assert found == [asked]
 
 
 def test_a_file_that_cannot_be_read_leaves_the_passport_as_it_was(production_api, monkeypatch):  # noqa: F811
