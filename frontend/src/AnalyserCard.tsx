@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, vnaCaptureApi, type VnaAgent, type VnaCaptureFile } from "./api";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineRow, Tone } from "./machinesApi";
@@ -7,6 +7,11 @@ import { PageWindow } from "./PageWindow";
 import { ArinstBench, VnaBench } from "./VnaBench";
 import { VnaJournal } from "./VnaJournal";
 import type { VnaBenchDevice } from "./vnaBenchApi";
+import { VnaWindowGuard } from "./VnaWindowGuard";
+import { askRescan, chosenVnaWindow, dropRescan, keepVnaWindow, rescanAsked, type VnaWindow } from "./vnaWindowChoice";
+
+/** Старое окно стенда — временно, до проверки нового на приборе; грузится, только когда его выбрали. */
+const loadClassic = () => import("./vnaClassic/VnaClassic");
 
 /* Карточка анализатора цепей в «Оборудовании» (владелец 20.11.2026: «зачем ВАЦ в ОТК, если карточка оборудования в
    оборудовании и вся работа должна быть там»; «нужно делать связку и второго векторника»). Работа — по тому, что
@@ -211,8 +216,24 @@ export function ArinstWork({ row, canQuality }: { row: MachineRow; canQuality: b
 function PlanarWork({ row, canQuality, otkSerial, close, onJournal }: {
   row: MachineRow | null; canQuality: boolean; otkSerial?: string; close: () => void; onJournal: () => void;
 }) {
-  return <VnaBench canEdit={canQuality} otkSerial={otkSerial} close={close} onJournal={onJournal}
-    connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />;
+  // Окно сменили (`turn` > 0) — изделия на экране нет, и номер из ссылки ОТК уже не ищем: на кабелях могло быть другое, и его замер
+  // записался бы под чужим именем. Новая ссылка ОТК ищется как обычно.
+  const [shown, setShown] = useState<{ window: VnaWindow; turn: number; linked?: string; fresh: string }>(() => ({ window: chosenVnaWindow(), turn: 0,
+    fresh: rescanAsked() ? "Окно открыто заново — отсканируйте изделие" : "" }));
+  const choose = (next: VnaWindow) => {
+    keepVnaWindow(next); askRescan();
+    setShown((now) => ({ window: next, turn: now.turn + 1, linked: otkSerial, fresh: "Окно сменили — отсканируйте изделие заново" }));
+  };
+  // Загрузка не удалась — `lazy` помнит отказ навсегда: на каждую смену окна пробуем заново.
+  const VnaClassic = useMemo(() => lazy(loadClassic), [shown.turn]);
+  const bench = { canEdit: canQuality, otkSerial: shown.turn && shown.linked === otkSerial ? undefined : otkSerial, fresh: shown.fresh, onChosen: dropRescan, close, onJournal,
+    connection: row ? (device: VnaBenchDevice) => <AnalyserConnection row={row} device={device} embedded /> : undefined };
+  const other = shown.window === "classic" ? "new" : "classic";
+  return <VnaWindowGuard key={shown.turn} shown={shown.window} other={() => choose(other)} close={close}
+    failed={() => { askRescan(); if (shown.window === "classic") keepVnaWindow("new"); }}>
+    {shown.window === "classic" ? <Suspense fallback={<p className="empty" role="status">Загрузка…</p>}><VnaClassic {...bench} onNew={() => choose("new")} /></Suspense>
+      : <VnaBench {...bench} onClassic={() => choose("classic")} />}
+  </VnaWindowGuard>;
 }
 
 export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }: {

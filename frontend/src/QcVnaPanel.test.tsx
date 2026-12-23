@@ -43,12 +43,14 @@ it("asks the reason before «Измерить заново» and sends it with t
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([done()]));
   const measure = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench([done()]));
   open();
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить заново: FRX.831К.КБ1.3" }));
+  const again = await screen.findByRole("button", { name: "Измерить заново: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(again).toBeEnabled());
+  fireEvent.click(again);
   expect(measure).not.toHaveBeenCalled();
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
   fireEvent.click(within(form).getByRole("button", { name: "Загрязнение" }));
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("bench-1", 2, target, "Загрязнение соединителей"));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("bench-1", 2, target, plan, "Загрязнение соединителей"));
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
 });
 
@@ -59,7 +61,9 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
   const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal)
     .mockResolvedValue(bench([done()]));
   open();
-  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
+  const press = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(press).toBeEnabled());   // no measurement before its plan: the plan carries the chain token
+  fireEvent.click(press);
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
   fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "не тот переход" } });
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
@@ -68,5 +72,23 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
   expect(within(await screen.findByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения"))
     .toHaveValue("не тот переход");
   fireEvent.click(screen.getByRole("button", { name: "Измерить заново" }));
-  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, "не тот переход"));
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, plan, "не тот переход"));
+});
+
+it.each([["chain_changed", "Состав переходов изменился после показа плана: порт 1: СИ.050 → СИ.055", ""],
+  ["stand_side_differs", "Переход СИ.055 на стенде стоит стороной 2 к порту 1, а на странице — стороной 1", ": обновите страницу"],
+  ["not_mating", "СИ.055 на стенде стоит стороной 2 (SMA розетка) к порту 1 — разверните переход и отметьте это на стенде", ""]])("%s since the plan: the server's sentence, a new plan, and no repeat by itself (VNA-T4c)", async (code, text, tail) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([]));
+  const planned = vi.mocked(vnaBenchApi.plan).mockResolvedValueOnce({ ...plan, chain_token: "old" }).mockResolvedValue({ ...plan, chain_token: "new" });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(new ApiError(text, 409, { code, message: text + tail })).mockResolvedValue(bench([done()]));
+  open();
+  const button = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText(text, { exact: false })).toBeInTheDocument();
+  await waitFor(() => expect(planned).toHaveBeenCalledTimes(2));
+  expect(measure).toHaveBeenCalledExactlyOnceWith("bench-1", 2, target, expect.objectContaining({ chain_token: "old" }));
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, expect.objectContaining({ chain_token: "new" })));
 });
