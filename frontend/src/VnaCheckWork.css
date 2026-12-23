@@ -38,7 +38,8 @@
 @media (max-width: 720px) {
   .vna-bench.vna-checks-window { min-width: 0; }
   /* Телефон: место — под именем меры, числа с пределом не показываются (доля и итог остаются). */
-  .vna-check-pieces .place { display: inline; }
+  .vna-check-pieces .place { display: inline; white-space: nowrap; }
+  .vna-bench .vna-check-pieces tbody th .muted-text { font-size: 12px; }
   .vna-bench .vna-check-pieces :is(.where, .worst) { display: none; }
   .vna-check-pieces tbody th strong { display: block; }
   .vna-bench .vna-check-pieces :is(th, td) { padding-right: 8px; }
