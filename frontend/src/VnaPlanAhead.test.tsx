@@ -114,6 +114,7 @@ it("a pair is chosen before the calibration: the chooser is the main key, the pl
   await scan(si);
   expect(await ahead()).toHaveTextContent(said);
   await waitFor(() => expect(primary()).toEqual(["Выбрать парный переход"]));
+  expect(document.querySelector(".vb-steps li[aria-current]")).toHaveTextContent("Выбрать парный переход");   // первый шаг и клавиша — об одном
   fireEvent.click(screen.getByRole("button", { name: "Выбрать парный переход" }));
   fireEvent.click(await screen.findByRole("button", { name: "Взять в пару ВО.975" }));
   await waitFor(() => expect(api.before).toHaveBeenLastCalledWith({}, expect.objectContaining({ pair_with: "p1" })));
