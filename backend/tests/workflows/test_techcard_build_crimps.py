@@ -245,6 +245,24 @@ def test_a_doubled_contact_whose_wires_are_not_said_gives_none_of_them_a_norm_of
     assert part["crimpHeight"] == "26 AWG: 0,80 - 0,90"
 
 
+def test_a_contact_made_for_two_wires_takes_the_makers_norm_of_these_two():
+    """JST SLF-42T-P1.3E: its norms are of wires together, its AWG and мм² cells — of each wire (public catalogue data)."""
+    contact = TerminalRecord.from_fields({
+        "terArticle": "SLF-42T-P1.3E", "terManufacturer": "JST", "terApplicator": "SLF/M42", "terStrip": "3,0 - 3,5", "awgFrom": "22", "awgTo": "20",
+        "mm2From": "0,3", "mm2To": "0,5", "terCrimpHeight": "22+22 AWG: 1,00–1,10; 22+20 AWG: 1,05–1,15; 20+20 AWG: 1,10–1,20",
+        "terPullForceMin": "22+22 AWG: 44,1; 20+20 AWG: 63,7"})
+    norm = _norm(_op("SLF-42T-P1.3E", "НВ4 0,35 красный", "НВ4 0,35 чёрный", double=True), (contact,))
+    assert norm == {"applicator": "SLF/M42", "crimpHeight": "1,00–1,10", "pullForce": "44,1", "bySection": [
+        {"section": "0,7 мм² (два провода)", "crimpHeight": "1,00–1,10", "pullForce": "44,1", "applicator": "SLF/M42", "rangeOnly": False,
+         "found": True, "wires": ["НВ4 0,35 красный", "НВ4 0,35 чёрный"], "strip": "3,0 - 3,5"}]}
+    # A pair he does not list, and one wire: no number, and the listed wires in the reason.
+    for wires, section in ((("НВ4 0,2", "НВ4 0,2"), "0,4 мм² (два провода)"), (("НВ4 0,35",), "0,35 мм² (22 AWG)")):
+        bare = _norm(_op("SLF-42T-P1.3E", *wires, double=len(wires) > 1), (contact,))
+        assert (bare["crimpHeight"], bare["pullForce"], bare["bySection"][0]["found"], bare["bySection"][0]["strip"]) == ("", "", False, "3,0 - 3,5")
+        assert [(gap["section"], gap["reason"], gap["listed"], "range" in gap, "nearest" in gap) for gap in bare["gaps"]] == [
+            (section, "out_of_range", "22+22, 22+20, 20+20 AWG", False, False)]
+
+
 def test_equal_ends_in_one_operation_are_crimped_each_by_its_own_table():
     """«× 2» (`groupEnds`): `wires` hold both ends together, so only the table says that contact 1 of each end has two."""
     def ends(*rows: tuple[str, str], names=("e1", "e2")) -> list[dict]:

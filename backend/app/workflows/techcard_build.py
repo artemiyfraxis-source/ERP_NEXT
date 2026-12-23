@@ -1206,7 +1206,8 @@ def enrich_terminal_norms(
     `gaps` (`etk_derive.NORM_GAPS_KEY`) — why a crimp has no norm of its own: [{section, reason, wires}], one warning of the
     ETK each (`etk_builder._norm_gap_words`; the reasons — `references.technology`, `NO_ROW` … `PAIRING_DIFFERS`). `section`
     is that of the `bySection` row; "" — unknown (one wire of unknown section has no row at all). `joint` — several wires in
-    one contact. For the words: `range` — the maker's, or `nearest` — the listed section nearest to a joint inside it;
+    one contact. For the words: `range` — the maker's, `nearest` — the listed section nearest to a joint inside it, or
+    `listed` — the only wires the maker gives a norm for, together;
     `rows` — the articles of `ambiguous_row`; `proposed` — the core section the cable's name states, for its row in the
     base, never for a norm. No gap — no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
     comparison leaves it out: a card that only learns the reason gets no revision. An operation without `opKey` (an older
@@ -1412,7 +1413,7 @@ def _enrich_side(
         return list(dict.fromkeys(wire for section, crimped in crimps if section.key == key for wire in crimped if wire))
     gaps = [{"section": item.section, "reason": item.reason, "wires": section_wires(item.key),
              **{name: value for name, value in (
-                 ("joint", by_key[item.key].wires > 1), ("range", item.range), ("nearest", item.nearest),
+                 ("joint", by_key[item.key].wires > 1), ("range", item.range), ("nearest", item.nearest), ("listed", item.listed),
                  ("rows", list(resolution.rivals) if item.reason == AMBIGUOUS_ROW else [])) if value}}
             for item in resolution.by_section if item.reason not in ("", NO_SECTION)]
     gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label}, resolution.row_value)

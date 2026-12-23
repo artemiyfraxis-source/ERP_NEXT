@@ -538,6 +538,75 @@ def test_a_contacts_awg_is_a_size_at_the_ends_of_its_range_too(article, awg, mm2
     assert _joint(contact, "НВ4 0,25", "НВ4 0,25").pull_force == "63,7"  # 0,5 мм²: 20 AWG (0,52) within ±10 %
 
 
+# JST Application Tooling Guide: two wires in one contact; the row's AWG and мм² are those of each wire.
+PAIRS = TerminalRecord(article="SLF-42T-P1.3E", maker="JST", applicator="APLMK SLF/M42-13E", strip="3,0 - 3,5", awg_from="22", awg_to="20",
+                       mm2_from="0,3", mm2_to="0,5", crimp_height="22+22 AWG: 1,00–1,10; 22+20 AWG: 1,05–1,15; 20+20 AWG: 1,10–1,20",
+                       pull_force_min="22+22 AWG: 44,1; 20+20 AWG: 63,7")
+
+
+@pytest.mark.parametrize(("wires", "height", "pull"), [
+    (("UL1007 22AWG", "UL1007 22AWG"), "1,00–1,10", "44,1"), (("НВ4 0,35", "НВ4 0,35"), "1,00–1,10", "44,1"),
+    (("UL1007 20AWG", "UL1007 22AWG"), "1,05–1,15", ""), (("НВ4 0,35", "НВ4 0,5"), "1,05–1,15", ""),  # in any order; the maker gives no force
+    (("НВ4 0,5", "НВ4 0,5"), "1,10–1,20", "63,7"),
+    (("UL1007 24AWG", "UL1007 24AWG"), "", ""),  # 0,4 мм²: inside the 0,3–0,5 of ONE wire
+    (("НВ4 0,2", "НВ4 0,5"), "", ""),  # 0,7 мм², as 0,35+0,35 — other wires
+    (("НВ4 0,2", "НВ4 0,2", "НВ4 0,2"), "", ""), (("UL1007 22AWG", "UL1007 22AWG", "UL1007 22AWG"), "", ""),
+])
+def test_a_contact_listed_by_wires_together_gives_exactly_these_wires_their_norm(wires, height, pull):
+    row = _joint(PAIRS, *wires)
+    assert (row.crimp_height, row.pull_force, row.found, row.range_only) == (height, pull, bool(height), False)
+    listed = "22+22, 22+20, 20+20 AWG"
+    assert (row.reason, row.listed, row.applicator) == (("", "", "APLMK SLF/M42-13E") if height else (OUT_OF_RANGE, listed, ""))
+
+
+def test_a_list_of_wires_together_is_no_norm_of_one_wire_nor_of_an_unknown_one():
+    for name in ("UL1007 22AWG", "НВ4 0,5"):
+        one = resolve_terminal((PAIRS,), PAIRS.article, (wire_section(name, SIZES),))
+        [row] = one.by_section
+        assert (row.crimp_height, row.pull_force, row.found, row.calculated) == ("", "", False, False)
+        assert (row.reason, row.listed, one.crimp_height, one.pull_force) == (OUT_OF_RANGE, "22+22, 22+20, 20+20 AWG", "", "")
+    thin = resolve_terminal((PAIRS,), PAIRS.article, (wire_section("UL1007 28AWG"),)).by_section[0]
+    assert (thin.reason, thin.range, thin.listed) == (OUT_OF_RANGE, "22–20 AWG (0,3–0,5 мм²)", "")
+    unknown = resolve_terminal((PAIRS,), PAIRS.article, (WireSection(),))
+    assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("", "", False)
+    # Beside a list for one wire: each kind by its own.
+    both = replace(PAIRS, awg_from="20", awg_to="18", mm2_from="", mm2_to="", crimp_height="20 AWG: 0,9; 20 + 20 AWG: 1,2", pull_force_min="20 AWG: 60")
+    assert _joint(both, "UL1007 20AWG").crimp_height == "0,9"
+    row = _joint(both, "UL1007 20AWG", "UL1007 20AWG")
+    assert (row.crimp_height, row.pull_force) == ("1,2", "")
+    assert _joint(both, "UL1007 22AWG", "UL1007 26AWG").listed == "20+20 AWG"  # 0,46 мм²: near 20 AWG, but the maker lists his joints
+    assert _joint(both, "UL1007 18AWG").reason == NO_VALUE
+
+
+def test_wires_together_are_known_by_their_awg_only_with_its_copper():
+    """1 мм² is «18 AWG» for the lists of one wire, but two of them are 2 мм², a fifth over 18+18 AWG (coordinator 22.12.2026: ±10 %)."""
+    wide = replace(PAIRS, awg_from="20", awg_to="18", mm2_from="0,5", mm2_to="1", crimp_height="18+18 AWG: 1,5", pull_force_min="")
+    assert (_joint(wide, "НВ4 0,75", "НВ4 0,75").crimp_height, _joint(wide, "НВ4 1", "НВ4 1").crimp_height) == ("1,5", "")
+    # A force without any height is a norm; beside heights that do not have these wires it is not.
+    force = replace(wide, crimp_height="", pull_force_min="18+18 AWG: 90")
+    assert (_joint(force, "НВ4 0,75", "НВ4 0,75").pull_force, _joint(force, "НВ4 0,75", "НВ4 0,75").found) == ("90", True)
+    assert _joint(replace(force, crimp_height="20+20 AWG: 1,2"), "НВ4 0,75", "НВ4 0,75").pull_force == ""
+    assert _joint(replace(wide, crimp_height="18+18 AWG: —"), "НВ4 0,75", "НВ4 0,75").reason == OUT_OF_RANGE
+    # A row may write the wires in either order.
+    turned = replace(PAIRS, crimp_height="20+22 AWG: 1,05–1,15", pull_force_min="")
+    assert (_joint(turned, "UL1007 22AWG", "UL1007 20AWG").crimp_height, _joint(turned, "НВ4 0,5", "НВ4 0,5").listed) == ("1,05–1,15", "22+20 AWG")
+
+
+def test_two_joints_that_read_the_same_do_not_take_each_others_norm():
+    """0,35+0,35 and 0,2+0,5 are both «0,7 мм² (два провода)» on the sheet: a norm of either would be read for the other."""
+    pair, other = _wires("НВ4 0,35", "НВ4 0,35"), _wires("НВ4 0,2", "НВ4 0,5")
+    assert pair.label == other.label and pair != other
+    for sections in ((pair, other), (other, pair)):
+        [row] = resolve_terminal((PAIRS,), PAIRS.article, sections).by_section
+        assert (row.section, row.crimp_height, row.found, row.reason) == ("0,7 мм² (два провода)", "", False, OUT_OF_RANGE)
+    [same] = resolve_terminal((PAIRS,), PAIRS.article, (pair, _wires("НВ4 0,35 б", "НВ4 0,35 ч"))).by_section
+    assert same.crimp_height == "1,00–1,10"
+    # A norm by the copper is the same for both.
+    wide = replace(SYM, awg_to="18", crimp_height="28–18 AWG: 0,9")
+    [row] = resolve_terminal((wide,), wide.article, (pair, other), SIZES).by_section
+    assert (row.crimp_height, row.found) == ("0,9", True)
+
+
 def test_a_joint_takes_the_narrowest_statement_of_the_rows():
     # Rows per AWG: 0,26 мм² is neither the 0,2 of one nor the 0,33 of the other, though the terminal spans both.
     per_awg = tuple(replace(SYM, awg_from=awg, awg_to=awg, crimp_height=f"{awg} AWG: 0,{awg}") for awg in ("24", "22"))

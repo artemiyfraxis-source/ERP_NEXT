@@ -4002,12 +4002,13 @@ def _quoted(names: object) -> str:
 def _norm_gap_words(gap: Mapping[str, Any]) -> tuple[str, str] | None:
     """(for what, why) of a missing norm — «нет нормы терминала X для <for what> — <why>»; None — a reason unknown here."""
     section, wires, joint = str(gap.get("section") or ""), _quoted(gap.get("wires")), bool(gap.get("joint"))
-    limit, nearest = str(gap.get("range") or ""), str(gap.get("nearest") or "")
+    limit, nearest, listed = (str(gap.get(key) or "") for key in ("range", "nearest", "listed"))
     proposed, together = str(gap.get("proposed") or ""), "соединения проводов"
     why = {
         "no_row": (section, "терминала нет в базе"),
         "ambiguous_row": (section, f"в базе несколько строк с этим артикулом: {_quoted(gap.get('rows'))}"),
-        "out_of_range": (section, f"сумма сечений отличается от ближайшего сечения строки, {nearest}, больше чем на 10 %" if nearest
+        "out_of_range": (section, f"производитель даёт нормы только для соединений {listed}" if listed
+                         else f"сумма сечений отличается от ближайшего сечения строки, {nearest}, больше чем на 10 %" if nearest
                          else f"сумма сечений вне диапазона производителя {limit} (допуск ±10 %)" if joint
                          else f"вне диапазона производителя {limit}"),
         "no_value": (section, UNTOLD_NORM_WARNINGS[2]),

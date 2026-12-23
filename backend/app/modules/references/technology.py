@@ -93,6 +93,8 @@ class WireSection:
     wires: int = 1
     # Why such a joint has no section: `NO_SECTION`, `PAIRING_UNKNOWN`, `PAIRING_DIFFERS`; "" — it has.
     unknown: str = ""
+    # The AWG of each of these wires, from the thinnest (`joint_crimp_profiles`).
+    sizes: tuple[int, ...] = ()
 
     @property
     def copper(self) -> Decimal:
@@ -225,7 +227,8 @@ def joint_wire_section(sections: Sequence[WireSection]) -> WireSection:
         return sections[0]
     if not sections or not all(section.copper for section in sections):
         return WireSection(wires=len(sections), unknown=NO_SECTION)
-    return WireSection(mm2=sum((section.copper for section in sections), Decimal(0)).quantize(Decimal("0.001")), wires=len(sections))
+    return WireSection(mm2=sum((section.copper for section in sections), Decimal(0)).quantize(Decimal("0.001")), wires=len(sections),
+                       sizes=tuple(sorted((section.awg for section in sections), reverse=True)))
 
 
 @dataclass(frozen=True)
@@ -258,6 +261,16 @@ def parse_crimp_profiles(value: str) -> tuple[CrimpProfile, ...]:
         pull_force = re.sub(r"\s*Н\s*$", "", pull.group(1), flags=re.IGNORECASE).strip() if pull else ""
         profiles.append(CrimpProfile(max(first, second), min(first, second), height, pull_force))
     return tuple(profiles)
+
+
+_JOINT_PROFILE = re.compile(r"^\s*(\d+(?:\s*\+\s*\d+)+)\s*AWG\s*:\s*(.*?)\s*$", re.IGNORECASE)
+
+
+def joint_crimp_profiles(value: str) -> dict[tuple[int, ...], str]:
+    """The entries of a cell for several wires in one contact, «22+20 AWG: 1,05–1,15» (JST SLF-42T-P1.3E): the value of each
+    set of wires, by their AWG from the thinnest. No norm of one of them."""
+    found = [match.groups() for part in re.split(r"\n|;", str(value or "")) if (match := _JOINT_PROFILE.match(part))]
+    return {tuple(sorted(map(int, re.findall(r"\d+", wires)), reverse=True)): "" if text == "—" else text for wires, text in found}
 
 
 _PROFILE_START = re.compile(r"(?<=\s)(?=\d+(?:\s*[–—-]\s*\d+)?\s*AWG\s*:)", re.IGNORECASE)
@@ -299,7 +312,7 @@ def normalize_terminal_fields(fields: Mapping[str, str]) -> dict[str, str]:
 
 def crimp_entry(value: str, awg: int) -> CrimpEntry:
     profiles = parse_crimp_profiles(value)
-    if not profiles:
+    if not profiles and not joint_crimp_profiles(value):
         return CrimpEntry(str(value or "").strip(), "", False, False)
     compatible = [item for item in profiles if item.awg_low <= awg <= item.awg_high]
     selected = next((item for item in compatible if item.awg_low == item.awg_high), None)
@@ -537,7 +550,8 @@ def matching_terminal_records(records: Iterable[TerminalRecord], article: str) -
 # the warning's (`etk_builder._norm_gap_words`).
 NO_ROW = "no_row"  # the base has no row of the terminal
 AMBIGUOUS_ROW = "ambiguous_row"  # two active rows of the article (`TerminalMatch.rivals`): none is taken
-OUT_OF_RANGE = "out_of_range"  # the wire is outside the maker's range; several wires — also further than 10 % from a listed section
+# The wire is outside the maker's range; several wires — also further than 10 % from a listed section; he lists other wires together.
+OUT_OF_RANGE = "out_of_range"
 NO_VALUE = "no_value"  # the row covers the section, or states no range, and gives neither a height nor a force for it
 NO_SECTION = "no_section"  # the section of the wire, or of one of the wires of a joint, is unknown
 SECTION_FROM_NAME = "section_from_name"  # the same, but the cable's name states one (`stated_core_section`): a base row to fill
@@ -570,10 +584,11 @@ class TerminalSectionResolution:
     pull_own_awg: int = 0
     # Neither found nor calculated: why (`NO_ROW` … `PAIRING_DIFFERS`); "" — there is a norm.
     reason: str = ""
-    # Of `OUT_OF_RANGE`: what the rows do give — the maker's range («1,5–2,5 мм²»), or, for several wires inside it, the
-    # listed section nearest to them («22 AWG (0,33 мм²)»).
+    # Of `OUT_OF_RANGE`: what the rows do give — the maker's range («1,5–2,5 мм²»); for several wires inside it, the
+    # listed section nearest to them («22 AWG (0,33 мм²)»); or the only wires he gives a norm for, together («22+20 AWG»).
     range: str = ""
     nearest: str = ""
+    listed: str = ""
 
     @property
     def key(self) -> str:
@@ -770,10 +785,18 @@ def _range_words(records: Iterable[TerminalRecord]) -> str:
     return "–".join(dict.fromkeys(str(int(size)) for size in (max(sizes), min(sizes)))) + f" AWG ({mm2})"
 
 
+def _listed_joints(records: Iterable[TerminalRecord]) -> str:
+    """The wires the rows give a norm for only together: «22+22, 22+20, 20+20 AWG»; none — ""."""
+    listed = dict.fromkeys(sizes for record in records for value in (record.crimp_height, record.pull_force_min) for sizes in joint_crimp_profiles(value))
+    return ", ".join("+".join(map(str, sizes)) for sizes in listed) + " AWG" if listed else ""
+
+
 def _gap(
     item: TerminalSectionResolution, candidates: Sequence[TerminalRecord], record: TerminalRecord | None, section: WireSection,
 ) -> TerminalSectionResolution:
     """Why one wire has no norm of a terminal the base has."""
+    if record and not parse_crimp_profiles(record.crimp_height) and (listed := _listed_joints((record,))):
+        return replace(item, reason=OUT_OF_RANGE, listed=listed)
     beyond = record is None and _range_words(candidates) and not _within_range(candidates, section)
     return replace(item, reason=OUT_OF_RANGE, range=_range_words(candidates)) if beyond else replace(item, reason=NO_VALUE)
 
@@ -816,11 +839,19 @@ def _joint_resolution(
 ) -> TerminalSectionResolution:
     """The norm of several wires in one contact: only the maker's own, of a row whose range holds their copper together, and
     from a list by AWG only of the section it is within ±10 % of (coordinator 22.12.2026: 2×26 AWG are 0,26 мм² — a fifth
-    under the 0,33 of 22 AWG). No calculated value (the «nearest +10 %» of 10.12.2026 was given for one wire), no number
-    at all beside a reason."""
+    under the 0,33 of 22 AWG). A contact its maker lists by the wires together — only exactly those wires, their
+    copper within the same ±10 % of the AWG's (1+1 мм² are no «18+18 AWG»). No calculated value (the «nearest +10 %» of 10.12.2026 was given for one
+    wire), no number at all beside a reason."""
     item = TerminalSectionResolution(section=section.label, crimp_height="", pull_force="", applicator="", range_only=False, found=False)
     if section.unknown:
         return replace(item, reason=section.unknown)
+    if listed := _listed_joints(candidates):
+        nominal = sum(map(_awg_copper, section.sizes), Decimal(0))
+        for record in candidates if _near(section.copper, nominal, nominal) else ():
+            height, pull = (joint_crimp_profiles(value).get(section.sizes, "") for value in (record.crimp_height, record.pull_force_min))
+            if height or (pull and not record.crimp_height.strip()):
+                return replace(item, crimp_height=height, pull_force=pull, applicator=record.applicator, found=True)
+        return replace(item, reason=OUT_OF_RANGE, listed=listed)
     ranged = [(stated[1] / stated[0], record) for record in candidates if (stated := _copper_range(record))]
     holding = sorted(((width, record) for width, record in ranged if _within_range((record,), section)), key=lambda entry: entry[0])
     beyond = bool(ranged and not holding)
@@ -857,7 +888,9 @@ def resolve_terminal(
     match = match_terminal(records, article)
     candidates = match.rows
     sections = tuple(sections)
-    unique_sections = tuple(dict.fromkeys(section for section in sections if section.key))
+    # Joints of one sum but of other wires (0,5+1,5 and 1+1 мм²) read the same on the sheet: one row, and no norm given for wires.
+    alike = Counter(section.key for section in dict.fromkeys(sections))
+    unique_sections = tuple(dict.fromkeys(replace(section, sizes=()) if alike[section.key] > 1 else section for section in sections if section.key))
     resolved = []
     for section in unique_sections:
         if section.wires > 1:
@@ -904,8 +937,8 @@ def resolve_terminal(
         candidates[0] if candidates else None
     )
     plain = record if not missing else None
-    plain_height = plain.crimp_height if plain and not parse_crimp_profiles(plain.crimp_height) else ""
-    plain_pull = _plain_pull(plain) if plain and not parse_crimp_profiles(plain.pull_force_min) else ""
+    plain_height = plain.crimp_height if plain and not crimp_entry(plain.crimp_height, 0).listed else ""
+    plain_pull = _plain_pull(plain) if plain and not crimp_entry(plain.pull_force_min, 0).listed else ""
     return TerminalResolution(
         applicator=record.applicator if record and record.applicator else NO_DATA_MARK,
         crimp_height=(
