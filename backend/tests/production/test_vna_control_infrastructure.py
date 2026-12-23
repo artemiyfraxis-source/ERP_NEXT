@@ -725,6 +725,28 @@ def test_a_key_broken_at_commit_is_refused_in_words_and_nothing_is_written(engin
     assert (stand.count(VnaCheckAnnulmentRow), stand.count(AuditEventRow)) == (0, 0)
 
 
+def test_a_curve_is_approved_over_the_one_on_the_screen_and_not_over_one_approved_meanwhile(engine, in_use):
+    """The command of the card (`vna_control_api`) waits for the decision being made and then finds another curve in force."""
+    from fastapi import HTTPException
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.shared.http_auth import Principal
+    from app.workflows import vna_control_api as card
+
+    stand, standard, curve = in_use
+    boss = Principal(actor=stand.actor, email="boss@example.test", roles=frozenset({"superadmin"}), permissions={})
+    sessions = sessionmaker(engine, expire_on_commit=False, class_=Session)
+
+    def approve(_two: Stand) -> None:
+        seen = card.ApprovalInput(series=uuid4(), reason="новая кривая перехода", current=curve.id)
+        try:
+            card.approve_reference_curve(stand.vna, seen, lambda: SqlAlchemyProductionUnitOfWork(sessions), NOW, boss)
+        except HTTPException as refusal:
+            assert refusal.status_code == 409
+            raise ConcurrentProductionUpdate(refusal.detail) from refusal
+    answer = _second_waits(engine, stand, lambda one: one.take(standard, reason="переход упал"), approve)
+    assert answer == card.CURVE_CHANGED and _in_force(stand) == (1, 1)
+
+
 def test_two_people_appointing_at_once_leave_one_control_adapter(engine, committed):
     stand = committed
     answer = _second_waits(engine, stand, lambda one: one.appoint(one.spare), lambda two: two.appoint(two.best))

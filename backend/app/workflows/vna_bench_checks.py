@@ -406,13 +406,14 @@ def _check_view(uow, row, run, all_runs, items, commands):
             status = "refused"
     started = next((c.created_at for c in commands if c.expected_step >= run["first_step"]), row.updated_at)
     said = finals[-1].result if finished else {}
-    text = said.get("check_text") or said.get("result_text")
-    if run.get("mode") == REFERENCE and finished and finals[-1].recorded_file_id is not None:
-        text = "кривая снята и утверждена"   # the stored words are of the moment it was measured
+    approved, text = None, said.get("check_text") or said.get("result_text")
+    if said.get("curve_measured"):
+        approved, text = _measured_curve(uow, row, run, finals[-1])
     return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
                 result_text=text, refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
-                **(_repeat_view(row, run, rows, series) if monthly else _weekly_view(run, finals) if weekly else {}))
+                **(_repeat_view(row, run, rows, series) if monthly
+                   else dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE, approved=approved) if weekly else {}))
 
 
 def _shares(done) -> dict:
@@ -430,11 +431,15 @@ def _weekly_numbers(done) -> dict:
     return {name: done.result.get(name) if done is not None else None for name in WEEKLY_VALUES}
 
 
-def _weekly_view(run, finals) -> dict:
-    """`mode` — a check or a new curve; `approved` — the measured curve is in force or was; `limits_note` — see there."""
-    measured = bool(finals) and run.get("mode") == REFERENCE and finals[-1].result["curve_measured"]
-    return dict(mode=run.get("mode") or "compare", number=run["number"], limits_note=LIMITS_NOTE,
-                approved=finals[-1].recorded_file_id is not None if measured else None)
+def _measured_curve(uow, row, run, last) -> tuple[bool | None, str]:
+    """What became of a measured curve, for the window: True — approved, False — waits, None — nobody waits for it any more. The words
+    kept with its connection are of the moment it was measured."""
+    if last.recorded_file_id is not None:
+        return True, "кривая снята и утверждена"
+    standard = VnaControlRepository(uow.session).active(row.instrument_id)
+    if standard is None or str(standard.id) != run["standard_id"]:
+        return None, "кривая снята, но контрольный переход с тех пор сменили"
+    return False, last.result["check_text"]
 
 
 def _last_monthly(row) -> str | None:

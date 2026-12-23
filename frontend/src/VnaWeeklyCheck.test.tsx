@@ -162,7 +162,7 @@ it("without the answer about the control adapter the window still works", () => 
 });
 
 it("the check to work with: a failed weekly one until the journal knows a passed one, a curve until it is approved", () => {
-  const of = (checks: VnaBenchCheck[], ...more: [VnaBenchDue?, string?]) => workingCheck(session({ checks }), ...more)?.id ?? null;
+  const of = (checks: VnaBenchCheck[], due?: VnaBenchDue) => workingCheck(session({ checks }), due)?.id ?? null;
   const monthly = (status: VnaBenchCheck["status"]) => weekly({ id: "m1", kind: "monthly", status, finished_at: status === "refused" ? null : "x" });
   const failed = compare(FAR), waits = curveRun([NEAR, NEAR, NEAR], { id: "c1" });
   expect(of([failed], due("failed"))).toBe("w1");
@@ -174,8 +174,8 @@ it("the check to work with: a failed weekly one until the journal knows a passed
   expect(of([failed, monthly("failed")], due("failed"))).toBe("m1");
   expect(of([monthly("refused"), failed], due("failed"))).toBe("w1");
   expect(of([waits])).toBe("c1");
-  expect(of([waits, compare(NEAR)], due("ok"), "ВО.004")).toBe("c1");
-  expect(of([waits], undefined, "ВО.012")).toBeNull();   // назначили другой переход
+  expect(of([waits, compare(NEAR)], due("ok"))).toBe("c1");
+  expect(of([{ ...waits, approved: null }])).toBeNull();   // переход с тех пор сменили: ждать нечего
   expect(of([{ ...waits, approved: true }])).toBeNull();
   expect(of([curveRun([NEAR, FAR], { id: "c1" })])).toBe("c1");
   expect(of([curveRun([NEAR, FAR], { id: "c1" }), compare(NEAR)], due("ok"))).toBeNull();   // к съёмке не вернулись

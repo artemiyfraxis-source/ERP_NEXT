@@ -37,16 +37,14 @@ export const isCurveRun = (check: VnaBenchCheck) => check.mode === "reference";
 /** Проверка, с которой работают в окне «Проверки ВАЦ»: идёт или ждёт подключения. Нет такой — последняя, с которой ещё есть что делать:
  *  ежемесячная, пока не пройдена (неоконченную сервер продолжит с того же шага и после другого ряда или сбоя — состояние у неё тогда
  *  «refused», у непройденной можно повторить меру); еженедельная непройденная, пока журнал не знает пройденной (`weekly` — её срок); новая
- *  кривая, пока ждёт утверждения (`adapter` — назначенный сейчас: кривую прежнего перехода не ждут) или не снята до конца, если после неё
- *  ничего не проверяли. */
-export const workingCheck = (session: VnaBenchSession | null, weekly?: VnaBenchDue, adapter?: string): VnaBenchCheck | null => {
+ *  кривая, пока ждёт утверждения или не снята до конца, если после неё ничего не проверяли. */
+export const workingCheck = (session: VnaBenchSession | null, weekly?: VnaBenchDue): VnaBenchCheck | null => {
   const checks = session?.checks ?? [];
   const left = (check: VnaBenchCheck, last: boolean) => {
     if (check.kind === "monthly") return check.status !== "passed";
     if (check.mode === "compare") return check.status === "failed" && weekly?.status !== "ok";
     if (!isCurveRun(check)) return false;   // изгиб и еженедельная прежнего сервера: сделаны — и всё
-    return check.status === "passed" ? check.approved === false && (adapter === undefined || adapter === check.number)
-      : last && check.phases.some(isMeasured);
+    return check.status === "passed" ? check.approved === false : last && check.phases.some(isMeasured);
   };
   return checks.find(goesOn) ?? [...checks].reverse().find((check, index, latest) => left(check, index === 0)
     && !latest.slice(0, index).some((one) => one.kind === check.kind && isCurveRun(one) === isCurveRun(check))) ?? null;

@@ -351,7 +351,8 @@ export interface VnaBenchCheck {
   can_repeat?: VnaBenchRepeat | null;
   repeated?: (VnaBenchRepeat & { reason: string; by: string; at: string }) | null;
   /** Еженедельная: `compare` — сравнение контрольного перехода с его кривой, `reference` — съёмка новой кривой; прежний сервер поля не
-   *  присылает. `approved` — снятую кривую утвердили (null — не снята или сравнение), `limits_note` — оговорка о пределах. */
+   *  присылает. `approved` — снятая кривая утверждена (false — ждёт; null — ждать нечего: не снята, сравнение или переход уже сменили),
+   *  `limits_note` — оговорка о пределах. */
   mode?: "compare" | "reference";
   number?: string;
   approved?: boolean | null;

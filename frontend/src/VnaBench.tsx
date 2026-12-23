@@ -2035,12 +2035,14 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
   </div>;
 }
 
-/** Контрольный переход ВАЦ и почему проверку им не начать — перечитывается с состоянием прибора, пока команды нет. null — ещё не прочитан или
- *  прежний сервер его не знает: проверку тогда решает сам сервер. */
+/** Контрольный переход ВАЦ и почему проверку им не начать: читается, когда окно открыли, и с каждым состоянием прибора, пока команды нет.
+ *  null — ещё не прочитан или прежний сервер его не знает: проверку тогда решает сам сервер. */
 function useVnaControl(state: VnaBenchState, waits: boolean): VnaBenchControl | null {
   const [control, setControl] = useState<VnaBenchControl | null>(null);
+  const asked = useRef(false);
   useEffect(() => {
-    if (waits) return;
+    if (waits && asked.current) return;
+    asked.current = true;
     let active = true;
     // Обрыв связи не мешает: на экране — последнее известное, а об обрыве говорит само состояние прибора.
     vnaControlApi.bench().then((next) => { if (active) setControl(next); }, () => undefined);
@@ -2059,7 +2061,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
 }) {
   const control = useVnaControl(state, Boolean(session.command)), adapter = control?.adapter, curve = control?.curve;
   const dueOf = (kind: VnaBenchCheckKind) => state.due.find((entry) => entry.kind === kind);
-  const working = workingCheck(session, dueOf("weekly"), adapter?.number);
+  const working = workingCheck(session, dueOf("weekly"));
   const goesOn = working?.status === "pending" || working?.status === "running";
   const byPiece = working?.kind === "monthly" && working.phases.every((phase) => phase.piece);
   // Неоконченная — в блоке выше: «прервано» в этой строке спорило бы с её кнопкой.

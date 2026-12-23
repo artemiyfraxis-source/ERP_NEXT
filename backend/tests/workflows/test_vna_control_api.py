@@ -199,6 +199,7 @@ def test_a_drifted_vna_fails_the_weekly_check_and_stops(weekly):
     take(weekly, 1.060, 1.061, 1.0605)
     card = ask(weekly, f"{CARD}/control-adapter")
     assert card["waiting"]["change"]["vswr_dev"] == pytest.approx(0.0395, abs=2e-4)   # how far the new curve is from the one in force
+    assert approve(weekly, expect=409, current=None)["detail"] == control.CURVE_CHANGED   # a screen that saw no curve in force
     card = approve(weekly, "переход упал, ВАЦ проверен мерами")
     assert state(weekly)["due"][0]["status"] == "ok"   # its third connection lifts the stop (14.5.3)
     [old] = card["history"]
@@ -303,6 +304,35 @@ def test_the_window_says_before_the_button_why_a_check_cannot_begin(weekly):
     assert problems()[1] == "Порт 2: у СИ.101 3,5 мм розетка, гнездо — контрольный переход розетка – розетка ставят на вилку 3,5 мм или SMA"
 
 
+def test_the_window_asks_for_a_session_of_its_own_before_anything_else(env):  # noqa: F811
+    level(env, "superadmin")
+    env["ids"]["control"] = adapter(env, "ВО.004")
+    appoint(env)
+    assert ask(env, BENCH)["compare_problem"] == ask(env, BENCH)["reference_problem"] == "Откройте сеанс без КБ и откалибруйте АКМ"
+    calibrate(env)
+    with env["sessions"]() as session:   # a session for a cable assembly of a task: another grid
+        row = session.scalars(select(VnaSessionRow)).one()
+        row.snapshot = {**row.snapshot, "profile_kind": "assembly"}
+        session.commit()
+    grid = "Проверки мерами — на сетке «ОТК — переход»; откройте сеанс без КБ"
+    assert ask(env, BENCH)["compare_problem"] == ask(env, BENCH)["reference_problem"] == grid
+    assert begin(env, "compare", 409)["detail"] == {"code": "other_calibration", "message": grid}
+
+
+def test_nothing_is_swept_yet_while_the_screen_of_the_check_is_being_set(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    view = state(weekly)
+    post(weekly, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "weekly", "mode": REFERENCE})
+    check = state(weekly)["session"]["checks"][-1]
+    assert (check["status"], check["phases"][0]["status"]) == ("running", "pending")   # the adapter may already go on the ports
+    weekly["stub"].drive()
+    view = state(weekly)
+    post(weekly, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+    check = state(weekly)["session"]["checks"][-1]
+    assert (check["status"], check["phases"][0]["status"]) == ("running", "running")
+
+
 def test_only_the_superadministrator_decides_and_an_administrator_learns_whom_to_ask(weekly):
     appoint(weekly)
     kit_passed(weekly)
@@ -343,6 +373,8 @@ def test_another_adapter_closes_the_first_one_with_its_curve(weekly):
     approve(weekly)
     seen = {"id": first["appointment"], "version": first["version"]}
     assert appoint(weekly, reason="то же самое ещё раз", current=seen)["adapter"] == first   # the same one: nothing to decide
+    with weekly["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(AuditEventRow).where(AuditEventRow.event_type == "production.vna_control_adapter_appointed")) == 1
     begin(weekly, "compare")   # begun by the old curve, swept after it gave way: the journal does not take it
     card = appoint(weekly, spare, "куплен второй переход", seen)
     assert (card["adapter"]["number"], card["curve"], card["waiting"]) == ("ВО.008", None, None)
@@ -352,6 +384,37 @@ def test_another_adapter_closes_the_first_one_with_its_curve(weekly):
     assert check["status"] == "refused" and "эталонную кривую заменили" in check["refusal"]["message"]
     assert len(journal(weekly)) == 1
     assert "нет эталонной кривой" in ask(weekly, BENCH)["compare_problem"]
+
+
+def test_a_curve_of_a_closed_appointment_waits_for_nobody(weekly):
+    """The same adapter appointed again is another appointment: what was measured for the first one is not its curve."""
+    def seen(card):
+        return {"id": card["adapter"]["appointment"], "version": card["adapter"]["version"]}
+    spare = adapter(weekly, "ВО.008")
+    first = appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    assert state(weekly)["session"]["checks"][-1]["approved"] is False
+    later(weekly, minutes=1)
+    second = appoint(weekly, spare, "проверяем вторым переходом", seen(first))
+    later(weekly, minutes=1)
+    again = appoint(weekly, reason="вернули прежний переход", current=seen(second))
+    check = state(weekly)["session"]["checks"][-1]
+    assert (again["adapter"]["number"], again["waiting"], check["approved"], check["result_text"]) == (
+        "ВО.004", None, None, "кривая снята, но контрольный переход с тех пор сменили")
+    assert approve(weekly, expect=409)["detail"] == control.NOT_WAITING
+
+
+def test_the_approval_judges_the_stored_sweeps_and_not_the_words_beside_them(weekly):
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly, 1.020, 1.021, 1.06)
+    with weekly["sessions"]() as session:   # as if the row said that the third connection agreed
+        third = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.connection_no == 3)).one()
+        third.result = {**third.result, "curve_measured": True}
+        session.commit()
+    assert approve(weekly, expect=422)["detail"] == "Подключения расходятся больше погрешности ВАЦ — снимите кривую заново"
+    assert journal(weekly) == [] and ask(weekly, f"{CARD}/control-adapter")["curve"] is None
 
 
 def test_a_check_begun_before_the_release_is_refused_by_the_journal_and_the_session_goes_on(weekly):

@@ -1008,6 +1008,23 @@ it("the row of the curve says what is in force and what waits, and why a new one
   expect(screen.getByText(/карточка ВАЦ СИ\.002, «Контрольный переход»/)).toBeInTheDocument();
 });
 
+it("the control adapter is read when the window opens, even over a running sweep, then waits for its end", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const busy = state({ session: session({ steps: allPassed, command: { label: "развёртка", state: "running", since: "2026-12-23T12:00:00+01:00" } }) });
+  const read = vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => ({ ...busy }));
+  const bench = vi.spyOn(vnaControlApi, "bench").mockResolvedValue(control());
+  render(<VnaBench canEdit />);
+  const { row } = await openChecks();
+  await waitFor(() => expect(row(/^Эталонная кривая — переход ВО\.004$/)).toBeInTheDocument());
+  const reads = read.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+  expect(read.mock.calls.length).toBeGreaterThan(reads);
+  expect(bench).toHaveBeenCalledTimes(1);
+  read.mockImplementation(async () => state({ session: session({ steps: allPassed }) }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+  await waitFor(() => expect(bench.mock.calls.length).toBeGreaterThan(1));
+});
+
 it("nobody is appointed: the reason is in the row and there is no row of a curve; a server that knows nothing of it works as before", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
   const nobody = "Контрольный переход этого ВАЦ не назначен — его назначает суперадминистратор в карточке ВАЦ";

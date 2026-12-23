@@ -899,12 +899,13 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-vna-annul { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .instrument-vna-facts > p { margin: 0 0 6px; }
 .instrument-vna-facts > .muted-text { font-size: 13px; }
-:is(.instrument-vna-checks, .instrument-vna-facts) .muted-text { color: var(--muted-foreground); }
+:is(.instrument-vna-checks, .instrument-vna-facts, .instrument-vna-control, .instrument-vna-candidates) .muted-text { color: var(--muted-foreground); }
 /* «Контрольный переход»: кривая, которую ждут утвердить, — с полосой слева, решение — под её числами. */
 .instrument-vna-control > p { margin: 0; font-size: 13px; }
 .instrument-vna-control dd a { color: var(--primary); }
 .instrument-vna-waiting { display: grid; gap: 8px; margin-bottom: 14px; padding: 2px 0 2px 14px; border-left: 3px solid var(--tone-warn); font-size: 13px; }
 .instrument-vna-waiting > p { margin: 0; }
+.instrument-vna-waiting > .instrument-bands-wrap { max-width: 900px; }
 .instrument-vna-waiting .instrument-bands :is(th:first-child, th:last-child, td:last-child) { text-align: left; }
 .instrument-vna-decide { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .instrument-vna-control > .instrument-history { margin-top: 12px; }
