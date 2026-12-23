@@ -89,7 +89,7 @@ const EVERYTHING = {
   "Снабжение": ["Оформить заявку", ...BUYER_MENU],
   "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
   "Менеджмент": ["Производственный план"],
-  "Справочники": ["База данных", "Закупка"],
+  "Справочники": ["База данных", "Закупка", "Заказчики"],
   "Администрирование": ["Сотрудники", "Доступы", "Системный журнал"],
 };
 
@@ -138,7 +138,7 @@ it("gives the foreman the shop, the stock and the storekeeper's shipping, of the
     "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
     // ОТК (`quality`) входит в «Базу данных» ради одной вкладки — «Средства измерений» (ОТК-1).
-    "Справочники": ["База данных", "Закупка"],
+    "Справочники": ["База данных", "Закупка", "Заказчики"],
   });
 });
 
@@ -148,7 +148,7 @@ it("gives the technical lead projects, planning, the whole supply block and the 
     "Снабжение": ["Оформить заявку", ...BUYER_MENU],
     "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
-    "Справочники": ["База данных", "Закупка"],
+    "Справочники": ["База данных", "Закупка", "Заказчики"],
   });
 });
 
@@ -158,7 +158,7 @@ it("gives the commercial lead projects, the supply sheets and shipping for readi
     "Снабжение": ["Оформить заявку", ...READER_MENU],
     "Склад": ["Склад", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
-    "Справочники": ["Закупка"],
+    "Справочники": ["Закупка", "Заказчики"],
   });
 });
 
@@ -235,6 +235,14 @@ it("Витя's edits 2–3: «Мои заявки» and «Заявки» leave t
   expect(visibleNav(buyer).map(({ id }) => id)).toEqual(expect.arrayContaining(["myrequests", "requests"]));
   const register = NAV.find(({ id }) => id === "requests")!;
   expect(register.within).toBe("procurement"); // the menu highlights «Заявки» of «Снабжение» on the register
+});
+
+it("«Справочники → Заказчики» opens by either shipping key and stays hidden without them", () => {
+  const books = (principal: ReturnType<typeof as>) => visibleBlocks(principal).find((block) => block.id === "refs")?.items.map((item) => item.id) ?? [];
+  expect(books(as("commercial", { shipping: "view" }))).toEqual(["customers"]);
+  expect(books(as("foreman", { shipping_goods: "edit" }))).toEqual(["customers"]);
+  expect(books(as("technologist", { erpref: "edit", procurement: "view", warehouse: "edit" }))).toEqual(["references", "purchasingrefs"]);
+  expect(books(as("admin", {}))).toEqual(["references", "purchasingrefs", "customers"]);
 });
 
 it("sends an old link of a moved «Лист закупки» tab to its new section through one table", () => {

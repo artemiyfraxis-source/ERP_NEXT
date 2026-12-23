@@ -298,15 +298,38 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .ship-req-summary { flex: 1 1 320px; min-width: 0; font-variant-numeric: tabular-nums; }
 .ship-qty.invalid { border-color: var(--tone-warn); }
 .ship-req-hint { display: block; margin-top: 2px; color: var(--tone-warn); font-size: 12px; font-weight: 400; white-space: normal; }
-/* «×» в шапке окна журнала (стандарт окна: слова «Закрыть» как кнопки нет). */
-.ship-window-head { justify-content: space-between; }
-.ship-x { min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
-.ship-x:hover, .ship-x:focus-visible { background: var(--accent); color: var(--foreground); }
-@media (pointer: coarse) { .ship-x { min-width: 44px; min-height: 44px; } }
 /* Заявка на отгрузку в окне: строка действий закреплена внизу (стандарт окон 09.12.2026), итог и «без документов» — над ней. */
 .ship-req-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .page-window > .ship-request { display: flex; flex-direction: column; gap: 12px; }
 .page-window > .ship-request > .ship-req-bar { position: sticky; bottom: 0; z-index: 3; margin: 0 -18px -18px; padding: 12px 18px; border: 0; border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--card); justify-content: flex-end; }
 @media (pointer: coarse) { .ship-req-bar button { min-height: 44px; } }
 .inline-field-warning { flex-basis: 100%; font-size: 12px; font-weight: 400; }
+/* Виды «Приёмки с производства» (23.12.2026): шапка — вид слева, создание и ⚙ справа; «Журнал» — таблица в странице. */
+.intake-page .intake-head { flex-wrap: wrap; gap: 8px 16px; }
+.intake-page .intake-head .seg-tabs, .intake-page .intake-journal-tools .seg-tabs { margin: 0; }
+.intake-customers { color: var(--primary); font-size: 13px; text-decoration: none; }
+.intake-customers:hover { text-decoration: underline; }
+.intake-gear { min-width: 36px; font-size: 18px; line-height: 1; padding-top: 0; padding-bottom: 0; }
+.intake-journal-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 13px; }
+.intake-journal-tools .seg-tabs.sub { padding: 3px; }
+.intake-journal-tools .seg-tabs.sub button { padding: 5px 12px; }
+.intake-journal-one { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0; font-size: 13px; }
+.intake-journal-one .link-button, .intake-journal .data-table .link-button { padding: 0; font-size: inherit; }
+.intake-page .intake-journal .data-table .grid td { vertical-align: middle; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .intake-head .seg-tabs button, .intake-journal-tools .seg-tabs.sub button { min-height: 40px; } .intake-customers { display: inline-flex; align-items: center; min-height: 40px; } }
 .intake-positions .pos-clip { display: block; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1800px) { .intake-positions .pos-clip { max-width: 260px; } }
+/* Ноутбук (1536, 1366) и планшет-ПК: таблица «Журнала» целиком в странице — тексты и номера переносятся, отступы уже. Проект, КБ, количества и даты остаются в одну строку. На телефоне — карточки. */
+@media (min-width: 721px) and (max-width: 1799px) {
+  .intake-journal .data-table .grid th, .intake-journal .data-table .grid td { padding-left: 5px; padding-right: 3px; }
+  .intake-journal .data-table .grid td:is([data-label="Доставка"], [data-label="ТК"], [data-label="Трек"], [data-label="Организация"], [data-label="№ УПД"], [data-label="PL"], [data-label="ГРН"], [data-label="Наименование"]),
+  .intake-journal .data-table .grid td:is([data-label="Организация"], [data-label="Наименование"], [data-label="PL"]) .link-button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .intake-journal .data-table .grid td:is([data-label="Доставка"], [data-label="ТК"]), .intake-journal .data-table .grid td .tone-warn { overflow-wrap: normal; }
+  .intake-journal .data-table .grid td[data-label="Организация"] { min-width: 92px; hyphens: auto; }
+  .intake-positions .data-table .grid td[data-label="Действие"] .small { padding-left: 6px; padding-right: 6px; }
+  .intake-journal .data-table .grid td[data-label="Трек"] { min-width: 84px; }
+  .intake-journal .data-table .grid td[data-label="№ УПД"] { min-width: 88px; }
+  .intake-journal .data-table .grid td[data-label="PL"] { min-width: 80px; }
+  .intake-journal .data-table .grid td[data-label="ГРН"] { min-width: 104px; }
+  .intake-positions .pos-clip { max-width: none; overflow: visible; white-space: normal; }
+}
