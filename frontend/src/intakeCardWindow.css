@@ -1,5 +1,7 @@
 /* Окно карточки отправки (INT-CARD): разделители «⋯», «Заказано» с карандашом, «Набрать N шт» у недобора. */
 .icw-take { margin-left: 10px; }
+/* Телефон: строка КБ — карточка; «Остаток 10», кнопка приёмки под ним во всю ширину колонки значений. */
+@media (max-width: 640px) { .board-window .board-table .icw-take { display: block; width: 100%; min-height: 44px; margin: 4px 0 0; } }
 .icw-menu-sep { display: block; height: 1px; margin: 4px 6px; background: var(--border); }
 .icw-qty { display: inline-flex; align-items: center; gap: 4px; }
 .icw-qty:hover .inline-field-pencil, .icw-qty .inline-field-pencil:focus-visible { opacity: 1; }

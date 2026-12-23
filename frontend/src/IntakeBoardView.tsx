@@ -148,7 +148,7 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
 
   return <div className="board">
     <div className="board-tools">
-      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, DN, № УПД, трек, получатель"
+      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
         value={filter.query} onChange={(event) => set({ query: event.target.value })} />
       <button type="button" className={`board-chip${filter.mine ? " on" : ""}`} aria-pressed={filter.mine} onClick={() => set({ mine: !filter.mine })}>Мои действия</button>
       <button type="button" className={`board-chip${filter.gaps ? " on" : ""}`} aria-pressed={filter.gaps} onClick={() => set({ gaps: !filter.gaps })}>Только с пробелами</button>

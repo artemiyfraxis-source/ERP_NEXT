@@ -200,8 +200,10 @@
 .board-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
 .board-card:hover { border-color: var(--primary); }
 .board-card.is-closed { padding-block: 4px; }
-.board-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.board-card-title { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px;
+/* Закрытая — одна строка, пока помещается: в узкой колонке PL уходит под проект и заказчика, а не сжимает их в столбик. */
+.board-card.is-closed .board-card-title { flex-basis: 9em; }
+.board-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; }
+.board-card-title { flex: 1 1 auto; min-width: min-content; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px;
   text-align: left; overflow-wrap: break-word; cursor: pointer; }
 .board-card-title strong { font-variant-numeric: tabular-nums; }
 .board-card-customer { font-weight: 400; color: var(--muted-foreground); }

@@ -149,7 +149,7 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
         </>}
         <label>Количество, {mode === "leftover" ? good?.unit || "шт" : unit || "шт"}<input aria-label={`Количество, ${mode === "leftover" ? good?.unit || "шт" : unit || "шт"}`} {...invalid("quantity")} inputMode="decimal" value={quantity} onChange={(event) => setQuantity(event.target.value)} />{under("quantity")}</label>
         <label>Место хранения<input aria-label="Место хранения" {...invalid("location")} value={location} placeholder="Стеллаж, ячейка" onChange={(event) => setLocation(event.target.value)} />{under("location")}</label>
-        <label className="ship-span2">{LABELS[mode]}<input aria-label={LABELS[mode]} {...invalid("reason")} value={reason} placeholder={mode === "leftover" ? "Например: нашли на полке после отгрузки" : "Например: запас под повторные заказы"} onChange={(event) => setReason(event.target.value)} />{under("reason")}</label>
+        <label className="ship-span2">{LABELS[mode]}<input aria-label={LABELS[mode]} {...invalid("reason")} value={reason} placeholder={mode === "leftover" ? "Например: нашли на полке" : "Например: впрок под заказы"} onChange={(event) => setReason(event.target.value)} />{under("reason")}</label>
       </fieldset>
       <div className="ship-actions"><span className="ship-actions-end">
         {saved ? <button type="button" className="primary" onClick={close}>Готово</button>
