@@ -62,10 +62,13 @@ SNAPSHOTS, COMMANDS = "snapshots", "commands"  # the two programs on the PC of �
 FORM_TEXTS = {SIGNED: "подписанный", TOKEN: "прежний, по токену"}
 NOTE_EVERY = timedelta(seconds=20)  # a form that flips back and forth never floods the journal
 
+AGREED_FOR = timedelta(seconds=60)  # how long a process trusts that the journal holds this form
+
 _CREDENTIAL = re.compile(r"([0-9a-f]{32})\.(\d{1,12})\.([0-9a-f]{32})\.([0-9a-f]{64})")
 _NONCES = Path(tempfile.gettempdir()) / "erp-machine-channel"
 _BUCKET = 2 * WINDOW
 _hashes: dict[str, str] = {}  # key id → token hash; the token itself is read on every request (revoked, expired)
+_agreed: dict[tuple[UUID, str], tuple[str, datetime]] = {}  # (machine, part) → the form the journal held, and when
 
 
 # --- the signature ---
@@ -264,13 +267,20 @@ def _text(kind: str, forms: dict[str, str]) -> str:
 
 
 def note_form(uow, link: rules.MachineLinkRow, part: str, form: str, actor, now: datetime) -> None:
-    """Journal the form of a request when it is another one than before. Read from the journal every time: the API runs
-    in several processes. No lock: the worst of a race is one line more, and the next request puts a part the other one
-    overwrote right."""
+    """Journal the form of a request when it is another one than before. An agent polls all day in one form: the journal
+    is read once in `AGREED_FOR` per process and part, and at once when the form is another one. The journal decides,
+    the memory only saves reads: a line another process wrote meanwhile is seen within that time. No lock: the worst of a
+    race is one line more, and a later request puts a part the other one overwrote right."""
+    known, read_at = _agreed.get((link.equipment_id, part), ("", now))
+    if known == form and timedelta(0) <= rules.since(read_at, now) < AGREED_FOR:
+        return
     last = _last(uow.session, link.equipment_id)
     forms = _forms(last)
     if forms[part] == form:
+        _agreed[link.equipment_id, part] = (form, now)
         return
+    for item in (SNAPSHOTS, COMMANDS):
+        _agreed.pop((link.equipment_id, item), None)
     if last is not None and rules.since(last.occurred_at, now) < NOTE_EVERY:
         return  # it changed a moment ago: a later request looks again
     forms[part] = form

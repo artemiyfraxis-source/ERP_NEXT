@@ -45,6 +45,7 @@ def own_state(monkeypatch, tmp_path):
     monkeypatch.delenv(channel.SIGNED_ONLY_ENV, raising=False)
     monkeypatch.setattr(channel, "_NONCES", tmp_path / "nonces")
     channel._hashes.clear()
+    channel._agreed.clear()
 
 
 class Agent:
@@ -291,6 +292,40 @@ def test_a_form_that_flips_does_not_flood_the_journal(machine):
     clock.now += timedelta(seconds=25)
     assert agent.report(seq=31).status_code == 200
     assert [item["snapshots"] for item in _notes(sessions, ob019)] == ["signed", "token", "signed"]
+
+
+def test_a_polling_agent_reads_the_journal_once_a_minute(machine, monkeypatch):
+    sessions, clock, admin, ob019, secret, bearer = machine
+    reads, last = [], channel._last
+    monkeypatch.setattr(channel, "_last", lambda *args: reads.append(1) or last(*args))
+    assert _token_report(bearer).status_code == 200
+    http = TestClient(app)
+    for second in range(2, 60, 2):  # an agent of the token form, no channel event at all
+        clock.now += timedelta(seconds=2)
+        assert _token_report(bearer, seq=second).status_code == 200
+        assert http.post(NEXT, headers=bearer, json=AGENT).status_code == 200
+    assert len(reads) == 2  # snapshots and commands, once each
+    clock.now += timedelta(seconds=60)
+    assert _token_report(bearer, seq=100).status_code == 200 and len(reads) == 3
+    assert _notes(sessions, ob019) == []
+
+
+def test_a_line_of_another_process_is_put_right_within_a_minute(machine):
+    """This process saw «signed»; another one took one token request and wrote it. The line does not stay on «token»."""
+    sessions, clock, _admin, ob019, secret, bearer = machine
+    agent = Agent(secret, clock)
+    agent.report(seq=1)
+    clock.now += timedelta(seconds=25)
+    agent.report(seq=2)
+    mine = dict(channel._agreed)
+    assert mine
+    clock.now += timedelta(seconds=25)
+    assert _token_report(bearer, seq=3).status_code == 200
+    channel._agreed.clear()
+    channel._agreed.update(mine)  # what this process still believes
+    assert agent.report(seq=4).status_code == 200 and _notes(sessions, ob019)[-1]["snapshots"] == "token"
+    clock.now += timedelta(seconds=40)
+    assert agent.report(seq=5).status_code == 200 and _notes(sessions, ob019)[-1]["snapshots"] == "signed"
 
 
 def test_the_card_follows_the_refused_requests_of_the_machines_own_token(machine, monkeypatch):
