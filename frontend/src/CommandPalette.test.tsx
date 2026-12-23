@@ -200,6 +200,23 @@ it("section words find the menu section once something is typed, and an empty fi
 });
 
 
+it("«Заказчики» is found by its name with a shipping key, and not offered without one", async () => {
+  serve([]);
+  const titles = () => screen.queryAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent);
+  const { unmount } = render(<CommandPalette principal={person({ shipping_goods: "view" })} />);
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value: "заказчики" } });
+  expect(titles()).toEqual(["Заказчики"]);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(window.location.search).toBe("?section=customers");
+  unmount();
+  render(<CommandPalette principal={person({ warehouse: "edit", erpref: "edit" })} />);
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "заказчики" } });
+  expect(titles()).not.toContain("Заказчики");
+});
+
 it("every reference tab is offered from the screen registry and opens with Enter", async () => {
   serve([]);
   render(<CommandPalette principal={person({}, "admin")} />);

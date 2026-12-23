@@ -15,8 +15,8 @@ import { compareShipments, shipmentDay } from "./shipmentOrder";
 import { shipmentSearch } from "./shipmentSearch";
 import { parseServerTime, serverDay as shopDayOf } from "./serverTime";
 
-/* Окна шапки «Приёмки с производства» (владелец 29.10.2026, экран «Отгрузка» убран): журнал отгрузок, КБ проекта в
-   готовую продукцию вручную и заявка на отгрузку заранее (своё окно — ShipmentRequestWindow.tsx). */
+/* Вид «Журнал → По отправкам» «Приёмки с производства» (23.12.2026, был окном из шапки) и окно «КБ проекта в готовую
+   продукцию вручную»; заявка на отгрузку заранее — ShipmentRequestWindow.tsx. */
 
 const num = (value: string | number | null | undefined) => {
   const parsed = Number(String(value ?? "").replace(",", "."));
@@ -93,7 +93,13 @@ export function useDocLink() {
   return { error, link };
 }
 
-export function JournalWindow({ shipments, close, initialQuery = "", selectedShipment }: { shipments: Shipment[]; close: () => void; initialQuery?: string; selectedShipment?: Shipment }) {
+export function JournalView({ shipments, initialQuery = "", selectedShipment, onShowAll, tools }: {
+  shipments: Shipment[]; initialQuery?: string;
+  /** Переключатель «По отправкам · По позициям» над таблицей. */
+  tools?: ReactNode;
+  /** Прямая ссылка на отправку: в журнале только она, пока не нажато «Показать все отправки» (`onShowAll`). */
+  selectedShipment?: Shipment; onShowAll?: () => void;
+}) {
   const rows = useMemo(() => orderShipmentRows(journalRows(shipments, selectedShipment?.id)), [shipments, selectedShipment]);
   const sequence = useMemo(() => shipmentSequence(shipments.flatMap((shipment) => shipment.lines.map((line) => ({ project: line.project, shipment })))), [shipments]);
   const { error, link: docLink } = useDocLink();
@@ -191,13 +197,12 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     if (!shown.has("shipment") && !shown.has("name") && visible.length) result[visible[0].key] = shipmentLink(row);
     return result;
   };
-  return <PageWindow label="Журнал отгрузок" close={close} size="table" dismissable>
-    <section className="panel intake-journal">
-      <header className="page-head ship-window-head"><h2>Журнал отгрузок</h2>
-        <button type="button" className="ship-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
+  return <section className="intake-journal">
+      {tools && <div className="intake-journal-tools">{tools}</div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {selectedShipment && !selectedShipment.lines.length && <p className="muted"><strong>{shipmentTitle(selectedShipment)}</strong>{" · "}
-        <ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</p>}
+      {selectedShipment && <p className="intake-journal-one"><span>Показана одна отправка: <strong>{shipmentTitle(selectedShipment)}</strong>
+        {!selectedShipment.lines.length && <>{" · "}<ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</>}</span>
+        {onShowAll && <button type="button" className="link-button" onClick={onShowAll}>Показать все отправки</button>}</p>}
       <DataTable label="Журнал отгрузок" storageKey="shipping-journal:positions:v4" rows={rows} columns={columns} rowKey={(row) => row.key}
         rowLabel={(row) => `${row.project} ${row.line.item_index}`}
         groupBy={shipmentGroupKey} groupSort groupParent={(row) => row.project}
@@ -209,8 +214,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
           { label: "Частичные", test: (row) => row.partial }]}
         emptyText="В журнале пусто — строки появятся, когда упакуете принятое." />
       {opened && <ShipmentDataWindow shipment={opened} canEdit={false} canCorrectHistory={false} close={() => setOpened(null)} onSaved={() => undefined} />}
-    </section>
-  </PageWindow>;
+  </section>;
 }
 
 /* ---------- «+ Позиция ГП»: КБ проекта в реестр готовой продукции вручную ---------- */

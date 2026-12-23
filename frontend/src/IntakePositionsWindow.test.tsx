@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectAddressee, Shipment } from "./api";
-import { dataGaps, grnText, IntakePositionsWindow, stageGaps } from "./IntakePositionsWindow";
+import { dataGaps, grnText, IntakePositions, roomLayout, stageGaps } from "./IntakePositionsWindow";
 import { forgetPersonalViews } from "./personalViews";
 import type { IntakeRow } from "./productionIntakeApi";
 import { setRightsPrincipal } from "./rights";
@@ -25,7 +25,7 @@ const props = (over: Record<string, unknown> = {}) => ({
   shipments: [shipment(), complete, cancelled], intake: [take("600К.1")],
   addressees: [{ project: "600К.1", terms: null, carrier: "", dispatch_gaps: ["условия доставки", "телефон получателя"] }] as unknown as ProjectAddressee[],
   itemAddressees: {}, forecasts: { "600К.1": { ready: "2026-12-30", status: "не успевает", slack_days: -3 } },
-  canEdit: true, onOpen: vi.fn(), onEditDelivery: vi.fn(), close: vi.fn(), ...over,
+  canEdit: true, onOpen: vi.fn(), onEditDelivery: vi.fn(), ...over,
 });
 
 beforeEach(() => { window.localStorage.clear(); forgetPersonalViews(); setRightsPrincipal(null); });
@@ -33,8 +33,8 @@ afterEach(() => { cleanup(); setRightsPrincipal(null); vi.restoreAllMocks(); });
 
 describe("«Все позиции»", () => {
   it("одна таблица со строками КБ проектов и отправок, без «ОТГ» и без отменённых", () => {
-    render(<IntakePositionsWindow {...props()} />);
-    const dialog = within(screen.getByRole("dialog", { name: "Все позиции" }));
+    render(<IntakePositions {...props()} />);
+    const dialog = within(screen.getByRole("region", { name: "Все позиции" }));
     expect(dialog.getAllByRole("table")).toHaveLength(1);
     expect(dialog.getByRole("button", { name: "Открыть 600К.1 КБ1" })).toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
@@ -50,12 +50,12 @@ describe("«Все позиции»", () => {
   });
 
   it("прогноз готовности — красным, если цех не успевает", () => {
-    render(<IntakePositionsWindow {...props()} />);
+    render(<IntakePositions {...props()} />);
     expect(screen.getByText("30.12.2026")).toHaveClass("tone-danger");
   });
 
   it("«Только с пробелами» оставляет строки, которым чего-то не хватает", () => {
-    render(<IntakePositionsWindow {...props()} />);
+    render(<IntakePositions {...props()} />);
     fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
     expect(screen.getByRole("button", { name: "Открыть 600К.1 КБ1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
@@ -65,14 +65,42 @@ describe("«Все позиции»", () => {
   it("«Изменить»: у отправки открывает её, у КБ проекта с доставкой — правку доставки; без права — «Открыть»", () => {
     const onOpen = vi.fn(), onEditDelivery = vi.fn();
     const item = { item_index: "КБ1", effective: {} };
-    render(<IntakePositionsWindow {...props({ onOpen, onEditDelivery, itemAddressees: { "600К.1": [item] } })} />);
+    render(<IntakePositions {...props({ onOpen, onEditDelivery, itemAddressees: { "600К.1": [item] } })} />);
     fireEvent.click(screen.getByRole("button", { name: "Открыть 828К. КБ3" }));
     expect(onOpen.mock.calls[0][0].shipment.id).toBe("s1");
     fireEvent.click(screen.getByRole("button", { name: "Открыть 600К.1 КБ1" }));
     expect(onEditDelivery).toHaveBeenCalledWith("600К.1", [item]);
     cleanup();
-    render(<IntakePositionsWindow {...props({ canEdit: false })} />);
+    render(<IntakePositions {...props({ canEdit: false })} />);
     expect(screen.getAllByRole("button", { name: /^Открыть / })[0]).toHaveTextContent("Открыть");
+  });
+});
+
+describe("«По позициям» на узком экране", () => {
+  const heads = () => screen.getAllByRole("columnheader").map((head) => head.textContent ?? "");
+  const shown = (title: string) => heads().some((text) => text.startsWith(title));
+
+  it("1366 (страница 1058 px): «№ УПД» и «PL» на виду, ТК и трек — в «Колонках»; широкий экран и телефон — все колонки", () => {
+    render(<IntakePositions {...props({ room: 1058 })} />);
+    expect(["Доставка", "Организация", "№ УПД", "PL"].every(shown)).toBe(true);
+    expect(["ТК", "Трек"].some(shown)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+    expect(screen.getByRole("checkbox", { name: "ТК" })).not.toBeChecked();
+    cleanup();
+    render(<IntakePositions {...props({ room: 2252 })} />);
+    expect(["Доставка", "ТК", "Трек", "№ УПД", "PL"].every(shown)).toBe(true);
+    expect(roomLayout(360).hidden).toEqual([]);
+  });
+
+  it("настройка колонок с большого экрана не ломает 1366 и остаётся на большом экране", () => {
+    window.localStorage.setItem("erp-table:intake-positions:v1", JSON.stringify({ hidden: ["terms"], known: ["terms", "carrier"] }));
+    render(<IntakePositions {...props({ room: 1058 })} />);
+    expect(shown("ТК")).toBe(false);
+    expect(shown("Доставка")).toBe(true);
+    cleanup();
+    render(<IntakePositions {...props()} />);
+    expect(shown("Доставка")).toBe(false);
+    expect(shown("ТК")).toBe(true);
   });
 });
 
@@ -96,7 +124,7 @@ describe("«Все позиции» → Excel", () => {
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
     const paper = shipment({ upd_type: "БУМАГА", upd_number: "17", upd_date: "2026-11-06", upd_url: "/api/shipping/files/f1", shipped_at: "2026-11-07T10:15:00" });
-    render(<IntakePositionsWindow {...props({ shipments: [paper] })} />);
+    render(<IntakePositions {...props({ shipments: [paper] })} />);
     fireEvent.click(screen.getByRole("button", { name: "Excel" }));
     const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
     const [header, ...records] = text.trim().split("\r\n").map((line) => line.split("\t"));
@@ -113,14 +141,14 @@ describe("«Все позиции» → Excel", () => {
 describe("показ в «Все позиции»", () => {
   it("прогноз цеха не показывается у упакованного и отгруженного; у самовывоза ТК — «—»", () => {
     const packed = shipment({ id: "s9", status: "Упакована", terms: "САМОВЫВОЗ", carrier: "", pl_number: "PL600К.1-1", lines: [{ id: "l9", good_id: "g9", project: "600К.1", item_index: "КБ2", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
-    render(<IntakePositionsWindow {...props({ shipments: [packed], intake: [] })} />);
+    render(<IntakePositions {...props({ shipments: [packed], intake: [] })} />);
     expect(screen.queryByText("30.12.2026")).toBeNull();
     const row = screen.getByRole("button", { name: "Открыть 600К.1 КБ2" }).closest("tr")!;
     expect(within(row).getByText("Самовывоз")).toBeInTheDocument();
     expect(row.textContent).not.toMatch(/СДЭК/);
   });
   it("«Только с пробелами» — переключатель-чип", () => {
-    render(<IntakePositionsWindow {...props()} />);
+    render(<IntakePositions {...props()} />);
     const chip = screen.getByRole("button", { name: "Только с пробелами" });
     expect(chip).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(chip);
@@ -136,7 +164,7 @@ describe("«Все позиции»: Excel и трек", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
     const pickup = shipment({ id: "s5", terms: "САМОВЫВОЗ", carrier: "", pl_number: "PL1-1", lines: [{ id: "l5", good_id: "g5", project: "601К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
     const bare = shipment({ id: "s6", terms: "ДОСТАВКА ТК", carrier: "", pl_number: "PL2-1", lines: [{ id: "l6", good_id: "g6", project: "602К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
-    render(<IntakePositionsWindow {...props({ shipments: [pickup, bare], intake: [] })} />);
+    render(<IntakePositions {...props({ shipments: [pickup, bare], intake: [] })} />);
     expect(screen.queryByRole("columnheader", { name: "Адрес" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Excel" }));
     const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
@@ -149,12 +177,12 @@ describe("«Все позиции»: Excel и трек", () => {
   });
   it("трек 0000 помечен «проверьте трек»", () => {
     const short = shipment({ id: "s7", terms: "ДОСТАВКА ТК", carrier: "СДЭК", track_number: "0000", pl_number: "PL3-1", lines: [{ id: "l7", good_id: "g7", project: "603К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
-    render(<IntakePositionsWindow {...props({ shipments: [short], intake: [] })} />);
+    render(<IntakePositions {...props({ shipments: [short], intake: [] })} />);
     expect(screen.getByRole("button", { name: "Открыть 603К.1 КБ1" }).closest("tr")).toHaveTextContent("проверьте трек");
   });
   it("кнопка «Изменить» — первая колонка и при сохранённом порядке колонок без неё", () => {
     window.localStorage.setItem("intake-positions:v1", JSON.stringify({ order: ["project", "kb", "name", "action"] }));
-    render(<IntakePositionsWindow {...props()} />);
+    render(<IntakePositions {...props()} />);
     expect(screen.getAllByRole("columnheader")[0]).toHaveTextContent("Действие");
   });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { stageLabel, type DispatchStage } from "./dispatchStage";
@@ -7,7 +7,6 @@ import { isPickupShipment, needsTrack, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
 import { kbKey, num } from "./intakeStages";
 import { shortOrgName } from "./orgName";
-import { PageWindow } from "./PageWindow";
 import { trackWarning } from "./phone";
 import { readiness } from "./shippingCells";
 import { intakeApi, type IntakeRow } from "./productionIntakeApi";
@@ -20,12 +19,19 @@ import { openShippingForms } from "./shippingPrint";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 
-/* «Все позиции» — окно из шапки доски «Приёмка с производства» (владелец 27.11): бывшая страница «Данные отправок»
-   одной таблицей — все КБ проектов и все отправки, колонки двух прежних экранов без повторов, фильтры колонок, поиск и
+/* «Журнал → По позициям» «Приёмки с производства» (23.12.2026; с 27.11 было окном «Все позиции (Excel)»): бывшая
+   страница «Данные отправок» одной таблицей — все КБ проектов и все отправки, колонки двух прежних экранов без повторов, фильтры колонок, поиск и
    Excel. Номера «ОТГ-…» здесь нет: отправку называют проект, КБ и PL. */
 
 const ACTIVE = ["Новая", "Собрана", "Упакована"];
-const STORAGE_KEY = "intake-positions:v1";
+/** Колонки, которых нет на виду, пока таблице тесно (`room` — ширина страницы, px): на 1366 «№ УПД» и «PL» иначе уходят за
+ *  край. ТК и трек — свойства отправки: они на виду в «Отправках», трек — и в «По отправкам»; здесь — в «Колонках», в
+ *  поиске и в Excel. Настройка колонок у ноутбука своя: набор большого экрана она не наследует и не меняет. Телефон
+ *  рисует карточки — ему хватает места. */
+export function roomLayout(room: number): { key: string; hidden: string[]; nameWidth: number } {
+  if (room >= 1200 || room < 720) return { key: "intake-positions:v1", hidden: [], nameWidth: 128 };
+  return { key: "intake-positions:1366:v1", hidden: ["carrier", "track"], nameWidth: room >= 1040 ? 156 : 96 };
+}
 
 /** Что не хватает живой отправке (слова сервера). Уехавшие могли уехать осознанно без данных: для них «не хватает» не считается. */
 export function dataGaps(shipment: Shipment): string[] {
@@ -60,10 +66,14 @@ export interface PositionsProps {
   onOpen: (row: DataRow) => void;
   /** «Изменить» у строки проекта без отправки: доставка этой КБ. */
   onEditDelivery: (project: string, items: ItemAddressee[]) => void;
-  close: () => void;
+  /** Ширина страницы при открытии вида; без неё — как на широком экране. */
+  room?: number;
+  /** Переключатель «По отправкам · По позициям» — первым в строке над таблицей. */
+  tools?: ReactNode;
 }
 
-export function IntakePositionsWindow({ shipments, intake, addressees, itemAddressees, forecasts, canEdit, onOpen, onEditDelivery, close }: PositionsProps) {
+export function IntakePositions({ shipments, intake, addressees, itemAddressees, forecasts, canEdit, onOpen, onEditDelivery, room = Infinity, tools }: PositionsProps) {
+  const [layout] = useState(() => roomLayout(room));
   const [onlyGaps, setOnlyGaps] = useState(false);
   const [error, setError] = useState("");
   const canPrint = useCanPrint();
@@ -146,7 +156,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
     { key: "project", title: "Проект", value: (row) => row.project, width: 112 },
     { key: "customer", title: "Заказчик", value: (row) => row.customer, filter: true, width: 120, wrap: true, maxWidth: 140 },
     { key: "kb", title: "КБ", value: (row) => row.item_index, width: 56 },
-    { key: "name", title: "Наименование", value: (row) => row.name, grow: true, minWidth: 128, maxWidth: 176, wrap: true,
+    { key: "name", title: "Наименование", value: (row) => row.name, grow: true, minWidth: layout.nameWidth, maxWidth: 176, wrap: true,
       render: (row) => <span title={row.name}>{row.name}</span> },
     { key: "status", title: "Этап", hint: "Этап позиции", value: rowStageLabel, filter: true, width: 100,
       render: (row) => <StatusChip tone={row.stage ? STAGE_TONE[row.stage] : "neutral"}>{rowStageLabel(row)}</StatusChip> },
@@ -193,25 +203,23 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
     { key: "trackGaps", title: "Ждём для трека", value: trackGaps, width: 200, wrap: true, maxWidth: 280,
       render: (row) => trackGaps(row) ? <span className="tone-warn">{trackGaps(row)}</span> : null },
   ];
-  const HIDDEN = new Set(["customer", "address", "dn", "phone", "upd", "contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps"]);
+  const HIDDEN = new Set(["customer", "address", "dn", "phone", "upd", "contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps", ...layout.hidden]);
   // «Действие» (ключ «open» — новый, его нет в сохранённых порядках колонок: у кого они есть, кнопка встаёт первой) — кнопка, не данные: в Excel её нет и когда она видна.
   const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "open",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 
-  return <PageWindow label="Все позиции" close={close} size="table" dismissable>
-    <section className="panel intake-journal intake-positions">
-      <header className="page-head"><h2>Все позиции</h2>
+  return <section className="intake-journal intake-positions">
+      <div className="intake-journal-tools">{tools}
         <button type="button" className={onlyGaps ? "board-chip on" : "board-chip"} aria-pressed={onlyGaps} onClick={() => setOnlyGaps(!onlyGaps)}>Только с пробелами</button>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        {shipments.length >= 200 && <span className="muted">Загружены последние 200 отправок</span>}
+      </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {shipments.length >= 200 && <p className="muted">Загружены последние 200 отправок</p>}
-      <DataTable label="Все позиции" storageKey={STORAGE_KEY} rows={rows} columns={columns} rowKey={(row) => row.id}
+      <DataTable label="Все позиции" storageKey={layout.key} rows={rows} columns={columns} rowKey={(row) => row.id}
         rowLabel={link} onRowClick={onOpen} exportName="Все позиции"
         searchPlaceholder="Проект, КБ, наименование, ГРН, организация, получатель, УПД, PL или трек"
         searchText={(row) => row.shipment ? shipmentSearch({ ...row.shipment,
           lines: row.shipment.lines.filter((line) => row.id === `${row.shipment!.id}:${line.id}`),
         }) : Object.values(deliveryOf(row)).filter((value): value is string => typeof value === "string")}
         emptyText={onlyGaps ? "Позиций с пробелами нет." : "Позиций нет."} />
-    </section>
-  </PageWindow>;
+  </section>;
 }
