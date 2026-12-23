@@ -171,7 +171,8 @@ def more_pages_than(reader, limit: int) -> bool:
 
 
 def pdf_pages(content: bytes) -> int:
-    """Pages of a PDF ERP sends to the printer; WarehouseValidationError — not a PDF it can print."""
+    """Pages of a PDF ERP sends to the printer, PAGES_MAX + 1 — more than PAGES_MAX, however many (they are not read);
+    WarehouseValidationError — not a PDF it can print."""
     from pypdf import PdfReader
 
     if not content.lstrip()[:5].startswith(b"%PDF-"):
@@ -181,7 +182,7 @@ def pdf_pages(content: bytes) -> int:
         if reader.is_encrypted:
             raise WarehouseValidationError("PDF защищён паролем — снимите защиту и загрузите снова")
         if more_pages_than(reader, PAGES_MAX):
-            raise WarehouseValidationError(f"В документе больше {PAGES_MAX} стр. — печатаем до {PAGES_MAX}")
+            return PAGES_MAX + 1
         return len(reader.pages)
     except WarehouseValidationError:
         raise
@@ -287,7 +288,8 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
         raise WarehouseValidationError(f"Копий — от 1 до {COPIES_MAX}")
     pages = pdf_pages(pdf)
     if not 1 <= pages <= PAGES_MAX:
-        raise WarehouseValidationError(f"В документе {pages} стр. — печатаем до {PAGES_MAX}")
+        amount = f"больше {PAGES_MAX}" if pages > PAGES_MAX else str(pages)
+        raise WarehouseValidationError(f"В документе {amount} стр. — печатаем до {PAGES_MAX}")
     if pages * copies > SHEETS_MAX:
         raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
     two_sided = duplex_of(duplex, pages, source)
