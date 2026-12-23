@@ -82,7 +82,7 @@ from sqlalchemy import select
 from types import SimpleNamespace
 
 from app.modules.production.infrastructure import ProductionSerialRow, ProductionTaskRow
-from app.shared.clock import shop_now
+from app.shared.clock import shop_ago, shop_now
 from app.shared.http_auth import (
     Principal,
     production_edit_principal,
@@ -587,14 +587,15 @@ def _loss_result(vswr_check, measurement: VswrMeasurement | None, norm: Mapping[
 def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: Now, factory: Factory,
              techcards: Techcards) -> dict:
     """Доска ОТК: группы «КБ · колонка» с изделиями (или коробкой партии, или браком цеха) и счётчики шапки."""
-    since = now - timedelta(days=ACCEPTED_DAYS)
+    since = shop_ago(now, timedelta(days=ACCEPTED_DAYS))
     with factory() as uow:
         boxes = uow.qc_reviews.queue_boxes()
         board_reviews = uow.qc_reviews.board(since)
         reviewed_serials = {item.id: item for item in uow.qc_reviews.serials(list({r.serial_id for r in board_reviews}))}
         task_ids = {box.task_id for box in boxes} | {serial.task_id for serial in reviewed_serials.values()}
         tasks = uow.production.get_many(list(task_ids))
-        shipped = shipped_task_ids(uow, list(tasks.values()))
+        coverage: dict = {}   # раздача отгруженного по КБ — одна на запрос: её же берут проекты доски
+        shipped = shipped_task_ids(uow, list(tasks.values()), coverage)
         per_task = {}
         for task_id, task in tasks.items():
             serials = list(uow.serials.list_for_task(task_id))
@@ -723,7 +724,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
             waiting[serial_id][0]["auto_accept_note"] = note
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
             "accepted_days": ACCEPTED_DAYS,
-            **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
+            **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped, coverage=coverage,
                              board_reviews=board_reviews,
                              rules=BoardRules(etk_of, item_state, board_items_mode, vswr_progress, board_control))}
 

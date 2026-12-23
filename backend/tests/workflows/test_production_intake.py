@@ -455,3 +455,296 @@ def test_acts_report_what_is_taken_into_shipments_and_what_is_already_shipped(in
         repository = SqlAlchemyShipmentRepository(session)
         assert repository.shipped_from_acts(ids) == repository.taken_from_acts(ids)
         assert sum(repository.shipped_from_acts(ids).values()) == Decimal(6)
+
+
+# ── Что ОТК сказал про КБ (`goods_qc`) ──────────────────────────────────────────────────────────────────────────────
+
+
+INSPECTOR = UUID("10000000-0000-0000-0000-000000000009")
+
+
+def _pieces(session: Session, task: ProductionTask, *pieces: tuple) -> None:
+    """Изделия задания: (статус, лежит в коробке, попытки ОТК по порядку — (решение, распоряжение))."""
+    from app.modules.production.infrastructure import ProductionBoxRow, ProductionQcReviewRow, ProductionSerialRow
+    from app.modules.production.traceability import BoxStatus
+
+    box_id = None
+    if any(in_box for _status, in_box, _reviews in pieces):
+        box_id = uuid4()
+        session.add(ProductionBoxRow(
+            id=box_id, version=1, task_id=task.id, operation_id=task.operations[-1].id, operation_position=2, item=task.item,
+            operator_id=INSPECTOR, quantity=Decimal(len(pieces)), consumed=Decimal(0), reserved=Decimal(0),
+            status=BoxStatus.CONFIRMED.value, created_at=NOW, return_reason="",
+        ))
+        session.flush()
+    for position, (status, in_box, reviews) in enumerate(pieces, start=1):
+        serial = ProductionSerialRow(
+            id=uuid4(), serial_number=f"{task.number}-{position:04d}", task_id=task.id, position=position, status=status,
+            current_box_id=box_id if in_box else None,
+        )
+        session.add(serial)
+        session.flush()
+        for attempt, (state, disposition) in enumerate(reviews, start=1):
+            decided = state != "open"
+            defect = f"Б-{task.number}-{position}-{attempt}"[:20] if state == "rejected" else None
+            session.add(ProductionQcReviewRow(
+                id=uuid4(), serial_id=serial.id, attempt=attempt, state=state, version=1, opened_at=NOW,
+                inspector_id=INSPECTOR if decided else None, inspector_name="Контролёр" if decided else "",
+                decided_at=NOW if decided else None, reason="отрыв" if state == "rework" else "",
+                defect_number=defect, defect_character="Обжим" if defect else "", defect_description="отрыв" if defect else "",
+                disposition=disposition, disposed_by="Мастер" if disposition else "", disposed_at=NOW if disposition else None,
+                act_reference="акт 1" if disposition else "",
+            ))
+
+
+def _otk(client, item: str) -> dict | None:
+    return next(row for row in _rows(client) if (row["project"], row["item_index"]) == ("708К.4", item))["otk"]
+
+
+def _seed_pieces(engine, number: str, *pieces: tuple) -> None:
+    from app.modules.production.infrastructure import ProductionTaskRow
+    with Session(engine) as session:
+        repository = SqlAlchemyProductionRepository(session)
+        task_id = session.query(ProductionTaskRow.id).filter(ProductionTaskRow.number == number).scalar()
+        _pieces(session, repository.get(task_id), *pieces)
+        session.commit()
+
+
+def _facts(accepted=0, rework=0, rejected=0, undecided=0, cancelled=0, excess="0", outside="0") -> dict:
+    return {"accepted": accepted, "rework": rework, "rejected": rejected, "undecided": undecided, "cancelled": cancelled,
+            "excess": excess, "outside": outside}
+
+
+@pytest.mark.parametrize(("piece", "expected"), [
+    # Решения нет: в работе, на проверке; «Сдано на ГП» без коробки — склад принял сам, ОТК не решал.
+    (("В работе", False, ()), "undecided"),
+    (("В работе", False, (("open", None),)), "undecided"),
+    (("Сдано на ГП", False, ()), "undecided"),
+    # Принято: статусом, коробкой, решением по изделию до приёмки коробки.
+    (("Принято ОТК", True, ()), "accepted"),
+    (("Сдано на ГП", True, ()), "accepted"),
+    (("В работе", False, (("accepted", None),)), "accepted"),
+    (("Сдано на ГП", False, (("accepted", None),)), "accepted"),
+    # Брак: ждёт решения, списан, брак коробки без решения по изделию.
+    (("Брак", False, (("rejected", None),)), "rejected"),
+    (("Брак", True, (("rejected", "Списание"),)), "rejected"),
+    (("Брак", True, ()), "rejected"),
+    # «Использовать как есть» — принято, и пока коробка не принята, и у старых строк со статусом «Брак».
+    (("В работе", False, (("rejected", "Использовать как есть"),)), "accepted"),
+    (("Брак", False, (("rejected", "Использовать как есть"),)), "accepted"),
+    # «Доработка» — на доработке, а не брак; сдано после неё — ждёт нового решения; решает последняя попытка.
+    (("На доработке", False, (("rejected", "Доработка"),)), "rework"),
+    (("На доработке", False, (("rework", None),)), "rework"),
+    (("На доработке", False, ()), "rework"),
+    (("В работе", False, (("rejected", "Доработка"), ("open", None))), "undecided"),
+    (("В работе", False, (("accepted", None), ("open", None))), "undecided"),
+    (("В работе", False, (("rework", None), ("accepted", None))), "accepted"),
+    # Прежнее «годен» не перекрывает статус изделия.
+    (("Брак", False, (("accepted", None),)), "rejected"),
+    (("На доработке", False, (("accepted", None),)), "rework"),
+])
+def test_intake_says_what_otk_decided_about_a_piece(intake_api, piece, expected):
+    client, engine = intake_api
+    _seed_pieces(engine, "ПЗ-1", piece)
+    assert _otk(client, "КБ1") == _facts(**{expected: 1})
+
+
+def test_kb_without_pieces_in_the_erp_has_no_otk_facts(intake_api):
+    client, _ = intake_api
+    assert all(row["otk"] is None for row in _rows(client))
+
+
+def test_pieces_of_a_cancelled_task_do_not_count(intake_api):
+    client, engine = intake_api
+    _seed_pieces(engine, "ПЗ-4", ("Брак", False, ()), ("Принято ОТК", True, ()))
+    assert _otk(client, "КБ3") is None
+
+
+def test_facts_of_one_kb_are_summed_over_its_tasks_and_spellings(intake_api):
+    client, engine = intake_api
+    with Session(engine) as session:
+        SqlAlchemyProductionRepository(session).add(_task(" 708к.4 ", " кб1 ", 5, number="ПЗ-8"))
+        session.commit()
+    _seed_pieces(engine, "ПЗ-1", ("Принято ОТК", True, ()), ("Брак", True, ()))
+    _seed_pieces(engine, "ПЗ-8", ("Принято ОТК", True, ()), ("В работе", False, ()))
+    assert _otk(client, "КБ1") == _facts(accepted=2, rejected=1, undecided=1)
+    assert _otk(client, "КБ2") is None
+
+
+def test_accepted_beyond_the_good_pieces_is_marked_and_nothing_is_refused(intake_api):
+    """ПЗ-3: тираж 5, один брак и одна доработка — годных не больше трёх. Три принятых ничего не доказывают, четвёртое —
+    да; приёмка при этом проходит как раньше, без отказа и вопроса."""
+    client, engine = intake_api
+    _seed_pieces(engine, "ПЗ-3", *[("Принято ОТК", True, ())] * 2, ("В работе", False, ()), ("Брак", True, ()), ("На доработке", False, ()))
+    counts = {"accepted": 2, "rework": 1, "rejected": 1, "undecided": 1}
+
+    def accept(key: str, quantity: str):
+        answer = client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": key}, json={
+            "lines": [{"project": "708К.4", "item_index": "КБ10", "quantity": quantity}],
+        })
+        assert answer.status_code == 200, answer.text
+
+    accept("k-q1", "3")
+    assert _otk(client, "КБ10") == _facts(**counts)
+    accept("k-q2", "1")
+    assert _otk(client, "КБ10") == _facts(**counts, excess="1")
+
+
+@pytest.mark.parametrize(("facts", "taken", "made", "excess", "outside"), [
+    ({"accepted": 9, "rejected": 1}, 9, 10, 0, 0),
+    ({"accepted": 9, "rejected": 1}, 10, 10, 1, 0),
+    ({"accepted": 5, "rework": 3, "rejected": 2}, 8, 10, 3, 0),
+    ({"undecided": 10}, 10, 10, 0, 0),                          # решения нет — не брак
+    ({"rejected": 1}, 0, 1, 0, 0),
+    # Принято больше, чем изделий с номерами: часть сделана мимо заданий, брак на складе не доказан — называем её штуки.
+    ({"accepted": 9, "rejected": 1}, 11, 10, 0, 1),
+    ({"accepted": 7, "rework": 1}, 20, 8, 0, 12),
+    ({"accepted": 10}, 12, 10, 0, 2),
+    # Задание есть, а номеров у его штук нет: ни брак, ни «вне заданий» не доказаны.
+    ({"accepted": 4, "rejected": 1}, 8, 10, 0, 0),
+    ({"accepted": 4, "rejected": 1}, 5, 10, 0, 0),
+    ({"accepted": 9, "rejected": 1}, 10, 12, 0, 0),             # цех сдал сверх тиража: годных хватает
+    ({"accepted": 9, "rejected": 1}, 12, 12, 0, 0),
+    ({"accepted": 11, "rejected": 1}, 10, 10, 0, 0),            # изделий больше тиража: годных 11
+])
+def test_defects_are_named_only_when_numbered_pieces_prove_them(facts, taken, made, excess, outside):
+    from app.workflows.goods_qc import OtkFacts
+    value = OtkFacts(**facts)
+    assert (value.excess(Decimal(taken), Decimal(made)), value.outside(Decimal(taken), Decimal(made))) == (excess, outside)
+
+
+def test_kb_partly_made_outside_erp_tasks_stays_neutral(intake_api):
+    """КБ1: заказ 50, номера только у 50 штук задания, одна — брак. Принято 50 — брак точно на складе; ещё 3 сделаны мимо
+    заданий — уже не доказано: строка нейтральна и называет их."""
+    from app.modules.shipping.infrastructure import FinishedGoodRow
+    client, engine = intake_api
+    _seed_pieces(engine, "ПЗ-1", *[("Принято ОТК", True, ())] * 49, ("Брак", True, ()))
+
+    def accepted(ordered: int, quantity: str, key: str) -> dict:
+        with Session(engine) as session:
+            session.query(FinishedGoodRow).filter_by(project="708К.4", item_index="КБ1").update({"ordered": Decimal(ordered)})
+            session.commit()
+        answer = client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": key}, json={
+            "lines": [{"project": "708К.4", "item_index": "КБ1", "quantity": quantity, "confirm_beyond_tasks": True}]})
+        assert answer.status_code == 200, answer.text
+        return _otk(client, "КБ1")
+
+    assert accepted(50, "50", "k-o1") == _facts(accepted=49, rejected=1, excess="1")
+    assert accepted(53, "3", "k-o2") == _facts(accepted=49, rejected=1, outside="3")
+
+
+def test_pieces_shipped_before_erp_are_not_counted_against_erp_pieces():
+    """Заказ 100, до ERP уехало 30, в ERP задания на 70 штук, 5 — брак; склад принял 40 из 65 годных: принято всего 70, но
+    брак на складе не доказан."""
+    from app.workflows.goods_qc import OtkFacts
+    kb = KbProduction(
+        key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(70), delivered=Decimal(70),
+        tasks=(TaskShare("ПЗ-1", "Выполнено", "", 70, Decimal(70)),),
+    )
+    good = _good("КБ1", 100).ship_before_erp(Decimal(30))
+
+    def row(accepted_in_erp: int):
+        [result] = intake_rows(IntakeFacts(
+            projects=(PlanProjectSnapshot(project="720К.1"),), production={kb.key: kb},
+            goods=(replace(good, accepted=good.accepted + accepted_in_erp),),
+            otk={kb.key: OtkFacts(accepted=65, rejected=5)}))
+        return result
+
+    first = row(40)
+    assert (first.accepted, first.otk_excess, first.otk_outside) == (70, 0, 0)
+    assert first.remaining == 30  # предел приёмки прежний: заказ 100 − принято 70
+    assert (row(65).otk_excess, row(66).otk_excess, row(70).otk_excess) == (0, 1, 5)
+    assert (row(71).otk_excess, row(71).otk_outside) == (0, 1)
+
+
+def test_pieces_converted_from_a_mistaken_receipt_are_outside_erp_tasks(intake_api):
+    """КБ1: заказ 50, в задании 50 изделий, одно — брак. От цеха принято 40, ещё 10 переведены из партии склада: всего 50, но
+    брак на складе не доказан. Перевод отменили и приняли 10 от цеха — доказан."""
+    from app.modules.warehouse.domain import StockLot
+    from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+    from app.workflows.misreceipt_to_finished import ConvertCommand, SourceLot, UndoCommand, convert, undo
+    client, engine = intake_api
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    _seed_pieces(engine, "ПЗ-1", *[("Принято ОТК", True, ())] * 49, ("Брак", True, ()))
+    lot = StockLot.create(
+        warehouse="ЦАР", grn="PPM.26.000148", package="", name="Жгут КБ1", item_type="Прочее", purpose="Склад", unit="шт",
+        quantity=Decimal(10), storage_location="", source_receiving_ids=("receipt",), location_as_is=True,
+        article="ЖГ-1", series="0921039", manufacturer="")
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        uow.warehouse.add(lot)
+        uow.commit()
+
+    def accept(key: str, quantity: str) -> None:
+        answer = client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": key}, json={
+            "lines": [{"project": "708К.4", "item_index": "КБ1", "quantity": quantity, "confirm_beyond_tasks": True}]})
+        assert answer.status_code == 200, answer.text
+
+    accept("k-m1", "40")
+    good = next(row for row in _rows(client) if (row["project"], row["item_index"]) == ("708К.4", "КБ1"))
+    moved = convert(ConvertCommand(
+        idempotency_key="move-1", good_id=UUID(good["good_id"]), good_version=good["good_version"],
+        lots=(SourceLot(lot.id, lot.version, Decimal(10)),), note="", actor=STOREKEEPER, now=NOW + timedelta(minutes=1)), sessions)
+    row = next(row for row in _rows(client) if (row["project"], row["item_index"]) == ("708К.4", "КБ1"))
+    assert row["accepted"] == "50" and row["otk"] == _facts(accepted=49, rejected=1, outside="10")
+    assert [act.get("sources") for act in row["acts"]] == [
+        None, [{"grn": "PPM.26.000148", "series": "0921039", "quantity": "10"}]]
+
+    undo(UndoCommand(moved.id, moved.version, "ошиблись партией", STOREKEEPER, NOW + timedelta(minutes=2)), sessions)
+    assert _otk(client, "КБ1") == _facts(accepted=49, rejected=1)
+    accept("k-m2", "10")
+    assert _otk(client, "КБ1") == _facts(accepted=49, rejected=1, excess="1")
+
+
+def test_pieces_of_a_cancelled_task_make_the_line_neutral(intake_api):
+    """5 годных приняты из отменённого задания, новое — на 5 с одним браком: принято 5, счёт по новому заданию «доказал»
+    бы брак. Изделия отменённого названы, строка нейтральна."""
+    client, engine = intake_api
+    with Session(engine) as session:
+        SqlAlchemyProductionRepository(session).add(_task("708К.4", "КБ10", 5, number="ПЗ-9", status=ProductionStatus.CANCELLED))
+        session.commit()
+    _seed_pieces(engine, "ПЗ-3", *[("Принято ОТК", True, ())] * 4, ("Брак", True, ()))
+    assert client.post("/api/shipping/finished-goods/accept", headers={"Idempotency-Key": "k-c1"}, json={
+        "lines": [{"project": "708К.4", "item_index": "КБ10", "quantity": "5"}]}).status_code == 200
+    assert _otk(client, "КБ10") == _facts(accepted=4, rejected=1, excess="1")
+    _seed_pieces(engine, "ПЗ-9", *[("Принято ОТК", True, ())] * 5)
+    assert _otk(client, "КБ10") == _facts(accepted=4, rejected=1, cancelled=5)
+
+
+def test_outside_pieces_are_named_only_beyond_the_cancelled_ones():
+    from app.workflows.goods_qc import OtkFacts
+    value = OtkFacts(accepted=9, rejected=1, cancelled=5)
+    assert [(value.excess(Decimal(n), Decimal(10)), value.outside(Decimal(n), Decimal(10))) for n in (10, 15, 17)] == [
+        (0, 0), (0, 0), (0, 2)]
+
+
+def test_pieces_from_stock_do_not_prove_defects_in_stock_and_surplus_lots_do():
+    from app.workflows.goods_qc import OtkFacts
+    kb = KbProduction(
+        key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(10), delivered=Decimal(10),
+        tasks=(TaskShare("ПЗ-1", "Выполнено", "", 10, Decimal(10)),),
+    )
+    good = _good("КБ1", 10, accepted=10)
+    facts = IntakeFacts(projects=(PlanProjectSnapshot(project="720К.1"),), goods=(good,), production={kb.key: kb},
+                        otk={kb.key: OtkFacts(accepted=9, rejected=1)})
+    assert intake_rows(facts)[0].otk_excess == 1
+    from_stock = replace(good, transferred=Decimal(4))  # 4 из 10 — из запаса без заказа, от цеха 6
+    assert intake_rows(replace(facts, goods=(from_stock,)))[0].otk_excess == 0
+    [row] = intake_rows(replace(facts, goods=(from_stock,), surplus={good.id: Decimal(4)}))
+    assert (row.taken_from_shop, row.otk_excess) == (10, 1)
+
+
+def test_otk_facts_take_two_queries_for_the_whole_list(intake_api):
+    client, engine = intake_api
+    for number in ("ПЗ-1", "ПЗ-2", "ПЗ-3"):
+        _seed_pieces(engine, number, ("Принято ОТК", True, ()), ("В работе", False, (("open", None),)))
+    statements: list[str] = []
+    listener = lambda *args: statements.append(args[2])  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        _rows(client)
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    [reviews] = [sql for sql in statements if "production_qc_reviews" in sql]
+    # Последняя попытка ищется только у заданий открытых проектов, а не по всей истории ОТК.
+    assert reviews.count("production_tasks.project IN") == 2
+    assert sum("FROM production_serials" in sql for sql in statements) == 1

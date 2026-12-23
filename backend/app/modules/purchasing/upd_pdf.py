@@ -19,6 +19,7 @@ from typing import Any
 
 from sqlalchemy import delete, select, update
 
+from app.shared.clock import elapsed
 from app.shared.identity import Actor
 
 from . import upd_parse
@@ -93,21 +94,12 @@ def queue_parse(uow, document_id: str, actor: Actor, now: datetime) -> UpdDocume
         raise UpdError("Разобрать заново можно только PDF — ЭДО и скан склада читаются из своих источников", 409)
     if row.file_id is None:
         raise UpdError("У документа нет файла PDF — разбирать нечего", 409)
-    if row.status == upd_parse.PARSING and row.synced_at and _since(row.synced_at, now) < STALE_CLAIM:
+    if row.status == upd_parse.PARSING and row.synced_at and elapsed(row.synced_at, now) < STALE_CLAIM:
         raise UpdError("Документ уже разбирается", 409)
     row.status = upd_parse.QUEUED
     row.synced_at = now
     _audit(uow, document_id, "parse_queued", actor, now)
     return row
-
-
-def _since(moment: datetime, now: datetime) -> timedelta:
-    """SQLite hands timestamps back without a zone: compare like with like."""
-    if moment.tzinfo is None and now.tzinfo is not None:
-        now = now.replace(tzinfo=None)
-    elif moment.tzinfo is not None and now.tzinfo is None:
-        moment = moment.replace(tzinfo=None)
-    return now - moment
 
 
 def queued_ids(session, limit: int | None = None) -> list[str]:

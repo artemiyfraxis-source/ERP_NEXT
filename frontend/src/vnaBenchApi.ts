@@ -1,4 +1,4 @@
-import { api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
+import { ApiError, api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
 
 /* Клиент «ВАЦ — рабочее место» (план «ВАЦ только через ERP», слайс S5). Все формы экрана — в этом одном файле, по
    контракту сервера `backend/app/workflows/vna_bench_api.py` (S3/S4): входы — его модели SessionInput/Target/CheckInput,
@@ -13,7 +13,11 @@ export type VnaBenchCheckKind = "flex" | "weekly" | "monthly";
 export type VnaBenchVerdictCode = "pass" | "border" | "fail" | "not_assessed";
 
 /** Отказ агента или сервера: `code` — для перевода на экране, `message` — русский текст сервера. */
-export interface VnaBenchRefusal { code: string; message: string }
+export interface VnaBenchRefusal { code: string; message: string;
+  /** Отказ плана по одной причине: какой переход и на каком порту мешает (старый сервер поля не присылает). */
+  problems?: VnaStandProblem[] }
+/** Одна причина отказа: переход (`null` — причина не о звене) и порт, которые она называет, и текст сервера. */
+export interface VnaStandProblem { instrument_id: string | null; port: number | null; code: string; text: string }
 
 /** Показания датчиков; неизвестное — null (никогда не выдуманный 0 °C). */
 export interface VnaBenchTemperatures { vna_c: (number | null)[]; acm_c: number | null }
@@ -82,11 +86,13 @@ export interface VnaBenchStep {
 /** Что сейчас выполняет агент: экран показывает «Выполняется: …» и опрашивает состояние. */
 export interface VnaBenchCommand { label: string; state: "queued" | "running"; since: string }
 
-/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1. */
-export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
+/** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — развёрнута: к порту 1 смотрит её сторона 2, к порту 2 — сторона 1;
+ *  null или нет ключа — сторону никто не называл, её выберет сервер. */
+export interface VnaBenchFixture { instrument_id: string; reversed?: boolean | null }
+/** Звено с названной стороной; не названную не отправляем вовсе — «false» сервер прочёл бы как слово оператора. */
+export const withSide = <T extends object>(one: T, reversed: boolean | null | undefined): T & { reversed?: boolean } => reversed == null ? one : { ...one, reversed };
 
 /** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
-export const MAX_FIXTURES_PER_SIDE = 3;
 export function fixtureChain(value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] {
   if (!value) return [];
   return Array.isArray(value) ? value : [value];
@@ -129,11 +135,18 @@ export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrume
   role?: string; series?: string;
 };
 
+/** Ресурс перехода: «warning» — выбрано 80 % или больше («ВО.050: ресурс: осталось 60 из 500»); «unknown» — предел в карточке не
+ *  задан (`limit` — null): это сведение, а не предупреждение оператору. */
+export interface VnaResourceWarning { instrument_id: string; number: string; port: 1 | 2; used: number; limit: number | null; text: string; status?: "warning" | "unknown" }
+
 export interface VnaBenchPlanTrace { label: string; scale: string }
 
 export interface VnaBenchPlan {
-  /** Какими переходами (и их файлами) план поправит развёртку: одна строка, экран её только сравнивает и возвращает. */
+  /** Отпечаток цепочки этого плана: его возвращает каждый замер, и сервер откажет (`chain_changed`), если с тех пор подобрал бы
+   *  другие переходы. Старый сервер поля не присылает. */
   chain_token?: string | null;
+  /** Переходы цепочки, у которых ресурс на исходе или его предел не задан; нет таких — поля нет. */
+  resource_warnings?: VnaResourceWarning[];
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
   band_mhz: [number, number];
@@ -166,7 +179,10 @@ export interface VnaBenchPlan {
   /** Калибровка сеанса не годится КБ по шагу прил. А.2: шаг, на котором калибровать заново, МГц. */
   grid_step_mhz?: number | null;
   /** Парный переход: чем можно дополнить выбранный переход (чужая серия стыкуется с его стороной); нет — выбора нет. */
-  pair_choices?: VnaBenchAdapterChoice[] | null;
+  pair_choices?: VnaPairChoice[] | null;
+  /** СИ: как каждая сторона встаёт на свой порт. Только в ответе «план», в замер не пишется; ключа нет — сервер старый или отказал
+   *  раньше этой проверки. */
+  stand?: VnaItemStand | null;
   /** Серия чужого разъёма пары («BNC») — для строки «меры серии … ещё не закуплены»; без неё — «этой серии». */
   pair_series?: string | null;
   /** СИ без выбранной цепочки (владелец 04.12.2026): подбор переходов по разъёмам — выбор плана по сторонам и что ещё
@@ -176,14 +192,23 @@ export interface VnaBenchPlan {
 
 /** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
 export interface VnaBenchIdent { article?: string; serial_number?: string | null; grn?: string }
-export interface VnaBenchFixtureChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string; reversed: boolean; measured: boolean }
+/** Как переход стоит у порта — слова сервера: сторона, которой он на самом деле стоит, а не та, что назвал запрос; `side_to_port` — какой
+ *  стороной к порту (null — никто не сказал); `turnable` — встаёт любым концом, и сторону знает только человек. Старый сервер их не присылает. */
+export interface VnaAdapterSide { reversed?: boolean | null; side_to_port?: 1 | 2 | null; turnable?: boolean }
+export interface VnaBenchFixtureChoice extends VnaBenchIdent, VnaAdapterSide { instrument_id: string; number: string; name: string; text: string; reversed: boolean | null; measured: boolean }
 export interface VnaBenchFixtureSuggestion {
   left: VnaBenchFixture[]; right: VnaBenchFixture[];
   choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
 }
 
-export interface VnaBenchAdapterChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
-export interface VnaBenchAdapter extends VnaBenchIdent { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
+/** Сторона СИ (или половины пары) против того, чем кончается порт. `fits`: false — не собрать, `reason` говорит почему и чем закрыть;
+ *  null — у карточки не указан разъём: это предупреждение, а не отказ. `adapters` — что закроет место, снятые первыми. */
+export interface VnaItemPort { port: number; item_face: string | null; port_face: string | null; on_port: string; fits: boolean | null; reason: string; adapters: VnaBenchFixtureChoice[] }
+export interface VnaItemStand { can_build: boolean | null; reason: string; ports: VnaItemPort[] }
+/** Парный переход реестра; частота, ресурс и контроль — как у звена стенда, старый сервер их не присылает. */
+export interface VnaPairChoice extends VnaBenchAdapterChoice { f_max_ghz?: number | null; resource_used?: number | null; resource_limit?: number | null; control_due?: string | null }
+export interface VnaBenchAdapterChoice extends VnaBenchIdent, VnaAdapterSide { instrument_id: string; number: string; name: string; text: string }
+export interface VnaBenchAdapter extends VnaBenchIdent, VnaAdapterSide { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
   /** Ручная цепочка: поправка на переход вносится (false — его отражение входит в результат). */
   corrected?: boolean }
 
@@ -201,7 +226,7 @@ export interface VnaChainPort {
   /** Автоподбор остановился раньше: на порту не «напрямую», а «не подобрано». */
   unresolved?: boolean;
   /** `exclude` — цепочка порта без этого перехода, уже стыкующаяся (сервер убирает и то, что без него не встанет). */
-  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[]; exclude?: string[] })[];
+  adapters: (VnaChainOption & VnaAdapterSide & { corrected: boolean; reversed: boolean | null; options: VnaChainOption[]; exclude?: string[] })[];
   add_options: VnaChainOption[];
 }
 export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
@@ -371,8 +396,6 @@ export interface VnaBenchSession {
   characterization?: KitView | null;
   /** Сетка калибровки сеанса: «1–18 000 МГц, 2001 точка, −5 дБм». */
   profile?: VnaBenchProfile | null;
-  /** Переходы, которые оператор поставил на кабели порта 1 / 2: действуют на все следующие изделия сеанса. */
-  ports?: { port1?: string | null; port2?: string | null };
   /** Стенд по портам: кабель порта и постоянный переход на нём — для цепочки подключения на экране. */
   cables?: VnaBenchCable[];
 }
@@ -381,8 +404,48 @@ export interface VnaBenchCablePart extends VnaBenchIdent { number: string; name:
 export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; adapter: VnaBenchCablePart | null }
 /** Скелет стенда (`state.stand`): по порту его кабели и постоянные переходы, что стоят внутри калибровки. «card» — по карточке
  *  ВАЦ, пока сеанса нет; «session» — как в открытом сеансе. Старый ответ сервера ключа не присылает. */
-export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[] }
-export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[] }
+export interface VnaBenchStandPort { port: number; cables?: VnaBenchCablePart[]; permanent?: VnaBenchCablePart[];
+  /** Калибровать с постоянным переходом на кабеле или без него; старый сервер ключа не присылает. */
+  port_adapter?: VnaPortAdapterChoice | null }
+export interface VnaPortAdapterOption { ok: boolean; reason?: string | null }
+/** Выбор по порту до открытия сеанса; `reason` — почему вариант недоступен. `now` — с чем открыт сеанс, без сеанса null.
+ *  `number` null — у порта нет своей карточки перехода, выбирать нечего. */
+export interface VnaPortAdapterChoice extends VnaBenchIdent { instrument_id: string | null; number: string | null;
+  /** Карточка перехода; ключей нет — сервер прислал только номер. */
+  name?: string; text?: string; with: VnaPortAdapterOption; without: VnaPortAdapterOption; now?: "with" | "without" | null }
+export interface VnaBenchStand { source: "card" | "session"; ports: VnaBenchStandPort[];
+  /** Что стоит на портах (VNA-T4b) — только в открытом сеансе; старый сервер ключа не присылает. */
+  links?: VnaStandPortLinks[];
+  /** Почему сеанс не откроется, если ни на одном порту переход не снять (один переход на два порта); только до сеанса. */
+  port_adapter_problem?: string | null;
+  /** Состояние стенда не читается или файлы снятия не прочитаны — причина словами сервера. */
+  problem?: string | null;
+  mode?: "two_port" | "one_port"; version?: number | null; carried_over?: boolean; stored?: boolean }
+
+/** Откуда звено: предложила программа и оператор подтвердил, скан или номер, выбор из списка, прошлый сеанс. */
+export type VnaStandLinkSource = "proposed-confirmed" | "scan" | "picked" | "carried-over";
+/** Годность звена словами сервера (`vna_stand.link_status`): частота, ресурс, контроль, файл снятия. */
+export interface VnaStandLinkStatus {
+  /** Настоящие серии сторон 1 и 2: «3,5 мм розетка». */
+  faces?: string[];
+  frequency_ok: boolean; frequency_text: string; resource_left: number | null; resource_text: string;
+  control_overdue: boolean; control_text: string; has_file: boolean; file_problem: string; file_text: string;
+}
+/** Звено, которое стоит на порту (от плоскости калибровки к изделию). */
+export interface VnaStandLink extends VnaBenchIdent, VnaAdapterSide {
+  instrument_id: string; number: string; name: string; text: string;
+  /** Порт 1: сторона 2 перехода обращена к порту; порт 2: сторона 1 обращена к порту; null — сторону никто не называл. */
+  reversed: boolean | null;
+  source: VnaStandLinkSource; set_at: string | null; confirmed: boolean;
+  /** «Из прошлого раза»: ждёт подтверждения, в подборе пока не участвует. */
+  carried_over: boolean;
+  status: VnaStandLinkStatus | null; f_max_ghz: number | null; resource_used: number | null; resource_limit: number | null; control_due: string | null;
+  /** Отказ реестра: «СИ.041: снят с использования». */
+  problem: string | null;
+}
+/** Порт стенда: звенья и строка сервера, почему стенд не ведёт замер (`null` — ведёт или на порту пусто). */
+export interface VnaStandPortLinks { port: number; links: VnaStandLink[]; unused?: string | null }
+export interface VnaStandLinkInput { instrument_id: string; reversed?: boolean; source: VnaStandLinkSource }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
    1 МГц; меры «вилка» — через оснастку розетка–розетка, снятую на той же калибровке. Сервер хранит снятое в сеансе,
@@ -439,7 +502,7 @@ export interface VnaBenchFailureView {
 }
 export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
 
-export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
+export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean | null }[] }
 
 /** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
 export interface VnaRestoreFence {
@@ -470,6 +533,8 @@ export interface VnaBenchSessionInput {
   characterization?: { kit_id: string };
   /** Полная сетка 1 МГц – 18 ГГц с шагом не крупнее этого (прил. А.2 выбранной КБ), МГц. */
   step_mhz?: number;
+  /** Порты, на которых калибровка пойдёт без постоянного перехода; пусто — поля нет. */
+  without_port_adapter?: (1 | 2)[];
 }
 
 export interface VnaBenchProfile {
@@ -647,6 +712,12 @@ export interface AdhocNorm {
   ends: { side: "A" | "B"; article: string; vswrText: string; vswr: number | null; maxGhz: number | null }[];
 }
 
+/** Единственный путь к развёртке изделия («Измерить», «Перемерить», повторное подключение, «Повторить» потерянную развёртку): с ней
+ *  уходит отпечаток цепочки последнего плана этого изделия, который видел оператор, — иначе сервер снял бы поправку не того
+ *  перехода, что стоит на порту. У отказанного плана и у старого сервера отпечатка нет — поле не уходит (пустую строку сервер не принимает). */
+const capture = (path: string, body: Record<string, unknown>, seen: VnaBenchPlan | null) =>
+  post<VnaBenchState>(path, { ...body, ...(seen?.chain_token ? { chain_token: seen.chain_token } : {}) });
+
 export const vnaBenchApi = {
   /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по календарю цеха. */
   history: (range: { from?: string; to?: string } = {}) => {
@@ -669,11 +740,11 @@ export const vnaBenchApi = {
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
   /** Начать замер объекта (подключение 1). */
   /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
-  measure: (sessionId: string, version: number, target: VnaBenchTarget, reason = "") =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/items`, { version, target, reason }),
+  measure: (sessionId: string, version: number, target: VnaBenchTarget, seen: VnaBenchPlan | null, reason = "") =>
+    capture(`/sessions/${id(sessionId)}/items`, { version, target, reason }, seen),
   /** Следующее подключение старой серии «на границе» (поворот на 120°). */
-  nextConnection: (sessionId: string, itemId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }),
+  nextConnection: (sessionId: string, itemId: string, version: number, seen: VnaBenchPlan | null) =>
+    capture(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }, seen),
   /** «Принять» / «Брак» контролёра: норма не определена или старая КБ «на границе» после перемера. */
   decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
@@ -718,8 +789,9 @@ export const vnaBenchApi = {
   abort: (sessionId: string, version: number, dropCalibration = false) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, dropCalibration ? { version, drop_calibration: true } : { version }),
   /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
-  /** `said` — что выбрано на экране: сервер повторит шаг, только если это и есть потерянное (22.12.2026). */
-  retry: (sessionId: string, version: number, said: VnaRetrySaid = {}) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version, ...said }),
+  /** `said` — что выбрано на экране: сервер повторит шаг, только если это и есть потерянное (22.12.2026); `seen` — показанный план:
+   *  его отметка говорит серверу, те же ли переходы на стенде. */
+  retry: (sessionId: string, version: number, said: VnaRetrySaid = {}, seen: VnaBenchPlan | null = null) => capture(`/sessions/${id(sessionId)}/retry`, { version, ...said }, seen),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
@@ -729,11 +801,12 @@ export const vnaBenchApi = {
   /** Администратор: резервная копия настроек утеряна — снять блокировку прибора. */
   waiveRestore: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/waive-restore`, { version }),
+  /** Что стоит на одном порту: весь список звеньев от плоскости калибровки к изделию ([] — пусто). Поставить, снять,
+   *  заменить, развернуть, подтвердить — всё это одна такая запись; ответ — новое состояние (`state.stand`). */
+  stand: (sessionId: string, version: number, port: 1 | 2, links: VnaStandLinkInput[]) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/stand`, { version, port, links }),
   /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
    *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
-  /** Переходы на кабелях порта 1 / 2 на весь сеанс (владелец 02.12.2026): следующие изделия берут их, если подходят. */
-  ports: (sessionId: string, version: number, ports: { port1?: string | null; port2?: string | null }) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/ports`, { version, port1: ports.port1 || null, port2: ports.port2 || null }),
   preview: (sessionId: string, version: number, target: VnaBenchTarget) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/preview`, { version, target }),
   /** «Показать на ВАЦ»: сохранённый экран — на S2VNA в откалиброванном сеансе, без развёртки; калибровка остаётся. */
@@ -823,11 +896,47 @@ export const REFUSAL_FALLBACK = "Команда ВАЦ не выполнена";
 export const CALIBRATION_REFUSALS = new Set(["calibration_required", "calibration_expired", "correction_lost", "profile_changed",
   "temperature_drift", "temperature_unknown", "acm_missing"]);
 
+/** Страница говорит о стороне перехода не то, что стенд (его развернули в другой вкладке): ничего не начато и не записано. */
+export const STAND_SIDE = "stand_side_differs";
+
 export function refusalText(refusal: VnaBenchRefusal | null | undefined): string {
   if (!refusal) return "";
+  // «Обновите страницу» окно делает само: стенд и план оно уже перечитало, человеку остаётся посмотреть на переход.
+  if (refusal.code === STAND_SIDE && refusal.message) return `${refusal.message.replace(/: обновите страницу\.?$/u, "")}. Проверьте, как стоит переход, и повторите`;
   if (DETAILED.has(refusal.code) && refusal.message) {
     const hint = PLAN_HINTS.find(([pattern]) => pattern.test(refusal.message))?.[1];
     return hint ? `${refusal.message.replace(/[.\s]+$/, "")}. ${hint}` : refusal.message;
   }
   return REFUSALS[refusal.code] || refusal.message || REFUSAL_FALLBACK;
+}
+
+/** Отказ записи стенда для окна: текст как прислал сервер и причины по звеньям. `stale` — стенд изменился в другом окне.
+ *  null — это не отказ сервера (нет связи): его показывает общий баннер. */
+export interface StandRefusal { text: string; problems: VnaStandProblem[]; stale: boolean }
+export function standRefusal(reason: unknown): StandRefusal | null {
+  if (!(reason instanceof ApiError)) return null;
+  const detail = reason.detail as { code?: unknown; message?: unknown; problems?: unknown } | undefined;
+  if (reason.status === 409 && detail?.code === "stale") return { text: "Стенд уже изменился — показан новый. Проверьте и повторите", problems: [], stale: true };
+  const problems = Array.isArray(detail?.problems) ? (detail.problems as VnaStandProblem[]).filter((one) => one && typeof one.text === "string") : [];
+  return { text: typeof detail?.message === "string" && detail.message ? detail.message : reason.message || REFUSAL_FALLBACK, problems, stale: false };
+}
+
+/** Замер не начат: на столе собрано не то, что стыкуется (другой оператор сменил переход, окно показывало прежний план).
+ *  "" — отказ другой: его показывает общая полоса. */
+export function standRefused(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  return (detail?.code === "no_adapter" || detail?.code === "pair_invalid" || detail?.code === "not_mating") && typeof detail.message === "string" ? detail.message : "";
+}
+/** Сторона перехода на странице — не та, что на стенде; "" — отказ другой. */
+export function sideDiffers(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  return detail?.code === STAND_SIDE ? refusalText({ code: STAND_SIDE, message: typeof detail.message === "string" && detail.message ? detail.message : "Переход на стенде развёрнут иначе, чем на странице" }) : "";
+}
+/** Замер не начат, план на экране устарел — прочитать его заново: переходы с тех пор другие (`chain_changed`) или стоят другой стороной
+ *  (`stand_side_differs`). Предложение сервера, что именно; "" — отказ другой. */
+export function chainChanged(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  if (detail?.code === STAND_SIDE) return sideDiffers(reason);
+  if (detail?.code !== "chain_changed") return "";
+  return typeof detail.message === "string" && detail.message ? detail.message : "Переходы для этого изделия изменились — проверьте стенд";
 }

@@ -466,6 +466,8 @@ export type GenState = {
     /** «Контроль КСВН» (владелец 22.10: «1 из 50, всю партию или вообще не проверять»): каждое изделие, выборочно 1 из
      *  `vswrEvery` или без проверки. Нет поля — карта собрана до настройки: операция есть, ЭТК пишет её как раньше. */
     vswrMode?: CoaxVswrMode; vswrEvery?: string;
+    /** Почему КСВН не проверяется — текст к «Не проверять» (`vswrControl.reason`); не норма, в операции не идёт. Нет поля — причина не записана. */
+    vswrReason?: string;
     /** «Норма заказчика (КД)» (владелец 23.10: «норма заказчика — на этапе ТК, я задаю»): КСВН ≤ max в полосе from…to
      *  МГц по основанию basis. Пусто — норма по комплектующим, как раньше. Уходит в build_config.coax.vswrCustomer. */
     vswrCust?: CoaxVswrCustForm;
@@ -648,18 +650,23 @@ export function withOtkFromConfig(S: GenState, config: unknown): GenState {
 }
 
 export type CoaxVswrMode = "all" | "sample" | "none";
-export type CoaxVswrControl = { mode: CoaxVswrMode; every: number | null; passport?: true };
+export type CoaxVswrControl = { mode: CoaxVswrMode; every: number | null; passport?: true; /** Почему не проверяется — только у «none». */ reason?: string };
 export const COAX_VSWR_EVERY = 50;
 
 /** «Контроль КСВН» формы для build_config.coax.vswrControl; нет режима (карта до настройки) — null. N < 2 — 1 из 50. */
-export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswrEvery" | "vswrPassport">): CoaxVswrControl | null {
+export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswrEvery" | "vswrPassport" | "vswrReason">): CoaxVswrControl | null {
   // Паспорт по ВАЦ — на каждое изделие: выборочный режим и «Не проверять» с ним невозможны.
   if (coax.vswrPassport) return { mode: "all", every: null, passport: true };
   if (!coax.vswrMode) return null;
+  if (coax.vswrMode === "none" && coax.vswrReason?.trim()) return { mode: "none", every: null, reason: coax.vswrReason };
   if (coax.vswrMode !== "sample") return { mode: coax.vswrMode, every: null };
   const every = parseInt(String(coax.vswrEvery ?? ""), 10);
   return { mode: "sample", every: every >= 2 ? every : COAX_VSWR_EVERY };
 }
+/** Другой режим контроля КСВН: «почему не проверяется» — только у «Не проверять», иной режим её снимает. Пустой строкой, а не без поля: без поля причину
+ *  вернула бы сборка карты (genBuildState.withVswrReason). */
+export const vswrModePatch_ = (coax: GenState["coax"], vswrMode: CoaxVswrMode): Pick<GenState["coax"], "vswrMode" | "vswrReason"> =>
+  ({ vswrMode, ...(vswrMode !== "none" && coax.vswrReason ? { vswrReason: "" } : {}) });
 
 /** Поля «Нормы заказчика (КД)» в форме — как их набрал технолог (запятая или точка). */
 export type CoaxVswrCustForm = { max: string; from: string; to: string; basis: string; loss?: string };
@@ -718,8 +725,9 @@ export function coaxVswrCustStricter(customer: CoaxVswrCustomer | null, componen
 export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   const coax = config && typeof config === "object" ? (config as { coax?: unknown }).coax : null;
   if (!coax || typeof coax !== "object") return S;
-  const raw = (coax as { vswrControl?: { mode?: unknown; every?: unknown; passport?: unknown } }).vswrControl;
+  const raw = (coax as { vswrControl?: { mode?: unknown; every?: unknown; passport?: unknown; reason?: unknown } }).vswrControl;
   const mode = raw && ["all", "sample", "none"].includes(String(raw.mode)) ? raw.mode as CoaxVswrMode : undefined;
+  const vswrReason = mode === "none" && typeof raw?.reason === "string" && raw.reason.trim() ? raw.reason : "";
   const every = mode === "sample" && Number(raw?.every) >= 2 ? String(raw?.every) : String(COAX_VSWR_EVERY);
   const cust = (coax as { vswrCustomer?: Partial<Record<keyof CoaxVswrCustomer, unknown>> }).vswrCustomer;
   const text = (value: unknown) => (value === null || value === undefined ? "" : String(value).replace(".", ","));
@@ -730,7 +738,7 @@ export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   // «Кабель по изготовителю» собранной карты возвращается в форму.
   const cableCard = typeof (coax as { cableCard?: unknown }).cableCard === "string" ? (coax as { cableCard: string }).cableCard : S.coax.cableCard;
   return { ...S, coax: { ...S.coax, vswrMode: mode, vswrEvery: every, ...(vswrCust ? { vswrCust } : {}), vswrPassport,
-    ...(cableCard ? { cableCard } : {}) } };
+    ...(cableCard ? { cableCard } : {}), ...(vswrReason ? { vswrReason } : {}) } };
 }
 
 export type OpSpec = {
@@ -1138,13 +1146,19 @@ export function parseNumberInput_(text: unknown): { value: number | null; error:
 }
 /** Длина кабеля/провода не больше 50 м (обход 08.12: 100 000 мм проходило как длина реза). */
 export const LENGTH_MAX_MM_ = 50000;
-/** Правило числового поля: целое, границы; `length` — длина реза (1 мм … 50 м, «1,000» — переспросить). */
-export type NumberRule = { integer?: boolean; min?: number; max?: number; length?: boolean };
+/** Правило числового поля: целое, границы; `length` — длина реза (1 мм … 50 м, «1,000» — переспросить); `range` — годится и диапазон «3–4». */
+export type NumberRule = { integer?: boolean; min?: number; max?: number; length?: boolean; range?: boolean };
+/** Диапазон от меньшего к большему записью засева («3–4»: тире без пробелов), хоть бы его набрали с дефисом или пробелами; не диапазон — "". */
+export function numberRange_(text: unknown): string {
+  const m = /^(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)$/.exec(String(text ?? "").trim());
+  return m && Number(m[1].replace(",", ".")) < Number(m[2].replace(",", ".")) ? `${m[1]}–${m[2]}` : "";
+}
 const ruNum_ = (n: number) => String(n).replace(".", ",");
 /** Что не так с числом в поле по его правилу; "" — пусто или верно. «1,000» в длине — переспрос: 1 мм или 1000 мм
  *  (английская запись тысяч стала бы резом 11 мм вместо 1010). */
 export function numberInputProblem_(text: unknown, rule: NumberRule = {}): string {
   const raw = String(text ?? "").trim();
+  if (rule.range && /[-–—]/.test(raw)) return numberRange_(raw) ? "" : `«${raw}» — ожидается число или диапазон от меньшего к большему, например ${USB_CORE_STRIP_}`;
   const { value, error } = parseNumberInput_(raw);
   if (error) return rule.integer ? `«${raw}» — не число: введите целое число` : error;
   if (value === null) return "";
@@ -1702,7 +1716,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Конец коаксиала под пайку (G4): разделка — оболочка, оплётка, диэлектрик; размеров по умолчанию нет — «—» (не задано). */
   const coaxSolder_ = (e: Endpoint, w: WireEntry) => e.method === "solder" && isCoaxWire_(w);
   const coaxJacketMm_ = (e: Endpoint, w: WireEntry) => (e.jacket || "").trim() || (w.jacket || "").trim() || "—";
-  const coaxLayers_ = (e: Endpoint): CoaxLayers_ => ({ braid: (e.shieldStrip || "").trim() || "—", core: (e.solderStrip || "").trim() || "—" });
+  const coaxLayers_ = (e: Endpoint): CoaxLayers_ => ({ braid: (e.shieldStrip || "").trim() || "—", core: solderStripText_(e).trim() || "—" });
   /** Оплётки экранов на контакты паяльного разъёма (G4, правила 3): контакты по порядку без повторов, способ и сколько
    *  оплёток приходит к разъёму (экраны кабелей, чьи жилы идут сюда). null — контакты не заданы. */
   function shieldBundle_(ep: Endpoint): { contacts: number[]; method: ShieldMethod; braids: number } | null {
@@ -1961,6 +1975,22 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (byName > 1) return byName;
     return rec && rec.cores > 1 ? rec.cores : byName;
   }
+  /** Кабель в оболочке, у которого жилы зачищает своя операция. Коаксиал — нет: оболочку, оплётку и диэлектрик снимает одна резка на роторе. */
+  const coresApart_ = (w: WireEntry) => isJacketedCable_(w) && !isCoaxWire_(w);
+  /** Паяный USB-разъём, к которому идёт такой кабель: засев даёт концу 15 / 10 мм оболочки и «3–4 мм» жил (владелец 26.10; seedUsbStrip_). */
+  const usbEnd_ = (e: Endpoint) => e.method === "solder" && !!e.connId && /^SDR_USB_/.test(e.sdrTmpl || "")
+    && activeWires_().some((w) => coresApart_(w) && routedWireIdxs_(e).includes(w.idx));
+  /** Зачистка этого конца — вправе быть диапазоном: резка берёт только оболочку (роторный станок), а жилы ВСЕХ проводов конца зачищает своя
+   *  операция. Без роторного станка, у отдельного провода и у коаксиала на том же разъёме ту же длину снимает станок резки — ему нужно одно число. */
+  const usbCores_ = (e: Endpoint) => S.rotor && usbEnd_(e)
+    && activeWires_().every((w) => coresApart_(w) || !routedWireIdxs_(e).includes(w.idx));
+  /** Зачистка паяного конца, как её показывает поле и берёт сборка: диапазон — записью засева, как бы его ни набрали; когда нужно одно число —
+   *  большее из диапазона, как в резах 07.12 («5–6» под наконечник → 6): 4 мм — в тех же «3–4 мм» владельца. */
+  const solderStripText_ = (e: Endpoint) => {
+    const range = usbEnd_(e) ? numberRange_(e.solderStrip) : "";
+    return !range ? e.solderStrip || "" : usbCores_(e) ? range : range.split("–")[1];
+  };
+  const solderStripMm_ = (e: Endpoint) => solderStripText_(e).trim() || DEFAULT_LEN_MM_;
   /** Коаксиальный кабель (G4, правила 3): запись в списке «Коаксиальные» БД.ПРОВ или марка «РК 50-…», «RG…» в составе.
    *  По этим правилам он — кабель в оболочке с экраном (оплёткой): резка с разделкой на роторе, оплётка своей операцией. */
   function isCoaxWire_(w: WireEntry) {
@@ -3725,7 +3755,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         if (isRjEndpoint_(ep) || (ep.method === "crimp" && ep.otp)) continue;
         const own = physicalPinsAt_(ep, w).filter((p) => p.end.side === side && !isShieldPos_(w, p.end.unit)).map((p) => p.end);
         if (!own.length) continue;
-        const len = ep.method === "solder" ? ep.solderStrip.trim() || DEFAULT_LEN_MM_ : epStripLen_(ep);
+        const len = ep.method === "solder" ? solderStripMm_(ep) : epStripLen_(ep);
         prep.push({ ...common, type: "stripCable", opKey: `${key}.cores.${ep.id}`, cat: "Разделка", tmplHint: "STRIP_WIRE",
           physicalEnds: own, tutCount: own.length, wireUnits: { [w.idx]: own.length },
           label: `Зачистка жил кабеля ${w.idx + 1}, конец ${endRu_(side)} — ${len} мм`,
@@ -4155,7 +4185,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           // и ОТП с другой» → «резка с обжимом А и зачисткой В»). Без ОТП конец под ручной обжим резка не трогает — его
           // зачищает пресс. Кабель в оболочке — по правилу ротора ниже.
           else if (e.method === "crimp" && e.otp && !jacketedAt_(e, w)) len = epStripLen_(e);
-          else if (e.method === "solder") len = (e.solderStrip || "").trim() || DEFAULT_LEN_MM_;
+          else if (e.method === "solder") len = solderStripMm_(e);
           else if (e.method === "crimp" && e.fold && isComplex_()) len = FOLD_STRIP_MM_;
           else if (e.method === "crimp" && isRjEndpoint_(e)) len = RJ_STRIP_MM_;
           // Без ротора кабель разделывают у разъёма («Разделка кабеля под обжим»), при резке его конец не трогают.
@@ -4318,7 +4348,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
           if (plain.length) {
             const jacket = epJacketMm_(ep, plain[0].w);
             const core = isRjEndpoint_(ep) || (ep.method === "crimp" && ep.otp) ? ""
-              : ep.method === "solder" ? (ep.solderStrip || "").trim() || DEFAULT_LEN_MM_ : epStripLen_(ep);
+              : ep.method === "solder" ? solderStripMm_(ep) : epStripLen_(ep);
             const sizes = jacketCoreText_({ a: jacket, b: "" }, { a: core, b: "" });
             out.push({ type: "stripCable", opKey: "stripCable" + side + ord, side, ord, label: `Разделка кабеля ${how} ${tags} (${sizes}) — ${count(plain)} конц.`,
               tmplHint: stripCableTmpl_(getCompById(plain[0].w.compId), plain.some((x) => x.screened)), cat: "Разделка", tutCount: count(plain),
@@ -4384,7 +4414,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         let len: string;
         if (ep.method === "solder") {
           if (!conn) return null;
-          len = (ep.solderStrip || "").trim() || DEFAULT_LEN_MM_;
+          len = solderStripMm_(ep);
         } else {
           if (!term || ep.otp || epCrimpAtCut_(ep) || isRjEndpoint_(ep) || (ep.fold && isComplex_())) return null;
           len = epStripLen_(ep);
@@ -6490,7 +6520,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         // (у концов группы они одинаковы).
         const first = eps[0];
         if (spec.type === "solderConn" && first) {
-          op.stripMm = (first.solderStrip || "").trim() || DEFAULT_LEN_MM_;
+          op.stripMm = solderStripMm_(first);
           if (!first.tutOff) {
             const tube = solderTutOf_(first), own = (first.tutLen || "").trim(), lens = tube ? cupLens_.get(tube.id) || [] : [];
             if (tube) op.cupTube = { art: tube.art || tube.name || "", name: tube.name || tube.art || "", len: own || (lens.length === 1 ? lens[0] : "") };
@@ -6630,7 +6660,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
         const name = endKey_(ep);
         if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
         else {
-          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, ep.solderStrip); add(`Припуск на пайку ${name}`, ep.solderAllow);
+          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, solderStripText_(ep), usbCores_(ep) ? { range: true } : undefined); add(`Припуск на пайку ${name}`, ep.solderAllow);
           if (!ep.tutOff) add(`Длина ТУТ ${name}`, ep.tutLen);
         }
         if (ep.shrinkOn) add(`Длина термоусадки поверх разъёма ${name}`, ep.shrinkLen);
@@ -6874,7 +6904,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
-    cableRecOf_, cableSimilarOf_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
+    cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
@@ -7061,12 +7091,10 @@ export function initState(D: GenData, base: GenState = emptyState()): GenState {
  *  (вилка USB-A 15 мм, micro-USB и розетка 10 мм), жилы под пайку 3–4 мм. Только засев пустых полей. */
 export function seedUsbStrip_(D: GenData, S: GenState): GenState {
   const g = makeGen(D, S);
-  const jacketed = g.activeWires_().filter((w) => g.isJacketedCable_(w)).map((w) => w.idx);
-  if (!jacketed.length) return S;
   let changed = false;
   const endpoints = S.endpoints.map((e) => {
     const conn = e.method === "solder" && e.connId ? g.getCompById(e.connId) : null;
-    if (!conn || !/^SDR_USB_/.test(e.sdrTmpl || "") || !g.routedWireIdxs_(e).some((i) => jacketed.includes(i))) return e;
+    if (!conn || !g.usbEnd_(e)) return e;
     const jacket = e.jacket || usbJacketMm_(conn.art, conn.title);
     if (!jacket) return e; // USB-C и разъём без признака пола — прежние размеры
     const next = { ...e, jacket, solderStrip: e.solderStrip || USB_CORE_STRIP_ };

@@ -121,27 +121,31 @@ it("печатает только документ с номером: DN без 
 
 it("перепечатка: один клик по «Печать этикеток коробов…» или «Перевыпустить PL/DN…» ничего не шлёт до подтверждения", async () => {
   render(<ShipHost value={shipment()} />);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const native = vi.spyOn(window, "confirm");
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Печать этикеток коробов…" }));
-  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^Напечатать этикетки коробов PL900К\.1-1: мест 1\?/));
+  const question = screen.getByRole("dialog", { name: "Напечатать этикетки коробов PL900К.1-1?" });
+  expect(question).toHaveTextContent("Мест: 1. Откроется окно печати.");
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
   fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
-  expect(ask).toHaveBeenCalledTimes(2);
-  expect(ask.mock.calls[1][0]).toMatch(/^Перевыпустить PL900К\.1-1 и DN900К\.1-1\?/);
+  const reissue = () => screen.getByRole("dialog", { name: "Перевыпустить PL900К.1-1 и DN900К.1-1?" });
+  fireEvent.click(within(reissue()).getByRole("button", { name: "Отмена" }));
   expect(sent()).toEqual([]);
-  ask.mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
+  fireEvent.click(within(reissue()).getByRole("button", { name: "Перевыпустить" }));
   await waitFor(() => expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/boxes"]));
+  expect(native).not.toHaveBeenCalled();
 });
 
 it("этикетки коробов после «Да» — тот же запрос этикеток, что был у кнопки «Печать этикеток»", async () => {
   const { fetchBoxLabels } = await import("./shippingPrint");
   render(<ShipHost value={shipment()} />);
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Печать этикеток коробов…" }));
+  expect(fetchBoxLabels).not.toHaveBeenCalledWith("s1");
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать" }));
   await waitFor(() => expect(fetchBoxLabels).toHaveBeenCalledWith("s1"));
 });
 
@@ -188,14 +192,15 @@ it("«Отменить заявку…» — у менеджера, с преж�
   expect(menuItems()).not.toContain("Отменить заявку…");
   unmount();
   render(<ShipHost value={assembled} rights={{ ...FULL, canManage: true }} />);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
-  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^Отменить заявку .*\? Набранное вернётся на склад\.$/));
+  const question = screen.getByRole("dialog", { name: /^Отменить заявку .*\?$/ });
+  expect(question).toHaveTextContent("Набранное вернётся на склад.");
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
   expect(writes()).toEqual([]);
-  ask.mockReturnValue(true);
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отменить заявку" }));
   await waitFor(() => expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/cancel"]));
 });
 
@@ -256,12 +261,13 @@ it("«Вернуть на склад» в строке набранной отп
   expect(screen.queryByRole("button", { name: "Вернуть на склад КБ2" })).toBeNull();
   unmount();
   render(<ShipHost value={short()} />);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
-  expect(ask).toHaveBeenCalledWith("Вернуть на склад КБ2 (5\u00a0шт)? Набранное снимется с отправки.");
+  const question = screen.getByRole("dialog", { name: "Вернуть на склад КБ2?" });
+  expect(question).toHaveTextContent("Набранное снимется с отправки: 5 шт.");
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
   expect(writes()).toEqual([]);
-  ask.mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Вернуть 5\sшт$/ }));
   await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/unpick", method: "POST", body: { version: 5, line_id: "l1" } }]));
 });
 
@@ -335,9 +341,8 @@ it("«Заказано»: Enter и уход из поля — один запр�
   fireEvent.change(input, { target: { value: "20" } });
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.blur(input);
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
-  expect(ask).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: /^Вернуть на склад/ })).toBeNull();
   expect(await screen.findByText(/Подождите: сохраняется «Заказано»/)).toBeInTheDocument();
   expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/lines/l1"]);
   finish(json({ shipment: shipment() }));
@@ -477,4 +482,18 @@ it("карточка остатка: «Исправить позицию…» �
   fireEvent.click(screen.getByRole("button", { name: "Исправить позицию КБ2, акт FRX.26.000009" }));
   expect(await screen.findByText("Акт приёмки FRX.26.000009 не найден")).toBeInTheDocument();
   expect(sent().at(-1)?.url).toBe("/api/shipping/item-corrections?grn=FRX.26.000009");  // один акт — открыт сразу он
+});
+
+it("при открытом перевыпуске вопросы из «⋯» показываются сразу и после ответа работают дальше", async () => {
+  render(<ShipHost value={shipment({ status: "Упакована", shipped_at: null })} rights={{ ...FULL, canManage: true }} />);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
+  expect(screen.getByRole("button", { name: "Перевыпустить" })).toBeInTheDocument();
+  for (const [item, title] of [["Отменить заявку…", /^Отменить заявку .*\?$/], ["Печать этикеток коробов…", /^Напечатать этикетки коробов/], ["Отменить заявку…", /^Отменить заявку .*\?$/]] as const) {
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: "Отмена" }));
+    await Promise.resolve();
+  }
+  expect(writes()).toEqual([]);
 });

@@ -6,6 +6,8 @@ import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoa
 import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
 import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, loadDays } from "./PeopleLoad";
 import { periodWords } from "./PlanLoadSheet";
+import { openPlace } from "./navigation";
+import { PageWindow } from "./PageWindow";
 import { windowText } from "./productionGraph";
 import { LoadFailure } from "./PlanLoadStates";
 
@@ -19,7 +21,8 @@ const WIDE_FROM = 1600;
 const WARNINGS_SHOWN = 3;
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const hoursOf = (seconds: number) => oneDecimal(seconds / 3600);
+/** Часы: занятый станок не показывает «0 ч» — меньше 0,05 ч названо «< 0,1». */
+const hoursOf = (seconds: number) => seconds > 0 && seconds < 180 ? "< 0,1" : oneDecimal(seconds / 3600);
 const weekdayOf = (day: string) => shortWeekday(day);
 
 export type MachineLevel = "off" | "free" | "low" | "full" | "over";
@@ -31,6 +34,9 @@ export function machineLevel(day: MachineLoadDay): MachineLevel {
   if (day.busy_seconds <= 0) return "free";
   return day.busy_seconds / day.capacity_seconds < LOAD_THRESHOLDS.full ? "low" : "full";
 }
+
+/** Процент дня: занятый станок не показывает «0 %» — меньше процента названо меньше процента. */
+const percentText = (day: MachineLoadDay) => day.percent == null ? "—" : day.percent <= 0 && day.busy_seconds > 0 ? "< 1 %" : `${day.percent} %`;
 
 /** «ОБ.027 Пресс, 22.09: занято 3,5 из 14 ч (25 %) · одновременно 2 работы из 1 ед.» */
 function dayTitle(row: MachineLoadRow, day: MachineLoadDay) {
@@ -150,7 +156,7 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
               if (!value) return <td key={day} className="mb-cell off"><span /></td>;
               const level = row.units > 0 ? machineLevel(value) : value.busy_seconds > 0 ? "unknown" : workingDay(day, workShift, holidays) ? "free" : "off";
               const picked = open?.site === group.site && open.machine === row.machine && open.day === day;
-              const text = level === "off" || level === "free" ? "" : row.units > 0 ? `${value.percent ?? "—"} %` : `${hoursOf(value.busy_seconds)} ч`;
+              const text = level === "off" || level === "free" ? "" : row.units > 0 ? percentText(value) : `${hoursOf(value.busy_seconds)} ч`;
               const title = dayTitle(row, value);
               return <td key={day} className={`mb-cell ${level}${day === today ? " today" : ""}${picked ? " picked" : ""}`}>
                 {value.busy_seconds > 0
@@ -172,21 +178,32 @@ export function MachineLoadGrid({ holidays, shift, days: given, week = 0, onWeek
   </div>;
 }
 
+/** Окно дня станка (P11): работы дня строками. Сервер присылает только запланированную работу — выполненной здесь нет. */
 function MachineDay({ row, day, onClose }: { row: MachineLoadRow; day: string; onClose: () => void }) {
   const value = row.days.find((item) => item.day === day);
   // Сутки цеха: от его полуночи до следующей (в день перевода часов — 23 или 25 часов).
   const lower = shopMidnight(day);
   const upper = shopMidnight(addDays(day, 1));
-  const items = row.items.filter((item) => (parseServerTime(item.start)?.getTime() ?? NaN) < upper && (parseServerTime(item.finish)?.getTime() ?? NaN) > lower);
-  return <div className="pl-detail" role="group" aria-label={`Что на станке: ${row.machine}, ${formatDayMonth(day)}`}>
-    <div className="pl-detail-head"><b>{row.label} · {weekdayOf(day)} {formatDayMonth(day)}</b>
-      {value && <span>{row.units > 0 ? `${hoursOf(value.busy_seconds)} из ${hoursOf(value.capacity_seconds)} ч · ${row.units} ед.` : `${hoursOf(value.busy_seconds)} ч · Количество станков не указано`}</span>}
-      <button className="mb-day-close" aria-label="Закрыть день" title="Закрыть" onClick={onClose}>×</button></div>
-    <ul>{items.map((item) => <li key={`${item.operation_id}-${item.etk_position}-${item.start}`}>
-      <b>{item.task_number} · {item.item}</b> <span>{itemText(item)}</span>
-      <small> · {windowText(item.start, item.finish)}{item.operator_names.length ? ` · ${item.operator_names.join(", ")}` : ""}</small>
-    </li>)}</ul>
-  </div>;
+  const items = row.items.filter((item) => (parseServerTime(item.start)?.getTime() ?? NaN) < upper && (parseServerTime(item.finish)?.getTime() ?? NaN) > lower)
+    .sort((a, b) => a.start.localeCompare(b.start));
+  return <PageWindow size="table" label={`Что на станке: ${row.machine}, ${formatDayMonth(day)}`} dismissable close={onClose}>
+    <section className="panel wl-window">
+      <div className="wl-window-head">
+        <h2>{row.label} · {weekdayOf(day)} {formatDayMonth(day)}</h2>
+        {value && <span className={value.over ? "danger-text" : "muted"}>{row.units > 0 ? `${hoursOf(value.busy_seconds)} из ${hoursOf(value.capacity_seconds)} ч · ${row.units} ед.${value.peak > row.units ? ` · одновременно ${value.peak} работ` : ""}` : `${hoursOf(value.busy_seconds)} ч · Количество станков не указано`}</span>}
+        <button type="button" className="td-x" aria-label="Закрыть день" title="Закрыть (Esc)" onClick={onClose}>×</button>
+      </div>
+      <div className="wl-window-scroll"><table className="grid pl-day">
+        <thead><tr><th>Задание</th><th>Проект</th><th>КБ</th><th>Работа</th><th className="num">Время</th><th>Исполнители</th></tr></thead>
+        <tbody>{items.map((item) => <tr key={`${item.operation_id}-${item.etk_position}-${item.start}`}>
+          <td>{item.task_number}</td><td><b>{item.project}</b></td><td>{item.item.startsWith(item.project) ? item.item.slice(item.project.length) || item.item : item.item}</td>
+          <td className="pl-day-op">{itemText(item)}</td><td className="num">{windowText(item.start, item.finish)}</td>
+          <td>{item.operator_names.join(", ") || "—"}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <div className="wl-window-acts"><button type="button" className="primary" onClick={() => openPlace("production", items[0] ? { project: items[0].project } : {})}>Открыть «Ресурсное планирование»</button></div>
+    </section>
+  </PageWindow>;
 }
 
 function MachineLegend() {

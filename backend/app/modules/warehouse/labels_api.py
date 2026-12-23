@@ -630,6 +630,12 @@ def agent_print_state(
 
 
 @router.get("/labels/agent/status")
-def agent_queue_status(_principal: Annotated[Principal, Depends(warehouse_view_principal)], uow_factory: UowFactory) -> dict:
-    """`{last_seen, host, printer, queue, last_error, last_job: {status, finished_at, error} | null}`."""
-    return agent_status(uow_factory())
+def agent_queue_status(_principal: Annotated[Principal, Depends(warehouse_view_principal)], uow_factory: UowFactory,
+                       now: Annotated[datetime, Depends(shop_now)]) -> dict:
+    """`{last_seen, host, printer, queue, last_error, last_job: {status, finished_at, error} | null}` and, when the key of
+    that PC is refused, `key_problem` — why (`pc_key_problem`)."""
+    from app.workflows.scan_agent_install import pc_key_problem
+
+    status = agent_status(uow_factory())
+    problem = pc_key_problem(uow_factory, status["host"], now)
+    return {**status, "key_problem": problem} if problem else status

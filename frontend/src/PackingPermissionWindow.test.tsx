@@ -39,7 +39,7 @@ it("«Разрешить ещё»: «1,5» читается как 1,5, а не 
   }
   fireEvent.change(input, { target: { value: "1,5" } });
   expect(screen.getByText("Общий лимит: 11.5")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }));
   await waitFor(() => expect(bodies).toHaveLength(1));
   expect(JSON.stringify(bodies[0])).toContain("11.5");
 });
@@ -56,7 +56,7 @@ it("КБ в штуках: «1,5» — отказ под полем, «Сохра
   const input = await screen.findByLabelText("Разрешить ещё КБ1");
   fireEvent.change(input, { target: { value: "1,5" } });
   expect(screen.getByText("штуки — только целым числом")).toBeTruthy();
-  expect((screen.getByRole("button", { name: /Сохранить разрешения/ }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+  expect((screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }));
   expect(writes).toHaveLength(0);
 });

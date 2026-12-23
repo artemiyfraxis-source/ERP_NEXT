@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Sequence
 from uuid import UUID
@@ -30,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
 
+from app.shared.clock import shop_midnight
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
 from app.shared.persistence import (
@@ -442,7 +443,7 @@ class SqlAlchemyProcurementRepository:
             # «Готово», принятые не раньше `accepted_since` (ФАКТ. ДАТА; без неё — день создания строки).
             # «Готово · без ГРН» (closed «Есть на складе, без ГРН», no lot bound yet) stays at any age: the buyer
             # still has «Привязать ГРН» to do on it.
-            since = datetime.combine(accepted_since, datetime.min.time()).replace(tzinfo=timezone.utc)
+            since = shop_midnight(accepted_since)
             lotless = select(ProcurementStockCoverRow.line_id).where(
                 ProcurementStockCoverRow.lot_id.is_(None), ProcurementStockCoverRow.quantity > 0,
             )

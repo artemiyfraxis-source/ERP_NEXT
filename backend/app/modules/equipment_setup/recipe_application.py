@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+from app.shared.clock import elapsed, shop_ahead
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
 
@@ -87,13 +88,13 @@ def record_trial(command, uow, *, principal, now: datetime) -> SetupTrialMeasure
             raise SetupValidationError("Пробное измерение записывают во время наладки")
         if task.version != command.expected_version:
             raise ConcurrentSetupUpdate("Задание наладки уже изменилось — обновите данные")
-        if now < task.updated_at:
+        if elapsed(task.updated_at, now) < timedelta(0):
             raise SetupValidationError("Измерение не может быть раньше изменения задания")
         # «The last trial» of a parameter must be well defined: the moments of one task's trials are strictly increasing, so a
         # second trial in the same instant still comes later (ordering by a random id would pick either).
         newest = uow.recipes.trials(task.id, limit=1, offset=0)
-        if newest and newest[0].measured_at >= trial.measured_at:
-            trial = replace(trial, measured_at=newest[0].measured_at + timedelta(microseconds=1))
+        if newest and elapsed(newest[0].measured_at, trial.measured_at) <= timedelta(0):
+            trial = replace(trial, measured_at=shop_ahead(newest[0].measured_at, timedelta(microseconds=1)))
         uow.tasks.save(replace(task, version=task.version + 1, updated_at=now), expected_version=task.version)
         uow.recipes.add_measurement(trial)
         uow.audit.add(AuditEvent(uuid4(), task.id, "equipment_setup.trial_recorded", person.actor, now,

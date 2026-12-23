@@ -5,7 +5,8 @@ know what is physically on the ports. The session snapshot keeps `snapshot["stan
 
     {"mode": "two_port" | "one_port", "ports": {"1": [link, …], "2": [link, …]}, "updated_at": iso,
      "carried_from": the session id the links were carried over from, or None}
-    link = {"instrument_id", "reversed", "set_at" (iso), "source" (`vna_stand.SOURCES`), "confirmed"}
+    link = {"instrument_id", "reversed" (null — its side was not said), "set_at" (iso), "source" (`vna_stand.SOURCES`),
+            "confirmed"}
 
 It is written only through the version-checked `VnaSessionRepository.set_stand`; a new session of the same VNA starts
 with the links of the latest earlier one, marked «из прошлого раза» (source `carried-over`, not confirmed) until the
@@ -37,6 +38,7 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
+from app.modules.production.kit_characterization_run import cable_side
 from app.modules.production.mating_infrastructure import InstrumentMatingRow, MatingRepository
 from app.modules.production.matings import RESOURCE_WAY
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
@@ -132,7 +134,8 @@ def _link(raw) -> Link:
     source = raw.get("source", "picked")
     if source not in SOURCES:
         raise StandReadError(f"неизвестный источник звена стенда: {source}")
-    return Link(instrument_id=instrument_id, reversed=bool(raw.get("reversed", False)), set_at=_moment(raw.get("set_at")),
+    side = raw.get("reversed")   # absent in the old `ports`: nobody was asked
+    return Link(instrument_id=instrument_id, reversed=None if side is None else bool(side), set_at=_moment(raw.get("set_at")),
                 source=source, confirmed=bool(raw.get("confirmed", False)))
 
 
@@ -370,32 +373,56 @@ def _file_reason(adapter: Adapter) -> str:
     return f"файл снятия не годится: {adapter.file_problem}" if adapter.file_problem else ""
 
 
-def _symmetric(adapter: Adapter) -> bool:
-    """Both ends the very same face (series, body, centre — «3,5 мм розетка – 3,5 мм розетка»): mating cannot tell its
-    orientation, only the declaration can. «3,5 мм розетка – SMA розетка» is NOT symmetric (review #1548 r4: the mating
-    key equates them, the precision end must not land on the item by a declared flag)."""
-    return len(adapter.faces) == 2 and adapter.faces[0] == adapter.faces[1]
+# ---- which side of an adapter faces the port, when it can stand either way (22.12.2026) ----------------------------------
+# Both its ends take the same mate (розетка – розетка, вилка – вилка; 3,5 мм and SMA too), so mating cannot tell how it
+# stands, and its file — side 1 toward port 1 — is not the same from both sides: corrected from the wrong one, the item is
+# off by the difference of the adapter's two reflections. Only the operator knows, and he may not have said it: None.
+
+def turnable(rf: RfDetails | None) -> bool:
+    """The adapter can stand in its place either way. Any other one has a single way to stand, whatever its flag says."""
+    ends = [(mating_key(p.series), p.body) for p in rf.interfaces] if rf is not None else []
+    return len(ends) == 2 and ends[0] == ends[1]
+
+
+def declared_turns(snapshot: dict, details: dict) -> dict[tuple[int, str], bool]:
+    """{(port, card id): its `reversed`} of the turnable links whose side was said on the stand — what every engine corrects
+    by. Absent: not declared, its side not said, or its port still waits for a confirmation of «из прошлого раза» — there the
+    engine keeps its own default (the own assembly: as measured; the КБ planner: side 1 of a like-ended one toward the port, on
+    both ports). `details` — {card id: RF data}."""
+    return {(port, one.instrument_id): one.reversed for port, links in selectable_links(snapshot).items() for one in links
+            if one.reversed is not None and turnable(details.get(UUID(one.instrument_id)))}
+
+
+def side_view(rf: RfDetails | None, port: int, reversed_: bool | None) -> dict:
+    """What the window says of an adapter on a port: `turnable` — it can stand either way, so only a person can say how;
+    `side_to_port` — its side (1 — the marked one, toward port 1 when it was measured) that faces the VNA port, None — not
+    said."""
+    return dict(turnable=turnable(rf), side_to_port=cable_side(port, reversed_) if reversed_ is not None else None)
 
 
 def declared_orientation(uow, snapshot: dict) -> dict[str, bool]:
-    """{instrument_id: reversed} of the declared links that only the declaration can orient (`_symmetric`): which of its two like
-    ends is toward the port — and so which one the ledger counts (10.7). The plan of a КБ or an own assembly cannot know it."""
-    declared = {one.instrument_id: one.reversed for links in selectable_links(snapshot).values() for one in links}
-    registry = RfRepository(uow.session)
-    faces = {i: [face_of(p) for p in registry.get(UUID(i)).interfaces] for i in declared}
-    return {i: turned for i, turned in declared.items() if len(faces[i]) == 2 and faces[i][0] == faces[i][1]}
+    """{instrument_id: reversed} of `declared_turns` for the ledger (10.7): which of its two like ends is toward the port, and so
+    which one is counted. The chain of an item says the same since it is corrected by the declared side."""
+    if not any(selectable_links(snapshot).values()):
+        return {}
+    return {card_id: turned for (_port, card_id), turned in declared_turns(snapshot, RfRepository(uow.session).list()).items()}
+
+
+def _either_way(adapter: Adapter | None) -> bool:
+    """`turnable` for a record of the stand."""
+    ends = [(mating_key(face.series), face.body) for face in adapter.faces] if adapter is not None else []
+    return len(ends) == 2 and ends[0] == ends[1]
 
 
 def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, today: date,
                other: dict[str, int]) -> PortResult:
-    """`vna_stand.combine_port`, keeping the DECLARED orientation of a symmetric link (parity rerun 22.12.2026: the КБ
+    """`vna_stand.combine_port`, keeping the side SAID of a link that can stand either way (parity rerun 22.12.2026: the КБ
     planner stored ВО.004 on port 2 as `reversed=True` — its side 1 toward the port — while mating alone returns False
-    for a розетка – розетка). An asymmetric link is oriented by mating as before."""
+    for a розетка – розетка). Not said, or a link with one way to stand — oriented by mating as before."""
     result = combine_port(side, list(adapters.values()), top_hz, today, other)
-    declared = {one.instrument_id: one.reversed for one in side.declared}
-    links = tuple(replace(one, reversed=declared[one.instrument_id])
-                  if one.state != "proposed" and one.instrument_id in declared
-                  and one.instrument_id in adapters and _symmetric(adapters[one.instrument_id]) else one
+    said = {one.instrument_id: one.reversed for one in side.declared
+            if one.reversed is not None and _either_way(adapters.get(one.instrument_id))}
+    links = tuple(replace(one, reversed=said[one.instrument_id]) if one.state != "proposed" and one.instrument_id in said else one
                   for one in result.links)
     return replace(result, links=links)
 
@@ -625,7 +652,8 @@ def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
 
 def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | None, now: datetime) -> dict:
     """The new `snapshot["stand"]`: `links` (each {instrument_id, reversed, source}) on `port`, confirmed now — a link
-    standing where it stood keeps its «стоит с»; `mode` when given. ValueError with every reason refused (unknown card,
+    standing where it stood keeps its «стоит с» and the side said of it before, one turned there was taken off and put on
+    again; `reversed` None — the side is not said. `mode` when given. ValueError with every reason refused (unknown card,
     not an adapter, a permanent port adapter, SMA розетка – розетка, «Не используется», over MAX_LINKS, twice, both
     ports) for the declared port only — a stale link on the other port does not block it."""
     if port is None and mode is None:
@@ -639,11 +667,15 @@ def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | No
     ports = dict(current["ports"])
     if port is not None:
         before = {(k, one.instrument_id): one for k, one in enumerate(ports.get(port, ()))}
-        new = []
+        new, registry = [], RfRepository(uow.session)
         for index, raw in enumerate(links):
-            key = str(raw["instrument_id"])
+            key, side = str(raw["instrument_id"]), raw.get("reversed")
             old = before.get((index, key))
-            new.append(Link(instrument_id=key, reversed=bool(raw.get("reversed", False)),
+            if old is not None and side is None:
+                side = old.reversed
+            if old is not None and None not in (old.reversed, side) and old.reversed != side and turnable(registry.get(UUID(key))):
+                old = None   # a side said for the first time is no turn
+            new.append(Link(instrument_id=key, reversed=side,
                             set_at=old.set_at if old is not None and old.set_at else now,
                             source=raw.get("source") or "picked", confirmed=True))
         ports[port] = tuple(new)
@@ -773,11 +805,14 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
         views = []
         for order, link in enumerate(stand["ports"][port]):
             adapter, card = adapters.get(link.instrument_id), cards.get(link.instrument_id)
-            faces = [_face(p) for p in registry.get(card.id).interfaces] if card is not None else []
+            rf = registry.get(card.id) if card is not None else None
+            faces = [_face(p) for p in rf.interfaces] if rf is not None else []
             views.append(dict(order=order, instrument_id=link.instrument_id,
                               number=card.inventory_number if card else "", name=card.name if card else "",
                               **_ident(card), text=" – ".join(_face_text(f) for f in faces if f[0]),
-                              reversed=link.reversed, source=link.source, set_at=_when(link.set_at),
+                              reversed=link.reversed,   # an adapter that can stand one way only: its connectors tell, not the word
+                              **side_view(rf, port, link.reversed if turnable(rf) else None),
+                              source=link.source, set_at=_when(link.set_at),
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
                               status=(asdict(link_status(adapter, top, today))
                                       if adapter is not None and problem is None else None),
@@ -798,6 +833,6 @@ PORTS_REFUSED = "Стенд этого сеанса задан окном сте
 
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
-           "card_lines", "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
+           "card_lines", "declare", "declared_turns", "face_of", "side_view", "turnable", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
            "PORTS_REFUSED", "StandRefused", "judge_port", "plane_for", "read_stand_stored", "port_lines", "refusal_problems", "selectable_links", "stand_json", "stand_state", "stored_links",
            "unconfirmed"]

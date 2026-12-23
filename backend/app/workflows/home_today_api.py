@@ -362,8 +362,8 @@ def _shipping(principal: Principal, session: Session, today: date) -> list[dict]
                           hint=_first(_project_of(item) for item in ready), today=today,
                           extra=f"на сегодня {due}" if due else "",
                           items=[parcel(item, _join(item.number, item.customer)) for item in ready],
-                          params=_place("q", (_project_of(item) for item in ready),
-                                        {"shipment": str(ready[0].id)} if ready else None)))
+                          params={"view": "board", **_place("q", (_project_of(item) for item in ready),
+                                                            {"shipment": str(ready[0].id)} if ready else None)}))
     if _may(principal, "shipping"):
         waiting = [item for item in shipments if manager_gaps(item)]
         gaps = _first(gap for item in waiting for gap in manager_gaps(item))

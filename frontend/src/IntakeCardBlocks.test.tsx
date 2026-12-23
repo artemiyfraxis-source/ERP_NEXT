@@ -80,7 +80,7 @@ it("«Принято»: «Разрешить…» в строке КБ; обща
   const waiting = (index: string) => kb(index, { accepted: "10", pack_permission_remaining: "0" });
   const one = show(card({ column: "accepted", group: "accepted", kbs: [waiting("КБ1")], started: [], action: { id: "permit", label: "Разрешить упаковку…" } }));
   fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку КБ1" }));
-  expect(one.onAction).toHaveBeenCalled();
+  expect(one.onAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: "permit", items: ["КБ1"] }));
   expect(screen.queryByRole("button", { name: /Разрешить упаковку · / })).toBeNull();
   cleanup();
   show(card({ column: "accepted", group: "accepted", kbs: [waiting("КБ1"), waiting("КБ2")], started: [], action: { id: "permit", label: "Разрешить упаковку…" } }));
@@ -100,4 +100,32 @@ it("самовывоз: вместо адреса в блоке написано
   show(card({ column: "accepted", group: "accepted", kbs: [kb("КБ1")], started: [] }), { groups: [{ delivery: delivery({ terms: "САМОВЫВОЗ", carrier: "Самовывоз" }), items: ["КБ1"] }] });
   expect(within(screen.getByRole("region", { name: "Получатель" })).getByText("самовывоз")).toBeInTheDocument();
   expect(screen.queryByText("Тула, Ленина 1")).toBeNull();
+});
+
+it("«Остаток» — число; ранняя приёмка названа «Принять досрочно…», как в «⋯» карточки; сверх заказа объяснено", () => {
+  const early = kb("КБ1", { delivered: "0", stage: "В работе", launched: "40" });
+  const done = kb("КБ2", { delivered: "0", stage: "ОТК пройден" });
+  const handed = kb("КБ3", { delivered: "7", stage: "В работе" });
+  show(card({ column: "production", group: "work", kbs: [early, done, handed], started: [early, done, handed] }));
+  const row = (index: string) => screen.getByRole("cell", { name: index }).closest("tr")!;
+  expect(row("КБ1").querySelector('[data-label="Остаток"]')).toHaveTextContent(/^10Принять досрочно…$/);
+  expect(within(row("КБ1")).getByRole("button", { name: "Принять досрочно КБ1" })).toBeInTheDocument();
+  expect(row("КБ1").querySelector('[data-label="Запущено"]')).toHaveTextContent("40 · сверх заказа 30");
+  // Цех закончил или уже сдал — это не «досрочно».
+  expect(within(row("КБ2")).getByRole("button", { name: "Принять КБ2" })).toHaveTextContent(/^Принять…$/);
+  expect(row("КБ3").querySelector('[data-label="Остаток"]')).toHaveTextContent(/^10Принять 7\sшт…$/);
+  expect(row("КБ2").querySelector('[data-label="Запущено"]')!.textContent).toBe("10");
+});
+
+it("«Срок»: свой срок отправки — как есть; не задан — срок проекта с пометкой «(проект)»; нет обоих — «—»", () => {
+  const value = card({ column: "accepted", group: "accepted", kbs: [kb("КБ1", { accepted: "10" })], started: [], deadline: "2027-01-16" });
+  const term = () => screen.getByRole("region", { name: "Срок и комментарии" }).querySelector('[data-label="Срок"]')!;
+  show(value);
+  expect(term()).toHaveTextContent(/^20\.12\.2026$/);
+  cleanup();
+  show(value, { projectCard: { project: "663К.1", version: 1, plan_date: null, note: "", ...delivery() } });
+  expect(term()).toHaveTextContent(/^16\.01 \(проект\)$/);
+  cleanup();
+  show(card({ column: "accepted", group: "accepted", kbs: [kb("КБ1", { accepted: "10" })], started: [], deadline: null }), { projectCard: null });
+  expect(term()).toHaveTextContent(/^—$/);
 });
