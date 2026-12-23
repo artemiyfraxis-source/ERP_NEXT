@@ -1,24 +1,28 @@
-import { act, fireEvent, render } from "@testing-library/react";
+import { createEvent, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SCAN_MAX_GAP_MS, SCAN_MIN_LENGTH, scanText, useVnaScan } from "./vnaScan";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SCAN_MAX_GAP_MS, SCAN_MIN_LENGTH, SCAN_PAUSE_MS } from "./scanKeys";
+import { scanText, useVnaScan } from "./vnaScan";
 
 function Probe({ onScan, windowRef }: { onScan: (text: string, raw: string) => void; windowRef?: React.RefObject<HTMLElement | null> }) {
   useVnaScan({ onScan, windowRef });
   return <div><input aria-label="поле" /><textarea aria-label="заметка" /><div ref={windowRef as React.RefObject<HTMLDivElement>} data-testid="bench" /></div>;
 }
 
-/** Набор текста: каждая клавиша через `gap` мс; возвращает событие последней клавиши. */
-function type(text: string, gap = 10, target: Element | Window = window) {
-  for (const key of [...text]) {
-    fireEvent.keyDown(target, { key });
-    act(() => { vi.advanceTimersByTime(gap); });
-  }
+/** Клавиша через `gap` мс после прежней: время — её собственное, как у браузера. */
+let clock = 10_000;
+function press(key: string, gap: number, target: Element | Window = window) {
+  clock += gap;
+  const event = createEvent.keyDown(target, { key });
+  Object.defineProperty(event, "timeStamp", { value: clock });
+  return fireEvent(target, event);
 }
-const enter = (target: Element | Window = window) => fireEvent.keyDown(target, { key: "Enter" });
+function type(text: string, gap = 10, target: Element | Window = window) {
+  for (const key of [...text]) press(key, gap, target);
+}
+const enter = (target: Element | Window = window, gap = 10) => press("Enter", gap, target);
 
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+afterEach(() => { clock += 5000; document.body.innerHTML = ""; });
 
 describe("useVnaScan", () => {
   it("принимает быструю очередь клавиш с Enter как скан и отдаёт обрезанный текст", () => {
@@ -37,13 +41,18 @@ describe("useVnaScan", () => {
     expect(onScan).not.toHaveBeenCalled();
   });
 
-  it("медленный Enter после быстрого набора — не скан", () => {
+  it("Enter радиосканера отстаёт от кода — скан тот же; позже секунды он уже не его", () => {
     const onScan = vi.fn();
     render(<Probe onScan={onScan} />);
     type("FRX.831");
-    act(() => { vi.advanceTimersByTime(SCAN_MAX_GAP_MS + 10); });
-    enter();
+    enter(window, SCAN_PAUSE_MS + 10);
     expect(onScan).not.toHaveBeenCalled();
+    type("FRX.832");
+    enter(window, 400);
+    enter(window, 400);   // и человек, нажавший Enter следом, второй раз его не открывает
+    type("FRX.833");
+    press("Tab", 10);     // сканер, который кончает код клавишей Tab
+    expect(onScan.mock.calls.map((call) => call[0])).toEqual(["FRX.832", "FRX.833"]);
   });
 
   it("одинокий Enter и короткая очередь — не скан", () => {
@@ -69,10 +78,9 @@ describe("useVnaScan", () => {
 
   it("не отменяет клавиши: ни обычные, ни скан", () => {
     render(<Probe onScan={vi.fn()} />);
-    const plain = fireEvent.keyDown(window, { key: "a", cancelable: true });
+    const plain = press("a", 10);
     type("FRX.831K");
-    const last = fireEvent.keyDown(window, { key: "Enter", cancelable: true });
-    expect(plain && last).toBe(true);
+    expect(plain && enter()).toBe(true);
   });
 
   it("этикетка, набранная сканером при русской раскладке, узнаётся", () => {
@@ -94,7 +102,7 @@ describe("useVnaScan", () => {
     render(<Probe onScan={onScan} />);
     type("FRX.831K.KB2.3");
     enter();
-    type("СИ.042".replace("СИ", "CI"), 5);
+    type("CI.042", 5);
     enter();
     expect(onScan.mock.calls.map((call) => call[0])).toEqual(["FRX.831K.KB2.3", "CI.042"]);
   });
@@ -102,11 +110,7 @@ describe("useVnaScan", () => {
   it("Shift перед заглавной буквой не рвёт скан", () => {
     const onScan = vi.fn();
     render(<Probe onScan={onScan} />);
-    for (const key of [..."FRX.1"]) {
-      fireEvent.keyDown(window, { key: "Shift" });
-      fireEvent.keyDown(window, { key });
-      act(() => { vi.advanceTimersByTime(8); });
-    }
+    for (const key of [..."FRX.1"]) { press("Shift", 8); press(key, 8); }
     enter();
     expect(onScan).toHaveBeenCalledWith("FRX.1", "FRX.1");
   });
