@@ -41,6 +41,15 @@ const inReworkBox = (item: SerialRow) => item.state === "waiting" && item.in_qc 
 const shippedWithoutQc = (kb: QcProjectKb, item: SerialRow) => Boolean(kb.counts.without_qc) && !item.review_version
   && (item.state === "idle" || (item.state === "waiting" && !inReworkBox(item)));
 
+/** Ближайшее ждущее после решения в отгруженной КБ — по позиции дальше, иначе с начала, без «без ОТК» и без штук в коробке:
+ *  карточка изделия об отгрузке не знает и повела бы к отгруженному. */
+function nextToCheck(kb: QcProjectKb, rows: SerialRow[], current: SerialRow) {
+  const left = rows.filter((item) => item.serial_id !== current.serial_id && WAITING.has(item.state) && !inReworkBox(item) && !shippedWithoutQc(kb, item))
+    .sort((a, b) => a.position - b.position);
+  const found = left.find((item) => item.position > current.position) ?? left[0];
+  return found ? { serial_id: found.serial_id, short: found.short } : null;
+}
+
 /** Номер в списке КБ: без общего «FRX.<проект>» («КБ1.5»), полный заводской номер — в подсказке и в шапке изделия. */
 const listNumber = (item: SerialRow, kbName: string) => {
   const short = (item.short || "").replace(/^\./, "");
@@ -327,9 +336,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const pickedItem = picked?.kind === "serial" ? card?.items.find((item) => item.serial_id === picked.id) : undefined;
   const pickedNote = pickedItem ? pickedItem.reason || pickedItem.defect_description : "";
   const pickedBlind = Boolean(kb && pickedItem && shippedWithoutQc(kb, pickedItem));
-  const decision = pickedItem && (pickedBlind || pickedItem.inspector || pickedItem.decided_at || pickedNote)
+  // Только у отгруженной КБ: у остальных следующее называет сервер.
+  const nextWaiting = kb?.counts.without_qc && card && pickedItem ? nextToCheck(kb, card.items, pickedItem) : undefined;
+  const decision = pickedItem && (pickedItem.inspector || pickedItem.decided_at || pickedNote)
     ? <div className="qcwp-decision" aria-label="Решение по изделию">
-      {pickedBlind && <span className="muted">{WITHOUT_QC} — проверки от ОТК не ждут</span>}
       {pickedItem.inspector && <span>Проверил <b>{pickedItem.inspector}</b></span>}
       {pickedItem.decided_at && <span className="tabular">{formatMoment(pickedItem.decided_at)}</span>}
       {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>Замечание: {pickedNote}</span>}
@@ -343,6 +353,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
       lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
       // Вернулись из окна действия (замеры, «Принять партию», карточка задания) — изделие справа перечитывается тоже.
       refreshKey={refresh}
+      shippedWithoutQc={pickedBlind}
+      nextWaiting={nextWaiting}
       onDecided={setLocalNotice}
       sampleOf={card?.items.find((item) => item.serial_id === picked.id)?.sample_of ?? ""} />;
   } else if (pickedBox) {

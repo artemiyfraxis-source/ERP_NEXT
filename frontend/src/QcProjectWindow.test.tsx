@@ -1,13 +1,14 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QcProjectWindow } from "./QcProjectWindow";
 
 // Правая часть — своя карточка изделия (QcItemPanel, свои тесты): здесь заглушка, видно, какое изделие открыто и что окно
 // передаёт ему (рабочее место, запомненный прибор, переход к следующему).
 vi.mock("./QcItemWindow", () => ({
-  QcItemPanel: (props: { serialId: string; workplace?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void;
+  QcItemPanel: (props: { serialId: string; shippedWithoutQc?: boolean; nextWaiting?: { serial_id: string } | null; workplace?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void;
     onToolPicked?: (kind: string, id: string) => void; onDecided?: (text: string) => void }) =>
-    <div data-testid="pane" data-workplace={String(Boolean(props.workplace))} data-tools={JSON.stringify(props.tools ?? {})}>изделие {props.serialId}
+    <div data-testid="pane" data-shipped={String(Boolean(props.shippedWithoutQc))} data-next={props.nextWaiting === undefined ? "server" : props.nextWaiting?.serial_id ?? "none"}
+      data-workplace={String(Boolean(props.workplace))} data-tools={JSON.stringify(props.tools ?? {})}>изделие {props.serialId}
       <button type="button" onClick={() => props.onNavigate?.("s4")}>дальше</button>
       <button type="button" onClick={() => props.onToolPicked?.("dimensions", "si-1")}>прибор</button>
       <button type="button" onClick={() => { props.onDecided?.("КБ4.3 — брак записан"); props.onNavigate?.("s4"); }}>брак</button></div>,
@@ -557,8 +558,34 @@ it("shows the pieces of a shipped КБ that ОТК never decided on as «без 
   expect([state(1), state(2), state(3), state(4)]).toEqual(["без ОТК", "годен", "без ОТК", "годен"]);
   // Сразу открыто принятое, а не «ждущее»: по отгруженному ОТК ничего не должен.
   await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2"));
+  // Карточке изделия сказано, что выбранное отгружено без решения; сама она об этом не знает.
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "false");
   fireEvent.click(rowOf(1));
-  expect(screen.getByLabelText("Решение по изделию")).toHaveTextContent("Отгружено без решения ОТК — проверки от ОТК не ждут");
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "true");
+});
+
+it("names the next piece to check itself in a shipped КБ, skipping the shipped ones", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "open"), row(2, "accepted"), row(3, "waiting", { review_version: 0 }), row(4, "open"),
+    row(5, "waiting", { review_version: 0 })]));
+  show({ project: shippedProject(kb({ counts: counts({ items: 5, accepted: 1, waiting: 2, without_qc: 2 }) })) });
+  await table();
+  const pane = () => screen.getByTestId("pane");
+  await waitFor(() => expect(pane()).toHaveTextContent("изделие s1"));
+  expect(pane()).toHaveAttribute("data-next", "s4");   // не s3: оно отгружено без решения
+  fireEvent.click(rowOf(4));
+  expect(pane()).toHaveAttribute("data-next", "s1");   // дальше только отгруженное — с начала
+});
+
+it("has nowhere to go when everything else in the КБ is shipped, and leaves the server's answer for an unshipped КБ", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "waiting", { review_version: 0 }), row(2, "accepted")]));
+  show({ project: shippedProject(kb({ counts: counts({ items: 2, accepted: 1, without_qc: 1 }) })) });
+  await table();
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveAttribute("data-next", "none"));
+  cleanup();
+  show();
+  await table();
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveAttribute("data-next", "server"));
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "false");
 });
 
 it("says why a shipped batch КБ with no inspections has no boxes", async () => {
