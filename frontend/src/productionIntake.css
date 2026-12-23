@@ -56,6 +56,15 @@
 }
 .intake-window .intake-name { max-width: 240px; }
 .intake-window .intake-place { width: 150px; }
+/* Решения ОТК по КБ: переносятся между счётчиками, чтобы таблица окна помещалась на 1366. */
+.intake-otk { white-space: normal; font-variant-numeric: tabular-nums; }
+/* Ноутбук и планшет: ячейки плотнее, чтобы колонке «ОТК» хватало места, а кнопка строки и место хранения оставались в окне. */
+@media (min-width: 641px) and (max-width: 1500px) {
+  .board-window .board-table :is(th, td) { padding-left: 5px; padding-right: 5px; }
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  .intake-window .intake-accept-table :is(th, td) { padding-left: 7px; padding-right: 7px; }
+}
 /* «Откатить приёмку»: сводка акта — пары «подпись — значение» в три колонки, причина на всю ширину. */
 .intake-act-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; margin: 4px 0 12px; }
 .intake-act-facts > div { min-width: 0; }
@@ -85,7 +94,7 @@
 .intake-contact { margin-top: 4px; font-size: 12px; }
 .intake-page td[data-label="Телефон"], .intake-page td[data-label="Дата приёмки"], .intake-page td[data-label="Дата отгрузки"] { font-variant-numeric: tabular-nums; }
 .intake-ships { display: grid; gap: 10px; margin-top: 14px; }
-.intake-ships h3, .intake-window h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
+.intake-ships h3, .intake-window h3:where(:not(.pw-step)) { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
 .intake-ship { display: grid; gap: 10px; }
 .intake-track-row { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
 .intake-track-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
@@ -200,14 +209,15 @@
 .board-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
 .board-card:hover { border-color: var(--primary); }
 .board-card.is-closed { padding-block: 4px; }
-.board-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.board-card-title { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px;
-  text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+/* Закрытая — одна строка, пока помещается: в узкой колонке PL уходит под проект и заказчика, а не сжимает их в столбик. */
+.board-card.is-closed .board-card-title { flex-basis: 9em; }
+.board-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; }
+.board-card-title { flex: 1 1 auto; min-width: min-content; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px;
+  text-align: left; overflow-wrap: break-word; cursor: pointer; }
 .board-card-title strong { font-variant-numeric: tabular-nums; }
 .board-card-customer { font-weight: 400; color: var(--muted-foreground); }
-/* Заказчик — своей строкой под проектом и PL: длинное название переносится на вторую строку, дальше «…» (целиком — в подсказке). */
-.board-card-org { display: -webkit-box; margin-top: -4px; overflow: hidden; color: var(--muted-foreground); line-height: 1.3; overflow-wrap: anywhere;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+/* Заказчик — своей строкой под проектом и PL, целиком. */
+.board-card-org { margin-top: -4px; color: var(--muted-foreground); line-height: 1.3; overflow-wrap: anywhere; }
 .board-card-closed { flex: none; font-weight: 600; }
 .board-card-brief { flex: none; font-size: 12px; white-space: nowrap; }
 .board-group-head b { font-weight: 700; }
@@ -253,9 +263,10 @@
 .kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
 .kb-list td { padding: 0; white-space: nowrap; }
 .kb-list td.kb { min-width: 36px; font-weight: 600; }
-.kb-list td.nm { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
-.kb-list td.nm::before { content: "· "; color: var(--muted-foreground); }
-.board-card-kb .kb-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+/* Имя КБ — своей строкой на всю ширину карточки и целиком; номер, количество, ГРН и состояние — под ним. */
+.kb-list td.nm { order: -1; flex: 1 0 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--foreground); }
+.kb-list td.grn, .kb-list td.note { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.board-card-kb .kb-line { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 /* Количество переносится только между частями «принято 80 из 90 · осталось 10» (внутри частей — неразрывные пробелы), не вылезает за карточку. */
 .kb-list td.n { text-align: left; white-space: normal; min-width: 0; }
 .kb-list td.st { margin-left: auto; text-align: right; }

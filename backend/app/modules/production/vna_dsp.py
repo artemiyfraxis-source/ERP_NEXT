@@ -255,6 +255,12 @@ def same_frequency(a: float, b: float) -> bool:
     return abs(a - b) <= max(1.0, abs(a) * 1e-9)
 
 
+def linear_grid(start_hz: float, stop_hz: float, points: int) -> tuple[float, ...]:
+    """The frequencies S2VNA sweeps on a linear profile."""
+    step = (stop_hz - start_hz) / (points - 1)
+    return tuple(start_hz + step * i for i in range(points))
+
+
 # СТО ФРАК-002-2026 ред. 2 изм. 1, 12.5.3 (coordinator 01.12.2026): an adapter file is interpolated only where its S21
 # turns by no more than this per file step; below its first point it is held down to HOLD_FLOOR_HZ when it starts no
 # higher than HOLD_START_MAX_HZ (a passive coaxial adapter is flat there).

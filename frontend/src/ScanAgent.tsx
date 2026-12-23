@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ApiError, failureText, warehouseApi, type OfflineScanner, type ScanAgentInfo, type ScanAgentScanner, type WarehouseScanJob, type WarehouseScanStart } from "./api";
+import { warehouseApi, type OfflineScanner, type ScanAgentInfo, type ScanAgentScanner, type WarehouseScanJob, type WarehouseScanStart } from "./api";
+import { AgentInstall, AgentInstallWindow } from "./AgentInstall";
 import { PageWindow } from "./PageWindow";
 import { loadPersonalViews, resetPersonalView, savePersonalView } from "./personalViews";
 import { useCanScan } from "./rights";
@@ -230,6 +231,7 @@ export type ScanDeviceState = ReturnType<typeof useScanDevice>;
  *  не рисуется. `state` — состояние экрана (`useScanDevice`), когда от выбора зависят и его кнопки. */
 export function ScanDeviceLine({ state }: { state?: ScanDeviceState } = {}) {
   const own = useScanDevice(!state);
+  const [installing, setInstalling] = useState(false);
   const { canScan, chosen, session, agents, offline, loading, only, picking, setPicking, openPicker, guiding, closeGuide, refresh } = state ?? own;
 
   if (!canScan) return null;
@@ -245,7 +247,8 @@ export function ScanDeviceLine({ state }: { state?: ScanDeviceState } = {}) {
       <button type="button" className="link-button" disabled={deviceUser === null} onClick={openPicker}>Сменить сканер</button>
       {warning ? <span className="warning-inline">{warning}</span> : null}
       {picking === session ? <ScanDevicePicker agents={agents} loading={loading} chosen={chosen} message={offlineMessage(chosen, agents, offline)} close={() => setPicking(null)}
-        pick={(next) => { setScanDevice(next, session); setPicking(null); }} /> : null}
+        pick={(next) => { setScanDevice(next, session); setPicking(null); }} install={() => { setPicking(null); setInstalling(true); }} /> : null}
+      {installing ? <AgentInstallWindow close={() => { setInstalling(false); void refresh(); }} /> : null}
       {guiding === session ? <ScanAgentGuide idle={(agents ?? []).map((item) => item.pc)} close={closeGuide} check={() => { closeGuide(); void refresh(); }} /> : null}
     </div>
   );
@@ -287,37 +290,6 @@ function ScanDevicePicker({ agents, loading = false, chosen, close, pick, instal
 }
 
 function ScanAgentGuide({ idle, close, check }: { idle: string[]; close: () => void; check: () => void }) {
-  const [command, setCommand] = useState("");
-  const [minutes, setMinutes] = useState(60);
-  const [state, setState] = useState<"loading" | "ready" | "admin" | "error">("loading");
-  const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    warehouseApi.scanAgentInstallToken().then((issued) => {
-      if (cancelled) return;
-      setCommand(issued.command);
-      setMinutes(issued.valid_minutes);
-      setState("ready");
-    }).catch((reason: unknown) => {
-      if (cancelled) return;
-      if (reason instanceof ApiError && reason.status === 403) { setState("admin"); return; }
-      setError(failureText(reason, "Не удалось выпустить команду установки"));
-      setState("error");
-    });
-    return () => { cancelled = true; };
-  }, []);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-    } catch {
-      setError("Не удалось скопировать — выделите команду и скопируйте вручную");
-    }
-  }
-
   return (
     <PageWindow label="Установка сканера" close={close} size="m" dismissable>
       <div className="panel scan-agent">
@@ -329,20 +301,9 @@ function ScanAgentGuide({ idle, close, check }: { idle: string[]; close: () => v
           <li>Запускается вместе с Windows и сам обновляется.</li>
           <li>Сканер находит сам; подключённый позже подхватится без переустановки.</li>
         </ul>
-        {state === "loading" ? <p className="empty">Готовим команду…</p> : null}
-        {state === "admin" ? (
-          <p className="warning-inline">Команду установки выпускает администратор ERP — попросите его открыть это окно и отправить вам команду.</p>
-        ) : null}
-        {state === "ready" ? (
-          <>
-            <p>Откройте PowerShell на ПК со сканером и выполните команду (действует {minutes} мин, один раз):</p>
-            <code className="scan-agent-cmd" data-testid="scan-agent-command">{command}</code>
-          </>
-        ) : null}
-        {error ? <p className="error-banner" role="alert">{error}</p> : null}
+        <AgentInstall />
         <p className="scan-agent-actions">
-          {state === "ready" ? <button type="button" className="secondary" onClick={() => void copy()}>{copied ? "Скопировано" : "Копировать"}</button> : null}
-          <button type="button" className="primary" onClick={check}>Проверить</button>
+          <button type="button" className="secondary" onClick={check}>Проверить</button>
           <button type="button" className="secondary" onClick={close}>Закрыть</button>
         </p>
       </div>

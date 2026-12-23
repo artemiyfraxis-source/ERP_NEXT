@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from app.shared.clock import shop_now
+from app.shared.clock import elapsed, shop_now
 from app.shared.file_types import sniffed_type
 from app.shared.http_auth import Principal, warehouse_view_principal
 from app.shared.stored_files import file_response
@@ -121,10 +121,7 @@ def label_printer(_principal: Annotated[Principal, Depends(warehouse_view_princi
 
 
 def _fresh(moment: datetime | None, now: datetime) -> bool:
-    if moment is None:
-        return False
-    moment = moment.replace(tzinfo=now.tzinfo) if moment.tzinfo is None else moment
-    return moment >= now - LIVE_FOR
+    return moment is not None and elapsed(moment, now) <= LIVE_FOR
 
 
 @router.get("/devices/mfp/{machine_id}")

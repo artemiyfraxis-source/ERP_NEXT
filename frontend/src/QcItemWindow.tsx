@@ -170,7 +170,7 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, lengths, onLengthTyped, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, lengths, onLengthTyped, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow, shippedWithoutQc = false, nextWaiting }: {
   /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
   regRow?: { status: string; date: string; grn: string; noQc?: boolean };
   serialId: string;
@@ -206,6 +206,11 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   sampleOf?: string;
   /** Окно изделия: открыть другое изделие задания (стрелки шапки, «Годно — следующее изделие»). */
   onNavigate?: (serialId: string) => void;
+  /** КБ отгружена, а решения ОТК по изделию не было (знает окно проекта, карточка изделия об отгрузке не знает): проверку от
+   *  ОТК не ждут — форма свёрнута, записать задним числом можно. */
+  shippedWithoutQc?: boolean;
+  /** Ближайшее ждущее после решения вместо `nav.next_waiting` — без отгруженных; null — идти не к чему. */
+  nextWaiting?: { serial_id: string; short: string } | null;
 }) {
   const [card, setCard] = useState<QcItemCard | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -223,6 +228,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const [rejecting, setRejecting] = useState(false);
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
   const [notice, setNotice] = useState("");
+  // Отгруженное без решения: контролёр сам открыл форму, чтобы записать проверку задним числом.
+  const [backdated, setBackdated] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const canPrint = useCanPrint();
   const seesQuality = useCanSee("quality");
   const flowStarted = useRef(false);
@@ -241,7 +249,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   }
   // Другое изделие — чистая карточка: ни выбранных СИ, ни набранных значений, ни причины доработки прежнего.
   useEffect(() => {
-    setCard(null); setPicked({}); setShowAll({}); setStepsOpen({}); setReopened({}); setValues({}); setReturning(false); setError(""); setNotice("");
+    setCard(null); setPicked({}); setShowAll({}); setStepsOpen({}); setReopened({}); setValues({}); setReturning(false); setError(""); setNotice(""); setBackdated(false);
     flowStarted.current = false;
   }, [serialId]);
   useEffect(() => { void load(); }, [serialId, refreshKey]);
@@ -313,6 +321,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
   const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   const accepted = item?.state === "accepted";
+  // Начатая попытка (`review_version`) — уже проверка: её показываем как обычно.
+  const blind = Boolean(shippedWithoutQc && item && !item.review_version && !accepted);
+  const folded = blind && !backdated;
+  const recordable = Boolean(canQuality && (item?.can_check || item?.can_measure));
+  // Кнопка, открывшая форму, исчезла — фокус в форму, а не в <body> (Esc оттуда закрыл бы всё рабочее место).
+  useEffect(() => { if (backdated) panelRef.current?.querySelector<HTMLElement>(".qci-strip button, .qci-checks button")?.focus({ preventScroll: true }); }, [backdated]);
   // Мерили, но замер изделие не покрывает: причина — словами сервера (просто не мерянному об этом скажет плитка КСВН).
   const measuredGap = card && !accepted && (card.vswr || card.measurements.length > 0) ? item?.vswr_gap ?? "" : "";
   const vswrCheck = card?.checks.find((check) => check.kind === "vswr");
@@ -356,11 +370,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     if (card.checks.some((check) => check.kind === "vswr" && check.required) && !card.vswr) void openUpload(true);
   }, [flow, card]);
 
+  const following = nextWaiting !== undefined ? nextWaiting : card?.nav?.next_waiting;
   /** «Годно — следующее изделие»: после решения открывается ближайшее ждущее ОТК изделие задания, нет такого — окно закрывается. */
   async function accept() {
     if (!card) return;
     const version = card.item.version;
-    const next = card.nav?.next_waiting?.serial_id;
+    const next = following?.serial_id;
     let done = false;
     await write(async () => { await qualityApi.decide(serialId, { version, decision: "accept" }); }, () => { done = true; });
     if (!done) return;
@@ -370,7 +385,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   /** «Брак…» и «На доработку…» ведут дальше так же, как «Годно» (обход 09.12.2026, дефект 8): к ближайшему ждущему ОТК
    *  изделию задания; нет такого — остаёмся на решённом изделии. */
   async function decideAndMove(body: Parameters<typeof qualityApi.decide>[1], closeForm: () => void) {
-    const next = card?.nav?.next_waiting?.serial_id;
+    const next = following?.serial_id;
     let done = false;
     const label = card ? shortName(card.item) || itemNumber(card.item) : "";
     await write(() => qualityApi.decide(serialId, body), () => { closeForm(); done = true; });
@@ -390,16 +405,16 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   }) as unknown as ProductionInstrument);
   const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);
   const nav = card?.nav;
-  const nextShort = nav?.next_waiting && nav.next_waiting.serial_id !== serialId ? shortName(nav.next_waiting) : "";
+  const nextShort = following && following.serial_id !== serialId ? shortName(following) : "";
 
   return <>
-    <div className={`panel qc-item qci${embedded ? " qc-item-embedded" : ""}${workplace ? " qci-pane" : ""}`}>
+    <div ref={panelRef} className={`panel qc-item qci${embedded ? " qc-item-embedded" : ""}${workplace ? " qci-pane" : ""}`}>
       {!card && !loadError && <div className="empty">Загрузка карточки изделия…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
       {card && item && <>
         <div className="manual-stock-head qc-item-head qci-head">
           {embedded || workplace ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
-          {shippedRow
+          {blind ? <span className="qci-tag muted">Без ОТК · отгружено</span> : shippedRow
             ? <span className={`qci-tag ${regRow!.noQc ? "state-waiting" : "state-accepted"}`} title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : "", regRow!.noQc ? "без ОТК" : ""].filter(Boolean).join(" · ")}</span>
             : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
           {workplace && nav && nav.total > 1 && <span className="qci-sub qci-index tabular">{nav.index} из {nav.total}</span>}
@@ -415,6 +430,11 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
+        {folded ? <>
+          {error && <div className="error-banner" role="alert">{error}</div>}
+          {recordable ? <button type="button" className="link-button qci-backdate" onClick={() => setBackdated(true)}>Изделие отгружено. Записать проверку задним числом…</button>
+            : <p className="qci-readonly">Изделие отгружено.</p>}
+        </> : <>
         {item.auto_accept_note && !accepted && <p className="warning-inline" role="status">{item.auto_accept_note}</p>}
         {item.etk_unread ? <p className="warning-inline" role="status">{item.etk_unread}</p>
           : accepted ? item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>
@@ -493,6 +513,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           <h3>Контроль исполнителя в операциях <span className="muted">— ОТК не повторяет, видно для справки</span></h3>
           <div className="qci-exec-cols">{card.executor_points.map((point, index) => <div key={index}>• {point}</div>)}</div>
         </section>}
+        </>}
         {!outside && card.measurements.length > 0 && <details className="qc-history">
           <summary>Замеры изделия: {card.measurements.length}</summary>
           <table className="grid" aria-label="Замеры КСВН изделия"><thead><tr><th scope="col">Дата</th><th scope="col">СИ</th>
@@ -508,7 +529,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             {entry.decided_at ? ` · ${formatMoment(entry.decided_at)} · ${entry.inspector}` : ""}{entry.reason ? ` · ${entry.reason}` : ""}
             {entry.defect_number ? ` · ${entry.defect_number} ${entry.defect_character}` : ""}{entry.disposition ? ` · решение: ${entry.disposition}` : ""}</li>)}</ul>
         </details>}
-        {workplace ? <div className="qci-foot qci-pane-foot">
+        {folded ? null : workplace ? <div className="qci-foot qci-pane-foot">
           {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
             {editable && <button type="button" className="secondary qci-reject" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {editable && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}

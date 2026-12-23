@@ -17,6 +17,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
+from app.shared.clock import shop_ago
+
 from .application import UnitOfWork
 from .domain import WarehouseValidationError
 from .infrastructure import WarehouseReceiptFileRow
@@ -53,7 +55,7 @@ def start(uow_factory, *, machine_id: str, scanner: str, color: str, dpi: int, a
         session = _session(uow)
         live = session.scalar(select(DeviceRow).join(ScanAgentRow).where(
             DeviceRow.machine_id == machine_id, DeviceRow.kind == "scan", DeviceRow.device_id == scanner,
-            DeviceRow.present.is_(True), DeviceRow.last_seen >= now - LIVE_FOR, ScanAgentRow.legacy.is_(False)))
+            DeviceRow.present.is_(True), DeviceRow.last_seen >= shop_ago(now, LIVE_FOR), ScanAgentRow.legacy.is_(False)))
         if live is None:
             raise WarehouseValidationError("Сканер МФУ сейчас не на связи — проверьте, что МФУ и ПК включены")
         if append_to is not None:

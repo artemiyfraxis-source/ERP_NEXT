@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast } from "./api";
 import { DispatchCard } from "./DispatchCard";
 import type { DispatchStage } from "./dispatchStage";
-import { IntakePositionsWindow } from "./IntakePositionsWindow";
-import { CustomersWindow } from "./CustomersWindow";
+import { IntakePositions } from "./IntakePositionsWindow";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { formatNumber, NBSP, plural } from "./format";
 import { actShares, type DataRow } from "./dispatchPositionRows";
@@ -11,16 +10,16 @@ import { dispatchBoard, kbKey, num, packable, permittedPack, round2 } from "./in
 import { acceptable, acceptPlan, buildBoard, refindCard, type BoardCard, type CardAction, type ColumnId } from "./intakeBoard";
 import { IntakeBoard, type MenuItem } from "./IntakeBoardView";
 import { focusOf, IntakeCardWindow, type FocusField } from "./IntakeCardWindow";
-import { canAct, canSee, hasFullAccess, urlParam, useUrlChoice } from "./navigation";
+import { canAct, canSee, hasFullAccess, openSection, setUrlParam, urlParam } from "./navigation";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeAct, type IntakeRow as ApiIntakeRow } from "./productionIntakeApi";
 import { IntakeWindow, RollbackActWindow } from "./IntakeWindow";
 import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint";
 import { PackWindow } from "./PackWindow";
 import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
-import { PrintSetupButton } from "./PrintSetupWindow";
+import { PrintSetupWindow } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
-import { JournalWindow, useDocLink } from "./ShipmentJournal";
+import { JournalView, useDocLink } from "./ShipmentJournal";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
@@ -50,7 +49,28 @@ const TOAST_MS = 6000;
 export function shippedText(count: number): string {
   return `${plural(count, ["Отгружена", "Отгружены", "Отгружено"])} ${count} ${plural(count, ["отправка", "отправки", "отправок"])}`;
 }
-const INTAKE_VIEWS = ["board", "data"] as const;
+/* Виды страницы (23.12.2026): «Доска · Отправки · Журнал»; у «Журнала» два вида таблицы — по отправкам и по позициям.
+   Открытый вид — в адресе (`?view=`: F5 и ссылка открывают его же) и в памяти этого сотрудника на этом компьютере, как
+   свёрнутые группы доски: меню открывает страницу там, где он её оставил. */
+type IntakeView = "board" | "data" | "journal" | "positions";
+type JournalMode = "journal" | "positions";
+const VIEW_TABS: ReadonlyArray<[Exclude<IntakeView, "positions">, string]> = [["board", "Доска"], ["data", "Отправки"], ["journal", "Журнал"]];
+const JOURNAL_MODES: ReadonlyArray<[JournalMode, string]> = [["journal", "По отправкам"], ["positions", "По позициям"]];
+const isView = (value: unknown): value is IntakeView => ["board", "data", "journal", "positions"].includes(value as string);
+const viewKey = (userId: string) => `erp-intake-view:${userId}`;
+function savedView(userId: string): { view: IntakeView; journal: JournalMode } {
+  let saved: { view?: unknown; journal?: unknown } | null = null;
+  try { saved = JSON.parse(window.localStorage.getItem(viewKey(userId)) ?? "null"); } catch { /* память браузера недоступна */ }
+  return { view: isView(saved?.view) ? saved.view : "board", journal: saved?.journal === "positions" ? "positions" : "journal" };
+}
+/** Вид, который называет адрес: `?view=`, старая `?tab=journal`; ссылка на проект, отправку, колонку или пробелы ведёт на
+ *  доску, что бы сотрудник ни открывал в прошлый раз. `null` — адрес без параметров: решает память. */
+function linkedView(params: URLSearchParams): IntakeView | null {
+  const view = params.get("view");
+  if (isView(view)) return view;
+  if (params.get("tab") === "journal") return "journal";
+  return [...params.keys()].some((name) => name !== "section") ? "board" : null;
+}
 type Label = { grn: string; result: PrintResult | null; error: string; busy: boolean };
 
 /** Итог печати этикетки ГРН — тост внизу (владелец 02.12): «Этикетка … отправлена на принтер «…»» и «Ещё раз»; через 6 с гаснет, ошибка остаётся до «Закрыть». */
@@ -110,15 +130,31 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const linkedShipment = useRef(linked.current.get("tab") === "journal" ? null : linked.current.get("shipment"));
   // `&focus=` — поле окна отправки, к которому ведёт действие менеджера из карточки проекта («Вписать № УПД…»).
   const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: linked.current.get("focus") } : null);
-  const [header, setHeader] = useState<"journal" | "positions" | "good" | "request" | "customers" | null>(linked.current.get("tab") === "journal" ? "journal" : null);
+  const [header, setHeader] = useState<"good" | "request" | "printer" | null>(null);
   const [label, setLabel] = useState<Label | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
-  const [permissionProject, setPermissionProject] = useState<string | null>(null);
+  const [permissionProject, setPermissionProject] = useState<{ project: string; items?: string[] } | null>(null);
   const [shipmentData, setShipmentData] = useState<string | null>(null);
-  // Владелец 02.12: «Данные отправок» — таблица всех пробелов отправок рядом с доской, правка прямо в ячейке.
-  // Вид в адресе (`?view=data`): F5 и «Назад» возвращают ту же вкладку (SHELL-21).
-  const [view, setView] = useUrlChoice<"board" | "data">("view", INTAKE_VIEWS, "board");
+  const pageRef = useRef<HTMLElement>(null);
+  const userId = principal.user.id;
+  const [view, setView] = useState<IntakeView>(() => linkedView(linked.current) ?? savedView(userId).view);
+  const [journalMode, setJournalMode] = useState<JournalMode>(() => view === "positions" ? "positions" : view === "journal" ? "journal" : savedView(userId).journal);
+  /** Отправка из ссылки `?shipment=`: «Журнал» показывает её одну, пока сотрудник сам не выберет вид. */
+  const [linkedOnly, setLinkedOnly] = useState(() => urlParam("shipment"));
+  const inJournal = view === "journal" || view === "positions";
+  // Доска остаётся в странице под другим видом: поиск, чипы и раскрытое на ней ждут возвращения, как было под окном журнала.
+  const boardSeen = useRef(false);
+  if (view === "board") boardSeen.current = true;
+  /** Сотрудник выбрал вид: он — в адресе и в памяти, а отправка, вкладка и поле из ссылки, по которой пришли, — нет. */
+  function choose(next: IntakeView) {
+    const journal = next === "journal" || next === "positions" ? next : journalMode;
+    setView(next); setJournalMode(journal); setLinkedOnly("");
+    for (const name of ["tab", "shipment", "focus"]) setUrlParam(name, null);
+    setUrlParam("view", next, "board");
+    try { window.localStorage.setItem(viewKey(userId), JSON.stringify({ view: next, journal })); } catch { /* память браузера недоступна */ }
+  }
+  useEffect(() => { if (!linkedView(linked.current)) setUrlParam("view", view, "board"); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
   const { error: docError, link: docLink } = useDocLink();
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
@@ -146,7 +182,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     } finally { setLoaded(true); }
   }
   useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // Прогноз цеха нужен только окну «Все позиции»; на доске прогнозов нет.
+  // Прогноз цеха нужен только виду «По позициям»; на доске прогнозов нет.
   useEffect(() => { void shippingApi.forecast().then((answer) => setForecasts(answer?.projects ?? {}), () => undefined); }, []);
 
   const board = useMemo(() => dispatchBoard(rows, shipments), [rows, shipments]);
@@ -160,7 +196,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   useEffect(() => {
     if (!loaded || !linkedShipment.current) return;
     linkedShipment.current = null;
-    if (!open) { setCard(null); setHeader("journal"); }
+    if (!open) { setCard(null); setView("journal"); setJournalMode("journal"); }
   }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const projectRows = (project: string) => rows.filter((row) => row.project === project);
   const projectShips = (project: string) => shipments.filter((shipment) => shipment.lines.some((line) => line.project.trim().toUpperCase() === project.trim().toUpperCase()));
@@ -291,7 +327,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         return;
       }
       case "pack": setOpened({ kind: "pack", project: target.project }); return;
-      case "permit": setPermissionProject(target.project); return;
+      case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
       case "make-pl": if (shipment) void mutate(`pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
       case "make-dn": if (shipment) void mutate(`dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
       case "ship": if (shipment) void shipShipments([shipment]); return;
@@ -335,36 +371,50 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   };
   /** Строка «Всех позиций»: отправка открывается карточкой доски (старше 30 дней — окном данных), проект — данными доставки. */
   const openPosition = (row: DataRow) => {
-    if (row.shipment) {
-      if (cards.some((item) => item.id === `s:${row.shipment!.id}`)) setCard({ id: `s:${row.shipment.id}`, focus: null }); else setShipmentData(row.shipment.id);
-    } else setProjectData({ project: row.project, stage: row.stage ?? "production" });
+    if (row.shipment) openShipment(row.shipment);
+    else setProjectData({ project: row.project, stage: row.stage ?? "production" });
   };
   const shipmentOpen = shipmentData ? shipments.find((shipment) => shipment.id === shipmentData) : undefined;
   const shipmentCard = shipmentOpen ? cards.find((item) => item.id === `s:${shipmentOpen.id}`) : undefined;
   const shipmentStage = shipmentCard && shipmentCard.column !== "production" ? shipmentCard.column : undefined;
   const initialFilter = { query: linked.current.get("q") ?? "", gaps: linked.current.get("filter") === "gaps" };
 
-  return <section className="page intake-page shipping-page ship-positions-page">
-    <header className="page-head"><h1>Приёмка с производства</h1>
+  const openShipment = (shipment: DispatchShipment) => {
+    if (cards.some((item) => item.id === `s:${shipment.id}`)) setCard({ id: `s:${shipment.id}`, focus: null }); else setShipmentData(shipment.id);
+  };
+  const selectedShipment = linkedOnly ? shipments.find((shipment) => shipment.id === linkedOnly) : undefined;
+  const journalTools = <div className="seg-tabs sub" role="tablist" aria-label="Вид журнала">
+    {JOURNAL_MODES.map(([mode, title]) => <button key={mode} type="button" role="tab" aria-selected={view === mode} className={view === mode ? "on" : undefined} onClick={() => choose(mode)}>{title}</button>)}
+  </div>;
+
+  return <section ref={pageRef} className="page intake-page shipping-page ship-positions-page">
+    <header className="page-head intake-head"><h1>Приёмка с производства</h1>
+      <div className="seg-tabs" role="tablist" aria-label="Вид">
+        {VIEW_TABS.map(([key, title]) => { const on = key === "journal" ? inJournal : view === key;
+          return <button key={key} type="button" role="tab" aria-selected={on} className={on ? "on" : undefined} onClick={() => { if (!on) choose(key === "journal" ? journalMode : key); }}>{title}</button>; })}
+      </div>
+      {/* Справочник уехал в «Справочники» (23.12.2026); вход отсюда остался ссылкой. */}
+      <a className="intake-customers" href="?section=customers" title="Справочники → Заказчики" onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault(); openSection("customers");
+      }}>Заказчики</a>
       <div className="page-actions">
-        <button type="button" className="secondary small" onClick={() => setHeader("journal")}>Журнал</button>
-        <button type="button" className="secondary small" onClick={() => setHeader("customers")}>Заказчики</button>
-        <button type="button" className="secondary small" onClick={() => setHeader("positions")}>Все позиции (Excel)</button>
-        {canManage && <button type="button" className="secondary small" onClick={() => setHeader("request")}>+ Заявка на отгрузку</button>}
-        {canWarehouse && <button type="button" className="secondary small" onClick={() => setHeader("good")}>+ Приход ГП на склад</button>}
+        {canManage && <button type="button" className="secondary small" aria-label="Заявка на отгрузку" title="Заявка на отгрузку" onClick={() => setHeader("request")}>+ Заявка</button>}
+        {canWarehouse && <button type="button" className="secondary small" aria-label="Приход ГП на склад" title="Приход ГП на склад" onClick={() => setHeader("good")}>+ Приход</button>}
         {/* Принтер и шаблон этикеток — складские настройки: видит тот, кому открыт склад, правит — кто его правит. */}
-        {canSee(principal, "warehouse") && <PrintSetupButton kind="intake" readOnly={!canAct(principal, "warehouse")} />}
+        {canSee(principal, "warehouse") && <button type="button" className="secondary small intake-gear" aria-label="Настройка печати" title="Настройка печати" onClick={() => setHeader("printer")}>⚙</button>}
       </div></header>
     {(error || docError) && <div className="error-banner" role="alert">{error || docError}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
-      <div className="seg-tabs" role="tablist" aria-label="Вид">
-        <button type="button" role="tab" aria-selected={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Доска</button>
-        <button type="button" role="tab" aria-selected={view === "data"} className={view === "data" ? "on" : undefined} onClick={() => setView("data")}>Данные отправок</button>
-      </div>
-      {view === "data" ? <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={(shipment) => { if (cards.some((item) => item.id === `s:${shipment.id}`)) setCard({ id: `s:${shipment.id}`, focus: null }); else setShipmentData(shipment.id); }} /> : <IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
-        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => setHeader("journal")} />}
+      {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
+      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools}
+        onShowAll={() => { setUrlParam("q", null); choose("journal"); }} />}
+      {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools}
+        room={pageRef.current?.clientWidth || undefined} canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} />}
+      {boardSeen.current && <div hidden={view !== "board"}><IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
+        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => choose("journal")} /></div>}
       {label && <PrintToast label={label} onAgain={(grn) => void printLabel(grn)} close={() => setLabel(null)} />}
     </>}
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
@@ -380,13 +430,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={opened.shipment} mutate={mutate} close={() => setOpened(null)} />}
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}
-    {header === "positions" && <IntakePositionsWindow shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts}
-      canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} close={() => setHeader(null)} />}
-    {header === "customers" && <CustomersWindow close={() => setHeader(null)} />}
-    {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
+    {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
     {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
-    {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
+    {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}

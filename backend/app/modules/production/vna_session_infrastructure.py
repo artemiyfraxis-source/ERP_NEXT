@@ -10,7 +10,7 @@ from sqlalchemy import (JSON, CheckConstraint, DateTime, ForeignKey, Index, Inte
                         String, Text, UniqueConstraint, Uuid, select, text, update)
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
-from app.shared.clock import shop_ago
+from app.shared.clock import elapsed, shop_ago
 from app.shared.persistence import Base
 from . import vna_bench as bench
 from . import vna_failures as failures
@@ -433,7 +433,7 @@ class VnaSessionRepository:
         self._expire_idle_bench(now, machine_id=machine_id, session_id=session_id)
         for command in list(self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id))):
             row = self.get(command.session_id)
-            if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
+            if elapsed(command.claimed_at, now) <= command_timeout(row):
                 continue   # a long profile (А.2, up to the VNA's maximum) has more time
             # No `expect` here: a session that moved on since the claim (version or step) would refuse it for good — the
             # session never reached recovery and every abort/close answered 409. The answer is lost either way, so the
@@ -448,13 +448,13 @@ class VnaSessionRepository:
         work and takes the writer only when a recovery is really due."""
         if self.session.scalar(self._idle_bench(now, machine_id, session_id).limit(1)) is not None:
             return True
-        return any(bench.aware(command.claimed_at, now) < now - command_timeout(self.get(command.session_id))
+        return any(elapsed(command.claimed_at, now) > command_timeout(self.get(command.session_id))
                    for command in self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id)))
 
     @staticmethod
     def _claimed_past_timeout(now, machine_id, session_id):
         query = select(VnaCommandRow).join(VnaSessionRow).where(
-            VnaCommandRow.status == "claimed", VnaCommandRow.claimed_at < now - COMMAND_TIMEOUT,
+            VnaCommandRow.status == "claimed", VnaCommandRow.claimed_at < shop_ago(now, COMMAND_TIMEOUT),
             VnaSessionRow.state.not_in(domain.TERMINAL))
         if machine_id is not None:
             query = query.where(VnaSessionRow.machine_id == machine_id)

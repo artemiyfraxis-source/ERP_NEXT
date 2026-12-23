@@ -152,6 +152,16 @@ table.ship-lines.ship-lines-compact td.ship-name { width: auto; min-width: 260px
 .pack-permission-window .intake-window-table th,
 .pack-permission-window .intake-window-table td { white-space: normal; overflow-wrap: anywhere; }
 .pack-permission-window .ship-qty { max-width: 100%; }
+/* Телефон: шесть колонок ломали слова по буквам — строка КБ карточкой «подпись — число». */
+@media (max-width: 640px) {
+  .pack-permission-window .intake-window-table, .pack-permission-window .intake-window-table tbody, .pack-permission-window .intake-window-table td { display: block; }
+  .pack-permission-window .intake-window-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pack-permission-window .intake-window-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .pack-permission-window .intake-window-table td { grid-column: 2; padding: 2px 0; border: 0; }
+  .pack-permission-window .intake-window-table td:first-child { grid-column: 1; grid-row: 1 / span 5; }
+  .pack-permission-window .intake-window-table td[data-label] { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 2px 12px; }
+  .pack-permission-window .intake-window-table td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); font-size: 12px; }
+}
 /* Окно упаковки v2: четыре группы действий, главное действие заметнее, крупнее шрифт. */
 .intake-pack .ship-card { gap: 14px; padding: 16px 18px; font-size: 14px; }
 .intake-pack .ship-card-head { font-size: 14px; }
@@ -170,14 +180,15 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 
 /* Окно «Упаковка» (владелец 02.12.2026): четыре шага; «—» в ячейке — «данных нет, отправляем без них». */
 .pw-sub { margin: 2px 0 0; font-size: 13px; }
-.pw-step { display: flex; align-items: center; gap: 10px; margin: 18px 0 8px; font-size: 15px; font-weight: 600; }
+.pw-step { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
+.pw-nothing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 16px; }
 .pw-no { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 13px; }
 .pw-hint { font-size: 13px; font-weight: 400; color: var(--muted-foreground); }
 .pw-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; border: 1px solid var(--border); }
 .pw-table th { padding: 7px 10px; background: var(--accent); border-bottom: 1px solid var(--border); text-align: left; font-weight: 600; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .pw-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
 .pw-table .num { text-align: right; }
-.pw-table .grow { white-space: normal; width: 36%; }
+.pw-table .grow { white-space: normal; width: 36%; min-width: 160px; overflow-wrap: break-word; }
 .pw-table tr.pw-off td { color: var(--muted-foreground); }
 .pw-table td.pw-need, .sd-grid td.gap-cell { background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
 .pw-t { height: 28px; min-height: 28px !important; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; background: var(--card); box-sizing: border-box; }
@@ -194,7 +205,7 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .pw-into { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
 .pw-into .pw-t { min-width: 260px; max-width: 420px; color: var(--foreground); }
 .pw-acts { display: inline-flex; align-items: center; gap: 6px; }
-.pw-pl { padding: 0; font-weight: 600; }
+.pw-pl { padding: 0; font-weight: 600; white-space: nowrap; }
 .dashbtn { min-width: 28px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font: inherit; font-weight: 700; color: var(--muted-foreground); cursor: pointer; }
 .dashbtn.on { border-color: var(--tone-warn); color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
 .ship-with-dash { display: flex; gap: 6px; align-items: center; }
@@ -224,14 +235,42 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 /* Ячейка — одно значение в одну строку (16"): общие правила страницы переносили заголовки и PL. */
 .shipping-page .sd-grid th, .shipping-page .sd-grid td, .sd-grid .link-button { white-space: nowrap; }
 .sd-grid .link-button { padding: 0; }
-.sd-text { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-/* 16" (владелец: склад видит все данные сразу): длинные тексты — в одну строку до своей ширины, целиком — в подсказке;
-   при прокрутке вбок «Проект» и «PL» остаются слева. */
+.sd-grid .sd-text { display: block; text-align: left; }
+/* 16" (владелец: склад видит все данные сразу); при прокрутке вбок «Проект» и «PL» остаются слева. */
 .sd-table .table-scroll { max-width: 100%; }
 .sd-grid th, .sd-grid td { padding-left: 6px; padding-right: 4px; }
-.sd-grid td[data-key="receiver"] .sd-text { max-width: 92px; }
-.sd-grid td[data-key="shipping_point"] .sd-text { max-width: 76px; }
-.sd-grid td[data-key="contact"] .sd-text { max-width: 84px; }
+/* Длинный текст занимает свою колонку и переносится, а не обрезается «…»: на широком экране он в одну строку, на 16" и
+   телефоне — в две. Номера, телефон и даты не переносятся. */
+.sd-grid td:is([data-key="receiver"], [data-key="shipping_point"], [data-key="contact"]) .sd-text { white-space: normal; overflow-wrap: break-word; }
+.sd-grid td[data-key="receiver"] .sd-text { min-width: 104px; }
+.sd-grid td[data-key="shipping_point"] .sd-text { min-width: 128px; }
+.sd-grid td[data-key="contact"] .sd-text { min-width: 80px; }
+/* 16" и планшет-ПК: все колонки в экране — значения переносятся, отступы и закреплённые колонки уже. Ниже порога
+   минимумы меньше, чем на широком экране: иначе «Тип УПД», «Дата УПД» и «Трек» уезжали за край. На телефоне — прокрутка. */
+.sd-table { container-type: inline-size; }
+@container (max-width: 1400px) {
+  .sd-table .table-scroll { --sd-pin-1: 62px; --sd-pin-2: 90px; }
+  .sd-table .sd-grid th, .sd-table .sd-grid td { padding-left: 4px; padding-right: 2px; white-space: normal; }
+  .sd-table .sd-grid .sd-pin-2 { padding-right: 6px; }
+  .sd-table .sd-grid td .sd-text { white-space: normal; overflow-wrap: normal; }
+  .sd-table .sd-grid td:is([data-key="receiver"], [data-key="shipping_point"], [data-key="contact"], [data-key="track_number"], [data-key="upd_number"]) .sd-text { overflow-wrap: anywhere; }
+  .sd-table .sd-grid td[data-key="receiver"] .sd-text { min-width: 92px; }
+  .sd-table .sd-grid td[data-key="shipping_point"] .sd-text { min-width: 84px; }
+  .sd-table .sd-grid td[data-key="contact"] .sd-text { min-width: 68px; }
+  .sd-table .sd-grid td[data-key="phone"] .sd-text { width: 66px; }
+  .sd-table .sd-grid td[data-key="upd_number"] .sd-text { min-width: 76px; }
+  .sd-table .sd-grid td[data-key="track_number"] .sd-text { min-width: 90px; }
+}
+@container (max-width: 1040px) {
+  .sd-table .sd-grid { font-size: 12px; }
+  .sd-table .table-scroll { --sd-pin-1: 56px; --sd-pin-2: 84px; }
+  .sd-table .sd-grid td[data-key="receiver"] .sd-text { min-width: 84px; }
+  .sd-table .sd-grid td[data-key="shipping_point"] .sd-text { min-width: 76px; }
+  .sd-table .sd-grid td[data-key="contact"] .sd-text { min-width: 58px; }
+  .sd-table .sd-grid td[data-key="phone"] .sd-text { width: 62px; }
+  .sd-table .sd-grid td[data-key="upd_number"] .sd-text { min-width: 56px; }
+  .sd-table .sd-grid td[data-key="track_number"] .sd-text { min-width: 66px; }
+}
 .sd-grid .sd-pin { position: sticky; z-index: 1; background: var(--card); }
 .sd-grid th.sd-pin { z-index: 2; background: var(--accent); }
 .sd-table .table-scroll { scroll-padding-left: calc(var(--sd-pin-1) + var(--sd-pin-2)); }
@@ -246,6 +285,8 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .sd-grid tr.sd-closed td.sd-pin { background: var(--card); }
 .sd-auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
 .stock-intake-form { border: 0; padding: 0; margin: 0; min-width: 0; }
+.stock-intake-form [aria-invalid="true"] { border-color: var(--tone-danger); }
+.stock-intake-error { font-size: 12px; font-weight: 400; }
 .stock-intake-info { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); font-size: 13px; }
 .stock-intake-suggest { list-style: none; margin: -4px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; max-height: 200px; overflow: auto; background: var(--card); }
 .stock-intake-suggest button { display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: none; font: inherit; cursor: pointer; }
@@ -257,15 +298,38 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .ship-req-summary { flex: 1 1 320px; min-width: 0; font-variant-numeric: tabular-nums; }
 .ship-qty.invalid { border-color: var(--tone-warn); }
 .ship-req-hint { display: block; margin-top: 2px; color: var(--tone-warn); font-size: 12px; font-weight: 400; white-space: normal; }
-/* «×» в шапке окна журнала (стандарт окна: слова «Закрыть» как кнопки нет). */
-.ship-window-head { justify-content: space-between; }
-.ship-x { min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
-.ship-x:hover, .ship-x:focus-visible { background: var(--accent); color: var(--foreground); }
-@media (pointer: coarse) { .ship-x { min-width: 44px; min-height: 44px; } }
 /* Заявка на отгрузку в окне: строка действий закреплена внизу (стандарт окон 09.12.2026), итог и «без документов» — над ней. */
 .ship-req-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .page-window > .ship-request { display: flex; flex-direction: column; gap: 12px; }
 .page-window > .ship-request > .ship-req-bar { position: sticky; bottom: 0; z-index: 3; margin: 0 -18px -18px; padding: 12px 18px; border: 0; border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--card); justify-content: flex-end; }
 @media (pointer: coarse) { .ship-req-bar button { min-height: 44px; } }
 .inline-field-warning { flex-basis: 100%; font-size: 12px; font-weight: 400; }
+/* Виды «Приёмки с производства» (23.12.2026): шапка — вид слева, создание и ⚙ справа; «Журнал» — таблица в странице. */
+.intake-page .intake-head { flex-wrap: wrap; gap: 8px 16px; }
+.intake-page .intake-head .seg-tabs, .intake-page .intake-journal-tools .seg-tabs { margin: 0; }
+.intake-customers { color: var(--primary); font-size: 13px; text-decoration: none; }
+.intake-customers:hover { text-decoration: underline; }
+.intake-gear { min-width: 36px; font-size: 18px; line-height: 1; padding-top: 0; padding-bottom: 0; }
+.intake-journal-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 13px; }
+.intake-journal-tools .seg-tabs.sub { padding: 3px; }
+.intake-journal-tools .seg-tabs.sub button { padding: 5px 12px; }
+.intake-journal-one { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0; font-size: 13px; }
+.intake-journal-one .link-button, .intake-journal .data-table .link-button { padding: 0; font-size: inherit; }
+.intake-page .intake-journal .data-table .grid td { vertical-align: middle; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .intake-head .seg-tabs button, .intake-journal-tools .seg-tabs.sub button { min-height: 40px; } .intake-customers { display: inline-flex; align-items: center; min-height: 40px; } }
 .intake-positions .pos-clip { display: block; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1800px) { .intake-positions .pos-clip { max-width: 260px; } }
+/* Ноутбук (1536, 1366) и планшет-ПК: таблица «Журнала» целиком в странице — тексты и номера переносятся, отступы уже. Проект, КБ, количества и даты остаются в одну строку. На телефоне — карточки. */
+@media (min-width: 721px) and (max-width: 1799px) {
+  .intake-journal .data-table .grid th, .intake-journal .data-table .grid td { padding-left: 5px; padding-right: 3px; }
+  .intake-journal .data-table .grid td:is([data-label="Доставка"], [data-label="ТК"], [data-label="Трек"], [data-label="Организация"], [data-label="№ УПД"], [data-label="PL"], [data-label="ГРН"], [data-label="Наименование"]),
+  .intake-journal .data-table .grid td:is([data-label="Организация"], [data-label="Наименование"], [data-label="PL"]) .link-button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .intake-journal .data-table .grid td:is([data-label="Доставка"], [data-label="ТК"]), .intake-journal .data-table .grid td .tone-warn { overflow-wrap: normal; }
+  .intake-journal .data-table .grid td[data-label="Организация"] { min-width: 92px; hyphens: auto; }
+  .intake-positions .data-table .grid td[data-label="Действие"] .small { padding-left: 6px; padding-right: 6px; }
+  .intake-journal .data-table .grid td[data-label="Трек"] { min-width: 84px; }
+  .intake-journal .data-table .grid td[data-label="№ УПД"] { min-width: 88px; }
+  .intake-journal .data-table .grid td[data-label="PL"] { min-width: 80px; }
+  .intake-journal .data-table .grid td[data-label="ГРН"] { min-width: 104px; }
+  .intake-positions .pos-clip { max-width: none; overflow: visible; white-space: normal; }
+}

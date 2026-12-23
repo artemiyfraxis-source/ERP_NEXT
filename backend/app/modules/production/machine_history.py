@@ -38,6 +38,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import as_utc
 from app.shared.persistence import Base
 
 from . import machine_runs as runs
@@ -233,7 +234,7 @@ def _record(session: Session, link: rules.MachineLinkRow, words: dict[int, int],
     if reason is None:
         return None
     recorded_at = now
-    if last is not None and runs.aware(now) < runs.aware(last.recorded_at):
+    if last is not None and as_utc(runs.aware(now)) < as_utc(runs.aware(last.recorded_at)):
         recorded_at = last.recorded_at  # the server clock stepped back: never before the previous row
     row = MachineSpeedRow(equipment_id=link.equipment_id, recorded_at=recorded_at, boot=boot, seq=seq, reason=reason,
                           **values)

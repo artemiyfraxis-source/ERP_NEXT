@@ -76,12 +76,36 @@ def shop_midnight(day: date) -> datetime:
 
 
 def shop_ago(now: datetime, duration: timedelta) -> datetime:
-    """The moment `duration` of REAL time before `now`, in the zone of `now`. `now - duration` steps the wall clock: over
-    the two DST nights «12 h ago» would be 11 or 13. The zone stays that of `now` because SQLite keeps its wall clock; a
-    zone-less `now` has no switch to cross."""
+    """The moment `duration` of REAL time before `now`, in the zone of `now` — the only way to a «not older than …» bound
+    compared with a stored moment. `now - duration` steps the wall clock and forgets the second pass of the repeated
+    hour (`fold`): on the DST nights «3 min ago» landed an hour in the future (28.03.2027, 03:01) or an hour too early
+    (31.10.2027, 02:30), «12 h ago» was 11 or 13.
+
+    The zone stays that of `now`: PostgreSQL compares instants, SQLite (tests, preview) the wall clock it keeps. The one
+    thing SQLite cannot tell apart is a bound on the other side of the repeated hour. A zone-less `now` has no switch."""
     if now.tzinfo is None or now.utcoffset() is None:
         return now - duration
     return (as_utc(now) - duration).astimezone(now.tzinfo)
+
+
+def shop_ahead(now: datetime, duration: timedelta) -> datetime:
+    """The moment `duration` of REAL time after `now` — the end of a lease or a term. The forward twin of `shop_ago`:
+    `now + LEASE` in the second pass of the repeated hour ended an hour BEFORE it began."""
+    return shop_ago(now, -duration)
+
+
+def elapsed(since: datetime, now: datetime) -> timedelta:
+    """The REAL time from a stored moment to `now`, for an age counted in Python: subtracting or comparing two values of
+    one ZoneInfo reads their wall clocks. SQLite hands the moment back without its zone — the wall clock of `now`; of the
+    two readings of the repeated hour it is the latest one that is not after `now`."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        if since.tzinfo is None:
+            return now - since
+        now = shop_moment(now)
+    if since.tzinfo is None:
+        first, second = (since.replace(tzinfo=now.tzinfo, fold=fold) for fold in (0, 1))
+        since = second if as_utc(second) <= as_utc(now) else first
+    return as_utc(now) - as_utc(since)
 
 
 # A calendar DATE kept as a moment (timestamptz): instrument verification dates, legacy write-off rows. Written before the
