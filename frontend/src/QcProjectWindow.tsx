@@ -3,7 +3,7 @@ import type { ProductionInstrument } from "./api";
 import { boxMatches } from "./BoxLabel";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
-import { projectLabel } from "./QcBoard";
+import { projectLabel, WITHOUT_QC } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
@@ -35,6 +35,20 @@ function stateTag(item: SerialRow): { cls: string; label: string; title?: string
 }
 /** Штука сдана после доработки и лежит в коробке: ждёт ОТК, но решает её коробка, а не изделие. */
 const inReworkBox = (item: SerialRow) => item.state === "waiting" && item.in_qc === false;
+
+/** Изделие отгруженной КБ (`without_qc`), по которому ОТК ничего не решал: ни попытки, ни коробки после доработки. Счётчики
+ *  КБ считают его «без ОТК», карточка задания об отгрузке не знает и называет его «ждёт ОТК» или «не сдано». */
+const shippedWithoutQc = (kb: QcProjectKb, item: SerialRow) => Boolean(kb.counts.without_qc) && !item.review_version
+  && (item.state === "idle" || (item.state === "waiting" && !inReworkBox(item)));
+
+/** Ближайшее ждущее после решения в отгруженной КБ — по позиции дальше, иначе с начала, без «без ОТК» (штука в коробке после
+ *  доработки ждёт ОТК по-настоящему): карточка изделия об отгрузке не знает и повела бы к отгруженному. */
+function nextToCheck(kb: QcProjectKb, rows: SerialRow[], current: SerialRow) {
+  const left = rows.filter((item) => item.serial_id !== current.serial_id && WAITING.has(item.state) && !shippedWithoutQc(kb, item))
+    .sort((a, b) => a.position - b.position);
+  const found = left.find((item) => item.position > current.position) ?? left[0];
+  return found ? { serial_id: found.serial_id, short: found.short } : null;
+}
 
 /** Номер в списке КБ: без общего «FRX.<проект>» («КБ1.5»), полный заводской номер — в подсказке и в шапке изделия. */
 const listNumber = (item: SerialRow, kbName: string) => {
@@ -82,6 +96,7 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
       {counts.idle > 0 && <> · не сдано <b>{counts.idle}</b></>}
       {counts.waiting > 0 && <> · ждут <b>{counts.waiting}</b></>}
       {counts.accepted > 0 && <> · годны <b className="tone-ok">{counts.accepted}</b></>}
+      {(counts.without_qc ?? 0) > 0 && <> · без&nbsp;ОТК&nbsp;<b className="muted">{counts.without_qc}</b></>}
       {counts.rework > 0 && <> · дораб. <b className="tone-warn">{counts.rework}</b></>}
       {counts.rejected > 0 && <> · брак <b className="tone-danger">{counts.rejected}</b></>}
       {counts.scrapped > 0 && <> · списано <b>{counts.scrapped}</b></>}</span>
@@ -106,7 +121,7 @@ function SerialTable({ kb, card, picked, onPick, focusKey = 0, suffix = false }:
     <thead><tr><th scope="col">Номер</th><th scope="col">Состояние</th>{showVswr && <th scope="col" className="num">КСВН</th>}
       {showWho && <><th scope="col" className="c-wide">Проверил</th><th scope="col" className="c-wide">Когда</th></>}</tr></thead>
     <tbody>{rows.map((item) => {
-      const tag = stateTag(item);
+      const tag = shippedWithoutQc(kb, item) ? { cls: "idle", label: "без ОТК", title: WITHOUT_QC } : stateTag(item);
       const norm = item.vswr?.norm_vswr_max ?? kb.vswr_norm;
       // Замер был до доработки — не в счёт: число не показано, причина строкой под состоянием.
       const vswr = item.vswr_gap ? null : item.vswr;
@@ -253,7 +268,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const waitingBoxes = kb ? board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id && (kb.batch || Boolean(group.box?.rework_of?.length))) : [];
   // «Принять партию» — изделия по номерам: штуки в коробке после доработки ждут ОТК, но принимают их коробкой.
   const waiting = Math.max(0, (kb?.counts.waiting ?? 0) - (kb?.batch ? 0 : waitingBoxes.reduce((sum, group) => sum + (Number(group.box?.available) || 0), 0)));
-  const canBatch = Boolean(canQuality && kb && !kb.batch && waiting > 0);
+  // Партию сервер собирает без оглядки на отгрузку (и «без ОТК» вошли бы в неё), а набор из запроса менять не даёт (409):
+  // у КБ с «без ОТК» кнопки нет — решают по изделию.
+  const batchBlocked = Boolean(canQuality && kb && !kb.batch && waiting > 0 && kb.counts.without_qc);
+  const canBatch = Boolean(canQuality && kb && !kb.batch && waiting > 0 && !batchBlocked);
   useEffect(() => {
     if (!kb || !canBatch) return;
     let live = true;
@@ -278,9 +296,9 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
       }
       if (!card || (current?.kind === "serial" && card.items.some((item) => item.serial_id === current.id))) return current;
       const rows = [...card.items].sort((left, right) => left.position - right.position);
-      const waitingRow = rows.find((item) => WAITING.has(item.state) && !inReworkBox(item));
+      const waitingRow = rows.find((item) => WAITING.has(item.state) && !inReworkBox(item) && !shippedWithoutQc(kb, item));
       if (!waitingRow && firstBox) return firstBox;
-      const next = waitingRow ?? rows.find((item) => item.state !== "idle") ?? rows[0];
+      const next = waitingRow ?? rows.find((item) => item.state !== "idle" && !shippedWithoutQc(kb, item)) ?? rows[0];
       return next ? { kind: "serial", id: next.serial_id } : null;
     });
   }, [kb?.task_id, card, board]);
@@ -320,19 +338,29 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   // Кто, когда и замечание выбранного изделия: из списка эти колонки ушли (в нём только номер и состояние).
   const pickedItem = picked?.kind === "serial" ? card?.items.find((item) => item.serial_id === picked.id) : undefined;
   const pickedNote = pickedItem ? pickedItem.reason || pickedItem.defect_description : "";
+  const pickedBlind = Boolean(kb && pickedItem && shippedWithoutQc(kb, pickedItem));
+  // Только у отгруженной КБ: у остальных следующее называет сервер.
+  const nextWaiting = kb?.counts.without_qc && card && pickedItem ? nextToCheck(kb, card.items, pickedItem) : undefined;
   const decision = pickedItem && (pickedItem.inspector || pickedItem.decided_at || pickedNote)
     ? <div className="qcwp-decision" aria-label="Решение по изделию">
       {pickedItem.inspector && <span>Проверил <b>{pickedItem.inspector}</b></span>}
       {pickedItem.decided_at && <span className="tabular">{formatMoment(pickedItem.decided_at)}</span>}
       {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>Замечание: {pickedNote}</span>}
     </div> : null;
-  let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано" : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
-  if (picked?.kind === "serial" && kb && !kb.batch) {
+  let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано"
+    : kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
+    : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
+  if (picked?.kind === "serial" && kb && !kb.batch && kb.counts.without_qc && !pickedItem) {
+    // Пока карточка задания не пришла, неизвестно, «без ОТК» ли изделие, — форму проверки не показываем.
+    pane = cardError ? null : <p className="empty qcwp-hint">Загрузка…</p>;
+  } else if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
       workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
       lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
       // Вернулись из окна действия (замеры, «Принять партию», карточка задания) — изделие справа перечитывается тоже.
       refreshKey={refresh}
+      shippedWithoutQc={pickedBlind}
+      nextWaiting={nextWaiting}
       onDecided={setLocalNotice}
       sampleOf={card?.items.find((item) => item.serial_id === picked.id)?.sample_of ?? ""} />;
   } else if (pickedBox) {
@@ -379,6 +407,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <span className="tone-warn">На доработке <b className="tabular">{counts.rework}</b></span>
         <span className="tone-danger">Брак <b className="tabular">{counts.rejected}</b></span>
         <span className="tone-ok">Годны <b className="tabular">{counts.accepted}</b></span>
+        {(counts.without_qc ?? 0) > 0 && <span className="muted" title={WITHOUT_QC}>Без ОТК <b className="tabular">{counts.without_qc}</b></span>}
       </div>
       {(localNotice || notice) && <div className="success-banner qcp-notice" role="status">{localNotice || notice}</div>}
       <div className="qcwp-grid">
@@ -397,9 +426,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             </form>
             {vswrFiles && <button type="button" className="secondary" disabled={!card || Boolean(filesRefusal)} aria-describedby={filesRefusal ? "qcwp-files-why" : undefined}
               onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
-            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
+            {canBatch && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
               onClick={() => setAcceptTask(kb.task_id)}>{acceptN != null ? `Принять партию · ${acceptN} из ${acceptM}` : `Принять партию · ${waiting} шт`}</button>}
             {acceptWhy && <span className="qcwp-accept-why" id="qcwp-accept-why">{acceptWhy}</span>}
+            {batchBlocked && <span className="qcwp-accept-why">партией не принять: есть отгруженные без решения</span>}
             <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>
           </div>
           {filesRefusal && <details className="warning-inline qcwp-files-why" id="qcwp-files-why">
