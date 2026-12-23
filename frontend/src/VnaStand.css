@@ -290,8 +290,9 @@
 .vb-ahead dl { display: grid; }
 .vb-ahead dl > div { display: grid; grid-template-columns: minmax(8.5em, 12em) minmax(0, 1fr); align-items: baseline; gap: 4px var(--pad); padding: calc(var(--gap) * .8) var(--pad); border-bottom: 1px solid var(--sheet-line); font-size: var(--fs-body); }
 .vb-ahead dt { color: var(--muted-foreground); }
-.vb-ahead dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--pad); overflow-wrap: anywhere; }
-.vb-ahead [data-tone="warn"] dd > span { color: var(--tone-warn); } .vb-ahead [data-tone="danger"] dd > span { color: var(--tone-danger); }
-.vb .vb-ahead dd button, .vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
+.vb-ahead dd { overflow-wrap: anywhere; }
+.vb-ahead [data-tone="warn"] dd { color: var(--tone-warn); } .vb-ahead [data-tone="danger"] dd { color: var(--tone-danger); }
+.vb-ahead .need { font-size: var(--fs-row); line-height: 1.25; font-weight: 600; color: var(--tone-warn); } .vb-ahead .need:last-child { margin-left: auto; text-align: right; }
+.vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
 .vb-ahead-line { padding: var(--gap) var(--pad); font-size: var(--fs-body); }
 @media (max-width: 700px) { .vb-ahead dl > div { grid-template-columns: 1fr; } }

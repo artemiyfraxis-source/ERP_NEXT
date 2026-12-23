@@ -734,7 +734,7 @@ it("«Не годен» and the plan could not be read: the reason is under the 
   const planned = vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new ApiError("Сервер не ответил", 503));
   render(<VnaBench canEdit />);
   await lamp("Не годен");
-  await waitFor(() => expect(console_()).toHaveTextContent("Перемерить пока нельзя. План замера не прочитан: сервер не ответил"));
+  await waitFor(() => expect(console_()).toHaveTextContent("Перемерить пока нельзя. План замера не прочитан: Сервер не ответил"));
   expect(mainKeys()).toEqual(["Повторить чтение плана"]);
   planned.mockResolvedValue(plan);
   fireEvent.click(screen.getByRole("button", { name: "Повторить чтение плана" }));
@@ -771,17 +771,17 @@ it("the pieces of the КБ could not be read: the banner reads them again", asyn
   await waitFor(() => expect(read.mock.calls.length).toBe(before + 1));
 });
 
-it("not calibrated and the plan could not be read: the lamp is about the calibration, the place of the plan says why it is empty", async () => {
+it("not calibrated and the plan could not be read: the lamp is about the calibration, the console says both", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...state([link("a1", "СИ.008")], [], { session: session({ steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }] } as never) }), calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null } });
   render(<VnaBench canEdit />);
   const planned = await choose();
   planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
   fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
-  await waitFor(() => expect(screen.getByRole("region", { name: "План замера" })).toHaveTextContent("План замера не прочитан: сервер не ответил"));
+  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
   await lamp("Нужна калибровка");
   expect(mainKeys()).toEqual(["Откалибровать АКМ"]);
-  expect(screen.getByRole("button", { name: "Повторить" })).toHaveClass("secondary");
+  expect(screen.getByRole("button", { name: "Повторить чтение плана" })).toHaveClass("secondary");
 });
 
 const alone = { kind: "instrument", instrument_id: "x1", number: "СИ.050", name: "Переход", serial_number: null } as unknown as VnaBenchTarget;
@@ -863,7 +863,7 @@ it("the re-measure form is open, a view step is lost and the plan could not be r
   planned.mockRejectedValue(new ApiError("Сервер не ответил", 503));
   const top = screen.getByLabelText(/^Верхняя частота/);
   fireEvent.change(top, { target: { value: "5" } }); fireEvent.blur(top);   // the plan is read again
-  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: сервер не ответил"));
+  await waitFor(() => expect(console_()).toHaveTextContent("План замера не прочитан: Сервер не ответил"));
   expect(mainKeys()).toEqual(["Повторить"]);
 });
 

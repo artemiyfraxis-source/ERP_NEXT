@@ -5,7 +5,7 @@ import { type Face, isPortSeries, mates, parseFace, parseFaces, placeFixed, plac
 import { verdictBig } from "./vswrLegacyBorder";
 import {
   fixtureChain, withSide, refusalText,
-  type VnaBenchCablePart, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan,
+  type VnaBenchCablePart, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchItem, type VnaBenchPlan, type VnaPlanParts,
   type VnaBenchSession, type VnaBenchState, type VnaItemPort, type VnaPortAdapterChoice, type VnaBenchTarget, type VnaStandLink, type VnaStandLinkInput,
 } from "./vnaBenchApi";
 import type { BenchAction } from "./vnaBenchWorkflow";
@@ -75,9 +75,9 @@ export interface StandCandidate extends VnaBenchIdent { id: string; number: stri
   standing: string }
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
 export interface StandItem extends VnaBenchIdent { title: string; kind: "instrument" | "assembly" | "adhoc";
-  /** Артикулы разъёмов сторон А и Б (или 1 и 2 у СИ); неизвестен — "". */
-  /** Карточка СИ прочитана: пустые поля — «не задано», а не «ещё не пришли». */
+  /** План до сеанса, карточка СИ прочитана: пустые поля — «не задано», а не «ещё не пришли». */
   known?: boolean;
+  /** Артикулы разъёмов сторон А и Б (или 1 и 2 у СИ); неизвестен — "". */
   ends: [string, string] ; number?: string; /** Концы СИ: сторона 1, сторона 2. */ faces?: [Face, Face] | null }
 export interface StandChain {
   source: "session" | "card" | "none";
@@ -124,7 +124,7 @@ const withoutNumber = (text: string, number: string): string => !number ? text
 /** Отказ плана → место на схеме. Сервер называет звено номером («Переход СИ.027 годен только до 4 ГГц…»), несколько звеньев —
  *  через «; » (`adapter_uncharacterized`): каждое названное звено красное со своей частью причины, без повтора своего номера.
  *  «no_adapter» — место ещё не заполнено. */
-export function standBlock(plan: VnaBenchPlan | null, left: StandRow[], right: StandRow[]): StandBlock | null {
+export function standBlock(plan: VnaPlanParts | null, left: StandRow[], right: StandRow[]): StandBlock | null {
   const refusal = plan?.refusal;
   if (!refusal || refusal.code === "other_calibration") return null;
   const cause = refusalText(refusal);
@@ -249,13 +249,13 @@ export interface StandInput {
   targetCard?: VnaBenchIdent | null;
   /** Концы измеряемого СИ по карточке (сторона 1, сторона 2). */
   itemFaces?: [Face, Face] | null;
-  plan: VnaBenchPlan | null;
+  plan: VnaPlanParts | null;
   fixtures: ProductionInstrument[] | null;
   suggested: { ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null;
 }
 
 /** Стенд так собрать нельзя, а отказа рядом нет — это тоже отказ: слова берём у стенда. */
-export function settledPlan(plan: VnaBenchPlan): VnaBenchPlan {
+export function settledPlan<P extends VnaPlanParts>(plan: P): P {
   return plan.stand?.can_build === false && !plan.refusal
     ? { ...plan, refusal: { code: "no_adapter", message: plan.stand.reason || "Изделие не стыкуется с портом — проверьте переходы на стенде" } } : plan;
 }
@@ -497,7 +497,7 @@ export function buildStandChain(input: StandInput): StandChain {
     ends: target.kind === "adhoc" ? [target.connector_a, target.connector_b] : input.ends ?? ["", ""],
     ...(target.kind === "instrument" ? { article: input.targetCard?.article || fixtures?.find((card) => card.id === target.instrument_id)?.article || "",
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
-      serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null, known: Boolean(input.targetCard || fixtures) } : {}),
+      serial_number: target.serial_number, number: target.number, faces: input.itemFaces ?? null } : {}),
   } : null;
   const pair = pairOf(input, base.ports, { 1: both[0].rows, 2: both[1].rows }, drawnOf, nameOf, portOf);
   const wanted = ([1, 2] as const).filter((port) => (portOf(port)?.fits === false || port === 2 && Boolean(pair?.open)) && !(pair?.gap && pair.side === port));
@@ -505,29 +505,23 @@ export function buildStandChain(input: StandInput): StandChain {
   return { source: base.source, pair, wanted, warnings, stage: !session ? "closed" : state?.calibration.valid ? "calibrated" : "uncalibrated", onePort: Boolean(session) && state?.stand?.mode === "one_port", ports: base.ports, drawn: { 1: drawnOf(1), 2: drawnOf(2) }, item, block, views, candidates };
 }
 
-/** Как стенд будет стоять при замере: постоянные переходы — как выбрано для калибровки, дальше — переходы плана и изделие. Что стояло на
- *  портах раньше, не рисуется: перед калибровкой его снимут. */
-export function aheadStand(input: StandInput, choice: StandPortChoice | null): StandChain {
-  const { state, plan, session } = input;
+/** Как стенд будет стоять при замере, пока сеанса нет: постоянные переходы — как выбрано для калибровки, дальше — переходы плана и изделие.
+ *  Только рисунок: `views` нет — кнопок на нём не будет. */
+export function aheadStand(input: Omit<StandInput, "session">, choice: StandPortChoice | null): StandChain {
+  const { state, plan, targetCard, fixtures } = input;
   const permanent = (port: 1 | 2, real: VnaBenchCablePart[] | undefined): VnaBenchCablePart[] => { const card = choice?.options[port];
     return !card ? real ?? [] : choice.off[port] ? [] : real?.length ? real : [{ number: card.number ?? "", name: card.name, text: card.text, article: card.article, serial_number: card.serial_number, grn: card.grn } as VnaBenchCablePart]; };
-  const clean = state?.stand ? { ...state, stand: { ...state.stand, links: undefined, ports: session ? state.stand.ports : state.stand.ports?.map((entry) => ({ ...entry, permanent: permanent(entry.port === 2 ? 2 : 1, entry.permanent) })) } } : state;
-  const chain = buildStandChain({ ...input, state: clean as VnaBenchState | null | undefined });
+  const clean = state?.stand ? { ...state, stand: { ...state.stand, links: undefined, ports: state.stand.ports?.map((entry) => ({ ...entry, permanent: permanent(entry.port === 2 ? 2 : 1, entry.permanent) })) } } : state;
+  const chain = buildStandChain({ ...input, session: null, state: clean as VnaBenchState | null | undefined });
   const told = (row: StandRow): StandRow => { const one = plan?.adapters?.find((entry) => entry.instrument_id === row.id && entry.end === (row.port === 1 ? "A" : "B"));
     return { ...row, ...(one ? { number: one.number || row.number, article: one.article || row.article, serial_number: one.serial_number || row.serial_number, grn: one.grn || row.grn } : {}), facing: one?.side_to_port ?? null, corrected: plan?.refusal ? null : one ? one.corrected ?? one.characterized : null }; };
-  const drawn = { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) };
-  const view = (port: 1 | 2): StandPortView => ({ port, line: "", rows: drawn[port], proposal: null,
-    links: drawn[port].map((row) => withSide({ instrument_id: row.id, source: "picked" as const }, row.reversed)) });   // дополняют цепочку плана, а не ставят вместо неё
-  // Уже занятые планом — не предлагаются: один переход на два места не поставить.
-  const taken = (port: 1 | 2, id: string) => drawn[port].some((row) => row.id === id) ? "в плане" : drawn[port === 1 ? 2 : 1].some((row) => row.id === id) ? `по плану на порту ${3 - port}` : "";
-  const candidates: StandChain["candidates"] = (port, index, replacing) => chain.candidates(port, replacing ? index : 0, replacing)?.map((one) => ({ ...one, standing: taken(port, one.id) })) ?? null;
-  // Пара «если захотите» — забота после калибровки; до неё на схеме только нужное: пара, без которой не измерить, и выбранная.
+  // Пара «если захотите» — забота сеанса; здесь только нужное: пара, без которой не измерить, и выбранная.
   const pair = chain.pair && (chain.pair.gap || chain.pair.partner) ? chain.pair : null;
-  return { ...chain, pair, drawn, candidates, views: [view(1), view(2)], stage: "calibrated", ahead: true };
+  return { ...chain, pair, item: chain.item && { ...chain.item, known: Boolean(targetCard || fixtures) }, drawn: { 1: chain.drawn[1].map(told), 2: chain.drawn[2].map(told) }, views: null, stage: "calibrated", ahead: true };
 }
 
 /** Есть ли что рисовать: отказ не про переходы (нет ЭТК, нормы, карточки) — замера не будет, и схемы тоже. */
-export const aheadDrawn = (plan: VnaBenchPlan | null, chain: StandChain | null): boolean => Boolean(plan && chain) && !(plan!.refusal && plan!.refusal.code !== "no_adapter" && !chain!.pair && !chain!.drawn[1].length && !chain!.drawn[2].length);
+export const aheadDrawn = (plan: VnaPlanParts | null, chain: StandChain | null): boolean => Boolean(plan && chain) && !(plan!.refusal && plan!.refusal.code !== "no_adapter" && !chain!.pair && !chain!.drawn[1].length && !chain!.drawn[2].length);
 
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
 /** `other` — подтверждён в этом сеансе, но для другого изделия: паре его молча не берём. */

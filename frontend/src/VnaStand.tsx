@@ -208,7 +208,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         onClick={() => setPick({ port: row.port, index: 0, row, replacing: true })}>Другой</button></div>];
   };
   const add = (port: 1 | 2) => { const view = chain.views?.[port - 1];
-    return can && view && !(ahead && !chain.wanted.includes(port)) && !(chain.onePort && port === 2) && view.links.length < 3 && (ahead || !view.rows.some((row) => row.index === null)) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
+    if (ahead && chain.wanted.includes(port)) return <span className="need">{rest > 14.2 * size.row ? `нужен переход на порт ${port}` : "нужен переход"}</span>;
+    return can && view && !(chain.onePort && port === 2) && view.links.length < 3 && !view.rows.some((row) => row.index === null) ? <button type="button" className="add" data-wanted={chain.wanted.includes(port) || undefined} disabled={Boolean(locked)} aria-label={`Поставить переход на порт ${port}`}
       onClick={() => setPick({ port, index: view.links.length, row: null, replacing: false })}>{rest > (named ? 14.2 : 12.1) * size.row ? named ? `+ На порт ${port}` : "+ Переход" : "+"}</button> : <span />; };
 
   const lines = [...chain.warnings, ...(chain.views ?? []).flatMap((view) => [
@@ -266,7 +267,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
         cells("mate", [pair.partner.article || "—", pair.partner.serial_number || "—", <Grn key="g" value={pair.partner.grn} />, ...(ahead ? [] : mateFacts(pair.partner))]),
         <div key="mw" className={`c mate-word${pair.fault || pair.open ? " bad" : ""}`} style={at("mate", ahead ? 7 : 9)} title={pair.fault || pair.open || undefined}>{pair.fault ? "не годится" : pair.open ? "не стыкуется" : "в паре"}</div>]
         : [<div key="mf" className="frame" data-state={pair.gap ? "wanted" : "spare"} style={at("mate", 1, last)} />,
-          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} style={at("mate", 3, ahead ? 5 : 7)} />])}
+          <MateText key={`mw-${pair.refused}-${pair.choices.length}-${Math.round(columns.link)}-${size.row}`} pair={pair} ahead={ahead} style={at("mate", 3, ahead ? 6 : 7)} />])}
       {pair && editable && onPair && (pair.partner || pair.choices.length > 0) && <div className="act" style={at("mate", last)}><button type="button" disabled={Boolean(locked)} aria-label={pair.partner ? `Изменить пару ${pair.partner.number}` : "Выбрать парный переход на схеме"} onClick={() => onPairOpen?.(true)}>{pair.partner ? "Изменить" : "Выбрать"}</button></div>}
       {calibrated && <div className="adds" style={at("item", last)}>{add(1)}{add(2)}</div>}
       {choice && ([1, 2] as const).map((port) => { const one = choice.options[port], { from, wide: columns } = zoneOf(port);
@@ -359,12 +360,12 @@ const mateFacts = (one: StandMate): ReactNode[] => {
 
 /** Слова на месте пары. Обрезанного текста не бывает: не помещается отказ целиком — номера подходящих, не помещаются и они — только
  *  «выберите». Полная причина всегда на пульте. */
-function MateText({ pair, style }: { pair: StandPair; style: React.CSSProperties }) {
+function MateText({ pair, ahead, style }: { pair: StandPair; ahead: boolean; style: React.CSSProperties }) {
   const fit = pair.choices.length ? `подойдут ${pair.choices.slice(0, 3).map((entry) => entry.number).join(", ")}${pair.choices.length > 3 ? ` и ещё ${pair.choices.length - 3}` : ""}` : "в реестре подходящего нет";
-  const words = [...(pair.refused ? [pair.refused] : []), fit, ""];
+  const words = [...(pair.refused && !ahead ? [pair.refused] : []), fit, ""];
   const box = useRef<HTMLDivElement>(null), [step, setStep] = useState(0);
   useLayoutEffect(() => { const node = box.current; if (node && step < words.length - 1 && node.scrollHeight > node.clientHeight + 1) setStep(step + 1); }, [step, words.length]);
-  return <div ref={box} className="mate-text" style={style} title={pair.text || undefined}><b>{pair.gap ? "Парный переход — выберите" : "Парный переход — если мерить в паре"}</b>{words[step] && <span>{words[step]}</span>}</div>;
+  return <div ref={box} className="mate-text" style={style} title={pair.text || undefined}><b>{ahead ? "Парный переход — выбирается в сеансе, после калибровки" : pair.gap ? "Парный переход — выберите" : "Парный переход — если мерить в паре"}</b>{words[step] && <span>{words[step]}</span>}</div>;
 }
 
 /** Парный переход: что подходит по реестру; выбор сразу меняет план, прибор ничего не делает. */

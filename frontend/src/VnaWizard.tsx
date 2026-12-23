@@ -54,7 +54,7 @@ export function VerdictBoard({ item, plan, running, hint }: {
             {margin !== null ? (margin >= 0 ? ` · запас до нормы ${vswrText(margin)}` : ` · выше нормы на ${vswrText(-margin)}`) : ""}
             {verdict.uncertainty != null ? ` · U ${formatNumber(verdict.uncertainty, { digits: 3 })}` : ""}</span>
         </> : <span className="num">{norm !== null ? `Норма КСВН ≤ ${vswrText(norm)}` : "Норма не задана — вердикт не ставится"}
-          {plan?.band_mhz ? ` · ${mhzText(plan.band_mhz[0])}–${mhzText(plan.band_mhz[1])} МГц` : ""}</span>}
+          {plan ? ` · ${mhzText(plan.band_mhz[0])}–${mhzText(plan.band_mhz[1])} МГц` : ""}</span>}
         {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
         {verdict?.confirmation_needed && verdict.confirmation_text
           && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}

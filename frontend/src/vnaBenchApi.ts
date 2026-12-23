@@ -149,11 +149,10 @@ export interface VnaBenchPlan {
   resource_warnings?: VnaResourceWarning[];
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
-  /** null — в плане до сеанса, который не составлен: станция не описана или задание не готово. */
-  band_mhz: [number, number] | null;
-  points: number | null;
-  ifbw_hz: number | null;
-  power_dbm: number | null;
+  band_mhz: [number, number];
+  points: number;
+  ifbw_hz: number;
+  power_dbm: number;
   traces: VnaBenchPlanTrace[];
   /** Норма КСВН; null — нормы нет, вердикт «не оценивается». */
   norm_vswr: number | null;
@@ -167,8 +166,6 @@ export interface VnaBenchPlan {
   connection_hint: string | null;
   /** Почему замер по плану невозможен (нет полосы в ЭТК, на полосе ЭТК больше 10001 точки, другая калибровка). */
   refusal: VnaBenchRefusal | null;
-  /** Только в плане до сеанса: отказ самого изделия на этом наборе переходов портов, а `refusal` тогда — почему не открыть сеанс сейчас. */
-  target_refusal?: VnaBenchRefusal | null;
   /** Переходы между кабелями стенда (концы SMA) и разъёмами изделия; `characterized` — у перехода есть свой файл. */
   adapters?: VnaBenchAdapter[];
   /** КБ: почему поправка на переходы не вносится (или какой переход нужен). */
@@ -191,6 +188,14 @@ export interface VnaBenchPlan {
   /** СИ без выбранной цепочки (владелец 04.12.2026): подбор переходов по разъёмам — выбор плана по сторонам и что ещё
    *  подходит (снятые первыми). Только в ответе «план», в замер не пишется; оператор может заменить. */
   fixture_suggestion?: VnaBenchFixtureSuggestion | null;
+}
+/** Что в плане есть всегда — и в сеансе, и до него. */
+export type VnaPlanParts = Omit<VnaBenchPlan, "band_mhz" | "points" | "ifbw_hz" | "power_dbm">;
+/** План до сеанса. Полоса и настройки null — план не составлен: станция не описана или задание не готово. */
+export interface VnaPlanBefore extends VnaPlanParts {
+  band_mhz: [number, number] | null; points: number | null; ifbw_hz: number | null; power_dbm: number | null;
+  /** Отказ самого изделия на этом наборе переходов портов; `refusal` — почему не открыть сеанс сейчас. */
+  target_refusal?: VnaBenchRefusal | null;
 }
 
 /** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
@@ -742,7 +747,7 @@ export const vnaBenchApi = {
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
   /** План до сеанса: тот же ответ, что дал бы сеанс, открытый с этими полями. Ничего не пишет и прибор не спрашивает. */
-  planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaBenchPlan>("/plan", { ...opens, target }),
+  planBefore: (opens: VnaBenchSessionInput, target: VnaBenchTarget) => post<VnaPlanBefore>("/plan", { ...opens, target }),
   /** Начать замер объекта (подключение 1). */
   /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
   measure: (sessionId: string, version: number, target: VnaBenchTarget, seen: VnaBenchPlan | null, reason = "") =>
