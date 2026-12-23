@@ -32,8 +32,8 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow, P
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_bench_protocol import screen_hash
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
-from app.modules.production.vna_checks import (control_standard, flex, journal_number, kit_standard as judge_kit_standard,
-                                               KitTolerance, LOAD_LIMIT, load_vswr)
+from app.modules.production.vna_checks import (against, control_standard, flex, FLEX_S21_LIMIT_DB, journal_number,
+                                               kit_standard as judge_kit_standard, KitTolerance, LOAD_LIMIT, load_vswr)
 from app.modules.production.vna_dsp import read_touchstone, resample, select_band, summary, TRACES, TwoPort
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_screens import item_limits, number_text, screen as bench_screen
@@ -348,7 +348,8 @@ def _series_rows(row, rows):
 
 
 def _check_view(uow, row, run, all_runs, items, commands):
-    rows = _series_rows(row, [it for it in items if str(it.run_id) == run["run_id"]])
+    made = [it for it in items if str(it.run_id) == run["run_id"]]
+    rows = _series_rows(row, made)
     busy = any(c.status in ("pending", "claimed") for c in commands if c.expected_step < len(row.steps)
                and (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"])
     monthly = run["kind"] == "kit_standards"
@@ -390,7 +391,7 @@ def _check_view(uow, row, run, all_runs, items, commands):
     return dict(id=run["run_id"], version=row.version, kind=CHECK_NAMES[run["kind"]], status=status, phases=view,
                 result_text=said.get("check_text") or said.get("result_text"), refusal=refusal,
                 started_at=started, finished_at=finals[-1].created_at if finished else None,
-                **(_repeat_view(row, run, rows, series) if monthly else {}))
+                **({"journaled": bool(finals), **_repeat_view(row, run, made, rows, series)} if monthly else {}))
 
 
 def _shares(done) -> dict:
@@ -408,13 +409,20 @@ def _last_monthly(row) -> str | None:
     return next((run["run_id"] for run in reversed(_runs(row)) if run["kind"] == "kit_standards"), None)
 
 
-def _repeat_view(row, run, rows, series: list[Series]) -> dict:
-    """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why."""
+def _repeat_view(row, run, made, rows, series: list[Series]) -> dict:
+    """14.8.2: the piece that may be taken once more now, and the one that is — by whose word and why; `dropped` — the repeats a new
+    calibration has ended: their connections stay in the base (`made` — all of this check), out of the count, not out of sight."""
     out, again, asked = out_of_tolerance(series), [one for one in series if one.again], _repeat_asked(row, run, rows)
     may = (out and row.state == "ready" and _last_monthly(row) == run["run_id"] and _under_current(row, rows)
            and not repeat_problem(series, out[0].measure.key))
-    return dict(can_repeat=piece_view(out) if may else None,
-                repeated=dict(piece_view(again), **{key: asked[key] for key in ("reason", "by", "at")}) if again else None)
+    places = {one.measure.key: one for one in series}
+
+    def said(one, where) -> dict:
+        return dict(piece_view(where), **{key: one[key] for key in ("reason", "by", "at")})
+    dropped = [dict(said(one, [places[key] for key in one["places"]]),
+                    made=sum(bool(it.result.get("again")) and _calibration_of([it]) == one["check_id"] for it in made))
+               for one in _repeats(row, run) if one is not asked and places.keys() >= {*one["places"]}]
+    return dict(can_repeat=piece_view(out) if may else None, repeated=said(asked, again) if again else None, dropped=dropped)
 
 
 def _left_out(uow, row, own: Collection[UUID], now: datetime) -> list[str]:
@@ -653,7 +661,7 @@ def _flex(uow, repository, row, command, artifact, item, data, now):
         value = load_vswr(data, 1 if target == "port1" else 2)
         _add(repository, row, command, artifact.id, item, "pass" if value <= LOAD_LIMIT else "fail",
                             dict(vswr=journal_number(value), limit=LOAD_LIMIT, temperatures=temperatures,
-                                 result_text=f"КСВН {number_text(value, 4)} ≤ 1,06"), now)
+                                 result_text=f"КСВН {number_text(value, 4)} {against(value, LOAD_LIMIT)} 1,06"), now)
         return {}
     if target == "thru":
         loss = summary(data).loss_db
@@ -667,7 +675,8 @@ def _flex(uow, repository, row, command, artifact, item, data, now):
     record_row = _journal(uow, repository, row, command, "flex", dict(
         s21_dev_db=bend.s21_dev_db, vswr_dev=bend.vswr_dev, load_p1_vswr=done["port1"].result["vswr"],
         load_p2_vswr=done["port2"].result["vswr"]), temperatures, now)
-    text = f"S21 {number_text(record_row.s21_dev_db, 3)} дБ ≤ 0,05; КСВН ±{number_text(record_row.vswr_dev, 4)}"
+    text = (f"S21 {number_text(record_row.s21_dev_db, 3)} дБ {against(bend.s21_dev_db, FLEX_S21_LIMIT_DB)} 0,05; "
+            f"КСВН ±{number_text(record_row.vswr_dev, 4)}")
     _add(repository, row, command, artifact.id, item, "pass" if record_row.passed else "fail",
                         dict(s21_dev_db=record_row.s21_dev_db, vswr_dev=record_row.vswr_dev, check_id=str(record_row.id), check_passed=record_row.passed,
                              temperatures=temperatures, result_text=text), now)
@@ -701,7 +710,7 @@ def compared_text(kind: str, deviation: float, limit: float, ratio: float) -> st
     symbol, unit = DEVIATIONS.get(kind, ("Δ отражения", " дБ"))
     if ratio == 0:   # no deviation at any point: the judging point (and its limit) is not defined
         return f"{symbol} {number_text(deviation, 3)}{unit}"
-    return f"{symbol} {number_text(deviation, 3)} {'≤' if deviation <= limit + 1e-12 else '>'} {number_text(limit, 3)}{unit}"
+    return f"{symbol} {number_text(deviation, 3)} {against(deviation, limit)} {number_text(limit, 3)}{unit}"
 
 
 def _kit_text(kind: str, check) -> str:

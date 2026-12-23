@@ -877,6 +877,27 @@ it("in the middle of a check a new one is begun only after the answer to what is
   await waitFor(() => expect(start).toHaveBeenCalledWith("s1", 5, { kind: "monthly" }));
 });
 
+it("an unfinished monthly check stopped by another run is not left silently either; over a weekly one that goes on nothing is begun", async () => {
+  const phases = [...[1, 2, 3].map((no) => monthlyPhase(no, "failed")), ...[1, 2, 3].map((no) => ({ ...monthlyPhase(no, "pending"), key: "load_p1" }))];
+  const weekly = (status: "passed" | "pending") => ({ id: "w1", version: 3, kind: "weekly" as const, status, result_text: null, refusal: null, started_at: "2026-12-23T10:30:00+01:00",
+    finished_at: status === "passed" ? "2026-12-23T10:31:00+01:00" : null, phases: [{ key: "si009", label: "Контрольная мера СИ.009", status, connection_no: null, connections_total: null, result_text: null }] });
+  const stopped = monthlyCheck({ status: "refused", refusal: { code: "stopped", message: "Прервано" }, phases, ...canRepeat });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("passed")] }) }));
+  const start = vi.spyOn(vnaBenchApi, "startCheck").mockResolvedValue(state());
+  const first = render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Начать заново…" }));
+  expect(await screen.findByRole("dialog", { name: "Провести проверку заново?" })).toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+  first.unmount();
+  read.mockResolvedValue(state({ session: session({ steps: allPassed, checks: [stopped, weekly("pending")] }) }));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Проверки ВАЦ (неделя, месяц)" }));
+  const list = await screen.findByRole("table", { name: "Проверки ВАЦ" });
+  expect(within(list).queryByRole("button", { name: "Начать заново…" })).toBeNull();
+  within(list).getAllByRole("button", { name: "Начать" }).forEach((button) => expect(button).toBeDisabled());
+});
+
 it("a label scanned over the checks presses nothing: no connection is taken that nobody has made", async () => {
   const pending = state({ session: session({ steps: allPassed, checks: [monthlyCheck({ phases: [1, 2, 3].map((no) => monthlyPhase(no, "pending")) })] }) });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(pending);

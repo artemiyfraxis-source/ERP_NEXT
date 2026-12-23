@@ -80,7 +80,7 @@ it.each([["Enter", ["Enter"]], ["Tab и Enter", ["Tab", "Enter"]], ["пробе�
     expect(field).toHaveFocus();
     expect(submit).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent(SCANNED);
-    keys([...CODE, "Enter"], 30, 400);   // радиосканер: Enter отстал
+    keys([...CODE].flatMap((key) => /[A-Z]/.test(key) ? ["Shift", key] : [key]).concat("Enter"), 30, 400);   // радиосканер: Shift перед буквой — тоже клавиша, Enter отстал
     expect(submit).not.toHaveBeenCalled();
     clock += 2000;
     keys([..." руками"], 110);   // и дальше пишет человек

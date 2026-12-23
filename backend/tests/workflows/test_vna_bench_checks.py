@@ -451,12 +451,18 @@ def test_every_repeat_asked_for_is_kept_and_journaled_at_once_even_if_it_is_neve
     asked = ("Admin", {"piece": "ХХ розетка, 6650F27-KF, порт 1", "reason": "грязь на разъёме"})
     assert told(monthly, "production.vna_check_repeat_asked") == [asked]   # before a single connection of it
     press(monthly, times=1)
+    assert (check_of(monthly)["dropped"], check_of(monthly)["journaled"]) == ([], False)
     recalibrate(monthly)
-    assert check_of(monthly)["repeated"] is None
+    ended = check_of(monthly)
+    [dropped] = ended["dropped"]   # out of the count, not out of sight
+    assert (dropped["label"], dropped["reason"], dropped["by"], dropped["made"]) == (
+        "ХХ розетка, 6650F27-KF, порт 1", "грязь на разъёме", "Admin", 1)
+    assert (ended["repeated"], ended["journaled"]) == (None, False)   # the check itself starts from its first piece
     press(monthly, wrong={"open_p1"}, times=3)
     repeat(monthly, "open_p1", "мера стояла не до конца")
     check = check_of(monthly)
     assert check["repeated"]["reason"] == "мера стояла не до конца"   # the one in force
+    assert [one["reason"] for one in check["dropped"]] == ["грязь на разъёме"]
     assert told(monthly, "production.vna_check_repeat_asked") == [asked, (asked[0], {**asked[1], "reason": "мера стояла не до конца"})]
     with monthly["sessions"]() as session:
         kept = session.scalars(select(VnaSessionRow)).one().snapshot["kit_repeats"][check["id"]]
@@ -765,9 +771,13 @@ def test_a_new_calibration_ends_the_repeat_of_a_finished_check(monthly):
     press(monthly, wrong={"thru"})
     repeat(monthly, "thru")
     press(monthly, times=1)
+    opened = check_of(monthly)
+    assert (opened["status"], opened["journaled"]) == ("pending", True)   # the window says what a new calibration will do to it
     recalibrate(monthly)
     check = check_of(monthly)   # the row of the journal stands; a new check is needed
     assert (check["status"], len(check["phases"]), check["repeated"], check["can_repeat"]) == ("failed", 21, None, None)
+    [dropped] = check["dropped"]
+    assert (dropped["measure"], dropped["places"], dropped["made"]) == ("thru", ["thru"], 1)
     assert "Калибровка сменилась" in repeat(monthly, "thru", expect=409)["detail"]["message"]
 
 

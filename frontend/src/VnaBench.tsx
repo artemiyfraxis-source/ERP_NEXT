@@ -2401,11 +2401,12 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
   const now = useRef(session);
   now.current = session;
   const start = (kind: VnaBenchCheckKind) => void act(`check:${kind}`, () => vnaBenchApi.startCheck(now.current.id, now.current.version, { kind }));
-  /** Ежемесячную — и вместо незаконченной: сначала сказать, что в ней пропадёт. */
+  /** Ежемесячную — и вместо незаконченной, на экране она или нет: сначала сказать, что в ней пропадёт. */
+  const monthly = [...session.checks].reverse().find((check) => check.kind === "monthly") ?? null;
   const startMonthly = async () => {
-    if (!canLeave(working) || await ask({ title: "Провести проверку заново?", action: "Начать заново", danger: true, text: leaveWords(working) })) start("monthly");
+    if (!canLeave(monthly) || await ask({ title: "Провести проверку заново?", action: "Начать заново", danger: true, text: leaveWords(monthly) })) start("monthly");
   };
-  const anew = byPiece && canLeave(working) && working.status !== "running";
+  const anew = canLeave(monthly) && monthly.status !== "running" && (!goesOn || monthly === working);
   return <div className="vna-bench-checks">
     {askWindow}
     {working && (byPiece ? <MonthlyCheck key={working.id} check={working} session={session} calibration={state.calibration} due={dueOf("monthly")} canEdit={canEdit} busy={busy}
@@ -2425,7 +2426,7 @@ function ChecksPanel({ state, session, canEdit, busy, act }: {
             {last.refusal && <span className="tone-danger"> {refusalText(last.refusal)}</span>}</> : <span className="muted-text">—</span>}</td>
           <td>{canEdit && (check.kind === "monthly" && anew
             ? <button type="button" className="secondary small" disabled={busy || !stepsDone || !state.calibration.valid} onClick={() => void startMonthly()}>Начать заново…</button>
-            : <button type="button" className="secondary small" disabled={busy || !canStart} onClick={() => start(check.kind)}>Начать</button>)}</td>
+            : <button type="button" className="secondary small" disabled={busy || !canStart} onClick={() => check.kind === "monthly" ? void startMonthly() : start(check.kind)}>Начать</button>)}</td>
         </tr>;
       })}</tbody>
     </table>

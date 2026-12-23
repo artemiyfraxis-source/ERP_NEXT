@@ -58,8 +58,9 @@ export function useHandTyped(value: string, onValue: (text: string) => void) {
   const burst = useRef({ keys: 0, last: Number.NEGATIVE_INFINITY, before: "", scan: false });
   const [refused, setRefused] = useState(false);
   const fromScanner = (event: ReactKeyboardEvent): boolean => {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing || MODIFIERS.has(event.key)) return false;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return false;
     const now = burst.current, pause = event.timeStamp - now.last, ends = event.key === "Enter" || event.key === "Tab" || event.key === " ";
+    if (MODIFIERS.has(event.key)) { if (pause <= SCAN_MAX_GAP_MS) now.last = event.timeStamp; return false; }   // Shift перед буквой — в том же темпе
     if (now.scan && ends && pause <= SCAN_END_MS) { event.preventDefault(); return true; }
     if (pause > SCAN_MAX_GAP_MS) burst.current = { keys: 0, last: now.last, before: value, scan: false };
     burst.current.last = event.timeStamp;
