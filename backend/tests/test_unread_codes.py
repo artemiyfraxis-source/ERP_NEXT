@@ -17,7 +17,7 @@ from app.modules.warehouse.scan_reading import read_scan
 from app.modules.warehouse.upd_lines import parse_upd_lines
 from app.shared import invoice_reading, pdf_layout
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import UNREAD, has_unread, pdf_text, without_forms
+from app.shared.pdf_text import UNREAD, has_unread, one_byte_map, pdf_text, without_forms
 from tests.pdf_samples import _pdf, _stream, composite_fonts_pdf
 
 UPD = [
@@ -87,6 +87,7 @@ def test_a_character_the_map_writes_in_one_byte_is_that_character(cmap):
     """<30> is «0»: the digits and the Latin letters of a whole document were lost by it."""
     font = b"/Subtype /TrueType /BaseFont /Arial /Encoding << /Differences [49 /g1 53 /g5 55 /g7] >> /ToUnicode 6 0 R"
     content = simple_font_pdf(font, b"15 7", cmap)
+    assert one_byte_map(content) and not one_byte_map(simple_font_pdf(font, b"15 7", b"<31> <0031>")) and not one_byte_map(b"x")
     assert pdf_text(content) == "15 7" and pdf_layout.pdf_layout(content).text == "15 7\n"
 
 
@@ -214,7 +215,8 @@ def test_the_vat_of_a_laid_out_invoice_is_its_own_never_the_nearest_number(monke
     printed = read_supplier_document("счёт.pdf", document(by_rows)).totals
     assert (printed.vat, printed.sum) == (Decimal("220.02"), Decimal("999.98"))
     without = [lines[0], lines[1], "Итого: 1 220,00 в т.ч. НДС строк 3,14", lines[3]]
-    assert read_supplier_document("счёт.pdf", document(without)).totals.vat == Decimal(220), "22 % of the total"
+    unsure = read_supplier_document("счёт.pdf", document(without)).totals
+    assert (unsure.sum_with_vat, unsure.vat, unsure.sum) == (Decimal(1220), None, None), "not printed — not made up"
 
 
 def test_a_quote_with_unread_codes_is_not_read_by_its_text(monkeypatch):

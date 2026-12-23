@@ -142,6 +142,25 @@ def _extract(data: bytes, budget: _Budget) -> str:
     return _tidy("".join(lines))
 
 
+def one_byte_map(data: bytes) -> bool:
+    """Whether a font of the file writes characters of its map in one byte («<30>» for «0»): without that the text had
+    no digits and no Latin letters at all, so nothing read from them was known before."""
+    try:
+        budget = _Budget()
+        objects = _objects(data, budget)
+        for body in objects.values():
+            ref = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", _head(body))
+            stream = _stream(objects.get(int(ref.group(1)), b""), budget) if ref else b""
+            for block in re.findall(rb"beginbfchar(.*?)endbfchar", stream, re.S):
+                if any(len(re.sub(rb"\s", b"", target)) == 2 for target in _HEX.findall(block)[1::2]):
+                    return True
+            if re.search(rb"beginbfrange(?:(?!endbfrange).)*?<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]{2}>", stream, re.S):
+                return True
+    except Exception:  # noqa: BLE001 — not a readable file: nothing was recovered from it
+        return False
+    return False
+
+
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:
     objects: dict[int, bytes] = {}
     for match in _OBJECT.finditer(data):

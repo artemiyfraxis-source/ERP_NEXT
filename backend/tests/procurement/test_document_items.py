@@ -432,14 +432,15 @@ def test_a_document_with_an_unread_part_says_so():
     assert (skipped.number, skipped.items, skipped.remark) == ("", (), remark) and skipped.hint
 
 
-def test_a_one_digit_number_inside_an_invoice_is_not_its_number_as_an_offer():
-    from app.modules.procurement.document_items import parse_document_pdf
+def test_a_lone_digit_replaces_the_title_number_of_an_offer_only_where_it_was_always_seen(monkeypatch):
+    from app.modules.procurement import document_items as items
     from app.shared.pdf_layout import PdfLayout
 
-    title = "Счет на оплату № 12-А45 от 01.10.2026"
-    inside = f"{title}\nУсловия предложения № 9 в силе"
-    assert parse_document_pdf(inside, PdfLayout(text=inside), "kp").number == "12-А45"
-    offer = "Коммерческое предложение № 9 от 01.10.2026"
-    assert parse_document_pdf(offer, PdfLayout(text=offer), "kp").number == "9", "an offer without such a title keeps its own"
-    longer = f"{title}\nКоммерческое предложение № 77"
-    assert parse_document_pdf(longer, PdfLayout(text=longer), "kp").number == "77", "as before"
+    text = "Счет на оплату № 12-А45 от 01.10.2026\nУсловия предложения № 9 в силе"
+    monkeypatch.setattr(items, "pdf_text", lambda content: text)
+    monkeypatch.setattr(items, "pdf_layout", lambda content: PdfLayout(text=text, whole=True))
+    numbers = {}
+    for recovered in (False, True):
+        monkeypatch.setattr(items, "one_byte_map", lambda content, recovered=recovered: recovered)
+        numbers[recovered] = [items.read_supplier_document("кп.pdf", b"%PDF-1.4", kind).number for kind in ("kp", "invoice")]
+    assert numbers == {False: ["9", "12-А45"], True: ["12-А45", "12-А45"]}
