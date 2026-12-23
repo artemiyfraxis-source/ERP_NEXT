@@ -40,7 +40,7 @@
 | Имя | Что это |
 |---|---|
 | `board`, `shipments`, `journal`, `positions` | виды страницы |
-| `customers` | «Справочники → Заказчики» |
+| `customers`, `customers-error` | «Справочники → Заказчики»; не загрузилось — ошибка и «Повторить» |
 | `positions-gaps`, `positions-columns`, `positions-nothing` | «Только с пробелами», «Колонки», ничего не найдено |
 | `journal-one` | старая ссылка на одну отправку: `?tab=journal&shipment=…` |
 | `win-request`, `win-good`, `win-printer` | «+ Заявка», «+ Приход», ⚙ |
