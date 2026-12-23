@@ -227,12 +227,13 @@ class VnaCheckRepository:
         self.session.flush()
         return check
 
-    def reference_basis(self, instrument_id: UUID, now: datetime) -> tuple[VnaCheckRow | None, str]:
-        """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does). An annulled failure counts
-        here as any other: it stops nothing any more, but the VNA is not proven by it."""
+    def reference_basis(self, instrument_id: UUID, now: datetime, measured_at: datetime | None = None) -> tuple[VnaCheckRow | None, str]:
+        """The VNA's last monthly kit check and why it allows no new reference curve now ('' — it does); `measured_at` — of a curve
+        that is measured already. An annulled failure counts here as any other: it stops nothing any more, but the VNA is not proven
+        by it."""
         kit, weekly = self._last(instrument_id, "kit_standards"), self._last(instrument_id, "control_standard")
         return kit, kit_check_problem(kit and (kit.performed_at, kit.passed),
-                                      weekly and (weekly.performed_at, weekly.passed), now)
+                                      weekly and (weekly.performed_at, weekly.passed), now, measured_at)
 
     def journal(self, instrument_id: UUID, limit: int = 200) -> list[dict]:
         """The latest rows first, then a check that stops the VNA now and is older than all of them: it is annulled in its row. An

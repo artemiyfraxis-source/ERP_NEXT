@@ -114,7 +114,7 @@ def _waiting_view(uow, standard, curve, rows: Sequence[VnaBenchItemRow], now: da
         except (ProductionValidationError, VnaDataError):   # taken on another band: nothing to say, the approval does not need it
             change = None
     problem = (VnaControlRepository(uow.session).calibration_problem(rows[0].session_id, UUID(rows[0].result["calibration"]["check_id"]))
-               or VnaCheckRepository(uow.session).reference_basis(standard.vna_id, now)[1])
+               or VnaCheckRepository(uow.session).reference_basis(standard.vna_id, now, rows[0].created_at)[1])
     return dict(series=str(rows[0].run_id), **_by_whom(uow, rows[-1]), second=checks.weekly_values(second), third=checks.weekly_values(third),
                 change=checks.weekly_values(change) if change is not None else None, problem=problem)
 
@@ -271,7 +271,8 @@ def _put_in_force(uow, vna, standard, rows: Sequence[VnaBenchItemRow], reason: s
     VnaSessionRepository(uow.session).record_file(third, file_id, now)
     curve = VnaControlRepository(uow.session).take_reference(
         standard.id, file_id=file_id, ports=[Plane(plane["connector"], UUID(plane["card_id"])) for plane in run["planes"]],
-        session_id=session.id, calibration_check_id=calibration.id, agreement=agreement, reason=reason, actor=actor, now=now)
+        session_id=session.id, calibration_check_id=calibration.id, measured_at=rows[0].created_at, agreement=agreement, reason=reason,
+        actor=actor, now=now)
     values, temperatures = checks.weekly_values(first_check), third.result["temperatures"]
     first = VnaCheckRepository(uow.session).add(VnaCheckRow(
         id=uuid4(), instrument_id=vna.id, kind="control_standard", passed=True, performed_at=third.created_at, recorded_at=now,

@@ -63,12 +63,14 @@ def eligibility_problems(rf: RfDetails, *, quantity: int, serial_number: str, st
     return tuple(problems)
 
 
-def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime, bool] | None, now: datetime) -> str:
+def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime, bool] | None, now: datetime,
+                      measured_at: datetime | None = None) -> str:
     """Why no new reference curve may be taken after these last monthly (`kit`) and weekly checks of the VNA, each
-    (performed at, passed); '' — it may.
+    (performed at, passed); '' — it may. `measured_at` — when its first connection was made, None — it is to be made now.
 
     The 6650F27 measures are the only independent proof that the VNA is right that day. Without it a drifted VNA would
-    become its own reference, and a failed weekly check would be «fixed» by taking the curve again."""
+    become its own reference, and a failed weekly check would be «fixed» by taking the curve again. So after a failure the
+    order is 14.3.1's: the measures, then the curve — one measured before them may be of the VNA that failed."""
     if kit is None:
         return "ежемесячная проверка ВАЦ мерами 6650F27 ещё не проводилась"
     performed_at, passed = as_utc(kit[0]), kit[1]
@@ -76,8 +78,11 @@ def kit_check_problem(kit: tuple[datetime, bool] | None, weekly: tuple[datetime,
         return "последняя ежемесячная проверка ВАЦ мерами 6650F27 не пройдена"
     if as_utc(now) > due_after("kit_standards", performed_at):
         return "ежемесячная проверка ВАЦ мерами 6650F27 просрочена"
-    if weekly is not None and not weekly[1] and performed_at <= as_utc(weekly[0]):
-        return "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"
+    if weekly is not None and not weekly[1]:
+        if performed_at <= as_utc(weekly[0]):
+            return "после непройденной еженедельной проверки ВАЦ ещё не проверен мерами 6650F27"
+        if measured_at is not None and as_utc(measured_at) < performed_at:
+            return "её сняли раньше, чем проверили ВАЦ мерами 6650F27 после непройденной еженедельной, — снимите заново"
     return ""
 
 

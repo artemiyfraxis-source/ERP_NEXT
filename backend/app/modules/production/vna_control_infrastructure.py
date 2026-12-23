@@ -332,13 +332,13 @@ class VnaControlRepository:
             self.session.flush()
 
     def take_reference(self, standard_id: UUID, *, file_id: UUID, ports: Sequence[Plane], session_id: UUID,
-                       calibration_check_id: UUID, agreement: ControlStandard, reason: str, actor: Actor,
-                       now: datetime) -> VnaReferenceCurveRow:
+                       calibration_check_id: UUID, measured_at: datetime, agreement: ControlStandard, reason: str,
+                       actor: Actor, now: datetime) -> VnaReferenceCurveRow:
         """The only way a curve comes into force or gives way to another one. `file_id` — the mean of two connections, already on
-        the adapter's card; `calibration_check_id` — the calibration they were swept under; `agreement` — connection 2 against
-        connection 1; `ports` — the planes of ports 1 and 2 then. A curve that replaces another one needs its reason. Any
-        refusal leaves the old curve in force. The session may be over by now, or calibrated again: nothing of that changes
-        what was measured in it."""
+        the adapter's card; `calibration_check_id` — the calibration they were swept under, `measured_at` — when the first was
+        made; `agreement` — connection 2 against connection 1; `ports` — the planes of ports 1 and 2 then. A curve that replaces
+        another one needs its reason. Any refusal leaves the old curve in force. The session may be over by now, or calibrated
+        again: nothing of that changes what was measured in it."""
         self._lock()
         bench = self.session.get(VnaSessionRow, session_id)
         standard = self._appointment(VnaControlStandardRow.id == standard_id)
@@ -346,9 +346,9 @@ class VnaControlRepository:
             raise ProductionValidationError("Контрольный переход заменён, пока снимали кривую, — начните съёмку заново")
         if bench is None or bench.instrument_id != standard.vna_id:
             raise ProductionValidationError("Эталонную кривую снимают в сеансе того же ВАЦ")
-        kit, kit_problem = journal.VnaCheckRepository(self.session).reference_basis(standard.vna_id, now)
+        kit, kit_problem = journal.VnaCheckRepository(self.session).reference_basis(standard.vna_id, now, measured_at)
         if problem := self.calibration_problem(session_id, calibration_check_id) or kit_problem:
-            raise ProductionValidationError(f"Эталонную кривую снять нельзя: {problem}")
+            raise ProductionValidationError(f"Эталонную кривую утвердить нельзя: {problem}")
         if not agreement.passed:
             raise ProductionValidationError("Подключения 1 и 2 расходятся больше погрешности ВАЦ — эталонная кривая не записана")
         file = self.session.get(ProductionInstrumentFileRow, file_id)

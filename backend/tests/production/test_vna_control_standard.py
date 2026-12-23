@@ -75,6 +75,15 @@ def test_a_new_curve_needs_a_fresh_passed_kit_check_and_after_a_failure_one_made
     assert kit_check_problem(kit, weekly, NOW) == problem
 
 
+def test_after_a_failure_the_measures_come_first_and_the_curve_after_them():
+    """14.3.1: a curve measured before the measures cleared the VNA may be of the VNA that failed."""
+    kit, failed, passed = (NOW - timedelta(hours=2), True), (NOW - timedelta(hours=3), False), (NOW - timedelta(hours=3), True)
+    early, late = NOW - timedelta(hours=2, minutes=1), NOW - timedelta(hours=1)
+    assert kit_check_problem(kit, failed, NOW, early) == "её сняли раньше, чем проверили ВАЦ мерами 6650F27 после непройденной еженедельной, — снимите заново"
+    assert kit_check_problem(kit, failed, NOW, late) == kit_check_problem(kit, failed, NOW, kit[0]) == ""
+    assert kit_check_problem(kit, passed, NOW, early) == kit_check_problem(kit, None, NOW, early) == ""   # nothing failed: the month only went on
+
+
 def test_the_reason_of_a_decision_is_kept_as_one_line_and_is_no_formality():
     assert decision_reason("  переход упал,\n мерами  проверен ") == "переход упал, мерами проверен"
     for said in ("", " " * 20, "к о р", "слишком…", "п" * 501):

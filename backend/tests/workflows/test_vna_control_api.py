@@ -206,6 +206,29 @@ def test_a_drifted_vna_fails_the_weekly_check_and_stops(weekly):
     assert (old["what"], old["number"], old["reason"], old["closed_by"]) == ("curve", "ВО.004", APPROVED, "Admin")
 
 
+def test_a_curve_measured_before_the_failure_is_not_approved_after_it(weekly):
+    """It waited, the weekly check failed by the old one, the measures cleared the VNA: what it was that day nobody knows (14.3.1)."""
+    appoint(weekly)
+    kit_passed(weekly)
+    take(weekly)
+    approve(weekly)
+    later(weekly, minutes=5)
+    take(weekly, 1.040, 1.041, 1.0405)
+    later(weekly, minutes=5)
+    begin(weekly, "compare")
+    assert connect(weekly, 1.06)["status"] == "failed"
+    assert "ещё не проверен мерами" in ask(weekly, f"{CARD}/control-adapter")["waiting"]["problem"]
+    later(weekly, minutes=5)
+    kit_passed(weekly)
+    problem = "её сняли раньше, чем проверили ВАЦ мерами 6650F27 после непройденной еженедельной, — снимите заново"
+    assert ask(weekly, f"{CARD}/control-adapter")["waiting"]["problem"] == ask(weekly, BENCH)["waiting"]["problem"] == problem
+    assert approve(weekly, expect=422)["detail"] == f"Эталонную кривую утвердить нельзя: {problem}"
+    assert ask(weekly, BENCH)["reference_problem"] == ""   # a new one may be measured now
+    take(weekly, 1.060, 1.061, 1.0605)
+    approve(weekly)
+    assert state(weekly)["due"][0]["status"] == "ok"
+
+
 @pytest.mark.parametrize(("vswrs", "number", "with_what"), [
     ((1.02, 1.06), 2, "первого"), ((1.02, 1.021, 1.06), 3, "среднего первых двух")])
 def test_connections_that_disagree_give_no_curve_and_stop_nothing(weekly, vswrs, number, with_what):

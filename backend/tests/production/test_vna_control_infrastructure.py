@@ -170,7 +170,7 @@ class Stand:
     def take(self, standard: VnaControlStandardRow, **changes) -> VnaReferenceCurveRow:
         return self.control.take_reference(standard.id, **{**dict(
             file_id=self.file(), ports=[Plane(MALE_35, card) for card in self.port_adapters], session_id=self.bench,
-            calibration_check_id=self.calibration, agreement=AGREED, reason="", actor=self.actor, now=NOW), **changes})
+            calibration_check_id=self.calibration, measured_at=NOW, agreement=AGREED, reason="", actor=self.actor, now=NOW), **changes})
 
     def count(self, row, *where) -> int:
         return self.session.scalar(select(func.count()).select_from(row).where(*where))
@@ -345,8 +345,8 @@ def test_a_refused_curve_leaves_the_old_one_in_force(stand):
     refusals = [(dict(agreement=apart), "Подключения 1 и 2 расходятся больше погрешности ВАЦ"),
                 (dict(session_id=stand.session_row(second)), "снимают в сеансе того же ВАЦ"),
                 (dict(session_id=uuid4()), "снимают в сеансе того же ВАЦ"),
-                (dict(calibration_check_id=stand.check("session")), f"снять нельзя: {OTHER_SESSION}"),
-                (dict(session_id=stand.session_row()), f"снять нельзя: {OTHER_SESSION}"),   # it goes on under one kept from the first
+                (dict(calibration_check_id=stand.check("session")), f"утвердить нельзя: {OTHER_SESSION}"),
+                (dict(session_id=stand.session_row()), f"утвердить нельзя: {OTHER_SESSION}"),   # it goes on under one kept from the first
                 (dict(file_id=stand.file(stand.spare)), "не из карточки контрольного перехода"),
                 (dict(file_id=uuid4()), "не из карточки контрольного перехода"),
                 (dict(now=NOW + timedelta(days=40)), "мерами 6650F27 просрочена")]
@@ -354,7 +354,7 @@ def test_a_refused_curve_leaves_the_old_one_in_force(stand):
         with pytest.raises(ProductionValidationError, match=text):
             stand.take(standard, **{"reason": "проверка", **changes})
     stand.check("control_standard", passed=False, at=NOW - timedelta(days=1), reference_id=curve.id)
-    with pytest.raises(ProductionValidationError, match="снять нельзя: после непройденной еженедельной проверки"):
+    with pytest.raises(ProductionValidationError, match="утвердить нельзя: после непройденной еженедельной проверки"):
         stand.take(standard, reason="проверка")   # a failure is not «fixed» by taking the curve again
     stand.check("kit_standards", passed=False)
     with pytest.raises(ProductionValidationError, match="6650F27 не пройдена"):
@@ -520,7 +520,7 @@ def test_an_annulment_lifts_the_stop_but_proves_nothing_for_a_new_curve(stand):
     curve = stand.take(standard)
     weekly = stand.check("control_standard", passed=False, at=NOW - timedelta(days=2), reference_id=curve.id)
     stand.annul(weekly)
-    with pytest.raises(ProductionValidationError, match="снять нельзя: после непройденной еженедельной проверки"):
+    with pytest.raises(ProductionValidationError, match="утвердить нельзя: после непройденной еженедельной проверки"):
         stand.take(standard, reason="проверка")
     stand.annul(stand.check("kit_standards", passed=False, at=NOW - timedelta(days=1)))
     assert stand.stops() == []
