@@ -24,6 +24,7 @@ from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
 from app.modules.production.qc_pieces import BoxRejectCounts, box_reject_counts
 from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
+from app.modules.production.traceability import SerialStatus
 from app.shared.clock import shop_day, shop_midnight
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
@@ -84,7 +85,7 @@ def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, 
 
 
 def shipped_without_qc(counts: dict[str, int]) -> dict[str, int]:
-    """КБ отгружена целиком (`shipped_task_ids`; владелец 18.11: в очереди ОТК она не висит): изделия, по которым решения
+    """Задание уехало с завода (`shipped_task_ids`; владелец 18.11: в очереди ОТК оно не висит): изделия, по которым решения
     ОТК не было, — «без ОТК» (как в реестре), а не «не сдано» и не «принято»."""
     counts["without_qc"] += counts["idle"]
     counts["idle"] = 0
@@ -329,6 +330,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     # Брак коробки (0269) — по журналу: у изделия, забракованного коробкой, решения по изделию нет.
                     state = PIECE_COUNT_KEY.get(rejects.states.get(serial.id, "")) or serial_state(
                         serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
+                    if (state == "idle" and task_id in loaded.shipped and serial.status is SerialStatus.DEFECT
+                            and serial.id not in queue.latest):
+                        state = "rejected"  # брак коробкой без строки журнала: в списке КБ он «брак», а не «без ОТК»
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]

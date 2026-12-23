@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QcProjectWindow } from "./QcProjectWindow";
 
@@ -600,4 +600,40 @@ it("reads a board answer without without_qc as before", async () => {
   await table();
   expect(screen.queryByText(/без ОТК/i)).not.toBeInTheDocument();
   expect(within(rowOf(3)).getAllByRole("cell")[1]).toHaveTextContent("ждёт");
+});
+
+// Ревью #1653: штука после доработки лежит в коробке R и ждёт ОТК по-настоящему — она не «без ОТК» и «Годно →» её не обходит.
+it("keeps a reworked piece in its box waiting in a shipped КБ: not «без ОТК», not skipped", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "open"), row(2, "waiting", { review_version: 0, in_qc: false, state_name: "Ждёт ОТК в коробке 123-1" }),
+    row(3, "waiting", { review_version: 0 })]));
+  show({ project: shippedProject(kb({ counts: counts({ items: 3, waiting: 2, without_qc: 1 }) })) });
+  const grid = await table();
+  const state = (n: number) => within(within(grid).getByRole("row", { name: new RegExp(`КБ4\\.${n}`) })).getAllByRole("cell")[1].textContent;
+  expect([state(2), state(3)]).toEqual(["ждёт ОТК в коробке 123-1", "без ОТК"]);
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1"));
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-next", "s2");
+  fireEvent.click(rowOf(2));
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "false");
+});
+
+// Сервер партию об отгрузке не спрашивает и набор из запроса менять не даёт: у КБ с «без ОТК» кнопки «Принять партию» нет.
+it("offers no «Принять партию» while the КБ has pieces «без ОТК», and says why", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "open"), row(2, "waiting", { review_version: 0 })]));
+  const list = vi.spyOn(qualityApi, "getBatchAccept");
+  show({ project: shippedProject(kb({ counts: counts({ items: 2, waiting: 1, without_qc: 1 }) })) });
+  await table();
+  expect(screen.queryByRole("button", { name: /Принять партию/ })).not.toBeInTheDocument();
+  expect(screen.getByText("партией не принять: есть отгруженные без решения")).toBeInTheDocument();
+  expect(list).not.toHaveBeenCalled();
+});
+
+// Скан с доски открывает окно раньше, чем пришла карточка задания: до неё неизвестно, «без ОТК» ли изделие.
+it("shows loading, not the check form, for a shipped КБ until the task card has arrived", async () => {
+  let give: (value: QcTaskCard) => void = () => undefined;
+  vi.spyOn(qualityApi, "task").mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  show({ project: shippedProject(shippedKb), highlight: "s1", highlightTask: "t4" });
+  expect(screen.queryByTestId("pane")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("complementary", { name: "Выбранное" })).getByText("Загрузка…")).toBeInTheDocument();
+  await act(async () => { give(card(shippedRows)); });
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-shipped", "true");
 });

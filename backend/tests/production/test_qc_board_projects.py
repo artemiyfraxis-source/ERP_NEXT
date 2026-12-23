@@ -11,8 +11,12 @@ from sqlalchemy import update
 
 from app.main import app
 from app.modules.production.infrastructure import BoxInspectionRecord, ProductionTaskRow
+from app.modules.production.domain import ProductionStatus
 from app.modules.production.plan import PlanProjectSnapshot
 from app.modules.production.qc_items import QcReview, ReviewState
+from app.modules.production.api import shipped_task_ids
+from app.modules.production.traceability import BoxStatus, SerialStatus
+from app.modules.shipping.infrastructure import FinishedGoodRow
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.clock import SHOP_TZ, shop_now
 from app.workflows import qc_board_projects as projects_module
@@ -39,14 +43,14 @@ from tests.workflows.test_qc_plan_api import NORM, OPERATIONS
 SHOP = SHOP_TZ  # время цеха (Берлин)
 
 
-def _etk(project, index, vswr="all", otk=None, deadline=None):
+def _etk(project, index, vswr="all", otk=None, deadline=None, run=10):
     config = {"coax": {**COAX["coax"], "vswrControl": {"mode": vswr}}, **({"otkControl": otk} if otk else {})}
     card = ProjectTechcard.create(project=project, item_index=index, product_name="Кабель ВЧ", source_calculation="",
                                   deadline=deadline, now=NOW).rebuild({
         "operations": OPERATIONS,
         "build_config": {"ops": [{"type": op["type"], "stage": op["title"] or "Пайка", "opNumber": op["code"], "tOp": 60,
                                   "tPrep": 0} for op in OPERATIONS], **config},
-        "kit": {"part_quantity": "10"}, "coaxVswrNorm": NORM}, NOW).issue(NOW)
+        "kit": {"part_quantity": str(run)}, "coaxVswrNorm": NORM}, NOW).issue(NOW)
     with app.state.techcards_uow_factory() as uow:
         uow.techcards.save(card)
         uow.commit()
@@ -363,6 +367,123 @@ def test_items_kb_shipped_counts_queued_unhanded_and_unnumbered_pieces_as_withou
     assert kb["batch"] is False
     assert kb["counts"] == _counts(items=4, accepted=1, without_qc=3)
     assert kb["done"] is True and kb["last_accepted_at"] == before["last_accepted_at"]
+
+
+def _goods(project, index, ordered, sent):
+    """Строка ГП «проект + КБ»: отгружено `sent` из заказанных `ordered`."""
+    with app.state.production_uow_factory() as uow:
+        uow.session.add(FinishedGoodRow(id=uuid4(), version=1, project=project, item_index=index, customer="ООО Заказчик",
+                                        article="", name="Кабель ВЧ", ordered=ordered, unit="шт", accepted=sent, shipped=sent,
+                                        sent=sent, note=""))
+        uow.commit()
+
+
+def _ordered(project):
+    with app.state.production_uow_factory() as uow:
+        return [(good.ordered, good.sent) for good in uow.goods.for_project(project)]
+
+
+def test_a_second_task_of_a_shipped_kb_stays_in_the_otk_queue(production_api):  # noqa: F811
+    """Ревью #1653: `ordered=10, sent=10`; задание A (10 шт) уехало, задание B той же КБ (2 шт) сдано и физически ждёт ОТК."""
+    client, _ = production_api
+    _as(QUALITY)
+    card = _etk("717К.7", "КБ1", vswr="none", run=12)
+    first = _launch(client, card, key="a", quantity=10)
+    _hand(first, 10)
+    _goods("717К.7", "КБ1", 10, 10)
+    second = _launch(client, card, key="b", quantity=2)
+    _hand(second, 2, minutes=30)
+    assert _ordered("717К.7") == [(10, 10)]   # запуск второго задания заказ не меняет
+
+    board = _board(client)
+    project = _project(board, "717К.7")
+    counts = {kb["task_id"]: (kb["counts"], kb["done"]) for kb in project["kbs"]}
+    assert counts[first["id"]] == (_counts(items=10, without_qc=10), True)
+    assert counts[second["id"]] == (_counts(items=2, waiting=2), False)
+    assert project["active"] is True and project["counts"] == _counts(items=12, waiting=2, without_qc=10)
+    assert [group["task"]["id"] for group in board["groups"]] == [second["id"]]
+    kb_shipped = {box["task_id"]: box["kb_shipped"] for box in client.get("/api/production/boxes").json()["boxes"]}
+    assert kb_shipped == {first["id"]: True, second["id"]: False}
+
+
+def _fake(tasks, boxes, *, ordered, sent):
+    """Единица работы ровно с тем, что читает `shipped_task_ids`: ГП проекта, задания проекта, коробки задания."""
+    good = SimpleNamespace(project="900К.", item_index="КБ1", ordered=Decimal(ordered), sent=Decimal(sent))
+    return SimpleNamespace(goods=SimpleNamespace(for_project=lambda _project: [good]),
+                           production=SimpleNamespace(for_project=lambda _project: list(tasks)),
+                           boxes=SimpleNamespace(list=lambda task_id: boxes.get(task_id, [])))
+
+
+def _job(quantity, launched=0, status=ProductionStatus.RUNNING, short=0, finished=None):
+    return SimpleNamespace(id=uuid4(), project="900К.", item="КБ1", quantity=quantity, status=status,
+                           finished_short=short, finished_at=finished, created_at=NOW + timedelta(hours=launched),
+                           final_operation=SimpleNamespace(id="last"))
+
+
+def _closed(hours, status=BoxStatus.OPERATOR_CLOSED, operation="last"):
+    moment = NOW + timedelta(hours=hours)
+    return SimpleNamespace(operation_id=operation, status=status, closed_at=moment, created_at=moment)
+
+
+def test_what_was_sent_goes_to_tasks_in_the_order_they_were_handed_to_otk():
+    old, young = _job(10), _job(10, launched=1)
+    boxes = {old.id: [_closed(9)], young.id: [_closed(5)]}
+    # Раньше сдано, а не раньше запущено.
+    assert shipped_task_ids(_fake([old, young], boxes, ordered=10, sent=10), [old, young]) == {young.id}
+    assert shipped_task_ids(_fake([old, young], boxes, ordered=10, sent=20), [old, young]) == {old.id, young.id}
+    # Открытая и возвращённая коробки и коробка не последней операции — не сдача.
+    boxes = {old.id: [_closed(9)], young.id: [_closed(5, BoxStatus.OPEN), _closed(6, BoxStatus.RETURNED),
+                                              _closed(1, operation="first")]}
+    assert shipped_task_ids(_fake([old, young], boxes, ordered=10, sent=10), [old, young]) == {old.id}
+    # Не поместившееся задание не пропускает следующее мелкое вперёд.
+    big, small = _job(8), _job(2, launched=1)
+    boxes = {big.id: [_closed(1)], small.id: [_closed(2)]}
+    assert shipped_task_ids(_fake([big, small], boxes, ordered=5, sent=5), [big, small]) == set()
+
+
+def test_shipped_tasks_count_shortfalls_ignore_cancelled_ones_and_need_the_whole_order():
+    short = _job(10, status=ProductionStatus.DONE, short=3, finished=NOW)
+    replacement, cancelled = _job(3, launched=1), _job(5, launched=2, status=ProductionStatus.CANCELLED)
+    tasks = [short, replacement, cancelled]
+    # 7 сданных + 3 взамен недостающих = 10 отгруженных; отменённое штук не берёт и уезжает с КБ, как раньше.
+    assert shipped_task_ids(_fake(tasks, {}, ordered=10, sent=10), tasks) == {short.id, replacement.id, cancelled.id}
+    # Задание без коробок, но «Выполнено», идёт раньше запущенного, которое ничего не сдало.
+    running, done = _job(10), _job(10, launched=1, status=ProductionStatus.DONE, finished=NOW)
+    assert shipped_task_ids(_fake([running, done], {}, ordered=10, sent=10), [running, done]) == {done.id}
+    # Отгружено меньше заказа — не уехало ни одно задание (как раньше), даже то, что поместилось бы.
+    one = _job(4)
+    assert shipped_task_ids(_fake([one], {}, ordered=10, sent=9), [one]) == set()
+
+
+def test_a_shipped_kb_with_a_started_check_keeps_that_piece_waiting(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "718К.8", "КБ1", quantity=3)
+    _hand(task, 3)
+    caliper = _caliper(client)
+    serials = {item["position"]: item["serial_id"] for group in _board(client)["groups"] for item in group["items"]}
+    first_check = next(check for check in _card(client, serials[1])["checks"] if check["kind"] == "visual")
+    started = client.post(f"/api/production/qc/items/{serials[1]}/checks/{first_check['position']}",
+                          json={"version": 0, "result": "ok"})
+    assert started.status_code == 200, started.text
+    _ship(monkeypatch, task)
+    project = _project(_board(client), "718К.8")
+    kb = _kb(project, "КБ1")
+    assert kb["counts"] == _counts(items=3, waiting=1, without_qc=2)
+    assert kb["done"] is False and project["active"] is True
+
+
+def test_a_box_rejected_piece_without_a_journal_row_of_a_shipped_kb_counts_as_reject(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "719К.9", "КБ1", quantity=2)
+    _hand(task, 2)
+    with app.state.production_uow_factory() as uow:
+        serial = sorted(uow.serials.list_for_task(UUID(task["id"])), key=lambda item: item.position)[0]
+        uow.qc_reviews.set_serial_status(serial.id, SerialStatus.DEFECT, serial.status)   # брак, записанный мимо журнала
+        uow.commit()
+    _ship(monkeypatch, task)
+    kb = _kb(_project(_board(client), "719К.9"), "КБ1")
+    assert kb["counts"] == _counts(items=2, rejected=1, without_qc=1) and kb["done"] is False
+    assert [item["state"] for item in client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"]][0] == "rejected_batch"
 
 
 def _statements(client, path):

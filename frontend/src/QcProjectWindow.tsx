@@ -41,10 +41,10 @@ const inReworkBox = (item: SerialRow) => item.state === "waiting" && item.in_qc 
 const shippedWithoutQc = (kb: QcProjectKb, item: SerialRow) => Boolean(kb.counts.without_qc) && !item.review_version
   && (item.state === "idle" || (item.state === "waiting" && !inReworkBox(item)));
 
-/** Ближайшее ждущее после решения в отгруженной КБ — по позиции дальше, иначе с начала, без «без ОТК» и без штук в коробке:
- *  карточка изделия об отгрузке не знает и повела бы к отгруженному. */
+/** Ближайшее ждущее после решения в отгруженной КБ — по позиции дальше, иначе с начала, без «без ОТК» (штука в коробке после
+ *  доработки ждёт ОТК по-настоящему): карточка изделия об отгрузке не знает и повела бы к отгруженному. */
 function nextToCheck(kb: QcProjectKb, rows: SerialRow[], current: SerialRow) {
-  const left = rows.filter((item) => item.serial_id !== current.serial_id && WAITING.has(item.state) && !inReworkBox(item) && !shippedWithoutQc(kb, item))
+  const left = rows.filter((item) => item.serial_id !== current.serial_id && WAITING.has(item.state) && !shippedWithoutQc(kb, item))
     .sort((a, b) => a.position - b.position);
   const found = left.find((item) => item.position > current.position) ?? left[0];
   return found ? { serial_id: found.serial_id, short: found.short } : null;
@@ -268,7 +268,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const waitingBoxes = kb ? board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id && (kb.batch || Boolean(group.box?.rework_of?.length))) : [];
   // «Принять партию» — изделия по номерам: штуки в коробке после доработки ждут ОТК, но принимают их коробкой.
   const waiting = Math.max(0, (kb?.counts.waiting ?? 0) - (kb?.batch ? 0 : waitingBoxes.reduce((sum, group) => sum + (Number(group.box?.available) || 0), 0)));
-  const canBatch = Boolean(canQuality && kb && !kb.batch && waiting > 0);
+  // Партию сервер собирает без оглядки на отгрузку (и «без ОТК» вошли бы в неё), а набор из запроса менять не даёт (409):
+  // у КБ с «без ОТК» кнопки нет — решают по изделию.
+  const batchBlocked = Boolean(canQuality && kb && !kb.batch && waiting > 0 && kb.counts.without_qc);
+  const canBatch = Boolean(canQuality && kb && !kb.batch && waiting > 0 && !batchBlocked);
   useEffect(() => {
     if (!kb || !canBatch) return;
     let live = true;
@@ -347,7 +350,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано"
     : kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
     : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
-  if (picked?.kind === "serial" && kb && !kb.batch) {
+  if (picked?.kind === "serial" && kb && !kb.batch && kb.counts.without_qc && !pickedItem) {
+    // Пока карточка задания не пришла, неизвестно, «без ОТК» ли изделие, — форму проверки не показываем.
+    pane = cardError ? null : <p className="empty qcwp-hint">Загрузка…</p>;
+  } else if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
       workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
       lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
@@ -420,9 +426,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             </form>
             {vswrFiles && <button type="button" className="secondary" disabled={!card || Boolean(filesRefusal)} aria-describedby={filesRefusal ? "qcwp-files-why" : undefined}
               onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
-            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
+            {canBatch && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
               onClick={() => setAcceptTask(kb.task_id)}>{acceptN != null ? `Принять партию · ${acceptN} из ${acceptM}` : `Принять партию · ${waiting} шт`}</button>}
             {acceptWhy && <span className="qcwp-accept-why" id="qcwp-accept-why">{acceptWhy}</span>}
+            {batchBlocked && <span className="qcwp-accept-why">партией не принять: есть отгруженные без решения</span>}
             <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>
           </div>
           {filesRefusal && <details className="warning-inline qcwp-files-why" id="qcwp-files-why">
