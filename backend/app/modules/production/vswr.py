@@ -29,6 +29,7 @@ from app.shared.identity import Actor
 from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from .traceability import InstrumentKind, SerialStatus, otk_accepted_status
+from .vna_dsp import BAND_EDGE_HZ, inside_band, linear_grid, same_frequency
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 from .vna_profiles import stand_limit_note, stand_note_of
 
@@ -121,7 +122,7 @@ def loss_result(traces: Sequence[VnaTrace], limit: Decimal | None, low: Decimal,
     Нет S21 / S12 — пусто; нормы нет — undefined."""
     points = [(frequency, -20 * math.log10(value)) for trace in traces if trace.name.endswith(("S21", "S12"))
               for frequency, value in trace.points
-              if value > 0 and float(low) * 1e6 - 0.5 <= frequency <= float(high) * 1e6 + 0.5]
+              if value > 0 and inside_band(frequency, float(low) * 1e6, float(high) * 1e6)]
     if not points:
         return LossResult()
     frequency, value = max(points, key=lambda point: point[1])
@@ -276,6 +277,7 @@ class VswrRepository(Protocol):
     def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]: ...
     def list_for_serial(self, serial_id: UUID) -> Sequence[VswrMeasurement]: ...
     def latest_for_serial(self, serial_id: UUID) -> VswrMeasurement | None: ...
+    def samples(self, measurement_id: UUID) -> Mapping[str, Sequence[VswrPoint]]: ...
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None: ...
 
 
@@ -328,7 +330,6 @@ def _peak_value(value: float, limit: Decimal | None) -> Decimal:
 
 
 CUSTOMER_SOURCE = "customer"
-_EDGE_HZ = 0.5  # Only tolerate sub-Hz export precision, not a shortened measurement band.
 
 
 def customer_band(norm: Mapping[str, Any]) -> tuple[Decimal, Decimal] | None:
@@ -336,10 +337,43 @@ def customer_band(norm: Mapping[str, Any]) -> tuple[Decimal, Decimal] | None:
     return norm_band(norm) if norm.get("source") == CUSTOMER_SOURCE else None
 
 
-def require_coverage(points: Sequence[VswrPoint], low: Decimal, high: Decimal) -> None:
-    """Проверка всей требуемой полосы, независимо от источника нормы или измерения."""
-    frequencies = [frequency for frequency, _vswr in points]
-    if not frequencies or min(frequencies) > float(low) * 1e6 + _EDGE_HZ or max(frequencies) < float(high) * 1e6 - _EDGE_HZ:
+# A КБ corrected for its stand adapters inside its own band only (the VNA bench, `workflows/vna_band_correction.py`): the file
+# of the result keeps the points of the sweep inside that band and may end below an edge the grid has no point at (11 ГГц:
+# 10 998,389 and 11 007,388 МГц). `capture_settings` of its record say so under this key — `band_mhz` it was cut to; `points`,
+# `from_hz`, `to_hz` it holds — beside the start, the stop and the number of points of the sweep: judged again at any time, by
+# whatever switch, the same file gives the same result.
+ITEM_BAND = "item_band"
+
+
+def item_band_of(file_meta: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """What a record says of a file that keeps the points of the item's band only; None — the file is all there is. Only the
+    server's own evidence can say it (`capture_verified`): the settings of an uploaded file are the client's."""
+    meta = file_meta or {}
+    settings = meta.get("capture_settings")
+    held = settings.get(ITEM_BAND) if meta.get("capture_verified") is True and isinstance(settings, Mapping) else None
+    return held if isinstance(held, Mapping) else None
+
+
+def swept_frequencies(file_meta: Mapping[str, Any] | None) -> tuple[float, ...]:
+    """The sweep such a file was cut from; () — the file is all there is."""
+    if item_band_of(file_meta) is None:
+        return ()
+    settings = file_meta["capture_settings"]
+    return linear_grid(settings["start_hz"], settings["stop_hz"], settings["points"])
+
+
+def require_coverage(points: Sequence[VswrPoint], low: Decimal, high: Decimal, swept_hz: Sequence[float] = ()) -> None:
+    """Проверка всей требуемой полосы, независимо от источника нормы или измерения.
+
+    `swept_hz` — развёртка, из которой взят файл с поправкой только в полосе изделия (`swept_frequencies`): сетка стенда не
+    обязана иметь точку на границе полосы. Полоса покрыта, когда её покрывает развёртка и каждая её точка внутри полосы есть
+    в файле; ни пропуск, ни файл, который кончился раньше, не покрывают."""
+    frequencies, low_hz, high_hz = [frequency for frequency, _vswr in points], float(low) * 1e6, float(high) * 1e6
+    if swept_hz:
+        kept, wanted = (sorted(f for f in values if inside_band(f, low_hz, high_hz)) for values in (frequencies, swept_hz))
+        if len(kept) == len(wanted) and all(map(same_frequency, kept, wanted)):
+            frequencies = swept_hz
+    if not frequencies or min(frequencies) > low_hz + BAND_EDGE_HZ or max(frequencies) < high_hz - BAND_EDGE_HZ:
         raise ProductionValidationError(
             f"Файл замера не покрывает полосу нормы {_mhz_text(low)}…{_mhz_text(high)} МГц",
         )
@@ -359,13 +393,28 @@ def peak_index(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal)
     low_hz, high_hz = float(low_mhz) * 1e6, float(high_mhz) * 1e6
     best: int | None = None
     for index, (frequency, vswr) in enumerate(points):
-        if low_hz - 0.5 <= frequency <= high_hz + 0.5 and (best is None or vswr > points[best][1]):
+        if inside_band(frequency, low_hz, high_hz) and (best is None or vswr > points[best][1]):
             best = index
     if best is None:
         raise ProductionValidationError(
             f"В файле нет точек в полосе {_mhz_text(low_mhz)}–{_mhz_text(high_mhz)} МГц — проверьте полосу или файл",
         )
     return best
+
+
+def judged_points(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal) -> list[VswrPoint]:
+    """The points of a curve a record is judged by: inside its band, the edges included."""
+    return [point for point in points if inside_band(point[0], float(low_mhz) * 1e6, float(high_mhz) * 1e6)]
+
+
+def covered_band(curves: Sequence[Sequence[VswrPoint]], low_mhz: Decimal, high_mhz: Decimal) -> list[float]:
+    """The part of the band these curves cover, МГц: an edge of it where they have a point at the edge or beyond it, else
+    their first (last) point inside."""
+    frequencies = [hz for points in curves for hz, _value in points]
+    inside = [hz for points in curves for hz, _value in judged_points(points, low_mhz, high_mhz)]
+    low, high = float(low_mhz), float(high_mhz)
+    return [low if min(frequencies) <= low * 1e6 + BAND_EDGE_HZ else round(min(inside) / 1e6, 6),
+            high if max(frequencies) >= high * 1e6 - BAND_EDGE_HZ else round(max(inside) / 1e6, 6)]
 
 
 def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = (),
@@ -612,9 +661,10 @@ def _port_mapping(value: Mapping[str, str] | None) -> dict[str, str]:
 
 def _evaluate(
     parsed: tuple[VnaTrace, ...], norm: dict, mapping: dict[str, str], low: Decimal, high: Decimal,
-    command: RecordVswrCommand, end_traces: Mapping[str, str] | None = None,
+    command: RecordVswrCommand, end_traces: Mapping[str, str] | None = None, files: Sequence[VswrFile] = (),
 ) -> tuple[tuple[dict, ...], bool, VswrVerdict, bool, str, Decimal, Decimal, tuple[VswrTrace, ...]]:
     limit = norm_limit(norm)
+    swept = {name: swept_frequencies(file.file_meta) for file in files for name in file.file_meta["trace_names"]}
     results = []
     peaks: dict[str, int] = {}
     for end in required_ends(norm):
@@ -628,7 +678,7 @@ def _evaluate(
             results.append(result)
             continue
         try:
-            require_coverage(source.points, low, high)
+            require_coverage(source.points, low, high, swept.get(name, ()))
             result["complete"] = True
         except ProductionValidationError:
             result["reason"] = f"Конец {label}: файл не покрывает полосу нормы целиком"
@@ -815,6 +865,15 @@ def preview_vswr(command: RecordVswrCommand, uow: QualityUnitOfWork) -> tuple[Vs
     return _record_attempt(command, uow, manage_transaction=True, dry_run=True)
 
 
+def _own_file_again(uow, serial_id: UUID, signature: Sequence[Mapping[str, Any]]) -> VswrMeasurement | None:
+    """The record of the bench whose file, kept to the band of the item (`ITEM_BAND`), is uploaded by hand: it is that evidence
+    already. By itself it would read as a sweep that ends too early, and a good item as «брак»."""
+    if len(signature) != 1 or signature[0]["evidence_id"] is not None:
+        return None
+    return next((item for item in uow.vswr.list_for_serial(serial_id) if item_band_of(item.file_meta) is not None
+                 and item.file_meta.get("content_sha256") == signature[0]["content_sha256"]), None)
+
+
 def _record_attempt(
     command: RecordVswrCommand, uow: QualityUnitOfWork, *, manage_transaction: bool, dry_run: bool,
 ) -> tuple[VswrMeasurement, bool]:
@@ -835,11 +894,12 @@ def _record_attempt(
         serial = uow.serials.by_position(task.id, command.position)
         if serial is None:
             raise KeyError(f"Serial not found: {task.number} #{command.position}")
-        existing = uow.vswr.by_evidence(serial.id, evidence_key)
+        stored = uow.vswr.by_evidence(serial.id, evidence_key)
+        existing = stored or _own_file_again(uow, serial.id, signature)
         if existing is not None:
             if existing.port_mapping != mapping or existing.instrument_id != command.instrument_id:
                 raise ProductionValidationError("Этот файл уже сохранён с другой привязкой портов или СИ")
-            if existing.file_meta.get("evidence_signature") != signature:
+            if stored is not None and stored.file_meta.get("evidence_signature") != signature:
                 raise ProductionValidationError("Сохранённое измерение этого источника содержит другие данные")
             return existing, True
         late = _measurable(uow, serial, command)
@@ -868,14 +928,13 @@ def _record_attempt(
                 raise ProductionValidationError("Предел стенда должен лежать внутри полосы нормы")
             high, stand_note = top, stand_limit_note(float(top))
         results, complete, verdict, manual, reason, max_vswr, max_mhz, traces = _evaluate(
-            parsed, norm, mapping, low, high, command, end_traces,
+            parsed, norm, mapping, low, high, command, end_traces, files,
         )
         limit = norm_limit(norm)
         allowance, allowance_mhz = None, None
         if limit is not None:
             judged = {item["trace_name"] for item in results}
-            points = [point for trace in parsed if trace.name in judged for point in trace.points
-                      if float(low) * 1e6 - 0.5 <= point[0] <= float(high) * 1e6 + 0.5]
+            points = [point for trace in parsed if trace.name in judged for point in judged_points(trace.points, low, high)]
             allowance, allowance_mhz = point_uncertainty(instrument, points, max_vswr, max_mhz, limit,
                                                          command.extra_uncertainty)
         repeat_of, repeat_set = None, ()

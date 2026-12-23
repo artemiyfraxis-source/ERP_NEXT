@@ -1,173 +1,298 @@
-/* Окно ВАЦ как стенд (VNA-T1, docs/design/vna-bench-2026-12-21, концепция A; VNA-T1b — бюджет высоты). Токены — из styles.css,
-   своих цветов нет. Порядок сверху вниз: строка состояния · «Что меряем» одной строкой · схема · строка действия (или итог
-   с графиком) — всё без прокрутки на 1536×864 и 1366×768. */
+/* Окно стенда ВАЦ, вариант Б «панель прибора» (docs/screens/vna-stand-1222/designs). Токены — из styles.css. Слева пульт, который не
+   двигается; справа изделие, тракт, график. Три ступени размеров: ноутбук, 1920, 27". Текст стенда не мельче 13 px, кнопки не ниже 44. */
+.vb { --fs-cap: 13px; --fs-row: 13px; --fs-body: 13px; --fs-tag: 13px; --fs-val: 15px; --fs-item: 20px; --fs-lamp: 22px; --fs-read: 96px; --fs-key: 16px; --fs-sub: 17px;
+  --row: 17px; --pad: 14px; --gap: 8px; --nut: 22px; --console: 304px; --h-ends: 32px; --h-draw: 46px; --btn: 44px; --key: 58px; --h-lamp: 50px; --foot: 6px; --line: 26px; --batch: 4; }
+@media (min-width: 1600px) { .vb { --fs-row: 14px; --fs-body: 14px; --fs-tag: 16px; --fs-val: 17px; --fs-item: 25px; --fs-lamp: 30px; --fs-read: 140px; --fs-key: 19px; --fs-sub: 22px;
+  --row: 21px; --pad: 20px; --gap: 12px; --nut: 29px; --console: 404px; --h-ends: 38px; --h-draw: 62px; --key: 72px; --h-lamp: 68px; --foot: 14px; --line: 32px; --batch: 6; } }
+@media (min-width: 2200px) { .vb { --fs-cap: 15px; --fs-row: 16px; --fs-body: 17px; --fs-tag: 21px; --fs-val: 21px; --fs-item: 34px; --fs-lamp: 42px; --fs-read: 196px; --fs-key: 25px; --fs-sub: 30px;
+  --row: 27px; --pad: 28px; --gap: 16px; --nut: 39px; --console: 548px; --h-ends: 46px; --h-draw: 84px; --btn: 48px; --key: 100px; --h-lamp: 92px; --foot: 20px; --line: 41px; } }
 
-/* ---- одна строка состояния ---- */
-.vna-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 40px; padding: 4px 4px; border-bottom: 1px solid var(--border); }
-.vna-strip-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--muted-foreground); }
-.vna-strip-text { font-size: 16px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
-.vna-strip[data-tone="ok"] .vna-strip-dot { background: var(--tone-ok); }
-.vna-strip[data-tone="ok"] .vna-strip-text { color: var(--tone-ok); }
-.vna-strip[data-tone="warn"] .vna-strip-dot { background: var(--tone-warn); }
-.vna-strip[data-tone="warn"] .vna-strip-text { color: var(--tone-warn); }
-.vna-strip[data-tone="danger"] .vna-strip-dot { background: var(--tone-danger); }
-.vna-strip[data-tone="danger"] .vna-strip-text { color: var(--tone-danger); }
-.vna-strip-side { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.vna-strip-side b { color: var(--foreground); }
-.vna-strip-calibration { display: inline-flex; align-items: center; gap: 6px; }
-.vna-strip-bar { display: inline-block; width: 64px; height: 6px; border-radius: 3px; background: var(--seg-bg); overflow: hidden; }
-.vna-strip-bar i { display: block; height: 100%; background: var(--primary); }
-.vna-strip-due .link-button { padding: 0; min-height: 0; font-size: 13px; }
+/* ---- окно: одна поверхность, части разделены линией ---- */
+.dialog-overlay:has(.vb) { padding: 8px; }
+.page-window[data-size="table"]:has(.vb) { width: 96vw; height: calc(100vh - 16px); max-height: none; overflow: hidden; }
+.page-window:has(.vb) > *, .page-window:has(.vb) .panel:has(> .vb) { height: 100%; margin: 0; padding: 0; }
+.vna-bench.vb { display: grid; grid-template: auto auto minmax(0, 1fr) / var(--console) minmax(0, 1fr); gap: 0; height: 100%; min-height: 0; margin: 0; padding: 0; font-size: var(--fs-body); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.vb :is(h2, h3, h4, p, dl, dd, dt, ol) { margin: 0; }
+.vna-bench.vb h3 { margin: 0; font-size: var(--fs-body); font-weight: 600; }
+.vb :is(.cap, dt) { color: var(--muted-foreground); font-size: var(--fs-cap); font-weight: 400; }
+.vb .bad { color: var(--tone-danger); font-weight: 600; }
+.vb .tone-warn { color: var(--chip-warning-fg); font-weight: 600; }
+.vb :is(.vb-top, .vb-display, .vb-keys) button.secondary { min-height: var(--btn); font-size: var(--fs-body); }
+.vb .vb-top button.secondary { padding: 0 calc(var(--pad) * .85); }
+.vb :is(.vb-log, .vna-queue-table) { margin: 0; }
 
-/* ---- «Что меряем»: вкладки и скан всегда на месте; выбранное — одной строкой ---- */
-.vna-bench-body > .vna-config { gap: 6px; padding: 8px 12px; }
-.vna-bench-body > .vna-config .vna-config-head h3 { font-size: 14px; }
-.vna-bench-body > .vna-config .vna-config-scan input { width: 280px; height: 36px; }
-.vna-bench-body > .vna-config .vna-config-profile { gap: 4px 14px; }
-.vna-bench-body > .vna-config .vna-config-line { font-size: 14px; }
-.vna-bench-body > .vna-config .vna-config-profile select { min-width: 0; }
-.vna-config .vna-config-change { margin-left: auto; }
-.vna-config-number { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
-.vna-config-number input { width: 170px; height: 36px; font-size: 14px; color: var(--foreground); }
+.vb-top { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px var(--gap); padding: calc(var(--pad) * .5) var(--pad); border-bottom: 1px solid var(--border); }
+.vna-bench.vb .vb-top h2 { margin: 0; font-size: var(--fs-val); font-weight: 600; white-space: nowrap; }
+.vb-top h2 span { font-weight: 400; color: var(--muted-foreground); }
+.vb-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 0 calc(var(--pad) * 1.4); margin-left: calc(var(--pad) * 1.2) !important; white-space: nowrap; }
+.vb-facts > div { display: flex; align-items: baseline; gap: 6px; }
+.vb-meter { display: inline-block; width: calc(var(--nut) * 2.2); height: 4px; margin-left: 8px; border-radius: 2px; background: var(--bg-gray-7); vertical-align: middle; overflow: hidden; }
+.vb-meter i { display: block; height: 100%; background: var(--fg-teal-2); }
+.vb-top-actions { display: flex; flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--gap); }
+.vb-scan { display: flex; flex: 0 1 calc(var(--console) * .92); min-width: 220px; }
+.vb-scan input { flex: 1; min-width: 0; height: var(--btn); border-radius: var(--control-radius) 0 0 var(--control-radius); font-size: var(--fs-body); } .vb-scan input:focus { position: relative; z-index: 1; }
+.vb .vb-scan button.secondary { border-left: 0; border-radius: 0 var(--control-radius) var(--control-radius) 0; }
+.vb .vb-top .vna-more > summary { min-height: var(--btn); min-width: var(--btn); }
+.vna-bench.vb .vb-top button.vb-icon, .vna-bench.vb .vna-more > summary { min-width: var(--btn); padding: 0; font-size: calc(var(--fs-val) * 1.1); font-weight: 400; color: var(--foreground); }
+.vb-alerts { grid-column: 1 / -1; display: grid; gap: 8px; padding: 0 var(--pad); }
+.vb-alerts > :first-child { margin-top: 8px; }
+.vb-alerts > :last-child { margin-bottom: 8px; }
 
-/* ---- схема стенда ---- */
-/* Окно стенда всегда одной ширины (схеме нужно место): не прыгает, когда сканируют изделие. */
-.page-window[data-size="table"]:has(.vna-stand) { width: min(96vw, 1760px); max-height: calc(100vh - 16px); }
-.vna-stand { display: grid; gap: 4px; padding: 8px 12px 10px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
-.vna-stand-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; }
-.vna-stand-head b { font-size: 14px; }
-.vna-stand-swap { margin-left: auto; padding: 0; min-height: 0; font-size: 13px; }
-/* В одну строку: порт 1 с переходами · изделие · переходы с портом 2 — без переноса (ширины не хватает — столбики, ниже). */
-.vna-stand-chain { display: flex; flex-wrap: nowrap; align-items: stretch; min-width: 0; padding-top: 16px; }
-.vna-stand-side { display: flex; flex-wrap: nowrap; align-items: stretch; flex: 0 1 auto; min-width: 0; }
-.vna-stand-mid { display: flex; align-items: flex-start; flex: 1 1 240px; min-width: 200px; }
-.vna-stand-port { display: grid; align-content: start; gap: 4px; flex: 0 0 196px; min-width: 0; padding: 7px 10px; border-radius: 6px;
-  background: var(--foreground); color: var(--card); font-size: 12px; line-height: 1.3; }
-.vna-stand-port-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.vna-stand-port-head > b { font-size: 15px; }
-.vna-stand-part { display: grid; gap: 0; }
-.vna-stand-port .vna-stand-kind, .vna-stand-port .vna-stand-ident, .vna-stand-port .vna-stand-article { color: inherit; opacity: .85; }
-.vna-stand-port .vna-stand-number { font-size: 13px; }
-.vna-stand-calib { font-weight: 700; font-size: 12px; color: var(--primary); }
-.vna-stand-plane { position: relative; flex: none; width: 12px; border-left: 2px dashed var(--muted-foreground); margin: 0 5px; }
-.vna-stand-plane i { position: absolute; top: -16px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-style: normal; font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-arrow { display: flex; align-items: flex-start; align-self: flex-start; flex: none; padding: 18px 3px 0; color: var(--muted-foreground); font-size: 16px; }
-.vna-stand-slot { display: flex; align-items: stretch; flex: 1 1 150px; min-width: 132px; }
-.vna-stand-mid .vna-stand-slot { min-width: 0; flex: 1 1 auto; }
-.vna-stand-cell { display: grid; align-content: start; gap: 2px; flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--card); font-size: 13px; line-height: 1.3; }
-.vna-stand-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-cue { color: var(--primary); text-decoration: underline; white-space: nowrap; }
-/* Строки звена: имя (номер, артикул), «зав. № · ГРН», серия. Номер и артикул не режутся: артикул различает переходы. */
-.vna-stand-lines { display: grid; gap: 1px; min-width: 0; }
-.vna-stand-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
-.vna-stand-number { font-size: 15px; overflow-wrap: break-word; }
-.vna-stand-article { font-size: 13px; overflow-wrap: break-word; }
-.vna-stand-idents { display: flex; flex-wrap: wrap; gap: 0 8px; }
-.vna-stand-pair { white-space: nowrap; }
-.vna-stand-ident { font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-quiet { font-size: 12px; color: var(--muted-foreground); }
-.vna-stand-quiet a { color: var(--primary); }
-.vna-stand-text { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.vna-bench .vna-stand-title { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
-.vna-stand-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
-.vna-stand-empty { border: 2px dashed var(--primary); background: none; }
-.vna-stand-direct { border: 1px dashed var(--border); background: none; }
-/* Жёлтое — место ещё не заполнено; красное — звено, из-за которого мерить нельзя (причина на нём самом). */
-.vna-stand-missing { border: 2px dashed var(--warn-border); background: var(--warn-soft); }
-.vna-stand-missing .vna-stand-label > span:first-child, .vna-stand-missing-text { color: var(--tone-warn); font-weight: 600; }
-.vna-stand-missing-text { font-size: 13px; }
-.vna-stand-cell[data-fault] { border: 2px solid var(--tone-danger); background: var(--bg-red-5); }
-.vna-stand-fault { font-size: 13px; font-weight: 600; color: var(--tone-danger); }
-/* Вся карточка звена — место нажатия «заменить» (≥ 44 px, без наведения); подходящие — таблицей под ней. */
-.vna-stand-pick { position: relative; padding: 0; }
-.vna-stand-pick > summary { display: grid; align-content: start; gap: 2px; min-height: 44px; height: 100%; padding: 7px 10px; list-style: none; cursor: pointer; border-radius: 6px; }
-.vna-stand-pick > summary::-webkit-details-marker { display: none; }
-.vna-stand-pick > summary:hover { background: var(--bg-green-3); }
-.vna-stand-pick > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.vna-stand-pick[open] > summary { background: var(--bg-green-3); }
-.vna-stand-pick .vna-replace-menu { left: 0; }
-.vna-stand-side-2 .vna-stand-pick .vna-replace-menu { left: auto; right: 0; }
-.vna-replace-table { border-collapse: collapse; font-size: 13px; }
-.vna-replace-table th { padding: 2px 8px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
-.vna-replace-table td { padding: 4px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; vertical-align: middle; }
-.vna-replace-table tr.on td { background: var(--bg-green-3); }
-.vna-replace-table button { min-height: 44px; min-width: 96px; }
-
-/* Столбиками: три перехода на сторону или узкий экран — порт 1 | изделие | порт 2, переходы под своим портом сверху вниз. */
-.vna-stand-chain[data-layout="stacked"] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; padding-top: 0; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-side { flex-direction: column; align-items: stretch; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-side-2 { flex-direction: column-reverse; justify-content: flex-end; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-port { flex: none; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-mid { align-self: center; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-mid > .vna-stand-arrow { display: none; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-arrow { align-self: center; padding: 0; line-height: 18px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-side-1 .vna-stand-arrow { transform: rotate(90deg); }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-side-2 .vna-stand-arrow { transform: rotate(-90deg); }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-plane { width: auto; margin: 4px 0 0; border-left: 0; border-top: 2px dashed var(--muted-foreground); }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { transform: none; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-side .vna-stand-slot { flex: none; min-width: 0; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-mid .vna-stand-slot { flex: 1 1 0; }
-/* Карточка перехода в столбике — две строки: «номер артикул · зав. № · ГРН» и серия; «заменить ▾» — справа во второй строке. */
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link { position: relative; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label { position: absolute; bottom: 7px; right: 10px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-label > span:first-child { display: none; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-link .vna-stand-lines { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-text { flex-basis: 100%; padding-right: 84px; }
-/* Порт в столбике: кабель и постоянный переход — по одной строке «номер артикул · зав. № · ГРН»: блок не выше карточки перехода. */
-.vna-stand-chain[data-layout="stacked"] .vna-stand-port { gap: 2px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-part { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-plane { height: 8px; margin-top: 4px; }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-plane i { top: -9px; left: auto; right: 0; padding-left: 6px; background: var(--panel-soft); }
-.vna-stand-chain[data-layout="stacked"] .vna-stand-arrow { font-size: 14px; line-height: 14px; }
-
-/* ---- строка действия и итог прямо под схемой ---- */
-.vna-bench-body > .vna-act { padding: 8px 12px; gap: 6px 16px; }
-.vna-bench-body > .vna-act .vna-act-why { flex-basis: 320px; }
-.vna-act-reason { font-weight: 600; color: var(--tone-danger); }
-.vna-act-reason[data-tone="warn"] { color: var(--tone-warn); }
-.vna-swap { display: grid; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-red-9); border-radius: 8px; background: var(--card); }
-.vna-swap h3 { margin: 0; font-size: 14px; }
-.vna-result[data-up] .vna-outcome { grid-template-columns: minmax(360px, 480px) minmax(0, 1fr); }
-.vna-result[data-up] .vna-outcome-card { padding: 12px 16px; gap: 6px; }
-.vna-result[data-up] .vna-outcome-chart { padding: 8px 12px; }
-.vna-result[data-up] .vna-chart-empty { min-height: 200px; }
-.vna-outcome-next { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: stretch; }
+/* ---- пульт ---- */
+.vb-console { grid-column: 1; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+.vb-front { flex: none; max-height: 84%; overflow-y: auto; }
+.vb-lamp { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--h-lamp); padding: 0 var(--pad); background: var(--seg-bg); }
+.vb-lamp strong { font-size: var(--fs-lamp); font-weight: 600; line-height: 1.1; } .vb-lamp[data-long] strong { font-size: calc(var(--fs-lamp) * .84); }
+.vb-lamp span { font-size: var(--fs-body); text-align: right; }
+.vb-lamp[data-tone="ok"] { background: var(--tone-ok); color: var(--on-accent); }
+.vb-lamp[data-tone="danger"] { background: var(--tone-danger); color: var(--on-accent); }
+[data-theme="dark"] .vb-lamp:is([data-tone="ok"], [data-tone="danger"]) { color: var(--card); }   /* тёмная тема: фон лампы светлый */
+.vb-lamp[data-tone="warn"] { background: var(--warn-border); }
+.vb-read { display: flex; flex-direction: column; gap: calc(var(--pad) * .5); min-height: calc(var(--fs-read) * 1.5 + var(--pad) * 1.6); padding: calc(var(--pad) * .9) var(--pad) 0; overflow-wrap: anywhere; }
+.vb-read output { display: block; margin: -.1em 0 0 -.045em; font-size: var(--fs-read); line-height: 1.12; letter-spacing: -.03em; }
+.vb-read .vna-outcome-numbers { display: block; }
+.vna-outcome-numbers dl { display: flex; flex-wrap: wrap; gap: 4px calc(var(--pad) * 1.6); }
+.vna-outcome-numbers dd { font-size: var(--fs-sub); line-height: 1.25; }
+.vb-hint { font-size: var(--fs-val); line-height: 1.4; text-wrap: pretty; }
+.vb-read :is(.vna-verdict-reason, .vna-verdict-hint) { font-size: var(--fs-body); } .vb-read .vna-verdict-hint { font-weight: 400; }
+.vb-keys .vna-confirm { display: grid; gap: calc(var(--gap) * .5); } .vb-keys .vna-confirm label { font-size: var(--fs-cap); } .vb-keys .vna-confirm input { font-size: var(--fs-body); }
+.vb-read > .vb-before-keys { margin-top: auto; }
+.vb-big { font-size: calc(var(--fs-item) * 1.55); font-weight: 600; line-height: 1.15; }
+.vb .vna-bench-result { display: grid; gap: 6px; } .vb-read > :is(.vna-bench-result, .vna-outcome-numbers) + .vna-bench-result:not(:has(> :not(.vna-bench-recorded))) { margin-top: calc(var(--pad) * -.5); }
+.vb .vna-bench-result .vna-label-failed { flex-wrap: wrap; } .vb .vna-bench-recorded, .vb .vna-bench-result .vna-label-failed, .vb .vna-bench-result .vna-bench-recorded > button, .vb .vna-bench-result .vna-label-failed > button { font-size: var(--fs-body); }
+/* Записанный замер КБ: время — в лампе, строка остаётся чтецу экрана. */
+.vb-front[data-kind="assembly"] .vna-bench-recorded:not(:has(button, [role="status"])) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.vb-keys { display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: var(--gap); min-height: calc(var(--key) * 1.68 + var(--gap) + var(--pad) * 1.9); padding: calc(var(--pad) * .9) var(--pad) var(--pad); }
+.vb-keys > *, .vb-keys .vna-outcome-next > form, .vb .vb-keys button.primary, .vb .vb-keys button.wide { grid-column: 1 / -1; }
+.vb .vb-keys button.vna-big { width: 100%; min-width: 0; min-height: max(44px, calc(var(--key) * .68)); padding: 4px 12px; font-size: var(--fs-val); line-height: 1.25; white-space: normal; }
+.vb .vb-keys button.vna-big.primary { min-height: var(--key); font-size: var(--fs-key); font-weight: 600; }
+.vb-keys button > span { display: block; font-weight: 400; }
+.vb-keys .vna-outcome-next { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.vb .vb-keys .vna-outcome-next[data-single] button.secondary { grid-column: 1 / -1; }   /* одна в ряду — во всю ширину */
 .vna-outcome-slot { display: contents; }
-/* Главная и вторая кнопки — в один ряд: длинная надпись переносится внутри кнопки, а не уводит вторую под низ окна. */
-.vna-bench .vna-outcome-next button.vna-big { width: auto; flex: 1 1 auto; min-width: 0; min-height: 52px; padding: 4px 16px; font-size: 16px; line-height: 1.2;
-  white-space: normal; overflow-wrap: normal; }
-.vna-bench .vna-outcome-next button.vna-big.primary { flex-grow: 2; }
-.vna-outcome-next .vna-confirm, .vna-outcome-next form { flex-basis: 100%; }
-.vna-outcome-links { flex-basis: 100%; }
-.vna-bench-unrecorded { margin: 0; font-size: 13px; color: var(--tone-warn); }
+.vb-clean { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: var(--fs-body); cursor: pointer; }
+.vb-clean input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--primary); }
+.vb table.vb-swap { width: 100%; border-collapse: collapse; }
+.vna-bench.vb .vb-swap :is(th, td) { padding: 0 8px 0 0; border: 0; background: none; text-align: left; vertical-align: baseline; }
+.vb-swap thead th { color: var(--muted-foreground); font-size: var(--fs-cap); font-weight: 400; }
+.vb-swap tbody th { width: 27%; font-size: var(--fs-val); font-weight: 400; color: var(--foreground); }
+.vna-bench.vb .vb-swap tbody :is(th, td) { padding-top: calc(var(--pad) * .55); }
+.vb-swap td { font-size: calc(var(--fs-item) * 1.2); line-height: 1.15; }
+.vb-swap td.put { font-weight: 600; }
+.vb-swap[data-kind="join"] tbody th { font-size: calc(var(--fs-item) * 1.2); font-weight: 600; line-height: 1.15; color: var(--fg-teal-2); }
+.vb-swap[data-kind="join"] td:last-child { width: 24%; }
+.vb-swap-part { display: block; }
+.vb-swap-part small { display: block; font-size: var(--fs-row); font-weight: 400; line-height: 1.4; color: var(--muted-foreground); }
+.vb-steps { display: grid; gap: calc(var(--pad) * .5); padding: 0; list-style: none; counter-reset: step; font-size: var(--fs-val); }
+.vb-steps li { counter-increment: step; display: grid; grid-template-columns: 1.5em 1fr; color: var(--muted-foreground); }
+.vb-steps li::before { content: counter(step); }
+.vb-steps li[aria-current] { color: var(--foreground); font-weight: 600; }
 
-/* ---- низ окна: слева последние замеры (потом очередь), справа итог и график ---- */
-.vna-stand-lower { display: grid; grid-template-columns: minmax(300px, 0.34fr) minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
-.vna-stand-lower > * { min-width: 0; }
-.vna-stand-lower-main { display: grid; gap: 12px; min-width: 0; }
-.vna-recent { display: grid; gap: 6px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-.vna-recent h3 { margin: 0; font-size: 15px; }
-.vna-recent-note { margin: 0; font-size: 13px; }
-.vna-recent-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.vna-recent-table th { padding: 2px 6px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted-foreground); }
-.vna-recent-table td { padding: 4px 6px; border-top: 1px solid var(--sheet-line); }
-.vna-recent-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.vna-recent-table th.num { text-align: right; }
-.vna-recent-name { font-weight: 700; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vna-result-idle { display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-.vna-result-idle .vna-chart-empty { min-height: 96px; }
+.vb-tape { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: calc(var(--pad) * .7) var(--pad) 0; border-top: 1px solid var(--border); }
+/* Списки пульта — в своей прокрутке, целыми строками. Места мало — первыми уходят прошлые замеры: они есть в журнале. */
+.vb-batch { flex: none; }
+.vb-batch ol { position: relative; max-height: calc(45px * var(--batch)); margin: 0 -6px; padding: 0 6px; list-style: none; overflow-y: auto; scroll-snap-type: y mandatory; }
+.vb :is(.vb-batch ol, .vb-log-scroll, .vb-tape, .vb-front, .vb-display, .vb-scroll) { scrollbar-width: thin; overscroll-behavior: contain; }
+.vb-recent { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+.vna-bench.vb * + .vb-recent > h3 { padding-top: var(--pad); } .vb-recent:first-child { min-height: 100px; }
+.vb-log-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.vna-bench.vb .vb-log thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+@container (max-height: 80px) { .vb-recent > * { display: none; } }
+.vb-batch li { box-sizing: border-box; height: 45px; scroll-snap-align: start; content-visibility: auto; contain-intrinsic-size: auto 45px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--sheet-line); }
+.vb-batch li[data-now] { margin: 0 -6px; padding: 0 6px; background: var(--bg-teal-7); }
+.vb .vb-batch-pick { flex: 1; min-width: 0; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 6em; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: var(--fs-row); font-weight: 400; text-align: left; }
+.vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr); gap: 0 8px; line-height: 1.25; } .vb-batch-pick[data-gap] b { display: none; } .vb .vb-batch-pick[data-gap] .gap { font-weight: 400; } .vb-batch-pick .gap { grid-column: 2; font-size: var(--fs-cap); }
+.vb-batch-pick > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vb-batch-pick i { width: 10px; height: 10px; border: 1.5px solid var(--chip-box); border-radius: 50%; }
+.vb-batch-pick i[data-tone] { border: 0; background: var(--tone-warn); } .vb-batch-pick i[data-tone="success"] { background: var(--tone-ok); } .vb-batch-pick i[data-tone="danger"] { background: var(--tone-danger); }
+.vb-batch li[data-now] .vb-batch-pick span:nth-of-type(1) { font-weight: 600; color: var(--fg-teal-2); }
+.vb-batch-pick[data-gap] + .vb-batch-end { display: none; } .vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
+.vb .vb-batch .vb-batch-pick:disabled { opacity: 1; cursor: default; }   /* идёт замер: прошлые итоги читаются как раньше */
+.vb .vb-batch .link-button { color: var(--fg-teal-2); display: inline-flex; align-items: center; min-height: 44px; padding: 0; font-size: var(--fs-cap); }
+.vb table.vb-log { width: 100%; border-collapse: collapse; font-size: var(--fs-row); }
+.vna-bench.vb .vb-log :is(th, td) { height: var(--line); padding: 0 calc(var(--gap) * .4); border: 0; border-bottom: 1px solid var(--sheet-line); background: none; text-align: left; vertical-align: middle; white-space: nowrap; }
+.vna-bench.vb .vb-log :is(th, td):first-child { padding-left: 0; }
+.vna-bench.vb .vb-log th { font-size: var(--fs-cap); font-weight: 400; color: var(--muted-foreground); }
+.vna-bench.vb .vb-log tr.day td { padding-bottom: 4px; color: var(--muted-foreground); font-size: var(--fs-cap); vertical-align: bottom; }
+.vna-bench.vb .vb-log .n { text-align: right; } .vb-log .no { font-weight: 600; }
+.vna-bench.vb .vb-log :is(th, td):nth-child(2) { width: 100%; }
+.vna-bench.vb .vb-log :is(th, td):nth-child(4) { padding: 0 0 0 var(--gap); } .vna-bench.vb .vb-log td:nth-child(4) { font-weight: 400; line-height: 1.15; }
+@media (max-width: 1599px) {
+  .vb .vb-batch-pick { gap: 6px; grid-template-columns: 10px minmax(0, 1fr) auto auto; }
+  .vb-batch-pick .word.ok { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .vna-bench.vb .vb-log td:is(:nth-child(2), :nth-child(4)) { white-space: normal; } .vna-bench.vb .vb-log td:nth-child(2) { line-height: 1.15; overflow-wrap: anywhere; } .vna-bench.vb .vb-log td:nth-child(4) { min-width: 78px; }
+}
 
-/* 16" 1366×768: «Что меряем» одной строкой и итог крупно, но ниже — чтобы кнопки остались на экране. */
-@media (max-width: 1440px) {
-  .vna-bench-body > .vna-config .vna-config-line { font-size: 13px; }
-  .vna-bench-body > .vna-config .vna-config-inline { font-size: 0; gap: 0; }
-  .vna-bench-body > .vna-config .vna-config-scan input { width: 220px; }
-  .vna-bench-body > .vna-config .vna-config-profile select { max-width: 250px; }
-  .vna-result[data-up] .vna-outcome-card .vna-verdict-word { font-size: 44px; }
-  .vna-bench .vna-head { padding-bottom: 8px; }
+/* ---- правое поле ---- */
+.vb-display { grid-column: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; }
+.vb-display > :is(.error-banner, .warning-inline, .muted-text, .vna-bench-candidates, .vna-adapters, .vna-step) { margin: 8px var(--pad); }
+.vb-item { flex: none; display: grid; grid-template: auto auto / auto; grid-auto-flow: column; grid-auto-columns: auto; justify-content: start; align-items: baseline; column-gap: calc(var(--pad) * 1.7); padding: calc(var(--pad) * .6) var(--pad); }
+.vb-item:has(.name) { grid-template-columns: auto minmax(0, 1fr); justify-content: normal; }
+.vb-item > div { display: contents; }
+.vb-item dt { grid-row: 1; white-space: nowrap; } .vb-item dd { grid-row: 2; font-size: var(--fs-val); line-height: 1.3; white-space: nowrap; }
+.vb-item .no dd { font-size: var(--fs-item); font-weight: 600; line-height: 1.2; color: var(--fg-teal-2); }
+.vb-item .name dd { font-size: var(--fs-body); white-space: normal; text-wrap: balance; }
+.vb-item .limit dd { font-weight: 600; }
+.vb-count { margin-left: calc(var(--gap) * .8); } .vb-count i { display: inline-block; width: calc(var(--nut) * .4); height: calc(var(--nut) * .4); margin-right: 3px; border-radius: 1px; background: var(--border); } .vb-count i.on { background: var(--fg-teal-2); }
+.vb .vb-item input { width: 12em; height: var(--btn); }
+.vb-notice { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--pad); padding: calc(var(--pad) * .6) var(--pad); background: var(--warn-soft); font-size: var(--fs-val); }
+.vb-notice[data-tone="danger"] { background: var(--bg-red-4); color: var(--tone-danger); }
+.vna-bench.vb .vb-notice p { margin: 0; }
+.vb-notice { min-height: calc(var(--btn) + var(--pad) * 1.2); }
+.vb-notice p span { margin-left: var(--pad); }
+
+.vb-stand { flex: none; border-block: 1px solid var(--border); background: var(--panel-soft); }
+.vb-scroll { overflow-x: auto; padding: 0 var(--pad); }
+.vb-scheme { position: relative; display: grid; grid-template-rows: calc(var(--h-ends) + var(--pad) * .6) var(--h-draw) repeat(var(--rows), var(--row)) minmax(calc(var(--btn) + var(--foot) + 4px), auto); }
+.vb-scheme .drawing { z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.vb-scheme .c, .vb-scheme .lab { z-index: 2; min-width: 0; padding-left: calc(var(--gap) * .6); overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-row); line-height: var(--row); white-space: nowrap; }
+.vb-scheme .lab { padding-left: 0; color: var(--muted-foreground); font-size: var(--fs-cap); }
+.vb-scheme .pair { display: flex; justify-content: space-between; gap: 6px; padding-right: calc(var(--gap) * .6); }
+.vb-scheme .middle { text-align: center; color: var(--muted-foreground); }
+.vb-scheme .ends { z-index: 2; display: flex; justify-content: space-between; align-items: flex-end; min-width: 0; padding: 0 calc(var(--gap) * .4) 3px calc(var(--gap) * .6); font-size: var(--fs-cap); line-height: 1.18; color: var(--table-head-fg); white-space: nowrap; }
+.vb-scheme .ends span:last-child { text-align: right; }
+.vb-scheme .fold-number { justify-content: center; padding-inline: 0; overflow: visible; } .vb-scheme .c.fold-number { text-align: center; }
+.vb-scheme .zone { background: var(--bg-gray-6); }
+.vb-scheme .inside { z-index: 2; display: grid; align-content: end; padding: 0 calc(var(--gap) * .4) 0 calc(var(--gap) * .6); overflow: hidden; font-size: var(--fs-cap); line-height: var(--row); white-space: nowrap; }
+.vb-scheme .inside[data-port="1"] span + span { text-align: right; } .vb-scheme .inside span:only-child { white-space: normal; }
+.vb-scheme .soft { padding: 0 calc(var(--pad) * .4); } .vb-scheme .soft[data-port="2"] { text-align: right; }
+.vb-scheme .ends.middle { justify-content: center; }
+.vb-scheme .ends.same { justify-content: center; } .vb .vb-scheme .ends.same span { text-align: center; }
+.vb-scheme .fold { z-index: 2; display: grid; align-content: center; justify-items: center; gap: 4px; font-size: var(--fs-tag); }
+.vb-scheme .plane { justify-self: center; width: 2px; background: repeating-linear-gradient(var(--foreground) 0 10px, transparent 10px 13px, var(--foreground) 13px 15px, transparent 15px 18px); } .vb-scheme .plane[data-soft] { opacity: .35; }
+.vb-scheme .frame { z-index: 1; margin: calc(var(--pad) * .6) 0 var(--foot); border: 1px solid var(--chip-box); border-radius: 8px; background: var(--card); }
+.vb-scheme .frame[data-state="unfit"] { border-color: var(--tone-danger); } .vb-scheme .frame:is([data-state="carried"], [data-state="unused"]) { border-color: var(--warn-border); }
+.vb-scheme .frame[data-state="proposed"] { border: 1.5px dashed var(--warn-border); background: transparent; }
+.vb-scheme .frame[data-state="wanted"] { border: 2px dashed var(--warn-border); background: var(--warn-soft); } .vb-scheme .frame[data-state="spare"] { border-style: dashed; background: transparent; }
+.vb-scheme .mate-text { z-index: 2; display: grid; align-content: start; gap: 4px; min-width: 0; padding: 0 calc(var(--gap) * .6); overflow: hidden; font-size: var(--fs-row); line-height: 1.25; overflow-wrap: anywhere; }
+.vb .vb-scheme .act[data-side="2"] button { text-align: right; }
+.vb-scheme .act { z-index: 2; align-self: end; margin: 0 1px calc(var(--foot) + 1px); }
+.vb .vb-scheme .act button { width: 100%; min-height: 44px; padding: 0 calc(var(--gap) * .6); border: 0; border-top: 1px solid var(--sheet-line); border-radius: 0 0 6px 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; text-align: left; }
+.vb .vb-scheme .act button:hover:not(:disabled) { background: var(--bg-teal-7); }
+.vb-scheme .adds { z-index: 2; align-self: end; display: flex; justify-content: space-between; gap: 4px; padding: 0 calc(var(--gap) * .4) calc(var(--foot) - 2px); }
+.vb .vb-scheme .add { min-height: 44px; min-width: 44px; padding: 0 calc(var(--gap) * .5); white-space: nowrap; border: 1px dashed var(--chip-box); border-radius: 6px; background: transparent; color: var(--fg-teal-2); font-size: var(--fs-row); font-weight: 600; }
+.vb .vb-scheme .add[data-wanted] { border: 2px dashed var(--warn-border); background: var(--warn-soft); }
+.vb .vb-scheme .choice { z-index: 2; align-self: center; justify-self: end; margin: 0; padding: 3px; flex-wrap: nowrap; } .vb .vb-scheme .choice[data-port="2"] { justify-self: start; } .vb .vb-scheme .choice-label { align-self: center; }
+.vb-scheme .taken-off { opacity: .45; }
+.vb .vb-scheme .choice button:disabled { opacity: 1; color: var(--disabled-fg); } .vb .vb-scheme .choice button.on:disabled { color: var(--foreground); }
+.vb .vb-scheme .choice button { min-height: 44px; padding: 0 calc(var(--gap) * 1.1); font-size: var(--fs-row); white-space: nowrap; }
+.vb-scheme .choice-note { z-index: 2; align-self: center; padding: 0 12px; text-align: center; font-size: var(--fs-row); }
+.vb-lines { display: grid; gap: 2px; padding: 6px var(--pad); border-top: 1px solid var(--warn-border); background: var(--warn-soft); font-size: var(--fs-row); }
+.vna-bench.vb .vb-lines p { margin: 0; }
+.vna-bench.vb .vb-stand > .error-banner { margin: 0; padding: calc(var(--pad) * .5) var(--pad); border-radius: 0; font-size: var(--fs-body); }
+.vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); }
+
+/* рисунок: латунь — SMA, сталь — 3,5 мм и N; серия неизвестна — без металла */
+.vb .drawing .axis { stroke: var(--chip-box); stroke-dasharray: 12 3 2 3; }
+.vb .drawing .part { stroke: var(--foreground); stroke-width: 1.2; stroke-linejoin: round; fill: var(--card); }
+.vb .drawing .brass { stroke: var(--metal-brass-line); fill: var(--metal-brass); } .vb .drawing .steel { stroke: var(--metal-steel-line); fill: var(--metal-steel); }
+.vb .drawing .fine { stroke-width: .8; } .vb .drawing .pin { stroke-width: calc(var(--nut) * .1); }
+.vb .drawing text { stroke: none; fill: var(--foreground); font-size: var(--fs-tag); font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+.vb .drawing text.side, .vb .drawing text.cap { font-size: var(--fs-cap); font-weight: 400; fill: var(--muted-foreground); }
+.vb .drawing .case { fill: var(--foreground); } .vb .drawing .vna > text, .vb .drawing .vna > text.cap { fill: var(--card); }
+.vb .drawing .part[data-state="unfit"] > .body { stroke: var(--tone-danger); fill: var(--bg-red-5); } .vb .drawing .part[data-state="unfit"] > text { fill: var(--tone-danger); }
+.vb .drawing .part[data-state="empty"], .vb .drawing .part[data-state="empty"] g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .part[data-state="empty"] > text { fill: var(--muted-foreground); }
+.vb .drawing .part[data-state="proposed"] > .body { stroke: var(--tone-warn); stroke-dasharray: 5 4; }
+.vb .drawing .item { stroke: var(--fg-teal-2); } .vb .drawing .item text { fill: var(--fg-teal-2); } .vb .drawing .item .lead { fill: none; stroke-width: calc(var(--nut) * .13); }
+.vb .drawing .clash { fill: var(--card); stroke: var(--tone-danger); stroke-width: calc(var(--nut) * .08); stroke-linecap: round; }
+.vb .drawing .ghost, .vb .drawing .ghost g { stroke: var(--muted-foreground); stroke-dasharray: 5 4; fill: var(--card); } .vb .drawing .ghost text { fill: var(--muted-foreground); }
+
+.vb-scheme[data-one] :is(.inside, .drawing g)[data-port="2"] { opacity: .35; }
+
+/* ---- график ---- */
+.vb-chart { flex: 1 1 260px; min-height: 230px; display: flex; flex-direction: column; padding: calc(var(--pad) * .7) var(--pad) calc(var(--pad) * .3); }
+.vb-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px calc(var(--pad) * 1.3); font-size: var(--fs-cap); color: var(--muted-foreground); }
+.vb-legend b { font-size: var(--fs-body); font-weight: 600; color: var(--foreground); }
+.vb-legend i { display: inline-block; width: calc(var(--nut) * 1.1); margin-right: 6px; border-top: 2px solid var(--chip-box); vertical-align: middle; }
+.vb-legend i.now { border-top: 3px solid var(--fg-teal-2); }
+.vb-legend i.slack { height: .8em; border: 1px solid var(--warn-border); background: repeating-linear-gradient(135deg, var(--warn-border) 0 1.5px, transparent 1.5px 6px); }
+.vb-plot { flex: 1; min-height: 0; position: relative; font-size: var(--fs-cap); }
+.vb-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vb-plot text { font-size: var(--fs-cap); fill: var(--foreground); } .vb-plot text.bad { fill: var(--tone-danger); font-weight: 600; }
+.vb-plot text.worst { paint-order: stroke; stroke: var(--card); stroke-width: 5px; stroke-linejoin: round; font-size: calc(var(--fs-sub) * 1.05); font-weight: 600; fill: var(--fg-teal-2); } .vb-plot text.empty { font-size: var(--fs-val); fill: var(--muted-foreground); }
+.vb-plot .out { fill: var(--panel-soft); } .vb-plot text.over { fill: var(--tone-danger); }
+.vb-plot .grid { stroke: var(--sheet-line); } .vb-plot :is(.tick, .axis) { fill: none; stroke: var(--foreground); } .vb-plot .no { fill: var(--bg-red-4); }
+.vb-plot rect.slack { fill: url(#vb-slack); } .vb-plot pattern line { stroke: var(--warn-border); stroke-width: 2; } .vb-plot .limit { stroke: var(--tone-danger); stroke-width: 2; }
+.vb-plot .mem { fill: none; stroke: var(--chip-box); stroke-width: 1.25; } .vb-plot .now { fill: none; stroke: var(--fg-teal-2); stroke-width: 2.25; stroke-linejoin: round; }
+.vb-plot .quiet { fill: var(--muted-foreground); } .vb-plot .whisker { fill: none; stroke: var(--fg-teal-2); stroke-width: 1.5; }
+.vb-plot .hair { fill: none; stroke: var(--fg-teal-2); stroke-dasharray: 3 4; } .vb-plot .mark { fill: var(--card); stroke: var(--fg-teal-2); stroke-width: 2.5; }
+.vb .vna-settings-row summary b { font-weight: 600; }
+.vb-more { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--pad); padding: 0 var(--pad) 6px; }
+.vb-more > * { flex: 1 1 100%; } .vb-more > .vna-adapters { flex: 0 0 auto; order: 1; margin: 0; }
+.vb-more > .vna-view-switch { order: 2; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; } .vb-more .vna-view-hint { display: none; } .vb-more :is(.vna-view-label, .seg-tabs button, .vna-settings-row > summary, .vna-settings-row > summary .machine-muted, .vna-adapters *) { font-size: var(--fs-cap); } .vb-more .vna-view-switch .seg-tabs { padding: 2px; flex-wrap: nowrap; } .vb-more .vna-view-switch .seg-tabs button { min-width: 0; padding: 0 12px; white-space: nowrap; } .vb-more > .vna-settings-row:not([open]) > summary { align-items: center; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; } .vb-more > .vna-settings-row > summary .machine-muted { overflow: hidden; text-overflow: ellipsis; }
+.vb-more > .vna-settings-row { flex: 1 1 200px; min-width: 0; border-top: 0; padding-top: 0; }
+
+/* ---- выбор изделия и очередь ---- */
+.vna-bench.vb .seg-tabs button.on { color: var(--fg-teal-2); } .vna-bench.vb .vb-scheme .choice button.on:disabled { color: var(--foreground); } .vb button { touch-action: manipulation; }
+.vb-choose { flex: 1; min-height: 0; display: grid; align-content: start; gap: var(--pad); padding: calc(var(--pad) * .8) var(--pad); }
+.vb .vna-queue { padding: 0; border: 0; background: none; } .vb .vna-queue td button.secondary { min-height: 44px; }
+.vna-bench.vb .vna-queue :is(.vna-queue-title, .vna-queue-subtitle) { margin: 0; font-size: var(--fs-body); font-weight: 600; }
+.vb .vna-queue-table { width: 100%; font-size: var(--fs-row); } .vna-bench.vb .vna-queue-table :is(th, td) { padding: 0 calc(var(--gap) * .4); border-bottom: 1px solid var(--sheet-line); border-top: 0; vertical-align: middle; font-size: var(--fs-row); }
+.vna-bench.vb .vna-queue-table th { height: var(--line); font-size: var(--fs-cap); font-weight: 400; } .vna-bench.vb .vna-queue-table td { height: 46px; } .vna-bench.vb .vna-queue-si td { height: var(--line); } .vb .vna-queue-si td:last-child { font-weight: 600; }
+.vna-bench.vb .vna-queue-si :is(th, td):first-child { padding-left: 0; }
+.vb .vna-queue-chevron { width: 32px; height: 44px; }
+.vb .vna-queue-name { display: table-cell; }
+.vb-facts-list dl > div { display: grid; grid-template-columns: 9em 1fr; min-height: 2.4em; align-items: center; border-bottom: 1px solid var(--sheet-line); } .vna-bench.vb .vb-facts-list dt { font-size: var(--fs-body); font-weight: 600; color: var(--foreground); }
+@media (min-width: 1300px) {
+  .vb-choose { grid-template-columns: minmax(0, 2.1fr) minmax(0, 1fr); grid-auto-rows: auto; gap: 0 calc(var(--pad) * 2); }
+  .vb-choose > .vna-config { grid-column: 1 / -1; margin-bottom: var(--pad); } .vb .vna-queue { display: contents; }
+  .vb .vna-queue > * { grid-column: 1; } .vb .vna-queue > .vna-queue-subtitle { grid-area: 2 / 2; } .vb .vna-queue > .vna-queue-title { grid-row: 2; } .vb .vna-queue > .vna-queue-table { grid-area: 3 / 1 / span 3; align-self: start; }
+  .vb .vna-queue > .vna-queue-si { grid-area: 3 / 2; } .vb-facts-list { grid-area: 4 / 2; margin-top: var(--pad); }
 }
-@media (max-width: 1100px) {
-  .vna-stand-lower { grid-template-columns: 1fr; }
-  .vna-result[data-up] .vna-outcome { grid-template-columns: 1fr; }
+@media (min-width: 1300px) and (max-width: 1599px) { .vb .vna-queue-si :is(th, td):nth-child(3) { display: none; } }
+.vb .vna-config { padding: 0; border: 0; background: none; }
+
+/* ---- окно перехода ---- */
+.vb-window { display: grid; gap: 12px; }
+.vb-window .vna-window-head button { min-width: 44px; min-height: 44px; font-size: 20px; }
+.vb-window :is(h3, p) { margin: 0; } .vb-window h3 { font-size: 16px; }
+.vb-window-acts, .vb-window-find { display: flex; flex-wrap: wrap; gap: 10px; }
+.vb-window :is(.vb-window-acts, .vb-window-find, .vb-list) button { min-height: 44px; }
+.vb-window-find input { width: 280px; height: 44px; }
+.vb-list { overflow-x: auto; } .vb-list td:nth-child(2) { white-space: normal; }
+.vb-list table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.vb-list th { padding: 4px 8px; font-size: 13px; font-weight: 500; text-align: left; color: var(--muted-foreground); background: none; }
+.vb-list td { height: 46px; padding: 1px 8px; border-top: 1px solid var(--sheet-line); white-space: nowrap; }
+
+/* Планшет и телефон: пульт сверху, поле под ним, окно прокручивается целиком; схема — в своей прокрутке. */
+@media (max-width: 1180px) {
+  .page-window[data-size="table"]:has(.vb) { overflow: auto; }
+  .page-window:has(.vb) > *, .page-window:has(.vb) .panel:has(> .vb) { height: auto; }
+  /* одна колонка: что делать → схема и график → прошлые замеры */
+  .vna-bench.vb { display: flex; flex-direction: column; height: auto; } .vna-bench.vb > * { flex: none; min-width: 0; max-width: 100%; }
+  .vb-console { display: contents; } .vb-front { order: 1; } .vb-display { order: 2; } .vb-tape { order: 3; } .vb .vb-front table.vb-swap { max-width: 420px; }
+  .vb-console { border-right: 0; } .vb-front { max-height: none; } .vb-tape { max-height: none; padding-bottom: var(--pad); border-bottom: 1px solid var(--border); } .vb-recent { flex: none; container-type: normal; } .vb-log-scroll { max-height: 260px; }
+  .vb-read { min-height: 0; } .vb-display { overflow: visible; } .vb-chart { min-height: 340px; }
 }
+@media (max-width: 700px) {
+  .vb-item, .vb-item:has(.name) { display: flex; flex-wrap: wrap; gap: 6px 18px; } .vb-item > div { display: block; } .vb-item > .name { flex: 1 1 100%; order: -1; } .vb-item > .no { order: -2; }
+  .vb .vb-more > .vna-view-switch { flex-wrap: wrap; } .vb-choose { overflow-x: auto; } .vb .vna-queue-table :is(th, td):is(:nth-child(5), :nth-child(6)) { display: none; }
+  .vb .vb-more > .vna-adapters { flex: 1 1 100%; min-width: 0; } .vb .vna-adapters .vna-chip { white-space: normal; }
+  .vb-list td:last-child, .vb-list th:last-child { position: sticky; right: 0; background: var(--card); }
+}
+
+/* ---- отказ прибора: полоса во всю ширину окна, без своей рамки; одна строка «что случилось», кнопка у правого края ---- */
+.vb .vb-alerts > .vna-failure { margin: 0 calc(var(--pad) * -1); }
+.vb .vna-failure { gap: 8px var(--pad); padding: calc(var(--pad) * .5) var(--pad); border-width: 0 0 1px; border-radius: 0; }
+.vb .vna-failure-text { display: block; flex: 1 1 380px; max-width: none; font-size: var(--fs-body); } .vb .vna-failure-text strong { font-size: inherit; }
+.vb .vna-failure-text > .machine-muted { display: block; font-size: var(--fs-row); } .vb .vna-failure-text details { font-size: var(--fs-row); }
+.vb .vna-failure-act button { font-size: var(--fs-body); } .vb .vna-failure-act button.secondary { font-size: var(--fs-body); }
+.vb .vb-read .error-banner { margin: 0; font-size: var(--fs-body); }
+.vb .vna-step.vb-kit { padding: 0; border: 0; background: none; }
+.vb .vb-read a { color: var(--fg-teal-2); }
+.vb .vb-past { display: grid; gap: 4px; padding-top: calc(var(--pad) * .5); border-top: 1px solid var(--sheet-line); } .vb .vb-past > p > span { white-space: nowrap; } .vb .vb-past :is(p, span, div) { min-width: 0; overflow-wrap: anywhere; } .vb .vb-front[data-step="calibration"] .vb-read { min-height: 0; } .vb .vb-front[data-step="calibration"] .vb-keys { min-height: 0; } .vb .vb-keys .vb-why { grid-column: 1 / -1; }
+
+/* ---- замер впереди: та же схема на месте графика, пока калибровки нет ---- */
+.vb-ahead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.vna-bench.vb .vb-ahead > h3 { padding: calc(var(--pad) * .7) var(--pad) calc(var(--pad) * .4); }
+.vb-ahead > h3 span { margin-left: .6em; font-weight: 400; color: var(--muted-foreground); }
+.vb-ahead .vb-stand { background: var(--card); }
+.vb-ahead dl { display: grid; }
+.vb-ahead dl > div { display: grid; grid-template-columns: minmax(8.5em, 12em) minmax(0, 1fr); align-items: baseline; gap: 4px var(--pad); padding: calc(var(--gap) * .8) var(--pad); border-bottom: 1px solid var(--sheet-line); font-size: var(--fs-body); }
+.vb-ahead dt { color: var(--muted-foreground); }
+.vb-ahead dd { overflow-wrap: anywhere; }
+.vb-ahead [data-tone="warn"] dd { color: var(--tone-warn); } .vb-ahead [data-tone="danger"] dd { color: var(--tone-danger); }
+.vb-ahead .need { font-size: var(--fs-row); line-height: 1.25; font-weight: 600; color: var(--tone-warn); } .vb-ahead .need:last-child { margin-left: auto; text-align: right; }
+.vb .vb-ahead-line button { min-height: max(44px, var(--btn)); padding: 4px 16px; font-size: var(--fs-body); }
+.vb-ahead-line { padding: var(--gap) var(--pad); font-size: var(--fs-body); }
+@media (max-width: 700px) { .vb-ahead dl > div { grid-template-columns: 1fr; } }

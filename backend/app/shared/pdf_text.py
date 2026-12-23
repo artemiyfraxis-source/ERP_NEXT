@@ -27,6 +27,9 @@ _HEX = re.compile(rb"<([0-9A-Fa-f\s]*)>")
 _DELIMITERS = b"()<>[]{}/%"
 _WHITESPACE = b" \t\r\n\f\x00"
 MAX_TEXT = 200_000
+UNDECODED = "В файле есть знаки без расшифровки"
+KIDS_LIMIT = 20_000  # references of the page tree followed for the page numbers of the remark
+_MISS = "\ufffd"
 STREAM_LIMIT = 4 * 1024 * 1024  # one unpacked Flate stream; a real invoice page is tens of KB
 DOCUMENT_LIMIT = 16 * 1024 * 1024  # all unpacked streams of one file together
 OBJECT_LIMIT = 50_000  # indirect objects, those inside object streams included
@@ -91,6 +94,106 @@ def _extract(data: bytes, budget: _Budget) -> str:
         if size > MAX_TEXT:
             break  # the rest would be cut off anyway
     return "\n".join(line.strip() for line in "".join(lines).split("\n") if line.strip())
+
+
+def undecoded_pages(data: bytes) -> tuple[int, ...]:
+    """Numbers (from 1) of the pages with codes the font gives no character for. `pdf_text` leaves such a code out, so a
+    number next to it may lack a digit; the text stays as it is, the reader's answer only says it (`undecoded_remark`)."""
+    return _undecoded_walk(data)[0]
+
+
+def _undecoded_walk(data: bytes) -> tuple[tuple[int, ...], int]:
+    """The pages with such codes and, when the file is over the budget, the last page that was looked at (0 — all)."""
+    if b"%PDF" not in data[:1024] or b"/Encrypt" in data:
+        return (), 0
+    found: list[int] = []
+    number = 0
+    try:
+        budget = _Budget()
+        objects = _objects(data, budget)
+        fonts = _fonts(objects, budget)
+        for number, page in enumerate(_pages_in_order(objects), start=1):
+            names = _font_names(page, objects) or fonts["*"]
+            for ref in _content_refs(page):
+                marks: list[str] = []
+                _show(_stream(objects.get(ref, b""), budget), names, fonts, marks, _undecoded)
+                if _MISS in marks:
+                    found.append(number)
+                    break
+        return tuple(found), 0
+    except Exception:  # noqa: BLE001 — a heavy or a damaged file: what was found before that stays
+        return tuple(found), max(number - 1, 0)
+
+
+def undecoded_where(data: bytes) -> str:
+    """«стр. 1, 2»; of a file too heavy to be looked through — «стр. 1, 2, после стр. 40 не проверено»; «» — nowhere."""
+    pages, last = _undecoded_walk(data)
+    if not pages:
+        return ""
+    return f"стр. {', '.join(map(str, pages))}" + (f", после стр. {last} не проверено" if last else "")
+
+
+def undecoded_remark(data: bytes) -> str:
+    """«В файле есть знаки без расшифровки (стр. 2) — сверьте цифры с документом»; «» — every code has its character."""
+    return undecoded_text(undecoded_where(data))
+
+
+def undecoded_text(where: str) -> str:
+    return f"{UNDECODED} ({where}) — сверьте цифры с документом" if where else ""
+
+
+def _pages_in_order(objects: dict[int, bytes]) -> list[bytes]:
+    """The pages by the page tree; one the tree does not name goes last, as it lies in the file."""
+    pages = {number: body for number, body in objects.items() if re.search(rb"/Type\s*/Page(?![a-zA-Z])", _head(body))}
+    trees = [number for number, body in objects.items() if re.search(rb"/Type\s*/Pages\b", _head(body))]
+    order: list[int] = []
+    seen: set[int] = set()
+    waiting = ([number for number in trees if not re.search(rb"/Parent\b", _head(objects[number]))] or trees[:1])[::-1]
+    left = KIDS_LIMIT
+    while waiting:
+        number = waiting.pop()
+        if number in seen:
+            continue
+        seen.add(number)
+        if number in pages:
+            order.append(number)
+            continue
+        kids = _kids(_head(objects.get(number, b"")), left)
+        left -= len(kids)
+        waiting.extend(reversed(kids))
+    return [pages[number] for number in order] + [body for number, body in pages.items() if number not in seen]
+
+
+def _kids(head: bytes, limit: int) -> list[int]:
+    """The references of `/Kids [3 0 R 4 0 R]`, at most `limit`: split once, never searched again and again."""
+    start = head.find(b"/Kids")
+    begin = head.find(b"[", start) if start >= 0 else -1
+    if begin < 0 or head[start + 5:begin].strip():
+        return []
+    end = head.find(b"]", begin)
+    parts = head[begin + 1:min(end if end >= 0 else len(head), begin + 1 + limit * 24)].replace(b"R", b" R ").split()
+    return [int(parts[at]) for at in range(0, min(len(parts) - 2, limit * 3), 3)
+            if parts[at + 2] == b"R" and parts[at].isdigit() and len(parts[at]) < 10]
+
+
+def _space_code(table: dict[int, str]) -> int | None:
+    """The code of the space by the others' distance from their characters: a font that keeps its order (code 36 for «A»,
+    55 for «T») has it at the same distance; the codes of a renumbered one say nothing of it."""
+    distances = {ord(char) - code for code, char in table.items() if len(char) == 1 and "!" <= char <= "~"}
+    known = sum(len(char) == 1 and "!" <= char <= "~" for char in table.values())
+    return 32 - distances.pop() if len(distances) == 1 and known >= 3 else None
+
+
+def _undecoded(raw: bytes, font) -> str:
+    """_MISS for a string with a code the font's map has no character for; a lost space is no loss."""
+    if font is None:
+        return _MISS if b"\0" in raw else ""  # two-byte codes of a font that is not found
+    width, table = font
+    if table is None:
+        return ""
+    codes = (int.from_bytes(raw[i:i + width], "big") for i in range(0, len(raw) - width + 1, width))
+    lost = {code for code in codes if not table.get(code)}
+    return _MISS if lost and lost != {32 if width == 1 else _space_code(table)} else ""
 
 
 def _objects(data: bytes, budget: _Budget) -> dict[int, bytes]:
@@ -233,8 +336,9 @@ def _decode(raw: bytes, font) -> str:
     )
 
 
-def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str]) -> None:
+def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str], decode=None) -> None:
     """Runs the text operators of one content stream; a new baseline starts a new line."""
+    decode = decode or _decode
     font = None
     operands: list = []
     last_y: float | None = None
@@ -250,11 +354,11 @@ def _show(stream: bytes, names: dict[bytes, int], fonts: dict, out: list[str]) -
         elif op in (b"Tj", b"'", b'"') and operands and isinstance(operands[-1], bytes):
             if op != b"Tj":
                 out.append("\n")
-            out.append(_decode(operands[-1], font))
+            out.append(decode(operands[-1], font))
         elif op == b"TJ" and operands and isinstance(operands[-1], list):
             for item in operands[-1]:
                 if isinstance(item, bytes):
-                    out.append(_decode(item, font))
+                    out.append(decode(item, font))
                 elif isinstance(item, float) and item < -200:
                     out.append(" ")
         elif op in (b"Td", b"TD") and len(operands) >= 2 and isinstance(operands[-1], float):

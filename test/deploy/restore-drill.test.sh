@@ -4,7 +4,7 @@
 #  1. a dump at head-1 restored into an installation at head → exactly the head-1 schema and rows, api left stopped
 #     (exit 3), the newer database kept as erp_prev_*, then `alembic upgrade head` and the integrity compare pass;
 #  2. the newest daily at head restored over changed data → its rows back, its checksum unchanged, the safety dump holds
-#     the replaced state, api running;
+#     the replaced state, the journal still refuses to be emptied (migration 0273), api running;
 #  3. a dump whose pg_restore fails half-way (GRANT to a role that no longer exists) → production database unchanged,
 #     no temporary database left, api never stopped.
 #   RESTORE_DRILL=1 PGHOST=localhost PGPORT=5432 PGUSER=erp PGPASSWORD=erp bash test/deploy/restore-drill.test.sh
@@ -110,6 +110,13 @@ check() {
     echo "--- out.log"; tail -20 "$work/out.log" 2>/dev/null; echo "--- databases"; q postgres -c "SELECT datname FROM pg_database ORDER BY 1"
   fi
 }
+refuses() {  # db statement… — the database itself rejects each of them, in the words of migration 0273
+  local db=$1 statement answer; shift
+  for statement in "$@"; do
+    answer=$(q "$db" -c "$statement" 2>&1) && return 1
+    case "$answer" in *'(0273)'*) ;; *) echo "$answer"; return 1 ;; esac
+  done
+}
 databases() { q postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'erp%' ORDER BY 1" | tr '\n' ' '; }
 prev_db() { q postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'erp\_prev\_%' ORDER BY 1 DESC LIMIT 1"; }
 
@@ -168,13 +175,15 @@ case_name="newest daily at $head over changed data"
 counts erp > "$work/counts-b.txt"
 dump_b=$(backup_now) || { echo "backup B failed" >&2; exit 1; }
 hash_b=$(hash_of "$dump_b")
-leaf=$(q erp -c "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'alembic_version' AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.confrelid = c.oid) ORDER BY c.relname" \
+# The change: a table nothing refers to and no trigger guards is emptied. The journal and the evidence rows can't be (0273).
+leaf=$(q erp -c "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'alembic_version' AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.confrelid = c.oid) AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal) ORDER BY c.relname" \
   | while read -r t; do [ "$(q erp -c "SELECT count(*) FROM public.\"$t\"")" -gt 0 ] && { echo "$t"; break; }; done)
 check "a table to change" [ -n "$leaf" ]
 q erp -c "DELETE FROM public.\"$leaf\"" >/dev/null
 run_restore "$dump_b"
 check "exit 0" [ "$rc" = 0 ]
 check "rows of the dump back" cmp -s "$work/counts-b.txt" <(counts erp)
+check "the restored journal still can't be emptied" refuses erp "DELETE FROM audit_events" "TRUNCATE audit_events"
 check "source dump keeps its checksum" [ "$(hash_of "$dump_b")" = "$hash_b" ] \
   && (cd "$(dirname "$dump_b")" && sha256sum -c --status "$(basename "$dump_b").sha256")
 check "api running" [ "$(cat "$STUB_STATE/api")" = running ]

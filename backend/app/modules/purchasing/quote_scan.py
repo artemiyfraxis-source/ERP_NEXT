@@ -25,6 +25,7 @@ from uuid import UUID
 from app.shared import vision_llm
 from app.shared.file_types import sniffed_type
 from app.shared.identity import Actor
+from app.shared.pdf_text import undecoded_remark
 
 from . import quote_import as qi
 from . import rfq as rfq_service
@@ -221,6 +222,14 @@ def _refusal(text_refusal: str | None, reason: str, scan: bool) -> Refused:
 
 def import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_id: UUID | None, today: date,
                 scanner: ScanPages | None) -> dict:
+    """`_import_file` with a `remark` when the PDF has codes without a character: its digits are to be compared."""
+    answer = _import_file(uow, actor, rfq_id, content, supplier_id, today, scanner)
+    remark = undecoded_remark(content) if answer["reader"] == "text" else ""
+    return {**answer, "remark": remark} if remark else answer
+
+
+def _import_file(uow: Any, actor: Actor, rfq_id: UUID, content: bytes, supplier_id: UUID | None, today: date,
+                 scanner: ScanPages | None) -> dict:
     """A quote file (PDF / JPG / PNG) → proposed lines for the form, `reader` «text» or «model»; nothing saved."""
     kind = sniffed_type(content)
     if kind not in SCAN_KINDS:

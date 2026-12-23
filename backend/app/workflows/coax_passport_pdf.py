@@ -15,13 +15,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from io import BytesIO
 import math
 import re
 from typing import Any
 
 from app.modules.production.instrument_norms import spread_text
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import repeat_spread
+from app.modules.production.vswr import item_band_of, repeat_spread
 from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
 from app.workflows.passport_sheet import (  # noqa: F401 — общий лист паспорта; имена — и для прежних импортов отсюда
@@ -234,12 +235,36 @@ def in_band(points: Sequence[tuple[float, float]], band: Sequence[Any] | None) -
     return [point for point in points if low * (1 - BAND_TOLERANCE) <= point[0] <= high * (1 + BAND_TOLERANCE)]
 
 
+# Свойство PDF: лист построен по файлу замера (`judged`). Выданный до #1657 его не несёт — он построен по кривой записи.
+FROM_FILE = "Точки, полоса и графики КСВН — по файлу замера"
+
+
+def drawn_from_file(content: bytes) -> bool:
+    """Построен ли этот лист по файлу замера — спрашивают сам выданный PDF."""
+    from pypdf import PdfReader
+
+    try:
+        return (PdfReader(BytesIO(content)).metadata or {}).get("/Keywords") == FROM_FILE
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files: the page stays as it was
+        return False
+
+
+def _curves(check: Mapping[str, Any] | None, quantity: str) -> list[Mapping[str, Any]]:
+    """Кривые величины: из файла замера (`judged`, `coax_vswr_api._judged`) — только точки, по которым судили; чего там нет —
+    своя сборка, файл не прочитать, затухание замера до 0226 — из самой записи."""
+    for source in ("judged", "measurement"):
+        found = [trace for trace in ((check or {}).get(source) or {}).get("traces") or () if trace.get("quantity") == quantity]
+        if found:
+            return found
+    return []
+
+
 def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
     """Кривые КСВН замера: по концам сборки (`traces` с величиной vswr), иначе общая `trace`. Точки — (МГц, КСВН)."""
     measurement = (check or {}).get("measurement") or {}
     series = []
-    for trace in measurement.get("traces") or ():
-        if trace.get("quantity") != "vswr" or not trace.get("trace"):
+    for trace in _curves(check, "vswr"):
+        if not trace.get("trace"):
             continue
         label = str(trace.get("name") or "")
         points = [(float(point["mhz"]), float(point["value"])) for point in trace["trace"]
@@ -247,8 +272,8 @@ def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
         points = in_band(points, measurement.get("band_mhz"))
         if points:
             series.append((label, points))
-    if not series and measurement.get("trace"):
-        points = [(float(point["mhz"]), float(point["vswr"])) for point in measurement["trace"]
+    if not series and (single := ((check or {}).get("judged") or {}).get("trace") or measurement.get("trace")):
+        points = [(float(point["mhz"]), float(point["vswr"])) for point in single
                   if point.get("mhz") is not None and point.get("vswr") is not None]
         points = in_band(points, measurement.get("band_mhz"))
         if points:
@@ -340,9 +365,9 @@ def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
     """Кривые затухания замера: |S21| и |S12| (`traces` с величиной magnitude) → вносимые потери −20·lg|S|, дБ."""
     measurement = (check or {}).get("measurement") or {}
     series = []
-    for trace in measurement.get("traces") or ():
+    for trace in _curves(check, "magnitude"):
         name = str(trace.get("name") or "")
-        if trace.get("quantity") != "magnitude" or not name.endswith(("S21", "S12")):
+        if not name.endswith(("S21", "S12")):
             continue
         points = [(float(point["mhz"]), -20 * math.log10(float(point["value"]))) for point in trace.get("trace") or ()
                   if point.get("mhz") is not None and point.get("value") is not None and float(point["value"]) > 0]
@@ -717,8 +742,12 @@ _legal = legal
 
 
 def measured_band(check: Mapping[str, Any]) -> tuple[float, float] | None:
-    """Полоса, которую замер действительно покрыл: первая и последняя точки кривых КСВН внутри полосы замера; кривых
-    нет — None."""
+    """Полоса, которую замер действительно покрыл, — по его файлу (`judged`); без него — первая и последняя точки кривых КСВН
+    внутри полосы замера (файл хранит только полосу изделия, `item_band_of`, — записанные); кривых нет — None."""
+    if judged := check.get("judged"):
+        return judged["band_mhz"][0], judged["band_mhz"][1]
+    if held := item_band_of((check.get("measurement") or {}).get("file_meta")):
+        return held["from_hz"] / 1e6, held["to_hz"] / 1e6
     frequencies = [mhz for _label, points in vswr_series(check) for mhz, _value in points]
     return (min(frequencies), max(frequencies)) if frequencies else None
 
@@ -727,7 +756,9 @@ def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = 
     """(полоса для строки «Средство измерений», точек в ней или None — как записано в замере) — QUALITY-02: печатается
     измеренная полоса, а не полоса нормы. Файл покрыл полосу замера — она («10 МГц – 6 ГГц»); замер до предела стенда —
     «1 ГГц – 18 ГГц; выше 18 ГГц не проверяется — предел стенда» (`stand_note_of`, #1261); файл короче полосы —
-    «замер 1 ГГц – 18 ГГц из полосы нормы 1 ГГц – 26,5 ГГц» и число точек внутри неё."""
+    «замер 1 ГГц – 18 ГГц из полосы нормы 1 ГГц – 26,5 ГГц» и число точек внутри неё. Файл с поправкой в полосе изделия
+    (`item_band_of`) хранит каждую точку развёртки в ней: он не короче, и печатается, что в нём есть, — «109 МГц –
+    10,998 ГГц» при полосе от 100 МГц."""
     measurement = check.get("measurement") or {}
     judged = measurement.get("band_mhz")
     stand = stand_note_of(measurement.get("file_meta"))
@@ -736,11 +767,13 @@ def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = 
     if found is None or not whole:
         return (f"{whole}; {stand}" if whole and stand else whole), None
     low, high = float(judged[0]), float(judged[1])
-    short = found[0] > low * (1 + BAND_TOLERANCE) or found[1] < high * (1 - BAND_TOLERANCE)
+    held = item_band_of(measurement.get("file_meta"))
+    counted = check.get("judged") or held   # по файлу; без него — по кривым
+    short = not held and (found[0] > low * (1 + BAND_TOLERANCE) or found[1] < high * (1 - BAND_TOLERANCE))
+    shown = band_text(found) if short or counted else whole
     if not short:
-        return (f"{whole}; {stand}" if stand else whole), None
-    shown = band_text(found)
-    points = max((len(points) for _label, points in vswr_series(check)), default=0) or None
+        return (f"{shown}; {stand}" if stand else shown), counted["points"] if counted else None
+    points = counted["points"] if counted else max((len(points) for _label, points in vswr_series(check)), default=0) or None
     if stand:
         return f"{shown}; {stand}", points
     reference = band_text(norm_band) if norm_band and band_text(norm_band) else whole
@@ -763,7 +796,7 @@ def calibration_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None =
                                                                  default=0)
     power = check.get("power_dbm")
     sweep = [f"Мощность {number(power, 0)}{NBSP}дБм" if power is not None else "",
-             f"{points}{NBSP}{plural(int(points), 'точка', 'точки', 'точек')}" if points and int(points) > 1 else "",
+             f"{points}{NBSP}{plural(int(points), 'точка', 'точки', 'точек')}" if points else "",
              band]
     sweep = [part for part in sweep if part]
     if sweep:
@@ -1072,6 +1105,8 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     pdf = FraxisPdf(form="", created=created)
     pdf.set_title(f"Паспорт {designation}")
     pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
+    if any(check.get("judged") for check in passport.get("checks") or ()):
+        pdf.set_keywords(FROM_FILE)
     qr_size = 22.0 if public_url else 0.0
     adhoc = is_adhoc(passport)
     draft = None if adhoc else draft_reason(passport) or (None if otk_decided(passport) else undecided_reason(passport))

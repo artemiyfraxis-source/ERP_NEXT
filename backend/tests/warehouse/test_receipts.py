@@ -715,6 +715,9 @@ def test_scan_takes_header_and_lines_of_the_upd_purchasing_already_holds(stand):
 OCR_ROWS = (Path(__file__).parent / "fixtures" / "upd-1788-ocr-rows.txt").read_text(encoding="utf-8")
 
 
+OCR_CHECK = ("Проверьте количество: 6 строк — кол-во × цена не равно сумме или прочитано не всё")  # made-up sums
+
+
 def test_scan_without_a_registry_upd_reads_the_rows_off_the_scan_and_snaps_known_articles(stand, monkeypatch):
     """Owner 23.10, the first real scan: the article from the name, the roll length × the rolls (26.10: a tape's
     «9мм*16м» is its size — it stays 2 шт)."""
@@ -729,7 +732,7 @@ def test_scan_without_a_registry_upd_reads_the_rows_off_the_scan_and_snaps_known
     body = _scan(client, "скан.png", PNG, "image/png")
 
     assert body["recognised"]["upd_number"] == "123"
-    assert body["note"] == "Строки прочитаны со скана (6) — сверьте артикулы и количество"
+    assert body["note"] == "Строки прочитаны со скана (6) — сверьте артикулы и количество. " + OCR_CHECK
     assert [(line["article"], line["quantity"], line["unit"], line["packs"], line["pack"]) for line in body["lines"]] == [
         ("МТ-2К 6,4/3,2 белая", "300", "м", "3", "100 м"),
         ("МТ-2К 4,8/2,4 белая", "300", "м", "3", "100 м"),
@@ -748,7 +751,7 @@ def test_scan_rows_come_even_when_the_header_is_not_read(stand, monkeypatch):
     monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: OCR_ROWS)
     body = _scan(client, "скан.png", PNG, "image/png")
     assert len(body["lines"]) == 6
-    assert body["note"] == "Шапка не распознана — заполните вручную. Строки прочитаны со скана (6) — сверьте артикулы и количество"
+    assert body["note"] == "Шапка не распознана — заполните вручную. Строки прочитаны со скана (6) — сверьте артикулы и количество. " + OCR_CHECK
 
 
 def test_upd_text_reads_word_dates_and_a_seller_without_marks():
@@ -824,6 +827,42 @@ def test_scan_merge_refuses_a_foreign_link_and_a_wrong_count(stand):
         response = client.post("/api/stock/receipts/scan-merge", json={"files": links})
         assert response.status_code == 422, links
         assert any("а" <= ch.lower() <= "я" for ch in response.json()["detail"])
+
+
+def _blank_pdf(pages: int) -> bytes:
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+
+    writer, buffer = PdfWriter(), BytesIO()
+    for _ in range(pages):
+        writer.add_blank_page(595, 842)
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_scan_merge_counts_the_pages_of_all_the_sheets(stand, monkeypatch):
+    client, _ = stand
+    monkeypatch.setattr(receipt_ocr, "ocr_text", lambda content, kind: "")
+    long = _scan(client, "упд.pdf", _blank_pdf(150), "application/pdf")["scan_file"]
+    short = _scan(client, "лист.pdf", _blank_pdf(50), "application/pdf")["scan_file"]
+    assert client.post("/api/stock/receipts/scan-merge", json={"files": [long, short]}).status_code == 200
+    refused = client.post("/api/stock/receipts/scan-merge", json={"files": [long, short, short]})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "В склеенном скане больше 200 страниц — склеить можно до 200"
+
+
+def test_a_scan_picture_with_too_many_pixels_is_refused_not_kept(stand):
+    from io import BytesIO
+
+    from PIL import Image
+
+    client, _ = stand
+    buffer = BytesIO()
+    Image.new("1", (20_000, 10_000)).save(buffer, "PNG")  # 200 million: more than Pillow itself opens
+    refused = client.post("/api/stock/receipts/scan", files={"file": ("упд.png", buffer.getvalue(), "image/png")})
+    assert refused.status_code == 422, refused.text
+    assert "слишком большая" in refused.json()["detail"] and "больше 178 Мп" in refused.json()["detail"]
 
 
 # --- «Закрыть поставку…» (migration 0264) -----------------------------------------------------------------------

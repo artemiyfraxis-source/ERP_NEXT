@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ProductionInstrument } from "./api";
+import type { ProductionInstrument } from "../api";
 import { ReplaceMenu } from "./VnaStand";
 import { identLine, standItemTitle } from "./VnaBench";
 import { fixtureChain, type VnaBenchFixture, type VnaBenchFixtureChoice, type VnaBenchIdent, type VnaBenchPlan, type VnaBenchSession, type VnaBenchTarget } from "./vnaBenchApi";
@@ -11,8 +11,8 @@ type ChainBox = VnaBenchIdent & { id: string; number: string; text: string; auto
 
 /** Номер · артикул одной строкой (номер жирным), длинное — с многоточием и полным текстом в подсказке. */
 function IdentHead({ number, ident, children }: { number: string; ident: VnaBenchIdent | null | undefined; children?: ReactNode }) {
-  return <span className="vna-chain-number"><b>{number}</b>
-    {ident?.article && <span className="vna-chain-article" title={ident.article}>· {ident.article}</span>}{children}</span>;
+  return <span className="vnac-chain-number"><b>{number}</b>
+    {ident?.article && <span className="vnac-chain-article" title={ident.article}>· {ident.article}</span>}{children}</span>;
 }
 
 /** Цепочка подключения прямоугольниками (владелец 04.12.2026): Порт 1 → кабель порта → переход(ы) → ИЗДЕЛИЕ ← переход(ы) ←
@@ -70,45 +70,45 @@ export function BenchChain({ session, target, targetCard, plan, fixtures, sugges
   const cable = (port: 1 | 2) => {
     const view = session.cables?.find((entry) => entry.port === port);
     if (!view?.cable && !view?.adapter) return null;
-    return <div className="vna-chain-box">
-      <span className="vna-chain-label">Кабель порта {port}</span>
+    return <div className="vnac-chain-box">
+      <span className="vnac-chain-label">Кабель порта {port}</span>
       <IdentHead number={view.cable?.number ?? "—"} ident={view.cable} />
-      {identLine(view.cable) && <span className="vna-chain-ident">{identLine(view.cable)}</span>}
-      <span className="vna-chain-text">{view.cable?.text || view.cable?.name || ""}</span>
-      {view.adapter && <span className="vna-chain-text vna-chain-permanent" title={[view.adapter.article, identLine(view.adapter)].filter(Boolean).join(" · ")}>
+      {identLine(view.cable) && <span className="vnac-chain-ident">{identLine(view.cable)}</span>}
+      <span className="vnac-chain-text">{view.cable?.text || view.cable?.name || ""}</span>
+      {view.adapter && <span className="vnac-chain-text vna-chain-permanent" title={[view.adapter.article, identLine(view.adapter)].filter(Boolean).join(" · ")}>
         + {view.adapter.number}{view.adapter.article ? ` · ${view.adapter.article}` : ""} — постоянно, в калибровке{identLine(view.adapter) ? ` · ${identLine(view.adapter)}` : ""}</span>}
     </div>;
   };
-  const adapterBox = (box: ChainBox, count: number) => <div className="vna-chain-box" key={`${box.side}-${box.id}-${box.index}`}>
-    <span className="vna-chain-label vna-chain-labelrow">Переход{replace(box, count)}</span>
+  const adapterBox = (box: ChainBox, count: number) => <div className="vnac-chain-box" key={`${box.side}-${box.id}-${box.index}`}>
+    <span className="vnac-chain-label vnac-chain-labelrow">Переход{replace(box, count)}</span>
     <IdentHead number={box.number} ident={box} />
-    {identLine(box) && <span className="vna-chain-ident">{identLine(box)}</span>}
-    <span className="vna-chain-text">{box.text}</span>
-    {box.auto && <span className="vna-chip" data-tone="ok">подобран по разъёмам</span>}
+    {identLine(box) && <span className="vnac-chain-ident">{identLine(box)}</span>}
+    <span className="vnac-chain-text">{box.text}</span>
+    {box.auto && <span className="vnac-chip" data-tone="ok">подобран по разъёмам</span>}
   </div>;
   const empty = (side: "left" | "right") => {
     const control = replace({ side, index: 0, id: null }, 0);
-    return control ? <div className="vna-chain-box vna-chain-direct"><span className="vna-chain-label">Без перехода</span>{control}</div> : null;
+    return control ? <div className="vnac-chain-box vnac-chain-direct"><span className="vnac-chain-label">Без перехода</span>{control}</div> : null;
   };
-  const arrow = (direction: "→" | "←") => <span className="vna-chain-arrow" aria-hidden="true">{direction}</span>;
+  const arrow = (direction: "→" | "←") => <span className="vnac-chain-arrow" aria-hidden="true">{direction}</span>;
   const itemTitle = standItemTitle(target);
   // Зав. № СИ уже в шапке карточки — здесь только артикул и ГРН (из ответа сервера, до замера — из реестра СИ).
   const itemCard = target.kind === "instrument" ? fixtures?.find((card) => card.id === target.instrument_id) : undefined;
   const itemIdent = target.kind === "instrument"
     ? { article: targetCard?.article || itemCard?.article || "", grn: targetCard?.grn || itemCard?.warehouse_grn || "" } : null;
-  const parts: ReactNode[] = [<div className="vna-chain-port" key="p1"><b>Порт 1</b><span>ВАЦ</span></div>];
-  const push = (node: ReactNode, direction: "→" | "←", key: string) => { if (node) parts.push(<span key={`a-${key}`} className="vna-chain-step">{arrow(direction)}{node}</span>); };
+  const parts: ReactNode[] = [<div className="vnac-chain-port" key="p1"><b>Порт 1</b><span>ВАЦ</span></div>];
+  const push = (node: ReactNode, direction: "→" | "←", key: string) => { if (node) parts.push(<span key={`a-${key}`} className="vnac-chain-step">{arrow(direction)}{node}</span>); };
   push(cable(1), "→", "c1");
   if (left.length) left.forEach((box) => push(adapterBox(box, left.length), "→", `l${box.index}`)); else push(empty("left"), "→", "l");
-  push(<div className="vna-chain-box vna-chain-item">
-    <span className="vna-chain-label">Изделие · {target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б"}</span>
+  push(<div className="vnac-chain-box vnac-chain-item">
+    <span className="vnac-chain-label">Изделие · {target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б"}</span>
     <b>{itemTitle}</b>
-    {(itemIdent?.article || itemIdent?.grn) && <span className="vna-chain-ident">{[itemIdent.article, itemIdent.grn ? `ГРН ${itemIdent.grn}` : ""].filter(Boolean).join(" · ")}</span>}
+    {(itemIdent?.article || itemIdent?.grn) && <span className="vnac-chain-ident">{[itemIdent.article, itemIdent.grn ? `ГРН ${itemIdent.grn}` : ""].filter(Boolean).join(" · ")}</span>}
   </div>, "→", "item");
   const rightShown = [...right].reverse();
   if (rightShown.length) rightShown.forEach((box) => push(adapterBox(box, right.length), "←", `r${box.index}`)); else push(empty("right"), "←", "r");
   push(cable(2), "←", "c2");
-  parts.push(<span key="p2" className="vna-chain-step">{arrow("←")}<div className="vna-chain-port"><b>Порт 2</b><span>ВАЦ</span></div></span>);
-  return <div className="vna-chain" role="group" aria-label="Цепочка подключения">{parts}</div>;
+  parts.push(<span key="p2" className="vnac-chain-step">{arrow("←")}<div className="vnac-chain-port"><b>Порт 2</b><span>ВАЦ</span></div></span>);
+  return <div className="vnac-chain" role="group" aria-label="Цепочка подключения">{parts}</div>;
 }
 

@@ -29,6 +29,8 @@ from typing import Any
 
 from app.shared.inn import OWN_INNS, checked_inn, inn_valid
 
+from .quantities import RowCheck, RowMoney, check_rows
+
 # The parser's verdict (the registry's «status» column).
 OK = "Разобран"
 CHECK = "Требует проверки"
@@ -191,6 +193,14 @@ class LineMoney:
     gross: float | None
 
 
+QUANTITY_PRICE = "кол-во × цена ≠ без НДС"
+NET_FROM_PRICE = "без НДС = кол-во × цена"
+PRICE_FROM_NET = "цена = без НДС / кол-во"
+GROSS_FROM_NET = "с НДС = без НДС + НДС"
+PRICE_WITH_VAT = "цена указана с НДС"
+MONEY_KINDS = ("UPD", "INVOICE")  # a ТОРГ-12 or a М-15 is often printed without prices
+
+
 def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[LineMoney, list[str], list[str]]:
     """Fills and swaps a line's sums where it is unambiguous → (line, fixes, issues). `price_may_include_vat`: an act
     may print prices with VAT («в том числе НДС»); in УПД, СФ and ТОРГ-12 the price column is net by the form."""
@@ -214,10 +224,10 @@ def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[L
     if (price_may_include_vat and r and r > 0 and l.net is None and l.gross is not None and l.qty and l.price is not None
             and _close(l.qty * l.price, l.gross)):
         l.price = None
-        fixes.append("цена указана с НДС")
+        fixes.append(PRICE_WITH_VAT)
     if l.net is None and l.qty is not None and l.price is not None:
         l.net = _round2(l.qty * l.price)
-        fixes.append("без НДС = кол-во × цена")
+        fixes.append(NET_FROM_PRICE)
     if l.net is None and l.gross is not None and l.vat is not None:
         l.net = _round2(l.gross - l.vat)
         fixes.append("без НДС = с НДС − НДС")
@@ -233,13 +243,13 @@ def repair_line(line: LineMoney, price_may_include_vat: bool = False) -> tuple[L
         fixes.append("НДС = без НДС × ставка")
     if l.gross is None and l.net is not None and l.vat is not None:
         l.gross = _round2(l.net + l.vat)
-        fixes.append("с НДС = без НДС + НДС")
+        fixes.append(GROSS_FROM_NET)
     if l.price is None and l.net is not None and l.qty:
         l.price = _round2(l.net / l.qty)
-        fixes.append("цена = без НДС / кол-во")
+        fixes.append(PRICE_FROM_NET)
 
     if l.qty is not None and l.price is not None and l.net is not None and not _close(l.qty * l.price, l.net):
-        issues.append("кол-во × цена ≠ без НДС")
+        issues.append(QUANTITY_PRICE)
     if r is not None and r > 0 and l.net is not None and l.vat is not None and not _close(l.net * r / 100, l.vat):
         issues.append(f"НДС не равен ставке {_plain(r)}%")
     if l.net is not None and l.vat is not None and l.gross is not None and not _close(l.net + l.vat, l.gross):
@@ -284,6 +294,39 @@ class ParsedLine:
     short_name: str = ""
 
 
+def row_money(line: Any) -> RowMoney:
+    """The numbers of a row as they were read: one worked out from the
+    quantity by `repair_line` proves nothing about it."""
+    price = line.price
+    if PRICE_FROM_NET in line.fixes and PRICE_WITH_VAT not in line.fixes:
+        price = None
+    return RowMoney(line.qty, price, None if NET_FROM_PRICE in line.fixes else line.net,
+                    None if GROSS_FROM_NET in line.fixes else line.gross, line.vat_rate)
+
+
+def _has_money(rows: Sequence[RowMoney]) -> bool:
+    return any(row.price is not None and (row.net, row.gross) != (None, None) for row in rows)
+
+
+def row_checks(lines: Sequence[Any]) -> list[RowCheck]:
+    """What of each row of one document the storekeeper checks before accepting it, by the arithmetic of them all. A
+    document without a price in any row says nothing about one row more than about another (`money_unread`); a service
+    («Доставка» with a dash for its quantity) is not taken in."""
+    rows = [row_money(line) for line in lines]
+    checks = check_rows(rows, money_expected=_has_money(rows))
+    return [RowCheck() if getattr(line, "is_service", False) else check for line, check in zip(lines, checks)]
+
+
+def money_unread(kind: str, lines: Sequence[Any]) -> bool:
+    """A УПД or a СФ, whose form has prices and sums, came without them in every row."""
+    return kind in MONEY_KINDS and bool(lines) and not _has_money([row_money(line) for line in lines])
+
+
+def totals_differ(rows: float, total: float) -> bool:
+    """The rows' sum with VAT is not the document's: a row is missing or misread (½ % — the kopecks of many rows)."""
+    return abs(rows - total) > max(1, total * 0.005)
+
+
 @dataclass
 class ParsedDoc:
     kind: str  # UPD | INVOICE | TORG12_INVOICE | TORG12 | ACT | M15 | CORRECTION | OTHER
@@ -301,7 +344,9 @@ class ParsedDoc:
     file_amount: float | None
     lines: list[ParsedLine] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    rows_gross: float | None = None  # the rows with VAT added up; None — a row has no sum
     fixes: int = 0
+    remark: str = ""  # of the file, not of the reading: shown with the issues, the verdict does not depend on it
 
     @property
     def status(self) -> str:
@@ -419,10 +464,10 @@ def normalize(raw: dict | None, tag: str, file_name: str, *, keep_lines: bool = 
 
     grosses = [line.gross for line in doc.lines]
     if doc.lines and all(gross is not None for gross in grosses):
-        sum_gross = _round2(sum(grosses))
+        sum_gross = doc.rows_gross = _round2(sum(grosses))
         if doc.total_gross is None:
             doc.total_gross = sum_gross
-        elif abs(sum_gross - doc.total_gross) > max(1, doc.total_gross * 0.005):
+        elif totals_differ(sum_gross, doc.total_gross):
             doc.issues.append(f"сумма строк {_plain(sum_gross)} ≠ итог документа {_plain(doc.total_gross)}")
     if doc.file_amount is not None and doc.total_gross is not None and abs(doc.file_amount - doc.total_gross) > 1:
         doc.issues.append(f"сумма в имени файла {_plain(doc.file_amount)} ≠ итог {_plain(doc.total_gross)}")

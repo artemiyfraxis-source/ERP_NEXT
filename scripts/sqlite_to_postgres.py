@@ -12,7 +12,9 @@ SQLite copy first (`ERP_DATABASE_URL=sqlite:///<copy> alembic upgrade head`; dep
 With --yes every PostgreSQL table is emptied and refilled in ONE transaction — foreign keys are DEFERRABLE on
 PostgreSQL (migrations/env.py), so table order does not matter — and the row counts are compared before COMMIT:
 any difference rolls everything back. Sequences are moved past the copied ids afterwards.
-A server that already has issued ЭТК or ТД is refused: they are kept five years (owner 26.10.2026).
+A server that already has issued ЭТК or ТД is refused: they are kept five years (owner 26.10.2026). So is a server where
+people have worked: its journal and the rows behind the passports are deleted by nobody (migration 0273), this script
+included. Such a server needs a new empty database.
     python ../scripts/sqlite_to_postgres.py --check                                    # may this server be replaced at all?
 --check only reads and takes no lock: deploy/move-local-db.ps1 asks it while everything still runs.
 """
@@ -92,6 +94,33 @@ def refuse_to_drop_documents(conn) -> None:
                          f"выпусков ТД {issues}. Замена данных стёрла бы их — ничего не записано.")
 
 
+def guarded_tables(conn) -> set[str]:
+    """The tables whose TRUNCATE the base itself refuses, even when they are empty (migration 0273): read from its catalogue."""
+    return set(conn.execute(text(
+        "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+        "WHERE NOT t.tgisinternal AND t.tgtype & 32 <> 0 AND pg_table_is_visible(c.oid)")).scalars())  # 32 — on TRUNCATE
+
+
+def refuse_to_drop_evidence(conn) -> None:
+    """The journal and the evidence rows stay where they were written: a base that has them is not emptied."""
+    rows = {name: conn.execute(text(f'SELECT count(*) FROM "{name}"')).scalar_one() for name in sorted(guarded_tables(conn))}
+    if found := ", ".join(f"{name} {count}" for name, count in rows.items() if count):
+        raise SystemExit(f"На сервере уже есть журнал действий и записи под паспортами: {found}. Их база не отдаёт: "
+                         "перенос возможен только в новую пустую базу — ничего не записано.")
+
+
+def referred_by(tables, names: set[str]) -> set[str]:
+    """What `names` refer to, directly or through other tables: a TRUNCATE … CASCADE of any of these would reach `names`."""
+    found = set(names)
+    while more := {key.column.table.name for table in tables if table.name in found for key in table.foreign_keys} - found:
+        found |= more
+    return found - names
+
+
+def quoted(table) -> str:
+    return f'"{table.name}"'
+
+
 def revision(rows) -> str:
     return ",".join(sorted(r[0] for r in rows))
 
@@ -111,7 +140,8 @@ def check() -> int:
         return 2
     with engine.connect() as conn:
         refuse_to_drop_documents(conn)
-    print("На сервере нет выданных документов — его данные можно заменить.")
+        refuse_to_drop_evidence(conn)
+    print("На сервере нет ни выданных документов, ни журнала действий — его данные можно заменить.")
     return 0
 
 
@@ -162,11 +192,17 @@ def main() -> int:
         return 0
 
     with engine.begin() as conn:
-        # Held until the end: nothing is issued between the count and the TRUNCATE.
-        conn.execute(text("LOCK TABLE techcard_projects, techcard_revisions, td_issues IN ACCESS EXCLUSIVE MODE"))
+        # Held until the end: nothing is issued and nobody writes to the journal between the count and the COMMIT.
+        conn.execute(text(f"LOCK TABLE {', '.join(quoted(t) for t in tables)} IN ACCESS EXCLUSIVE MODE"))
         refuse_to_drop_documents(conn)
-        names = ", ".join(f'"{t.name}"' for t in tables)
-        conn.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+        refuse_to_drop_evidence(conn)
+        guarded = guarded_tables(conn)  # empty by now, and still no TRUNCATE may touch them
+        by_row = referred_by(tables, guarded)
+        conn.execute(text(f"TRUNCATE {', '.join(quoted(t) for t in tables if t.name not in guarded | by_row)} "
+                          "RESTART IDENTITY CASCADE"))
+        for table in reversed(tables):  # a row goes before the one it refers to
+            if table.name in by_row:
+                conn.execute(table.delete())
         for table in tables:
             if not counts[table.name]:
                 continue

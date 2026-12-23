@@ -1,6 +1,9 @@
 """The one band rule of a stand adapter (`adapter_band`), shared by the VNA bench and the КБ measurement plan."""
 
-from app.modules.production.adapter_band import adapter_band, band_text, file_corrects, pooled_file_text
+import pytest
+
+from app.modules.production.adapter_band import (adapter_band, band_points, band_text, correction_sweeps, correction_ways,
+                                                 file_corrects, pooled_file_text)
 from app.modules.production.instrument_norms import Norm, Segment, norm_by_id
 
 MHZ, GHZ = 1e6, 1e9
@@ -72,6 +75,30 @@ def test_a_file_corrects_as_the_bench_resamples_it():
     assert not file_corrects((11 * MHZ, 18 * GHZ), BAND)
     assert not file_corrects((1 * MHZ, 5 * GHZ), BAND)          # never above the file's last point
     assert not file_corrects(None, BAND)
+
+
+def test_a_file_corrects_the_whole_sweep_or_its_points_in_the_band():
+    """The grid of the shop has no point at 11 ГГц: 10 998,389 and 11 007,388 МГц. The file of a TNC adapter ends at the former."""
+    grid = tuple(1 * MHZ + i * (18 * GHZ - 1 * MHZ) / 2000 for i in range(2001))
+    band = (1 * MHZ, 11 * GHZ)
+    inside = band_points(grid, band)
+    assert inside == grid[:1223] and inside[-1] == pytest.approx(10998.389 * MHZ)
+    assert band_points((band[0] - 0.4, band[0] - 0.6, band[1] + 0.4, band[1] + 0.6), band) == (band[0] - 0.4, band[1] + 0.4)
+    assert correction_sweeps((1 * MHZ, 18 * GHZ), grid, band) == [grid, inside]      # the better one first
+    assert correction_sweeps((1 * MHZ, inside[-1]), grid, band) == [inside]
+    assert correction_sweeps((10 * MHZ, inside[-1]), grid, band) == [inside]         # the first point held down to 1 МГц
+    assert correction_sweeps((1 * MHZ, inside[-2]), grid, band) == []                # one point short: never continued
+    assert correction_sweeps((11 * MHZ, 18 * GHZ), grid, band) == []                 # begins inside the band
+    assert correction_sweeps((11 * MHZ, 18 * GHZ), grid, (100 * MHZ, 11 * GHZ)) == [band_points(grid, (100 * MHZ, 11 * GHZ))]
+    assert correction_sweeps((1 * MHZ, 18 * GHZ), grid, band, quantity=3) == [] == correction_sweeps(None, grid, band)
+    # One point of the grid in a customer's band is not a file: only the whole sweep is left. Two are.
+    one, two = (1570 * MHZ, 1580 * MHZ), (1570 * MHZ, 1590 * MHZ)
+    assert band_points(grid, one) == (pytest.approx(1575.9125 * MHZ),) and len(band_points(grid, two)) == 2
+    assert correction_sweeps((1 * MHZ, inside[-1]), grid, one) == [] and correction_ways(grid, one) == [grid]
+    assert correction_sweeps((1 * MHZ, 18 * GHZ), grid, one) == [grid]
+    assert correction_sweeps((1 * MHZ, inside[-1]), grid, two) == [band_points(grid, two)]
+    # A КБ in its own session is swept to the very ends of its band: that same file does not reach the upper one.
+    assert correction_sweeps((1 * MHZ, 11 * GHZ), band, band) == [band] and correction_sweeps((1 * MHZ, inside[-1]), band, band) == []
 
 
 def test_band_text_writes_one_unit_once():

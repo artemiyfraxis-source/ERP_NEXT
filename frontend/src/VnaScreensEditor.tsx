@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { failureText } from "./api";
 import { formatMoment, formatNumber, toNumber } from "./format";
 import { PageWindow } from "./PageWindow";
+import { useConfirm } from "./useConfirm";
 import {
   vnaScreensApi,
   type VnaBenchSession,
@@ -280,7 +281,8 @@ function ScreenWindow({ screen, canEdit, canShow, showHint, onClose, onSaved, sh
   const [busy, setBusy] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const readOnly = !canEdit;
-  const requestClose = () => { if ((!dirty || !canEdit || window.confirm("Закрыть без сохранения изменений?"))) onClose(); };
+  const [ask, askWindow] = useConfirm();
+  const requestClose = async () => { if (!dirty || !canEdit || await ask({ title: "Закрыть без сохранения изменений?", action: "Закрыть без сохранения", danger: true })) onClose(); };
   const patch = (change: Partial<Draft>) => { setDraft((current) => ({ ...current, ...change })); setNotice(""); };
   const patchTrace = (index: number, change: Partial<DraftTrace> | ((trace: DraftTrace) => DraftTrace)) =>
     setDraft((current) => ({ ...current, traces: current.traces.map((trace, i) => i !== index ? trace
@@ -306,13 +308,13 @@ function ScreenWindow({ screen, canEdit, canShow, showHint, onClose, onSaved, sh
     if (refusal) setError(refusal); else setNotice(`«${screen.name}» отправлен на ВАЦ — S2VNA покажет его через несколько секунд`);
   });
 
-  return <PageWindow label={screen ? `Экран ВАЦ ${screen.name}` : "Новый экран ВАЦ"} size="table" close={requestClose}>
+  return <PageWindow label={screen ? `Экран ВАЦ ${screen.name}` : "Новый экран ВАЦ"} size="table" close={() => void requestClose()}>{askWindow}
     <form className="panel vna-screen-window" onSubmit={(event) => { event.preventDefault(); if (canEdit) save(); }}>
       <div className="vna-screen-head">
         <h2>{screen ? `Экран «${screen.name}»` : "Новый экран"}</h2>
         {screen && <span className="muted-text num">версия {screen.version}{screen.updated_by ? `, ${screen.updated_by}` : ""}
           {screen.updated_at ? `, ${formatMoment(screen.updated_at)}` : ""}</span>}
-        <button type="button" className="secondary small" onClick={requestClose}>Закрыть</button>
+        <button type="button" className="secondary small" onClick={() => void requestClose()}>Закрыть</button>
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {notice && <div className="success-banner" role="status">{notice}</div>}
