@@ -261,11 +261,11 @@ _SIZES = rf"{_SIZE}(?:(?:(?:\s*{_UNIT})?\s*\+\s*{_SIZE}){{1,7}}|\s*[–—-]\s*{
 _NUMBER_OF = r"(?<![\d.,мm])"  # a number of its own, not the «2» of «0,5 мм2 провод»
 _SEVERAL_WORDS = "|".join((
     # by the beginning: сдвоенный, двойной, спаренный, параллельно, совместный, групповой, twin, multi-wire
-    r"(?:сдв|дво[йе]н|дв[уе]х|двуж|спар[ек]|парн|паралл|дубл|дупл|вдво|втро|вчетв|нескольк|совместн|групп|комбин|суммарн|сращ|скру[чт]|пуч[ко]|связк|сплайс|мульти"
+    r"(?:сдв|дво[йе]н|дв[уе]х|двуж|дважд|удво|спар[ек]|парн|паралл|дубл|дупл|вдво|втро|вчетв|нескольк|совместн|групп|комбин|суммарн|сращ|скру[чт]|пуч[ко]|связк|сплайс|мульти"
     r"|\bстро[ей]н|\bтро[йе]н|\bтр[её]х|\bчетыр|splic|doubl|dupl|parallel|combin|bundl|\btwin|\bdual|\btripl|\bsever|\bmulti|\bjoin|\bgroup|\bcoupl)\w*",
     # whole: два, пара, оба, вместе, both, pcs
     r"\b(?:сд|дв(?:а|е|у|ум|умя|ое|оих|оим|оими)?|пар(?:а|ы|у|е|ой|ою|ам|ами|ах)|об(?:а|е|оих|еих|оим|еим|оими|еими)|тр(?:и|ём|ем|емя|ое|оих)|пят(?:ь|и|ью)|шест(?:ь|и|ью)"
-    r"|вместе|сумма|dbl|two|both|pairs?|three|four|together|total|pcs|conductors)\b",
+    r"|вместе|сумма|dbl|two|twice|both|pairs?|three|four|together|total|pcs|conductors)\b",
     # two words: «более одного», «больше 1 провода» (not «не более 1,10»), «каждый провод» (not «каждого сечения»), «общее сечение»
     r"\b(?:более|больше|свыше)\s+(?:чем\s+)?(?:один|одн\w*|1\s+(?:провод|жил)\w*)|\bmore\s+than\s+(?:one|1\s+wire)\b|>\s*1\s*(?:провод|жил|wire)\w*",
     r"\b(?:кажд\w*|each)\b(?!\s+(?:сечен|размер|size|section))|\bобщ\w*\s+(?:сечен|площад)\w*|\b(?:соединени\w*|втор\w*|много)\s+(?:провод|жил)\w*",
@@ -273,8 +273,10 @@ _SEVERAL_WORDS = "|".join((
     rf"{_NUMBER_OF}(?:[2-9]\s*-?\s*(?:[хx]\s*-?\s*)?(?:провод\w*|кабел\w*|wire\w*|conductor\w*|пр(?:ов)?\b)|[1-9]\d\s*(?:провод|кабел)(?:а|я|ов|ей|ами|ями|ам|ям|ах|ях)\b)",
     rf"{_NUMBER_OF}[2-6]\s*-?\s*(?:[хx]\s*-?\s*)?(?:жил\w*|шт\w*|пар\w*|pairs?\b|core\w*|pcs?\b|piece\w*|в\s+(?:один|одн|контакт|терминал|наконечник|гильз|клемм)\w*)",
     rf"(?<![\d.,])[2-9]\s*в\s*1\b(?![.,]?\d)|\bпо\s*[2-9]\b(?![.,]\d|\s*(?:{_UNIT}|мм|[НN]\b|%|[–—-]\s*\d))",  # not «по 2,5 мм²», «по 5 Н»
-    # the American way: «(2) 22 AWG», «2-22 AWG» (a range of sizes is not so wide)
-    r"\(\s*[2-6]\s*\)\s*#?\s*\d{1,2}\s*AWG|(?<![\d.,])[2-6]\s*[–—-]\s*#?\s*(?:1[4-9]|2\d|3\d)\s*AWG",
+    # the number after its noun: «проводов 2», «кол-во проводов: 2», «n=2»; not «провод 2», a wire by its number
+    rf"\b(?:провод(?:а|ов|ами|ам)|жил|wires)\s*[=–—-]?\s*[2-6]\b(?![.,]\d|\s*(?:{_UNIT}|мм|[НN]\b))|(?:\b(?:кол-?во|количество|qty)\W*(?:(?:провод|жил|wire)\w*)?\W*|\bn\s*=\s*)[2-6]\b(?![.,]\d)",
+    # the American way: «(2) 22 AWG», «2#22 AWG», «2 AWG 22», «2-22 AWG» (a range of sizes is not so wide); «2 22 AWG» may be a force of 2 Н and the next size
+    r"\(\s*[2-6]\s*\)\s*#?\s*\d{1,2}\s*AWG|(?<![\d.,])[2-6](?:\s*[–—-]\s*#?\s*(?:1[4-9]|2\d|3\d)|\s*#\s*\d{2})\s*AWG|(?<![\d.,])[2-6]\s*AWG\s*#?\d{2}\b",
 ))
 _TIMES_SIGN = (rf"(?:{_NUMBER_OF}[2-6]\s*(?:[×✕✖@]|\*(?=\s*\d)|[хx](?:(?![^\W\d_])|(?=AWG)))"  # «2 x», «2xAWG 22»; not «2 хомута», not «5*», a force with a footnote
                r"|(?:[×✕✖*]|(?:(?<![^\W\d_])|(?<=AWG)|(?<=²))[хx])\s*[2-6](?![.,]?\d))")  # «x2», «22AWGx2»; not «x 2,5», not «max 2»
@@ -292,9 +294,9 @@ _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u2060\ufeff"))  # 
 _NOTE_SIGN = r"(?:[*†‡#¹²³⁰⁴-⁹]|[(\[]?(?:\d{1,2}|[a-zа-я])[)\]](?!\s*#?\d{1,2}\s*AWG))"
 _FOOTNOTE = re.compile(rf"(?:^|[\n;])\s*{_NOTE_SIGN}[^\n;]*(?<![:\s])\s*(?=$|[\n;])|(?<=[^\s;])[^\S\n]*[*†‡#](?![^\S\n]*\d)|(?<=[\d)])\s*[¹²³⁰⁴-⁹]|(?<=\d[^\S\n])\d{{1,2}}\)"
                        r"|\bприм(?:еч\w*)?\b|\bсноск|\bnote\b", re.IGNORECASE)
-_NOTE_FIRST = re.compile(rf"(?!\*\s*\d){_NOTE_SIGN}|\b(?:прим|сноск|note\b)", re.IGNORECASE)
+_NOTE_LINE = re.compile(rf"{_NOTE_SIGN}(?!\s*\d)|прим|сноск|note\b", re.IGNORECASE)
 _HOW_MANY = (("паралл", 0), ("общ", 0), ("parallel", 0),  # of what the word begins with; «сплайс», «вместе» do not say
-             ("сд", 2), ("дв", 2), ("спар", 2), ("пар", 2), ("об", 2), ("дубл", 2), ("дупл", 2), ("вдв", 2), ("do", 2), ("du", 2), ("db", 2), ("tw", 2), ("pa", 2), ("bo", 2),
+             ("сд", 2), ("дв", 2), ("спар", 2), ("пар", 2), ("об", 2), ("дубл", 2), ("дупл", 2), ("вдв", 2), ("удв", 2), ("do", 2), ("du", 2), ("db", 2), ("tw", 2), ("pa", 2), ("bo", 2),
              ("стр", 3), ("тр", 3), ("втр", 3), ("th", 3), ("tr", 3), ("че", 4), ("вче", 4), ("fo", 4), ("пя", 5), ("ше", 6))
 _BESIDE_SEVERAL = re.compile(r"\b(?:провод(?:а|ы|ов|ами|ам|ах)?|жил(?:а|ы|ами|ам|ах)?|wires?|обжим(?:а|е)?|сечени\w*|кажд\w*|пров|пр|шт|по|на|под|для)\b"
                              r"|[\s().,:–—-]+", re.IGNORECASE)
@@ -325,6 +327,7 @@ _DIGITS = re.compile(r"\d+")
 _FORCE_NOTE = re.compile(rf"\(\s*({_SIZE}(?:\s*[–—-]\s*{_SIZE})?)\s*Н?\s*\)\s*$", re.IGNORECASE)
 
 
+@lru_cache(maxsize=16_384)
 def _says_several(text: str) -> bool:
     """The text speaks of several wires in one contact: by a word or a times sign, in either alphabet («cдвоенный» with a Latin c),
     or by sizes side by side — «22+20 AWG», «0,5+0,5», «22/22»; «1,10 +0,05» is a height and its tolerance."""
@@ -350,7 +353,7 @@ def _is_pair(one: str, its_unit: str | None, sign: str, other: str, unit: str | 
 
 def _torn(above: str, part: str) -> bool:
     """A line break or a «;» stands inside a label or a number of wires here: `part` goes on with what is above it."""
-    if _NOTE_FIRST.match(part):  # a footnote is a line of its own
+    if _NOTE_LINE.match(above):  # «* для 2 x» and «22 AWG: 1,1»: a footnote is a line of its own
         return False
     if (count := _COUNT_ALONE.search(above)) and _ITS_NOUN.match(part):
         return not ((entry := _ENTRY.match(above)) and entry[4].strip() == count[0])  # «22 AWG: 2» is a height
@@ -359,7 +362,10 @@ def _torn(above: str, part: str) -> bool:
         return bool(_SIZE_LAST.search(size)) and not ((entry := _ENTRY.match(size)) and _WHOLE_VALUE.match(entry[4]))
     if _OF_THE_ENTRY_ABOVE.match(part) and not _ENTRY.match(part):
         return _says_several(part)
-    return any(ends.search(above) and begins.match(part) for ends, begins in _TEARS)
+    if any(ends.search(above) and begins.match(part) for ends, begins in _TEARS):
+        return True
+    words = _DIGITS.split(above)[-1]  # «более» and, under it, «одного провода»: neither line says it alone
+    return words[-1:].isalpha() and not _says_several(above) and not _says_several(part) and _says_several(f"{words} {part}")
 
 
 def _cell_parts(value: object) -> list[str]:
@@ -401,8 +407,6 @@ def _cell_sides(value: object) -> tuple[tuple[tuple[str, ...], ...], tuple[tuple
     groups = tuple(map(tuple, _cell_groups(value)))
     texts = ["; ".join(group) for group in groups]
     said = list(map(_says_several, texts))
-    for number, (above, below) in enumerate(zip(texts, texts[1:])):  # a line break may tear two words: «более» and, under it, «одного провода»
-        said[number] = said[number] or (not said[number + 1] and _says_several(f"{_DIGITS.split(above)[-1]} {below}"))
     notes = sum(1 for _text in takewhile(lambda text: _words_alone(text) and not text.endswith(":"), reversed(texts)))
     whole = any(said) and (any(said[len(said) - notes:]) or _FOOTNOTE.search(str(value or "").replace("\\n", "\n")))
     first = 0 if whole else said.index(True) if any(said) else len(said)

@@ -56,10 +56,12 @@ def test_a_line_break_inside_a_pair_or_a_count_is_mended_and_a_footnote_stays_a_
     for written, shown in (
         ("22 /\n20 AWG: 1,1", "22 / 20 AWG: 1,1"), ("22\n& 20 AWG: 1,1", "22 & 20 AWG: 1,1"), ("22 AWG и\n22 AWG: 1,1", "22 AWG и 22 AWG: 1,1"), ("AWG 22\n+ AWG 20: 1,1", "AWG 22 + AWG 20: 1,1"),
         ("2\nкабеля 22 AWG: 1,1", "2 кабеля 22 AWG: 1,1"), ("2\nв 1: 22 AWG: 1,1", "2 в 1: 22 AWG: 1,1"), ("2 в\n1: 22 AWG: 1,1", "2 в 1: 22 AWG: 1,1"), (">1\nпровода 22 AWG: 1,1", ">1 провода 22 AWG: 1,1"),
-        ("24 AWG: 0,9 22\n+ 20 AWG: 1,1", "24 AWG: 0,9; 22+20 AWG: 1,1"), ("22 AWG: 1,1\nx\n2", "22 AWG: 1,1 x 2"),
+        ("24 AWG: 0,9 22\n+ 20 AWG: 1,1", "24 AWG: 0,9; 22+20 AWG: 1,1"), ("24 AWG: 0,9 22 AWG\nи 20 AWG: 1,1", "24 AWG: 0,9; 22 AWG и 20 AWG: 1,1"), ("22 AWG: 1,1\nx\n2", "22 AWG: 1,1 x 2"),
+        ("Более\nодного провода:\n22 AWG: 1,1", "Более одного провода:; 22 AWG: 1,1"), ("24 AWG: 0,9 более\nодного провода", "24 AWG: 0,9 более одного провода"),
         # Two whole entries, a footnote, a line of words: each on its own.
         ("22 AWG: 1,1 и\n20 AWG: 1,2", "22 AWG: 1,1 и; 20 AWG: 1,2"), ("22 AWG: 1,1\nи 20 AWG: 1,2", "22 AWG: 1,1; и 20 AWG: 1,2"), ("22 AWG: 1,1*\n(1) для двух проводов", "22 AWG: 1,1*; (1) для двух проводов"),
         ("30 AWG: 5*\n28 AWG: 9\n* справочно", "30 AWG: 5*; 28 AWG: 9; * справочно"), ("22 AWG: 1,1 2 x\nпровод ПВХ", "22 AWG: 1,1 2 x; провод ПВХ"),
+        ("22 AWG: 1,1*\n* для 2 x\n20 AWG: 1,2", "22 AWG: 1,1*; * для 2 x; 20 AWG: 1,2"), ("22 AWG: 8\nпровода ПВХ\n20 AWG: 9", "22 AWG: 8; провода ПВХ; 20 AWG: 9"), ("22 AWG: не более\n1,1", "22 AWG: не более; 1,1"),
     ):
         assert norm(written) == norm(shown) == shown
     # A sign of a footnote on a force of one digit is no times sign: both are read, as on main.
