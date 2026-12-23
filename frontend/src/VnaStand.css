@@ -180,7 +180,7 @@
 .vb-lines { display: grid; gap: 2px; padding: 6px var(--pad); border-top: 1px solid var(--warn-border); background: var(--warn-soft); font-size: var(--fs-row); }
 .vna-bench.vb .vb-lines p { margin: 0; }
 .vna-bench.vb .vb-stand > .error-banner { margin: 0; padding: calc(var(--pad) * .5) var(--pad); border-radius: 0; font-size: var(--fs-body); }
-.vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); }
+.vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); } .vb-locked.tone-warn { color: var(--tone-warn); }
 
 /* рисунок: латунь — SMA, сталь — 3,5 мм и N; серия неизвестна — без металла */
 .vb .drawing .axis { stroke: var(--chip-box); stroke-dasharray: 12 3 2 3; }

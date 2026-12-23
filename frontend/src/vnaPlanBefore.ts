@@ -51,8 +51,9 @@ function pairLinksAhead(target: VnaBenchTarget, plan: VnaPlanBefore): VnaBenchTa
   return next.left === target.left && next.right === target.right ? null : { ...next, left: next.left ?? null, right: next.right ?? null };
 }
 /** План СИ — в два вопроса, как и в сеансе: сервер подбирает переходы по разъёмам, потом считает замер через них. */
-export async function planAhead(ask: Ask, target: VnaBenchTarget, fields: VnaBenchSessionInput): Promise<PlanBefore> {
+export async function planAhead(ask: Ask, target: VnaBenchTarget, fields: VnaBenchSessionInput, still: () => boolean = () => true): Promise<PlanBefore> {
   const answer = await ask(fields, target), offer = answer.fixture_suggestion, found = readAhead(answer);
+  if (!still()) return { ...found, target, suggested: null };   // ответ уже не нужен — второй вопрос тоже
   const closing = pairLinksAhead(target, found.plan);
   if (closing) return { ...readAhead(await ask(fields, closing)), target: closing, suggested: null };
   if (target.kind !== "instrument" || target.pair_with || !offer) return { ...found, target, suggested: null };
@@ -83,7 +84,7 @@ export function otherSets(choice: StandPortChoice | null): Ports[] {
 async function findPorts(ask: Ask, target: VnaBenchTarget, fields: VnaBenchSessionInput, choice: StandPortChoice | null, still: () => boolean): Promise<Ports | null> {
   for (const without of otherSets(choice)) {
     const { without_port_adapter: _now, ...rest } = fields;
-    const found = await planAhead(ask, unpicked(target), without.length ? { ...rest, without_port_adapter: without } : rest);
+    const found = await planAhead(ask, unpicked(target), without.length ? { ...rest, without_port_adapter: without } : rest, still);
     if (!still()) return null;
     if (!found.plan.refusal) return without;
   }
@@ -97,10 +98,10 @@ export function portsWords(choice: StandPortChoice, without: Ports, step = false
   return words && `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 /** Другой переход на порту до сеанса: стенда ещё нет, выбор живёт в самой цели — сервер ставит его выше своего подбора. */
-export function withChosen(target: VnaBenchTarget, plan: VnaPlanBefore, port: 1 | 2, links: VnaStandLinkInput[]): VnaBenchTarget {
-  const ids = links.map((link) => link.instrument_id), planned = (end: "A" | "B") => (plan.adapters ?? []).filter((one) => one.end === end).map((one) => one.instrument_id);
+export function withChosen(target: VnaBenchTarget, port: 1 | 2, links: VnaStandLinkInput[]): VnaBenchTarget {
+  const ids = links.map((link) => link.instrument_id);
   if (target.kind === "assembly") return { ...target, [port === 1 ? "port1" : "port2"]: ids[0] ?? null };
-  if (target.kind === "adhoc") return { ...target, chain1: port === 1 ? ids : target.chain1 ?? planned("A"), chain2: port === 2 ? ids : target.chain2 ?? planned("B"), chain_confirmed: undefined };
+  if (target.kind === "adhoc") return { ...target, [port === 1 ? "chain1" : "chain2"]: ids, chain_confirmed: undefined };   // другой порт подбирает сервер
   const own = links.length ? links.map((link) => withSide({ instrument_id: link.instrument_id }, link.reversed)) : null;
   return { ...target, left: port === 1 ? own : target.left ?? null, right: port === 2 ? own : target.right ?? null };
 }
@@ -112,12 +113,16 @@ export function refusedChoice(was: VnaPlanBefore, next: VnaPlanBefore, chosen: r
   return step ? "" : refusalText(now);
 }
 
+/** Пока сервер отвечал, изменился стенд или изделие: принять ответ нельзя, а молча закрыть окно — тоже. */
+const AGAIN = "Пока сервер отвечал, состояние стенда изменилось — повторите выбор";
 interface Asked { found: PlanBefore | null; error: string; at: VnaBenchState | null;
   /** Другой набор «на кабеле / снят», с которым изделие меряется. */
   ports: Ports | null;
-  /** Сеанс не открылся, а план говорит, что открыть можно: переспросим ещё раз, прежде чем убрать отказ. */
-  doubt: boolean }
-const NOTHING: Asked = { found: null, error: "", at: null, ports: null, doubt: false };
+  /** Сеанс не открылся, а план говорит, что открыть можно: переспросим ещё раз, прежде чем убрать отказ. С какого момента (0 — нет): после отказа состояние
+   *  читается сразу же, и слова мелькнули бы. */
+  doubt: number }
+const READ_MS = 5000;
+const NOTHING: Asked = { found: null, error: "", at: null, ports: null, doubt: 0 };
 /** `target` null — показывать нечего (сеанс открыт, изделие не выбрано). План спрашивается, когда выбрали изделие или сменили «на кабеле / снят»;
  *  ещё раз — когда изменилось состояние стенда или сеанс не открылся. Запись трассы с карточки прибора в состоянии не видна: пока отказ
  *  стоит, а стенд с виду свободен, он перепроверяется вместе с чтением состояния; на скрытой странице — нет. `freed` — отказ снят.
@@ -125,7 +130,7 @@ const NOTHING: Asked = { found: null, error: "", at: null, ports: null, doubt: f
 export function usePlanBefore(target: VnaBenchTarget | null, chosen: boolean, fields: VnaBenchSessionInput, choice: StandPortChoice | null, state: VnaBenchState, openError: string, freed: () => void) {
   const [seen, setSeen] = useState<Asked>(NOTHING), [known, setKnown] = useState(true), [attempt, setAttempt] = useState(0), [hidden, setHidden] = useState(() => document.hidden);
   const about = target && known ? chosen ? target : bareTarget(target) : null, bench = benchKey(state), keyOf = (one: VnaBenchTarget) => JSON.stringify([one, fields, attempt]);
-  const now = { key: about ? keyOf(about) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError) && !hidden && looksFree(state) && state !== seen.at ? state : null };
+  const now = { key: about ? keyOf(about) : "", bench, openError, tick: (seen.found?.closed || seen.doubt && openError && Date.now() - seen.doubt >= READ_MS) && !hidden && looksFree(state) && state !== seen.at ? state : null };
   const was = useRef<typeof now>({ ...now, key: "" }), request = useRef(0), waiting = useRef(false), advising = useRef(false);
   useEffect(() => () => { request.current += 1; }, []);
   useEffect(() => { const look = () => setHidden(document.hidden); document.addEventListener("visibilitychange", look); return () => document.removeEventListener("visibilitychange", look); }, []);
@@ -139,25 +144,25 @@ export function usePlanBefore(target: VnaBenchTarget | null, chosen: boolean, fi
     advising.current = false;
     if (ports) setSeen((now) => ({ ...now, ports }));
   }
-  /** План с выбором человека. `take` — выбор принят: цель окна меняется вместе с планом; "" — принят или уже не о том, иначе — почему нет, а на
-   *  схеме всё как было. */
-  async function choose(next: VnaBenchTarget, ids: readonly string[], take: () => void): Promise<string> {
+  /** План с выбором человека. `take` — выбор принят: цель окна меняется вместе с планом; ответ — почему не принят ("" — принят), и тогда на
+   *  схеме всё как было. `open` — окно выбора ещё открыто: закрыли его раньше ответа — человек передумал. */
+  async function choose(next: VnaBenchTarget, ids: readonly string[], open: () => boolean, take: (found: PlanBefore) => void): Promise<string> {
     const old = seen.found, mine = ++request.current, still = () => mine === request.current;
-    if (!old) return "";
+    if (!old) return AGAIN;
     waiting.current = true;
     let refused = "";
     try {
-      const found = await planAhead(vnaBenchApi.planBefore, next, fields);
-      if (!still()) return "";
-      refused = refusedChoice(old.plan, found.plan, ids);
+      const found = await planAhead(vnaBenchApi.planBefore, next, fields, () => still() && open());
+      if (!still()) return AGAIN;
+      refused = open() ? refusedChoice(old.plan, found.plan, ids) : AGAIN;
       if (!refused) {
         was.current = { ...was.current, key: keyOf(next) };   // этот вопрос уже задан
-        setSeen({ found, error: "", at: state, ports: null, doubt: false }); take();
+        setSeen({ found, error: "", at: state, ports: null, doubt: 0 }); take(found);
         void advise(found, still);
         return "";
       }
     } catch (reason) {
-      if (!still()) return "";
+      if (!still()) return AGAIN;
       refused = planLost(failureText(reason, "Не удалось составить план замера"));
     } finally { if (still()) waiting.current = false; }
     if (advising.current) void advise(old, still);   // этот вопрос прервал прежний
@@ -173,9 +178,9 @@ export function usePlanBefore(target: VnaBenchTarget | null, chosen: boolean, fi
     waiting.current = true;
     if (!old) setSeen(NOTHING);
     // Тот же вопрос ещё раз: прежний план остаётся на экране, пока нет нового ответа.
-    (old ? vnaBenchApi.planBefore(fields, old.target).then((answer): PlanBefore => ({ ...old, ...readAhead(answer) })) : planAhead(vnaBenchApi.planBefore, about, fields)).then((found) => {
+    (old ? vnaBenchApi.planBefore(fields, old.target).then((answer): PlanBefore => ({ ...old, ...readAhead(answer) })) : planAhead(vnaBenchApi.planBefore, about, fields, still)).then((found) => {
       if (!still()) return;
-      setSeen((shown) => ({ found, error: "", at: state, ports: old ? shown.ports : null, doubt: !found.closed && changed && Boolean(now.openError) }));
+      setSeen((shown) => ({ found, error: "", at: state, ports: old ? shown.ports : null, doubt: !found.closed && changed && now.openError ? Date.now() : 0 }));
       if (!found.closed && (old?.closed || !fresh && !changed && seen.doubt)) freed();
       if (!old || advising.current) void advise(found, still);
     }, (reason) => {

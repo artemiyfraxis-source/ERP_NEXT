@@ -22,6 +22,7 @@ import { qualityApi, type PassportQueue } from "./qualityApi";
 import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { VnaPlanAhead } from "./VnaPlanAhead";
+import { afterWrite, dropped, pendingPicks, pickPort, withLists, withPicks, type Picks, type Port } from "./vnaPicks";
 import { bareTarget, benchKey, needAhead, portsWords, unpicked, usePlanBefore, withChosen } from "./vnaPlanBefore";
 import { TYPED_TEXT, Typed, useByHand, useTyped } from "./vnaTyped";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, linksKey, linksNamed, saidLinks, sideMark, openCheck, sameObject, withLinks, type BenchChosen, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
@@ -1070,13 +1071,18 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   function restoreLinks() {
     const lost = session?.failure?.target;
     if (!lost || !target) return;
-    ownLinks.current.delete(benchTargetKey(lost)); setChainNotice("");
+    ownLinks.current.delete(benchTargetKey(lost)); setChainNotice(""); setPicks(null);
     void show(withLinks(target, lost));
   }
-  // План до сеанса. Подобранное сервером — только показ; выбранное человеком становится целью окна и едет в сеанс: `picked` — та самая цель,
-  // любое другое изделие, скан или ответ стенда — уже не она.
-  const [picked, setPicked] = useState<VnaBenchTarget | null>(null);
-  const early = usePlanBefore(!session && target && !(target.kind === "instrument" && target.kit) ? target : null, Boolean(target) && target === picked, { ...sessionInput(target), ...withoutAdapter(adapterChoice) }, adapterChoice, state, openError, forgetOpenError);
+  // План до сеанса. Подобранное сервером — только показ; выбранное человеком (`picks`) едет в сеанс предложением для стенда: пока стоит не
+  // оно, окно просит переставить, а не подтвердить (`vnaPicks`).
+  const [picks, showPicks] = useState<Picks | null>(null), picksNow = useRef(picks), [pickNote, setPickNote] = useState("");
+  const setPicks = (next: Picks | null) => { picksNow.current = next; showPicks(next); };
+  const picksOf = (one: VnaBenchTarget | null) => one && picksNow.current?.key === benchTargetKey(one) ? picksNow.current : null;
+  const dropPicks = (why: string) => { const said = dropped(pendingPicks(picksNow.current, latest.current ?? state), why); setPicks(null); if (said) setPickNote(said); };
+  /** Цель следует стенду, но не теряет выбранного до сеанса. Одиночному СИ его возвращает `loadPlan`, вместе с подбором для другого порта. */
+  const follow = (one: VnaBenchTarget, now: VnaBenchState) => { const own = picksOf(one), next = followStand(one, now); return own && (one.kind !== "instrument" || one.pair_with) ? withPicks(next, own, now) : next; };
+  const early = usePlanBefore(!session && target && !(target.kind === "instrument" && target.kit) ? target : null, Boolean(picksOf(target)), { ...sessionInput(target), ...withoutAdapter(adapterChoice) }, adapterChoice, state, openError, forgetOpenError);
   const benchNow = benchKey(state), benchWas = useRef(benchNow);
   useEffect(() => { if (benchWas.current !== benchNow) { benchWas.current = benchNow; if (!session) forgetOpenError(); } }, [benchNow]);
   // Только последний запрос плана: ответ на устаревший (сменили оснастку, объект, сеанс) отбрасывается.
@@ -1086,8 +1092,6 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const sessionId = session?.id ?? null;
   const stepsDone = session ? calibrationDone(session) : false;
   const ready = stepsDone && calibrationValid;
-  /** Паре переходы выбрали до сеанса: они остаются её планом, пока на стенде не стоит другое, — после калибровки окно предложит поставить именно их. */
-  const pairHeld = Boolean(target?.kind === "instrument" && target.pair_with && target === picked && linksNamed(target)) && (!ready || !(state.stand?.links ?? []).some((entry) => entry.links.length));
 
   /** Потерянное изделие на экране, а переходы ещё не его (страницу открыли, пока шла развёртка): такой экран сказал бы серверу, что изделие
    *  с кабелей сняли. Запрос ждёт, пока переходы потерянного шага встанут на схему, — если другие не поставил на схеме человек. */
@@ -1113,7 +1117,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const stand = standSign(newest), failure = live?.state === "recovery_required" ? live.failure?.target : null;
     // Стороны одиночного СИ назвал прежний стенд — новому они не указ: спрашиваем план без них, сервер возьмёт те, что стоят сейчас.
     const single = asked.kind === "instrument" && !asked.pair_with && !(failure && sameObject(numbered(asked), failure));
-    const next = single && linksNamed(asked) && planStand.current !== null && planStand.current !== stand ? followStand(asked, newest) : asked;
+    const next = single && linksNamed(asked) && planStand.current !== null && planStand.current !== stand ? follow(asked, newest) : asked;
     if (next !== asked) { setSuggested(null); setTarget(next); }
     planStand.current = stand;
     setPlan(null); setError("");
@@ -1123,7 +1127,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
       const result = settledPlan(await vnaBenchApi.plan(sid, next));
       if (gone.current || request !== planRequest.current) return null;
       // Пока план считался, стенд сменился: его ответ — о прежних сторонах. Не берём, читаем заново.
-      if (single && latest.current && standSign(latest.current) !== stand) { const again = followStand(next, latest.current); setSuggested(null); setTarget(again); return await loadPlan(again); }
+      if (single && latest.current && standSign(latest.current) !== stand) { const again = follow(next, latest.current); setSuggested(null); setTarget(again); return await loadPlan(again); }
       // Сторона в запросе — не та, что на стенде: чертёж ещё прежний. Берём стенд и сторону из ответа и спрашиваем заново.
       if (result.refusal?.code === STAND_SIDE) {
         const answered = withAnswered(next, result), fresh = linksKey(answered) !== linksKey(next) ? await reload() : null;
@@ -1136,10 +1140,11 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
           ids: current?.instrumentId === next.instrument_id ? current.ids : new Set() }));
         // Оператор цепочку не выбирал (поля нет вовсе) и замера этого СИ в сеансе нет: план сам подставляет переходы
         // по разъёмам (владелец 04.12.2026) — оператор видит их в цепочке и может заменить.
+        const own = Object.keys(pendingPicks(picksOf(next), newest)).length ? picksOf(next) : null;   // выбранное до сеанса — выше подбора
         if (next.left === undefined && next.right === undefined && !next.pair_with
-          && (newest.stand?.stored || !benchItem(live, next))
-          && (suggestion.left.length || suggestion.right.length)) {
-          const picked = { ...next, left: saidLinks(suggestion.left), right: saidLinks(suggestion.right) };
+          && (own || newest.stand?.stored || !benchItem(live, next))
+          && (own || suggestion.left.length || suggestion.right.length)) {
+          const offered = { ...next, left: saidLinks(suggestion.left), right: saidLinks(suggestion.right) }, picked = own ? withPicks(offered, own, newest, suggestion.choices) : offered;
           setSuggested({ instrumentId: next.instrument_id, choices: suggestion.choices,
             ids: new Set([...suggestion.left, ...suggestion.right].map((fixture) => fixture.instrument_id)) });
           setTarget(picked);
@@ -1164,12 +1169,12 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     }
   }
 
-  /** Выбор до сеанса: стенда ещё нет, меняется цель. Прежний стенд ей не указ — иначе новый сеанс вернул бы подобранное (`planStand`). */
-  const takeEarly = (next: VnaBenchTarget) => { byHand({ choice: true }); planStand.current = null; setPicked(next); setTarget(next); };
-  async function chooseEarly(port: 1 | 2, links: VnaStandLinkInput[]): Promise<StandRefusal | null> {
+  const takeEarly = (next: VnaBenchTarget, own: Picks | null) => { byHand({ choice: true }); setPicks(own); setTarget(next); };
+  async function chooseEarly(port: Port, links: VnaStandLinkInput[], open: () => boolean): Promise<StandRefusal | null> {
     if (session || !canEdit || !early.found) return null;
-    const { plan: now, target: shown } = early.found, next = withChosen(shown, now, port, links), stood = new Set((now.adapters ?? []).map((one) => one.instrument_id));
-    const refused = await early.choose(next, links.map((link) => link.instrument_id).filter((id) => !stood.has(id)), () => takeEarly(next));
+    const { plan: now, target: shown } = early.found, next = withChosen(shown, port, links), stood = new Set((now.adapters ?? []).map((one) => one.instrument_id));
+    const refused = await early.choose(next, links.map((link) => link.instrument_id).filter((id) => !stood.has(id)), open,
+      (found) => { setPickNote(""); takeEarly(next, pickPort(picksNow.current, next, found.plan, port, links, stood)); });
     return refused ? { text: refused, problems: [], stale: false } : null;
   }
   /** Пара до сеанса. Переход на порт сервер назовёт сам; выбранный на порт 1 руками остаётся: порт 2 занимает пара. */
@@ -1178,12 +1183,15 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const next = { ...bareTarget(target) } as Extract<VnaBenchTarget, { kind: "instrument" }>;
     delete next.pair_with; delete next.pair_number;
     if (id) next.pair_with = id;
-    if (id && target === picked && !target.pair_with && fixtureChain(target.left).length && aheadChain?.pair?.side === 2) { next.left = target.left; next.right = null; }
-    takeEarly(next);
+    const own = picksOf(target)?.ports, kept = id && !target.pair_with && aheadChain?.pair?.side === 2 ? own?.[1] : undefined;
+    if (kept) { next.left = target.left; next.right = null; }
+    setPickNote(dropped(kept ? { 2: own?.[2] } : own, id ? "взята другая пара" : "пара убрана"));
+    takeEarly(next, kept ? { key: benchTargetKey(next), ports: { 1: kept }, rest: { left: null, right: null } } : null);
   }
   /** «На кабеле / снят»: конец порта другой — переходы подбираются заново. */
   function changePort(port: 1 | 2, off: boolean) {
-    if (!session && target && target === picked) takeEarly(unpicked(target));
+    const own = session ? null : picksOf(target);
+    if (own && target) { setPickNote(dropped(own.ports, `конец порта ${port} стал другим, переходы подобраны заново`)); takeEarly(unpicked(target), null); }
     onAdapter(port, off);
   }
 
@@ -1194,7 +1202,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Подбор переходов СИ живёт в цели — его тоже спрашиваем заново; ручную цепочку своей сборки оператор выбирал сам. У потерянного шага
     // переходы свои: меняется только сторона.
     const lost = after?.session?.failure?.target;
-    const next = current.kind !== "instrument" || !after ? current : side && lost && sameObject(current, lost) ? asStands(current, after) : followStand(current, after);
+    const next = current.kind !== "instrument" || !after ? current : side && lost && sameObject(current, lost) ? asStands(current, after) : follow(current, after);
     if (next !== current) { setSuggested(null); setTarget(next); }
     // Новый план отказывает сам — его слова уже на пульте; иначе причину говорит полоса над схемой.
     // Отказ был про прежнее изделие, а на схеме уже другое — чужую причину к нему не пишем.
@@ -1227,8 +1235,13 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Скан и список знают только номер. Вернулись к потерянному — с переходами, которые человек поставил для него на схеме, а не
     // ставил — с теми, через которые его снимали: «Повторить» поправит развёртку их файлами.
     const lost = session?.failure?.target;
-    if (next && lost && !linksNamed(next) && sameObject(numbered(next), lost)) next = withLinks(next, ownLinks.current.get(benchTargetKey(lost)) ?? lost);
+    if (next && lost && !linksNamed(next) && sameObject(numbered(next), lost)) { setPicks(null); next = withLinks(next, ownLinks.current.get(benchTargetKey(lost)) ?? lost); }
     if (next) next = pairLinks(next, latest.current ?? state);
+    // Скан и список знают только номер: то же изделие — с тем, что для него выбрали до сеанса.
+    const own = next && picksNow.current;
+    if (next && own && own.key === benchTargetKey(next)) { const open = latest.current ?? state; next = open.session?.status === "open" ? follow(next, open) : withPicks(next, own, null); }
+    else if (next && own && next.kind === "instrument" && own.key.startsWith(`si:${next.instrument_id}`)) dropPicks("отсканировали СИ, а не пару");
+    else if (next) { setPicks(null); setPickNote(""); }
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
     if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); setPlanned(null); setPlanError(""); return; }
@@ -1246,7 +1259,9 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   useEffect(() => {
     if (!target) return;
     const lost = failedStep ? session?.failure?.target : null;
-    const next = target.kind === "instrument" && target.pair_with && !(lost && sameObject(numbered(target), lost)) && !pairHeld ? followStand(target, state) : target;
+    const isLost = lost && sameObject(numbered(target), lost), own = isLost ? null : picksOf(target);
+    const next = own ? sessionId ? follow(target, state) : withPicks(unpicked(target), own, null)
+      : target.kind === "instrument" && target.pair_with && !isLost ? followStand(target, state) : target;
     if (linksKey(next) !== linksKey(target)) setTarget(next);
     void loadPlan(next);
   }, [sessionId]);
@@ -1257,6 +1272,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const lost = session?.failure?.target;
     // Переходы СИ руками на схеме не ставят (стенд сам закрывает шаг): названы они планом или стендом — уступают потерянным.
     if (!lost || !target || target.kind !== "instrument" && linksNamed(target) || !sameObject(numbered(target), lost) || linksKey(target) === linksKey(lost)) return;
+    setPicks(null);   // шаг шёл через свои переходы
     void show(withLinks(target, lost));
   }, [lostStep]);
   // Отложенный экран выбранного — прибор был занят. После `lostStep`: он мог только что начать план заново, с переходами потерянного.
@@ -1325,6 +1341,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     byHand({ choice: true });
     delete next.pair_with; delete next.pair_number;
     if (id) next.pair_with = id;
+    dropPicks(id ? "взята другая пара" : "пара убрана");
     // Вернулись к потерянной паре — с переходами, через которые её меряли.
     const lost = failedStep ? session?.failure?.target : null, stood = followStand(next, latest.current ?? state);
     const planned = lost && sameObject(stood, lost) ? withLinks(stood, lost) : stood;
@@ -1342,13 +1359,13 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     let refused: StandRefusal | null = null;
     let after: VnaBenchState | null = null;
     let sent = false;
-    const written: Record<number, string> = {}, askedFor = targetNow.current ? benchTargetKey(targetNow.current) : "";
+    const wrote = new Map<Port, VnaStandLinkInput[]>(), written: Record<number, string> = {}, askedFor = targetNow.current ? benchTargetKey(targetNow.current) : "";
     setChainNotice(""); setStandError("");
     await act("stand", async () => {
       sent = true;
       let version = session.version, answer: VnaBenchState | null = null;
       try {
-        for (const [port, links] of writes) { answer = await vnaBenchApi.stand(session.id, version, port, links); latest.current = answer; version = answer.session?.version ?? version; written[port] = signWritten(links, answer.stand?.links?.find((entry) => entry.port === port)?.links); }
+        for (const [port, links] of writes) { answer = await vnaBenchApi.stand(session.id, version, port, links); latest.current = answer; version = answer.session?.version ?? version; wrote.set(port, links); written[port] = signWritten(links, answer.stand?.links?.find((entry) => entry.port === port)?.links); }
       } catch (reason) {
         refused = standRefusal(reason);
         if (!refused) throw reason;
@@ -1362,7 +1379,9 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const current = targetNow.current;   // не `target` этого рендера: план считаем для того, что на схеме
     if (shown && current && (!refusal || refusal.stale || writes.length > 1)) {
       // Записано не всё — цепочка от руки (и «без поправки» в ней) остаётся: оператор её не отменял.
-      const next = refusal && current.kind === "adhoc" ? current : followStand(current, shown);
+      const own = picksOf(current), done = own && afterWrite(own, current, wrote);
+      if (done) { setPicks(done.picks); if (done.said) setPickNote(done.said); }
+      const next = refusal && current.kind === "adhoc" ? current : follow(current, shown);
       if (benchTargetKey(next) === askedFor) confirmPorts(next, written);   // пока сервер отвечал, могли отсканировать другую пару — ей чужая запись не в счёт; только записанное им самим: отказ и чужая правка ничего не подтверждают
       setSuggested(null); setTarget(next);
       await loadPlan(next, shown);
@@ -1432,6 +1451,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const next = { ...target };
     delete next.chain_confirmed;
     if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
+    const own = picksOf(target);
+    if (own) setPicks(withLists(own, lists, (id) => { const one = plan?.adapters?.find((entry) => entry.instrument_id === id); return { id, number: one?.number ?? numberOfCard(id), name: one?.name, text: one?.text ?? "", article: one?.article, serial_number: one?.serial_number, grn: one?.grn, reversed: one?.reversed }; }));
     byHand({ choice: true });
     ownLinks.current.set(benchTargetKey(next), next); setChainNotice("");
     void show(next);
@@ -1763,7 +1784,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const kbEnds = target?.kind === "assembly" && overview?.task.id === target.task_id ? overview.norm.ends ?? [] : [];
   const articleOf = (side: string) => kbEnds.find((end) => end.side === side)?.article ?? "";
   const chainLocked = Boolean(busy) || inProgress;
-  const standChain = buildStandChain({ state, session, target, itemTitle: standTitle, ends: [articleOf("A"), articleOf("B")], targetCard: item?.target_card, itemFaces: ownFaces?.id === measuredId ? ownFaces.faces : null, plan: shownPlan, fixtures,
+  const standChain = buildStandChain({ chosen: pendingPicks(picksOf(target), state), state, session, target, itemTitle: standTitle, ends: [articleOf("A"), articleOf("B")], targetCard: item?.target_card, itemFaces: ownFaces?.id === measuredId ? ownFaces.faces : null, plan: shownPlan, fixtures,
     suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null });
   const numberOfCard = (id: string): string => [...(suggested?.choices.left ?? []), ...(suggested?.choices.right ?? []), ...(plan?.pair_choices ?? []), ...(state.stand?.links ?? []).flatMap((entry) => entry.links)]
     .find((one) => one.instrument_id === id)?.number ?? fixtures?.find((one) => one.id === id)?.inventory_number ?? "";
@@ -1776,13 +1797,13 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   // Пара пришла сканом или с открытием страницы, а переходы ставили не для неё: молча их не берём — сначала «Подтвердить стенд».
   const itemAt = itemTime(item);
   // Стенд с тех пор другой (ответ на запись, другая вкладка) или тот же переход развёрнут: пара меряется через то, что стоит сейчас.
-  const followed = target?.kind === "instrument" && target.pair_with && sessionId && state.stand?.links ? followStand(target, state) : null;
+  const followed = target?.kind === "instrument" && target.pair_with && sessionId && state.stand?.links ? follow(target, state) : null;
   const isLost = Boolean(target && failedStep && session?.failure?.target && sameObject(numbered(target), session.failure.target));
   const foreign = new Set(target?.kind !== "instrument" || !target.pair_with || isLost ? []
     : (state.stand?.links ?? []).filter((entry) => pairStand.key !== benchTargetKey(target) || pairStand.ports[entry.port] !== linksSign(entry.links)).flatMap((entry) => entry.links.filter((link) => !item || link.set_at !== null && Date.parse(link.set_at) > itemAt).map((link) => link.instrument_id)));
   const ownTodo = kitMode || pairWanted ? null : standTodo(standChain);
   const others = (standChain.views ?? []).map((view) => ({ port: view.port, rows: view.rows.filter((row) => row.index !== null && foreign.has(row.id)) })).filter((one) => one.rows.length);
-  const todo: StandTodo | null = ownTodo?.kind !== "confirm" && !kitMode && !pairWanted && others.length ? { kind: "confirm", other: true, ports: others } : ownTodo;
+  const todo: StandTodo | null = ownTodo?.kind !== "confirm" && !(ownTodo?.kind === "swap" && ownTodo.chosen) && !kitMode && !pairWanted && others.length ? { kind: "confirm", other: true, ports: others } : ownTodo;
   const block = kitMode ? null : standChain.block;
   // На столе не то, через что пойдёт замер (снять, поставить, подтвердить, собрать пару): одно нажатие не должно взять поправку другого перехода.
   // Своя цепочка — не исключение: переход, который мерят без поправки, она называет сама («Мерить без поправки на …»), и он в плане.
@@ -1791,8 +1812,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   // По разу на стенд: план прочитан заново и всё равно другой — решает сервер.
   const turnedRead = useRef(""), turnedMark = `${standSign(state)}/${target ? benchTargetKey(target) : ""}`;
   const turned = Boolean(target && sessionId && !kitMode && !(target.kind === "instrument" && isLost) && turnedRead.current !== turnedMark && sidesDiffer(plan, state));
-  const planOld = turned || Boolean(target?.kind === "instrument" && !target.kit && sessionId && !isLost && !pairHeld && (followed ? linksKey(followed) !== linksKey(target) : planStand.current !== null && planStand.current !== standSign(state)));
-  useEffect(() => { if (planOld && target && !busy) { if (turned) turnedRead.current = turnedMark; void show(target.kind === "instrument" ? followStand(target, state) : target); } }, [planOld, busy, standSign(state)]);
+  const planOld = turned || Boolean(target?.kind === "instrument" && !target.kit && sessionId && !isLost && (followed ? linksKey(followed) !== linksKey(target) : planStand.current !== null && planStand.current !== standSign(state)));
+  useEffect(() => { if (planOld && target && !busy) { if (turned) turnedRead.current = turnedMark; void show(target.kind === "instrument" ? follow(target, state) : target); } }, [planOld, busy, standSign(state)]);
   const standDiffers = Boolean(planOld || todo || pairWanted || pairAgain || portWanted), standWaits = standDiffers || Boolean(plan?.refusal);
   // «Перемерить», а стенд уже не тот: сначала стенд, итог прошлого замера уступает место.
   const redo = remeasureAsked && !calibrationAction && (standDiffers || Boolean(planError || plan?.refusal));
@@ -1857,6 +1878,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     // Переход уходит с одного порта на другой: сначала порт, с которого его сняли, — сервер не примет его на обоих.
     const waits = ([port, links]: [1 | 2, VnaStandLinkInput[]]) => Number(links.some((link) => views[2 - port].links.some((other) => other.instrument_id === link.instrument_id)));
     writes.sort((a, b) => waits(a) - waits(b));
+    if (writes.length > 1 && writes.every(waits)) writes.unshift([writes[1][0], []]);   // меняются местами: один порт сначала освобождают
     const refused = await writeStand(writes);
     if (refused) setStandError(refused.problems.length ? [...new Set(refused.problems.map((one) => one.text))].join("; ") : refused.text);
   }
@@ -1985,12 +2007,12 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         </li>)}
       </ul>}
       {itemFields()}
-      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
+      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={chainNotice} note={pickNote} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
       {plan && (plan.adapter_to_measure || noteOf(plan)) && correction()}
       {picking ? <div className="vb-choose">{(session || choosing) && configurator}{!choosing && <VnaQueue onTake={(task, serial) => void takeFromQueue(task, serial)} onTakeInstrument={(id) => void takeInstrument(id)} measuredStamp={recentKey} />}{!choosing && !session && <CalibrationFacts state={state} />}</div>
         : aheadChain ? <VnaPlanAhead found={early.found} chain={aheadChain} error={early.error} note={earlyPlan ? noteOf(earlyPlan) : ""} numberOf={(id) => [...aheadChain.drawn[1], ...aheadChain.drawn[2]].find((row) => row.id === id)?.number ?? numberOfCard(id)} retry={early.retry} 
           advice={earlyPorts ? portsWords(adapterChoice!, earlyPorts) : ""} apply={earlyPorts && canEdit && <button type="button" className={rank("ahead")} disabled={busy} onClick={() => ([1, 2] as const).forEach((port) => { const off = earlyPorts.includes(port); if (adapterChoice?.options[port] && adapterChoice.off[port] !== off) changePort(port, off); })}>Сделать так</button>}
-          scheme={<VnaStand chain={aheadChain} editable={canEdit} locked={busy ? "Дождитесь завершения текущего действия" : ""} declare={chooseEarly} find={findAdapter} adding={adding} onAdding={setAdding} pairOpen={pairOpen} onPairOpen={setPairOpen} onPair={canEdit ? pairEarly : undefined} />} />
+          scheme={<VnaStand chain={aheadChain} onClosed={() => scanRef.current?.focus()} editable={canEdit} locked={busy ? "Дождитесь завершения текущего действия" : ""} declare={chooseEarly} find={findAdapter} adding={adding} onAdding={setAdding} pairOpen={pairOpen} onPairOpen={setPairOpen} onPair={canEdit ? pairEarly : undefined} />} />
         : !kitMode && !wrongCalibration && chartBand ? <VnaPlot title="КСВН" band={chartBand} norm={norm ?? batch?.norm.vswr_max ?? null} uncertainty={verdict?.uncertainty ?? plan?.uncertainty ?? null} curve={curve} earlier={earlier}
           worst={curve.length && verdict?.worst_vswr != null && verdict.worst_mhz != null ? { vswr: verdict.worst_vswr, mhz: verdict.worst_mhz } : null}
           empty={curve.length ? "" : running ? "Идёт развёртка" : session && !calibrationValid ? "замер — после калибровки" : past ? "после калибровки не измерено" : "ещё не измерено"} /> : null}

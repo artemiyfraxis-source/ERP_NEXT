@@ -68,6 +68,8 @@ export interface StandPortView {
   links: VnaStandLinkInput[];
   /** Цепочка программы для этого порта, когда на порту стоит не она; null — менять нечего. */
   proposal: VnaStandLinkInput[] | null;
+  /** Стоит не то, что выбрали до сеанса. */
+  contested?: boolean;
 }
 /** Чем сервер предлагает занять место на порту. */
 export interface StandCandidate extends VnaBenchIdent { id: string; number: string; name: string; text: string; note: string; reversed: boolean | null;
@@ -238,7 +240,11 @@ export interface StandPair {
   fault: string;
 }
 
+/** Переход, выбранный до сеанса. */
+export interface StandChosen extends StandPart { id: string; reversed?: boolean | null }
 export interface StandInput {
+  /** Выбрано до сеанса и на стенде ещё не стоит: порт сверяют с этим, что бы план о нём ни сказал. */
+  chosen?: Partial<Record<1 | 2, { ids: string[]; rows: StandChosen[] }>>;
   state: VnaBenchState | null | undefined;
   session: VnaBenchSession | null;
   target: VnaBenchTarget | null;
@@ -400,7 +406,8 @@ export function buildStandChain(input: StandInput): StandChain {
   const nameOf = (id: string): StandPart => {
     const known = choices.find((entry) => entry.instrument_id === id) ?? [...declaredOf(1), ...declaredOf(2)].find((entry) => entry.instrument_id === id);
     if (known) return { number: known.number, name: known.name, text: known.text, article: known.article, serial_number: known.serial_number, grn: known.grn };
-    const card = fixtures?.find((entry) => entry.id === id);
+    const card = fixtures?.find((entry) => entry.id === id), told = card ? undefined : plan?.adapters?.find((entry) => entry.instrument_id === id);   // реестр ещё не пришёл — назовёт план
+    if (told) return { number: told.number, name: told.name, text: told.text || told.name, article: told.article, serial_number: told.serial_number, grn: told.grn };
     return { number: card?.inventory_number ?? "…", name: card?.name, text: card?.name ?? "", article: card?.article, serial_number: card?.serial_number, grn: card?.warehouse_grn };
   };
   type Drawn = StandPart & { id: string; reversed?: boolean | null };
@@ -415,7 +422,12 @@ export function buildStandChain(input: StandInput): StandChain {
       name: adapter.name, text: adapter.text || adapter.name, article: adapter.article, serial_number: adapter.serial_number, grn: adapter.grn,
       reversed: saidSide(adapter, port) ?? saidSide(walked?.find((entry) => entry.instrument_id === adapter.instrument_id), port) }));
   };
-  const planned = { 1: plannedOf(1), 2: plannedOf(2) };
+  const chosenOf = (port: 1 | 2): Drawn[] => { const found = plannedOf(port), pick = session ? input.chosen?.[port] : undefined;
+    return pick && !pick.ids.every((id) => found.some((one) => one.id === id)) ? pick.rows : found; };
+  const planned = { 1: chosenOf(1), 2: chosenOf(2) };
+  /** Стенд порта спорит с выбором: стоит не то, не всё или выбранное для другого порта. Подтверждать тут нечего — сначала переставить. */
+  const forced = (port: 1 | 2): boolean => { const pick = session ? input.chosen?.[port] : undefined, other = session ? input.chosen?.[port === 1 ? 2 : 1] : undefined, stands = declaredOf(port).map((link) => link.instrument_id);
+    return Boolean(pick) && stands.join() !== planned[port].map((one) => one.id).join() || Boolean(other) && planned[port === 1 ? 2 : 1].some((one) => stands.includes(one.id)); };
   const uncorrected = new Set((plan?.adapters ?? []).filter((adapter) => adapter.corrected === false).map((adapter) => adapter.instrument_id));
   // Цепочка замера известна: план есть и либо годится, либо отказ назвал переходы.
   const byPlan = Boolean(target && plan && (!plan.refusal || planned[1].length || planned[2].length));
@@ -430,7 +442,7 @@ export function buildStandChain(input: StandInput): StandChain {
     number: link.number, name: link.name, article: link.article, serial_number: link.serial_number, grn: link.grn, state: "kept", reasons: linkReasons(link), carried: link.carried_over, extra: false,
     series: link.text, faces: parseFaces(link.text, link.status?.faces), reversed: link.reversed ?? planned[port].find((one) => one.id === link.instrument_id)?.reversed, turnable: link.turnable, since: standsSince(link.set_at), fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit,
     due: link.control_due, ...resourceOf(port, link.instrument_id, link.number) }));
-  const offered = (port: 1 | 2): StandRow[] => (byPlan ? planned[port] : []).filter((one) => !declaredOf(port).some((link) => link.instrument_id === one.id)).map((one) => ({
+  const offered = (port: 1 | 2): StandRow[] => (byPlan || session && input.chosen?.[port] ? planned[port] : []).filter((one) => !declaredOf(port).some((link) => link.instrument_id === one.id)).map((one) => ({
     key: `${port}-plan-${one.id}`, id: one.id, port, index: null, number: one.number, name: one.name || "", article: one.article, serial_number: one.serial_number, grn: one.grn, state: "proposed", reasons: [],
     carried: false, extra: false, series: one.text, faces: parseFaces(one.text), reversed: one.reversed, since: "", fMax: null, used: null, limit: null, due: null, ...resourceOf(port, one.id, one.number) }));
   const raw = { 1: [...standing(1), ...offered(1)], 2: [...standing(2), ...offered(2)] };
@@ -441,19 +453,19 @@ export function buildStandChain(input: StandInput): StandChain {
   }
   const block = target ? standBlock(plan, raw[1], raw[2]) : null;
   const viewOf = (port: 1 | 2): StandPortView => {
-    const chain = planned[port];
+    const chain = planned[port], contested = forced(port), settled = ready || contested;
     const line = standLinks?.find((one) => one.port === port)?.unused ?? "";
     const rows = raw[port].map((given): StandRow => {
       const bare = uncorrected.has(given.id), row = bare ? { ...given, bare, reasons: given.reasons.filter((one) => !one.file) } : given;   // файла нет — так и решили мерить
       const fault = block?.faults?.find((one) => one.key === row.key)?.cause;
       const reasons = fault && !row.reasons.some((one) => fault.includes(one.text)) ? [...row.reasons, { row: "other" as const, text: fault }] : row.reasons;
       if (row.index === null) return { ...row, reasons, state: reasons.length ? "unfit" : "proposed" };
-      const inPlan = ready && chain.some((one) => one.id === row.id), extra = ready && !inPlan;
-      return { ...row, reasons, extra, state: reasons.length ? "unfit" : row.carried ? "carried" : inPlan || !(extra || line) ? "kept" : "unused" };
+      const inPlan = settled && chain.some((one) => one.id === row.id), extra = settled && !inPlan, carried = row.carried && !contested;
+      return { ...row, carried, reasons, extra, state: reasons.length ? "unfit" : carried ? "carried" : inPlan || !(extra || line) ? "kept" : "unused" };
     });
     const missing = rows.some((row) => row.index === null);
-    return { port, line, rows, links: declaredOf(port).map(inputOf),
-      proposal: ready && missing ? chain.map((one): VnaStandLinkInput => withSide({ instrument_id: one.id, source: "proposed-confirmed" as const },
+    return { port, line, rows, contested, links: declaredOf(port).map(inputOf),
+      proposal: settled && missing ? chain.map((one): VnaStandLinkInput => withSide({ instrument_id: one.id, source: "proposed-confirmed" as const },
         // Стоящий — той стороной, которую назвали на стенде (план мог её ещё не знать); остальные — как их поставил план.
         declaredOf(port).find((link) => link.instrument_id === one.id)?.reversed ?? one.reversed)) : null };
   };
@@ -532,9 +544,12 @@ export const aheadDrawn = (plan: VnaPlanParts | null, chain: StandChain | null):
 /** Что сделать руками, чтобы стенд совпал с нужным замеру: по портам — снять и поставить; null — стенд такой, как нужно. */
 /** `other` — подтверждён в этом сеансе, но для другого изделия: паре его молча не берём. */
 export type StandTodo = { kind: "confirm"; other?: boolean; ports: { port: 1 | 2; rows: StandRow[] }[] }
-  | { kind: "swap"; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
+  /** `chosen` — выбранное до сеанса ещё не стоит. */
+  | { kind: "swap"; chosen?: boolean; ports: { port: 1 | 2; remove: StandRow[]; put: StandRow[] }[] };
 export function standTodo(chain: StandChain): StandTodo | null {
   const views = chain.views ?? [];
+  // Выбор до сеанса — раньше любого «подтвердить»: иначе одно нажатие записало бы переход, вместо которого человек взял другой.
+  if (views.some((view) => view.contested)) return !chain.item || chain.block ? null : { kind: "swap", chosen: true, ports: views.filter((view) => view.contested || !view.rows.some((row) => row.carried) && view.rows.some((row) => row.extra || row.state === "proposed")).map((view) => ({ port: view.port, remove: view.rows.filter((row) => row.extra), put: view.rows.filter((row) => row.index === null) })) };
   const carried = views.map((view) => ({ port: view.port, rows: view.rows.filter((row) => row.carried) })).filter((one) => one.rows.length);
   if (carried.length) return { kind: "confirm", ports: carried };
   if (!chain.item || chain.block) return null;   // отказ плана сам говорит, что мешает

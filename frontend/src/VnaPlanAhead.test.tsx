@@ -341,16 +341,16 @@ it("a pair is needed and the registry has none: nothing invites to open a sessio
 });
 
 it("a viewer: a side needs one more adapter: the planned ones are drawn, the joint is crossed out, which adapter is missing is said — and put on in the session", async () => {
-  const both = [adapter("a4", "ВО.914", "A"), adapter("a5", "ВО.915", "B")], end = { ...choice("p3", "ВО.973"), text: "SMA вилка – TNC розетка" };
-  serve(async (_opens, target) => early(!(target as { left?: unknown }).left ? plan({ adapters: null, fixture_suggestion: { left: [{ instrument_id: "a4", reversed: false }], right: [{ instrument_id: "a5", reversed: false }], choices: { left: [], right: [] } }, refusal: { code: "no_adapter", message: "нужны переходы" } })
+  const both = [adapter("a4", "ВО.914", "A")], end = { ...choice("p3", "ВО.973"), text: "SMA вилка – TNC розетка" };
+  serve(async (_opens, target) => early(!(target as { left?: unknown }).left ? plan({ adapters: null, fixture_suggestion: { left: [{ instrument_id: "a4", reversed: false }], right: [], choices: { left: [], right: [] } }, refusal: { code: "no_adapter", message: "нужны переходы" } })
     : plan({ adapters: both, stand: { can_build: false, reason: "", ports: [fit(1), unfit(2, [end])] }, refusal: { code: "no_adapter", message: "поставьте переход (ВО.973)" } })));
   render(<VnaBench canEdit={false} />);
   await scan(si);
-  await waitFor(async () => expect(await cells()).toEqual(expect.arrayContaining(["TST-914", "TST-915"])));
+  await waitFor(async () => expect(await cells()).toEqual(expect.arrayContaining(["TST-914"])));
   expect((await scheme()).querySelectorAll(".clash")).toHaveLength(1);
   expect((await scheme()).querySelector(".need")).toHaveTextContent("нужен переход");
   expect(await ahead()).toHaveTextContent("Что мешаетпоставьте переход (ВО.973)");
-  expect(step()).toEqual([expect.stringContaining("Приготовить ВО.914, ВО.915, переход на порт 2 SMA вилка – TNC розетка (ВО.973) и открыть сеанс"), expect.anything(), expect.stringContaining("Поставить ВО.914, ВО.915, переход на порт 2 и измерить")]);
+  expect(step()).toEqual([expect.stringContaining("Приготовить ВО.914, переход на порт 2 SMA вилка – TNC розетка (ВО.973) и открыть сеанс"), expect.anything(), expect.stringContaining("Поставить ВО.914, переход на порт 2 и измерить")]);
   expect(primary()).toEqual([]);
   await nothingToChoose();
 });
@@ -556,30 +556,32 @@ it("«Другой» that the server does not take stays open with the reason; t
   expect(api.plan.mock.calls[0][1]).not.toHaveProperty("port1");
 });
 
-const both = [adapter("a4", "ВО.914", "A"), adapter("a5", "ВО.915", "B")], end = (id: string, number: string) => ({ ...choice(id, number), text: "SMA вилка – TNC розетка" });
+/* Сервер: порт 2 пуст, и чем его закрыть, он называет сам. Переход, который не стыкуется, — `not_mating` раньше всякого «не хватает». */
+const both = [adapter("a4", "ВО.914", "A")], end = (id: string, number: string) => ({ ...choice(id, number), text: "SMA вилка – TNC розетка" });
 const rightOf = (target: VnaBenchTarget) => ((target as { right?: { instrument_id: string }[] | null }).right ?? []).map((one) => one.instrument_id);
-const chainAnswer = (after: (target: VnaBenchTarget) => VnaBenchPlan) => async (_opens: VnaBenchSessionInput, target: VnaBenchTarget) => early(!linksOf(target) ? plan({ adapters: null, fixture_suggestion: { left: [{ instrument_id: "a4", reversed: false }], right: [{ instrument_id: "a5", reversed: false }], choices: { left: [], right: [] } }, refusal: { code: "no_adapter", message: "нужны переходы" } })
-  : rightOf(target).length > 1 ? after(target) : plan({ adapters: both, stand: { can_build: false, reason: "", ports: [fit(1), unfit(2, [end("p3", "ВО.973"), end("p4", "ВО.976")])] }, refusal: { code: "no_adapter", message: "поставьте переход (ВО.973)" } }));
+const chainAnswer = (after: (target: VnaBenchTarget) => VnaBenchPlan) => async (_opens: VnaBenchSessionInput, target: VnaBenchTarget) => early(!linksOf(target) ? plan({ adapters: null, fixture_suggestion: { left: [{ instrument_id: "a4", reversed: false }], right: [], choices: { left: [], right: [] } }, refusal: { code: "no_adapter", message: "нужны переходы" } })
+  : rightOf(target).length ? after(target) : plan({ adapters: both, stand: { can_build: false, reason: "", ports: [fit(1), unfit(2, [end("p3", "ВО.973"), end("p4", "ВО.976")])] }, refusal: { code: "no_adapter", message: "поставьте переход (ВО.973)" } }));
 const linksOf = (target: VnaBenchTarget) => (target as { left?: unknown }).left;
 const addOnPort2 = async (number: string) => { await waitFor(() => expect(primary()).toEqual(["Поставить переход на порт 2"]));
   fireEvent.click(within(await scheme()).getByRole("button", { name: "Поставить переход на порт 2" }));   // «+ На порт 2» на самом стыке
   const window_ = await screen.findByRole("dialog", { name: "Переход на порт 2" });
   fireEvent.click(within(window_).getByRole("button", { name: `Поставить ${number}` })); return window_; };
 
-it("a side needs one more adapter: it is added after the planned ones, not instead of them", async () => {
+it("a side needs an adapter: the one the server names is put on, the planned one of the other port stays", async () => {
   const api = serve(chainAnswer(() => plan({ adapters: [...both, adapter("p3", "ВО.973", "B")], stand: { can_build: true, reason: "", ports: [fit(1), fit(2)] } })));
   render(<VnaBench canEdit />);
   await scan(si);
   await addOnPort2("ВО.973");
   await waitFor(async () => expect(await cells()).toContain("TST-973"));
-  expect(rightOf(api.before.mock.calls.at(-1)![1])).toEqual(["a5", "p3"]);
+  expect(rightOf(api.before.mock.calls.at(-1)![1])).toEqual(["p3"]);
+  expect(leftOf(api.before.mock.calls.at(-1)![1])).toBe("a4");
   expect((await scheme()).querySelector(".clash")).toBeNull();
   expect(primary()).toEqual(["Открыть сеанс"]);
 });
 
-it("the added adapter is itself what the new refusal names: it is not «a next step», the window stays with the reason", async () => {
-  const no = "Переход ВО.973 просрочен";
-  serve(chainAnswer(() => plan({ adapters: [...both, adapter("p3", "ВО.973", "B")], refusal: { code: "no_adapter", message: no, problems: [{ instrument_id: "p3", port: 2, code: "no_adapter", text: no }] } })));
+it("the added adapter does not mate: the server says so, it is not «a next step», the window stays with the reason", async () => {
+  const no = "ВО.973 не стыкуется с ВО.950 — проверьте порядок или «Развернуть»";
+  serve(chainAnswer(() => plan({ adapters: [...both, adapter("p3", "ВО.973", "B")], refusal: { code: "not_mating", message: no, problems: [{ instrument_id: "p3", port: 2, code: "not_mating", text: no }] } })));
   render(<VnaBench canEdit />);
   await scan(si);
   const window_ = await addOnPort2("ВО.973");
@@ -628,15 +630,19 @@ it("the adapter of a pair changed by hand: the session opens with it, and after 
   await waitFor(() => expect(put).toHaveBeenCalledWith("s1", expect.anything(), 1, [expect.objectContaining({ instrument_id: "a6" })]));
 }));
 
-it("a choice made after an earlier session: the stand of that session does not take it back in the next one", async () => {
+it("a choice made after an earlier session: the server carries that stand into the next one, and the window asks to replace the adapter, not to confirm it", () => timed(async () => {
   const offer = { left: [{ instrument_id: "a4", reversed: false }], right: [], choices: { left: [choice("a4", "ВО.914"), choice("a6", "ВО.946")], right: [] } };
-  const answer = (target: VnaBenchTarget) => plan({ adapters: leftOf(target) ? [adapter(leftOf(target)!, leftOf(target) === "a6" ? "ВО.946" : "ВО.914", "A")] : [], fixture_suggestion: offer });
-  const first = { ...opened(), stand: standing([[link("a4", "ВО.914")], []]) } as unknown as VnaBenchState;
-  now = first;
+  // Стоящее и подтверждённое сервер подбирает первым.
+  const mounted = () => { const one = now.stand?.links?.[0].links[0]; return one && !one.carried_over ? one.instrument_id : "a4"; };
+  const answer = (target: VnaBenchTarget) => plan({ adapters: leftOf(target) ? [adapter(leftOf(target)!, leftOf(target) === "a6" ? "ВО.946" : "ВО.914", "A")] : [], fixture_suggestion: { ...offer, left: [{ instrument_id: mounted(), reversed: false }] } });
+  const carried = standing([[{ ...link("a4", "ВО.914"), source: "carried-over", confirmed: false, carried_over: true }], []]);
+  now = { ...opened(), stand: standing([[link("a4", "ВО.914")], []]) } as unknown as VnaBenchState;
   const api = serve(async (_opens, target) => early(answer(target)));
   api.plan.mockImplementation(async (_id, target) => answer(target));
-  api.open.mockImplementation(async () => (now = state({ session: session({ id: "s2" }), stand: standing() })));
+  const second = (status: string, version: number, on: object) => ({ ...calibrated(version), session: session({ id: "s2", version, steps: [{ key: "calibration", status, result_text: null, refusal: null, finished_at: null }] as never }), stand: on }) as unknown as VnaBenchState;
+  api.open.mockImplementation(async () => (now = { ...second("pending", 1, carried), calibration: state().calibration }));
   vi.spyOn(vnaBenchApi, "close").mockImplementation(async () => (now = state()));
+  const put = vi.spyOn(vnaBenchApi, "stand").mockImplementation(async () => (now = second("passed", 3, standing([[link("a6", "ВО.946")], []])))), measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => now);
   render(<VnaBench canEdit />);
   await scan(si);
   await waitFor(() => expect(api.plan).toHaveBeenCalled());
@@ -646,9 +652,17 @@ it("a choice made after an earlier session: the stand of that session does not t
   await waitFor(async () => expect(await cells()).toContain("TST-946"));
   fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс" }));
   await waitFor(() => expect(api.plan.mock.calls.some((call) => call[0] === "s2")).toBe(true));
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  expect(api.plan.mock.calls.filter((call) => call[0] === "s2").map((call) => leftOf(call[1]))).toEqual(["a6"]);
-});
+  now = second("passed", 2, carried);
+  await polls();
+  await waitFor(() => expect(primary()).toEqual(["Подтвердить замену"]));
+  expect(document.querySelector(".vb-swap")).toHaveTextContent("порт 1ВО.914ВО.946");   // снять — поставить
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить замену" }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("s2", expect.anything(), 1, [expect.objectContaining({ instrument_id: "a6" })]));
+  await waitFor(() => expect(primary()).toEqual(["Измерить"]));
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalled());
+  expect(leftOf(measure.mock.calls[0][2])).toBe("a6");
+}));
 
 const short = { code: "adapter_uncharacterized", message: "Переход ВО.915: файл снят до 5 000 МГц" };
 it("the item is measured on another set of ports: that is one press away, and the only main key", async () => {
@@ -713,9 +727,10 @@ it("which sets of ports are tried, how the advice is worded, and where a choice 
   expect(portsWords(ports([]), [1, 2])).toBe("Снимите переход ВО.912 с порта 1 и снимите переход ВО.913 с порта 2");
   expect(portsWords(ports([2]), [], true)).toBe("Поставить переход ВО.913 на порт 2");
   const taken = [{ instrument_id: "a6", source: "picked" as const }], own = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "C", length_mm: 100, name: "" } as VnaBenchTarget;
-  expect(withChosen(kb, plan(), 2, taken)).toMatchObject({ port2: "a6" });
-  expect(withChosen({ ...si, right: [{ instrument_id: "a5" }] } as VnaBenchTarget, plan(), 1, [{ ...taken[0], reversed: true }])).toMatchObject({ left: [{ instrument_id: "a6", reversed: true }], right: [{ instrument_id: "a5" }] });
-  expect(withChosen(own, plan(), 1, taken)).toMatchObject({ chain1: ["a6"], chain2: ["a5"] });
+  expect(withChosen(kb, 2, taken)).toMatchObject({ port2: "a6" });
+  expect(withChosen({ ...si, right: [{ instrument_id: "a5" }] } as VnaBenchTarget, 1, [{ ...taken[0], reversed: true }])).toMatchObject({ left: [{ instrument_id: "a6", reversed: true }], right: [{ instrument_id: "a5" }] });
+  expect(withChosen(own, 1, taken)).toMatchObject({ chain1: ["a6"] });
+  expect(withChosen(own, 1, taken)).not.toHaveProperty("chain2");   // порт без своего списка подбирает сервер
 });
 
 it("a СИ is asked about without the adapters of the previous stand; a pair on the ports itself needs no correction", () => {
