@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ProductionAbsence, ProductionOperator, ProductionShift, ProductionTask } from "./api";
+import type { ProductionAbsence, ProductionOperator, ProductionShift, ProductionTask, ShopWorkload } from "./api";
 import { LoadLegend, PeopleLoadGrid, absenceLabel, dayPart, loadLevel, loadThresholdsText, peopleLoad, shiftCapacity } from "./PeopleLoad";
 import { BERLIN, NEW_YORK, YEKATERINBURG, inBrowserZone } from "./test/browserZone";
 import { formatServerClock } from "./serverTime";
@@ -37,10 +37,9 @@ it("отсутствие подписано полным словом", () => {
 it("панель дня показывает часть операции в этот день и всё окно отдельной строкой", () => {
   renderGrid();
   fireEvent.click(screen.getByLabelText("Загрузка Иванов Иван 05.10"));
-  const text = screen.getByRole("group").textContent ?? "";
-  expect(text).toContain("16:08–17:00");
-  expect(text).toContain("продолжение вт");
-  expect(text).toContain("вся операция 05.10 16:08 – 06.10 15:57");
+  const line = Array.from(screen.getByRole("dialog").querySelectorAll("tbody tr:not(.pl-day-part) td")).map((item) => item.textContent);
+  expect(line).toContain("16:08–17:00");
+  expect(line).toContain("05.10 16:08 – 06.10 15:57");
 });
 
 it("dayPart режет окно сменой дня", () => {
@@ -90,8 +89,8 @@ it("затянувшаяся взятая доля — загрузка от «�
   render(<PeopleLoadGrid operators={[busy]} tasks={[late]} absences={[]} holidays={[]} shift={shift} week={0} onWeekChange={() => {}} />);
   expect(screen.getByTitle("Иванов Иван, 07.10: 1 из 7 ч")).toBeTruthy();
   fireEvent.click(screen.getByLabelText("Загрузка Иванов Иван 07.10"));
-  expect(screen.getByRole("group").textContent).toContain("09:00–10:09");
-  expect(screen.getByRole("group").textContent).toContain("затянулось");
+  expect(screen.getByRole("dialog").textContent).toContain("09:00–10:09");
+  expect(screen.getByRole("dialog").textContent).toContain("затянулась");
 });
 
 it("5,6 ч из 8-часовой смены — «частично», а не «смена занята»", () => {
@@ -154,4 +153,33 @@ it("отпуск в периоде оставляет сетку: «Только
   expect(screen.queryByText(/никто не назначен/)).toBeNull();
   expect(screen.getByText("Петров Пётр")).toBeTruthy();
   expect(screen.getByTitle("Петров Пётр, 05.10: Отпуск").textContent).toBe("отпуск");
+});
+
+it("окно дня: открытая работа первой, выполненная — отдельной частью ниже (критика 22.12, P11)", () => {
+  const op = task.operations[0];
+  const two = { ...task, operations: [
+    { ...op, id: "done", position: 1, stage: "Резка", state: "выполнена", shares: [{ ...share, finished_at: "2026-10-05T17:00:00" }] },
+    { ...op, id: "open", position: 2, stage: "Обжим", state: "не начата" },
+  ] } as unknown as ProductionTask;
+  grid([two]);
+  fireEvent.click(screen.getByLabelText("Загрузка Иванов Иван 05.10"));
+  const lines = Array.from(screen.getByRole("dialog").querySelectorAll("tbody tr"));
+  expect(lines.map((line) => line.classList.contains("pl-day-part") ? line.textContent : line.querySelector(".pl-day-op")!.textContent!.slice(0, 8))).toEqual([
+    "Открытая работа · 1", "2. Обжим", "Выполнено · 1", "1. Резка"]);
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("участок показывает только своих людей; сотрудник без площадки — на первой, как в расчёте мощности", () => {
+  const workload = { sites: ["ЦАР", "ЖУК"], unassigned: "не распределено", weeks: [] } as unknown as ShopWorkload;
+  const show = (site: string) => {
+    const mounted = render(<PeopleLoadGrid operators={[{ ...busy, site: "" }, { ...idle, site: "ЖУК" }]} tasks={[task]} absences={[]} holidays={[]} shift={shift} week={0} onWeekChange={() => {}} site={site} workload={workload} />);
+    fireEvent.click(screen.getByLabelText("Только занятые"));
+    const names = Array.from(mounted.container.querySelectorAll("tbody th b")).map((item) => item.textContent);
+    mounted.unmount();
+    return names;
+  };
+  expect(show("ЦАР")).toEqual(["Иванов Иван"]);
+  // На ЖУК никто не назначен — строк нет, сказано словами.
+  expect(show("ЖУК")).toEqual([]);
 });
