@@ -8,8 +8,9 @@ import { checkList, toCheck } from "./test/pressBuild";
 import cutFixture from "./__fixtures__/terStripCut.json";
 
 /*
- * БД.ТЕР пишет длину зачистки диапазоном с чертежа изготовителя («3,0 - 3,5», «5–6»), а станок резки ставит одно число — большее (владелец 07.12: «5–6» под
- * наконечник → 6). Диапазон уходил в резку текстом: в очереди резки было «нет в ЭТК: длина зачистки». Человеку, который зачищает жилы руками, — диапазон.
+ * БД.ТЕР пишет длину зачистки диапазоном с чертежа изготовителя («3,0 - 3,5», «5–6»), а станок — резка или полуавтомат STRIP_WIRE — ставит одно число:
+ * большее (владелец 07.12: «5–6» под наконечник → 6). Диапазон уходил в резку текстом: в очереди резки было «нет в ЭТК: длина зачистки». Человеку, который
+ * разделывает кабель руками, — диапазон. Что взяла сборка, то на форме видно и проверено.
  * База выдуманная; состав пишет «НВИ 2,5-4», база — «НВИ 2.5-4».
  */
 type Row = Record<string, unknown>;
@@ -28,14 +29,17 @@ function form(D: GenData, ends: Partial<Endpoint> = {}, patch: Partial<GenState>
   S.endpoints.forEach((ep) => { S = updateEndpoint(D, S, ep.id, { method: "crimp", connId: ep.side === "A" ? "hub" : "plug", termId: ep.side === "A" ? "ta" : "tb", ...ends }); });
   return S;
 }
-const PATHS: Array<[keyof typeof cutFixture, GenData, (D: GenData) => GenState, [string, string]]> = [
+const PATHS: Array<[string, GenData, (D: GenData) => GenState, [string, string]]> = [
   ["crimpAtCut", data(WIRES, "КТ-1,5", "КТ-20"), (D) => form(D, {}, { crimpCut: true, crimpCutManual: true, crimpCutSide: CRIMP_BOTH_ }), ["2,5", "3,5"]],
   ["otp", data(WIRES, "НВИ 2,5-4", "КТ-20"), (D) => form(D, { otp: true }), ["6", "3,5"]],
   ["double", data(WIRES, "КТ-30", "КТ-20"), (D) => form(D, { double: true }), ["7,62", "3,5"]],
   // Кабель без роторного станка: сама резка — без зачистки, длины «Без зачистки (ОТП)» — в общей разделке сборки.
   ["common", data([CABLE], "КТ-30", "КТ-20"), (D) => form(D, { otp: true }, { rotor: false }), ["7,62", "3,5"]],
 ];
-const cutFixtureNow = () => Object.fromEntries(PATHS.map(([name, D, make]) => [name, makeGen(D, make(D)).validate().cfg]));
+/** Две строки базы на терминал: длину его конца взять неоткуда — у «twoRows» это сторона А, у «twoRowsAtCrimp» — Б, а сторону А обжимает станок резки. */
+const TWICE_BASE = [...BASE, row("НВИ 2,5-4", "7–8", "A5")], TWO_ROWS = data(WIRES, "НВИ 2,5-4", "КТ-20", TWICE_BASE), AT_CRIMP = data(WIRES, "КТ-1,5", "НВИ 2,5-4", TWICE_BASE);
+const cutFixtureNow = () => ({ ...Object.fromEntries(PATHS.map(([name, D, make]) => [name, makeGen(D, make(D)).validate().cfg])), twoRows: makeGen(TWO_ROWS, form(TWO_ROWS, { otp: true })).validate().cfg,
+  twoRowsAtCrimp: makeGen(AT_CRIMP, form(AT_CRIMP, { otp: true }, { crimpCut: true, crimpCutManual: true, crimpCutSide: "A" })).validate().cfg });
 /** Что получит станок: зачистка своей операции резки, а нет её — общая разделка сборки. */
 const cutOf = (cfg: Row) => { const strip = ((cfg.ops as Row[]).find((op) => /^cutWire/.test(String(op.type)))!.strip ?? cfg.strip) as Row; return [strip.lenA, strip.lenB]; };
 
@@ -60,11 +64,15 @@ describe("one number for the cutting machine", () => {
     expect(cutOf(makeGen(D, S).validate().cfg)).toEqual(["2,8", "3,2"]);
   });
 
-  it("the cores of a jacketed cable are stripped by a person: the range stays there, and the jacket is one number", () => {
-    const D = data([CABLE], "КТ-30", "КТ-20");
-    const hand = (rotor: boolean) => { const S = form(D, {}, { rotor }), gen = makeGen(D, S); return { labels: gen.getActiveOps().filter((op) => op.type === "stripCable").map((op) => op.label), machine: S.endpoints.map(gen.cutterStrips_) }; };
-    expect(hand(true)).toEqual({ machine: [false, false], labels: ["Зачистка жил под обжим А1 (6,35 - 7,62 (справочно) мм) — 2 шт", "Зачистка жил под обжим Б1 (3,0 - 3,5 мм) — 2 шт"] });
-    expect(hand(false).labels).toEqual(["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 6,35 - 7,62 (справочно) мм) — 1 конц.", "Разделка кабеля под обжим Б1 (оболочка 20 мм, жилы 3,0 - 3,5 мм) — 1 конц."]);
+  /** Зачистка жил кабеля в оболочке у разъёма: после роторного станка — своя операция на STRIP_WIRE, без него — «Разделка кабеля» руками. */
+  const cores = (D: GenData, S: GenState) => makeGen(D, S).getActiveOps().filter((op) => op.type === "stripCable").map((op) => op.label);
+  const picked = (S: GenState, key: string, code: string): GenState => ({ ...S, selectedTemplates: { ...S.selectedTemplates, [key]: code }, manualTemplates: [...S.manualTemplates, key] });
+  it("the cores of a jacketed cable: the stripper has one setting and gets the larger number, a person keeps the base's text; the card decides", () => {
+    const D = data([CABLE], "КТ-30", "КТ-20"), stripper = form(D, {}, { rotor: true }), hand = form(D, {}, { rotor: false });
+    expect(cores(D, stripper)).toEqual(["Зачистка жил под обжим А1 (7,62 мм) — 2 шт", "Зачистка жил под обжим Б1 (3,5 мм) — 2 шт"]);
+    expect(cores(D, hand)).toEqual(["Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 6,35 - 7,62 (справочно) мм) — 1 конц.", "Разделка кабеля под обжим Б1 (оболочка 20 мм, жилы 3,0 - 3,5 мм) — 1 конц."]);
+    expect(cores(D, picked(stripper, "stripCoresA1", "STRIP_CABLE"))[0]).toBe("Зачистка жил под обжим А1 (6,35 - 7,62 (справочно) мм) — 2 шт");
+    expect(cores(D, picked(hand, "stripCableA1", "STRIP_WIRE"))[0]).toBe("Разделка кабеля под обжим А1 (оболочка 20 мм, жилы 7,62 мм) — 1 конц.");
   });
 
   /** Эти же карты сервер проводит через лист ЭТК, очередь резки и номинал ОБ.019: backend/tests/production/test_cutting_ter_strip.py. Обновить — записать
@@ -86,10 +94,27 @@ describe("«Проверить» lets no word into a number the machine takes", 
     expect(makeGen(broken, typed).validate().error).toBe("");
   });
 
-  it("where no machine takes it, the same words hold nobody back: the press strips a wire itself, a person strips the cores", () => {
+  it("where the press strips the wire itself, nobody takes the length and the words hold nobody back; a person cannot work by them either", () => {
     expect(makeGen(D("по месту"), form(D("по месту"))).validate().error).toBe("");
-    const cable = D("по месту", [CABLE]);
-    expect(makeGen(cable, form(cable, {}, { rotor: true })).validate().error).toBe("");
+    for (const rotor of [true, false]) for (const otp of [true, false]) expect(makeGen(D("по месту", [CABLE]), form(D("по месту", [CABLE]), { otp }, { rotor })).validate().error).toBe(bad("по месту"));
+  });
+
+  it("a length typed before the terminal was taken off: still there for the hand strip — checked and seen, taken by nobody — not in the card", () => {
+    const kit = data([CABLE], "КТ-30", "КТ-20"), left = (stripLen: string, rotor: boolean) => {
+      const S = form(kit, { termId: "", stripLen }, { rotor }), gen = makeGen(kit, S), check = gen.validate();
+      return [gen.stripTaker_(S.endpoints[0]), check.error, /3,?5?,?/.test(JSON.stringify((check.cfg.ops as Row[] | undefined)?.map((op) => [op.label, op.strip]) ?? []).replace(/"lenA":"20"|20 мм/g, ""))];
+    };
+    expect([left("3,5,", false), left("3", false), left("3,5,", true)]).toEqual([["hand", bad("3,5,"), false], ["hand", "", true], ["", "", false]]);
+  });
+
+  it("who takes the length: the machine, a person, or nobody", () => {
+    const who = (kit: GenData, ends: Partial<Endpoint>, patch: Partial<GenState> = {}) => { const S = form(kit, ends, patch); return S.endpoints.map(makeGen(kit, S).stripTaker_); };
+    const wires = data(WIRES, "КТ-1,5", "КТ-20"), cable = data([CABLE], "КТ-1,5", "КТ-20");
+    expect([who(wires, {}), who(wires, { otp: true }), who(wires, { double: true }), who(wires, { otp: true, termId: "" }), who(wires, {}, { crimpCut: true, crimpCutManual: true, crimpCutSide: "A" })])
+      .toEqual([["", ""], ["machine", "machine"], ["machine", "machine"], ["machine", "machine"], ["machine", ""]]);
+    // «Без зачистки (ОТП)» у кабеля: после ротора жилы зачищает ОТП, без него лист простой резки показывает общую разделку сборки.
+    expect([who(cable, {}), who(cable, {}, { rotor: false }), who(cable, { otp: true }), who(cable, { otp: true }, { rotor: false }), who(cable, { otp: true, termId: "" }), who(cable, { method: "solder", termId: "" })])
+      .toEqual([["machine", "machine"], ["hand", "hand"], ["", ""], ["machine", "machine"], ["", ""], ["", ""]]);
   });
 
   it("a length typed at an end that lost its terminal, and the jacket at a crimped end, are checked too: the cut takes both", () => {
@@ -108,6 +133,46 @@ describe("«Проверить» lets no word into a number the machine takes", 
       return [S.wires.map(gen.isCoaxWire_), check.field ?? check.error];
     };
     expect([problem({}), problem({ shieldStrip: "8–9" }), problem({ solderStrip: "3-4" })]).toEqual([[[true], ""], [[true], "Оплётка А1"], [[true], "Диэлектрик А1"]]);
+  });
+});
+
+describe("two rows of one article in the base", () => {
+  /** «НВИ 2.5-4» (5–6) и «НВИ 2,5-4» (7–8): чья длина верна, база не говорит. */
+  const TWICE = [...BASE, terFromFields("twin", { terArticle: "НВИ 2,5-4", terStrip: "7–8", terApplicator: "A5", terLPlus: "4", terLMinus: "3", terStep: "2,5" })];
+  const NAMED = (art: string) => `В БД.ТЕР несколько строк с артикулом «${art}»: «НВИ 2,5-4», «НВИ 2.5-4» — длина зачистки, L+/L− и аппликатор не взяты ни из одной. Оставьте одну действующую строку, лишнюю уберите в архив.`;
+
+  it("neither gives a number, however the kit writes the article; the strip says it is missing, «Проверка» names both rows", () => {
+    for (const art of ["НВИ 2,5 - 4", "НВИ 2,5-4", "нви 2.5-4"]) for (const ends of [{ otp: true }, { double: true }]) {
+      const D = data(WIRES, art, "КТ-20", TWICE), check = makeGen(D, form(D, ends)).validate();
+      expect([art, check.error, cutOf(check.cfg), check.warnings.filter((text) => text.startsWith("В БД.ТЕР"))]).toEqual([art, "", ["⚠ НЕТ ДАННЫХ", "3,5"], [NAMED(art)]]);
+      expect(JSON.stringify(check.cfg)).not.toMatch(/5–6|7–8|"6"|"8"|M32|A5/);
+      expect((check.cfg.wires as Row[]).map((w) => w.length)).toEqual([180, 180]);
+    }
+    const cable = data([CABLE], "НВИ 2,5-4", "КТ-20", TWICE), at = (rotor: boolean) => makeGen(cable, form(cable, {}, { rotor })).getActiveOps().find((op) => op.type === "stripCable")!.label;
+    expect([at(true), at(false)]).toEqual(["Зачистка жил под обжим А1 (⚠ НЕТ ДАННЫХ) — 2 шт", "Разделка кабеля под обжим А1 (оболочка 20 мм, жилы ⚠ НЕТ ДАННЫХ) — 1 конц."]);
+  });
+
+  it("a number typed at the connector is taken, and the rows are still named", () => {
+    const D = data(WIRES, "НВИ 2,5-4", "КТ-20", TWICE), S = form(D, { otp: true }), check = makeGen(D, updateEndpoint(D, S, "a1", { stripLen: "5,5" })).validate();
+    expect([cutOf(check.cfg), check.warnings.includes(NAMED("НВИ 2,5-4"))]).toEqual([["5,5", "3,5"], true]);
+  });
+
+  it("a row in the archive is no rival: the live one is taken, even when the archived one is written letter for letter as in the kit", () => {
+    const [dot, comma] = [TWICE[0], TWICE.at(-1)!], rows = (archived: TerRec) => TWICE.map((rec) => (rec === archived ? { ...rec, archived: true } : rec));
+    for (const [gone, number] of [[comma, "6"], [dot, "8"]] as const) for (const art of ["НВИ 2,5-4", "НВИ 2.5-4"]) {
+      const D = data(WIRES, art, "КТ-20", rows(gone)), check = makeGen(D, form(D, { otp: true })).validate();
+      expect([art, cutOf(check.cfg)[0], check.warnings.filter((text) => text.startsWith("В БД.ТЕР"))]).toEqual([art, number, []]);
+    }
+    // Действующей нет — архивная находится, как раньше.
+    const D = data(WIRES, "НВИ 2,5-4", "КТ-20", [{ ...dot, archived: true }, ...BASE.slice(1)]);
+    expect(cutOf(makeGen(D, form(D, { otp: true })).validate().cfg)[0]).toBe("6");
+  });
+
+  it("a card built while the base had two rows opens with an empty field and takes the number as soon as one row is left", () => {
+    const D = data(WIRES, "НВИ 2,5-4", "КТ-20", TWICE), config = formConfig(D, form(D, { otp: true }))!, back = stateFromConfig(D, config, { ms: Infinity })!;
+    expect([back.lost, back.S.endpoints.map((ep) => ep.stripLen || ""), formConfig(D, back.S)]).toEqual([[], ["", ""], config]);
+    const fixed = data(WIRES, "НВИ 2,5-4", "КТ-20"), S = stateFromConfig(fixed, config, { ms: Infinity })!.S;
+    expect(cutOf(makeGen(fixed, S).validate().cfg)).toEqual(["6", "3,5"]);
   });
 });
 
@@ -134,16 +199,35 @@ describe("a card without a saved form", () => {
       ["зачистка у конца Б1 — 4,5 мм по карте, в БД.ТЕР у «КТ-20» — 3,0 - 3,5 мм; в форме оставлено по карте"]]);
   });
 
-  it("the cores a person strips keep the number the technologist gave instead of the base's range", () => {
-    const D = data([CABLE], "КТ-30", "КТ-20"), S = updateEndpoint(D, form(D), "b1", { stripLen: "3,5" }), config = formConfig(D, S)!, back = stateFromConfig(D, config, { ms: Infinity })!;
-    expect([back.S.endpoints.map((ep) => ep.stripLen || ""), formConfig(D, back.S)]).toEqual([["", "3,5"], config]);
+  it("the cores: a number on the stripper is the base's own, the number a technologist gave a person instead of the range stays typed", () => {
+    const D = data([CABLE], "КТ-30", "КТ-20"), back = (rotor: boolean, stripLen = "") => {
+      const S = updateEndpoint(D, form(D, {}, { rotor }), "b1", { stripLen }), config = formConfig(D, S)!, again = stateFromConfig(D, config, { ms: Infinity })!;
+      expect([again.lost, formConfig(D, again.S)]).toEqual([[], config]);
+      return again.S.endpoints.map((ep) => ep.stripLen || "");
+    };
+    expect([back(true), back(true, "3,2"), back(false), back(false, "3,5")]).toEqual([["", ""], ["", "3,2"], ["", ""], ["", "3,5"]]);
+  });
+
+  it("one range written in two ways is one length: «3,0–3,5» of the card is «3,0 - 3,5» of the base", () => {
+    const [, D, make] = PATHS[1], old = JSON.parse(JSON.stringify(formConfig(D, make(D)))) as Row;
+    for (const lenB of ["3,0–3,5", "3.0 - 3.5", "3 - 3,5", "3,0—3,5 мм", "3,0 - 3,5 (справочно)"]) {
+      for (const strip of [(old.ops as Row[])[0].strip, old.strip] as Row[]) Object.assign(strip, { lenB });
+      expect([lenB, ...stateFromConfig(D, old, { ms: Infinity })!.S.endpoints.map((ep) => ep.stripLen || "")]).toEqual([lenB, "", ""]);
+    }
+    // То же в зачистке жил: длина стоит в названии операции.
+    const cable = data([CABLE], "КТ-30", "КТ-20"), config = JSON.parse(JSON.stringify(formConfig(cable, form(cable, {}, { rotor: true })))) as Row, op = (config.ops as Row[]).find((x) => x.opKey === "stripCoresB1")!;
+    for (const text of ["3,0 - 3,5", "3,0–3,5"]) {
+      op.label = `Зачистка жил под обжим Б1 (${text} мм) — 2 шт`;
+      expect([text, stateFromConfig(cable, config, { ms: Infinity })!.S.endpoints.map((ep) => ep.stripLen || "")]).toEqual([text, ["", ""]]);
+    }
   });
 });
 
 describe("on the form", () => {
   /** Генератор новой карты; в базе — «КТ-1.5», в составе — «КТ-1,5». Что записано в базу, — в `sent`. */
-  async function open(strip: string, cable: Comp = WIRES[0]) {
+  async function open(strip: string, cable: Comp = WIRES[0], twin = "") {
     const sent: string[] = [], fields = { terArticle: "КТ-1.5", terStrip: strip, terLPlus: "4", terApplicator: "S19", terStep: "2,5" };
+    const records = [fields, ...(twin ? [{ ...fields, terArticle: twin, terStrip: "7–8" }] : [])].map((own, i) => ({ id: `t${i + 1}`, tab: "ter", display_text: "", source_sheet: "", fields: own }));
     vi.spyOn(window, "confirm").mockImplementation((text) => { sent.push(`вопрос: ${text}`); return true; });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input), method = init?.method ?? "GET";
@@ -152,7 +236,7 @@ describe("on the form", () => {
       if (path.startsWith("/api/references/tech-operations")) {
         if (method !== "GET") sent.push(`${method} ${path.split("/").at(-1)} ${init!.body}`);
         body = method === "PATCH" ? { id: "t1", tab: "ter", display_text: "", source_sheet: "", fields: { ...fields, terLMinus: "3" } }
-          : { metadata: null, columns: [], records: /tab=ter(&|$)/.test(path) ? [{ id: "t1", tab: "ter", display_text: "", source_sheet: "", fields }] : [] };
+          : { metadata: null, columns: [], records: /tab=ter(&|$)/.test(path) ? records : [] };
       }
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
@@ -172,7 +256,7 @@ describe("on the form", () => {
     // Провод зачищает пресс — длина, какой её пишет база.
     expect([field().getAttribute("placeholder"), end.getByText("из БД").textContent]).toEqual(["2,0 - 2,5", "из БД"]);
     preStripped();
-    expect([field().getAttribute("placeholder"), end.getByText("из БД 2,0–2,5").closest("label")!.title]).toEqual(["2,5", "В БД.ТЕР — 2,0–2,5 мм. Станок резки ставит одно число: большее."]);
+    expect([field().getAttribute("placeholder"), end.getByText("из БД 2,0–2,5").closest("label")!.title]).toEqual(["2,5", "В БД.ТЕР — 2,0–2,5 мм. Станок ставит одно число: большее."]);
     // Число из базы — не своя длина: писать его поверх диапазона не предлагается.
     expect(end.queryByRole("button", { name: "Записать в БД" })).not.toBeInTheDocument();
     fireEvent.change(field(), { target: { value: "3" } });
@@ -185,6 +269,24 @@ describe("on the form", () => {
     fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
     await end.findByText(/^Записано в БД\.ТЕР/);
     expect(sent).toEqual([`PATCH t1 ${JSON.stringify({ edits: [{ field: "terLMinus", old: "", value: "3" }] })}`]);
+  });
+
+  it("two rows of the article: the card and «Проверка» name both, no number stands in the field, and «Записать в БД» adds no third one", async () => {
+    const { sent, field } = await open("2,0 - 2,5", WIRES[0], "КТ 1,5"), opened = vi.spyOn(window, "open").mockReturnValue(null);
+    fireEvent.click(screen.getByRole("tab", { name: "Межплатная" })); // провод и его длина — из состава и названия
+    const end = within(await screen.findByLabelText("Нормы терминала А1"));
+    const [hint] = screen.getAllByText(/несколько строк в БД\.ТЕР/);
+    expect([hint.textContent, hint.title]).toEqual(["1 шт · несколько строк в БД.ТЕР", "В БД.ТЕР: «КТ 1,5», «КТ-1.5». Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив."]);
+    expect([field().getAttribute("placeholder"), end.getByText("не взята").className, (end.getByLabelText("L+ А1") as HTMLInputElement).value]).toEqual(["—", "tone-danger", ""]);
+    fireEvent.change(end.getByLabelText("L− А1"), { target: { value: "3" } });
+    fireEvent.click(end.getByRole("button", { name: "Записать в БД" }));
+    expect(await end.findByRole("alert")).toHaveTextContent("В БД.ТЕР несколько строк этого артикула: «КТ 1,5», «КТ-1.5» — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив.");
+    expect(sent).toEqual([]);
+    toCheck();
+    const line = within(checkList()).getByText(/^Две строки базы на один артикул/).closest("li")!;
+    expect(line).toHaveTextContent("В БД.ТЕР несколько строк с артикулом «КТ-1,5»: «КТ 1,5», «КТ-1.5» — длина зачистки, L+/L− и аппликатор не взяты ни из одной.");
+    fireEvent.click(within(line).getByRole("button", { name: "Открыть строки…" }));
+    expect(String(opened.mock.calls[0][0])).toContain(`section=references&tab=ter&q=${encodeURIComponent("КТ 1,5")}`);
   });
 
   it("words instead of a length stop «Проверить ЭТК» at the field; a number typed there lets it go", async () => {
@@ -221,11 +323,16 @@ describe("on the form", () => {
     fireEvent.click(method.getByRole("radio", { name: "Обжим" }));
     await fix("Поле «Разделка оболочки А1»: «15,,» — не число", jacket);
 
-    preStripped();
+    // Без роторного станка длину берёт «Разделка кабеля» — и у конца, с которого сняли терминал: поле остаётся.
+    fireEvent.click(screen.getByLabelText(/^Роторный станок/));
     fireEvent.change(field(), { target: { value: "3,5," } });
     fireEvent.change(screen.getByLabelText("Терминал А1"), { target: { value: "" } });
     await fix("Поле «Зачистка А1»: «3,5,» — не число", field);
     toCheck();
     expect(checkList()).not.toHaveTextContent("не число");
+    // Верное число видно так же, а не взял его никто — нет и поля.
+    expect(field()).toHaveValue("15");
+    fireEvent.click(screen.getByLabelText(/^Роторный станок/));
+    expect(screen.queryByLabelText("Зачистка А1")).not.toBeInTheDocument();
   });
 });

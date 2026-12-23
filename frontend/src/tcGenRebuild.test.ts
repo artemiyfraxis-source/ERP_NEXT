@@ -9,7 +9,7 @@ import { formConfig } from "./genConfigRestore";
 import { genSnapshot } from "./genBuildState";
 import { generatorData, refsFromRecords } from "./tcGenBatch";
 import { opWithoutCardWarning } from "./tcGenCheck";
-import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenState } from "./tcGenLogic";
+import { addEndpoint, complexByHand, GEN_RULES_LETTERS_, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, withEndNames_, type GenData, type GenState } from "./tcGenLogic";
 import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
 
 /* Пересборка выданной ЭТК без браузера обязана отправить ровно то, что отправила бы форма, открытая на этой карте: здесь
@@ -53,14 +53,17 @@ const card = (build_config: Row | null, operations: Row[] = []): ProjectTechcard
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+/** Справочники, которые форме отдаёт сервер. */
+let library: RebuildRefs = refs;
 beforeEach(() => {
+  library = refs;
   window.localStorage.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: refs.templates.map((t) => ({ ...t, code: t.title.split(" | ")[0], name: "", steps: 1, tooling: 1 })) });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: library.templates.map((t) => ({ ...t, code: t.title.split(" | ")[0], name: "", steps: 1, tooling: 1 })) });
     if (path.startsWith("/api/references/tech-operations?")) {
       const tab = new URLSearchParams(path.split("?")[1]).get("tab");
-      const rows = tab === "ter" ? refs.ter : tab === "op" ? refs.op.map((fields, i) => ({ id: `op${i}`, fields })) : [];
+      const rows = tab === "ter" ? library.ter : tab === "op" ? library.op.map((fields, i) => ({ id: `op${i}`, fields })) : [];
       return json({ metadata: null, columns: [], records: rows.map((row) => ({ tab, display_text: "", source_sheet: "", ...row })) });
     }
     if (path === "/api/references/wire-dia") return json({ columns: [], series: [], records: refs.wire_dia.map((fields, i) => ({ id: `w${i}`, display_text: "", source_sheet: "", fields })) });
@@ -165,6 +168,57 @@ describe("пересборка выданной ЭТК повторяет фор
     expect(result.error).toBe("");
     expect(result.config).toEqual(await formSends(issued, bom));
     expect((result.config!.coax as Row).cableLength).toBe(coax.cableLength);
+  });
+});
+
+describe("одна длина станку (23.12)", () => {
+  /** «SXH-001T-P0.6» с длиной `strip` в базе и, если задано, второй строкой того же артикула. */
+  const base = (strip: string, twin?: string): RebuildRefs => ({ ...refs,
+    templates: [...refs.templates, { id: "rotor", title: "CUT_COAX+2strip | Резка с разделкой", category: "Резка" }, { id: "sw", title: "STRIP_WIRE | Разделка", category: "Разделка" }],
+    op: [...refs.op, { opNumber: "STRIP_WIRE", opName: "Зачистка", tPrep: "120", tOp: "5", tMachine: "2" }],
+    ter: ["SXH-001T-P0.6", ...(twin ? [twin] : [])].map((terArticle, i) => ({ ...refs.ter[0], id: `t${i}`, fields: { ...refs.ter[0].fields, terArticle, terStrip: strip } })) });
+  const crimped = (D: GenData, patch: Parameters<typeof updateEndpoint>[3]): GenState => {
+    let S: GenState = { ...withEndNames_({ ...initState(D), genRules: GEN_RULES_LETTERS_ }), tab: "inter" };
+    S.endpoints.forEach((ep) => { S = updateEndpoint(D, S, ep.id, { method: "crimp", connId: "kit-2", termId: "kit-1", ...patch }); });
+    return S;
+  };
+
+  it("время зачистки жил, введённое, пока в её названии стоял диапазон базы, остаётся — и в форме, и в пересборке", async () => {
+    library = base("3,0 - 3,5");
+    const bom: KitsetBom = { ...kit(), components: [{ id: "kit-0", kd: "", type: "Кабель", name: "LiYY 2x0,25", art: "LiYY 2x0,25", qty: 0.15 }, ...kit().components.slice(1)] };
+    const D = generatorData(refsFromRecords(library), bom as never), S = crimped(D, {}), spec = makeGen(D, S).getActiveOps().find((op) => op.opKey === "stripCoresB1")!;
+    expect(spec.label).toBe("Зачистка жил под обжим Б1 (3,5 мм) — 2 шт");
+    // Отпечаток — какой форма ставила прежней операции: с диапазоном и прежней буквой конца.
+    const saved = (label: string) => card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, { ...S,
+      times: { stripCoresB1: { tmpl: "sw", tPrep: "77", tOp: "5", tMachine: "2", fp: timeFingerprint({ ...spec, label }, S.endpoints) } as never } }, {}, {}) });
+    const time = (config: Row | null) => ((config!.ops as Row[]).find((op) => op.opKey === "stripCoresB1") as Row).tPrep;
+    for (const label of ["Зачистка жил под обжим В1 (3,0 - 3,5 мм) — 2 шт", "Зачистка жил под обжим В1 (3,5 мм) — 2 шт"]) {
+      const result = replay(saved(label), bom, library);
+      expect([result.error, result.dropped, time(result.config)]).toEqual(["", [], "77"]);
+      expect(result.config).toEqual(await formSends(saved(label), bom));
+    }
+    const other = replay(saved("Зачистка жил под обжим В1 (4,0 мм) — 2 шт"), bom, library);
+    expect([other.dropped.length, time(other.config)]).toEqual([1, "120"]);
+  });
+
+  it("длину, которую карта держит, а база теперь называет дважды, пересборка называет потерянной", () => {
+    const D = generatorData(refsFromRecords(base("2,5")), kit() as never), S = crimped(D, { otp: true }), config = formConfig(D, S)!;
+    const withForm = card({ ...config, gen_state: genSnapshot(D.components, S, {}, {}) }), label = String((config.ops as Row[])[0].label);
+    expect(replay(withForm, kit(), base("2,5"))).toMatchObject({ error: "", lost: [] });
+    const twice = replay(withForm, kit(), base("2,5", "SXH-001T-P0,6"));
+    expect(twice.lost).toEqual([`«${label}»: длина зачистки 2,5 мм — теперь ⚠ НЕТ ДАННЫХ, в БД.ТЕР несколько строк этого терминала`]);
+    expect(((twice.config!.ops as Row[])[0].strip as Row)).toMatchObject({ a: true, lenA: "⚠ НЕТ ДАННЫХ", b: true, lenB: "⚠ НЕТ ДАННЫХ" });
+    expect(twice.warnings.filter((text) => text.startsWith("В БД.ТЕР"))).toEqual([expect.stringContaining("«SXH-001T-P0,6», «SXH-001T-P0.6»")]);
+    // Карта без сохранённой формы держит своё число сама: терять нечего.
+    const bare = replay(card(plain(config)), kit(), base("2,5", "SXH-001T-P0,6"));
+    expect([bare.lost.filter((text) => text.includes("НЕТ ДАННЫХ")), ((bare.config!.ops as Row[])[0].strip as Row).lenA]).toEqual([[], "2,5"]);
+  });
+
+  it("длина зачистки жил стоит только в названии операции — её потеря названа тоже", () => {
+    const bom: KitsetBom = { ...kit(), components: [{ id: "kit-0", kd: "", type: "Кабель", name: "LiYY 2x0,25", art: "LiYY 2x0,25", qty: 0.15 }, ...kit().components.slice(1)] };
+    const D = generatorData(refsFromRecords(base("2,5")), bom as never), S = crimped(D, {});
+    const twice = replay(card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) }), bom, base("2,5", "SXH-001T-P0,6"));
+    expect(twice.lost).toEqual(["А1", "Б1"].map((end) => `«Зачистка жил под обжим ${end} (2,5 мм) — 2 шт»: длина зачистки 2,5 мм — теперь ⚠ НЕТ ДАННЫХ, в БД.ТЕР несколько строк этого терминала`));
   });
 });
 

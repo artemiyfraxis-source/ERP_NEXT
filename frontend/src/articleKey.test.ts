@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import fixture from "../../backend/tests/fixtures/article-keys.json";
-import { bareArticle, terminalKey } from "./articleKey";
-import { lugByArt, lugRecordsOf } from "./tcGenLugs";
+import { bareArticle, matchArticle, terminalKey } from "./articleKey";
+import { lugByArt, lugRecordsOf, lugRivals } from "./tcGenLugs";
 import { emptyState, initState, makeGen, normalizeArt_, terFromFields, updateEndpoint, type GenData } from "./tcGenLogic";
 import { pairsFromSeries, normalizeTerminalArt } from "./terminalPick";
 
@@ -29,6 +29,23 @@ describe("one key for every spelling of an article", () => {
   });
 });
 
+/** Те же случаи — у сервера: `match_terminal` (references/technology.py, #1622). */
+describe("which row is taken when the base has several of one article", () => {
+  const rec = (id: string, article: string, archived = false, articleBag = "") => ({ id, article, articleBag, ...(archived ? { archived } : {}) });
+  const pick = (rows: Array<ReturnType<typeof rec>>, art: string) => { const match = matchArticle(rows, art); return match.row?.id ?? match.rivals; };
+  it.each([
+    ["a live row before an archived one written letter for letter as asked", [rec("old", "КТ-1,5", true), rec("live", "КТ 1.5")], "КТ-1,5", "live"],
+    ["an archived row where no live one is", [rec("old", "КТ-1,5", true), rec("other", "КТ-15")], "кт 1.5", "old"],
+    ["of several archived — the one written as asked", [rec("a", "КТ-1,5", true), rec("b", "КТ 1.5", true)], "кт1.5", "b"],
+    ["of several archived none is written so — neither", [rec("a", "КТ-1,5", true), rec("b", "КТ 1.5", true)], "КТ_1.5", ["КТ 1.5", "КТ-1,5"]],
+    ["the live row of the same contact on another reel, «(N)», before the archived one", [rec("old", "SXH-001T-P0.6", true), rec("live", "SXH-001T-P0,6(N)")], "SXH-001T-P0.6", "live"],
+    ["«X» and «X(N)», both live, are two contacts", [rec("plain", "SXH-001T-P0.6"), rec("reel", "SXH-001T-P0.6(N)")], "SXH-001T-P0,6", "plain"],
+    ["rows written the same are one terminal: the first", [rec("first", "КТ-1,5"), rec("second", "кт - 1,5")], "КТ-1.5", "first"],
+    ["the BAG article of one row and the REEL article of another", [rec("reel", "КТ-1,5"), rec("bag", "КТ-9", false, "КТ-1.5")], "КТ-1,5", ["КТ-1,5", "КТ-1.5"]],
+    ["nothing asked, nothing found", [rec("a", "КТ-1,5")], " - ", []],
+  ] as const)("%s", (_name, rows, art, expected) => expect(pick([...rows], art)).toEqual(expected));
+});
+
 describe("the generator finds the row whatever the sign is", () => {
   it.each(KNOWN.map((group, i) => [group.key, group, `r${i}`] as const))("%s", (_name, group, id) => {
     for (const art of group.spellings) expect([art, find(art), lugByArt(lugRecordsOf(rows), art)?.id ?? null]).toEqual([art, id, id]);
@@ -47,9 +64,14 @@ describe("the generator finds the row whatever the sign is", () => {
     expect(["BVI 2,5", "КВТ BVI-2,5", "JST SYM-001T-P0,6", "SYM-001T-P0,6(N)", "JST SYM-001T-P0.6 (N)", "SXH-001T-P0.6(N)"].map((art) => find(art, D))).toEqual(["bag", "bag", "sym", "sym", "sym", null]);
   });
 
-  it("two rows of one article: the one written as in the kit, not the first", () => {
+  it("two rows of one article written differently: neither, whatever the kit writes — a lug and a contact alike", () => {
     const twins = [{ id: "dot", ter_kind: "lug", fields: { terArticle: "НВИ 2.5-4" } }, { id: "comma", ter_kind: "lug", fields: { terArticle: "НВИ 2,5-4" } }], D = base(twins.map((row) => terFromFields(row.id, row.fields)));
-    expect(["НВИ 2,5-4", "нви 2.5-4"].map((art) => [find(art, D), lugByArt(lugRecordsOf(twins), art)?.id])).toEqual([["comma", "comma"], ["dot", "dot"]]);
+    for (const art of ["НВИ 2,5-4", "нви 2.5-4", "НВИ 2,5 - 4", "КВТ НВИ 2,5-4"]) {
+      const both = ["НВИ 2,5-4", "НВИ 2.5-4"], lugs = lugRecordsOf(twins);
+      expect([art, find(art, D), makeGen(D, emptyState()).terRivals_(art)]).toEqual([art, null, both]);
+      if (!art.startsWith("КВТ")) expect([lugByArt(lugs, art), lugRivals(lugs, art)]).toEqual([null, both]);
+    }
+    expect(makeGen(base(), emptyState()).terRivals_("НВИ 2,5-4")).toEqual([]);
   });
 
   it("a lug found in the base, which states no allowance for lugs, still says that the cut has none; a contact's allowance is added", () => {

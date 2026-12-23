@@ -83,6 +83,14 @@ describe("a USB card", () => {
     expect(strips(makeGen(D, with_(S, { solderStrip: "4" })).buildConfig())[0]).toMatchObject({ coreA: "4" });
   });
 
+  it("the card decides who strips the cores: with STRIP_WIRE chosen the stripper gets one number, and the field takes no range", () => {
+    const lib: GenData = { ...D, templates: [...TEMPLATES, { id: "STRIP_WIRE", title: "STRIP_WIRE | Разделка", category: "Разделка" }] };
+    const S = initState(lib), chosen: GenState = { ...S, selectedTemplates: { stripCoresA1: "STRIP_WIRE" }, manualTemplates: ["stripCoresA1"] }, gen = makeGen(lib, chosen);
+    expect(gen.getActiveOps().filter((op) => op.type === "stripCable").map((op) => op.label)).toEqual(["Зачистка жил под пайку А1 (4 мм) — 4 шт", "Зачистка жил под пайку В1 (3–4 мм) — 4 шт"]);
+    expect(chosen.endpoints.map((ep) => [gen.usbCores_(ep), gen.solderStripText_(ep)])).toEqual([[false, "4"], [true, "3–4"]]);
+    expect(gen.validate().error).toBe("");
+  });
+
   it("a wrong range stops the save and names the field", () => {
     for (const typed of ["4–3", "3–", "a–b"]) {
       expect(makeGen(D, with_(initState(D), { solderStrip: typed })).validate()).toMatchObject({ field: "Зачистка А1",

@@ -1,5 +1,5 @@
 import type { TechOperationRecord } from "./api";
-import { parseLengthVal_, terFromFields, type Gen, type GenState, type TerRec } from "./tcGenLogic";
+import { parseLengthVal_, terFromRecord, type Gen, type GenState, type TerRec } from "./tcGenLogic";
 
 /* «Записать в БД» карточки разъёма генератора: нормы терминала (L+, L−, шаг, аппликатор) — в его запись БД.ТЕР.
    Владелец 13.10.2026: «после записывания введённое число удаляется» и «в БД нет припусков в минус» — запись проверяется
@@ -41,7 +41,7 @@ export function terNewFields(article: string, edits: TerEdits): Record<string, s
 }
 
 /** Запись, как её вернул сервер, — в виде справочника генератора. */
-export const terSaved = (record: TechOperationRecord): TerRec => terFromFields(record.id, record.fields || {});
+export const terSaved = (record: TechOperationRecord): TerRec => terFromRecord(record);
 
 /** Что ввели, а сервер не сохранил (подписи полей): такая запись — ошибка, введённое остаётся в форме. */
 export function terLost(edits: TerEdits, saved: TerRec): string[] {

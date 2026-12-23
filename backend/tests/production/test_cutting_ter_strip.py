@@ -51,6 +51,27 @@ def test_the_sheet_of_the_crimp_at_the_cut_names_the_numbers():
     assert "2,0 - 2,5" not in json.dumps(cut, ensure_ascii=False)
 
 
+def test_a_length_the_base_has_twice_is_said_to_be_missing_wherever_the_cut_is_read():
+    """Two active rows of one terminal: the generator takes neither. The sheet says so in the strip, the queue has no number and a
+    warning, ОБ.019 none."""
+    missing = "⚠ НЕТ ДАННЫХ"
+    queue, lines = _cuts(FIXTURE["twoRows"])
+    cut = next(op for op in _issued(FIXTURE["twoRows"])["operations"] if op["type"] in WIRE_CUTS)
+
+    assert cut["fields"]["strip"] == {"a": True, "b": True, "lenA": missing, "lenB": "3,5"}
+    assert [(values["sides"]["A"]["value"], values["sides"]["B"]["value"]) for values in queue] == [("", "3,5")]
+    assert [_missing(item["warnings"]) for item in (*queue, *lines)] == [["нет в ЭТК: длина зачистки А"]] * (len(queue) + len(lines))
+    assert _nominal({"cable": "", "operations": [cut]}) == (None, Decimal("3.5"))
+
+
+def test_the_steps_of_the_crimp_at_the_cut_never_give_the_other_ends_length_for_both():
+    cut = _issued(FIXTURE["twoRowsAtCrimp"])["operations"][0]
+
+    assert (cut["type"], cut["fields"]["strip"]["lenA"], cut["fields"]["strip"]["lenB"]) == ("cutWireCrimp", "2,5", "⚠ НЕТ ДАННЫХ")
+    named = [step["text"] for step in cut["card"]["steps"] if "2,5 мм" in step["text"]]
+    assert named and all("А 2,5 мм, Б ⚠ НЕТ ДАННЫХ" in text for text in named)
+
+
 def test_a_range_left_in_the_cut_is_no_number_to_either():
     """What the generator must not send: the same card as it was built before."""
     config = deepcopy(FIXTURE["otp"])

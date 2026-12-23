@@ -5,6 +5,7 @@
 from datetime import datetime, timezone
 
 from app.main import app
+from app.modules.references.application import RecordArchiveCommand, set_record_archived
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
 from app.modules.references.wire_makers import LEGACY_FIELD
@@ -114,18 +115,39 @@ def test_the_lot_names_catalog_knows_the_maker_of_a_lug(references_api):
     assert catalog.lookup("НШВИ 0.5-8", ())["manufacturer"].value == "КВТ"
 
 
-def test_the_generator_refs_carry_lugs_and_every_cable(references_api):
-    class _Cards:
-        def __enter__(self):
-            self.operation_cards = type("Cards", (), {"list": staticmethod(lambda: [])})()
-            return self
+class _Cards:
+    """The template library of the generator: empty."""
+    def __enter__(self):
+        self.operation_cards = type("Cards", (), {"list": staticmethod(lambda: [])})()
+        return self
 
-        def __exit__(self, *exc):
-            return None
+    def __exit__(self, *exc):
+        return None
+
+
+def test_the_generator_refs_carry_lugs_and_every_cable(references_api):
     refs = generator_refs(_Cards, _seed(references_api))
     assert {row["fields"]["Series"] for row in refs["ter"]} == {"НШВИ 0.5", "XHP"}
     assert {(row["cable_kind"], row["fields"]["Марка"]) for row in refs["prov"]} == {
         ("coax", "RG-316"), ("multi", "LiYCY 2x0,34"), ("wire", "МГТФ 0,35")}
+
+
+def test_the_generator_is_told_which_terminal_row_is_archived(references_api):
+    """A twin written with the other sign shares no identity with the active row, so both reach the bulk generation; without the
+    mark it would take the archived one, written as the kit writes the article (articleKey.ts `matchArticle`)."""
+    factory = _seed(references_api)
+    assert all(set(row) == {"id", "fields"} for row in generator_refs(_Cards, factory)["ter"])  # nothing archived — nothing said
+    with factory() as uow:
+        twin = TechOperationRecord.create(tab=TechOperationTab.LUG, display_text="НШВИ 0,5", search_text="", source_sheet="БД.ТЕР",
+                                          sort_key="НШВИ 0,5", fields={**LUG, "Series": "НШВИ 0,5", "terArticle": "НШВИ 0,5-8", "Артикул контакта (REEL)": "НШВИ 0,5-8"})
+        uow.tech_operations.save(twin)
+        uow.commit()
+    set_record_archived(RecordArchiveCommand(record_id=twin.id, reason="дубль", actor=ACTOR, now=NOW, archive=True), factory())
+
+    rows = generator_refs(_Cards, factory)["ter"]
+
+    assert {row["fields"]["terArticle"]: row.get("archived", False) for row in rows} == {
+        "НШВИ 0.5-8": False, "НШВИ 0,5-8": True, "SXH-001T-P0.6": False}
 
 
 def test_the_etk_build_reads_lugs_and_every_cable(references_api):

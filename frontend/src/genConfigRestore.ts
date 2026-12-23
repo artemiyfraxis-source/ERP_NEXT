@@ -1,11 +1,12 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
   CRIMP_BOTH_, END_LETTERS_AB_, FOLD_STRIP_MM_, JACKET_SHRINK_LEN_MM_, JACKET_STRIP_MM_, LENGTH_MAX_MM_, NO_WIRES, REF_TUBE_, SPLICE_REST_, SPLICE_STRIP_MM_, WRAP_SLOTS_, compMarkKey, emptyRework, endLetterRu_, formatCorePins_,
-  cutterStrip_, initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
+  cutterStrip_, NO_DATA_, numberRange_, initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
   type Endpoint, type Gen, type GenData, type GenState, type HsRow, type Side, type WireEntry, type WireEnd,
 } from "./tcGenLogic";
 import { KD_PRINT_KEY, markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
+import { lugTypeByArt } from "./tcGenLugs";
 import type { TwistRow } from "./twistGroups";
 import ENRICHED from "./genEnrichedKeys.json";
 
@@ -449,22 +450,33 @@ function twinNotes(config: Row, ends: End[], S: GenState): string[] {
 
 // ── Разделка ────────────────────────────────────────────────────────────────
 
+/** Длина в сборке; «⚠ НЕТ ДАННЫХ» (в базе две строки артикула) — та же пустая: своей у конца не становится. */
+const lengthText = (value: unknown): string => (text(value) === NO_DATA_ ? "" : text(value));
 /** Длина зачистки жил операции у разъёма: из `strip` (USB — `coreA`/`coreB`), у карт до неё — из названия («Зачистка жил под пайку А1 (3 мм)»). */
 function coreStripOf(op: Row | undefined, side: Side): string {
   if (!op) return "";
   const strip = isRow(op.strip) ? op.strip : {};
-  return text(strip[`core${side}`]) || text(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:[-–][\d.,]+)?) мм\)/.exec(text(op.label))?.[1] || "";
+  return lengthText(strip[`core${side}`]) || lengthText(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:\s*[-–—]\s*[\d.,]+)?(?: \([^()]*\))?) мм\)/.exec(text(op.label))?.[1] || "";
 }
+/** Полуавтомат STRIP_WIRE: длину он берёт одним числом (tcGenLogic.stripsByMachine_), остальные зачистки у разъёма делает человек. */
+const isStripWire = (op: Row | undefined): boolean => !!op && [op.opNum, op.templateId].some((x) => /^STRIP[_-]WIRE\b/i.test(text(x)));
 /** Жилы зачищает операция у разъёма, даже когда их длина не задана («жилы ? мм»): с ОТП этой части в ней нет. */
 const stripsCores = (op: Row | undefined, side: Side): boolean => (isRow(op?.strip) && `core${side}` in op.strip) || /жилы /.test(text(op?.label));
 const jacketOf = (op: Row | undefined, side: Side): string =>
   (op && ((isRow(op.strip) && text(op.strip[`len${side}`])) || /оболочка ([\d.,]+) мм/.exec(text(op.label))?.[1])) || "";
 /** Резка ротором (снимает оболочку кабеля): по карте, карте по правилу или названию; иначе кабель зачищали как провод. */
 const isRotorCut = (op: Row) => [op.opNum, op.templateId, op.cardWant].some((x) => /^CUT[_-](?:COAX|CABLE)[+-]/i.test(text(x))) || /на роторе/.test(text(op.label));
+/** Концы диапазона числами, как бы его ни записали: «3,0–3,5», «3.0 - 3.5 мм», «3,0 - 3,5 (справочно)»; не диапазон — null. */
+const rangeOf = (value: string): [number, number] | null => {
+  const ends = numberRange_(value.replace(/\s*\([^()]*\)\s*$/, "").replace(/\s*мм$/i, "")).split("–").map((x) => Number(x.replace(",", ".")));
+  return ends.length === 2 ? [ends[0], ends[1]] : null;
+};
+/** Одна и та же длина зачистки: число — как число, диапазон — по своим концам. */
+const sameStrip = (a: string, b: string) => { const x = rangeOf(a), y = rangeOf(b); return x && y ? same(x, y) : sameSize(a, b); };
 /** Число из диапазона «5–6» — в нём; пометка базы в скобках («6,35 - 7,62 (справочно)») диапазона не меняет. */
 const inRange = (value: string, range: string) => {
-  const m = /^\s*(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)\s*(?:\([^()]*\)\s*)?$/.exec(range), n = Number(value.replace(",", "."));
-  return !!m && n >= Number(m[1].replace(",", ".")) && n <= Number(m[2].replace(",", "."));
+  const ends = rangeOf(range), n = Number(value.replace(",", "."));
+  return !!ends && n >= ends[0] && n <= ends[1];
 };
 
 /** Что форма узнала о концах и что осталось спросить: `notes` — строкой, `choices` — несколько прочтений, их решает сверка со сборкой; `note` ""
@@ -483,7 +495,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
   const cuts = ops.filter((op) => /^cutWire/.test(text(op.type))).flatMap((op) => { const own = rows(op.wires), at = positionsOf(cfgWires, own, free); return own.map((_, i) => ({ op, at: at[i] })); });
   const twin = (a: number, b: number) => a === b || same([norm(cfgWires[a].art), norm(cfgWires[a].name), Number(cfgWires[a].length)], [norm(cfgWires[b].art), norm(cfgWires[b].name), Number(cfgWires[b].length)]);
   /** Зачистка стороны резкой: null — станок этот конец не трогал. */
-  const cutLen = (op: Row, side: Side) => (isRow(op.strip) && op.strip[side.toLowerCase()] === true ? text(op.strip[`len${side}`]) : null);
+  const cutLen = (op: Row, side: Side) => (isRow(op.strip) && op.strip[side.toLowerCase()] === true ? lengthText(op.strip[`len${side}`]) : null);
   /** Длины, которыми мог быть зачищен конец кабелей `at`: своя строка резки — первой, у одинаковых проводов — и другие. */
   const lensOf = (at: number[], side: Side): Array<string | null> => {
     const lists = at.map((pos) => cuts.filter((c) => c.at >= 0 && twin(c.at, pos)).sort((a, b) => Number(b.at === pos) - Number(a.at === pos)).map((c) => cutLen(c.op, side))).filter((list) => list.length);
@@ -514,7 +526,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
     const first = !solder && isRow(config.strip) && firstCrimp(side) === ep.id, flag = top[side.toLowerCase()] === true;
     const cable = cablesOf(end), plain = at.filter((pos) => !cable.includes(pos));
     const patch: Partial<Endpoint> = {};
-    let core = "";
+    let core = "", coreByMachine = false;
     if (cable.length) {
       const cut = cuts.find((c) => c.at === cable[0])?.op, jackOp = jackOpOf(key), coreOp = opOf(`stripCores${key}`);
       const strip = cut && rotor ? (isRow(cut.strip) ? cut.strip : {}) : isRow(jackOp?.strip) ? jackOp.strip : {};
@@ -525,6 +537,7 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
       } else {
         if (jacket && cable.some((pos) => jacket !== (byCable.get(pos) || JACKET_STRIP_MM_))) patch.jacket = jacket;
         core = coreStripOf(rotor ? coreOp : jackOp, side);
+        coreByMachine = isStripWire(rotor ? coreOp : jackOp);
         // Без ротора паяный конец кабеля резка зачищает той же длиной, что и жилы.
         if (!core && !rotor && solder && cut) core = cutLen(cut, side) || "";
         // Кабель, записанный одним проводом, назван отдельно — со всеми концами сразу.
@@ -559,15 +572,16 @@ function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSt
         }
       }
       const base = gen.epStripLen_({ ...ep, stripLen: "" });
-      // Станок берёт из диапазона БД.ТЕР одно число — это тоже длина из базы. Жилы кабеля у того же конца человек зачищает по самому диапазону: число
-      // вместо него — уже выбор технолога.
-      const cutFromBase = !!plain.length && (!core || sameSize(core, base));
+      // Станок — резка или STRIP_WIRE — берёт из диапазона БД.ТЕР одно число: это тоже длина из базы. Человек зачищает жилы по самому диапазону: число
+      // вместо него — уже выбор технолога, и у резки того же конца тоже.
+      const fromBase = (size: string, byMachine: boolean) => sameStrip(size, base) || (byMachine && sameSize(size, cutterStrip_(base)));
+      const coreTyped = !!core && !fromBase(core, coreByMachine);
       const set = (value: string | null): Partial<Endpoint> => {
         // Своей резки у конца нет — длина из общей разделки сборки: её тоже ставит станок.
-        const size = value ?? (patch.otp && first ? text(top[`len${side}`]) : ""), byMachine = value === null || cutFromBase;
+        const size = value ?? (patch.otp && first ? lengthText(top[`len${side}`]) : ""), byMachine = value === null || (plain.length ? !coreTyped : coreByMachine);
         // Длина из БД.ТЕР — своей у разъёма не становится; другая — остаётся как в карте, одним числом: диапазон форма не принимает. Сложенную жилу без
         // ОТП резка зачищает своей длиной.
-        return !size || (ep.fold && !patch.otp) || sameSize(size, base) || (byMachine && sameSize(size, cutterStrip_(base))) ? {} : { stripLen: cutterStrip_(size) };
+        return !size || (ep.fold && !patch.otp) || fromBase(size, byMachine) ? {} : { stripLen: cutterStrip_(size) };
       };
       Object.assign(patch, set(plain.length ? len : core || null));
       if (plain.length) choices.push(...others(lens, set, ep, name));
@@ -898,7 +912,7 @@ function readSplices(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState
 }
 
 /** Хвосты: зачистка и лужение или наконечники (их концы — в распиновке; нет её — все концы без разъёма). */
-function readTails(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[] } {
+function readTails(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[] } {
   const ops = rows(config.ops), strip = ops.find((op) => op.opKey === "stripTail"), tin = ops.some((op) => op.opKey === "tinTail") || !!strip || ops.some((op) => op.type === "cutWireStrip" && op.tin === true);
   const lugs = ops.filter((op) => /^prsLug/.test(text(op.opKey))), notes: string[] = [];
   let next: GenState = { ...S, tailTin: { strip: S.tailTin?.strip ?? "", enabled: tin } };
@@ -908,12 +922,23 @@ function readTails(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenSta
   if (lugs.length) {
     const active = next.wires.filter((w) => w.compId), arts: Record<string, string> = {};
     lugs.forEach((op) => positionsOf(rows(config.wires), rows(op.wires)).forEach((at) => { if (at >= 0 && isRow(op.ep)) arts[String(active[at].idx)] = text(op.ep.termArt); }));
-    next = { ...next, tailLug: { enabled: true, type: /наконечники ([^,(]+?) \(/.exec(text(ops.find((op) => /^stripLug/.test(text(op.opKey)))?.label))?.[1] || "", arts } };
+    // Тип говорит справочник по артикулам опрессовки; нет их там — название зачистки (у разделённой по длинам в нём артикулы, а не тип).
+    const types = new Set(Object.values(arts).map((art) => lugTypeByArt(D.lugRecords || [], art))), named = /наконечники ([^,(]+?) \(/.exec(text(ops.find((op) => /^stripLug/.test(text(op.opKey)))?.label))?.[1] || "";
+    next = { ...next, tailLug: { enabled: true, type: (types.size === 1 && [...types][0]) || named, arts } };
   }
   if (!next.tails?.length) {
     const loose = looseEnds(gen, ends, next).filter((end) => !(next.splices || []).some((sp) => sp.ends.some((x) => same(x, end))));
     if (loose.length && !(next.spl.enabled && !next.splices?.length)) next = { ...next, tails: loose };
     else notes.push("какие свободные концы под лужение или наконечник, в карте не записано");
+  }
+  // «Зачистка, если нет в БД»: наконечнику без длины в справочнике — число с формы. В карте оно стоит среди длин зачистки под наконечники (у карт до 23.12 — все
+  // длины одной операции через « / »).
+  const plan = lugs.length ? makeGen(D, next).tailLugPlan_().filter((row) => row.lug) : [], ofBase = plan.filter((row) => row.stripFromDb);
+  if (plan.length > ofBase.length) {
+    const all = [...new Set(ops.filter((op) => /^stripLug/.test(text(op.opKey)) && isRow(op.strip)).flatMap((op) => [(op.strip as Row).lenA, (op.strip as Row).lenB])
+      .flatMap((x) => text(x).split(" / ")).filter(Boolean))];
+    const own = all.filter((x) => !ofBase.some((row) => sameStrip(x, row.stripBase) || sameSize(x, row.strip))), typed = own.length ? own : all;
+    if (typed.length === 1) next = { ...next, tailTin: { strip: typed[0], enabled: tin } };
   }
   return { S: next, notes };
 }
@@ -992,7 +1017,7 @@ function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): 
     else if (dressed.length === 1) unseen.push({ note: "", options: [(state) => ({ ...state, branchSide: side })] });
   }
   const splices = readSplices(D, gen, config, ends, S);
-  const tails = readTails(gen, config, ends, splices.S);
+  const tails = readTails(D, gen, config, ends, splices.S);
   const seal = ops.find((op) => op.type === "seal");
   S = { ...tails.S, seal: seal ? { enabled: true, mat: findComp(D.components, seal.sealArt, seal.sealName)?.id || "", places: text(seal.sealPlaces) } : { ...tails.S.seal, enabled: false } };
   const wraps = readWraps(D, config, ends, S);

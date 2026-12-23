@@ -15,7 +15,7 @@ import {
   makeGen,
   NO_PINOUT_,
   opFromFields,
-  terFromFields,
+  terFromRecord,
   wireDiaFromRecords,
   type CableRec,
   type CalcOp,
@@ -34,8 +34,8 @@ type Fields = Record<string, string>;
 export type BatchRefs = {
   templates: Array<{ id: string; title: string; category: string }>;
   op: Fields[];
-  /** БД.ТЕР; `ter_kind` "lug" — наконечник (tcGenLugs.lugRecordsOf). */
-  ter: Array<{ id: string; fields: Fields; ter_kind?: string }>;
+  /** БД.ТЕР; `ter_kind` "lug" — наконечник (tcGenLugs.lugRecordsOf); `archived` — запись «В архиве»: берётся, когда действующей нет (matchArticle). */
+  ter: Array<{ id: string; fields: Fields; ter_kind?: string; archived?: boolean }>;
   coax: Fields[];
   wire_dia: Fields[];
   kab_coax: Fields[];
@@ -68,7 +68,7 @@ export function refsFromRecords(refs: BatchRefs): Refs {
   return {
     templates: refs.templates.map((item): Tmpl => ({ id: item.id, title: item.title, category: item.category })),
     ops: refs.op.map(opFromFields),
-    terRecords: refs.ter.map((record) => terFromFields(record.id, record.fields)).filter((record) => record.article),
+    terRecords: refs.ter.map(terFromRecord).filter((record) => record.article),
     coaxRecords: refs.coax.map(coaxFromFields),
     wireDia: wireDiaFromRecords(refs.wire_dia),
     coaxCableDia: coaxDiaFromRecords(refs.kab_coax),

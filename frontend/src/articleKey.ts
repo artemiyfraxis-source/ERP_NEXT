@@ -15,18 +15,37 @@ export const terminalKey = (art: unknown): string => {
   return bare.length >= 3 ? bare : spelled(art).replace(/\s+/g, "");
 };
 
-/** Запись БД.ТЕР: артикул на катушке (REEL) и россыпью (BAG). */
-type Row = { article: string; articleBag?: string };
-/** Написание и ключ каждого артикула записи: сборка формы спрашивает одни и те же сотни записей на каждый конец провода. */
-const KEYS = new WeakMap<Row, Array<{ own: string; key: string }>>();
-const keysOf = (row: Row) => {
-  const known = KEYS.get(row) ?? [row.article, row.articleBag].flatMap((art) => (art ? [{ own: spelled(art).trim(), key: terminalKey(art) }] : []));
-  KEYS.set(row, known);
+/** Он же без «(N)» в конце: у JST это другая катушка того же контакта. */
+const contactKey = (art: unknown) => terminalKey(String(art ?? "").replace(/\(\s*n\s*\)\s*$/i, ""));
+
+/** Запись БД.ТЕР: артикул на катушке (REEL) и россыпью (BAG); `archived` — «В архиве». */
+type Row = { article: string; articleBag?: string; archived?: boolean };
+type Name = { text: string; own: string; key: string; contact: string };
+const nameOf = (art: string): Name => ({ text: art.trim(), own: spelled(art).replace(/\s+/g, ""), key: terminalKey(art), contact: contactKey(art) });
+/** Написание и ключи каждого артикула записи: сборка формы спрашивает одни и те же сотни записей на каждый конец провода. */
+const NAMES = new WeakMap<Row, Name[]>();
+const namesOf = (row: Row) => {
+  const known = NAMES.get(row) ?? [row.article, row.articleBag].flatMap((art) => (art?.trim() ? [nameOf(art)] : []));
+  NAMES.set(row, known);
   return known;
 };
 
-/** Запись базы по артикулу: записанная буква в букву, а нет такой — та же, но записанная иначе. */
-export function rowByArticle<T extends Row>(rows: readonly T[], art: unknown): T | undefined {
-  const own = spelled(art).trim(), key = terminalKey(art);
-  return key ? rows.find((row) => keysOf(row).some((x) => x.own === own)) ?? rows.find((row) => keysOf(row).some((x) => x.key === key)) : undefined;
+/** Запись базы по артикулу — тем же правилом, что у сервера (`match_terminal`). Действующая главнее архивной, как бы артикул ни был записан; архивная — только
+ *  когда действующей нет. Две действующие записи одного артикула, записанного по-разному, — ни одна: чья это длина, сказать нельзя. Тогда `rivals` — оба
+ *  написания. Записанные одинаково — один и тот же терминал. `rows` — все, из чего выбирали. */
+export function matchArticle<T extends Row>(rows: readonly T[], art: unknown): { row?: T; rivals: string[]; rows: T[] } {
+  const asked = nameOf(String(art ?? ""));
+  const by = (same: (name: Name) => boolean) => rows.flatMap((row) => { const name = namesOf(row).find(same); return name ? [{ row, name }] : []; });
+  const found = asked.key ? by((name) => name.key === asked.key) : [];
+  let pool = found.filter(({ row }) => !row.archived);
+  if (found.length && !pool.length) {
+    pool = by((name) => name.contact === asked.contact).filter(({ row }) => !row.archived);
+    if (!pool.length) pool = found.filter(({ name }) => name.own === asked.own);
+    if (!pool.length) pool = found;
+  }
+  const spellings = new Map(pool.map(({ name }) => [name.own, name.text])), twice = spellings.size > 1;
+  return { ...(twice ? {} : { row: pool[0]?.row }), rivals: twice ? [...spellings.values()].sort() : [], rows: pool.map(({ row }) => row) };
 }
+
+/** Несколько артикулов в тексте: «НВИ 2.5-4», «НВИ 2,5-4». */
+export const quotedArts = (arts: readonly string[]) => arts.map((art) => `«${art}»`).join(", ");

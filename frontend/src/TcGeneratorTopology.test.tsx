@@ -148,6 +148,31 @@ it("reopens saved topology with the exact tube access end and lug settings", asy
   expect(segments().find((s) => s.idx === 8 && s.unit === 0)?.to.kind).toBe("lug");
 });
 
+it("a lug whose base states a range: the field shows the larger number and the card gets it; a wrong number stops at the end, two rows of the lug give none", async () => {
+  const lug = (id: string, terArticle: string, terStrip: string) => ({ id, tab: "lug", ter_kind: "lug", fields: { terArticle, terComponent: "НВИ", terStrip, terLPlus: "0", terLMinus: "0" } });
+  const plain = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).includes("tab=ter")
+    ? json({ metadata: null, columns: [], records: [lug("a", "НВИ 2.5-4", "3,0 - 3,5"), lug("b", "НВИ 4.0-5", "7"), lug("c", "НВИ 4,0-5", "8")] }) : plain(input, init)));
+  // Форма, сохранённая с диапазоном: так его подставлял выбор наконечника.
+  const { config } = await mount({ ...harness663(), topology: { version: 1, ends: [{ end: { idx: 8, unit: 0, side: "B" }, at: { kind: "lug", material: { art: "НКИ", name: "Кольцевой" }, crimp: "lug", strip: "5–6", lPlus: "0", lMinus: "0" } }] } });
+  const label = "Наконечник № 9.1, конец В", editor = within(screen.getByRole("group", { name: label })), field = () => editor.getByLabelText(`Зачистка: ${label}`);
+  const edit = (name: string, value: string) => fireEvent.change(editor.getByLabelText(name), { target: { value } });
+  const taken = () => (config().ops as Array<{ opKey: string; strip?: { lenB: string } }>).find((op) => op.opKey === "end.8.0.B.strip")!.strip!.lenB;
+  expect(field()).toHaveValue("6");
+  expect(taken()).toBe("6");
+  edit(`Материал: ${label}: артикул`, "НВИ 2,5-4");
+  expect(field()).toHaveValue("3,5");
+  expect(taken()).toBe("3,5");
+  edit(`Зачистка: ${label}`, "3,5,");
+  expect(screen.getAllByRole("alert").map((node) => node.textContent).join()).toContain("Конец 8.0.B, длина зачистки наконечника: «3,5,» — не число");
+  edit(`Зачистка: ${label}`, "4");
+  edit(`Материал: ${label}: артикул`, "НВИ 4-5");
+  expect(editor.queryByText(/несколько строк/)).toBeNull();
+  edit(`Материал: ${label}: артикул`, "НВИ 4.0 - 5");
+  expect(editor.getByText("В БД.ТЕР несколько строк этого наконечника: «НВИ 4,0-5», «НВИ 4.0-5» — длина и припуски не взяты ни из одной.")).toBeInTheDocument();
+  expect(taken()).toBe("4");
+});
+
 it("applies per-end lug allowances to an individual segment without changing its other end", async () => {
   const { config, segments } = await mount();
   change("Конец В провода № 3", "lug");

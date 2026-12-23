@@ -7,13 +7,11 @@
  * поменять здесь, откуда читаются записи. Ключи полей — как у контактов: terArticle, terStrip (длина зачистки),
  * terLPlus / terLMinus (припуски L+ / L−), terApplicator, mm2From…awgTo.
  */
-import { rowByArticle } from "./articleKey";
+import { matchArticle } from "./articleKey";
 import { terFromFields, type TerRec } from "./tcGenLogic";
 
 /** Запись наконечника: поля контакта БД.ТЕР и тип («НШВИ», «НКИ», «РПИ-М») — «Product Name» записи. */
-export type LugRec = TerRec & { type: string;
-  /** Запись в архиве (L15b): находится по артикулу, как раньше, но в выбор для нового не идёт. */
-  archived?: boolean };
+export type LugRec = TerRec & { type: string };
 
 /** Вид опрессовки наконечника (владелец 29.10: «отдельную операцию на НКИ, НВИ и т.д. и отдельную на НШВИ»): втулочные
  *  (НШВ, НШВИ) — своя операция, кабельные (кольцевые, вилочные, штыревые, ножевые) — своя, трубчатые (ТМ, ТМЛ, ТА) — своя. */
@@ -67,7 +65,16 @@ export function lugTypes(lugs: ReadonlyArray<LugRec>): string[] {
 
 /** Запись наконечника по артикулу (REEL или BAG), как бы его ни записали: «РПИ-М 1,5-(6,3)» — это «РПИ-М 1.5 (6.3)». */
 export function lugByArt(lugs: ReadonlyArray<LugRec>, art: string): LugRec | null {
-  return rowByArticle(lugs, art) ?? null;
+  return matchArticle(lugs, art).row ?? null;
+}
+
+/** Две действующие записи одного артикула, записанного по-разному: оба написания. Взять длину и припуски нельзя ни из одной (articleKey.matchArticle). */
+export const lugRivals = (lugs: ReadonlyArray<LugRec>, art: string): string[] => matchArticle(lugs, art).rivals;
+
+/** Тип наконечника по артикулу: его говорят и две записи одного артикула, если тип у них один. */
+export function lugTypeByArt(lugs: ReadonlyArray<LugRec>, art: string): string {
+  const types = new Set(matchArticle(lugs, art).rows.map((r) => r.type));
+  return types.size === 1 ? [...types][0] : "";
 }
 
 /** Подпись наконечника в форме и ЭТК: артикул (REEL, иначе BAG). */

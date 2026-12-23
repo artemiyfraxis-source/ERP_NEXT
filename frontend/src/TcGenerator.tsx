@@ -75,7 +75,8 @@ import {
   type CoaxVswrMode,
   syncCoverRow_,
   syncHsWithBraid_,
-  terFromFields,
+  cutterStrip_,
+  terFromRecord,
   twistPitchForZ0_,
   twistZ0_,
   setCableJacketShrink,
@@ -121,7 +122,8 @@ import {
   type WireEntry,
   sameWireEnd, type EndAttachment, type PhysicalTopology, type TubePlacement,
 } from "./tcGenLogic";
-import { lugArt, lugByArt, lugRecordsOf, lugCrimpOf, type LugRec } from "./tcGenLugs";
+import { quotedArts } from "./articleKey";
+import { lugArt, lugByArt, lugRecordsOf, lugCrimpOf, lugRivals, type LugRec } from "./tcGenLugs";
 import { RouteEditor } from "./RouteEditor";
 import { GenPfScheme, previewSummary, useBuildPreview, type BuildPreview } from "./GenPfScheme";
 import { schemeArt } from "./routeCards";
@@ -303,7 +305,7 @@ async function readRefs(): Promise<Refs> {
       norms: item.norms, first_step: item.first_step,
     })),
     ops: (op?.records || []).map((record) => opFromFields(record.fields)),
-    terRecords: (ter?.records || []).map((record) => terFromFields(record.id, record.fields)).filter((record) => record.article),
+    terRecords: (ter?.records || []).map(terFromRecord).filter((record) => record.article),
     coaxRecords: (coax?.records || []).map((record) => coaxFromFields(record.fields)),
     wireDia: wireDiaFromRecords((wireDia?.records || []).map((record) => record.fields)),
     coaxCableDia: coaxDiaFromRecords((kabCoax?.records || []).map((record) => record.fields)),
@@ -484,11 +486,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   /** Операция с прежними буквами концов в названии — для отпечатка введённого времени: перевод карты на правила 7 меняет в
    *  названии только букву («В1» → «Б1»), работа та же, время остаётся. Сборка с прежними буквами — только когда она нужна. */
   const sameLetters = useMemo(() => {
-    let labels: Map<string, string> | null = null;
+    let plain: Map<string, OpSpec> | null = null;
     return (spec: OpSpec): OpSpec => {
       if (!lettersAB) return spec;
-      labels ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op.label]));
-      return { ...spec, label: labels.get(spec.opKey) ?? spec.label };
+      plain ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op]));
+      const own = plain.get(spec.opKey);
+      return own ? { ...spec, label: own.label, was: own.was } : spec;
     };
   }, [D, S, lettersAB]);
   // Схема и таблица распиновки берут букву отсюда; функция та же, пока правила карты те же (строки таблицы — memo).
@@ -911,9 +914,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const name = spec?.label || opLabels.current[key] || "операция";
       if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); continue; }
       if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); continue; }
-      const print = opFingerprint(sameLetters(spec), S.endpoints);
+      const same = sameLetters(spec), print = opFingerprint(same, S.endpoints);
       // Время из прежнего снимка без отпечатка: состав тот же — получает отпечаток молча; иначе остаётся с пометкой в строке операции.
       if (own.fp === undefined) { if (timesTrusted.current) stamp[key] = print; }
+      // Та же зачистка, только станку теперь одно число: время остаётся, отпечаток — новый.
+      else if (same.was && own.fp === opFingerprint({ ...same, ...same.was }, S.endpoints)) stamp[key] = print;
       else if (own.fp !== print) { dropped.push(key); notes.push(`«${name}»: изменились разъём, терминал или число — время взято из БД.ОП, введённое снято`); }
     }
     if (!dropped.length && !Object.keys(stamp).length) return;
@@ -1183,12 +1188,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const term = gen.getCompById(ep.termId);
     if (!term || !refs) return;
     const article = term.art || term.name;
-    const rec = gen.findTerRecord_(article);
+    const rec = gen.findTerRecord_(article), rivals = gen.terRivals_(article);
     const edits: Record<string, string> = { ...(terEdits[ep.id] || {}) };
     const ownStrip = (ep.stripLen || "").trim();
     if (ownStrip && ownStrip !== (rec?.strip || "").trim()) edits.strip = ownStrip;
     const note = (text: string, error: boolean, busy = false) => setTerNotes((current) => ({ ...current, [ep.id]: { text, error, busy } }));
-    const problem = terEditProblem(edits);
+    const problem = rivals.length ? `В БД.ТЕР несколько строк этого артикула: ${quotedArts(rivals)} — в какую писать, неизвестно. Оставьте одну действующую, лишнюю уберите в архив.` : terEditProblem(edits);
     if (problem) { note(problem, true); return; }
     const created = !rec?.id;
     if (created && !window.confirm(`Артикула «${article}» нет в БД.ТЕР.\nДобавить новую запись?`)) return;
@@ -1424,8 +1429,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     }
     if (target.kind === "reload") { setFailure(null); await onReload?.(); return; }
     if (target.kind === "terminal") {
-      // Норма обжима правится в «Базе данных» → «Терминалы»: новая вкладка с поиском по артикулу, генератор остаётся.
-      window.open(`${window.location.pathname}?section=references&tab=ter&q=${encodeURIComponent(target.art)}`, "_blank", "noopener");
+      // Норма обжима правится в «Базе данных» → «Терминалы» (наконечника — «Наконечники»): новая вкладка с поиском по артикулу, генератор остаётся.
+      const lugs = D.lugRecords || [], tab = lugByArt(lugs, target.art) || lugRivals(lugs, target.art).length ? "lug" : "ter";
+      window.open(`${window.location.pathname}?section=references&tab=${tab}&q=${encodeURIComponent(target.art)}`, "_blank", "noopener");
       return;
     }
     if (target.kind === "manualTab") { switchMode("manual"); setStep("input"); return; }
@@ -1478,7 +1484,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const routedList = pinRouted(gen, S, ep);
     const conn = gen.getCompById(ep.connId);
     const term = gen.getCompById(ep.termId);
-    const ter = term ? gen.findTerRecord_(term.art) : null;
+    const ter = term ? gen.findTerRecord_(term.art) : null, terRivals = term ? gen.terRivals_(term.art) : [];
     const set = (patch: Partial<Endpoint>) => update((current) => updateEndpoint(D, current, ep.id, patch));
     // ТУТ на чашки (b6, 17.12): выбор технолога или подбор по Ø провода; несколько подходят или ни одна — вопрос.
     const tutPick = crimp ? { comp: null, note: "", options: [] as Comp[] } : gen.solderTutPick_(ep);
@@ -1487,19 +1493,19 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Длина зачистки у разъёма (stripLen) — своя для этого разъёма; в БД.ТЕР она попадает только кнопкой «Записать в БД».
     const stripOwn = (ep.stripLen || "").trim();
     const stripDb = (ter?.strip || "").trim();
-    // Длину из БД берёт станок резки — в поле одно число, каким он её возьмёт, а диапазон базы — рядом.
-    const stripCut = stripDb && gen.cutterStrips_(ep) ? gen.epCutStrip_({ ...ep, stripLen: "" }) : stripDb, stripRange = stripDb.replace(/\s*[-–—]\s*/, "–");
+    // Поле видно и проверяется у всякого конца, чью длину берёт сборка, — и когда терминал сняли, а набранная длина осталась. Берёт станок — в поле одно
+    // число, каким он её возьмёт, а диапазон базы — рядом.
+    const stripTaker = crimp ? gen.stripTaker_(ep) : "", stripRange = stripDb.replace(/\s*[-–—]\s*/, "–");
+    const stripCut = stripDb && stripTaker === "machine" ? cutterStrip_(stripDb) : stripDb;
     const stripDirty = !!stripOwn && stripOwn !== stripDb;
     const terDirty = stripDirty || (!!edits && (ter ? terChanges(ter, edits).length > 0 : Object.values(edits).some((value) => !!value?.trim())));
-    const stripNeeded = crimp && !ep.otp && !stripOwn && !stripDb;
-    const stripField = <Field label="Зачистка" className="mid" title={stripCut === stripDb || stripOwn ? undefined : `В БД.ТЕР — ${stripRange} мм. Станок резки ставит одно число: большее.`}
-      hint={stripOwn ? undefined : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">нет в БД</span> : undefined}>
+    const stripNeeded = crimp && (!ep.otp || !!stripTaker) && !stripOwn && !stripDb;
+    const stripField = <Field label="Зачистка" className="mid" title={stripCut === stripDb || stripOwn ? undefined : `В БД.ТЕР — ${stripRange} мм. Станок ставит одно число: большее.`}
+      hint={stripOwn ? undefined : stripDb ? (stripCut === stripDb ? "из БД" : `из БД ${stripRange}`) : stripNeeded ? <span className="tone-danger">{term ? (terRivals.length ? "не взята" : "нет в БД") : "не задана"}</span> : undefined}>
       <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripCut || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>;
     // Своя разделка оболочки у обжимного конца (осталась от пайки или восстановлена из карты) действует на резку — и видна. Обычно её нет: разделка — у кабеля.
     const jacketField = crimp && ep.jacket !== undefined && gen.activeWires_().some((w) => gen.isJacketedCable_(w) && routedList.includes(w.idx))
       && <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>;
-    // Терминал сняли, а набранная длина осталась: резка берёт её и без терминала.
-    const stripLeft = crimp && !term && ep.stripLen !== undefined && gen.cutterStrips_(ep);
     const terNote = terNotes[ep.id];
     // «От краёв разъёмов»: без L− конец не вычитается из длины по чертежу — подсказка из той же серии БД.ТЕР, если есть.
     const lMinusEmpty = crimp && !!term && S.measureMode === "outer" && !terValues.lMinus.trim();
@@ -1561,7 +1567,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <div className="gfield"><span className="gfield-label">Монтаж</span>
           <Seg label={`Монтаж ${name}`} value={crimp ? "crimp" : "solder"} options={[["crimp", "Обжим"], ["solder", "Пайка"]]} onChange={(method) => set({ method })} /></div>
         {crimp && <Field label="Терминал"
-          hint={term ? <span className={ter ? undefined : "tone-danger"}>{termCount} шт{ter ? "" : " · нет в БД.ТЕР"}</span> : undefined}>
+          hint={term ? <span className={ter ? undefined : "tone-danger"} title={terRivals.length ? `В БД.ТЕР: ${quotedArts(terRivals)}. Нормы не взяты ни из одной строки: оставьте одну действующую, лишнюю уберите в архив.` : undefined}>
+            {termCount} шт{ter ? "" : terRivals.length ? " · несколько строк в БД.ТЕР" : " · нет в БД.ТЕР"}</span> : undefined}>
           {selectComps(bomTerms, ep.termId, (id) => set({ termId: id }), `Терминал ${name}`)}</Field>}
         {complex && <Field label="Наименование по чертежу" className="lead"><input value={ep.label} placeholder="напр. GIMBAL, NODE, PWR…" onChange={(event) => set({ label: event.target.value })} /></Field>}
         {/* «Межплатная» (b3, 17.12): обозначение разъёма по чертежу — в названиях операций и метках «По разъёмам» вместо «А1». */}
@@ -1575,7 +1582,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {terDirty && <button type="button" className="secondary small" disabled={terNote?.busy} onClick={() => void saveTer(ep)}>Записать в БД</button>}
         {terNote && <small className={terNote.error ? "tone-danger" : "tone-ok"} role={terNote.error ? "alert" : "status"}>{terNote.text}</small>}
       </div>}
-      {!term && (stripLeft || jacketField) && <div className="ep-ter">{stripLeft && stripField}{jacketField}</div>}
+      {!term && (stripTaker || jacketField) && <div className="ep-ter">{stripTaker && stripField}{jacketField}</div>}
       {lMinusEmpty && <div className="ep-norm">
         <span className="tone-warn">L− не задан — длина реза этот конец не вычитает</span>
         {lMinusHint && <>
@@ -2066,7 +2073,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
                   {row.others.map((lug) => <option key={lug.id || lugArt(lug)} value={lugArt(lug)}>{label(lug)}</option>)}</optgroup>}
               </select>
                 {!row.lug && <div className="tone-danger lug-problem">{row.problem}</div>}</td>
-              <td className="num">{row.lug ? (row.stripFromDb ? `${row.strip} мм` : <span className="tone-warn" title="В БД нет длины зачистки — из поля «Зачистка, если нет в БД»">{row.strip} мм<small>нет в БД</small></span>) : "—"}</td>
+              <td className="num">{row.lug ? (row.stripFromDb ? <>{row.strip} мм{row.strip === row.stripBase ? null
+                : <small title={`В БД — ${row.stripBase} мм. Полуавтомат ставит одно число: большее.`}>из БД {row.stripBase.replace(/\s*[-–—]\s*/, "–")}</small>}</> : <span className="tone-warn" title="В БД нет длины зачистки — из поля «Зачистка, если нет в БД»">{row.strip} мм<small>нет в БД</small></span>) : "—"}</td>
               <td className="num">{row.lug ? `${row.lug.lPlus || "—"} / ${row.lug.lMinus || "—"}` : "—"}</td>
             </tr>;
           })}</tbody></table></div>}
@@ -2424,18 +2432,21 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const end = { idx: row.idx, unit: row.unit, side };
           const own = S.topology?.ends?.find((e) => sameWireEnd(e.end, end))?.at;
           if (own?.kind !== "lug") return null;
-          const label = `Наконечник № ${row.num}, конец ${endRu(side)}`;
+          const label = `Наконечник № ${row.num}, конец ${endRu(side)}`, kit = own.material;
+          const rivals = lugRivals(D.lugRecords || [], "art" in kit ? kit.art : components.find((c) => c.id === kit.compId)?.art || "");
           return <div className="form-grid" style={{ padding: "8px 0" }} role="group" aria-label={label}>
             <b className="wide">{label}</b>
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
               const art = "art" in material ? material.art : components.find((c) => c.id === material.compId)?.art || "";
               const rec = lugByArt(D.lugRecords || [], art);
-              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: rec?.strip || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
+              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: cutterStrip_(rec?.strip || "") || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
             }} />
+            {rivals.length > 0 && <small className="wide tone-danger">В БД.ТЕР несколько строк этого наконечника: {quotedArts(rivals)} — длина и припуски не взяты ни из одной.</small>}
             <label className="gfield"><span>Обжим</span><select style={{ minHeight: 40 }} aria-label={`Обжим: ${label}`} value={own.crimp} onChange={(e) => setAttachment(end, { ...own, crimp: e.target.value as typeof own.crimp })}>
               <option value="ferrule">Обжим втулочного наконечника</option><option value="lug">Обжим наконечника</option><option value="tube">Обжим трубчатого наконечника</option>
             </select></label>
-            {([["strip", "Зачистка"], ["lPlus", "L+"], ["lMinus", "L−"]] as const).map(([key, name]) => <label className="gfield" key={key}><span>{name}, мм</span><input style={{ minHeight: 40 }} inputMode="decimal" aria-label={`${name}: ${label}`} value={own[key] ?? ""} onChange={(e) => setAttachment(end, { ...own, [key]: e.target.value })} /></label>)}
+            <label className="gfield"><span>Зачистка, мм</span><NumInput style={{ minHeight: 40 }} aria-label={`Зачистка: ${label}`} value={cutterStrip_(own.strip)} onChange={(e) => setAttachment(end, { ...own, strip: e.target.value })} /></label>
+            {([["lPlus", "L+"], ["lMinus", "L−"]] as const).map(([key, name]) => <label className="gfield" key={key}><span>{name}, мм</span><input style={{ minHeight: 40 }} inputMode="decimal" aria-label={`${name}: ${label}`} value={own[key] ?? ""} onChange={(e) => setAttachment(end, { ...own, [key]: e.target.value })} /></label>)}
           </div>;
         }}
         spliceIds={ptSplices.map((line) => ({ id: line.id, label: line.label }))}
