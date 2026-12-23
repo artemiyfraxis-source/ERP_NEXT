@@ -3,6 +3,7 @@ new agent with the new server (signed), the switch that stops taking the token f
 with an old server — tools/machine-agent/tests/erp-channel.Tests.ps1."""
 
 import json
+import logging
 import shutil
 import socket
 import subprocess
@@ -10,6 +11,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from logging.handlers import BufferingHandler
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -351,18 +353,25 @@ def test_the_card_follows_the_refused_requests_of_the_machines_own_token(machine
         assert session.get(rules.MachineSnapshotRow, ob019).seq == 1  # nothing of a refused request is stored
 
 
-def test_an_unknown_name_in_the_switch_is_said_at_start_and_in_the_list(machine, monkeypatch, caplog):
+def test_an_unknown_name_in_the_switch_is_said_at_start_and_in_the_list(machine, monkeypatch):
     _sessions, _clock, admin, _ob019, _secret, bearer = machine
+    # A logger of this test: a migration test earlier in the same worker runs alembic's fileConfig, which switches off
+    # every logger the process already has (production migrates in its own process).
+    kept = BufferingHandler(capacity=100)
+    own = logging.Logger(channel.__name__)
+    own.addHandler(kept)
+    monkeypatch.setattr(channel, "log", own)
     for value in ("", " ", "ОБ.019", " об.019 , ОБ.099.1,"):
         monkeypatch.setenv(channel.SIGNED_ONLY_ENV, value)
         channel.warn_unknown_names()
         assert "notice" not in admin.get(LIST).json()
-    assert not caplog.records
+    assert not kept.buffer
     for value, name in (("OБ.019", "OБ.019"), ("ОБ.099.1, ОБ.019;ОБ.099.2", "ОБ.019;ОБ.099.2")):  # a Latin O; a «;»
         monkeypatch.setenv(channel.SIGNED_ONLY_ENV, value)
-        caplog.clear()
+        kept.buffer.clear()
         channel.warn_unknown_names()
-        assert name in caplog.text and channel.SIGNED_ONLY_ENV in caplog.text
+        assert [record.levelname for record in kept.buffer] == ["WARNING"]
+        assert name in kept.buffer[0].getMessage() and channel.SIGNED_ONLY_ENV in kept.buffer[0].getMessage()
         assert admin.get(LIST).json()["notice"] == \
             f"В выключателе подписанного обмена названо неизвестное: {name} — проверьте номер станка"
         assert _token_report(bearer, seq=1).status_code == 200  # the machine itself stays open, and that is said
