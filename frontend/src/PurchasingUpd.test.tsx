@@ -116,6 +116,24 @@ it("lists documents with status, source, other-buyer chips and the corrected sel
   expect(screen.getByRole("status").textContent).toContain("2 док.");
 });
 
+it("a parsed document with codes without a character is marked on its tile, with the text in the title; other remarks stay in the card", async () => {
+  const remark = "В файле есть знаки без расшифровки (стр. 1) — сверьте цифры с документом";
+  mockServer();
+  const server = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input).split("?")[0] === "/api/purchasing/upd" ? json(listing([
+    card({ issues: ["сумма строк ≠ итог документа"] }),
+    card({ id: "marked", issues: [remark] }),
+    card({ id: "checked", status: "needs_review", issues: [remark] }),
+  ])) : server(input, init));
+  render(<PurchasingUpd />);
+  const [plain, marked, review] = within(await screen.findByRole("list", { name: "Реестр УПД" })).getAllByRole("listitem");
+  expect(within(marked).getByText("сверьте цифры")).toHaveAttribute("title", remark);
+  expect(marked).not.toHaveTextContent(remark);
+  for (const tile of [plain, review]) expect(within(tile).queryByText("сверьте цифры")).toBeNull();
+  expect(plain).not.toHaveTextContent("сумма строк");
+  expect(review).toHaveTextContent(remark);
+});
+
 it("sends the filters to the server: status, review, duplicates, source, buyer, supplier, period and text", async () => {
   const calls: Call[] = [];
   mockServer(calls);
