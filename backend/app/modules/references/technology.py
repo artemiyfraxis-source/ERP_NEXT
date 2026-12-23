@@ -253,12 +253,12 @@ class CrimpEntry:
 # may overlap another one, and every one inside a label is bounded — else a long cell of «1/1/1/…» stops the server.
 _SIZE, _UNIT = r"\d+(?:[.,]\d+)?", r"(?:AWG|[мm]{2}\s*[2²])"
 _SIZES = rf"{_SIZE}(?:(?:(?:\s*{_UNIT})?\s*\+\s*{_SIZE}){{1,7}}|\s*[–—-]\s*{_SIZE})?\s*{_UNIT}"
-_SEVERAL_WORDS = (r"\b(?:(?:сдв|спаренн|двойн|парн|double|twin|строенн|тройн)\w*"
-                  r"|(?:[2-6](?:-[xх])?|дв[ае]|двух|три|тр[её]х|четыр\w*)(?=\s*(?:провод|жил|wire|(?:пров|пр|шт)\b)))")
+_SEVERAL_WORDS = (r"\b(?:(?:сдв|спаренн|двойн|парн|double|twin|строенн|тройн)\w*+(?!\s*(?:изол|insul))"  # «двойная изоляция» is of one wire
+                  r"|(?:[2-6](?:-[xх])?|дв[ае]|двух|три|тр[её]х|четыр\w*)(?=\s*(?:провод|wire|(?:пров|пр|шт)\b)))")
 _TIMES_SIGN = r"(?:(?<![\d.,])[2-6]\s*[xх×*](?![^\W\d_])|(?<![^\W\d_])[xх×*]\s*[2-6](?![.,]?\d))"  # not «x 2,5», not «max 2»
 _SEVERAL, _TIMES = re.compile(_SEVERAL_WORDS, re.IGNORECASE), re.compile(_TIMES_SIGN, re.IGNORECASE)
 _HOW_MANY = {"сд": 2, "сп": 2, "дв": 2, "па": 2, "do": 2, "tw": 2, "ст": 3, "тр": 3, "че": 4}  # by the first letters
-_BESIDE_SEVERAL = re.compile(r"(?:провод|жил|wire|обжим|сечени|кажд)\w*|\b(?:пров|пр|шт|по|на|под|для)\b|[\s().,:–—-]+", re.IGNORECASE)
+_BESIDE_SEVERAL = re.compile(r"(?:провод|wire|обжим|сечени|кажд)\w*|\b(?:пров|пр|шт|по|на|под|для)\b|[\s().,:–—-]+", re.IGNORECASE)
 _NOTED = re.compile(rf"\(\s*({_SIZE}(?:\s*[+–—-]\s*{_SIZE})*)\s*[мm]{{2}}\s*[2²]\s*\)", re.IGNORECASE)
 _ENTRY = re.compile(rf"^(.*?)(?<![\d.,])({_SIZES})([^:]{{0,120}}):(.*)$", re.IGNORECASE)
 _LABEL_WITHIN = re.compile(rf"{_UNIT}[^:]{{0,120}}:", re.IGNORECASE)
@@ -288,10 +288,10 @@ def _cell_parts(value: object) -> list[str]:
     return parts
 
 
-def _read_parts(value: object) -> list[str]:
-    """The entries as the norm reads them: words for several wires that head a list — on a line of their own, or before a colon
-    («Сдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20») — are said of every entry under them, up to another heading («Одиночный
-    провод:»)."""
+def _read_parts(value: object) -> list[tuple[str, str]]:
+    """The entries of a cell, each as it is written and as it reads under its heading: words on a line of their own or before a
+    colon («Сдвоенный провод: 22 AWG: 1,10; 20 AWG: 1,20») are said of every entry up to the next heading. Under other words
+    («Одиночный провод:») an entry for several wires («2 x 22 AWG») speaks for itself."""
     parts, said = [], ""
     for part in _cell_parts(value):
         if entry := _ENTRY.match(part):
@@ -299,11 +299,9 @@ def _read_parts(value: object) -> list[str]:
         else:
             words, heads = part, part.endswith(":") or not (part.startswith("(") or _VALUED.search(_SEVERAL.sub("", part)))
         if heads:
-            said = words.strip(" :") if _SEVERAL.search(words) else ""
-            if entry or not said:
-                parts.append(part)
-        else:
-            parts.append(f"{said} {part}" if said else part)
+            said = words.strip(" :")
+        own = heads or not said or (not _SEVERAL.search(said) and (label := _label(part)) and label.wires)
+        parts.append((part, part if own else f"{said} {part}"))
     return parts
 
 
@@ -353,7 +351,7 @@ def _text_for_one_wire(value: object) -> str:
     """A cell as one wire reads it: without the entries for several wires in one contact — "", when it has no other value; any
     other cell as it is."""
     text, parts = str(value or ""), _read_parts(value)
-    others = [part for part in parts if not ((label := _label(part)) and label.wires)]
+    others = [part for part, read in parts if not ((label := _label(read)) and label.wires)]
     if len(others) == len(parts):
         return text
     return "; ".join(others) if any(map(_VALUED.search, others)) else ""
@@ -363,9 +361,9 @@ def _text_for_one_wire(value: object) -> str:
 def parse_crimp_profiles(value: str) -> tuple[CrimpProfile, ...]:
     """The entries of a cell for ONE wire, by AWG: «24 AWG: …», «28–24 AWG: …»."""
     profiles = []
-    for part in _read_parts(value):
+    for part, read in _read_parts(value):
         match = re.match(r"^\s*(\d+)(?:\s*[–—-]\s*(\d+))?\s*AWG\s*:\s*(.*)$", part, re.IGNORECASE)
-        if not match or _SEVERAL.search(match[3]):  # «22 AWG: 1,10 (2 провода)»
+        if not match or ((label := _label(read)) and label.wires):  # «22 AWG: 1,10 (2 провода)», «Сдвоенный провод:» above it
             continue
         first = int(match.group(1))
         second = int(match.group(2) or first)
@@ -964,7 +962,7 @@ def _entry_of_section(record: TerminalRecord, label: _Label, value: str, pull_fo
 def _cell_entries(record: TerminalRecord, value: str, gost_awg: Mapping[str, int] | None) -> list[_CellEntry]:
     """The entries of a cell that say what they are for; a text that does not («0,85», «9,8–19,6») has none."""
     entries = []
-    for label in filter(None, map(_label, _read_parts(value))):
+    for label in filter(None, (_label(read) for _part, read in _read_parts(value))):
         force = _FORCE_NOTE.search(label.value)
         text, pull_force = (label.value[:force.start()] if force else label.value).strip(), force[1] if force else ""
         text = "" if text == "—" else text
@@ -1002,8 +1000,8 @@ def _gap(
     """Why one wire has no norm of a terminal the base has."""
     cell = (record.crimp_height or record.pull_force_min).strip() if record else ""
     if record and cell and not _text_for_one_wire(cell):  # all of it is for several wires in one contact (JST SLF-42T-P1.3E)
-        entries = (entry for value in (record.crimp_height, record.pull_force_min) for entry in _cell_entries(record, value, None))
-        return replace(item, reason=OUT_OF_RANGE, listed=_listed_joints(entries))
+        listed = _listed_joints(entry for value in (record.crimp_height, record.pull_force_min) for entry in _cell_entries(record, value, None))
+        return replace(item, reason=OUT_OF_RANGE if listed else NO_ENTRY, listed=listed)
     stated = _range_words(candidates)
     if record is None and stated and not _within_range(candidates, section):
         return replace(item, reason=OUT_OF_RANGE, range=stated)

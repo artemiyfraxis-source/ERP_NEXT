@@ -672,6 +672,9 @@ def test_a_cell_only_for_several_wires_gives_one_wire_nothing(cell, listed):
         assert (one.crimp_height, one.pull_force, one.by_section[0].reason, one.by_section[0].listed) == ("", "", OUT_OF_RANGE, listed)
         unknown = resolve_terminal((record,), record.article, (WireSection(),))
         assert (unknown.crimp_height, unknown.pull_force, unknown.row_value) == ("", "", False)
+    # Listed with a dash: no wires to name, and the row's range is not the reason.
+    dash = _joint(replace(BOTH, crimp_height="22+22 AWG: —; 2 x 20 AWG: —"), "UL1007 22AWG")
+    assert (dash.reason, dash.listed, dash.range) == (NO_ENTRY, "", "")
     # What is left without them are words alone («Одиночный провод:», and under it nothing): no value of one wire.
     assert _joint(replace(BOTH, crimp_height=f"{cell}\nОдиночный провод:"), "НВ4 0,5").found is False
     # Beside a value for one wire: that value alone, for a wire of unknown section too.
@@ -742,6 +745,27 @@ def test_a_height_and_a_width_are_no_number_of_wires():
     record = replace(BOTH, crimp_height="24 AWG: 0,85 x 2; 22 AWG: 2 x 1,8")
     assert [_joint(record, name).crimp_height for name in ("UL1007 24AWG", "UL1007 22AWG")] == ["0,85 x 2", "2 x 1,8"]
     assert _joint(record, "UL1007 26AWG", "UL1007 24AWG").crimp_height == "2 x 1,8"
+
+
+def test_words_above_a_list_are_said_of_a_joint_as_on_one_line():
+    """One wire reads its AWG under any heading, as before; for a joint «Провод ПВХ:» above «22 AWG» is «провод ПВХ 22 AWG»."""
+    thin = ("UL1007 26AWG", "UL1007 24AWG")  # 0,33 мм²
+    for heading in ("Провод ПВХ:", "Провод ПВХ", "Провод UL1007:", "Одиночный провод:"):
+        for record in _as_written_and_as_saved(f"{heading}\n24 AWG: 0,85\n22 AWG: 0,95\n2 x 22 AWG: 1,10"):
+            assert [_joint(record, name).crimp_height for name in ("UL1007 24AWG", "UL1007 22AWG")] == ["0,85", "0,95"]
+            assert (_joint(record, "UL1007 22AWG", "UL1007 22AWG").crimp_height, _joint(record, *thin).listed) == ("1,10", "22+22 AWG")
+        alone = _joint(replace(BOTH, crimp_height=f"{heading}\n24 AWG: 0,85\n22 AWG: 0,95"), *thin)
+        assert (alone.crimp_height, alone.reason) == ("", NO_ENTRY)
+    # On one line the first entry has the words in its label: one wire is read by the others alone, as before.
+    line = replace(BOTH, crimp_height="Одиночный провод: 24 AWG: 0,85; 22 AWG: 0,95; 2 x 22 AWG: 1,10")
+    assert (_joint(line, "UL1007 22AWG").crimp_height, _joint(line, "UL1007 22AWG", "UL1007 22AWG").crimp_height) == ("0,95", "1,10")
+
+
+@pytest.mark.parametrize("label", ["0,5 мм² (двойная изоляция)", "3-жильный кабель 0,5 мм²", "0,5 мм² (7 жил)"])
+def test_words_of_the_cable_are_no_number_of_wires_in_a_contact(label):
+    record = replace(BOTH, crimp_height=f"0,35 мм²: 1,0; {label}: 1,1")
+    assert _joint(record, "НВ4 0,5").crimp_height == record.crimp_height  # the whole cell, as before
+    assert (_joint(record, "НВ4 0,25", "НВ4 0,25").reason, _joint(record, "НВ4 0,5", "НВ4 0,5").reason) == (NO_ENTRY, NO_ENTRY)
 
 
 def test_a_joint_takes_the_nearest_of_two_sections_within_ten_percent():
