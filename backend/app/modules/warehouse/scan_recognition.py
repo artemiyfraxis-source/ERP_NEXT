@@ -136,8 +136,13 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
         for remark in (reading.warning, undecoded_text(reading.undecoded), inn.remark):
             if remark:
                 note = f"{note}. {remark}" if note else remark
+    # What this reading says of its own rows; rows taken from the registry are as the registry has them.
+    own = not (document and document["lines"])
+    for remark in reading.checks if own else ():
+        note = f"{note}. {remark}" if note else remark
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
-                                      "source_supplier": source_supplier, "note": note})
+                                      "source_supplier": source_supplier, "note": note,
+                                      **({"missing": reading.missing} if reading.missing and own else {})})
 
 
 def _learning_answer(sources: ScanSources, answer: dict) -> dict:
