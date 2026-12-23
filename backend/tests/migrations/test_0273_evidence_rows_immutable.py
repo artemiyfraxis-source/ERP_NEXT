@@ -6,13 +6,15 @@ puts the same guards there. SQLite always, PostgreSQL in loopback erp_stock_test
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import importlib.util
+from itertools import count
 import logging
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
@@ -141,28 +143,43 @@ def _guards(engine) -> dict[tuple[str, str], str]:
         return {(kind, name): definition for kind, name, definition in connection.execute(text(query))}
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _own_database_only():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("ERP_DATABASE_URL", raising=False)
+        yield
+
+
+@pytest.fixture(scope="module")
+def sqlite_before(tmp_path_factory) -> Path:
+    """An empty SQLite database at the revision before 0273 (the whole chain takes a while: copied, not repeated)."""
+    path = tmp_path_factory.mktemp("before") / "erp.db"
+    command.upgrade(_config(f"sqlite+pysqlite:///{path.as_posix()}"), BEFORE)
+    return path
+
+
 @pytest.fixture(scope="module", params=ENGINES)
 def base(request, tmp_path_factory):
     """A database with rows in every table, seeded before 0273 and then migrated."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("ERP_DATABASE_URL", raising=False)
-        with (_postgres_schema() if request.param == "postgresql" else
-              _sqlite_file(tmp_path_factory.mktemp("evidence") / "erp.db")) as url:
-            engine = create_engine(url)   # a pool: the next transaction gets the same connection
-            try:
-                command.upgrade(_config(url), BEFORE)
-                seed(engine)
-                found = SimpleNamespace(engine=engine, config=_config(url), guards=_guards(engine),
-                                        rows={table: _rows(engine, table) for table in REFUSALS})
-                command.upgrade(found.config, AFTER)
-                yield found
-            finally:
-                engine.dispose()
+    if request.param == "sqlite":
+        address = nullcontext(_copy(request.getfixturevalue("sqlite_before"), tmp_path_factory.mktemp("evidence")))
+    else:
+        address = _postgres_schema()
+    with address as url:
+        engine = create_engine(url)   # a pool: the next transaction gets the same connection
+        try:
+            command.upgrade(_config(url), BEFORE)
+            seed(engine)
+            found = SimpleNamespace(engine=engine, config=_config(url), guards=_guards(engine),
+                                    rows={table: _rows(engine, table) for table in REFUSALS})
+            command.upgrade(found.config, AFTER)
+            yield found
+        finally:
+            engine.dispose()
 
 
-@contextmanager
-def _sqlite_file(path: Path):
-    yield f"sqlite+pysqlite:///{path.as_posix()}"
+def _copy(database: Path, folder: Path) -> str:
+    return f"sqlite+pysqlite:///{Path(shutil.copy(database, folder / 'copy.db')).as_posix()}"
 
 
 def _refused(engine, message: str, statement: str) -> None:
@@ -338,10 +355,9 @@ def test_the_downgrade_takes_away_exactly_what_the_upgrade_added(base):
     assert {table: _rows(base.engine, table) for table in REFUSALS} == base.rows
 
 
-def test_the_head_still_has_every_guard(tmp_path, monkeypatch):
+def test_the_head_still_has_every_guard(sqlite_before, tmp_path):
     """A later migration that rebuilds one of these tables on SQLite (batch_alter_table) drops its triggers silently."""
-    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
-    url = f"sqlite+pysqlite:///{(tmp_path / 'head.db').as_posix()}"
+    url = _copy(sqlite_before, tmp_path)
     command.upgrade(_config(url), "head")
     engine = create_engine(url, poolclass=NullPool)
     guards = {name for _kind, name in _guards(engine)}
@@ -361,9 +377,8 @@ def test_a_schema_built_from_the_models_has_the_same_guards():
     engine.dispose()
 
 
-def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path, monkeypatch):
+def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path):
     """`fileConfig` used to switch off every logger made before it: `caplog` of a later test in the same process saw nothing."""
-    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     logger = logging.getLogger("erp.test.made_before_alembic")
     command.current(_config(f"sqlite+pysqlite:///{(tmp_path / 'empty.db').as_posix()}"))
     assert not logger.disabled
@@ -373,6 +388,11 @@ def test_alembic_leaves_the_loggers_of_the_process_on(tmp_path, monkeypatch):
 
 NOW = datetime(2026, 12, 23, 9, 0)
 ACTOR = Actor(id=uuid4(), name="Технолог", department="Производство")
+_numbers = count(101)
+
+
+def _project() -> str:
+    return f"{next(_numbers)}К.4"
 
 
 @pytest.fixture(scope="module", params=ENGINES)
@@ -496,7 +516,7 @@ def _lines_of(shop, task) -> int:
 def test_a_purged_project_leaves_measured_and_inspected_tasks_and_says_why(shop):
     """«Удалить проект» and the CLI `purge_project_tails`. PostgreSQL used to stop the whole purge at the key of the
     measured item with its own words; SQLite deleted the item from under its measurement."""
-    project = f"{uuid4().int % 900 + 100}К.41"
+    project = _project()
     free, measured, reviewed = (shop.task(project, item) for item in ("КБ1", "КБ2", "КБ3"))
     for task in (free, measured, reviewed):
         shop.in_baseline(task)
@@ -520,7 +540,7 @@ def test_a_purged_project_leaves_measured_and_inspected_tasks_and_says_why(shop)
 
 @pytest.mark.parametrize("evidence", ["measured", "reviewed"])
 def test_a_task_with_evidence_is_refused_before_the_database_is_asked(shop, evidence):
-    task = shop.task(f"{uuid4().int % 900 + 100}К.42")
+    task = shop.task(_project())
     getattr(shop, evidence)(task)
     with shop.production() as uow, pytest.raises(ProductionValidationError, match="уже измерены или проверены ОТК — используйте отмену"):
         uow.production.delete(task.id)
@@ -528,7 +548,7 @@ def test_a_task_with_evidence_is_refused_before_the_database_is_asked(shop, evid
 
 
 def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
-    project = f"{uuid4().int % 900 + 100}К.43"
+    project = _project()
     free, measured = shop.task(project, "КБ1"), shop.task(project, "КБ2")
     for task in (free, measured):
         shop.in_baseline(task)
@@ -552,7 +572,7 @@ def test_an_autoplan_rollback_leaves_a_measured_task_and_takes_the_rest(shop):
 
 
 def test_a_test_rollback_takes_its_time_log_and_journal_rows(shop):
-    project = f"{uuid4().int % 900 + 100}К.44"
+    project = _project()
     task = shop.task(project)
     tried, real = shop.worked(task), shop.worked(task)
     pressed, note = shop.note(project), shop.note(project)
@@ -566,8 +586,7 @@ def test_a_test_rollback_takes_its_time_log_and_journal_rows(shop):
 
 
 def test_a_renamed_project_keeps_its_history_rows_under_their_keys(shop):
-    number = uuid4().int % 900 + 100
-    old, new = f"{number}К.45", f"{number}К.46"
+    old, new = _project(), _project()
     task = shop.task(old, f"{old}КБ1")
     shop.in_baseline(task)
     session_id, note = shop.worked(task), shop.note(old)
@@ -612,7 +631,7 @@ def _signed_leave(shop, person: Actor) -> None:
 
 
 def _inspected(shop, person: Actor) -> None:
-    task, box = shop.task(f"{uuid4().int % 900 + 100}К.47"), uuid4()
+    task, box = shop.task(_project()), uuid4()
     with shop.sessions() as session:
         session.add(ProductionBoxRow(
             id=box, number=None, version=1, task_id=task.id, operation_id=task.operations[0].id, item=task.item,
@@ -627,10 +646,10 @@ def _inspected(shop, person: Actor) -> None:
 EVIDENCE_OF_A_PERSON = {
     "document-ack": (_acknowledged, IdentityDocumentAckRow.user_id),
     "leave-signature": (_signed_leave, IdentityLeaveSignatureRow.signer_id),
-    "vswr-measurement": (lambda shop, person: shop.measured(shop.task(f"{uuid4().int % 900 + 100}К.48"), person),
+    "vswr-measurement": (lambda shop, person: shop.measured(shop.task(_project()), person),
                          ProductionVswrMeasurementRow.inspector_id),
     "box-inspection": (_inspected, ProductionQcInspectionRow.inspector_id),
-    "work-time-log": (lambda shop, person: shop.worked(shop.task(f"{uuid4().int % 900 + 100}К.49"), person),
+    "work-time-log": (lambda shop, person: shop.worked(shop.task(_project()), person),
                       ProductionWorkTimeLogRow.operator_id),
 }
 

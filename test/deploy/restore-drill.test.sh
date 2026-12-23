@@ -171,7 +171,7 @@ hash_b=$(hash_of "$dump_b")
 leaf=$(q erp -c "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'alembic_version' AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.confrelid = c.oid) ORDER BY c.relname" \
   | while read -r t; do [ "$(q erp -c "SELECT count(*) FROM public.\"$t\"")" -gt 0 ] && { echo "$t"; break; }; done)
 check "a table to change" [ -n "$leaf" ]
-q erp -c "DELETE FROM public.\"$leaf\"" >/dev/null
+q erp -c "TRUNCATE public.\"$leaf\"" >/dev/null   # audit_events comes first, and its rows refuse DELETE (0273)
 run_restore "$dump_b"
 check "exit 0" [ "$rc" = 0 ]
 check "rows of the dump back" cmp -s "$work/counts-b.txt" <(counts erp)
