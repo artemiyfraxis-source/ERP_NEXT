@@ -88,3 +88,24 @@ def test_a_picture_becomes_a_page_with_that_picture(tmp_path):
         with Image.open(io.BytesIO(page_jpeg(path, 90))) as seen:  # what the model gets: turned counter-clockwise
             assert seen.size == (200, 400) and seen.mode == "L"
             assert seen.getpixel((40, 330)) < 40 and seen.getpixel((160, 70)) > 215
+
+
+def test_the_sheets_of_a_file_share_their_font_in_the_print_file():
+    from pathlib import Path
+
+    from fpdf import FPDF
+
+    import app
+
+    def sheets(count: int) -> bytes:
+        pdf = FPDF(format="A3")
+        pdf.add_font("DejaVu", "", str(Path(app.__file__).parent / "assets" / "fonts" / "DejaVuSans.ttf"))
+        pdf.set_font("DejaVu", size=10)
+        for _ in range(count):
+            pdf.add_page()
+            pdf.text(20, 20, "".join(map(chr, range(0x410, 0x450))) + "0123456789")
+        return bytes(pdf.output())
+
+    one, many = (_parts(sheets(count), "a4")[0].pdf for count in (1, 40))
+    assert one.count(b"/FontFile2") == many.count(b"/FontFile2") == 1
+    assert len(many) < len(one) + 40 * 1500, f"40 sheets take {len(many)} bytes, one — {len(one)}"
