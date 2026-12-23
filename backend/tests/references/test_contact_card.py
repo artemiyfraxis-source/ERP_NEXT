@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.modules.references.domain import TechOperationTab
+from app.modules.references.domain import TERMINAL_TABS, TechOperationTab
 from app.modules.references.importers import TECHNOLOGIST_REASON, import_rows, technologist_field
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, TerminalRecordRow
 from app.modules.references.load_mirror import ACTOR, default_source, load_mirror, main, ter_import_rows
@@ -297,6 +297,23 @@ def test_a_load_by_the_bag_article_updates_the_reel_row(loader):  # noqa: F811
     rows = _ter(sessions)
     assert (rows["ZHR-5"].fields["terStep"], rows["ZHR-5"].fields["terArticleBag"]) == ("1,7", "ZHR-5-B")
     assert "zhr 5 b" not in rows
+
+
+def test_a_load_writes_nothing_into_the_row_of_another_number(loader):  # noqa: F811
+    """Main dropped the dot between two digits: a load of «НВИ 2.5-4» wrote its force into «НВИ 25-4», a lug ten times as big (review of #1645)."""
+    sessions, _tokens, _client, load = loader
+    force = lambda article, value: load("ter", [{"fields": {"terArticle": article, "terPullForceMin": value}}]).json()  # noqa: E731
+    load("ter", [{"fields": {"terArticle": "НВИ 25-4", "terPullForceMin": "900"}}, {"fields": {"terArticle": "430300001", "terArticleBag": "39-00-0077", "terPullForceMin": "89"}},
+                 {"fields": {"terArticle": "SYM-001T-P06", "terPullForceMin": "10"}}])
+    assert [force(article, "135")["created"] for article in ("НВИ 2.5-4", "НВИ 2.54", "SYM-001T-P0.6", "НВИ 2,5-4")] == [["НВИ 2.5-4"], ["НВИ 2.54"], ["SYM-001T-P0.6"], ["НВИ 2,5-4"]]
+    # Another spelling of the same numbers finds its row, as before.
+    for article, value in (("нви 2.5 / 4", "136"), ("43030-0001", "90"), ("39000077", "91"), ("sym 001t p0.6", "35")):
+        report = force(article, value)
+        assert (report["created"], [item["key"] for item in report["updated"]]) == ([], [article])
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # contacts and lugs
+        rows = {record.fields.get("terArticle"): record for record in uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=1000)}
+    assert {article: rows[article].fields["terPullForceMin"] for article in ("НВИ 25-4", "НВИ 2.5-4", "НВИ 2.54", "НВИ 2,5-4", "SYM-001T-P06", "SYM-001T-P0.6", "430300001")} == {
+        "НВИ 25-4": "900", "НВИ 2.5-4": "136", "НВИ 2.54": "135", "НВИ 2,5-4": "135", "SYM-001T-P06": "10", "SYM-001T-P0.6": "35", "430300001": "91"}
 
 
 @pytest.mark.parametrize("field", ["terApplicator", "Аппликатор", "mm2From", "mm2To"])

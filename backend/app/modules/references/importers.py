@@ -86,7 +86,7 @@ from .domain import (
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _article_key, _range_indexes, _resolve_schema, awg_text, checked_numbers,
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
@@ -969,11 +969,11 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # An article of a load: exact, then without spaces . / ( ) _ -; a stored row is found by its REEL article or by its BAG one
-    # (`_TechTarget` indexes both). «2,5» and «2.5» are two articles here: only the norm of a card looks past the sign
-    # (`technology.matching_terminal_records`).
+    # An article of a load: exact, then by the key of a card (`technology._article_key`): without spaces . / ( ) _ -, but a fraction stays one — «НВИ 2.5-4»
+    # writes nothing into «НВИ 25-4». A stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both). «2,5» and «2.5» are two
+    # articles here: only the norm of a card looks past the sign (`technology.matching_terminal_records`).
     article = values[0]
-    normalized = _normalized_article(article)
+    normalized = _article_key(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
 
 
