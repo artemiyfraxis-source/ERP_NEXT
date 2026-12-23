@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockItemSuggestion } from "./api";
 import { PageWindow } from "./PageWindow";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
+import { plural } from "./format";
+import "./deliveryFields.css";
 
 /* «+ Приход ГП на склад» (владелец 02.12): партия готовой продукции без заказа. Два случая — остаток старого заказа
    (КБ, которую ERP уже не держит на складе) и «сделано на склад». ГРН появляется только после сохранения. */
 
 type Mode = "leftover" | "stock";
+type FieldKey = "project" | "good" | "name" | "unit" | "quantity" | "location" | "reason";
 const LABELS = { leftover: "Откуда взялось", stock: "Зачем сделали" } as const;
 const count = (value: string | number) => String(Number(value) || 0).replace(".", ",");
 
@@ -29,6 +32,10 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<{ grn: string; printError: string } | null>(null);
+  // Отказы под полями появляются с первой попытки и гаснут по мере исправления.
+  const [attempts, setAttempts] = useState(0);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (attempts) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(); }, [attempts]);
   // Ключ живёт, пока тело то же: повтор после обрыва даёт ту же партию; поправили поле — новый ключ (иначе 409).
   const attempt = useRef<{ body: string; key: string } | null>(null);
 
@@ -55,19 +62,30 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
     setArticle(item.article); setName(item.name); setUnit(item.unit || "шт"); setSuggestions([]);
   }
 
-  function problem(): string {
-    if (mode === "leftover" && !good) return "Выберите проект и КБ";
-    if (mode === "stock" && !name.trim()) return "Укажите наименование изделия";
-    if (mode === "stock" && !unit.trim()) return "Укажите единицу измерения";
+  function problems(): Partial<Record<FieldKey, string>> {
+    const found: Partial<Record<FieldKey, string>> = {};
+    if (mode === "leftover") {
+      if (!project.trim()) found.project = "Укажите номер проекта";
+      else if (!kbs.length) found.project = "Такого проекта с КБ нет";
+      else if (!good) found.good = "Выберите КБ";
+    } else {
+      if (!name.trim()) found.name = "Укажите наименование изделия";
+      if (!unit.trim()) found.unit = "Укажите единицу измерения";
+    }
     // Только обычное число: «1e2» и «0x10» Number() пропускает, а сервер прочтёт иначе или откажет; знаков после запятой ≤ 6.
-    if (!/^\d+([.,]\d{1,6})?$/.test(quantity.trim())) return "Количество — число, не больше 6 знаков после запятой";
-    if (!(Number(quantity.trim().replace(",", ".")) > 0)) return "Количество должно быть больше нуля";
     const checked = checkQuantity(quantity, { unit: mode === "leftover" ? good?.unit : unit });  // штуки — только целые, как в других окнах
-    if (isQuantityError(checked)) return `Количество: ${checked.error}`;
-    if (!location.trim()) return "Укажите место хранения";
-    if (!reason.trim()) return `Заполните «${LABELS[mode]}»`;
-    return "";
+    if (!/^\d+([.,]\d{1,6})?$/.test(quantity.trim())) found.quantity = "Количество — число, не больше 6 знаков после запятой";
+    else if (!(Number(quantity.trim().replace(",", ".")) > 0)) found.quantity = "Количество должно быть больше нуля";
+    else if (isQuantityError(checked)) found.quantity = `Количество: ${checked.error}`;
+    if (!location.trim()) found.location = "Укажите место хранения";
+    if (!reason.trim()) found.reason = `Заполните «${LABELS[mode]}»`;
+    return found;
   }
+  const shown = attempts && !saved ? problems() : {};
+  const wrong = Object.keys(shown).length;
+  const invalid = (key: FieldKey) => ({ "aria-invalid": shown[key] ? true : undefined, "aria-describedby": shown[key] ? `stock-intake-${key}` : undefined });
+  const under = (key: FieldKey) => shown[key] && <small className="tone-danger stock-intake-error" id={`stock-intake-${key}`}>{shown[key]}</small>;
+  const dirty = !saved && [project, goodId, query, article, name, quantity, location, reason].some((text) => text.trim());
 
   async function print(grn: string) {
     try { await onPrintLabel(grn); setSaved({ grn, printError: "" }); }
@@ -76,8 +94,8 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
 
   async function submit() {
     if (busy) return;
-    const message = problem();
-    if (message) { setError(message); return; }
+    setError("");
+    if (Object.keys(problems()).length) { setAttempts((count) => count + 1); return; }
     const amount = quantity.replace(",", ".").trim();
     const fields = mode === "leftover" ? { origin: "leftover" as const, good_id: good!.id }
       : { origin: "stock" as const, article: article.trim(), name: name.trim(), unit: unit.trim() };
@@ -96,25 +114,26 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
   }
 
   const locked = busy || Boolean(saved);
-  return <PageWindow label="Приход готовой продукции" close={close} size="m">
-    <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <header className="page-head"><h2>Приход готовой продукции</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+  return <PageWindow label="Приход готовой продукции" close={close} size="m" dirty={dirty}>
+    <form ref={form} className="panel ship-request" noValidate onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <header className="page-head"><h2>Приход готовой продукции</h2><button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
+      {wrong > 0 && <div className="error-banner" role="alert">Не оприходовано: исправьте {wrong} {plural(wrong, ["поле", "поля", "полей"])}</div>}
       {saved && <div className="success-banner" role="status">Оприходовано: <strong>{saved.grn}</strong></div>}
       {saved?.printError && <div className="warning-inline" role="alert">Этикетка не напечатана: {saved.printError}{" "}
         <button type="button" className="link-button" onClick={() => void print(saved.grn)}>Печать</button></div>}
       <div className="seg-tabs" role="tablist" aria-label="Что приходуем">
-        <button type="button" role="tab" aria-selected={mode === "leftover"} className={mode === "leftover" ? "on" : undefined} disabled={locked} onClick={() => { setMode("leftover"); setError(""); }}>Остаток старого заказа</button>
-        <button type="button" role="tab" aria-selected={mode === "stock"} className={mode === "stock" ? "on" : undefined} disabled={locked} onClick={() => { setMode("stock"); setError(""); }}>Сделано на склад, без заказа</button>
+        <button type="button" role="tab" aria-selected={mode === "leftover"} className={mode === "leftover" ? "on" : undefined} disabled={locked} onClick={() => { setMode("leftover"); setError(""); setAttempts(0); }}>Остаток старого заказа</button>
+        <button type="button" role="tab" aria-selected={mode === "stock"} className={mode === "stock" ? "on" : undefined} disabled={locked} onClick={() => { setMode("stock"); setError(""); setAttempts(0); }}>Сделано на склад, без заказа</button>
       </div>
       <fieldset className="ship-form stock-intake-form" disabled={locked}>
         {mode === "leftover" ? <>
-          <label>Проект<input list="stock-intake-projects" value={project} placeholder="Номер проекта" autoComplete="off"
-            onChange={(event) => { setProject(event.target.value); setGoodId(""); }} /></label>
+          <label>Проект<input aria-label="Проект" {...invalid("project")} list="stock-intake-projects" value={project} placeholder="Номер проекта" autoComplete="off"
+            onChange={(event) => { setProject(event.target.value); setGoodId(""); }} />{under("project")}</label>
           <datalist id="stock-intake-projects">{projects.map((item) => <option key={item} value={item} />)}</datalist>
-          <label>КБ<select value={good?.id ?? ""} onChange={(event) => setGoodId(event.target.value)} disabled={!kbs.length}>
+          <label>КБ<select aria-label="КБ" {...invalid("good")} value={good?.id ?? ""} onChange={(event) => setGoodId(event.target.value)} disabled={!kbs.length}>
             <option value="">{kbs.length ? "Выберите КБ" : "Сначала проект"}</option>
-            {kbs.map((item) => <option key={item.id} value={item.id}>{item.item_index} — {item.name}</option>)}</select></label>
+            {kbs.map((item) => <option key={item.id} value={item.id}>{item.item_index} — {item.name}</option>)}</select>{under("good")}</label>
           {good && <div className="stock-intake-info ship-span2"><strong>{good.project} · {good.item_index}{good.customer ? ` · ${good.customer}` : ""}</strong>
             <span>{good.name}</span><span>в заказе было {count(good.ordered)} {good.unit}, отгружено {count(good.sent)} {good.unit}</span></div>}
         </> : <>
@@ -124,16 +143,16 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
             {suggestions.map((item) => <li key={`${item.article}|${item.name}`}><button type="button" onClick={() => pick(item)}>
               <strong>{item.article || "без артикула"}</strong> {item.name}{item.last_text ? <span className="muted"> · {item.last_text}</span> : null}</button></li>)}</ul>}
           <label>Артикул КД<input value={article} onChange={(event) => setArticle(event.target.value)} /></label>
-          <label>Ед. изм.<input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
-          <label className="ship-span2">Наименование<input value={name} onChange={(event) => setName(event.target.value)} /></label>
+          <label>Ед. изм.<input aria-label="Ед. изм." {...invalid("unit")} value={unit} onChange={(event) => setUnit(event.target.value)} />{under("unit")}</label>
+          <label className="ship-span2">Наименование<input aria-label="Наименование" {...invalid("name")} value={name} onChange={(event) => setName(event.target.value)} />{under("name")}</label>
           {picked?.last_text && <div className="stock-intake-info ship-span2"><strong>{picked.article || picked.name}</strong><span>{picked.last_text}</span></div>}
         </>}
-        <label>Количество, {mode === "leftover" ? good?.unit || "шт" : unit || "шт"}<input inputMode="decimal" value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>
-        <label>Место хранения<input value={location} placeholder="Стеллаж, ячейка" onChange={(event) => setLocation(event.target.value)} /></label>
-        <label className="ship-span2">{LABELS[mode]}<input value={reason} placeholder={mode === "leftover" ? "Например: нашли на полке после отгрузки" : "Например: запас под повторные заказы"} onChange={(event) => setReason(event.target.value)} /></label>
+        <label>Количество, {mode === "leftover" ? good?.unit || "шт" : unit || "шт"}<input aria-label={`Количество, ${mode === "leftover" ? good?.unit || "шт" : unit || "шт"}`} {...invalid("quantity")} inputMode="decimal" value={quantity} onChange={(event) => setQuantity(event.target.value)} />{under("quantity")}</label>
+        <label>Место хранения<input aria-label="Место хранения" {...invalid("location")} value={location} placeholder="Стеллаж, ячейка" onChange={(event) => setLocation(event.target.value)} />{under("location")}</label>
+        <label className="ship-span2">{LABELS[mode]}<input aria-label={LABELS[mode]} {...invalid("reason")} value={reason} placeholder={mode === "leftover" ? "Например: нашли на полке после отгрузки" : "Например: запас под повторные заказы"} onChange={(event) => setReason(event.target.value)} />{under("reason")}</label>
       </fieldset>
       <div className="ship-actions"><span className="ship-actions-end">
-        {saved ? <button type="button" className="primary" onClick={close}>Закрыть</button>
+        {saved ? <button type="button" className="primary" onClick={close}>Готово</button>
           : <button className="primary" disabled={busy}>{busy ? "Оприходуем…" : "Оприходовать и напечатать этикетку"}</button>}
       </span></div>
     </form>

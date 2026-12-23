@@ -16,7 +16,7 @@ import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
 import { formatDate, formatDay, formatNumber, NBSP } from "./format";
-import { firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
+import { acceptRowText, EARLY_PILL, firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
 import { handedOf, leftOf } from "./IntakeWindow";
 import { num, packable, permittedPack } from "./intakeStages";
 import { lineGrns, type ActShare } from "./dispatchPositionRows";
@@ -24,6 +24,7 @@ import type { DispatchShipment, IntakeAct, IntakeRow } from "./productionIntakeA
 import { shipmentGaps } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
 import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
+import { useConfirm } from "./useConfirm";
 
 /* Окно карточки доски (владелец 27.11: «как сейчас — удобно»): сверху — что это, главная кнопка и «почему нельзя дальше»,
    у отправки — шаги документов по порядку (PL → DN → УПД → трек), ниже — строки по КБ и правка данных на месте
@@ -135,8 +136,9 @@ function WindowMenu({ groups, label }: { groups: MenuItem[][]; label: string }) 
   </span>;
 }
 
-function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError, fix }: {
+function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError, fix, confirm }: {
   shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void;
+  confirm: ReturnType<typeof useConfirm>[0];
   /** «Исправить позицию…»: нет — исправлять нечего или некому. */
   fix?: () => void;
 }) {
@@ -153,8 +155,8 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   // Как на main («Действия…» открывались только с правом отгрузки): этикетки — тому, кто правит отгрузку и печатает;
   // в «Смотреть как сотрудник» группы нет вовсе.
   const reprinting = rights.canEdit && !rights.viewing;
-  if (reprinting && canPrintDocs && got && shipment.pl_number) reprints.push({ label: "Печать этикеток коробов…", run: () => {
-    if (window.confirm(`Напечатать этикетки коробов ${shipment.pl_number}${places ? `: мест ${places}` : ""}? Откроется окно печати.`)) void printLabels();
+  if (reprinting && canPrintDocs && got && shipment.pl_number) reprints.push({ label: "Печать этикеток коробов…", run: async () => {
+    if (await confirm({ title: `Напечатать этикетки коробов ${shipment.pl_number}?`, text: `${places ? `Мест: ${places}. ` : ""}Откроется окно печати.`, action: "Напечатать" })) void printLabels();
   } });
   if (reprinting && got && shipment.pl_number && (ACTIVE.includes(shipment.status) || shipment.status === "Отгружена")) reprints.push({ label: "Перевыпустить PL/DN…", run: () => open("reissue") });
   if (pick.show) moves.push({ label: pick.reason ? `Набрать со склада — ${pick.reason}` : pick.free ? `Набрать со склада · до ${pieces(pick.free, pick.unit)}` : "Набрать со склада",
@@ -164,8 +166,8 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
     `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), "Доставка обновлена. Перепечатайте этикетки и документы.") });
   if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
   if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && (shipment.missing_ship ?? []).length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
-  if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: () => {
-    if (window.confirm(`Отменить заявку ${title}? Набранное вернётся на склад.`)) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
+  if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: async () => {
+    if (await confirm({ title: `Отменить заявку ${title}?`, text: "Набранное вернётся на склад.", action: "Отменить заявку", danger: true })) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
   } });
   if (fix) undo.push({ label: "Исправить позицию…", run: fix });
   if (rights.canRollback && shipped) undo.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
@@ -257,6 +259,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
 }) {
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
+  const [confirm, confirmWindow] = useConfirm();
   const [editing, setEditing] = useState<{ kind: "delivery"; items: string[] } | { kind: "plan" } | null>(null);
   const startDelivery = (items: string[]) => setEditing(deliveryItems.some((item) => items.includes(item.item_index)) ? { kind: "delivery", items } : { kind: "plan" });
   const [positionsOpen, setPositionsOpen] = useState(true);
@@ -290,6 +293,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const guardedClose = () => leave(close, shipment?.id);
 
   const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
+  // Досрочно — цех ещё ничего не сдал и КБ не дошла до «Готово»: те же слова, что в «⋯» карточки.
+  const isEarly = (kb: IntakeRow) => piecesReady(kb) <= 0 && acceptRowText(kb, 0).pill === EARLY_PILL;
   // Главное действие — одно, внизу справа, глаголом с числом. «Принять» в окне производства — в строках КБ и одной
   // кнопкой «Принять выбранные» (2+ КБ), поэтому шапочной кнопки там нет.
   const rowAccept = card.action?.id === "accept" && takeable.length > 0;
@@ -314,7 +319,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
-      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError}
+      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError} confirm={confirm}
         fix={shipment && fixActs.length ? () => openFix(shipment.pl_number || shipment.number, fixActs) : undefined} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
@@ -331,6 +336,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const fixed = (message: string) => { setFixing(null); setUndoingId(""); void mutate("item-fix", async () => null, message); };
   const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
   const fixWindows = <>
+    {confirmWindow}
     {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
@@ -352,11 +358,11 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
           : <><th>ГРН</th><th>Качество</th><th>Принято</th><th className="num">На складе</th><th className="num">Можно упаковать</th><th>Разрешение</th></>}</tr></thead>
         <tbody>{card.kbs.map((kb) => production
-          ? <tr key={kb.item_index}>{takeable.length > 0 && <td className="bt-check">{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td><td className="num" data-label="Заказано">{formatNumber(num(kb.needed))}</td><td className="num" data-label="Запущено">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}</td>
+          ? <tr key={kb.item_index}>{takeable.length > 0 && <td className="bt-check">{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td><td className="num" data-label="Заказано">{formatNumber(num(kb.needed))}</td><td className="num" data-label="Запущено">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}{num(kb.needed) > 0 && num(kb.launched) > num(kb.needed) && <span className="muted"> · сверх заказа {formatNumber(Math.round((num(kb.launched) - num(kb.needed)) * 100) / 100)}</span>}</td>
             <td className="num" data-label="Сдано цехом">{handedOf(kb) > 0 ? formatNumber(handedOf(kb)) : dash}</td><td className="num" data-label="Принято">{num(kb.accepted) > 0 ? formatNumber(num(kb.accepted)) : dash}</td>
-            <td className={`num${takeable.includes(kb) && rights.canWarehouse ? " bt-act" : ""}`} data-label="Остаток">{takeable.includes(kb) && rights.canWarehouse
-              ? <button type="button" className="secondary small" disabled={busy} aria-label={`Принять ${kb.item_index}`} onClick={() => onAccept([kb])}>{piecesReady(kb) > 0 ? `Принять ${formatNumber(piecesReady(kb))}${NBSP}${kb.unit}…` : "Принять…"}</button>
-              : leftOf(kb) > 0 ? formatNumber(leftOf(kb)) : dash}</td>
+            <td className={`num${takeable.includes(kb) && rights.canWarehouse ? " bt-act" : ""}`} data-label="Остаток">{leftOf(kb) > 0 ? formatNumber(leftOf(kb)) : dash}
+              {takeable.includes(kb) && rights.canWarehouse && <button type="button" className="secondary small icw-take" disabled={busy}
+                aria-label={`${isEarly(kb) ? "Принять досрочно" : "Принять"} ${kb.item_index}`} onClick={() => onAccept([kb])}>{piecesReady(kb) > 0 ? `Принять ${formatNumber(piecesReady(kb))}${NBSP}${kb.unit}…` : isEarly(kb) ? "Принять досрочно…" : "Принять…"}</button>}</td>
             <td className="muted" data-label="Задания" title={kb.tasks.map((task) => `${task.number} · сдано ${task.delivered} из ${task.quantity}`).join("\n")}>{kb.tasks.map((task) => task.number).join(", ") || "—"}</td></tr>
           : (shares(kb).length ? shares(kb) : [null]).map((share, index) => <tr key={`${kb.item_index}:${share?.grn ?? index}`}>
             <td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td>
@@ -375,7 +381,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
                 : <span className="tone-warn">нужно разрешение</span>)) : ""}</td></tr>))}</tbody>
       </table></div>
       {correctionList}
-      <IntakeProjectBlocks groups={groups.length ? groups : [{ items: card.kbs.map((kb) => kb.item_index), delivery: {
+      <IntakeProjectBlocks projectDeadline={card.deadline} groups={groups.length ? groups : [{ items: card.kbs.map((kb) => kb.item_index), delivery: {
           receiver: projectCard?.receiver ?? "", contact: projectCard?.contact ?? "", phone: projectCard?.phone ?? "", shipping_point: projectCard?.shipping_point ?? "",
           terms: projectCard?.terms ?? null, carrier: projectCard?.carrier ?? "", upd_type: projectCard?.upd_type ?? null } }]} projectCard={projectCard} canEdit={rights.canEdit}
         onEditDelivery={startDelivery} onEditPlan={() => setEditing({ kind: "plan" })} />
@@ -405,9 +411,9 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const corrected = new Set((corrections ?? []).flatMap((note) => [note.from, note.to]));
   const rowActs = (line: ShipmentLine) => fixActs.length && corrected.has(line.item_index) ? actsOf([line], joined) : [];
   const fixable = lines.some((line) => rowActs(line).length > 0);
-  const unpick = (line: ShipmentLine) => {
+  const unpick = async (line: ShipmentLine) => {
     if (inFlight.current) { setRareError("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
-    if (window.confirm(`Вернуть на склад ${line.item_index} (${pieces(num(line.picked), line.unit)})? Набранное снимется с отправки.`))
+    if (await confirm({ title: `Вернуть на склад ${line.item_index}?`, text: `Набранное снимется с отправки: ${pieces(num(line.picked), line.unit)}.`, action: `Вернуть ${pieces(num(line.picked), line.unit)}` }))
       void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), `Позиция возвращена на склад: ${line.item_index}`);
   };
   const allBusy = busy || Boolean(rareBusy);
@@ -452,7 +458,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
           <td className="num" data-label="Заказано">{editRequested ? <RequestedCell line={line} shipment={shipment} mutate={mutate} busy={allBusy} /> : num(line.requested) > 0 ? pieces(num(line.requested), line.unit) : dash}</td>
           <td className="num" data-label="Набрано">{num(line.picked) > 0 ? `${formatNumber(num(line.picked))}${NBSP}${line.unit}` : dash}</td>
           <td className={num(line.shortage) > 0 ? "num tone-warn" : "num"} data-label="Недобор">{num(line.shortage) > 0 ? `${formatNumber(num(line.shortage))}${NBSP}${line.unit}` : dash}</td>
-          {(canUnpick || fixable) && <td className="bt-act">{canUnpick && num(line.picked) > 0 && <button type="button" className="link-button" aria-label={`Вернуть на склад ${line.item_index}`} onClick={() => unpick(line)}>Вернуть на склад…</button>}
+          {(canUnpick || fixable) && <td className="bt-act">{canUnpick && num(line.picked) > 0 && <button type="button" className="link-button" aria-label={`Вернуть на склад ${line.item_index}`} onClick={() => void unpick(line)}>Вернуть на склад…</button>}
             {rowActs(line).length > 0 && <button type="button" className="link-button item-fix-open" title="Отгрузили не ту КБ: штуки перейдут на верную" aria-label={`Исправить позицию ${line.item_index}`}
               onClick={() => openFix(`${line.project} ${line.item_index}`, rowActs(line))}>Исправить позицию…</button>}</td>}</tr>)}</tbody>
       </table></div>}

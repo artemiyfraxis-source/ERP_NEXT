@@ -36,13 +36,47 @@ const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`
 it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
-  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "№ УПД", "Дата УПД", "Трек", "Файл"]);
+  // Чего не хватает этому человеку — сразу после «Стадии»: «№ УПД» и «Файл» рядом.
+  expect(heads).toEqual(["Проект", "PL", "Стадия", "№ УПД", "Файл", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "Дата УПД", "Трек"]);
   // Короткая шапка — полное имя поля в подсказке; «Проект» и «PL» закреплены слева при прокрутке вбок.
   expect(screen.getByRole("columnheader", { name: "Адрес" })).toHaveAttribute("title", "Адрес доставки");
   expect(screen.getByRole("columnheader", { name: "Проект" })).toHaveClass("sd-pin");
   expect(screen.getByRole("columnheader", { name: "PL" })).toHaveClass("sd-pin");
   expect(cellOf("загрузить: Файл УПД")).toHaveTextContent("загрузить");
   expect(cellOf("внести: № УПД")).toHaveTextContent("внести");
+});
+
+const heads = () => screen.getAllByRole("columnheader").map((head) => head.textContent);
+
+it("the columns a person has to fill come first: the storekeeper's «Трек», nothing moved for a viewer without rights", () => {
+  render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
+  expect(heads().slice(0, 4)).toEqual(["Проект", "PL", "Стадия", "Трек"]);
+  cleanup();
+  render(<ShipmentDataTable shipments={[ship()]} rights={{ canManage: false, canWarehouse: false }} reload={vi.fn()} />);
+  expect(heads().slice(9, 14)).toEqual(["Тип УПД", "№ УПД", "Файл", "Дата УПД", "Трек"]);
+});
+
+it("a filled column does not jump away until the chips change", () => {
+  const address = (missing: string[], version = 3) => ship({ version, missing_ship: missing, shipping_point: missing.length ? "" : "Москва" });
+  const phone = ship({ id: "s2", phone: "", missing_ship: ["телефон получателя"], pl_number: "PL2-1" });
+  const view = render(<ShipmentDataTable shipments={[address(["адрес доставки"]), phone]} rights={manager} reload={vi.fn()} />);
+  expect(heads().slice(3, 5)).toEqual(["Телефон", "Адрес"]);
+  view.rerender(<ShipmentDataTable shipments={[address([], 4), phone]} rights={manager} reload={vi.fn()} />);
+  expect(heads().slice(3, 5)).toEqual(["Телефон", "Адрес"]);
+  fireEvent.click(screen.getByRole("button", { name: "Все отправки" }));
+  expect(heads().slice(3, 5)).toEqual(["Телефон", "Организация"]);
+});
+
+it.each([["Отмена", "keep"], ["Заменить на «498»", "replace"]] as const)("a typed № that differs from the file asks in an ERP window: «%s» → %s", async (answer, number) => {
+  const native = vi.spyOn(window, "confirm");
+  render(<ShipmentDataTable shipments={[ship({ upd_number: "У-1", missing_ship: ["файл УПД"] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.xml", { type: "text/xml" })] } });
+  const question = await screen.findByRole("dialog", { name: "Заменить № УПД на «498»?" });
+  expect(question).toHaveTextContent("В отправке записан «У-1»");
+  expect(calls.some((call) => call.url.endsWith("/upd-scan/apply"))).toBe(false);
+  fireEvent.click(within(question).getByRole("button", { name: answer }));
+  await waitFor(() => expect(calls.find((call) => call.url.endsWith("/upd-scan/apply"))?.body).toMatchObject({ number }));
+  expect(native).not.toHaveBeenCalled();
 });
 
 it("click opens the editor, Enter saves through the head with the version, Esc cancels", async () => {
@@ -85,7 +119,7 @@ it("Tab saves the cell and opens the next empty one", async () => {
 });
 
 it("a УПД file is read: № and date appear with the grey «из файла»; a different typed № asks first", async () => {
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const native = vi.spyOn(window, "confirm");
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   fireEvent.change(screen.getByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.xml", { type: "text/xml" })] } });
   await screen.findAllByText("из файла");

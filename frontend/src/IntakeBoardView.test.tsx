@@ -91,3 +91,17 @@ describe("итог «Отгрузить все готовые»", () => {
     expect(shippedText(12)).toBe("Отгружено 12 отправок");
   });
 });
+
+describe("карточка говорит один раз (критика 22.12, I3)", () => {
+  const kbRow = { project: "614К.1", customer: "ООО «Пример»", deadline: null, item_index: "КБ2", name: "Жгут питания блока", unit: "шт", stage: "Готово", project_stage: "Готово",
+    needed: "40", launched: "40", delivered: "40", accepted: "40", packed: "35", sent: "0", remaining: "0", good_id: "g", good_version: 1, grn: null, location: "", tasks: [],
+    pack_permission_remaining: "0" } as unknown as IntakeRow;
+  it("нет разрешения: пилюля в строке КБ и одна кнопка — без блока «Менеджер»", () => {
+    board(buildBoard({ rows: [kbRow], shipments: [], addressees: [], rights: both, now: new Date(2026, 11, 22, 12) }));
+    const card = within(screen.getByRole("region", { name: "Принято" })).getByRole("article");
+    expect(card.querySelector(".todo, .todo-wait")).toBeNull();
+    expect(within(card).getByText("нет разрешения")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
+    expect(card.textContent!.match(/разреш/gi)).toHaveLength(2);
+  });
+});

@@ -73,18 +73,45 @@ describe("окно прихода ГП", () => {
   it("проверяет обязательные поля по-русски и ничего не шлёт", async () => {
     render(<FinishedStockIntakeWindow close={vi.fn()} onPrintLabel={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Выберите проект и КБ");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не оприходовано: исправьте 4 поля");
+    // Отказ — под своим полем, поле помечено, курсор в первом из них.
+    for (const [label, message] of [["Проект", "Укажите номер проекта"], [/Количество/, "Количество — число"], ["Место хранения", "Укажите место хранения"], ["Откуда взялось", "Заполните «Откуда взялось»"]] as const) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription(expect.stringContaining(message));
+    }
+    expect(screen.getByLabelText("Проект")).toHaveFocus();
     await chooseLeftover();
+    expect(screen.getByLabelText("Проект")).not.toHaveAttribute("aria-invalid");
     type(/Количество/ as unknown as string, "0");
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Количество должно быть больше нуля");
+    expect(screen.getByLabelText(/Количество/)).toHaveAccessibleDescription("Количество должно быть больше нуля");
     type(/Количество/ as unknown as string, "0,5");
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("штуки — только целым числом");
+    expect(screen.getByLabelText(/Количество/)).toHaveAccessibleDescription(expect.stringContaining("штуки — только целым числом"));
     type(/Количество/ as unknown as string, "2"); type("Место хранения", "А1");
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Заполните «Откуда взялось»");
+    expect(screen.getByLabelText("Откуда взялось")).toHaveAccessibleDescription("Заполните «Откуда взялось»");
+    expect(screen.getByRole("alert")).toHaveTextContent("Не оприходовано: исправьте 1 поле");
     expect(posts()).toHaveLength(0);
+  });
+
+  it("набранное не пропадает по Esc и ×: окно спрашивает; пустое и проведённое закрываются сразу", async () => {
+    const close = vi.fn();
+    render(<FinishedStockIntakeWindow close={close} onPrintLabel={vi.fn(async () => undefined)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(close).toHaveBeenCalledTimes(1);
+    type("Место хранения", "А1");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).toBeInTheDocument();
+    expect(close).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    await chooseLeftover();
+    fillCommon("Откуда взялось");
+    fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
+    await screen.findByText("FRX.26.000031");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(close).toHaveBeenCalledTimes(2);
   });
 
   it("печать не удалась: приход остался, есть «Печать» для повтора", async () => {

@@ -139,9 +139,12 @@ describe("доска по стадиям", () => {
     expect(packed.textContent).toContain("ждём менеджера: способ доставки, адрес, тип УПД");
     expect(packed.querySelector(".board-card-act")).toBeNull();
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(noPermit.textContent).toContain("ждём менеджера: разрешить упаковку КБ2");
+    expect(noPermit.textContent).toContain("нет разрешения");
+    expect(noPermit.querySelector(".todo-wait")!.textContent).toBe("ждём менеджера");
     const assembled = cardsIn("Принято").find((card) => card.textContent!.includes("690К.1"))!;
-    expect(assembled.querySelector('.todo[data-role="warehouse"]')!.textContent).toBe("Складсформировать PL");
+    // Кнопка «Сформировать PL» — единственное, что карточка говорит о PL.
+    expect(assembled.querySelector(".todo")).toBeNull();
+    expect(within(assembled).getByRole("button", { name: "Сформировать PL" })).toBeInTheDocument();
     cleanup();
     await load(manager);
     const asManager = cardsIn("Упаковано")[0];
@@ -150,7 +153,7 @@ describe("доска по стадиям", () => {
     cleanup();
     await load(both);
     const asBoth = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(asBoth.querySelector('.todo[data-role="manager"] .todo-who')!.textContent).toBe("Менеджер");
+    expect(asBoth.querySelector(".todo")).toBeNull();
     expect(cardsIn("Упаковано")[0].querySelectorAll(".todo")).toHaveLength(1);
   });
 
@@ -349,7 +352,7 @@ describe("доска по стадиям", () => {
   it("«Сформировать DN» показывается, когда у отправки есть PL без DN (слова сервера)", async () => {
     shipments = [shipment({ dn_number: "", missing_ship: ["DN не сформирован", "тип УПД"], missing_data: [] })];
     await load(warehouse);
-    expect(cardsIn("Упаковано")[0].querySelector('.todo[data-role="warehouse"] .miss')!.textContent).toBe("сформировать DN");
+    expect(cardsIn("Упаковано")[0].querySelector(".todo")).toBeNull();
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Сформировать DN" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/issue-document", body: expect.objectContaining({ document: "dn" }) })]));
   });

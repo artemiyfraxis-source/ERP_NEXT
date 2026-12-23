@@ -58,7 +58,10 @@ it("окно «Отгрузить без УПД» не предлагает че
   const { NoUpdWindow } = await import("./ShipmentCard");
   render(<NoUpdWindow shipment={gappy} close={vi.fn()} mutate={vi.fn()} />);
   expect(await screen.findByText(/ни у одного уполномоченного не задан разрешительный ПИН/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Разрешить отгрузку без УПД" })).toBeDisabled();
+  // Разрешить некому — формы ПИН нет вовсе.
+  expect(screen.queryByRole("button", { name: "Разрешить отгрузку без УПД" })).toBeNull();
+  expect(screen.queryByLabelText("Разрешительный ПИН")).toBeNull();
+  expect(screen.queryByLabelText("Кто разрешает")).toBeNull();
 });
 
 it("окно коробов: количество в месте читается через parseDecimal, «abc» — отказ под полем, «Сформировать» недоступна", async () => {

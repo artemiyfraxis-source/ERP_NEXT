@@ -6,15 +6,17 @@ afterEach(() => { setRightsPrincipal(null); vi.unstubAllGlobals(); });
 const permission = { item_index: "КБ1", name: "Сборка", quantity: "10", consumed: "4", remaining: "6", physical_remaining: "8", version: 3 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 async function open() { render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" })); }
+/** Кнопка окна: «Разрешить N шт», когда только добавляют; иначе «Сохранить разрешения · K КБ»; нечего — «Разрешить». */
+const save = () => screen.getByRole("button", { name: /^(Разрешить($| \d)|Сохранить разрешения)/ });
 describe("PackDecision", () => {
   it("posts only explicitly selected KB and absolute cap with CAS version", async () => {
     const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => json({ permissions: [permission, { ...permission, item_index: "КБ2" }] }));
     vi.stubGlobal("fetch", fetcher); await open();
     const input = await screen.findByLabelText("Разрешить ещё КБ1");
-    expect(screen.getByRole("button", { name: /Сохранить разрешения/ })).toBeDisabled();
+    expect(save()).toBeDisabled();
     expect(screen.getByLabelText("Изменить КБ2")).not.toBeChecked();
     fireEvent.change(input, { target: { value: "8" } });
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     await screen.findByText("Разрешения упаковки сохранены");
     expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({ project: "П", lines: [{ item_index: "КБ1", quantity: "12", version: 3 }] });
   });
@@ -23,7 +25,7 @@ describe("PackDecision", () => {
     fireEvent.change(await screen.findByLabelText("Разрешить ещё КБ1"), { target: { value: "-2" } });
     // Отказ — под полем, сохранить нельзя: запроса на запись нет.
     expect(await screen.findByText(/не может быть меньше 0|введите число/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Сохранить разрешения/ })).toBeDisabled();
+    expect(save()).toBeDisabled();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it("CAS reload preserves input and uses refreshed version on retry", async () => {
@@ -32,10 +34,10 @@ describe("PackDecision", () => {
       ? (++posts === 1 ? json({ detail: "Конфликт" }, 409) : json({ permissions: [{ ...permission, version: 5 }] }))
       : json({ permissions: [{ ...permission, version: posts ? 4 : 3 }] })));
     await open(); fireEvent.change(await screen.findByLabelText("Разрешить ещё КБ1"), { target: { value: "8" } });
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue("8");
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     await screen.findByText("Разрешения упаковки сохранены");
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[3][1]?.body)).lines[0].version).toBe(4);
   });
@@ -60,14 +62,13 @@ describe("PackDecision", () => {
   it.each([
     { quantity: "0", consumed: "0", remaining: "0", physical_remaining: "330", expected: "330" },
     { quantity: "24", consumed: "24", remaining: "0", physical_remaining: "476", expected: "500" },
-  ])("selecting a blocked KB proposes its physical remainder ($expected total)", async (values) => {
+  ])("a blocked KB comes ticked with its physical remainder — one press grants it ($expected total)", async (values) => {
     const fetcher = vi.fn(async () => json({ permissions: [{ ...permission, ...values }] }));
     vi.stubGlobal("fetch", fetcher); await open();
-    expect(await screen.findByLabelText("Разрешить ещё КБ1")).toHaveValue("0");
+    expect(await screen.findByLabelText("Разрешить ещё КБ1")).toHaveValue(values.physical_remaining);
+    expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
     expect(fetcher).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByLabelText("Изменить КБ1"));
-    expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue(values.physical_remaining);
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(screen.getByRole("button", { name: `Разрешить ${values.physical_remaining} шт` }));
     await screen.findByText("Разрешения упаковки сохранены");
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).lines).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 3 }]);
   });
@@ -76,7 +77,7 @@ describe("PackDecision", () => {
     await open(); expect(await screen.findByLabelText("Разрешить ещё КБ1")).toHaveValue("20");
     fireEvent.click(screen.getByLabelText("Изменить КБ1"));
     expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue("20");
-    expect(screen.getByRole("button", { name: /Сохранить разрешения/ })).toBeDisabled();
+    expect(save()).toBeDisabled();
     expect(screen.queryByText("Разрешения упаковки сохранены")).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
@@ -84,37 +85,52 @@ describe("PackDecision", () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] }))); await open();
     fireEvent.click(await screen.findByLabelText("Изменить КБ1"));
     fireEvent.click(screen.getByLabelText("Изменить КБ1"));
-    expect(screen.getByRole("button", { name: /Сохранить разрешения/ })).toBeDisabled();
+    expect(save()).toBeDisabled();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it("selecting a partially permitted KB does not expand its existing permission", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] }))); await open();
     fireEvent.click(await screen.findByLabelText("Изменить КБ1"));
     expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue("6");
-    expect(screen.getByRole("button", { name: /Сохранить разрешения/ })).toBeDisabled();
+    expect(save()).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Разрешить ещё КБ1"), { target: { value: "2" } });
     fireEvent.click(screen.getByLabelText("Изменить КБ1"));
     fireEvent.click(screen.getByLabelText("Изменить КБ1"));
     expect(screen.getByLabelText("Разрешить ещё КБ1")).toHaveValue("2");
   });
+  it("the button names the grant: several КБ are counted, a cut of the limit is «Сохранить»", async () => {
+    const blocked = { ...permission, quantity: "4", remaining: "0" };
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...blocked, physical_remaining: "5" }, { ...blocked, item_index: "КБ2", physical_remaining: "1,5".replace(",", ".") }, permission && { ...permission, item_index: "КБ3" }] }))); await open();
+    await screen.findByLabelText("Разрешить ещё КБ1");
+    expect(screen.getByLabelText("Изменить КБ3")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Разрешить 6,5 шт · 2 КБ" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Разрешить ещё КБ3"), { target: { value: "1" } });
+    expect(screen.getByRole("button", { name: "Сохранить разрешения · 3 КБ" })).toBeEnabled();
+  });
+  it("read-only: nothing comes ticked", async () => {
+    setRightsPrincipal({ user: { id: "u", name: "Склад", email: "s@example.test", department: "Склад" }, roles: ["receiver"], permissions: { shipping: "view", shipping_goods: "view" } });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...permission, remaining: "0" }] })));
+    render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешения упаковки по КБ" }));
+    expect(await screen.findByLabelText("Изменить КБ1")).not.toBeChecked();
+  });
   it("rejects excessive precision rather than rounding a grant", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] }))); await open();
     fireEvent.change(await screen.findByLabelText("Разрешить ещё КБ1"), { target: { value: "0.0000005" } });
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     expect(await screen.findByRole("alert")).toHaveTextContent("не более 6 знаков");
     expect(fetch).toHaveBeenCalledTimes(1);
   });
   it("adds valid six-decimal permission exactly without floating-point rounding", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...permission, consumed: "99999999999.999999", quantity: "99999999999.999999", remaining: "0" }] }))); await open();
     fireEvent.change(await screen.findByLabelText("Разрешить ещё КБ1"), { target: { value: "0.000001" } });
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     await screen.findByText("Разрешения упаковки сохранены");
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).lines[0].quantity).toBe("100000000000");
   });
   it("explicitly setting zero revokes unused permission but preserves consumed quantity", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] }))); await open();
     fireEvent.change(await screen.findByLabelText("Разрешить ещё КБ1"), { target: { value: "0" } });
-    fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+    fireEvent.click(save());
     await screen.findByText("Разрешения упаковки сохранены");
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body)).lines[0].quantity).toBe("4");
   });

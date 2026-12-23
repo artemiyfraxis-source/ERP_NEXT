@@ -227,7 +227,7 @@ it("sends the target's earlier places plus the typed ones when the layout was ed
 
 it("step 4 merges a shipment into another open one of the project with the same delivery", async () => {
   stub();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const native = vi.spyOn(window, "confirm");
   const first = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
   const second = openPl("p2", "PLП-2", "2026-12-02T10:00:00", { version: 3 });
   const elsewhere = openPl("p3", "PLП-3", "2026-12-02T11:00:00", { shipping_point: "Казань" });
@@ -237,6 +237,11 @@ it("step 4 merges a shipment into another open one of the project with the same 
   expect(screen.getAllByText("Объединить с PLП-1")).toHaveLength(1);
   expect(screen.getAllByText("Объединить с PLП-2")).toHaveLength(1);
   fireEvent.click(screen.getByText("Объединить с PLП-1"));
+  const question = screen.getByRole("dialog", { name: /^Объединить .* с PLП-1\?$/ });
+  expect(question).toHaveTextContent("будет отменена");
+  expect(calls.some((call) => call.url.endsWith("/merge"))).toBe(false);
+  fireEvent.click(within(question).getByRole("button", { name: "Объединить" }));
+  expect(native).not.toHaveBeenCalled();
   await screen.findByText("Объединено в PLП-1. Перепечатайте PL, DN и этикетки коробов.");
   const merge = calls.find((call) => call.url.endsWith("/merge"))!;
   expect(merge.url).toContain("/shipments/p2/merge");
@@ -335,4 +340,37 @@ it("«Вернуться» closes the question and sends nothing more", async ()
   fireEvent.click(within(dialog).getByRole("button", { name: "Вернуться" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Больше заказа" })).not.toBeInTheDocument());
   expect(calls.filter((call) => call.url.includes("project-ship"))).toHaveLength(1);
+});
+
+it("nothing permitted: one line with the reason and «Разрешить упаковку…», no boxes, no shipping data, no «Упаковать 0 шт»", async () => {
+  const fetcher = stub();
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => String(input).includes("project-pack-permissions")
+    ? json({ permissions: [{ item_index: "КБ1", name: "Сборка", unit: "шт", quantity: "4", consumed: "4", remaining: "0", physical_remaining: "16", version: 1 }] })
+    : base(input, init));
+  show([{ ...row, pack_permission_remaining: "0", pack_decided: false } as IntakeRow], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);
+  expect(screen.getByRole("status")).toHaveTextContent("Упаковать сейчас нечего: КБ1 — нет разрешения менеджера.");
+  for (const name of [/Короба/, /Данные отправки/]) expect(screen.queryByRole("heading", { name })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Упаковать/ })).toBeNull();
+  expect(screen.getByRole("heading", { name: /2\s*Упаковано, ждёт отгрузки/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку…" }));
+  expect(await screen.findByRole("button", { name: "Разрешить 16 шт" })).toBeEnabled();
+  expect(screen.getByLabelText("Изменить КБ1")).toBeChecked();
+});
+
+it("a used-up permission is named as such; a viewer without the right gets the reason and no button", () => {
+  stub();
+  show([{ ...row, pack_permission_remaining: "0" } as IntakeRow], [], { rights: { ...rights, canEdit: false } });
+  expect(screen.getByRole("status")).toHaveTextContent("КБ1 — разрешённое уже упаковано.");
+  expect(screen.queryByRole("button", { name: "Разрешить упаковку…" })).toBeNull();
+});
+
+it("typed quantities are not thrown away by × without a question", async () => {
+  stub();
+  const close = vi.fn();
+  show([row], [], { close });
+  fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+  expect(screen.getByRole("dialog", { name: "Закрыть без сохранения?" })).toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
 });

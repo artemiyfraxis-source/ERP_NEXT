@@ -5,6 +5,7 @@ import { PageWindow } from "./PageWindow";
 import { parseDecimal } from "./decimalInput";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { useCanAct } from "./rights";
+import "./deliveryFields.css";
 
 /** Набранное «1,5» / «1 000,5» → «1.5» / «1000.5» для точного счёта; не число или отрицательное — null. */
 const plain = (text: string | undefined): string | null => {
@@ -33,8 +34,10 @@ export function PackDecision({ project, editable, onReload }: {
   </div>;
 }
 
-export function PackingPermissionWindow({ project, editable, close, saved }: {
+export function PackingPermissionWindow({ project, editable, replace = false, close, saved }: {
   project: string; editable: boolean; close: () => void; saved?: () => Promise<void>;
+  /** Открыто из другого окна: встаёт на его место. */
+  replace?: boolean;
 }) {
   const [rows, setRows] = useState<PackPermission[] | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -50,7 +53,12 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
   };
   useEffect(() => { let live = true;
     shippingApi.packPermissions(project).then((result) => {
-      if (live) { setRows(result.permissions); setDraft(Object.fromEntries(result.permissions.map((row) => [row.item_index, row.remaining]))); }
+      if (!live) return;
+      // КБ, которые лежат на складе без разрешения, уже отмечены с этим остатком: «да» — одним нажатием.
+      const blocked = editable ? result.permissions.filter((row) => num(row.remaining) === 0 && num(row.physical_remaining) > 0) : [];
+      setRows(result.permissions);
+      setDraft(Object.fromEntries(result.permissions.map((row) => [row.item_index, blocked.includes(row) ? row.physical_remaining : row.remaining])));
+      setMarked(Object.fromEntries(blocked.map((row) => [row.item_index, true])));
     }).catch((reason) => { if (live) setError(failureText(reason, "Разрешения не загружены")); });
     return () => { live = false; };
   }, [project]);
@@ -72,6 +80,13 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
     if (checked && !edited[row.item_index] && num(row.remaining) === 0) setDraft({ ...draft, [row.item_index]: row.physical_remaining });
     setNotice("");
   };
+  // Только добавляем штуки — кнопка называет, сколько разрешит; иначе (лимит уменьшают, ошибка в поле) — «Сохранить».
+  const grants = chosen.every((row) => !rowProblem(row) && Number(plain(draft[row.item_index])) > num(row.remaining));
+  const units = new Set(chosen.map((row) => row.unit || "шт"));
+  const count = chosen.length > 1 ? ` · ${chosen.length} КБ` : "";
+  const saveText = !chosen.length ? "Разрешить" : !grants ? `Сохранить разрешения · ${chosen.length} КБ`
+    : units.size > 1 ? `Разрешить${count}`
+    : `Разрешить ${quantityText(chosen.reduce((sum, row) => sum + (micros(draft[row.item_index]) ?? 0n), 0n)).replace(".", ",")} ${[...units][0]}${count}`;
   async function save() {
     if (busy || !editable || !chosen.length) return;
     const invalid = chosen.find((row) => rowProblem(row) !== "" || totalCap(row) === null);
@@ -89,9 +104,9 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
       } else setError(failureText(reason, "Разрешения не сохранены"));
     } finally { setBusy(false); }
   }
-  return <PageWindow label={`Разрешения упаковки ${project}`} close={close} size="table">
+  return <PageWindow label={`Разрешения упаковки ${project}`} close={close} size="table" replace={replace} dirty={Object.keys(edited).length > 0}>
     <section className="panel intake-window pack-permission-window">
-      <header className="page-head"><h2>Упаковка по КБ · {project}</h2><button className="secondary small" onClick={close}>Закрыть</button></header>
+      <header className="page-head"><h2>Упаковка по КБ · {project}</h2><button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Для КБ без разрешения предложим неупакованный остаток. «Разрешить ещё» — количество для дальнейшей упаковки, без уже упакованного.</p>
       {error && <div role="alert" className="error-banner">{error}</div>}
       {notice && <div role="status" className="success-banner">{notice}</div>}
@@ -105,7 +120,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
           <td className="num">{editable ? <><input className={rowProblem(row) ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" aria-invalid={rowProblem(row) ? true : undefined} name={`pack-remaining-${row.item_index}`} autoComplete="off" aria-label={`Разрешить ещё ${row.item_index}`} disabled={busy} value={draft[row.item_index] ?? ""} onChange={(event) => { setDraft({ ...draft, [row.item_index]: event.target.value }); setEdited({ ...edited, [row.item_index]: true }); setMarked({ ...marked, [row.item_index]: true }); setNotice(""); }} />{rowProblem(row) ? <small className="tone-danger ship-row-error" role="alert">{rowProblem(row)}</small> : <small className="muted">Общий лимит: {totalCap(row) ?? "—"}</small>}</> : row.remaining}</td>
         </tr>)}</tbody>
       </table>}
-      <div className="intake-window-actions">{editable ? <button className="primary" disabled={busy || !chosen.length || chosen.some((row) => rowProblem(row) !== "")} onClick={() => void save()}>{busy ? "Сохраняем…" : `Сохранить разрешения · ${chosen.length} КБ`}</button> : <span className="muted">Только просмотр</span>}</div>
+      <div className="intake-window-actions">{editable ? <button className="primary" disabled={busy || !chosen.length || chosen.some((row) => rowProblem(row) !== "")} onClick={() => void save()}>{busy ? "Сохраняем…" : saveText}</button> : <span className="muted">Только просмотр</span>}</div>
     </section>
   </PageWindow>;
 }

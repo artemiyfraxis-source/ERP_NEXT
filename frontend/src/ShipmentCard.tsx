@@ -171,6 +171,7 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
     return () => { live = false; };
   }, []);
   const name = approvers?.find((item) => item.id === approver)?.name ?? "";
+  const nobody = approvers !== null && !approvers.length;
   async function submit() {
     if (busy || !approver || !pin.trim()) return;
     setBusy(true); setError("");
@@ -186,18 +187,18 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузка без УПД · {shipmentTitle(shipment)}</h2>
         <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
-      <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>
+      {!nobody && <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {approvers && !approvers.length && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
-      <div className="form-grid intake-pin-grid">
+      {nobody && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
+      {!nobody && <><div className="form-grid intake-pin-grid">
         <label>Кто разрешает<select aria-label="Кто разрешает" value={approver} disabled={!approvers} onChange={(event) => setApprover(event.target.value)}>
-          <option value="">{!approvers ? "загрузка…" : approvers.length ? "выберите" : "никого нет"}</option>
+          <option value="">{!approvers ? "загрузка…" : "выберите"}</option>
           {(approvers ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Разрешительный ПИН<input aria-label="Разрешительный ПИН" type="password" inputMode="numeric" autoComplete="off" maxLength={12} value={pin} onChange={(event) => setPin(event.target.value)} /></label>
       </div>
       <div className="intake-window-actions">
         <button type="submit" className="primary" disabled={busy || !approver || !pin.trim()}>{busy ? "Проверяем…" : "Разрешить отгрузку без УПД"}</button>
-      </div>
+      </div></>}
     </form>
   </PageWindow>;
 }
