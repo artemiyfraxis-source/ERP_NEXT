@@ -67,7 +67,7 @@ function answer(target: VnaBenchTarget): VnaBenchPlan {
   return { screen_name: "ОТК", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [], norm_vswr: 1.35, norm_source: "ЭТК", uncertainty: 0.02, connection_hint: "", refusal, ...(refusal ? {} : { chain_token: tokenOf(chain) }),
     adapters: ([1, 2] as const).flatMap((port) => chain[port].map(({ id, reversed }) => ({ ...card(id), reversed, end: port === 1 ? "A" : "B", characterized: !refusal, side_to_port: (port === 1) === reversed ? 2 : 1 }))),
     ...(target.kind === "instrument" ? { stand: { can_build: chain[1].length > 0 && chain[2].length > 0, reason: "", ports: ([1, 2] as const).map((port) => ({ port, item_face: "SMA вилка", port_face: "3,5 мм розетка", on_port: "", fits: chain[port].length > 0 && chain[port].every((one) => mates(one.id)), reason: "", adapters: chain[port].length ? [] : closing(port).filter((one) => !chain[port === 1 ? 2 : 1].some((entry) => entry.id === one.instrument_id)) })) } } : {}),
-    ...(pair ? { pair_series: "TNC", pair_choices: [{ ...card("a4"), instrument_id: "p1", number: "ВО.975", text: "SMA розетка – TNC розетка", measured: true }] } : bare ? { fixture_suggestion: { left: fixtures(1), right: fixtures(2), choices: { left: closing(1), right: closing(2) } } } : {}),
+    ...(pair ? { pair_series: "TNC", pair_choices: [{ ...card("a4"), instrument_id: "p1", number: "ВО.975", text: "SMA розетка – TNC розетка", measured: true }, { ...card("a5"), instrument_id: "p2", number: "ВО.976", text: "SMA розетка – TNC розетка", measured: true }] } : bare ? { fixture_suggestion: { left: fixtures(1), right: fixtures(2), choices: { left: closing(1), right: closing(2) } } } : {}),
   } as unknown as VnaBenchPlan;
 }
 /** КБ и своя сборка: переходы подбирает сервер, окно до сеанса только показывает. */
@@ -233,6 +233,38 @@ it("in the session another adapter is put where one was chosen: the operator cha
   expect(await toMeasure([2])).toBe(true);
   expect([idsOn(1), idsOn(2)]).toEqual([["a8"], ["a7"]]);
   await waitFor(() => expect(note()).toBe(""));   // измерено — прежний выбор уже ни при чём
+});
+
+it("in the session the same СИ is scanned again: the choice made before it stays", async () => {
+  await choose("СИ", [1]);
+  await openSession(["a4"], []);
+  await scan(TARGETS["СИ"]);
+  await tick();
+  expect(await toMeasure([1])).toBe(true);
+  expect(idsOn(1)).toEqual(["a6"]);
+});
+
+it("another tab confirms another adapter where one was chosen: the window still asks for the chosen one", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await choose("пара", [1]);
+    await openSession([], []);
+    stand[1] = { links: [{ id: "a8", reversed: false }], carried: false }; version += 1;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10500); });   // опрос состояния
+    await waitFor(() => expect(document.querySelector(".vb-swap")).toHaveTextContent("порт 1ВО.948ВО.946"));
+    expect(named(lastPlan(), 1)).toEqual(["a6"]);
+    expect(await toMeasure([1])).toBe(true);
+  } finally { vi.useRealTimers(); }
+}, 20000);
+
+it("another pair is taken in the session: the choice made for the former one is reset, and the scheme says so", async () => {
+  await choose("пара", [1]);
+  await openSession([], []);
+  fireEvent.click(button("Изменить пару ВО.975", scheme())!);
+  fireEvent.click(await waitFor(() => { const one = button("Взять в пару ВО.976"); expect(one).toBeDefined(); return one!; }));
+  await waitFor(() => expect(note()).toBe("Выбор сброшен: ВО.946 на порту 1 — взята другая пара"));
+  await waitFor(() => expect(lastPlan()).toMatchObject({ pair_with: "p2" }));
+  expect(named(lastPlan(), 1)).toEqual([]);
 });
 
 it("the item is taken off the scheme (a check of the ВАЦ is started): its choice goes with it, the same number scanned later starts afresh", async () => {

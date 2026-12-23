@@ -4,7 +4,7 @@
 
 | Состояние | Ширины |
 |---|---|
-| сеанса нет, всё готово; по переходу на порт | [2560](ahead-ready-2560.webp) · [1920](ahead-ready-1920.webp) · [1366](ahead-ready-1366.webp) · [1024](ahead-ready-1024.webp) · [390](ahead-ready-390.webp) |
+| КБ, всё готово; по переходу на порт — показ, выбирают в сеансе | [2560](ahead-ready-2560.webp) · [1920](ahead-ready-1920.webp) · [1366](ahead-ready-1366.webp) · [1024](ahead-ready-1024.webp) · [390](ahead-ready-390.webp) |
 | ПК стенда выключен | [2560](ahead-off-2560.webp) · [1366](ahead-off-1366.webp) |
 | ВАЦ занят — слова сервера слева | [2560](ahead-busy-2560.webp) · [1366](ahead-busy-1366.webp) |
 | изделию переходы не нужны | [2560](ahead-bare-2560.webp) · [1366](ahead-bare-1366.webp) |
@@ -14,11 +14,11 @@
 | нужна пара | [2560](ahead-pair-2560.webp) · [1920](ahead-pair-1920.webp) · [1366](ahead-pair-1366.webp) · [1024](ahead-pair-1024.webp) · [390](ahead-pair-390.webp) |
 | выбор пары | [2560](ahead-pair-list-2560.webp) · [1366](ahead-pair-list-1366.webp) |
 | пара выбрана | [2560](ahead-pair-taken-2560.webp) · [1366](ahead-pair-taken-1366.webp) |
-| другой переход вместо подобранного | [2560](ahead-other-2560.webp) · [1366](ahead-other-1366.webp) |
+| СИ: другой переход вместо подобранного | [2560](ahead-other-2560.webp) · [1366](ahead-other-1366.webp) |
 | выбрали другой переход, потом сняли переход порта: выбор сброшен, на схеме сказано | [2560](ahead-reset-2560.webp) · [1366](ahead-reset-1366.webp) |
 | сеанс открыт и откалиброван: выбран ВО.946, а с прошлого раза стоят ВО.914 и ВО.915 | [2560](ahead-swap-2560.webp) · [1366](ahead-swap-1366.webp) |
-| файл перехода не покрывает полосу, другие порты не помогут | [2560](ahead-nofile-2560.webp) · [1366](ahead-nofile-1366.webp) |
-| то же, но без перехода порта 2 изделие меряется | [2560](ahead-ports-2560.webp) · [1920](ahead-ports-1920.webp) · [1366](ahead-ports-1366.webp) · [1024](ahead-ports-1024.webp) · [390](ahead-ports-390.webp) |
+| КБ: файл перехода не покрывает полосу | [2560](ahead-nofile-2560.webp) · [1366](ahead-nofile-1366.webp) |
+| СИ: файл перехода не покрывает полосу, а без перехода порта 2 оно меряется | [2560](ahead-ports-2560.webp) · [1920](ahead-ports-1920.webp) · [1366](ahead-ports-1366.webp) · [1024](ahead-ports-1024.webp) · [390](ahead-ports-390.webp) |
 | в ЭТК нет нормы | [2560](ahead-noetk-2560.webp) · [1920](ahead-noetk-1920.webp) · [1366](ahead-noetk-1366.webp) · [1024](ahead-noetk-1024.webp) · [390](ahead-noetk-390.webp) |
 | план не прочитан | [2560](ahead-lost-2560.webp) · [1366](ahead-lost-1366.webp) |
 | изделие не выбрано, очередь пуста | [2560](queue-empty-2560.webp) · [1366](queue-empty-1366.webp) |

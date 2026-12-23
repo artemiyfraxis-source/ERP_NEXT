@@ -226,10 +226,10 @@ const pairAhead = (target) => target?.pair_with ? { ...pairPlan, pair_choices: p
   : no(aloneSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, aloneSaid, [{ ...partners[0], reversed: true, measured: false }]));
 const noFile = "Переход ВО.915: файл снят до 5 000 МГц, норма изделия — до 6 000 МГц: не покрыто 5–6 ГГц";
 const fileShort = { ...aheadKb, refusal: { code: "adapter_uncharacterized", message: noFile, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: noFile }] } };
-/** СИ через выбранный или подобранный переход порта 1; порт 2 — ВО.915, а «снят» — без него. */
-const aheadSi = (target, opens) => ({ ...siPlan, adapters: !target?.left ? [] : [turnedTo([ff1, ff3].find((one) => one.instrument_id === target.left[0]?.instrument_id) ?? ff1, 1), ...(opens?.without_port_adapter?.includes(2) ? [] : [{ ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }])] });
+/** СИ через выбранный или подобранный переход порта 1; порт 2 — ВО.915. */
+const aheadSi = (target) => ({ ...siPlan, adapters: !target?.left ? [] : [turnedTo([ff1, ff3].find((one) => one.instrument_id === target.left[0]?.instrument_id) ?? ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }] });
 const siShort = "Переход ВО.915: файл снят до 12 000 МГц, норма изделия — до 18 000 МГц: не покрыто 12–18 ГГц";
-const byPorts = (target, opens) => opens?.without_port_adapter?.includes(2) || !target?.left ? aheadSi(target, opens) : { ...aheadSi(target, opens), refusal: { code: "adapter_uncharacterized", message: siShort, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: siShort }] } };
+const byPorts = (target, opens) => opens?.without_port_adapter?.includes(2) || !target?.left ? aheadSi(target) : { ...aheadSi(target), refusal: { code: "adapter_uncharacterized", message: siShort, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: siShort }] } };
 const offline = { ...device, agent_online: false, vna_online: false, s2vna_ready: null, acm: null, temperatures: null };
 /** Стороне TNC порта 2 нужен переход, и он снят: пара не нужна. */
 const fit973 = { ...closing("ВО.973", true), text: "SMA розетка – TNC розетка", article: "SMA-TNC-FF" }, tncEnd = { ...fit973, end: "B", characterized: true, corrected: true, side_to_port: 1, turnable: false };
