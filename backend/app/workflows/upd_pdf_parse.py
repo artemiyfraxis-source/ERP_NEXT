@@ -81,14 +81,15 @@ def read_pdf(content: bytes, file_name: str, tag: str, config: LlmConfig) -> tup
     nothing read at all — ParseFailed with the models' answers."""
     if not config.ready:
         raise ParseFailed(NO_KEY)
-    reading = doc_reader.read_closing(config, text=text_layer(content), pictures=lambda: page_pictures(content),
+    text = text_layer(content)
+    reading = doc_reader.read_closing(config, text=text, pictures=lambda: page_pictures(content),
                                       tag=tag, budget=BUDGET, call_timeout=CALL_TIMEOUT)
     if not reading.pages:
         raise ParseFailed(NO_PAGES)
     if not reading.read:
         raise ParseFailed("; ".join(reading.errors) or "модель не ответила")
     doc = reading.doc(tag, file_name)
-    doc.issues += filter(None, (undecoded_remark(content),))
+    doc.remark = undecoded_remark(content) if text else ""  # read by its pictures, the text's codes mean nothing
     return doc, reading.model
 
 

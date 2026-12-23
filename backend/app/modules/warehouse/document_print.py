@@ -35,6 +35,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.clock import shop_ago, shop_ahead
 from app.shared.doc_reader.pages import PICTURE_FORMATS
+from app.shared.pdf_pages import more_pages_than
 from app.shared.persistence import Base
 
 from .domain import WarehouseValidationError
@@ -149,26 +150,6 @@ class PrintJobClosed(Exception):
 def fingerprint(request: dict) -> str:
     """What a request asks for, to tell its retry from another request under the same key."""
     return hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def more_pages_than(reader, limit: int) -> bool:
-    """Whether a PDF (pypdf's reader) has more than `limit` pages: its page tree is walked only until that is known,
-    the pages themselves are not read. A branch met twice is walked once."""
-    seen: dict[int, object] = {}
-    waiting, pages = [reader.root_object["/Pages"]], 0
-    while waiting:
-        node = waiting.pop().get_object()
-        if not isinstance(node, dict):
-            continue
-        if node.get("/Type") == "/Page" or "/Kids" not in node:
-            pages += 1
-            if pages > limit:
-                return True
-        elif id(node) not in seen:
-            seen[id(node)] = node
-            kids = node["/Kids"].get_object()
-            waiting.extend(kids if isinstance(kids, list) else ())
-    return False
 
 
 def pdf_pages(content: bytes) -> int:

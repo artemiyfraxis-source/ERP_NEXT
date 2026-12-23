@@ -14,10 +14,9 @@ from io import BytesIO
 import json
 from typing import Any, Mapping
 from uuid import NAMESPACE_URL, uuid5
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
-import zlib
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
-from app.shared.archive_limits import MB, ArchiveTooLarge, megabytes, open_archive
+from app.shared.archive_limits import MB, ArchiveTooLarge, megabytes, open_archive, read_entry
 
 from .schema import COMPONENT_GRAPH_KEYS, COMPONENT_PLACEMENTS, COMPONENT_SNAPSHOTS, HarnessError, plain
 from .snapshot import SCHEMA_VERSION
@@ -51,23 +50,10 @@ def snapshot_bytes(content: bytes, file_name: str) -> bytes | None:
                 entry = archive.getinfo(SNAPSHOT_PATH)
             except KeyError:
                 entry = None
-            if entry is not None and entry.file_size > MAX_SNAPSHOT_BYTES:
-                raise ExportRefused(f"{SNAPSHOT_PATH} в архиве — {megabytes(entry.file_size)} МБ после распаковки, "
-                                    f"больше {megabytes(MAX_SNAPSHOT_BYTES)} МБ")
-            if entry is None:
-                return None
-            if entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED):  # the only ones read in bounded portions
-                raise ExportRefused(UNREADABLE)
-            with archive.open(entry) as stream:
-                # A read with a size stops there whatever the header declares; the second one checks the sum (CRC).
-                payload = stream.read(entry.file_size + 1)
-                stream.read(1)
-            return payload
-    except ExportRefused:
-        raise
+            return read_entry(archive, entry, MAX_SNAPSHOT_BYTES) if entry is not None else None
     except ArchiveTooLarge as error:
         raise ExportRefused(str(error)) from error
-    except (BadZipFile, RuntimeError, ValueError, OSError, EOFError, zlib.error) as error:
+    except (BadZipFile, RuntimeError, ValueError, OSError, EOFError) as error:
         raise ExportRefused(UNREADABLE) from error
 
 

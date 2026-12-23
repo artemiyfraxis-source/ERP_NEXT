@@ -24,6 +24,7 @@ from sqlalchemy import text
 from app.shared.advisory_lock import lock_key
 from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.doc_reader.pages import PICTURE_FORMATS, PIXELS_MAX, PictureTooLarge, check_picture
+from app.shared.pdf_pages import more_pages_than
 from app.shared.events import AuditEvent
 from app.shared.rack_layout_lock import is_postgres
 from app.shared.file_types import sniffed_type
@@ -41,7 +42,6 @@ from .domain import (
     WarehouseReceipt,
     WarehouseValidationError,
 )
-from .document_print import more_pages_than
 from .label_jobs import COPIES_MAX, add_job
 from .reference_fields import listed_item_type
 from .rack_layout_save import rack_layout_held

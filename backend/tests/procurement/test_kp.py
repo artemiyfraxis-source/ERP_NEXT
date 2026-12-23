@@ -106,3 +106,65 @@ def test_csv_in_utf8_with_bom_and_comma_delimiter():
 def test_unreadable_files_are_refused(name, content, message):
     with pytest.raises(KpFileError, match=message):
         read_kp_grid(name, content)
+
+
+def lying(content: bytes, name: str, payload: bytes, declared: int) -> bytes:
+    """The archive with one more file whose headers say `declared` bytes, whatever is packed in it."""
+    buffer = io.BytesIO(content)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(name, payload)
+    data = bytearray(buffer.getvalue())
+    size = len(payload).to_bytes(4, "little")
+    for mark, at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        start = data.rfind(mark)
+        assert data[start + at:start + at + 4] == size
+        data[start + at:start + at + 4] = declared.to_bytes(4, "little")
+    return bytes(data)
+
+
+def bare_archive(name: str = "") -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        if name:
+            archive.writestr(name, "x")
+    return buffer.getvalue()
+
+
+def test_a_part_longer_than_it_says_is_not_unpacked_past_its_word():
+    from tracemalloc import get_traced_memory, start, stop
+
+    from app.modules.procurement.document_items import read_supplier_document
+
+    for name, part in (("КП.xlsx", "xl/worksheets/sheet1.xml"), ("КП.docx", "word/document.xml")):
+        content = lying(bare_archive("[Content_Types].xml"), part, bytes(64 * 1024 * 1024), 1000)
+        start()
+        found = read_supplier_document(name, content)
+        _, peak = get_traced_memory()
+        stop()
+        assert found.items == () and found.hint and not found.too_large
+        assert peak < 8 * 1024 * 1024, "64 МБ of zeros were declared as 1000 bytes"
+    with pytest.raises(KpFileError, match="не читается как .xlsx"):
+        read_kp_grid("kp.xlsx", lying(bare_archive(), "xl/worksheets/sheet1.xml", bytes(1024 * 1024), 1000))
+
+
+def test_a_damaged_part_is_an_unreadable_file_not_an_error():
+    good = xlsx('<row r="1"><c r="A1"><v>1</v></c></row>', [])
+    at = good.index(b"<sheetData>")
+    with pytest.raises(KpFileError, match="не читается как .xlsx"):  # the sum of the part (CRC) does not agree
+        read_kp_grid("kp.xlsx", good[:at] + b"<sheetDatA>" + good[at + 11:])
+
+
+def test_a_table_is_as_long_as_what_is_written_in_it():
+    row = '<row r="{0}"><c r="A{0}" t="inlineStr"><is><t>{1}</t></is></c></row>'
+    first, second = row.format(1, "Наименование"), row.format(3, "Разъём")
+    # Excel keeps a formatted row at the very bottom of the sheet: nothing is written there.
+    bottom = '<row r="1048576"><c r="A1048576" s="4"/></row><row r="2000000000"/>'
+    assert read_kp_grid("kp.xlsx", xlsx(first + second + bottom, [])) == [["Наименование"], [], ["Разъём"]]
+    for rows, message in (
+        (first + row.format(2_000_000_000, "Разъём"), "больше 50000 строк"),
+        (first + '<row r="2"><c r="ZZZZ2"><v>1</v></c></row>', "больше 1000 столбцов"),
+        (first + "".join(f'<row r="{n}"><c r="ALL{n}"><v>1</v></c></row>' for n in range(2, 1005)), "больше 1000000 ячеек"),
+    ):
+        with pytest.raises(KpFileError, match=message):
+            read_kp_grid("kp.xlsx", xlsx(rows, []))
+    assert read_kp_grid("kp.xlsx", xlsx('<row r="один"><c r="1"><v>5</v></c></row>', [])) == [["5"]]

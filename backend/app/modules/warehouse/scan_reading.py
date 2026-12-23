@@ -27,7 +27,7 @@ from pathlib import Path
 
 from app.shared.doc_reader import closing
 from app.shared.doc_reader import reader as doc_reader
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_pages
 
 from . import receipt_llm, receipt_ocr
 from .item_types import ITEM_TYPES_CANON
@@ -50,6 +50,9 @@ class ScanReading:
     # The document reader's answer per page (one entry for a text reading; None — a page no model read): what the
     # registry's money and links come from and what a merge of sheets re-checks. () — no model reading.
     pages: tuple[dict | None, ...] = ()
+    # Where the PDF's text, when the reading was made from it, has codes without a character: «стр. 1, 2», of a merge
+    # «лист 2, стр. 1» (`pdf_text.undecoded_text`).
+    undecoded: str = ""
 
     @property
     def complete(self) -> bool:
@@ -131,11 +134,11 @@ def _with_ocr_inns(pages: tuple[dict | None, ...], images: Sequence[Path]) -> tu
 
 def read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | None,
               types: Sequence[str] = ITEM_TYPES_CANON) -> ScanReading:
-    """The reading of one file (PDF / JPG / PNG): the document reader with a key, else text layer → tesseract. A PDF
-    with codes without a character says so in the warning."""
+    """The reading of one file (PDF / JPG / PNG): the document reader with a key, else text layer → tesseract. Read from
+    the PDF's text, it says on which pages that text has codes without a character."""
     reading = _read_scan(content, kind, config, types)
-    remark = undecoded_remark(content) if kind == "application/pdf" else ""
-    return replace(reading, warning=". ".join(filter(None, (reading.warning, remark)))) if remark else reading
+    pages = undecoded_pages(content) if TEXT_ENGINE in reading.engine else ()
+    return replace(reading, undecoded=f"стр. {', '.join(map(str, pages))}") if pages else reading
 
 
 def _read_scan(content: bytes, kind: str | None, config: receipt_llm.LlmConfig | None, types: Sequence[str]) -> ScanReading:
@@ -167,9 +170,11 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
         return ScanReading(RecognisedUpd(), note=NO_TEXT)
     unique = lambda values: " · ".join(dict.fromkeys(value for value in values if value))  # noqa: E731
     warning, engine = unique(reading.warning for reading in readings), unique(reading.engine for reading in readings)
+    undecoded = "; ".join(f"лист {number}, {reading.undecoded}" if len(readings) > 1 else reading.undecoded
+                          for number, reading in enumerate(readings, start=1) if reading.undecoded)
     if all(reading.complete for reading in readings):
         pages = tuple(page for reading in readings for page in reading.pages)
-        return replace(model_view(pages, types, engine), warning=warning)
+        return replace(model_view(pages, types, engine), warning=warning, undecoded=undecoded)
     empty = RecognisedUpd()
     found = RecognisedUpd(**{
         name: next((value for reading in readings if (value := getattr(reading.found, name))), getattr(empty, name))
@@ -185,7 +190,7 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
     if note == NO_TEXT and all(reading.note and reading.note != NO_TEXT for reading in readings):
         note = readings[0].note  # «Распознавание недоступно…» says more than «не распознан»
     pages = tuple(page for reading in readings for page in reading.pages) if all(r.pages for r in readings) else ()
-    return ScanReading(found, tuple(lines), note, warning, engine, pages)
+    return ScanReading(found, tuple(lines), note, warning, engine, pages, undecoded)
 
 
 # --- kept with the file ------------------------------------------------------------------------------------------
@@ -203,7 +208,7 @@ def reading_json(reading: ScanReading) -> str:
         "found": {name: _plain(getattr(reading.found, name)) for name in _HEADER},
         "lines": [{key: _plain(value) for key, value in asdict(line).items()} for line in reading.lines],
         "note": reading.note, "warning": reading.warning, "engine": reading.engine,
-        "pages": list(reading.pages),
+        "pages": list(reading.pages), **({"undecoded": reading.undecoded} if reading.undecoded else {}),
     }, ensure_ascii=False)
 
 
@@ -241,6 +246,6 @@ def reading_from_json(text: str | None) -> ScanReading | None:
         pages = data.get("pages") if isinstance(data.get("pages"), list) else []
         return ScanReading(header, lines, str(data.get("note") or ""), str(data.get("warning") or ""),
                            str(data.get("engine") or ""), tuple(page if isinstance(page, dict) else None
-                                                                for page in pages))
+                                                                for page in pages), str(data.get("undecoded") or ""))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

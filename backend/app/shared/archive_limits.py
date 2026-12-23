@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import zlib
 from io import BytesIO
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 MB = 1024 * 1024
 MAX_ENTRIES = 5_000
@@ -18,6 +19,24 @@ def megabytes(size: int) -> str:
     """«30» / «30,1»: rounded up, so a file over the limit never reads as the limit itself."""
     tenths = -(-size * 10 // MB)
     return f"{tenths // 10},{tenths % 10}" if tenths % 10 else str(tenths // 10)
+
+
+def read_entry(archive: ZipFile, entry: ZipInfo, limit: int) -> bytes:
+    """One file of the archive, unpacked in bounded portions: the size its header declares is checked against the limit
+    and never exceeded, whatever is packed. ArchiveTooLarge — over the limit; BadZipFile — damaged, longer than it
+    says, or packed in a way that is not read in portions."""
+    if entry.file_size > limit:
+        raise ArchiveTooLarge(f"{entry.filename} в архиве — {megabytes(entry.file_size)} МБ после распаковки, "
+                              f"больше {megabytes(limit)} МБ")
+    if entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED):
+        raise BadZipFile("compression")
+    try:
+        with archive.open(entry) as stream:
+            payload = stream.read(entry.file_size + 1)
+            stream.read(1)  # the end: the sum (CRC) is checked there
+        return payload
+    except (RuntimeError, ValueError, OSError, EOFError, zlib.error) as error:
+        raise BadZipFile(str(error)) from error
 
 
 def open_archive(content: bytes, unpacked_limit: int, entries_limit: int = MAX_ENTRIES) -> ZipFile:

@@ -15,9 +15,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from xml.etree import ElementTree
 
+from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive, read_entry
+
 HEADER_SCAN_ROWS = 8
 MAX_FILE_BYTES = 5 * 1024 * 1024
 _MAX_XML_BYTES = 32 * 1024 * 1024
+MAX_UNPACKED_BYTES = 200 * MB  # a .docx / .xlsx: ten full uploads
+MAX_ROWS = 50_000  # of a table with something in them; the longest price list so far has hundreds
+MAX_COLUMNS = 1_000
+MAX_CELLS = 1_000_000
 _NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
@@ -27,6 +33,10 @@ _NS = {
 
 class KpFileError(ValueError):
     """The offer file cannot be read or has no «Наименование | Кол-во | Цена | НДС» header."""
+
+
+class KpFileTooLarge(KpFileError):
+    """The table is over a limit; the text names it."""
 
 
 @dataclass(frozen=True)
@@ -165,14 +175,12 @@ def _read_part(archive: zipfile.ZipFile, name: str) -> bytes | None:
         info = archive.getinfo(name)
     except KeyError:
         return None
-    if info.file_size > _MAX_XML_BYTES:
-        raise KpFileError("Файл КП слишком большой")
-    return archive.read(info)
+    return read_entry(archive, info, _MAX_XML_BYTES)
 
 
 def _column_index(reference: str) -> int:
     index = 0
-    for char in re.match(r"[A-Z]*", reference.upper()).group(0):
+    for char in re.match(r"[A-Z]{0,6}", reference[:16].upper()).group(0):  # «XFD» is Excel's last one
         index = index * 26 + ord(char) - 64
     return index - 1
 
@@ -204,29 +212,38 @@ def _first_sheet_path(archive: zipfile.ZipFile) -> str:
 
 
 def _xlsx_grid(content: bytes) -> list[list[str]]:
+    """The first sheet, row by row. KpFileTooLarge — over a limit of the archive or of the table."""
     try:
-        archive = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile as error:
+        return _sheet_grid(content)
+    except ArchiveTooLarge as error:
+        raise KpFileTooLarge(str(error)) from error
+    except KpFileError:
+        raise
+    except (zipfile.BadZipFile, ElementTree.ParseError, ValueError, OSError) as error:
         raise KpFileError("Файл КП не читается как .xlsx") from error
-    with archive:
-        try:
-            shared_part = _read_part(archive, "xl/sharedStrings.xml")
-            shared = (
-                [_text_of(item) for item in ElementTree.fromstring(shared_part).findall("m:si", _NS)]
-                if shared_part is not None
-                else []
-            )
-            sheet_part = _read_part(archive, _first_sheet_path(archive))
-            if sheet_part is None:
-                raise KpFileError("В файле КП нет листа")
-            sheet = ElementTree.fromstring(sheet_part)
-        except ElementTree.ParseError as error:
-            raise KpFileError("Файл КП не читается как .xlsx") from error
+
+
+def _place(value: str | None, following: int) -> int:
+    """The number a row or a column says of itself, else the one after the last."""
+    return int(value) if value and value.isdigit() and len(value) < 12 else following
+
+
+def _sheet_grid(content: bytes) -> list[list[str]]:
+    with open_archive(content, MAX_UNPACKED_BYTES) as archive:
+        shared_part = _read_part(archive, "xl/sharedStrings.xml")
+        shared = (
+            [_text_of(item) for item in ElementTree.fromstring(shared_part).findall("m:si", _NS)]
+            if shared_part is not None
+            else []
+        )
+        sheet_part = _read_part(archive, _first_sheet_path(archive))
+        if sheet_part is None:
+            raise KpFileError("В файле КП нет листа")
+        sheet = ElementTree.fromstring(sheet_part)
     grid: list[list[str]] = []
+    last, total = 0, 0  # rows so far, the empty ones not in `grid` yet: Excel keeps formatted rows down to 1 048 576
     for row in sheet.iterfind("m:sheetData/m:row", _NS):
-        row_number = int(row.get("r", len(grid) + 1))
-        while len(grid) < row_number - 1:
-            grid.append([])
+        last = max(last + 1, _place(row.get("r"), last + 1))
         cells: list[str] = []
         for cell in row.findall("m:c", _NS):
             column = _column_index(cell.get("r", "")) if cell.get("r") else len(cells)
@@ -241,8 +258,20 @@ def _xlsx_grid(content: bytes) -> list[list[str]]:
                     value = _display_number(raw)
                 else:
                     value = raw
+            if not value and column >= MAX_COLUMNS:
+                continue
+            if column >= MAX_COLUMNS:
+                raise KpFileTooLarge(f"В таблице больше {MAX_COLUMNS} столбцов — оставьте только нужные и загрузите снова")
             while len(cells) < column:
                 cells.append("")
             cells.append(value)
+        if not any(cells):
+            continue
+        total += len(cells)
+        if last > MAX_ROWS or total > MAX_CELLS:
+            raise KpFileTooLarge(f"В таблице больше {MAX_ROWS if last > MAX_ROWS else MAX_CELLS} "
+                                 f"{'строк' if last > MAX_ROWS else 'ячеек'} — оставьте только нужные и загрузите снова")
+        while len(grid) < last - 1:
+            grid.append([])
         grid.append(cells)
     return grid
