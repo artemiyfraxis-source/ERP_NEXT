@@ -263,6 +263,23 @@ def test_a_contact_made_for_two_wires_takes_the_makers_norm_of_these_two():
             (section, "out_of_range", "22+22, 22+20, 20+20 AWG", False, False)]
 
 
+def test_a_norm_written_for_two_wires_never_reaches_an_operation_of_one():
+    """«сдвоенный провод 22 AWG: 1,10» was found for one 22 AWG wire, without a warning (review of #1622, round 4)."""
+    cells = {"terArticle": "T-22", "terApplicator": "AP-1", "awgFrom": "24", "awgTo": "22", "terPullForceMin": "24 AWG: 29,3"}
+    contact = TerminalRecord.from_fields({**cells, "terCrimpHeight": "24 AWG: 0,85; сдвоенный провод 22 AWG: 1,10"})
+    one = _norm(_op("T-22", "UL1007 22AWG", "UL1007 24AWG"), (contact,))
+    assert (one["crimpHeight"], one["pullForce"]) == ("24 AWG: 0,85", "24 AWG: 29,3")
+    assert one["gaps"] == [{"section": "22 AWG", "reason": "no_entry", "wires": ["UL1007 22AWG"]}]
+    pair = _op("T-22", "UL1007 22AWG к", "UL1007 22AWG ч", double=True)
+    assert (_norm(pair, (contact,))["crimpHeight"], "gaps" in _norm(pair, (contact,))) == ("1,10", False)
+    # Two different heights for these two wires: neither, and the reason says for what they are given.
+    twice = TerminalRecord.from_fields({**cells, "terCrimpHeight": "2 x 22 AWG: 1,10; 22+22 AWG: 1,15"})
+    norm = _norm(pair, (twice,))
+    assert (norm["crimpHeight"], norm["bySection"][0]["found"]) == ("", False)
+    assert norm["gaps"] == [{"section": norm["bySection"][0]["section"], "reason": "ambiguous_entry", "wires": ["UL1007 22AWG к", "UL1007 22AWG ч"],
+                             "joint": True, "nearest": "22+22 AWG"}]
+
+
 def test_equal_ends_in_one_operation_are_crimped_each_by_its_own_table():
     """«× 2» (`groupEnds`): `wires` hold both ends together, so only the table says that contact 1 of each end has two."""
     def ends(*rows: tuple[str, str], names=("e1", "e2")) -> list[dict]:

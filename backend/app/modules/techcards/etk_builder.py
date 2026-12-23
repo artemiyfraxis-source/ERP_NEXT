@@ -4014,6 +4014,7 @@ def _norm_gap_words(gap: Mapping[str, Any]) -> tuple[str, str] | None:
                          else f"сумма сечений вне диапазона производителя {limit} (допуск ±10 %)" if joint
                          else f"вне диапазона производителя {limit}"),
         "no_value": (section, _ROW_EMPTY), "no_entry": (section, _NO_ENTRY), "no_range": (section, "диапазон в строке не заполнен"),
+        "ambiguous_entry": (section, f"в базе разные нормы, одинаково близкие к нему: {nearest}"),
         "no_section": (together, f"сечение не определено: {wires}") if joint else (wires, _WIRE_UNKNOWN),
         "section_from_name": (together if joint else wires, (f"сечения {wires} нет в базе" if joint else _WIRE_NOT_IN_BASE)
                               + f", в названии {proposed}: внесите его в строку провода"),

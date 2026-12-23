@@ -79,6 +79,8 @@ GAPS = [
     ({"section": "20 AWG", "reason": "no_value", "wires": ["W1"]}, "нет нормы терминала T-1 для 20 AWG — в строке базы она не заполнена"),
     ({"section": "1 мм² (18 AWG)", "reason": "no_entry", "wires": ["W1"]},
      "нет нормы терминала T-1 для 1 мм² (18 AWG) — в строке нет значения для этого сечения"),
+    ({"section": "0,24 мм² (два провода)", "reason": "ambiguous_entry", "wires": ["W1", "W2"], "joint": True, "nearest": "0,2 мм², 0,288 мм²"},
+     "нет нормы терминала T-1 для 0,24 мм² (два провода) — в базе разные нормы, одинаково близкие к нему: 0,2 мм², 0,288 мм²"),
     ({"section": "1,5 мм² (16 AWG)", "reason": "no_range", "wires": ["W1"]}, "нет нормы терминала T-1 для 1,5 мм² (16 AWG) — диапазон в строке не заполнен"),
     ({"section": "", "reason": "no_section", "wires": ["Жгут"]}, "нет нормы терминала T-1 для «Жгут» — сечение провода не определено"),
     ({"section": "", "reason": "no_section", "wires": ["Жгут"], "joint": True}, "нет нормы терминала T-1 для соединения проводов — сечение не определено: «Жгут»"),
@@ -111,8 +113,8 @@ def test_every_reason_is_one_sentence_and_the_screen_recognises_it(gap, text):
 def test_no_reason_of_the_norm_lookup_is_left_without_words():
     from app.modules.references import technology
     reasons = {value for name, value in vars(technology).items() if name in (
-        "NO_ROW", "AMBIGUOUS_ROW", "OUT_OF_RANGE", "NO_VALUE", "NO_ENTRY", "NO_RANGE", "NO_SECTION", "SECTION_FROM_NAME", "SECTION_UNCONFIRMED", "PAIRING_UNKNOWN", "PAIRING_DIFFERS")}
-    assert len(reasons) == 11 and reasons == {gap["reason"] for gap, _text in GAPS}
+        "NO_ROW", "AMBIGUOUS_ROW", "OUT_OF_RANGE", "NO_VALUE", "NO_ENTRY", "AMBIGUOUS_ENTRY", "NO_RANGE", "NO_SECTION", "SECTION_FROM_NAME", "SECTION_UNCONFIRMED", "PAIRING_UNKNOWN", "PAIRING_DIFFERS")}
+    assert len(reasons) == 12 and reasons == {gap["reason"] for gap, _text in GAPS}
 
 
 def test_sections_with_one_reason_share_a_sentence_and_the_untold_ones_keep_the_old_line():
