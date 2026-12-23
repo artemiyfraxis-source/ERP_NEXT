@@ -45,7 +45,8 @@
 /* Отличие и предел: числа рядом со своей строкой, а не у правого края, и колонки на местах, пока чисел ещё нет. */
 .vna-bench .vna-check-deviations { table-layout: fixed; max-width: calc(var(--c-text) * 64); }
 .vna-bench .vna-check-deviations :is(th, td):first-child { width: 40%; }
-.page-window .vna-bench .vna-check-deviations .num { width: 20%; white-space: nowrap; }   /* сильнее общего «1 %» чисел в окне с таблицей */
+/* Сильнее общего «1 %» чисел в окне с таблицей — и в сборке: рядом с `:is(th, td)` она ставит `:-webkit-any(th, td)`, а тот весит как класс. */
+.page-window[data-size="table"] .vna-bench .vna-check-deviations .num { width: 20%; white-space: nowrap; }
 .vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 24px; }
 .vna-check-pieces td[data-step="later"] { color: var(--muted-foreground); font-size: var(--c-note); }
 .vna-bench .vna-check-pieces td[data-step="now"] { background: var(--primary); color: var(--primary-foreground); font-weight: 600; }
@@ -63,7 +64,7 @@
   .vna-bench .vna-check-pieces :is(th, td) { padding-right: 8px; }
   .vna-check-pieces td.num { min-width: 40px; }
   .vna-bench .vna-check-deviations { table-layout: auto; }
-  .page-window .vna-bench .vna-check-deviations :is(.num, td:last-child) { width: auto; white-space: normal; }
+  .page-window[data-size="table"] .vna-bench .vna-check-deviations :is(.num, td:last-child) { width: auto; white-space: normal; }
   .vna-bench .vna-check-deviations :is(th, td):last-child { padding-left: 0; }
   .vna-bench .vna-check-pieces td:has(> .replaced) { white-space: normal; }
   .vna-bench .vna-check-now button.vna-big { max-width: none; }
