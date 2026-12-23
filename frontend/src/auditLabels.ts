@@ -437,6 +437,7 @@ const EVENT_NAMES: Record<string, string> = {
   "warehouse.receipt_edited": "Приход исправлен",
   "warehouse.reserved_for_procurement": "Зарезервировано под закупку",
   "warehouse.upd_llm_settings_saved": "Настройки чтения УПД сохранены",
+  "warehouse.agent_bench_key_recovered": "Ключ агента ПК стенда ВАЦ восстановлен",
   "warehouse.vna_identity_removed": "Опознание КСВН убрано",
   "warehouse.vna_identity_verified": "Опознание КСВН подтверждено",
   "warehouse.vna_transferred": "Измерение КСВН передано",
@@ -845,6 +846,11 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
   }
+  if (eventType === "warehouse.agent_bench_key_recovered") {
+    const state = String(details.key_state ?? "");
+    const why = state === "ending" ? `кончался (осталось дней: ${shown(details.days_left)})` : BENCH_KEY_STATES[state] ?? shown(state);
+    return [`ПК: ${shown(details.pc)}`, "выдан ключ прежнего вида, без права стенда", `прежний ключ: ${why}`];
+  }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   if (ITEM_CORRECTION_EVENTS.has(eventType)) return itemCorrection(details, eventType.endsWith("_undone"));
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
@@ -856,6 +862,11 @@ const REFERENCE_TAB_TITLES: Record<string, string> = (() => {
   const titles: Record<string, string> = Object.fromEntries(REFERENCE_TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.id, tab.label])));
   return { ...titles, prov: titles.cab_wire ?? "Монтажные провода", mat: titles.mat ?? "Расходники" };
 })();
+
+/** Чем был плох ключ ПК стенда ВАЦ, когда ему выдали новый (`scan_agent_install.py`, `_key_trouble`). */
+const BENCH_KEY_STATES: Record<string, string> = {
+  expired: "истёк", revoked: "отозван", issuer_closed: "выпустивший сотрудник отключён", none: "не было", not_arrived: "выдан, но до ПК не дошёл",
+};
 
 /** Области ключа API, как их называет экран «Ключи API». */
 const TOKEN_SCOPES: Record<string, string> = {
