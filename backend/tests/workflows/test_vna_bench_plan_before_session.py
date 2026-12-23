@@ -4,21 +4,24 @@ session that would not be opened is refused in the same words — and nothing is
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import inspect, select
 
+from app.modules.production import adapter_files
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, VnaScreenRow
 from app.modules.production.vna_screens import LEGACY_ASSEMBLY_SPLIT, legacy_assembly_traces
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.shared.persistence import Base
-from app.workflows import vna_bench_api as bench_api
+from app.workflows import vna_band_correction, vna_bench_api as bench_api
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import ADHOC_ROWS, env, port, post, session_path, state  # noqa: F401
 from tests.workflows.test_vna_bench_api_more import _port_adapters, _real_plan_setup, _stand_card, _thru_file
+from tests.workflows.test_vna_bench_band_correction import tnc_side
 from tests.workflows.test_vna_bench_item_ports import FF, NORMS, adapter, file_of
 from tests.workflows.test_vna_fixture_chain import card, network
 
@@ -127,6 +130,25 @@ def test_a_kb_is_planned_as_in_the_session_opened_after(env, monkeypatch, withou
         assert found == in_a_session(env, target, **opens)
         assert all(a["side_to_port"] in (1, 2) for a in found["adapters"] or ())   # bare cables take this КБ directly
     assert without or found["refusal"] is None
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_kb_is_planned_on_the_points_its_session_will_sweep(env, monkeypatch, on):  # noqa: F811
+    """A TNC adapter without a norm, allowed to 11 ГГц by the owner, its file ends at 10 998,389 МГц: by the switch of
+    `vna_band_correction` it is corrected at every point of the grid inside the band, without it the plan refuses the КБ."""
+    monkeypatch.setenv(vna_band_correction.SWITCH, "1" if on else "")
+    monkeypatch.setattr(adapter_files, "concession_for", lambda *_args: SimpleNamespace(fmax_ghz=11.0))
+    task_id, _operation, cards = _real_plan_setup(env, monkeypatch, [("СИ.054", 1), ("СИ.055", 1)])
+    for number in ("СИ.054", "СИ.055"):
+        _thru_file(env, cards[number], number, 10e6, env["clock"].now)
+    tnc_side(env, monkeypatch, GRID, norm_id="")
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    found = early(env, target, step_mhz=4.5)
+    if on:
+        assert found["refusal"] is None and found == in_a_session(env, target, step_mhz=4.5)
+        assert {a["number"]: a["characterized"] for a in found["adapters"]}["СИ.020"]
+    else:
+        assert found["refusal"]["code"] == "adapter_uncharacterized" and "не покрыто 10,998–11 ГГц" in found["refusal"]["message"]
 
 
 def test_it_is_answered_while_another_session_runs(env):  # noqa: F811
