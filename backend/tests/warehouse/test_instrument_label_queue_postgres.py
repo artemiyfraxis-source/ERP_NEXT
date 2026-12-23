@@ -27,6 +27,7 @@ from app.modules.warehouse.label_jobs import (
 from app.shared.events import Actor
 from app.shared.persistence import AuditEventRow, Base
 from app.workflows import instrument_labels as labels
+from tests.warehouse.test_label_jobs import SWITCH_MORNINGS, instrument_label_waits_twelve_real_hours
 
 NOW = datetime(2026, 12, 22, 7, tzinfo=UTC)
 ACTOR = Actor(id=uuid4(), name="ОТК", department="ОТК")
@@ -270,3 +271,8 @@ def test_job_states_on_the_real_engine(sessions, card):
         assert instrument_job_states(session, [], NOW) == {}
     assert set(now) == set(ids) and sorted(now.values()) == [("pending", None), ("taken", None)]
     assert set(later.values()) == {("expired", None)}
+
+
+@pytest.mark.parametrize("now", SWITCH_MORNINGS, ids=("to-summer", "to-winter"))
+def test_a_label_waits_twelve_real_hours_on_the_switch_nights(sessions, now):
+    instrument_label_waits_twelve_real_hours(sessions, now)
