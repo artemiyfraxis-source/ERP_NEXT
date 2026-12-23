@@ -417,6 +417,43 @@ it("the ВК window shows the server error inside it and closes freely once the 
   expect(screen.getByText("Присвоены ГРН: SM-20260921-01 — PPM.26.0000009")).toBeInTheDocument(); // the result stays on the page
 });
 
+it("after the ВК went through, Esc pressed the moment the card appears closes the window without asking", async () => {
+  let current = line;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (isQueue(path)) return json({ lines: [current], next_cursor: null });
+    if (path.endsWith("/inspect") && init?.method === "POST") {
+      current = { ...line, status: "Принято", verdict: "Годен", grn: "PPM.26.0000009", version: 3 };
+      return json({ line: current });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReceivingPage />);
+  await openRow();
+  const dialog = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
+  fireEvent.change(within(dialog).getByLabelText("Партия поставщика"), { target: { value: "LOT-1" } });
+  chooseCategories();
+  // Без findBy*: его хвостовой setTimeout(0) даёт эффектам React отработать — гонку ловит только Esc сразу после отрисовки.
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const before = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    const escaped = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const done = screen.queryByRole("dialog", { name: "Строка приёмки SM-20260921-01" });
+        if (!done) return;
+        observer.disconnect();
+        fireEvent.keyDown(done, { key: "Escape" });
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Принять 10 шт" }));
+    await escaped;
+  } finally { environment.IS_REACT_ACT_ENVIRONMENT = before; }
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
 it("ID-6: a view-only user opens the line as a read-only window that a click beside closes", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (isQueue(String(input))) return json({ lines: [{ ...line, nonconformities: ["Механическое повреждение / брак"], defect_quantity: "2" }], next_cursor: null });
