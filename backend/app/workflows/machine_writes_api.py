@@ -78,7 +78,7 @@ from app.shared.identity import Actor
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested
 
 from .cutting_run_handins import group_runs
-from .machine_channel import COMMANDS, Form, agent_post, note_form, refuse_token_form
+from .machine_channel import COMMANDS, Form, agent_post, note_form, refuse_token_form, replaced_token
 from .machines_api import Bridge, Reader, _inventory, machine_site
 from .ob019_marking import group_laser_mark, marking_plan
 from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choices, group_nominal, wire_label
@@ -1110,6 +1110,8 @@ def _agent_link(uow, bridge: Principal, payload: AgentPayload, form: str, now: d
         rules.MachineLinkRow.inventory_number == _inventory(payload.inventory)))
     if link is None or link.kind != rules.KIND_OB019 or link.token_id != bridge.actor.id \
             or link.machine_id != " ".join(payload.machine_id.split()):
+        if (link is None or link.token_id != bridge.actor.id) and rules.token_replaced(session, bridge.actor.id):
+            raise replaced_token()
         raise HTTPException(403, f"Этот ПК или токен не привязан к {payload.inventory}")
     note_form(uow, link, COMMANDS, form, bridge.actor, now)
     return link

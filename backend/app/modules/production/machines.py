@@ -5,7 +5,8 @@ through the local Modbus service and reports them to ERP outbound (pull transpor
 Binding (migration 0193): the first report of a `machine:report` token for a supported ОБ binds that token and that
 PC to the ОБ (trust on first use, like the print agent's legacy tokens; tokens are issued by an administrator only).
 From then on only the same token from the same PC reports for it — anything else is refused (403). A token serves one
-ОБ (UNIQUE), an ОБ has one link (PK). The latest snapshot per ОБ is kept (no history in this slice); an older or
+ОБ (UNIQUE), an ОБ has one link (PK). `rebind` gives the binding to another token and keeps everything the machine
+recorded; the token it replaced never binds again. `release` drops the binding with its records. The latest snapshot per ОБ is kept (no history in this slice); an older or
 repeated sequence number of the same bridge run is ignored, never written over a newer one.
 
 Decoding is pure (`decode_ob019`; ОБ.099 — `ob099.decode`): raw 16-bit words → Russian states and values (register map:
@@ -27,7 +28,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.modules.production import ob099
 from app.modules.references.domain import SCREEN_GROUPS
 from app.shared.clock import as_utc
-from app.shared.persistence import Base
+from app.shared.persistence import AuditEventRow, Base
 
 SCOPE = "machine:report"
 PROTO = 1
@@ -148,6 +149,14 @@ def machine_family(group: str | None, operations: list[str] | tuple[str, ...], n
 
 class MachineRefused(Exception):
     """The token or the PC may not report for this ОБ (403)."""
+
+
+class MachineTokenReplaced(MachineRefused):
+    """The token was replaced by `rebind`: the same answer as to a revoked one (401)."""
+
+
+class MachineRebindRefused(Exception):
+    """The binding cannot go to this token, or another `rebind` changed it first; nothing is changed."""
 
 
 class MachineReportInvalid(ValueError):
@@ -277,6 +286,50 @@ def checked_registers(kind: str, raw: dict) -> dict:
     return result
 
 
+REBOUND = "production.machine_rebound"  # journal: `old_token_id` → `new_token_id`, who and when
+
+
+def token_replaced(session: Session, token_id: UUID) -> bool:
+    """The last `rebind` that names this token took a machine from it. Read only where a request is refused or a token
+    would bind for the first time."""
+    wanted = str(token_id)
+    for details in session.scalars(select(AuditEventRow.details).where(AuditEventRow.event_type == REBOUND)
+                                   .order_by(AuditEventRow.occurred_at.desc())):
+        if wanted in (details.get("old_token_id"), details.get("new_token_id")):
+            return details.get("new_token_id") != wanted
+    return False
+
+
+def _refusal(session: Session, link: MachineLinkRow, token_id: UUID) -> MachineRefused:
+    if link.token_id != token_id and token_replaced(session, token_id):
+        return MachineTokenReplaced(f"Токен агента {link.inventory_number} заменён")
+    return MachineRefused(f"Этот ПК или токен не привязан к {link.inventory_number}")
+
+
+def rebind(session: Session, *, inventory: str, token_id: UUID) -> tuple[MachineLinkRow, UUID]:
+    """Give the binding of an ОБ to another token: same machine, same PC, every record stays. → (link, the old token).
+    One conditional UPDATE: of two overlapping calls the second waits, finds another token there and is refused. A refusal ends the
+    caller's transaction."""
+    link = session.scalar(select(MachineLinkRow).where(MachineLinkRow.inventory_number == inventory)
+                          .execution_options(populate_existing=True))
+    if link is None:
+        raise MachineRebindRefused(f"{inventory}: привязки нет — новый токен привяжется с первым снимком агента")
+    old = link.token_id
+    if old == token_id:
+        raise MachineRebindRefused(f"{inventory} уже привязан к этому токену")
+    try:
+        changed = session.execute(update(MachineLinkRow).where(
+            MachineLinkRow.equipment_id == link.equipment_id, MachineLinkRow.token_id == old)
+            .values(token_id=token_id, version=MachineLinkRow.version + 1)
+            .execution_options(synchronize_session=False)).rowcount
+    except IntegrityError:
+        raise MachineRebindRefused("Этот токен уже привязан к другому станку — выпустите новый") from None
+    if changed != 1:
+        raise MachineRebindRefused(f"{inventory}: привязку только что изменила другая команда — проверьте журнал станка")
+    session.refresh(link)
+    return link, old
+
+
 def report(session: Session, *, equipment_id: UUID, inventory: str, token_id: UUID, info: BridgeInfo,
            snapshot: Snapshot, now: datetime) -> tuple[MachineLinkRow, bool, bool]:
     """Bind on first use, check the binding, store the snapshot. → (link, bound now, snapshot accepted)."""
@@ -297,6 +350,8 @@ def report(session: Session, *, equipment_id: UUID, inventory: str, token_id: UU
         taken = session.scalar(select(MachineLinkRow.inventory_number).where(MachineLinkRow.token_id == token_id))
         if taken is not None:
             raise MachineRefused(f"Токен агента станка уже привязан к {taken}")
+        if token_replaced(session, token_id):  # its machine was released later: the old agent does not take it back
+            raise MachineTokenReplaced(f"Токен агента {inventory} заменён")
         try:
             with session.begin_nested():
                 session.add(MachineLinkRow(
@@ -310,7 +365,7 @@ def report(session: Session, *, equipment_id: UUID, inventory: str, token_id: UU
         if link is None:
             raise MachineRefused(f"{inventory} уже привязан к другому агенту станка")
     if link.token_id != token_id or link.machine_id != machine_id:
-        raise MachineRefused(f"Этот ПК или токен не привязан к {link.inventory_number}")
+        raise _refusal(session, link, token_id)
     details = {
         "pc_name": _clean(info.pc_name, 128), "ip_lan": _clean(info.ip_lan, 64), "ip_seen": _clean(info.ip_seen, 64),
         "bridge_version": _clean(info.bridge_version, 32), "service_version": _clean(info.service_version, 64),
@@ -337,6 +392,8 @@ def report(session: Session, *, equipment_id: UUID, inventory: str, token_id: UU
         except IntegrityError:
             accepted = False  # a simultaneous report stored its snapshot first
     session.refresh(link)
+    if link.token_id != token_id:  # `rebind` came in between: this snapshot is not kept
+        raise _refusal(session, link, token_id)
     return link, bound, accepted
 
 
@@ -745,7 +802,7 @@ def bound_link(session: Session, *, inventory: str, token_id: UUID, machine_id: 
     if link is None:
         raise MachineNotBound(f"{inventory}: сначала нужен снимок станка от его агента")
     if link.token_id != token_id or link.machine_id != _clean(machine_id, 80):
-        raise MachineRefused(f"Этот ПК или токен не привязан к {link.inventory_number}")
+        raise _refusal(session, link, token_id)
     return link
 
 
@@ -758,7 +815,8 @@ def links(session: Session) -> list[tuple[MachineLinkRow, MachineSnapshotRow | N
 
 
 def release(session: Session, inventory: str) -> bool:
-    """Administrator (CLI): drop the binding of an ОБ so a replaced PC or a new token binds on its next report."""
+    """Administrator (CLI): drop the binding of an ОБ that leaves ERP or whose PC is replaced. By cascade its last snapshot
+    and its commands go too, the cutting runs they hold included; a new token alone is `rebind`."""
     link = session.scalar(select(MachineLinkRow).where(MachineLinkRow.inventory_number == inventory))
     if link is None:
         return False
