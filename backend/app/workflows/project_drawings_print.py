@@ -265,8 +265,9 @@ def a4_placement(width: float, height: float) -> tuple[float, float, float, floa
 def _fit_a4(page):
     """Лист → А4 той же ориентации (`a4_placement`); лист, который уже А4, идёт как есть — его рамка ГОСТ и так в 5 мм
     от края."""
-    from pypdf import PageObject, Transformation
+    from pypdf import PageObject, PdfWriter, Transformation
 
+    page = PdfWriter().add_page(page)  # pypdf 7 changes the content only of a page that belongs to a writer
     page.transfer_rotation_to_content()
     box = page.mediabox
     width, height = float(box.width), float(box.height)
