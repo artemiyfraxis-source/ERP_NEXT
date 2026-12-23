@@ -35,7 +35,8 @@
 Строки не меняются. Еженедельным проверкам до этой миграции кривая не придумывается: в PostgreSQL
 `ck_vna_check_reference` добавляется NOT VALID (как в 0258), в SQLite (тесты, превью) таблица пересобирается без проверки
 старых строк — и следующая её пересборка (batch_alter_table с recreate) должна идти с `PRAGMA ignore_check_constraints =
-ON`, как здесь. Столбец `production_instrument_files.is_reference` остаётся.
+ON`, как здесь. Столбец `production_instrument_files.is_reference` остаётся. Таблиц, строки которых держит 0273 (замеры,
+файлы сеансов ВАЦ, журнал действий), миграция не касается: ни строк, ни триггеров, и в SQLite их не пересобирает.
 
 DESTRUCTIVE = False. Откат отказывает, пока есть назначения, кривые, аннулированные проверки или замеры контрольного
 перехода, которых прежние правила не допускают: это записи о точности измерений (СТО п. 15.4).
@@ -44,8 +45,8 @@ DESTRUCTIVE = False. Откат отказывает, пока есть назн
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0270_vna_control_standard"
-down_revision = "0271_issued_local_stamps"
+revision = "0274_vna_control_standard"
+down_revision = "0273_evidence_rows_immutable"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
@@ -109,12 +110,12 @@ TAKEN = ("id", "standard_id", "vna_id", "adapter_id", "file_id", "file_sha256", 
          "kit_check_kind", "checks_passed", "vswr_dev", "vswr_limit", "s21_dev_db", "s21_limit_db", "reason", "taken_at",
          "taken_by", "taken_by_name")
 REFUSE, AHEAD = "vna_control_refuse", "vna_control_use_ahead"
-USE_KEPT = "История применения контрольного перехода не меняется (0270)"
-USE_AHEAD = "Запись о применении контрольного перехода появляется только вместе с его сменой (0270)"
+USE_KEPT = "История применения контрольного перехода не меняется (0274)"
+USE_AHEAD = "Запись о применении контрольного перехода появляется только вместе с его сменой (0274)"
 STANDARD_KEPT = ("Назначение контрольного перехода не переписывают: его только закрывают, а применение меняют следующей "
-                 "версией (0270)")
-CURVE_KEPT = "Эталонную кривую не переписывают и не удаляют — её заменяют новой (0270)"
-ANNULMENT_KEPT = "Запись об аннулированной проверке ВАЦ не меняется и не удаляется (0270)"
+                 "версией (0274)")
+CURVE_KEPT = "Эталонную кривую не переписывают и не удаляют — её заменяют новой (0274)"
+ANNULMENT_KEPT = "Запись об аннулированной проверке ВАЦ не меняется и не удаляется (0274)"
 # The rules of 0205 / 0223, word for word: the downgrade puts back exactly what they made.
 OLD_ITEM_CHECKS = {
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
@@ -308,7 +309,7 @@ def downgrade() -> None:
          f"SELECT count(*) FROM {ITEMS} WHERE kind = 'control_standard' AND (connection_no > 1 OR recorded_file_id IS NOT NULL)"),
     ) if (count := bind.execute(sa.text(query)).scalar_one())}
     if kept:
-        raise RuntimeError("0270 откат: есть записи о проверках ВАЦ ("
+        raise RuntimeError("0274 откат: есть записи о проверках ВАЦ ("
                            + ", ".join(f"{what} {count}" for what, count in kept.items())
                            + ") — это записи о точности измерений (СТО ФРАК-002-2026, п. 15.4), откат их потерял бы")
     _item_checks(OLD_ITEM_CHECKS)

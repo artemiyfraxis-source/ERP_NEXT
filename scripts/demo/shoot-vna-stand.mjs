@@ -219,6 +219,33 @@ const measured = (id, vswr) => ({ id, verdict: "pass", max_vswr: vswr, max_vswr_
 const overview = (count, fail = false) => ({ task: { id: TASK, number: "ПЗ-0412", name: kb.name, quantity: 6, project: "990К", item: "КБ2" }, etk: { item_index: "990К.КБ2", revision: 1, current_revision: 1 },
   norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1, 6000], length_m: 0.3, cable: "RG-316", ends: [{ side: "A", article: "SMA-C316P" }, { side: "B", article: "SMA-CR316P" }], loss: { status: "ok", loss_max_db: 1 } },
   control: { mode: "all", every: null }, required: { total: 6, measured: count }, serials: [1, 2, 3, 4, 5, 6].map((position) => serial(position, position <= count ? { ...measured(`m${position}`, [1.23, 1.19, fail ? 1.56 : 1.21][position - 1]), verdict: fail && position === 3 ? "fail" : "pass" } : null)) });
+// План до сеанса (docs/design/vna-plan-before-2026-12-23): изделие выбрано, сеанса нет. С открытым сеансом окно прежнее — `ahead-uncal…`, `ahead-expired`.
+const turnedTo = (one, port, corrected = true) => ({ ...planned(port === 1 ? "A" : "B", one), corrected, characterized: corrected, reversed: port === 2, side_to_port: 1, turnable: true });
+const aheadKb = plan([turnedTo(ff1, 1), { ...turnedTo(ff2, 2), grn: "" }]), before = { session: null, calibration: noCalibration, stand: skeleton, due };
+const pairAhead = no(aloneSaid, side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false, aloneSaid, [{ ...partners[0], reversed: true, measured: false }]));
+const noFile = "Переход ВО.915: файл снят до 5 000 МГц, норма изделия — до 6 000 МГц: не покрыто 5–6 ГГц";
+const fileShort = { ...aheadKb, refusal: { code: "adapter_uncharacterized", message: noFile, problems: [{ instrument_id: "ВО.915", port: 2, code: "adapter_uncharacterized", text: noFile }] } };
+const offline = { ...device, agent_online: false, vna_online: false, s2vna_ready: null, acm: null, temperatures: null };
+/** Оба порта уже закрыты «розетка – розетка», стороне TNC нужен ещё один переход: пара не нужна. */
+const addPlan = (target) => { const sides = { pair_series: "TNC", pair_choices: partners }, both = [turnedTo(ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }];
+  return !target?.left ? { ...no("Стороны изделия не стыкуются с портами", side(2, "TNC вилка", "ВО.913", "3,5 мм вилка", false)), ...sides, adapters: null, fixture_suggestion: { ...siPlan.fixture_suggestion } }
+    : { ...refusedSide(sideSaid, [closing("ВО.973", true)]), ...sides, adapters: both.map((one) => ({ ...one, characterized: false, corrected: undefined })) }; };
+Object.assign(scenes, {
+  "ahead-off": { state: { ...before, device: offline }, scan: kb, plan: aheadKb, closed: { code: "agent_offline", message: "Агент на ПК прибора не отвечает: проверьте, что ПК включён" } },
+  "ahead-ready": { state: before, scan: kb, plan: aheadKb },
+  "ahead-busy": { state: before, scan: kb, plan: aheadKb, closed: { code: "device_busy", message: "ВАЦ занят: идёт запись трассы с карточки прибора" } },
+  "ahead-uncal": { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: kb, plan: aheadKb },
+  "ahead-uncal-pair": { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: tnc, plan: pairAhead },
+  "ahead-expired": { state: { session: withEarlier(), calibration: { ...noCalibration, reason: "Истекли 10 часов" }, due, stand: { ...stand(), ports: offer(stand().ports, "with") } }, scan: kb, plan: aheadKb },
+  "ahead-bare": { state: before, scan: kb, plan: plan([]) },
+  "ahead-si": { state: before, scan: si, plan: (target) => ({ ...siPlan, adapters: target?.left ? [turnedTo(ff1, 1), { ...turnedTo(ff2, 2), side_to_port: 2, reversed: false }] : [] }) },
+  "ahead-add": { state: before, scan: tnc, plan: addPlan },
+  "ahead-pair": { state: before, scan: tnc, plan: pairAhead },
+  "ahead-nofile": { state: before, scan: kb, plan: fileShort },
+  "ahead-noetk": { state: before, scan: kb, noNorm: true, plan: { ...refused("no_norm", "План замера КБ не готов: в ЭТК нет нормы КСВН"), adapters: [], band_mhz: null, points: null, ifbw_hz: null, power_dbm: null } },
+  "ahead-lost": { state: before, scan: kb, planFails: true },
+  "queue-empty": { state: before, queue: { generated_at: at("14:40"), waiting_total: 0, tasks: [], instruments: [] } },
+});
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
 const sizes = (process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [2560, 1920, 1366, 1024, 390]).map((width) => [width, { 2560: 1440, 1920: 1080, 390: 844 }[width] ?? 768]);
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -237,18 +264,20 @@ for (const [width, height] of sizes) {
       const { pathname } = new URL(route.request().url());
       const full = { device, calibration, due: [], restore_fence: null, stand: stand(), ...scene.state, ...(stood ? scene.after : {}) };
       if (pathname.endsWith("/items") && scene.capture) return json(route, { detail: scene.capture }, 409);
-      if (pathname.endsWith("/queue")) return json(route, queue);
+      if (pathname.endsWith("/queue")) return json(route, scene.queue ?? queue);
       if (pathname.endsWith("/history")) return json(route, history);
       if (pathname.endsWith("/resolve")) return json(route, { candidates: scene.scan ? [scene.scan] : [] });
       if (pathname.endsWith("/plan") && scene.planFails) return json(route, { detail: "Сервер не ответил" }, 503);
-      if (pathname.endsWith("/plan")) return json(route, typeof scene.plan === "function" ? scene.plan(route.request().postDataJSON().target) : scene.plan ?? usual);
+      if (pathname.endsWith("/plan")) { const answer = typeof scene.plan === "function" ? scene.plan(route.request().postDataJSON().target) : scene.plan ?? usual;
+        return json(route, pathname.includes("/sessions/") ? answer : { ...answer, target_refusal: answer.refusal ?? null, refusal: scene.closed ?? answer.refusal ?? null }); }
       if (scene.after && pathname.endsWith("/stand")) { stood = true; return json(route, { ...full, ...scene.after }); }
       if (scene.refuse && pathname.endsWith("/sessions")) { stood = true; return json(route, { detail: scene.refuse }, 409); }
       if (pathname.endsWith("/state") || route.request().method() === "POST") return json(route, full);
       return json(route, { targets: [], screens: [["assembly", "ОТК — кабельная сборка"], ["adapter", "ОТК — переход"], ["one_port", "Один порт"], ["engineer", "Инженер"]].map(([purpose, name]) => ({ id: purpose, name, purpose, active: true, is_default: true, version: 1 })) });
     });
     await page.route("**/api/production/vswr/tasks/**", (route) => { const found = overview(scene.count ?? 2, name === "fail");
-      if (scene.gap) Object.assign(found.serials[scene.gap - 1], { vswr_gap: "нужен новый замер после доработки", passport_available: false }); return json(route, found); });
+      if (scene.gap) Object.assign(found.serials[scene.gap - 1], { vswr_gap: "нужен новый замер после доработки", passport_available: false });
+      if (scene.noNorm) { found.norm = { ...found.norm, status: "undefined", reason: "в ЭТК нет нормы КСВН", vswr_max: null, band_mhz: null }; found.serials.forEach((one) => { one.latest = null; }); } return json(route, found); });
     await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: [{ id: "si-tnc", inventory_number: "ВО.935", name: tnc.name, article: "SMA-TNC-MM", serial_number: "TST-935", warehouse_grn: "FRX.26.900935", files: [] }] }) : route.fallback());
     await page.route("**/api/production/instruments/*/rf-interfaces", (route) => { const own = FACES[decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2))];
       return own ? json(route, { rf: { version: 1, role: "adapter", interfaces: own.map(([series, body]) => ({ series, body, center: "", impedance_ohm: 50, f_max_ghz: 18, f_confirmed: true, f_source: "" })) } }) : json(route, { detail: "нет" }, 404); });

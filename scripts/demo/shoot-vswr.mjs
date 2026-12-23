@@ -5,14 +5,17 @@ import { execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { standUrl } from "../../frontend/workerPorts.mjs";
 
 const require = createRequire(import.meta.url);
+const BASE = standUrl(fileURLToPath(new URL("../..", import.meta.url)), process.env.ERP_URL, "http://127.0.0.1:8021");
+
 function loadPlaywright() {
   try { return require("playwright"); } catch { /* global install */ }
   return require(path.join(execSync("npm root -g").toString().trim(), "playwright"));
 }
 const { chromium } = loadPlaywright();
-const BASE = process.env.ERP_URL || "http://127.0.0.1:8021";
 const OUT = process.env.SHOTS_DIR || "/tmp/erp-shots";
 mkdirSync(OUT, { recursive: true });
 

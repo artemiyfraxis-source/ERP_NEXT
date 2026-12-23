@@ -5,12 +5,15 @@
 оказался браком, списывают — строка «Брак на доработке» больше не висит, этап дальше не ждёт. Обе команды — мастер
 (правка производства), причина обязательна, в журнал действий."""
 
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 from app.main import app
-from app.modules.production.infrastructure import ProductionBoxRow, ProductionDefectDecisionRow, ProductionOutputRow
+from app.modules.production.infrastructure import (
+    ProductionBoxRow, ProductionDefectDecisionRow, ProductionOutputRow, ProductionQcInspectionRow,
+)
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401 — фикстура
 from tests.production.test_stage_after_defects import _boxes, _correct, _decide, _done, _listed, _op, _returned, _rework, _work
@@ -122,6 +125,23 @@ def test_a_hand_in_accepted_by_qc_cannot_be_cancelled(production_api):  # noqa: 
     assert defect["hand_ins"][0]["cancellable"] is False
     refused = _cancel(client, defect["hand_ins"][0], defect["version"])
     assert refused.status_code == 422 and "она «Подтверждена»" in refused.json()["detail"], refused.text
+
+
+def test_a_hand_in_whose_box_has_a_qc_inspection_cannot_be_cancelled(production_api):  # noqa: F811
+    """Приёмка коробки не удаляется (0273): отмена, которая удалила бы коробку, отказывает раньше базы."""
+    client, operator_id = production_api
+    task, back = _mistaken(client, operator_id, "rw-inspected")
+    box_id = UUID(back["box"]["id"])
+    with app.state.production_uow_factory() as uow:
+        uow.session.add(ProductionQcInspectionRow(
+            id=uuid4(), box_id=box_id, inspector_id=operator_id, inspected_at=datetime(2026, 9, 22, 12), accepted=1, rejected=0,
+            defect_character="", defect_description=""))
+        uow.commit()
+    defect = _defect(client, task)
+    refused = _cancel(client, defect["hand_ins"][0], defect["version"])
+    assert refused.status_code == 422 and "её принял ОТК" in refused.json()["detail"], refused.text
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.get(ProductionBoxRow, box_id) is not None
 
 
 def test_a_hand_in_of_a_done_task_is_not_cancelled(production_api):  # noqa: F811

@@ -25,7 +25,8 @@ Inventory (column policies below are also the executable per-table inventory):
   Cutting groups move their project/recipe identity; member row_snapshot identity scalars move too.
   All other production child tables reference stable task/operation/box UUIDs and stay.
   Journal/work-log/baseline no-update triggers stay enabled: replace affected rows under the
-  SAME primary keys in this transaction, preserving every non-identity field. These tables
+  SAME primary keys in this transaction, preserving every non-identity field; the delete half
+  names its reason to the no-delete triggers of 0273 (`purge_allowed`). These tables
   have no incoming FKs. Legacy rows that fail today's insert checks cause an atomic refusal;
   a production-copy rehearsal must establish whether such grandfathered rows exist.
 * finished_goods_item_corrections (0272): goods, acts and shipments by UUID stay; its undo snapshot stays as written, so
@@ -95,7 +96,7 @@ from app.shared.advisory_lock import lock_project_run
 from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.persistence import Base, SqlAlchemyAuditRepository
+from app.shared.persistence import Base, SqlAlchemyAuditRepository, purge_allowed
 from app.shared.project_number import normalize_project_number
 
 
@@ -467,7 +468,8 @@ def rename_project(engine: Engine, old: str, new: str, *, apply: bool = False,
                 if "version" in table.c:
                     where.append(table.c.version == before["version"])
                 if table.name in {"production_plan_events", "production_work_time_log", "production_plan_baseline_lines"}:
-                    affected = session.execute(delete(table).where(and_(*where))).rowcount
+                    with purge_allowed(session, "project_renamed"):
+                        affected = session.execute(delete(table).where(and_(*where))).rowcount
                     session.execute(insert(table).values(**{**before, **change.values}))
                 else:
                     affected = session.execute(update(table).where(and_(*where)).values(**change.values)).rowcount

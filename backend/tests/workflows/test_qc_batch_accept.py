@@ -19,6 +19,7 @@ from app.modules.production.infrastructure import (
 from app.modules.production.qc_items import BY_BATCH, TaskQueue, accepted_by_batch, coverable, QcReview, ReviewState
 from app.shared.persistence import AuditEventRow
 from app.workflows.batch_passport import BY_BATCH_LINE, NO_SAMPLE_CHECK
+from tests.evidence_guards import evidence_unlocked
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_items import COAX, QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
@@ -406,7 +407,8 @@ def _border(task, position):
         serial = uow.serials.by_position(UUID(task["id"]), position)
         row = uow.session.scalar(select(ProductionVswrMeasurementRow).where(
             ProductionVswrMeasurementRow.serial_id == serial.id))
-        row.verdict, row.verdict_manual, row.verdict_reason = "border", True, "старый замер «на границе» (до 04.12.2026)"
+        with evidence_unlocked(uow.session, "production_vswr_measurements"):
+            row.verdict, row.verdict_manual, row.verdict_reason = "border", True, "старый замер «на границе» (до 04.12.2026)"
         uow.session.commit()
 
 
