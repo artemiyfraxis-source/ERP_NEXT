@@ -16,6 +16,7 @@ from dataclasses import dataclass
 VAT_RATES = (5.0, 7.0, 10.0, 18.0, 20.0, 22.0)  # tried when the row does not say its own
 KOPECK = 0.011  # a printed sum is rounded to a kopeck
 HALF_KOPECK = 0.005  # …and so is a printed price: ½ kopeck a piece
+CUT_KOPECK = 0.01  # a price cut to the kopeck, not rounded: some sellers' programs do so in the whole document
 SAME_RATIO = 0.0015  # one discount or one way of rounding on several rows
 ALIKE_ROWS = 3
 # A price printed before a discount or a surcharge, or rounded in the seller's own way (four such documents of the shop
@@ -68,27 +69,27 @@ def _readings(row: RowMoney) -> list[tuple[str, float, float]]:
     return found
 
 
-def _fits(row: RowMoney, factor: float, total: float) -> bool:
-    return abs(row.quantity * row.price * factor - total) <= KOPECK + row.quantity * HALF_KOPECK * factor
+def _fits(row: RowMoney, factor: float, total: float, a_piece: float = HALF_KOPECK) -> bool:
+    return abs(row.quantity * row.price * factor - total) <= KOPECK + row.quantity * a_piece * factor
 
 
-def _range(row: RowMoney, factor: float, total: float) -> tuple[float, float] | None:
-    if row.price <= HALF_KOPECK:
+def _range(row: RowMoney, factor: float, total: float, a_piece: float = HALF_KOPECK) -> tuple[float, float] | None:
+    if row.price <= a_piece:
         return None
-    low = (total - KOPECK) / ((row.price + HALF_KOPECK) * factor)
-    high = (total + KOPECK) / ((row.price - HALF_KOPECK) * factor)
+    low = (total - KOPECK) / ((row.price + a_piece) * factor)
+    high = (total + KOPECK) / ((row.price - a_piece) * factor)
     return (low, high) if high - low >= 1 else None
 
 
+def _alike(ratios: Sequence[float | None], ratio: float) -> list[int]:
+    return [index for index, other in enumerate(ratios) if other is not None and abs(other - ratio) <= SAME_RATIO * ratio]
+
+
 def _own_ratio(rows: Sequence[RowMoney], ratios: Sequence[float | None]) -> float | None:
-    """The one ratio of the sum to quantity × price that several rows of the document share: the seller's discount or
+    """The ratio of the sum to quantity × price that most of the rows not multiplying share: the seller's discount or
     his way of rounding. Taken from the largest of them, where a kopeck weighs least."""
-    best: list[int] = []
-    for ratio in ratios:
-        if ratio is None or not ADJUSTED[0] <= ratio <= ADJUSTED[1]:
-            continue
-        alike = [index for index, other in enumerate(ratios) if other is not None and abs(other - ratio) <= SAME_RATIO * ratio]
-        best = max(best, alike, key=len)
+    groups = [_alike(ratios, ratio) for ratio in ratios if ratio is not None and ADJUSTED[0] <= ratio <= ADJUSTED[1]]
+    best = max(groups, key=len, default=[])
     return ratios[max(best, key=lambda index: rows[index].net)] if len(best) >= ALIKE_ROWS else None
 
 
@@ -117,17 +118,25 @@ def check_rows(rows: Sequence[RowMoney], *, money_expected: bool = True) -> list
         form = "net"
 
     own = _own_ratio(rows, ratios)
+    cut = [ratio is not None and _fits(row, 1.0, row.net, CUT_KOPECK) for row, ratio in zip(rows, ratios)]
+    cuts_prices = sum(cut) >= ALIKE_ROWS
 
     found: list[RowCheck] = []
-    for row, fits, ratio in zip(rows, fitting, ratios):
-        if not row.quantity or (fits is None and money_expected):
+    for index, (row, fits, ratio) in enumerate(zip(rows, fitting, ratios)):
+        if not row.quantity and row.price is None and (row.net, row.gross) != (None, None):
+            found.append(RowCheck())  # «—» for the quantity and the price, a sum: a service, or a number to be typed anyway
+        elif not row.quantity or (fits is None and money_expected):
             found.append(RowCheck(CHECK_UNREAD))
         elif fits is None:
             found.append(RowCheck())
         elif form in fits:
             found.append(RowCheck(fits=_range(row, *fits[form])))
-        elif own is not None and ratio is not None and (abs(ratio - own) <= SAME_RATIO * own or _fits(row, own, row.net)):
-            found.append(RowCheck(fits=_range(row, own, row.net)))  # no misread digit repeats itself so
+        elif cuts_prices and cut[index]:
+            found.append(RowCheck(fits=_range(row, 1.0, row.net, CUT_KOPECK)))
+        elif ratio is not None and own is not None and _fits(row, own, row.net):
+            found.append(RowCheck(fits=_range(row, own, row.net)))
+        elif ratio is not None and ADJUSTED[0] <= ratio <= ADJUSTED[1] and len(_alike(ratios, ratio)) >= ALIKE_ROWS:
+            found.append(RowCheck())  # another discount of the same document: no misread digit repeats itself so
         else:
             found.append(RowCheck(CHECK_QUANTITY))
     return found

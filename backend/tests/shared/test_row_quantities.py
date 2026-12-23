@@ -44,6 +44,14 @@ def test_one_discount_on_several_rows_is_a_form_and_a_lost_comma_never_is():
     alike = [row(100, 10, 997), row(300, 4, 1196.4), row(50, 20, 997)]
     assert texts(*alike, row(1000, 0.33, 330)) == [""] * 4 == texts(*alike, row(1000, 0.33, 325.5))
     assert texts(*alike, row(1000, 3.3, 3190)) == ["", "", "", CHECK_QUANTITY]
+    # Two discounts in one document, and a price list whose rows drift from one ratio to the next.
+    assert texts(*alike, *(row(q, p, q * p * 0.9) for q, p in ((10, 40), (30, 7), (4, 90)))) == [""] * 6
+    # Prices cut to the kopeck instead of rounded: half of such rows are more than half a kopeck a piece off.
+    cut = [(100, 4.09, 409.84), (250, 1.27, 319.67), (1000, 0.40, 409.0), (40, 12.29, 491.96), (20, 3.27, 65.41)]
+    assert texts(*(row(*values) for values in cut)) == [""] * 5
+    assert texts(*(row(*values) for values in cut), row(420, 4.09, 1721.31)) == [""] * 6, "within a kopeck a piece"
+    assert texts(*(row(*values) for values in cut), row(410, 4.09, 1721.31)) == [""] * 5 + [CHECK_QUANTITY]
+    assert texts(row(*cut[0]), row(*cut[1])) == [CHECK_QUANTITY] * 2, "two rows are no way of a document"
     # «25,000» read as 25000 in every row: the same ratio everywhere, and every number is wrong.
     assert texts(row(25000, 4, 100), row(3000, 7, 21), row(8000, 2, 16)) == [CHECK_QUANTITY] * 3
 
@@ -55,7 +63,11 @@ def test_a_cheap_piece_says_what_other_quantities_its_sum_fits():
     assert check_rows([row(10, 100, 1000, 1200)])[0].fits is None, "a dear piece leaves no room"
 
 
-@pytest.mark.parametrize("lost", [row(None, 5, 50), row(0, 5, 50), row(10, None, 50), row(10, 5, None)])
+def test_a_row_with_a_sum_only_is_no_doubt_its_quantity_is_typed_anyway():
+    assert texts(*NET, row(None, None, 300, 360)) == ["", "", ""]
+
+
+@pytest.mark.parametrize("lost", [row(None, 5, 50), row(0, 5, 50), row(None, None, None, None), row(10, None, 50), row(10, 5, None)])
 def test_a_row_read_in_part_is_checked_where_the_form_prints_money(lost):
     assert texts(*NET, lost) == ["", "", CHECK_UNREAD]
 
