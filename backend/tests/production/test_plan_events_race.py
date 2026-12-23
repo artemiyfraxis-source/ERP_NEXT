@@ -86,16 +86,16 @@ def test_repeat_check_compares_instants_not_wall_clocks_and_authors_by_id():
     from app.modules.production.plan import PLAN_KINDS, PlanEvent
     from app.modules.production.plan_application import _is_repeat
 
-    moscow = datetime(2026, 12, 18, 12, 0, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+    local = datetime(2026, 12, 18, 12, 0, 0, tzinfo=ZoneInfo("Asia/Dubai"))
     kind = PLAN_KINDS["note"]
-    stored = PlanEvent("708К.2", moscow.astimezone(timezone.utc), "Мастер", kind, text="Тот же")  # as PostgreSQL returns it
-    again = PlanEvent("708К.2", moscow + timedelta(seconds=2), "Мастер", kind, text="Тот же")
+    stored = PlanEvent("708К.2", local.astimezone(timezone.utc), "Мастер", kind, text="Тот же")  # as PostgreSQL returns it
+    again = PlanEvent("708К.2", local + timedelta(seconds=2), "Мастер", kind, text="Тот же")
     author = uuid4()
 
     assert _is_repeat(stored, again, author, author)
     assert not _is_repeat(stored, again, uuid4(), author)  # another user with the same display name
-    assert not _is_repeat(stored, PlanEvent("708К.2", moscow, "Мастер", kind, text="Другой"), author, author)
-    assert not _is_repeat(stored, PlanEvent("708К.2", moscow + timedelta(seconds=30), "Мастер", kind, text="Тот же"), author, author)
+    assert not _is_repeat(stored, PlanEvent("708К.2", local, "Мастер", kind, text="Другой"), author, author)
+    assert not _is_repeat(stored, PlanEvent("708К.2", local + timedelta(seconds=30), "Мастер", kind, text="Тот же"), author, author)
 
 
 def test_second_identical_status_change_returns_the_first_not_a_conflict(production_api):

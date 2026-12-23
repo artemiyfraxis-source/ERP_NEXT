@@ -40,7 +40,7 @@ from app.modules.warehouse.application import ConcurrentWarehouseUpdate, WriteOf
 from app.modules.warehouse.domain import WAREHOUSES, StockLot, WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal, WriteOffEntryRow
 from app.shared import article_match
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
 from app.shared.persistence import SqlAlchemyAuditRepository
 
@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/production/manual-jobs", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Decider = Annotated[Principal, Depends(manual_jobs_material_principal)]
 Issuer = Annotated[Principal, Depends(warehouse_edit_principal)]
 LOT_LIMIT = 30

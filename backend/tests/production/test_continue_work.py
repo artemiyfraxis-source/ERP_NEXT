@@ -11,7 +11,8 @@ from app.modules.production.application import Absence, AssignShareCommand, assi
 from app.modules.production.domain import ProductionValidationError, WorkShift
 from app.modules.production.cutting_infrastructure import SqlAlchemyCuttingRepository
 from app.modules.production.execution import SubmitWorkCommand, submit_and_continue
-from app.modules.production.workload import MOSCOW, in_shift
+from app.modules.production.workload import in_shift
+from app.shared.clock import SHOP_TZ
 from app.modules.production.traceability import WorkStatus
 from tests.factories import Actor
 from tests.production.test_network_execution import MASTER, NOW, OPERATOR, OPERATOR_ID, _made, _start, network_shop
@@ -82,11 +83,11 @@ def test_replay_of_the_same_key_returns_the_same_continued_work():
 
 def test_in_shift_follows_the_shop_calendar_and_the_absences():
     shift = WorkShift(weekdays=(0, 1, 2, 3, 4), start=time(9, 0), finish=time(17, 30))
-    tuesday = datetime(2026, 12, 8, 10, 0, tzinfo=MOSCOW)
+    tuesday = datetime(2026, 12, 8, 10, 0, tzinfo=SHOP_TZ)
     assert in_shift(tuesday, shift, frozenset())
     assert not in_shift(tuesday.replace(hour=17, minute=45), shift, frozenset())
     assert not in_shift(tuesday.replace(hour=8, minute=59), shift, frozenset())
-    assert not in_shift(datetime(2026, 12, 12, 10, 0, tzinfo=MOSCOW), shift, frozenset())  # суббота
+    assert not in_shift(datetime(2026, 12, 12, 10, 0, tzinfo=SHOP_TZ), shift, frozenset())  # суббота
     assert not in_shift(tuesday, shift, frozenset({date(2026, 12, 8)}))
     assert not in_shift(tuesday, shift, frozenset(), [(date(2026, 12, 7), date(2026, 12, 9))])
     # За 30 минут до конца смены и позже — уже не «в смену» для галочки.

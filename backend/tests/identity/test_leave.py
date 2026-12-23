@@ -47,12 +47,12 @@ from app.modules.production.application import (
     replace_production_calendar,
 )
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import OutboxMessageRow, create_schema
 from app.workflows.leave_calendar import absence_id, sync_leave_calendar
 
-NOW = datetime(2026, 10, 14, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 14, 12, 0, tzinfo=SHOP_TZ)
 TODAY = NOW.date()
 PASSWORD = "leave-password-1"
 PIN = "482913"
@@ -431,7 +431,7 @@ def api(erp):
     app.state.production_uow_factory = erp.production
     app.state.cookie_secure = False
     app.state.identity_clock = lambda: NOW
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
 
     def login(name: str) -> TestClient:
         client = TestClient(app)
@@ -441,7 +441,7 @@ def api(erp):
         return client
 
     yield login
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in ("identity_uow_factory", "production_uow_factory", "cookie_secure", "identity_clock"):
         if hasattr(app.state, name):
             delattr(app.state, name)

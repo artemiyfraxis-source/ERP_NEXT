@@ -14,7 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment, shop_wall
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -28,7 +28,7 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from .etk_builder import EQUIPMENT_ID, NOT_ACCEPTABLE, TEMPLATE_LINE, _route_ops, build_etk
+from .etk_builder import EQUIPMENT_ID, EQUIPMENT_TOOLS, NOT_ACCEPTABLE, TEMPLATE_LINE, _route_ops, build_etk
 from .etk_wording import END_LETTERS_KEY, card_end_phrases, end_letters, end_letters_of
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, ORIGIN_SERVER, accepted_warnings, document_diff, equipment_changes, header_time_diff,
@@ -59,6 +59,7 @@ class TechcardRepository(Protocol):
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
+    def revision_stamps(self, cards: Sequence[ProjectTechcard]) -> dict[UUID, datetime]: ...
     def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
     def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
     def project_holds(self, project: str) -> list[Hold]: ...
@@ -217,15 +218,15 @@ def _last_revision(uow: UnitOfWork, card: ProjectTechcard) -> TechcardRevision |
 
 def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> str:
     """The refusal of a save made on an older version of the card (two people editing one ETK): who changed it and
-    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open).
+    what the card is now (shop time), so the second editor knows why and keeps the typed text (the form stays open).
     A draft has no revision journal: its last save time says it (two technologists on one generator draft)."""
     if card.status is TechcardStatus.ISSUED:
         now = f"сейчас ревизия {card.revision}"
     elif card.document is not None:
-        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(SHOP_TZ):%d.%m.%Y %H:%M}"
     else:
         now = "сейчас черновик"
-    when = as_utc(last.occurred_at).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M") if last is not None else ""
+    when = f"{last.issued_local or shop_wall(last.occurred_at):%d.%m.%Y %H:%M}" if last is not None else ""
     who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
             "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
@@ -713,7 +714,9 @@ def _edited_operation(operation: dict[str, Any], actor: Actor, now: datetime, *,
 
 
 def _edit_mark(actor: Actor, now: datetime) -> dict[str, str]:
-    return {"at": now.strftime("%d.%m.%Y %H:%M"), "by": actor.name}
+    # «Правлена»: момент с поясом («2026-12-22T14:05+01:00»). Прежние штампы — текст «дд.мм.гггг чч:мм» по часам
+    # прежнего пояса — остаются как записаны (документ под контролем не переписывается); читаются оба вида.
+    return {"at": shop_moment(now).isoformat(timespec="minutes"), "by": actor.name}
 
 
 def operation_label(operation: Mapping[str, Any]) -> str:
@@ -984,6 +987,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
             "version": current.version, "revision": current.revision, "review_note": current.review_note,
             "manual_operation_keys": list(current.manual_operation_keys), "derived_hash": current.derived_hash,
             "issued_at": current.issued_at.isoformat() if current.issued_at else None,
+            "issued_local": current.issued_local.isoformat() if current.issued_local else None,
             "inputs": current.inputs, "overrides": current.overrides,
             "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
         }
@@ -1043,7 +1047,7 @@ _HAND_WAYS = (f"Измените операцию в разделе {OPERATIONS_
 
 def _template_changed(template: OperationCardTemplate, *, hand: bool = False) -> TechcardValidationError:
     who = f", {template.changed_by}" if template.changed_by else ""
-    when = f" ({template.changed_at:%d.%m.%Y}{who})" if template.changed_at else ""
+    when = f" ({shop_moment(template.changed_at):%d.%m.%Y}{who})" if template.changed_at else ""
     filled = "по прежнему тексту заполнили и правили эту карту" if hand else "по нему заполнили эту карту"
     what_next = _HAND_WAYS if hand else "Откройте операцию заново после обновления карты"
     return TechcardValidationError(
@@ -1207,6 +1211,83 @@ def applied_edit(stored: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str
     return result
 
 
+# A word that tells one machine from another inside its description: «MHF-4», «1.37», «5,5» — not «малый».
+_VARIANT = re.compile(r"[\w.,+/-]*[a-z0-9][\w.,+/-]*")
+
+
+def _machine_text(tool: Mapping[str, Any]) -> tuple[str, str]:
+    """(the line's full name, its inventory number), for comparing."""
+    name, number = (" ".join(str(tool.get(key) or "").split()).casefold() for key in ("name", "inventory_number"))
+    return name, number.replace(" ", "")
+
+
+def _same_name(left: str, right: str) -> bool:
+    """Two full names of one machine: the same article («SR-16M» before « | », the whole name where there is no bar) and, in the
+    description after it, the same variant — «SR-IPEX | … MHF-4» and «SR-IPEX | … MHF-1» are two presses."""
+    (article, _, rest), (other, _, described) = left.partition(" | "), right.partition(" | ")
+    return article.strip() == other.strip() and sorted(_VARIANT.findall(rest)) == sorted(_VARIANT.findall(described))
+
+
+def _same_machine(line: Mapping[str, Any], stored: Mapping[str, Any], known: Sequence[Mapping[str, Any]]) -> bool:
+    """The edited tooling line still names the machine of the stored one: the same number (or the number erased) and the same machine by
+    name, none other known by the new name. Another number — also another unit of the same base number — is another machine: under one
+    base number БД.ОБ holds different ones (ОБ.006.1 SR-16M, ОБ.006.2 KS-4C), and a wrong link outweighs the right number."""
+    (name, number), (old_name, old_number) = _machine_text(line), _machine_text(stored)
+    link = str(stored.get(EQUIPMENT_ID) or "").strip()
+    return (number == old_number or not number) and _same_name(name, old_name) and (
+        name == old_name or not any(_machine_text(tool)[0] == name and str(tool[EQUIPMENT_ID]).strip() != link for tool in known))
+
+
+def _known_model(line: Mapping[str, Any], known: Sequence[Mapping[str, Any]]) -> str:
+    """The equipment model this ETK knows for a newly written machine: by its exact number AND its name — the full one, else the
+    machine by it (`_same_name`) — or by the name alone where the line has no number; several models or none — ""."""
+    name, number = _machine_text(line)
+    named = [(_machine_text(tool)[0], str(tool[EQUIPMENT_ID]).strip()) for tool in known if not number or _machine_text(tool)[1] == number]
+    models = {link for text, link in named if text == name} or {link for text, link in named if _same_name(text, name)}
+    return next(iter(models)) if len(models) == 1 else ""
+
+
+def _known_machines(document: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The machines this ETK knows by their equipment model: the lines of its cards and the ones linked in its config (a template lists
+    the machine that was not chosen, too)."""
+    document = document or {}
+    config = document.get("build_config") if isinstance(document.get("build_config"), Mapping) else {}
+    lines = [tool for op in document.get("operations") or [] if isinstance(op, Mapping) and isinstance(op.get("card"), Mapping)
+             for tool in op["card"].get("tooling") or [] if isinstance(tool, Mapping)]
+    for op in config.get("ops") or []:
+        for tool in (op.get(EQUIPMENT_TOOLS) if isinstance(op, Mapping) else None) or []:
+            if isinstance(tool, Mapping):
+                lines += [{**tool, "name": tool.get("name"), "inventory_number": tool.get("inventory")},
+                          {**tool, "name": tool.get("tool")}]
+    return [dict(line) for line in lines if str(line.get(EQUIPMENT_ID) or "").strip()]
+
+
+def _with_equipment_links(edited: dict[str, Any], stored: Mapping[str, Any], document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The edited operation with the equipment model (`equipment_model_id`) of its tooling lines: neither the edit form nor the
+    normalization of a record carries it, while the grouped cutting and the resource board tell the machine by it. A line that still
+    names its machine (`_same_machine`), wherever it was moved, keeps the link; the line of another machine takes the link this ETK
+    knows for that one (`_known_model`), else none: its new number says the machine, as for any line without a link. A line the
+    technologist did not touch and that had no link stays without. A link sent by the client is not read."""
+    card = edited.get("card")
+    before = (stored.get("card") or {}).get("tooling") if isinstance(stored.get("card"), Mapping) else None
+    if not isinstance(card, Mapping) or not any(isinstance(tool, Mapping) and str(tool.get(EQUIPMENT_ID) or "").strip() for tool in before or []):
+        return edited
+    left = [tool for tool in before or [] if isinstance(tool, Mapping)]
+    lines = [{key: value for key, value in tool.items() if key != EQUIPMENT_ID} for tool in card.get("tooling") or []]
+    links: dict[int, str] = {}
+    known = _known_machines(document)
+    for same in (lambda line, tool: _machine_text(line) == _machine_text(tool), lambda line, tool: _same_machine(line, tool, known)):
+        for index, line in enumerate(lines):
+            found = next((place for place, tool in enumerate(left) if same(line, tool)), None) if index not in links else None
+            if found is not None:
+                links[index] = str(left.pop(found).get(EQUIPMENT_ID) or "").strip()
+    for index, line in enumerate(lines):
+        if index not in links and line.get("section") == "Оборудование":
+            links[index] = _known_model(line, known)
+    return {**edited, "card": {**card, "tooling": [{**line, EQUIPMENT_ID: links[index]} if links.get(index) else line
+                                                   for index, line in enumerate(lines)]}}
+
+
 def _stored_operation(current: ProjectTechcard, key: str, actor: Actor) -> dict[str, Any] | None:
     """The operation as stored, normalized the way an edit of it is (`_edited_operation`); None — not found or no
     card."""
@@ -1303,6 +1384,7 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             raise TechcardValidationError("Операция ЭТК не найдена")
         typed = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
                                   stamp=not command.to_template)
+        typed = _with_equipment_links(typed, stored, current.document)
         operation = _lettered(current.document, typed)
         relettered = operation.get("card") != typed.get("card")
         hand = _hand_edited(current, command.operation_key)
@@ -1386,8 +1468,19 @@ def _as_template_fills(current: ProjectTechcard, stored: Mapping[str, Any],
     if fresh is None:
         raise TechcardValidationError("Сборщик не заполняет карту этой операции по шаблону (нет шаблона, нет данных сборки или операция в них "
                                       "другая) — вернуть её к шаблону нельзя. Пересоберите ЭТК в генераторе")
-    fresh = with_operation_identity(fresh, stored)
+    fresh = _with_kept_links(with_operation_identity(fresh, stored), stored)
     return fresh, _return_changes(stored, fresh)
+
+
+def _with_kept_links(fresh: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    """The builder's operation with the link of a line it gives without one, when the stored operation has that very line linked: the
+    builder links a template's line by the text it was linked under (`etk_builder._linked_tool`), and a line reworded on the way
+    into the template is not known to it yet."""
+    known = {_machine_text(tool): str(tool[EQUIPMENT_ID]).strip() for tool in _card_of(stored).get("tooling") or []
+             if isinstance(tool, Mapping) and str(tool.get(EQUIPMENT_ID) or "").strip()}
+    tooling = [{**tool, EQUIPMENT_ID: known[_machine_text(tool)]} if isinstance(tool, Mapping) and not str(tool.get(EQUIPMENT_ID) or "").strip()
+               and _machine_text(tool) in known else tool for tool in fresh["card"].get("tooling") or []]
+    return {**fresh, "card": {**fresh["card"], "tooling": tooling}}
 
 
 # What the generator sets in a strip beside the lengths a hand edit may change.
@@ -1437,17 +1530,13 @@ def _return_changes(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> list
 
 
 def _same_whole(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> bool:
-    """Nothing but the edit mark sets the hand-edited operation apart from the one the builder gives. A link of a tooling line to its
-    equipment card that the edit form does not keep is no difference of the edit's own: it comes back with the builder's line."""
-    lines = [dict(tool) for tool in stored["card"].get("tooling") or []]
-    for line, own in zip(lines, fresh["card"].get("tooling") or []):
-        if EQUIPMENT_ID in own and EQUIPMENT_ID not in line and all(_plain_same(line.get(name), own.get(name)) for name in ("section", "name", "inventory_number")):
-            line[EQUIPMENT_ID] = own[EQUIPMENT_ID]
-    return not _return_changes({**stored, "card": {**stored["card"], "tooling": lines}}, fresh)
-
-
-def _plain_same(left: object, right: object) -> bool:
-    return _canon(left) == _canon(right)
+    """Nothing but the edit mark sets the hand-edited operation apart from the one the builder gives. The link of a tooling line to its
+    equipment model is an identity, not content (as for `etk_refresh`, `without_identity`): the edit kept it, lost it before 23.12.2026 or
+    took another line's — either way it comes from the builder's line when the operation goes back."""
+    def unlinked(operation: Mapping[str, Any]) -> dict[str, Any]:
+        card = operation["card"]
+        return {**operation, "card": {**card, "tooling": [{key: value for key, value in tool.items() if key != EQUIPMENT_ID} for tool in card.get("tooling") or []]}}
+    return not _return_changes(unlinked(stored), unlinked(fresh))
 
 
 def _return_mark(fresh: Mapping[str, Any]) -> str:

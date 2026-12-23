@@ -59,7 +59,7 @@ from app.modules.production import manual_jobs as manual
 from app.modules.production.api import production_uow_factory
 from app.modules.production.execution import end_own_downtime
 from app.modules.references.infrastructure import EquipmentMachineRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
@@ -76,7 +76,7 @@ from .ob019_setup import wire_label
 
 router = APIRouter(prefix="/api/production/machines", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Writer = Annotated[Principal, Depends(machines_edit_principal)]
 
 

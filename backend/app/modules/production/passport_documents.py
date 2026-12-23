@@ -7,6 +7,10 @@
 коробке, которой изделие принято партией («box:<id>»). Новый замер — новое основание и новая
 версия паспорта; старая остаётся. Правки нет ни в коде (репозиторий умеет только добавить и прочитать), ни в базе:
 UPDATE запрещён триггером миграции, всё прочее держат CHECK, UNIQUE и FK.
+
+Время на листе (0271): `issued_local` — когда выдан, `decided_local` — решение ОТК, как оно напечатано; оба — стенные часы
+цеха в день выдачи, без пояса. Их печатают и показывают (перевыпуск, электронный паспорт, «Паспорта»); `issued_at` — только
+момент. Сменился пояс цеха — на выданном документе время то же.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.persistence import Base
+from app.shared.persistence import Base, wall_stamp_of
 
 PDF_LIMIT = 20 * 1024 * 1024
 REISSUE = "#r"   # перевыпуск: основание + «#r<n>» (n ≥ 2), без новой миграции
@@ -69,6 +73,8 @@ class ProductionPassportDocumentRow(Base):
     pdf: Mapped[bytes] = mapped_column(LargeBinary(), nullable=False, deferred=True)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_local: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=wall_stamp_of("issued_at"))
+    decided_local: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=wall_stamp_of("issued_at"))
     issued_by: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
@@ -84,12 +90,15 @@ class PassportDocument:
     sha256: str
     issued_at: datetime
     issued_by: str
+    issued_local: datetime
+    decided_local: datetime
 
 
 def _domain(row: ProductionPassportDocumentRow) -> PassportDocument:
     return PassportDocument(id=row.id, serial_id=row.serial_id, measurement_id=row.measurement_id, basis_key=row.basis_key,
                             version=row.version, factory_number=row.factory_number, file_name=row.file_name,
-                            sha256=row.sha256, issued_at=row.issued_at, issued_by=row.issued_by)
+                            sha256=row.sha256, issued_at=row.issued_at, issued_by=row.issued_by,
+                            issued_local=row.issued_local, decided_local=row.decided_local)
 
 
 class SqlAlchemyPassportDocumentRepository:
@@ -101,12 +110,20 @@ class SqlAlchemyPassportDocumentRepository:
     def find(self, serial_id: UUID, basis_key: str) -> tuple[PassportDocument, bytes] | None:
         """Последняя выдача основания: сама «basis_key» или её перевыпуск «basis_key#r<n>» (то же основание, новая
         версия, `reissue`)."""
-        row = self.session.scalar(select(ProductionPassportDocumentRow).where(
+        row = self._latest_row(serial_id, basis_key)
+        return (_domain(row), row.pdf) if row is not None else None
+
+    def _latest_row(self, serial_id: UUID, basis_key: str) -> ProductionPassportDocumentRow | None:
+        return self.session.scalar(select(ProductionPassportDocumentRow).where(
             ProductionPassportDocumentRow.serial_id == serial_id, or_(
                 ProductionPassportDocumentRow.basis_key == basis_key,
                 ProductionPassportDocumentRow.basis_key.startswith(basis_key + REISSUE, autoescape=True)))
             .order_by(ProductionPassportDocumentRow.version.desc()).limit(1))
-        return (_domain(row), row.pdf) if row is not None else None
+
+    def latest_of(self, serial_id: UUID, basis_key: str) -> PassportDocument | None:
+        """`find` без PDF: последняя выдача основания (штампы листа)."""
+        row = self._latest_row(serial_id, basis_key)
+        return _domain(row) if row is not None else None
 
     def versions(self, serial_id: UUID) -> list[PassportDocument]:
         """Все выданные редакции паспорта изделия, первая первой (лист регистрации изменений), без PDF."""
@@ -128,8 +145,10 @@ class SqlAlchemyPassportDocumentRepository:
         return result
 
     def issue(self, *, serial_id: UUID, measurement_id: UUID | None, basis_key: str, factory_number: str, file_name: str,
-              pdf: bytes, issued_at: datetime, issued_by: str) -> tuple[PassportDocument, bytes]:
-        """Положить паспорт в архив; основание уже выдано — вернуть выданный, не новый. Параллельная выдача того же
+              pdf: bytes, issued_at: datetime, issued_by: str,
+              decided_local: datetime | None = None) -> tuple[PassportDocument, bytes]:
+        """Положить паспорт в архив; основание уже выдано — вернуть выданный, не новый. `decided_local` — решение ОТК, как
+        оно напечатано на листе; None — на листе стоит день выдачи. Параллельная выдача того же
         основания или версии упирается в UNIQUE: IntegrityError — вызывающий читает выданный в новой транзакции (без
         savepoint: pysqlite отпускает savepoint до первой записи как commit)."""
         existing = self.find(serial_id, basis_key)
@@ -140,7 +159,7 @@ class SqlAlchemyPassportDocumentRepository:
         row = ProductionPassportDocumentRow(
             id=uuid4(), serial_id=serial_id, measurement_id=measurement_id, basis_key=basis_key, version=version,
             factory_number=factory_number, file_name=file_name, pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(),
-            issued_at=issued_at, issued_by=issued_by)
+            issued_at=issued_at, issued_by=issued_by, decided_local=decided_local)
         self.session.add(row)
         self.session.flush()
         return _domain(row), pdf
@@ -163,7 +182,8 @@ class SqlAlchemyPassportDocumentRepository:
             id=uuid4(), serial_id=serial_id, measurement_id=previous.measurement_id,
             basis_key=f"{basis_key}{REISSUE}{count + 1}", version=newest + 1,
             factory_number=previous.factory_number, file_name=previous.file_name, pdf=pdf,
-            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by,
+            decided_local=previous.decided_local)      # решение то же — и напечатано с тем же временем
         self.session.add(row)
         self.session.flush()
         return previous, _domain(row)
@@ -213,6 +233,8 @@ class ProductionBatchPassportDocumentRow(Base):
     pdf: Mapped[bytes] = mapped_column(LargeBinary(), nullable=False, deferred=True)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_local: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=wall_stamp_of("issued_at"))
+    decided_local: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=wall_stamp_of("issued_at"))
     issued_by: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
@@ -230,6 +252,8 @@ class BatchPassportDocument:
     sha256: str
     issued_at: datetime
     issued_by: str
+    issued_local: datetime
+    decided_local: datetime
 
 
 def _batch(row: ProductionBatchPassportDocumentRow) -> BatchPassportDocument:
@@ -237,7 +261,8 @@ def _batch(row: ProductionBatchPassportDocumentRow) -> BatchPassportDocument:
         id=row.id, task_id=row.task_id, number=row.number, basis_key=row.basis_key, version=row.version,
         quantity=row.quantity, first_factory_number=row.first_factory_number,
         last_factory_number=row.last_factory_number, file_name=row.file_name, sha256=row.sha256,
-        issued_at=row.issued_at, issued_by=row.issued_by)
+        issued_at=row.issued_at, issued_by=row.issued_by,
+        issued_local=row.issued_local, decided_local=row.decided_local)
 
 
 class SqlAlchemyBatchPassportDocumentRepository:
@@ -283,7 +308,7 @@ class SqlAlchemyBatchPassportDocumentRepository:
 
     def issue(self, *, task_id: UUID, number: str, basis_key: str, quantity: int, first_factory_number: str,
               last_factory_number: str, file_name: str, pdf: bytes, issued_at: datetime,
-              issued_by: str) -> tuple[BatchPassportDocument, bytes]:
+              issued_by: str, decided_local: datetime | None = None) -> tuple[BatchPassportDocument, bytes]:
         """Положить паспорт на партию в архив; основание уже выдано — вернуть выданный. Номер — первой выдачи
         задания (n закрепляется). Гонка — IntegrityError по UNIQUE (основание, версия или номер первой выдачи):
         вызывающий читает выданный заново или берёт следующий номер."""
@@ -295,7 +320,8 @@ class SqlAlchemyBatchPassportDocumentRepository:
             id=uuid4(), task_id=task_id, number=earlier[0].number if earlier else number, basis_key=basis_key,
             version=(earlier[-1].version if earlier else 0) + 1, quantity=quantity,
             first_factory_number=first_factory_number, last_factory_number=last_factory_number, file_name=file_name,
-            pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+            pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by,
+            decided_local=decided_local)
         self.session.add(row)
         self.session.flush()
         return _batch(row), pdf
@@ -314,7 +340,8 @@ class SqlAlchemyBatchPassportDocumentRepository:
             id=uuid4(), task_id=task_id, number=previous.number, basis_key=f"{basis_key}{REISSUE}{count + 1}",
             version=max(doc.version for doc in self.versions(task_id)) + 1, quantity=previous.quantity, first_factory_number=previous.first_factory_number,
             last_factory_number=previous.last_factory_number, file_name=previous.file_name, pdf=pdf,
-            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by,
+            decided_local=previous.decided_local)
         self.session.add(row)
         self.session.flush()
         return previous, _batch(row)

@@ -27,12 +27,12 @@ const JOB: ManualJob = {
   status_text: "Идёт", tone: "info", purpose: "708К. · КБ3 · Пайка", wire: "", contact: "", length_mm: null, quantity_planned: 40, reference_id: null,
   count_source: "manual", count_text: "вручную", good: null, defect: null, defect_reason: "", machine_count: null, material: "pending",
   material_text: "", material_tone: "neutral", material_note: "", cancel_reason: "", operator: "Петров", finished_by: "",
-  started_at: "2026-11-21T10:12:00+03:00", finished_at: null, version: 2, progress_quantity: 18, progress_at: null, progress_over_plan: false,
+  started_at: "2026-11-21T10:12:00+01:00", finished_at: null, version: 2, progress_quantity: 18, progress_at: null, progress_over_plan: false,
   source: { task_id: "t1", operation_id: "o1", etk_position: 4, label: "708К. · КБ3 · Пайка" },
 };
 const DOWNTIME: MachineDowntime = {
   id: "d1", equipment_id: "u71", machine: "ОБ.071.1", reason: "no_material", reason_name: "Нет материала", comment: "",
-  started_at: "2026-11-21T11:40:00+03:00", started_by: "Петров", ended_at: null, ended_by: "", open: true, seconds: 60,
+  started_at: "2026-11-21T11:40:00+01:00", started_by: "Петров", ended_at: null, ended_by: "", open: true, seconds: 60,
 };
 
 interface Setup { etkDenied?: boolean; postRefused?: string; denied?: boolean; rows?: MachineQueueRow[]; jobs?: ManualJob[]; downtimes?: MachineDowntime[]; cut?: number; canEdit?: boolean; queueStatus?: number;
@@ -240,7 +240,7 @@ it("a viewer sees the queue without write buttons; a queue error is shown", asyn
 });
 
 it("cutting rows sit in the same table with strips and marking; the setup line says whether the last setup fits the next job", async () => {
-  mock({ cut: 2, configuration: { values: {}, wire: "ПВАМ 0.5", contact: "", set_by: "Наладчик", set_at: "2026-12-09T13:20:00+03:00", version: 3 } });
+  mock({ cut: 2, configuration: { values: {}, wire: "ПВАМ 0.5", contact: "", set_by: "Наладчик", set_at: "2026-12-09T13:20:00+01:00", version: 3 } });
   open(true, { ...ROW, family: "Резка" });
   const first = (await screen.findByText("RTK 031")).closest("tr")!;
   expect(screen.getByRole("columnheader", { name: "Зачистка А, мм" })).toBeTruthy();

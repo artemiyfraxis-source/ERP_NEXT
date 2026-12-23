@@ -21,7 +21,7 @@ def _three_lots(client, sessions):
         events = {row.aggregate_id: row for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS)))}
         by_id = {str(key): row for key, row in events.items()}
-        by_id[ids[0]].occurred_at = datetime(2026, 9, 14, 1, 30)  # 01:30 Moscow time
+        by_id[ids[0]].occurred_at = datetime(2026, 9, 14, 1, 30)  # 01:30 shop time
         by_id[ids[1]].event_type = "warehouse.legacy_imported"
         session.delete(by_id[ids[2]])
         session.commit()
@@ -46,9 +46,9 @@ def test_the_list_gives_the_day_the_label_prints_and_nothing_for_old_or_unknown_
     assert label.received_on == date.fromisoformat(rows[normal]["received_on"])
 
 
-def test_a_moment_after_the_utc_midnight_is_the_moscow_day():
-    assert _day(datetime(2026, 9, 13, 22, 30, tzinfo=UTC)) == date(2026, 9, 14)  # 01:30 Moscow, 14th
-    assert _day(datetime(2026, 9, 14, 1, 30)) == date(2026, 9, 14)  # SQLite: already Moscow wall time
+def test_a_moment_after_the_shop_midnight_is_the_shop_day():
+    assert _day(datetime(2026, 9, 13, 22, 30, tzinfo=UTC)) == date(2026, 9, 14)  # 00:30 shop time (Berlin, summer UTC+2), 14th
+    assert _day(datetime(2026, 9, 14, 1, 30)) == date(2026, 9, 14)  # SQLite: already shop wall time
 
 
 def test_the_whole_list_reads_the_arrivals_in_one_statement(stand):

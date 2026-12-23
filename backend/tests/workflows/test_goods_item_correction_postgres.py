@@ -31,7 +31,7 @@ from app.modules.shipping.domain import ShipmentStatus, ShippingValidationError
 from app.modules.shipping.infrastructure import (
     FinishedGoodMoveRow, FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsItemCorrectionRow, SqlAlchemyShippingUnitOfWork,
 )
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import create_schema
 from app.workflows import goods_item_correction
 from app.workflows.goods_item_correction import CorrectionConflict, UndoCommand, correct, undo, window
@@ -79,8 +79,8 @@ def case(database, monkeypatch):
     with database.begin() as connection:
         for statement in connection.execute(text(_DEFER)).scalars().all():
             connection.execute(text(statement))
-    # Время сервера — московское, с поясом (`moscow_now`); сам PostgreSQL отдаёт его в своём поясе.
-    monkeypatch.setattr(item_correction_case, "DAY", item_correction_case.DAY.replace(tzinfo=MOSCOW))
+    # Время сервера — время цеха, с поясом (`shop_now`); сам PostgreSQL отдаёт его в своём поясе.
+    monkeypatch.setattr(item_correction_case, "DAY", item_correction_case.DAY.replace(tzinfo=SHOP_TZ))
     return real_case(database, sessionmaker(bind=database, expire_on_commit=False, class_=Session))
 
 

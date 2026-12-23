@@ -4,6 +4,7 @@ import { WarehousePage } from "./WarehousePage";
 import { stockQuantity } from "./WarehouseScan";
 import { forgetPersonalViews } from "./personalViews";
 import type { WarehouseLot } from "./api";
+import { shopToday } from "./serverTime";
 
 /* Product walk 08.12.2026, lane ST-2: stock quantities with a Russian comma, the write-off date window, the lot card from
    «Таблица склада», focus after a write-off, the group order of a column sort, the empty nomenclature search. */
@@ -97,7 +98,7 @@ describe("write-off and return windows", () => {
   });
 
   it("the date is between the lot's receipt and today; outside it nothing is sent; the server's refusal is shown", async () => {
-    const today = new Date().toLocaleDateString("sv-SE");
+    const today = shopToday();
     const calls = stage([lot], {
       "GET /api/stock/journal": () => json({ rows: [
         { occurred_at: "2026-11-20T09:00:00", kind: "Списание", lot: lot.grn, name: lot.name, event: "6 м", warehouse: "ЦАР", who: "Иванов" },

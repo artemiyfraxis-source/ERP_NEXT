@@ -11,7 +11,7 @@ import { fixtureChain, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, typ
 const STOP = "Прервать сеанс и вернуть прибор в состояние до сеанса";
 const UNSENT = { text: "Команда не дошла до ВАЦ — ПК не получил ответ ERP. Прибор не тронут, калибровка действует. Нажмите «Повторить».",
   detail: "The operation has timed out.", go_on: true };
-const FROM = "2026-12-22T11:33:30+03:00", TILL = "2026-12-22T15:33:30+03:00";
+const FROM = "2026-12-22T09:33:30+01:00", TILL = "2026-12-22T13:33:30+01:00";
 
 // The queue under the stand has its own tests; without a server its banner has an alert and a «Повторить» of its own.
 vi.mock("./vnaQueueApi", async (original) => ({ ...await original<typeof import("./vnaQueueApi")>(), loadVnaQueue: () => new Promise(() => {}) }));
@@ -20,7 +20,7 @@ beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets:
 
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
   id: "s1", version: 41, status: "open", state: "recovery_required", owned: true, can_recover: true, error: UNSENT.text, failure: UNSENT, can_retry: true,
-  started_at: "2026-12-22T11:32:43+03:00", operator: "Контролёр", command: null, items: [], checks: [],
+  started_at: "2026-12-22T09:32:43+01:00", operator: "Контролёр", command: null, items: [], checks: [],
   steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: FROM }], ...extra,
 });
 const state = (extra: Partial<VnaBenchSession> | null = {}, valid = true): VnaBenchState => ({
@@ -127,14 +127,18 @@ it("the page opened while the sweep was running: once it is lost, the item stand
   failed.session!.failure!.chain_token = "СИ.061.слова";
   failed.session!.items = [item];   // список замеров переходов не называет
   vi.spyOn(vnaBenchApi, "state").mockResolvedValueOnce(running).mockResolvedValue(failed);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(failed);
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     render(<VnaBench canEdit />);
     await waitFor(() => expect(vnaBenchApi.state).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(3000);
+    await waitFor(() => expect(preview).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeEnabled());
   } finally { vi.useRealTimers(); }
   expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
+  // Экран без переходов сказал бы серверу, что изделие с кабелей сняли, — и то же подключение посчиталось бы дважды.
+  for (const [, , target] of preview.mock.calls) expect(target).toMatchObject({ instrument_id: "СИ.035", left: [X] });
 });
 
 it("while the plan is being read the key waits: a second tap on «Вернуть переходы…» must not fall on it", async () => {
@@ -302,6 +306,25 @@ it("another object chosen while the sweep is running: once it is lost, the serve
     await vi.advanceTimersByTimeAsync(3000);
   } finally { vi.useRealTimers(); }
   expect(preview).toHaveBeenCalledTimes(1);   // по разу на прочитанный план
+});
+
+it("the session has moved on while the plan was being read: the screen goes out under its present version", async () => {
+  // Под версией, при которой план спросили (так было и после «заменить ▾»), сервер ответил бы 409, и экран остался бы прежним.
+  let now = state({ state: "acquiring_dut", version: 40, failure: null, error: null, can_retry: false, command: { label: "экран", state: "running", since: FROM } });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now);
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  let answer: (value: VnaBenchPlan) => void = () => {};
+  const plan = vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((done) => { answer = done; }));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<VnaBench canEdit />);
+    await choose(si("СИ.009"));
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+    now = state({ state: "ready", version: 42, failure: null, error: null, can_retry: false });
+    await vi.advanceTimersByTimeAsync(3000);
+    answer({ ...PLAN, chain_token: "СИ.009.слова" });
+    await waitFor(() => expect(preview).toHaveBeenCalledExactlyOnceWith("s1", 42, expect.objectContaining({ instrument_id: "СИ.009" })));
+  } finally { vi.useRealTimers(); }
 });
 
 it("another object whose plan is refused is on the cables all the same", async () => {

@@ -61,7 +61,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine, event, func, inspect, select
 from sqlalchemy.orm import Session
@@ -147,13 +146,13 @@ from app.modules.requests.domain import (
     project_reference_valid,
 )
 from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork as SqlAlchemyRequestsUnitOfWork
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.events import OutboxMessage
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyOutboxRepository
 from app.workflows.purchasing_orders import order_lines as order_line_facts
 
-MSK = ZoneInfo("Europe/Moscow")
 IMPORTED = "procurement.rb_imported"
 _NS = "roller-buyer-flow"
 _UNITS = {"m": "м", "pcs": "шт", "pack": "уп", "kg": "кг", "l": "л", "set": "компл"}
@@ -187,13 +186,13 @@ def _day(value: Any) -> date | None:
 
 
 def _noon(day: date, minutes: int = 0) -> datetime:
-    """A day of Roller_Buyer (it keeps dates only) as a moment: noon in Moscow, `minutes` later for the next step."""
-    return datetime.combine(day, time(12), MSK) + timedelta(minutes=minutes)
+    """A day of Roller_Buyer (it keeps dates only) as a moment: noon shop time, `minutes` later for the next step."""
+    return datetime.combine(day, time(12), SHOP_TZ) + timedelta(minutes=minutes)
 
 
 def _not_before(moment: datetime, floor: datetime | None) -> datetime:
     """The step after `floor` on the same day; a step RB dated on an earlier day keeps its day (dates are facts)."""
-    if floor is None or moment >= floor or floor.astimezone(MSK).date() != moment.astimezone(MSK).date():
+    if floor is None or moment >= floor or floor.astimezone(SHOP_TZ).date() != moment.astimezone(SHOP_TZ).date():
         return moment
     return floor
 
@@ -614,7 +613,7 @@ class ProcurementFlowImporter:
         if not missing:
             return
         reference, purpose, base = self.project(request)
-        created = _utc(request["created_at"], self.now).astimezone(MSK)  # ERP keeps Moscow moments (moscow_now)
+        created = _utc(request["created_at"], self.now).astimezone(SHOP_TZ)  # ERP keeps shop-time moments (shop_now)
         received = _day(request["received_at"]) or created.date()
         drafts = []
         project_deadline = self.plan_deadline(reference)
@@ -689,11 +688,11 @@ class ProcurementFlowImporter:
 
     # ---- requests for quotes
 
-    # RB keeps only days for the steps after the request. Each step gets noon of its day (Moscow) plus a few minutes, and
+    # RB keeps only days for the steps after the request. Each step gets noon of its day (shop time) plus a few minutes, and
     # on the day of the step before it, never earlier than that step — ERP's history reads in RB's order. RB's days stay.
 
     def request_moment(self, rb: RbLine) -> datetime:
-        return _utc(self.rb.requests[rb.request_id]["created_at"], self.now).astimezone(MSK)
+        return _utc(self.rb.requests[rb.request_id]["created_at"], self.now).astimezone(SHOP_TZ)
 
     def rfq_moment(self, rfq_id: int, minutes: int = 0) -> datetime:
         lines = [self.rb.lines[item["request_line_id"]] for item in self.rb.rfq_lines.values()
@@ -1323,7 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     rb = Snapshot(open_snapshot(args.snapshot))
     engine = enable_savepoints(build_engine(database_url))
-    now = datetime.now(MSK)
+    now = shop_now()
     with Session(bind=engine, expire_on_commit=False) as session:
         buyer = buyer_actor(session, args.buyer)
         data_dir = args.data_dir or Path(tempfile.mkdtemp(prefix="rb-no-files-"))

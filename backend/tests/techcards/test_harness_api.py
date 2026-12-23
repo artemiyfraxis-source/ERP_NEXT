@@ -26,7 +26,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.harness.schema import HARNESS_CONTENT_TYPE, HARNESS_UNLINKED_CONTENT_TYPE
 from app.modules.techcards.kitsets import KitAssembly, KitDocument, Kitset, document_kind
 from app.modules.techcards.project_cards import _document as checked_document, operation_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -54,7 +54,7 @@ def harness_api():
     app.state.techcards_uow_factory = factory
     clock = {"now": NOW}
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: clock["now"]
+    app.dependency_overrides[shop_now] = lambda: clock["now"]
     with factory() as uow:
         uow.kitsets.save(Kitset(
             project=PROJECT, customer="ООО Заказчик", calc_source="", updated_at=NOW, updated_by="Технолог",
@@ -67,7 +67,7 @@ def harness_api():
     fx.library(factory)
     yield TestClient(app), factory, clock
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 

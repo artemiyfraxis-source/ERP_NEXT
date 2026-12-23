@@ -12,7 +12,7 @@ const line = (id: string): FulfillmentLine => ({
   returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot: null,
 });
 const request: FulfillmentRequest = {
-  id: "r1", number: "REQ.26.0000001", version: 1, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер", purpose: "П · КБ1",
+  id: "r1", number: "REQ.26.0000001", version: 1, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер", purpose: "П · КБ1",
   project: "П", deadline: null, status: "Новая", kind: "main", handout_location: null, return_location: null, fully_reserved: false,
   lines: [line("a"), line("b")],
 };

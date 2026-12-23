@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, access_admin_principal, production_quality_principal
 from app.shared.stored_files import file_response
 from app.workflows.vna_capture_instrument import assert_vna_transfer_allowed, capture_instrument
@@ -18,7 +18,7 @@ from .scan_jobs_api import UowFactory, _queue
 
 router = APIRouter(prefix="/api/stock/vna/jobs", tags=["warehouse"])
 Person = Annotated[Principal, Depends(production_quality_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 
 class StartInput(BaseModel):

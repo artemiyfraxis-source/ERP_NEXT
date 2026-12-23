@@ -21,7 +21,7 @@ let seq = 0;
 const kit = (project: string, kb: string, status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => {
   seq += 1;
   return {
-    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+    id: `r-${seq}`, number: `REQ.26.${String(seq).padStart(7, "0")}`, version: seq, created_at: "2026-12-01T10:00:00+01:00", requester: "Мастер",
     purpose: `${project} · ${kb} · Жгут`, project, deadline: null, status, kind: "main", handout_location: null, return_location: null,
     fully_reserved: false, lines, ...extra,
   };
@@ -53,12 +53,12 @@ const closedMenu = async (name: string) => {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 11, 8, 12, 0));
+  vi.setSystemTime(new Date("2026-12-08T12:00:00+01:00"));
   window.localStorage.removeItem("erp.fulfillment.view");
 });
 afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.localStorage.removeItem("erp.fulfillment.view"); window.history.replaceState({}, "", "/"); });
 
-const NOW = new Date(2026, 11, 8, 12, 0);
+const NOW = new Date("2026-12-08T12:00:00+01:00");
 
 it("merged board: five columns; «Выдана частично» is in «К выдаче», legacy issued and returned kits in «Закрыто»", () => {
   expect(COLUMNS.map((info) => info.title)).toEqual(["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "Закрыто"]);
@@ -166,7 +166,7 @@ const issuedKit = (status: string, lines: FulfillmentLine[], extra: Partial<Fulf
 const rose = (extra: Partial<FulfillmentLine> = {}) => line("1", { article: "R", name: "Розетка", reserved: "10", issued: "10", lot, ...extra });
 
 it("«Вернуть на склад…»: «Готово» and «Выдана частично» only; the post carries only what comes back now, capped by issued minus already returned", async () => {
-  serve([issuedKit("Готово", [rose({ returned_good: "3", defective_returned: "1" })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  serve([issuedKit("Готово", [rose({ returned_good: "3", defective_returned: "1" })], { at_closed: "2026-12-08T10:00:00+01:00", at_issued: "2026-12-08T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
   await closedMenu("Вернуть на склад…");
   const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
@@ -202,7 +202,7 @@ it("«Вернуть на склад…»: a lot without a cell asks for a place
 });
 
 it("«Вернуть на склад…»: a line without a lot never asks for a place and never sends one", async () => {
-  serve([issuedKit("Готово", [rose({ lot: null })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  serve([issuedKit("Готово", [rose({ lot: null })], { at_closed: "2026-12-08T10:00:00+01:00", at_issued: "2026-12-08T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
   await closedMenu("Вернуть на склад…");
   const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
@@ -222,7 +222,7 @@ it("legacy «КБ Выдана» in «Закрыто» offers «Комплект
 });
 
 it("«Вернуть на склад…» is not offered once everything issued has come back", async () => {
-  serve([issuedKit("Готово", [rose({ returned_good: "8", defective_returned: "1", defective_missing: "1" })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  serve([issuedKit("Готово", [rose({ returned_good: "8", defective_returned: "1", defective_missing: "1" })], { at_closed: "2026-12-08T10:00:00+01:00", at_issued: "2026-12-08T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
   fireEvent.click(await within(await screen.findByRole("region", { name: "Закрыто" })).findByRole("button", { name: /Ещё действия/ }));
   expect(await screen.findByRole("menuitem", { name: "Открыть" })).toBeInTheDocument();
@@ -230,7 +230,7 @@ it("«Вернуть на склад…» is not offered once everything issued 
 });
 
 it("a «Готово» without a closing date stays in «Закрыто» by its issue date", async () => {
-  serve([issuedKit("Готово", [rose()], { at_closed: null, at_issued: "2026-12-07T10:00:00+03:00" })]);
+  serve([issuedKit("Готово", [rose()], { at_closed: null, at_issued: "2026-12-07T10:00:00+01:00" })]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
   expect(await within(await screen.findByRole("region", { name: "Закрыто" })).findByText(/^35К\.М\.35( · |$)/)).toBeInTheDocument();
 });
@@ -238,7 +238,7 @@ it("a «Готово» without a closing date stays in «Закрыто» by its
 it("«Вернуть на склад…»: after a 409 the typed numbers stay and the retry sends the fresh version", async () => {
   let version = 5;
   const sent: unknown[] = [];
-  const current = () => issuedKit("Готово", [rose()], { id: "r-stale", version, at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" });
+  const current = () => issuedKit("Готово", [rose()], { id: "r-stale", version, at_closed: "2026-12-08T10:00:00+01:00", at_issued: "2026-12-08T10:00:00+01:00" });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();

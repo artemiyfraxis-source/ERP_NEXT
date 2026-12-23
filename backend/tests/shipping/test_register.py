@@ -35,7 +35,7 @@ from app.modules.shipping.domain import (
     journal_balance,
 )
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
@@ -152,10 +152,10 @@ def register_api():
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ADMIN, email="admin@example.test", roles=frozenset({"admin"}), permissions={},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), sessions, engine
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 

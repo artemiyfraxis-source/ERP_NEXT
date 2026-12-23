@@ -39,7 +39,7 @@ from app.modules.techcards.card_holds import Hold
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.project_number import digit_stem, normalize_project_number
 
 
@@ -64,7 +64,7 @@ def _pairs(session: Session, statement, cards: list[ProjectTechcard], project_co
 
 
 def _when(value: datetime) -> str:
-    return as_utc(value).astimezone(MOSCOW).strftime("%d.%m %H:%M")
+    return as_utc(value).astimezone(SHOP_TZ).strftime("%d.%m %H:%M")
 
 
 def bulk_draft_state(

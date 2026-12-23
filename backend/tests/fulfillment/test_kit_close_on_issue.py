@@ -47,7 +47,7 @@ from app.modules.warehouse.application import lot_destinations
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -81,10 +81,10 @@ def shop():
         uow.commit()
     app.state.fulfillment_uow_factory = factory
     app.dependency_overrides[authenticated_principal] = lambda: _principal(HANDOUT)
-    app.dependency_overrides[moscow_now] = lambda: LATER
+    app.dependency_overrides[shop_now] = lambda: LATER
     yield TestClient(app), factory, lots
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.fulfillment_uow_factory
     engine.dispose()
 

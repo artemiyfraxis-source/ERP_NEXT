@@ -6,6 +6,7 @@ import { VswrChart } from "./VswrChart";
 import { type VnaBenchItem, type VnaBenchPlan, type VnaBenchTarget, type VnaInstrumentCheck } from "./vnaBenchApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import "./VnaWizard.css";
+import { parseServerTime } from "./serverTime";
 
 /* Рабочее место ВАЦ (владелец 02.12.2026): шагов нет — сверху «Что меряем» (VnaConfigurator.tsx), под ним одна главная
    кнопка по состоянию и результат с графиком. Здесь — общие куски: плитки изделий КБ, поле вердикта, ход калибровки. */
@@ -80,7 +81,7 @@ export function CalibrationProgress({ since }: { since: string }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  const started = Date.parse(since);
+  const started = parseServerTime(since)?.getTime() ?? Number.NaN;
   const seconds = Number.isFinite(started) ? Math.max(0, Math.round((now - started) / 1000)) : 0;
   return <div className="vna-progress" role="status">
     <strong>Калибровка АКМ: {seconds} с</strong>

@@ -30,7 +30,7 @@ from app.modules.warehouse.devices import PrinterRow, printer_online
 from app.modules.warehouse.marking_profiles import MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.printer_commands import agent_executes_commands, marking_printers
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_view_principal, section_allowed
 
 from .etk_setup_units import ready_for_operation
@@ -312,7 +312,7 @@ def _guarded(read):
 @router.get("/api/production/my/tasks/{task_id}/operations/{operation_id}/etk/machine-actions")
 def operation_machine_actions(task_id: UUID, operation_id: UUID,
         principal: Annotated[Principal, Depends(production_view_principal)], factory: Factory,
-        now: Annotated[datetime, Depends(moscow_now)],
+        now: Annotated[datetime, Depends(shop_now)],
         techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
         references_factory: Annotated[Callable | None, Depends(references_uow_factory)]) -> dict:
     task, operation = _etk_task_access(task_id, operation_id, principal, factory)

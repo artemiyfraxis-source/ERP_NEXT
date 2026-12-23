@@ -17,9 +17,9 @@ import { kitMainAction } from "./vnaBenchWorkflow";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const passed = (key: VnaBenchStep["key"]): VnaBenchStep => ({ key, status: "passed", result_text: null, refusal: null, finished_at: "2026-11-23T10:00:00+03:00" });
+const passed = (key: VnaBenchStep["key"]): VnaBenchStep => ({ key, status: "passed", result_text: null, refusal: null, finished_at: "2026-11-23T10:00:00+01:00" });
 const calibrated = (["calibration", "confidence", "load_port1", "load_port2"] as const).map(passed);
-const capture = (current = true) => ({ command_id: "c", captured_at: "2026-11-23T10:05:00+03:00", summary: "|Γ| 0,9900…0,9900", current, fixtures: [] });
+const capture = (current = true) => ({ command_id: "c", captured_at: "2026-11-23T10:05:00+01:00", summary: "|Γ| 0,9900…0,9900", current, fixtures: [] });
 
 function piece(kind: KitPiece["kind"], gender: KitPiece["gender"], extra: Partial<KitPiece> = {}): KitPiece {
   const low = gender === "female" && (kind === "OPEN" || kind === "SHORT");
@@ -48,7 +48,7 @@ function view(extra: Partial<KitView> = {}): KitView {
 }
 
 const session = (kit: KitView, extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 5, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-23T09:00:00+03:00",
+  id: "s1", version: 5, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-23T09:00:00+01:00",
   operator: "Контролёр", steps: calibrated, command: null, items: [], checks: [], characterization: kit, ...extra,
 });
 
@@ -58,7 +58,7 @@ const state = (kit: KitView | null, extra: Partial<VnaBenchState> = {}): VnaBenc
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95,
     temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 }, acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: null,
   },
-  calibration: { valid: true, calibrated_at: "2026-11-23T09:30:00+03:00", valid_until: "2026-11-23T13:30:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-11-23T09:30:00+01:00", valid_until: "2026-11-23T13:30:00+01:00", reason: null, temperatures: null },
   due: [], session: kit ? session(kit) : null, ...extra,
 });
 
@@ -124,7 +124,7 @@ it("scanning the kit opens a characterization session; the list shows states and
   const plan = vi.spyOn(vnaBenchApi, "plan");
   const pieces = ALL.map((item) => item.id === "OPEN-female" ? { ...item, state: "validated" as const, captures: { low: capture() },
     latest_revision: { id: "r1", revision: 1, sha256: "a".repeat(64), valid: true, reason: null, max_residual: 1e-7, limit: 0.001,
-      join_step: 0.0023, join_limit: 0.01, f_min_hz: 2e6, f_max_hz: 3e9, points: 2999, created_at: "2026-11-23T10:10:00+03:00", created_by: "Контролёр", download: "/file" },
+      join_step: 0.0023, join_limit: 0.01, f_min_hz: 2e6, f_max_hz: 3e9, points: 2999, created_at: "2026-11-23T10:10:00+01:00", created_by: "Контролёр", download: "/file" },
     preview: { band: "low" as const, points: [[2, 0.99, -0.1], [1500, 0.99, -40], [3000, 0.99, -80]] as [number, number, number][] } } : item);
   const opened = state(view({ pieces }));
   const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(opened);
@@ -155,7 +155,7 @@ it("scanning the kit opens a characterization session; the list shows states and
 });
 
 it("«Оснастка развёрнута» turns the hint around and goes with the capture", async () => {
-  const fixtureCaptured = { captured_at: "2026-11-23T10:00:00+03:00", summary: "", current: true };
+  const fixtureCaptured = { captured_at: "2026-11-23T10:00:00+01:00", summary: "", current: true };
   const pieces = ALL.map((item) => item.gender === "female" ? { ...item, captures: { low: capture() } } : item);
   const opened = state(view({ pieces, fixtures: [{ instrument_id: "f8", number: "СИ.008", bands: { low: fixtureCaptured } }] }));
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(opened);

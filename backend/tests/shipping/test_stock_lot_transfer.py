@@ -27,7 +27,7 @@ from app.modules.shipping.infrastructure import (
     FinishedGoodMoveRow, FinishedGoodsLotTransferRow, ShipmentLineLotRow, ShipmentRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.modules.production.plan import kit_stage_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.finished_goods import KbProduction, from_production_rows
@@ -62,10 +62,10 @@ def client(shop):
         actor=MANAGER, email="pm@example.test", roles=frozenset({"pm"}),
         permissions={"shipping": "edit", "shipping_goods": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
 
 

@@ -19,7 +19,7 @@ from app.main import app
 from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import parse_operation_library
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
@@ -46,14 +46,14 @@ def shop():
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)  # noqa: E731
     app.state.techcards_uow_factory = factory
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(id=UUID("30000000-0000-0000-0000-000000000001"), name="Технолог", department="Производство"),
         email="tech@example.test", roles=frozenset({"engineer"}), permissions={"techcards": "edit"},
     )
     yield SimpleNamespace(api=TestClient(app), factory=factory, sessions=sessions)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 

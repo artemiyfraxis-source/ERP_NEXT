@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
+from app.shared.clock import as_utc
+
 Status = Literal["ok", "warn", "red"]
 
 
@@ -125,9 +127,9 @@ def assess(
         if beat.success_at is None:
             status: Status = "red"
             problems.append(f"«{group.label}»: ни одного успешного запуска")
-        elif now - beat.success_at > group.max_silence:
+        elif (silence := as_utc(now) - as_utc(beat.success_at)) > group.max_silence:
             status = "red"
-            problems.append(f"«{group.label}»: нет успешного запуска {_minutes(now - beat.success_at)}")
+            problems.append(f"«{group.label}»: нет успешного запуска {_minutes(silence)}")
         elif beat.failures or (beat.error and beat.failure_at is not None and beat.failure_at >= beat.success_at):
             # A failure since the last success, or a warning stamped with that success (the same moment).
             status = "warn"

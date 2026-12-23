@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository, SqlAlchemyInstrumentFileRepository
 from app.modules.production.instrument_catalog import InstrumentCatalog
+from app.modules.production.instrument_validity import day_text
 from app.modules.production.quality import UpdateInstrumentCommand, instrument_snapshot
 from app.modules.production.traceability import InstrumentCategory, InstrumentKind, InstrumentStatus
 from app.modules.production.application import ConcurrentProductionUpdate
@@ -39,7 +40,12 @@ FIELD_ATTRIBUTES = {
 }
 
 
-def _cell(value):
+_DAYS = frozenset({"verified_at", "verification_due"})  # календарные дни поверки (instrument_validity)
+
+
+def _cell(value, attr: str = ""):
+    if attr in _DAYS:
+        return day_text(value) or ""
     if value is None:
         return ""
     if hasattr(value, "value"):
@@ -106,7 +112,7 @@ class ReferenceInstrumentCatalog:
         if self._extensions is None:
             self._extensions = {row.id: row for row in self.session.scalars(select(EquipmentMeasuringRow))}
         legacy = self._extensions.get(legacy_id)
-        fields = {**item.custom_fields, **{key: _cell(getattr(item, attr)) for key, attr in FIELD_ATTRIBUTES.items()},
+        fields = {**item.custom_fields, **{key: _cell(getattr(item, attr), attr) for key, attr in FIELD_ATTRIBUTES.items()},
                   "Тип": "Средства измерений", "Наменование": item.name,
                   "obName": item.name, "obArticle": item.article, "obMaker": item.manufacturer,
                   "inventoryNumber": item.inventory_number, "obType": "Средства измерений",

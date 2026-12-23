@@ -12,13 +12,13 @@ const part = (number: string, extra: Record<string, unknown> = {}) => ({ number,
   article: "ADP1A-35M-35F", serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}`, ...extra });
 
 const sessionOf = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 1, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+03:00", operator: "Оператор",
+  id: "s1", version: 1, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+01:00", operator: "Оператор",
   steps: [], command: null, items: [], checks: [], ...extra } as VnaBenchSession);
 
 const stateOf = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
   device: { pc_name: "ПК-1", agent_online: true, vna_online: true, agent_version: "1", instrument_number: "СИ.900", instrument_id: "v", model: "Planar",
     serial: "1", s2vna_ready: true, warmup_min: 90, temperatures: null, acm: null, refusal: null, read_at: null },
-  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+03:00", valid_until: "2026-12-21T14:00:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+01:00", valid_until: "2026-12-21T14:00:00+01:00", reason: null, temperatures: null },
   due: [], session: null, ...extra } as VnaBenchState);
 
 const SKELETON = { source: "card" as const, ports: [
@@ -264,7 +264,7 @@ it("the lamp carries the final verdict in its colour, also while the next comman
 
 it("computes the share of the calibration that is left, clamped to 0…1", () => {
   const calibration = stateOf().calibration;
-  const at = (hour: number) => Date.parse(`2026-12-21T${String(hour).padStart(2, "0")}:00:00+03:00`);
+  const at = (hour: number) => Date.parse(`2026-12-21T${String(hour).padStart(2, "0")}:00:00+01:00`);
   expect(calibrationLeft(calibration, at(12))).toBeCloseTo(0.5);
   expect(calibrationLeft(calibration, at(20))).toBe(0);
   expect(calibrationLeft(calibration, at(1))).toBe(1);

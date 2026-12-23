@@ -16,7 +16,7 @@ afterEach(() => vi.restoreAllMocks());
 beforeEach(() => {
   vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
   vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
-  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [{ id: "r1", measured_at: "2026-12-21T14:12:00+03:00", factory_number: "FRX.1.КБ2.2", serial_number: "x",
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [{ id: "r1", measured_at: "2026-12-21T14:12:00+01:00", factory_number: "FRX.1.КБ2.2", serial_number: "x",
     product: "КБ2", item: "i", project: "p", task_number: "ПЗ-1", position: 2, attempt: 1, verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820,
     norm_vswr_max: 1.35, operator: "О" }], truncated: false });
 });
@@ -26,13 +26,13 @@ const part = (number: string) => ({ number, name: `Переход ${number}`, te
 const stand = { source: "card" as const, ports: [
   { port: 1, cables: [part("СИ.100")], permanent: [part("СИ.106")] }, { port: 2, cables: [part("СИ.101")], permanent: [part("СИ.107")] }] };
 const session = (extra: Partial<VnaBenchSession> = {}) => ({
-  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+03:00", operator: "Контролёр",
-  steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-21T10:10:00+03:00" }], command: null, items: [], checks: [],
+  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+01:00", operator: "Контролёр",
+  steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-21T10:10:00+01:00" }], command: null, items: [], checks: [],
   cables: [{ port: 1, cable: part("СИ.100"), adapter: part("СИ.106") }, { port: 2, cable: part("СИ.101"), adapter: part("СИ.107") }], ...extra }) as unknown as VnaBenchSession;
 const state = (extra: Partial<VnaBenchState> = {}) => ({
   device: { pc_name: "ОТК-1", agent_online: true, vna_online: true, agent_version: "2.10.0", instrument_number: "СИ.900", instrument_id: "v", model: "Planar S50180",
     serial: "1", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
-  calibration: { valid: true, calibrated_at: "2026-12-21T10:10:00+03:00", valid_until: "2026-12-21T23:00:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-12-21T10:10:00+01:00", valid_until: "2026-12-21T23:00:00+01:00", reason: null, temperatures: null },
   due: [], session: session(), stand, ...extra }) as unknown as VnaBenchState;
 
 const kb: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0001", position: 3, serial: "FRX.990К.КБ2.3", name: "Кабель КБ2", item: "990К.КБ2", operation_id: "op" };
@@ -159,7 +159,7 @@ const finished = (code: "pass" | "fail", extra: Partial<VnaBenchItem> = {}): Vna
   id: "i1", version: 4, target: kb, plan, connections_total: 1, connections: [{ no: 1, status: code === "pass" ? "passed" : "failed", max_vswr: 1.2, max_mhz: 4870, measured_at: null }],
   trace: [{ mhz: 1, vswr: 1.05 }, { mhz: 4870, vswr: code === "pass" ? 1.21 : 1.62 }, { mhz: 6000, vswr: 1.1 }],
   verdict: { code, worst_vswr: code === "pass" ? 1.21 : 1.62, worst_mhz: 4870, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true },
-  refusal: null, recorded_at: "2026-12-21T12:34:00+03:00", recorded_to: "изделие FRX.990К.КБ2.3", ...extra });
+  refusal: null, recorded_at: "2026-12-21T12:34:00+01:00", recorded_to: "изделие FRX.990К.КБ2.3", ...extra });
 
 it("after a pass: the verdict takes the action slot under the chain; «Измерить следующее» is primary, «Перемерить» secondary, «Записано» says when", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("pass")] }) }));
@@ -228,7 +228,7 @@ const own: VnaBenchTarget = { kind: "adhoc", connector_a: "SMA-C316P", connector
 
 it("an own assembly result never claims «Не записано»: it says it is in the VNA journal; «Следующая сборка» opens clean fields with the cursor", async () => {
   const result = finished("fail", { target: own, recorded_at: null, recorded_to: null,
-    connections: [{ no: 1, status: "failed", max_vswr: 1.62, max_mhz: 4870, measured_at: "2026-12-21T12:34:00+03:00" }] });
+    connections: [{ no: 1, status: "failed", max_vswr: 1.62, max_mhz: 4870, measured_at: "2026-12-21T12:34:00+01:00" }] });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [result] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [], cable_types: [] });
@@ -252,7 +252,7 @@ it("«Прервать» stays in the action row while a measurement runs, even 
   const running = { ...finished("pass"), verdict: null, recorded_at: null, recorded_to: null,
     connections: [{ no: 1, status: "running" as const, max_vswr: null, max_mhz: null, measured_at: null }] };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [running],
-    command: { label: "замер изделия", state: "running", since: "2026-12-21T12:33:00+03:00" } }) }));
+    command: { label: "замер изделия", state: "running", since: "2026-12-21T12:33:00+01:00" } }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview([1, 2]));
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [{ ...kb, position: 4, serial: "FRX.990К.КБ2.4" }] });
@@ -317,7 +317,7 @@ it("«Выбрать» opens the choice over the chart and closes it again; it i
   fireEvent.click(screen.getByRole("button", { name: "К графику" }));
   expect(screen.getByRole("region", { name: "График КСВН" })).toBeInTheDocument();
   unmount();
-  read.mockResolvedValue(state({ session: session({ command: { label: "замер изделия", state: "running", since: "2026-12-21T12:33:00+03:00" },
+  read.mockResolvedValue(state({ session: session({ command: { label: "замер изделия", state: "running", since: "2026-12-21T12:33:00+01:00" },
     items: [{ ...finished("pass"), verdict: null, recorded_at: null, connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] }] }) }));
   render(<VnaBench canEdit />);
   expect(await screen.findByRole("button", { name: "Прервать" })).toBeInTheDocument();

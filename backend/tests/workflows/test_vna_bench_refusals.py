@@ -12,7 +12,7 @@ import cmath
 import re
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -164,9 +164,9 @@ EXPECTED = {
     "si.late_file": ("invalid",
         "Оснастка СИ.047: файл начинается с 27,9985 МГц, нужно с 1 МГц — удержание первой точки допускается только от 10 "
         "МГц до 1 МГц"),
-    "si.mates_item": ("invalid", "СИ.008 не стыкуется с СИ.035 — проверьте порядок или «сторона 2 к ВАЦ»"),
-    "si.mates_plane": ("invalid", "СИ.041 не стыкуется с СИ.006 — проверьте порядок или «сторона 2 к ВАЦ»"),
-    "si.mates_previous": ("invalid", "СИ.041 не стыкуется с СИ.008 — проверьте порядок или «сторона 2 к ВАЦ»"),
+    "si.mates_item": ("not_mating", "СИ.008 не стыкуется с СИ.035 — проверьте порядок или «сторона 2 к ВАЦ»"),
+    "si.mates_plane": ("not_mating", "СИ.041 не стыкуется с СИ.006 — проверьте порядок или «сторона 2 к ВАЦ»"),
+    "si.mates_previous": ("not_mating", "СИ.041 не стыкуется с СИ.008 — проверьте порядок или «сторона 2 к ВАЦ»"),
     "si.no_file": ("no_fixture_file",
         "У оснастки СИ.044 нет своего файла .s2p — замер с ней не выполняют (СТО п. 12.2.2)"),
     "si.permanent_fixture": ("invalid",
@@ -175,7 +175,7 @@ EXPECTED = {
         "СИ.006 стоит на порту постоянно и входит в калибровку — в этом сеансе его не измеряют"),
     "si.short_file": ("invalid",
         "Оснастка СИ.045: файл снят до 5994,67 МГц, нужно до 18000 МГц — выше файла не продолжают"),
-    "si.sma_ff": ("invalid",
+    "si.sma_ff": ("not_mating",
         "СИ.043: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм розетка – розетка"),
     "si.twice": ("invalid", "Оснастка СИ.008 указана дважды — один экземпляр стоит в цепочке один раз"),
     "si.unknown": ("not_found", "СИ не найдено"),
@@ -282,7 +282,7 @@ EXPECTED = {
     "gate.control": ("control_failed",
         "Последняя проверка «Контрольная мера (еженедельно)» не пройдена — замеры остановлены до выяснения причины "
         "(СТО ФРАК-002-2026, разд. 14)"),
-    "gate.kb_controller": ("stale",
+    "gate.kb_controller": ("awaiting_controller",
         "Перемер изделия тоже на границе допуска — ожидается решение контролёра («Принять» или «Брак»)"),
     "gate.kb_remeasure": ("remeasure_reason",
         "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением — "
@@ -296,7 +296,9 @@ EXPECTED = {
         "момент затяжки, загрязнение соединителей, не тот переход"),
     "gate.stale": ("stale", "Состояние уже изменилось — экран обновлён, повторите действие"),
     # a repeat connection — `next_connection`, `_recheck_adapters`
-    "repeat.kb_controller": ("stale",
+    "repeat.kb_controller": ("awaiting_controller",
+        "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» (СТО п. 12.4)"),
+    "repeat.kb_controller_anew": ("awaiting_controller",
         "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» (СТО п. 12.4)"),
     "repeat.kb_final": ("stale", "Повтор не нужен: решение уже окончательное"),
     "repeat.no_first": ("stale", "Первое подключение ещё не оценено"),
@@ -422,6 +424,16 @@ EXPECTED = {
         "экземпляру (заведите экземпляр отдельной карточкой)"),
     "uncorrected.unconfirmed": ("",
         "данные производителя не подтверждены — неопределённость расширена; предел частоты не указан"),
+    # «Измерить» with the object already on the cables: the plan of these codes refuses the press too
+    "press.adapter": ("no_adapter",
+        "Сторона 2 изделия (3,5 мм розетка) не стыкуется с портом 2 (СИ.101, 3,5 мм розетка) — подходит "
+        "переход 3,5 мм вилка – 3,5 мм вилка (СИ.061), но файла замера у него нет: сначала померьте его"),
+    "press.chain": ("chain_changed",
+        "Состав переходов изменился после показа плана: показанный состав не прочитан → порт 1: напрямую; "
+        "порт 2: напрямую — обновите план и проверьте, что стоит на портах"),
+    "press.mates": ("not_mating", "СИ.009 не стыкуется с СИ.100 — проверьте порядок или «сторона 2 к ВАЦ»"),
+    "press.no_band": ("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»"),
+    "press.pair": ("pair_invalid", "Пару составляют два разных перехода — СИ.061 выбран дважды"),
     # no request reaches them: the registry forbids it, or an old record had it
     "pure.fmax_start": ("", "Верхняя частота ниже начала полосы калибровки"),
     "pure.no_file_no_norm": ("",
@@ -435,9 +447,33 @@ EXPECTED = {
 }
 
 
+# A press that is refused: the ends of the cables (port 1, port 2) it has worn, by the codes of `api.OFF_THE_CABLES`. How each is
+# reached — the test that says the name; every other press of the list wears nothing.
+WEAR = {
+    "gate.check": (1, 1), "gate.control": (1, 1), "gate.kb_controller": (1, 1), "gate.no_calibration": (1, 1),
+    "gate.old_calibration": (1, 1), "gate.profile": (1, 1),
+    "kb.file_replaced": (1, 1), "kb.norm_changed": (1, 1), "kb.unbounded": (1, 1),
+    "measures.band": (1, 0), "measures.fixture_first": (1, 0), "measures.not_ff": (1, 1), "measures.profile": (1, 1),
+    "press.adapter": (1, 1), "press.chain": (1, 1), "press.mates": (1, 1), "press.no_band": (1, 1), "press.pair": (1, 1),
+    # its adapter stays on port 1 between the connections of a series; after a new calibration the series begins again
+    "repeat.kb_controller": (0, 1), "repeat.kb_controller_anew": (1, 1), "repeat.own_expired": (1, 1), "repeat.own_file": (1, 1),
+}
+
+
+class Said(tuple):
+    """(code, text) of a refused request; `wear` — what it has left on the cables, for a press."""
+    wear = None
+
+
 def says(name, answer):
     """`answer` — (code, text) of the refusal just triggered."""
     assert tuple(answer) == EXPECTED[name], name
+    if getattr(answer, "wear", None) is not None:
+        assert answer.wear == WEAR.get(name, (0, 0)), name
+
+
+def test_every_code_that_takes_the_object_off_the_cables_is_proven():
+    assert {EXPECTED[name][0] for name in WEAR} == api.OFF_THE_CABLES
 
 
 def test_every_refusal_of_the_list_has_its_trigger():
@@ -452,10 +488,31 @@ def planned(env, target):  # noqa: F811
     return refusal.get("code"), refusal.get("message")
 
 
+PRESSES = ("/items", "/connections", "/next", "/characterization/captures")
+
+
+def cable_ends(env):  # noqa: F811
+    """The matings on the two planes of the session."""
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaSessionRow).order_by(VnaSessionRow.created_at.desc())).first()
+        planes = [api._plane_end(cable) for cable in row.snapshot["cables"]]
+        return [sum(session.scalars(select(InstrumentMatingRow.delta).where(
+            InstrumentMatingRow.instrument_id == UUID(plane["instrument_id"]), InstrumentMatingRow.side == plane["end"])))
+            for plane in planes]
+
+
 def answered(env, path, body=None, expect=409):  # noqa: F811
-    """The refusal of a request: `detail.code`, `detail.message`."""
+    """The refusal of a request: `detail.code`, `detail.message`; of a press — what the cables have of it as well."""
+    if not path.endswith(PRESSES):
+        detail = post(env, path, body, expect)["detail"]
+        return detail["code"], detail["message"]
+    # Each press of the list on its own: the same object refused twice in a row is counted once.
+    edit(env, lambda _session, row: setattr(row, "snapshot", {k: v for k, v in row.snapshot.items() if k != api.REFUSED_BOOKED}))
+    before = cable_ends(env)
     detail = post(env, path, body, expect)["detail"]
-    return detail["code"], detail["message"]
+    said = Said((detail["code"], detail["message"]))
+    said.wear = tuple(after - count for after, count in zip(cable_ends(env), before))
+    return said
 
 
 def unplanned(env, target, expect=409):  # noqa: F811
@@ -904,6 +961,21 @@ def test_the_gates_of_a_measurement(env):  # noqa: F811
     says("gate.check", pressed(env, dut))
 
 
+def test_the_presses_whose_own_plan_refuses(env, monkeypatch):  # noqa: F811
+    """Both cables end in sockets: СИ.061 (two plugs) sits between them, СИ.035 (plug – socket) does not."""
+    calibrate(env)
+    si = lambda key, **more: dict(kind="instrument", instrument_id=str(key), **more)  # noqa: E731
+    plugs = card(env, "СИ.061", (face("3.5mm", True), face("3.5mm", True)))
+    says("press.adapter", pressed(env, si(env["ids"]["dut"])))
+    says("press.pair", pressed(env, si(plugs, pair_with=str(plugs))))
+    says("press.mates", pressed(env, si(env["ids"]["dut"], left=[dict(instrument_id=str(env["ids"]["standard"]), reversed=True)])))
+    says("press.chain", sent(env, "/items", {"target": si(plugs), "reason": "", "chain_token": "мусор"}))
+    monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    described = api._adhoc_description
+    monkeypatch.setattr(api, "_adhoc_description", lambda *args: {**(found := described(*args)), "norm": {**found["norm"], "bandMhz": [0.1, 0.5]}})
+    says("press.no_band", pressed(env, dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)))
+
+
 def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F811
     dut = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     calibrate(env)
@@ -935,9 +1007,9 @@ def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F8
     with bench["sessions"]() as session:
         key = UUID(bench["adapters"]["Y"])
         old = session.scalar(select(ProductionInstrumentFileRow).where(ProductionInstrumentFileRow.instrument_id == key))
-        content, name = bytes(old.content), old.file_name
+        content = bytes(old.content)
     edit(bench, lambda session, _row: setattr(session.scalar(select(ProductionInstrumentFileRow).where(
-        ProductionInstrumentFileRow.instrument_id == key)), "file_name", name.replace(name.split(", ")[2], "01.01.2025")))
+        ProductionInstrumentFileRow.instrument_id == key)), "measured_local", datetime(2025, 1, 1)))   # день замера — штамп (0271)
     says("repeat.own_expired", sent(bench, f"/items/{item()}/connections"))
     file_of(bench, key, "ВО.050", content=content)
     says("repeat.own_file", sent(bench, f"/items/{item()}/connections"))
@@ -959,10 +1031,15 @@ def test_the_repeats_of_a_kb_and_a_lost_sweep(env, monkeypatch):  # noqa: F811
     _legacy_border_assembly(env)
     says("repeat.kb_controller", sent(env, f"/items/{item['id']}/connections"))
     says("gate.kb_controller", pressed(env, target))
+
+    def calibrate_anew():
+        view = state(env)
+        post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+    calibrate_anew()
+    says("repeat.kb_controller_anew", sent(env, f"/items/{item['id']}/connections"))
     env["stub"].errors["prepare"] = env["stub"].errors["acm_calibrate"] = "ВАЦ не ответил"
-    view = state(env)
-    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
-    env["stub"].drive()
+    calibrate_anew()
     says("retry.calibration", sent(env, "/retry"))
 
 

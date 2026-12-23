@@ -22,10 +22,10 @@ const done = (): VnaBenchItem => ({
 const bench = (items: VnaBenchItem[]): VnaBenchState => ({
   device: { pc_name: "ОТК-121", agent_online: true, agent_version: "2.15.2", instrument_number: "СИ.002", instrument_id: "si-002",
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
-  calibration: { valid: true, calibrated_at: "2026-12-08T10:00:00+03:00", valid_until: "2026-12-08T14:00:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-12-08T10:00:00+01:00", valid_until: "2026-12-08T14:00:00+01:00", reason: null, temperatures: null },
   due: [],
-  session: { id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-08T09:50:00+03:00",
-    operator: "Контролёр", steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-08T10:00:00+03:00" }],
+  session: { id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-08T09:50:00+01:00",
+    operator: "Контролёр", steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-08T10:00:00+01:00" }],
     command: null, items, checks: [] },
 } as unknown as VnaBenchState);
 

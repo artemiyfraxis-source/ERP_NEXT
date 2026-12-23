@@ -3,7 +3,7 @@ import { failureText, operationsApi, type AuditItem, type AuditQuery, type Backg
 import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel, formatDate, formatMoment } from "./format";
-import { parseServerTime } from "./serverTime";
+import { addDays, parseServerTime, shopToday } from "./serverTime";
 import "./OperationsPage.css";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
@@ -87,8 +87,7 @@ function BackgroundPanel({ health }: { health: OutboxHealth }) {
 }
 
 const PAGE = 200;
-const dayText = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-const daysAgo = (days: number) => { const date = new Date(); date.setDate(date.getDate() - days); return dayText(date); };
+const daysAgo = (days: number) => addDays(shopToday(), -days);
 const PERIODS: Array<[label: string, days: number | null]> = [["Сегодня", 0], ["7 дней", 6], ["30 дней", 29], ["Всё время", null]];
 const EVENTS = ["событие", "события", "событий"] as const;
 

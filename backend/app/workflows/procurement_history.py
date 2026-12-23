@@ -32,6 +32,7 @@ from app.modules.purchasing.offers import cover, read_tiers
 from app.modules.receiving.infrastructure import ReceivingLineRow
 from app.modules.requests.infrastructure import RequestRow
 from app.modules.warehouse.infrastructure import StockLotRow, WriteOffEntryRow
+from app.modules.warehouse.journal import writeoff_moment
 from app.shared.persistence import AuditEventRow
 
 UNDATED = "дата не хранится"
@@ -391,7 +392,7 @@ def _receiving_events(session: Session, line_id: UUID, add) -> None:
             select(WriteOffEntryRow).where(WriteOffEntryRow.lot_id == lot.id).order_by(WriteOffEntryRow.occurred_at)
         ):
             remaining = f"остаток {_num(entry.remaining_after)}" if entry.remaining_after is not None else ""
-            add(entry.occurred_at, f"{_JOURNAL_TITLES.get(entry.kind, entry.kind)}: {_num(entry.quantity)} {entry.unit}",
+            add(writeoff_moment(entry.kind, entry.occurred_at), f"{_JOURNAL_TITLES.get(entry.kind, entry.kind)}: {_num(entry.quantity)} {entry.unit}",
                 _join(label, entry.reason, entry.purpose, remaining), entry.actor_name or entry.author or None, "склад")
         for row in session.scalars(
             select(AuditEventRow).where(AuditEventRow.aggregate_id == lot.id, AuditEventRow.event_type.in_(list(_LOT_TITLES)))

@@ -907,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="только отчёт; запись — через воркер в режиме link/full")
     parser.add_argument("--from-file", type=Path, help="лента из файла вместо запроса (JSON как у ленты)")
     args = parser.parse_args(argv)
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     feed = None
     if args.from_file is not None:
@@ -925,7 +925,7 @@ def main(argv: list[str] | None = None) -> int:
 
         sessions = sessionmaker(bind=build_engine(database_url), expire_on_commit=False, class_=Session)
     try:
-        result = poll(moscow_now(), sessions, config=config, feed=feed, dry_run=True)
+        result = poll(shop_now(), sessions, config=config, feed=feed, dry_run=True)
     except (FeedError, PartnerFeedError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1

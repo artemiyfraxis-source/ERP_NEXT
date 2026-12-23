@@ -10,6 +10,7 @@ from sqlalchemy import (JSON, CheckConstraint, DateTime, ForeignKey, Index, Inte
                         String, Text, UniqueConstraint, Uuid, select, text, update)
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session
 
+from app.shared.clock import shop_ago
 from app.shared.persistence import Base
 from . import vna_bench as bench
 from . import vna_failures as failures
@@ -268,6 +269,12 @@ class VnaSessionRepository:
             raise domain.SessionConflict("Сессия изменилась — обновите шаг")
         self.session.refresh(row)
 
+    def hold(self, session_id: UUID) -> VnaSessionRow:
+        """The session as it is now, under its lock, also when it has changed since the caller read it (`lock` refuses then)."""
+        self.session.execute(update(VnaSessionRow).where(VnaSessionRow.id == session_id).values(
+            updated_at=VnaSessionRow.updated_at).execution_options(synchronize_session=False))
+        return self.get(session_id)
+
     def _change(self, row, now, **values):
         changed = self.session.execute(update(VnaSessionRow).where(
             VnaSessionRow.id == row.id, VnaSessionRow.version == row.version,
@@ -455,7 +462,7 @@ class VnaSessionRepository:
     @staticmethod
     def _idle_bench(now, machine_id, session_id):
         query = select(VnaSessionRow).where(VnaSessionRow.purpose == "bench", VnaSessionRow.state == "ready",
-                                            VnaSessionRow.updated_at < now - BENCH_IDLE)
+                                            VnaSessionRow.updated_at < shop_ago(now, BENCH_IDLE))
         if machine_id is not None:
             query = query.where(VnaSessionRow.machine_id == machine_id)
         if session_id is not None:

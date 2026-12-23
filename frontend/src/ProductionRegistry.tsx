@@ -20,6 +20,7 @@ import {
 import { KbCardWindow, dateColumn, itemHead, passportColumn, type KbLoader, type OpenItem } from "./RegistryKbCard";
 import type { KbQuery } from "./productionRegistryApi";
 import "./productionRegistry.css";
+import { addDays, shopToday } from "./serverTime";
 
 const empty = <span className="muted">—</span>;
 
@@ -38,9 +39,6 @@ export function periodText(from: string, to: string): string {
 export const span = (from: string, to: string) => (from === to ? formatDay(from)
   : `${from.slice(0, 4) === to.slice(0, 4) ? formatDayMonth(from) : formatDay(from)} — ${formatDay(to)}`);
 
-function isoDay(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
 
 const count = (value: number, tone?: Tone) => value ? <span className={tone ? `tone-${tone === "success" ? "ok" : tone}` : undefined}>{formatNumber(value)}</span> : <span className="muted">0</span>;
 /** Изделий заданий группы без архивных номеров (ОТК не проходили) и без изделий отменённых заданий: «Проверено N из …». */
@@ -528,8 +526,8 @@ export function ProductionRegistry() {
   const counts = view === "items" && flat.counts ? flat.counts : page?.counts;
   const statuses: RegistryStatus[] = filters.cancelled ? [...REGISTRY_STATUSES, CANCELLED_STATUS] : [...REGISTRY_STATUSES];
   const all = counts ? statuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0) : 0;
-  const today = new Date();
-  const monthAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
+  const today = shopToday();
+  const monthAgo = addDays(today, -30);
   const filtered = Boolean(filters.q || filters.project || filters.status || filters.date_from || filters.date_to);
   const period = Boolean(filters.date_from || filters.date_to);
   // Проект из ссылки, которого в реестре нет: выбран в списке с пометкой, а не молча «Проект: все» над пустым списком.
@@ -546,7 +544,7 @@ export function ProductionRegistry() {
     </select>
     <DayFilter label="Период с" text="с" value={filters.date_from} max={filters.date_to || undefined} apply={(day) => apply({ date_from: day })} />
     <DayFilter label="Период по" text="по" value={filters.date_to} min={filters.date_from || undefined} apply={(day) => apply({ date_to: day })} />
-    <button type="button" className="secondary small" onClick={() => apply({ date_from: isoDay(monthAgo), date_to: isoDay(today) })}>30 дней</button>
+    <button type="button" className="secondary small" onClick={() => apply({ date_from: monthAgo, date_to: today })}>30 дней</button>
     {/* Кнопка стоит всегда (без периода — неактивна): панель не перескакивает на вторую строку после «30 дней». */}
     <button type="button" className="secondary small" disabled={!period} onClick={() => apply({ date_from: "", date_to: "" })}>Всё время</button>
     <label className="reg-check"><input type="checkbox" checked={filters.cancelled} onChange={(event) => apply({ cancelled: event.target.checked })} /> Отменённые задания</label>

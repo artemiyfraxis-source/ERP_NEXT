@@ -10,7 +10,7 @@ from app.modules.production.application import AssignProductionCommand, LaunchPr
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.execution import ManualOutputCommand, StartWorkCommand, record_manual_output, start_work
 from app.modules.production.traceability import WorkStatus
-from tests.factories import Actor
+from tests.factories import Actor, browser_moment
 from tests.production.test_api import production_api  # noqa: F401 — фикстура API цеха
 from tests.production.test_network_execution import MASTER, NOW, OPERATOR, merge_operations, network_shop
 
@@ -163,7 +163,7 @@ def test_api_assign_returns_start_notices_and_saves_only_with_confirm(production
     ), factory())
     stage = task.operations[0]
     url = f"/api/production/tasks/{task.id}/operations/{stage.id}/assign"
-    body = {"version": task.version, "operator_ids": [str(operator_id)], "requested_start": "2020-01-01T09:00:00"}
+    body = {"version": task.version, "operator_ids": [str(operator_id)], "requested_start": browser_moment("2020-01-01T09:00:00")}
 
     asked = client.post(url, json={**body, "confirm": False})
     assert asked.status_code == 200, asked.text

@@ -13,7 +13,7 @@ const task = (kb: string, waiting: number, total: number, extra: Partial<VnaQueu
   norm_text: "≤ 1,35 до 6 ГГц", control_text: "каждое изделие", waiting, total,
   units: Array.from({ length: Math.min(waiting, 3) }, (_, index) => unit(index + 1)), units_more: Math.max(0, waiting - 3), ...extra,
 });
-const queue = (extra: Partial<Queue> = {}): Queue => ({ generated_at: "2026-12-21T09:00:00+03:00", waiting_total: 0, tasks: [], instruments: [], ...extra });
+const queue = (extra: Partial<Queue> = {}): Queue => ({ generated_at: "2026-12-21T09:00:00+01:00", waiting_total: 0, tasks: [], instruments: [], ...extra });
 
 vi.mock("./vnaQueueApi", async (importActual) => ({ ...(await importActual<typeof import("./vnaQueueApi")>()), loadVnaQueue: vi.fn() }));
 const load = vi.mocked(queueApi.loadVnaQueue);
@@ -66,7 +66,7 @@ describe("VnaQueue", () => {
 
   it("раскрывается до строк изделий: номер, вердикт, время, «Взять» на каждое; «и ещё N»", async () => {
     const onTake = vi.fn();
-    const rows = [unit(1, { verdict: "fail", verdict_name: "не годен", measured_at: "2026-12-21T11:12:00+03:00" }), unit(2), unit(3)];
+    const rows = [unit(1, { verdict: "fail", verdict_name: "не годен", measured_at: "2026-12-21T11:12:00+01:00" }), unit(2), unit(3)];
     load.mockResolvedValue(queue({ waiting_total: 5, tasks: [task("КБ2", 5, 6, { units: rows, units_more: 2 })] }));
     render(<VnaQueue onTake={onTake} />);
     fireEvent.click(await screen.findByRole("button", { name: "Изделия 831К, КБ2" }));

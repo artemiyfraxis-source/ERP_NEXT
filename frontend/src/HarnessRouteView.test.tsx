@@ -23,7 +23,7 @@ function document(): Record<string, unknown> {
   return JSON.parse(JSON.stringify(generateRouteV3(doc, design)));
 }
 const read = (patch: Partial<HarnessRouteRead> = {}, revision = 4): HarnessRouteRead => ({
-  route: { revision, document: document(), drawing_document_id: "d1", drawing_revision: 2, updated_at: "2026-10-12T10:00:00+03:00", updated_by: "Технолог" },
+  route: { revision, document: document(), drawing_document_id: "d1", drawing_revision: 2, updated_at: "2026-10-12T10:00:00+02:00", updated_by: "Технолог" },
   drawing: { document_id: "d1", revision: 2 }, stale: false, missing_refs: [], complete: true, ...patch,
 });
 
@@ -59,7 +59,7 @@ const draftPreview = (revision: number, dryRun: boolean): HarnessRouteDraft => (
     edges: [{ from: "b1", to: "b2", per_unit: 4 }, { from: "b2", to: "b3", per_unit: 1 }],
   },
   warnings: ["Маршрут построен на чертеже ред. 1, чертёж уже ред. 2 — сверьте карточки", "Операция 2 (Опрессовка): не заполнен ход операции", "Операция 3 (Сборка в корпус): не заполнен ход операции"],
-  draft: dryRun ? null : { id: "dr1", project: "708К.4", item_index: "КБ1", source: "manual", author: "Технолог", status: "draft", note: "", created_at: "2026-10-13T10:00:00+03:00" },
+  draft: dryRun ? null : { id: "dr1", project: "708К.4", item_index: "КБ1", source: "manual", author: "Технолог", status: "draft", note: "", created_at: "2026-10-13T10:00:00+02:00" },
 });
 const titles = () => [...screen.getByRole("group", { name: "Карточки маршрута" }).querySelectorAll(".rc-title")].map((node) => node.textContent);
 const card = (title: string) => screen.getByRole("article", { name: new RegExp(`: ${title}\\.`) });

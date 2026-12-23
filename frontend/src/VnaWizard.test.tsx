@@ -20,11 +20,11 @@ beforeEach(() => {
   vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
 });
 
-const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+03:00" }];
+const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+01:00" }];
 const pending = [{ ...passed[0], status: "pending" as const, finished_at: null }];
 const profile = { kind: "adapter", start_mhz: 1, stop_mhz: 18000, points: 2001, power_dbm: -5, ifbw_hz: 1000 };
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 7, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-01T09:50:00+03:00",
+  id: "s1", version: 7, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-01T09:50:00+01:00",
   operator: "Контролёр", steps: passed, command: null, items: [], checks: [], profile, ...extra,
 });
 const noCalibration = { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
@@ -34,7 +34,7 @@ const state = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null,
     acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: null,
   },
-  calibration: { valid: true, calibrated_at: "2026-12-01T10:00:00+03:00", valid_until: "2026-12-01T14:00:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-12-01T10:00:00+01:00", valid_until: "2026-12-01T14:00:00+01:00", reason: null, temperatures: null },
   due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }],
   session: session(),
   ...extra,
@@ -150,7 +150,7 @@ it("picks an ОТК item by project, КБ and factory number in one row; then sh
 it("words a legacy border item by the state of its series in the item picker, the КБ tiles and «Прошлый замер»", async () => {
   const legacy = (position: number, repeat: boolean) => ({ ...serial(position, true), attempts: repeat ? 2 : 1,
     latest: { id: `m${position}`, verdict: "border", max_vswr: 1.46, max_vswr_mhz: 4890, repeat_of: repeat ? "m0" : null,
-      measured_at: "2026-12-01T10:00:00+03:00" } as unknown as VswrTaskOverview["serials"][number]["latest"] });
+      measured_at: "2026-12-01T10:00:00+01:00" } as unknown as VswrTaskOverview["serials"][number]["latest"] });
   const withLegacy: VswrTaskOverview = { ...overview, serials: [serial(1, true), legacy(2, true), legacy(3, false), serial(4, false)] };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });
@@ -669,6 +669,26 @@ const chainPlan = (manual: boolean, port2: string[], warnings: string[] = []): V
       adapters: port2.map((id) => ({ ...option(id, id === "a04" ? "ВО.004" : "ВО.047", id === "a04"), corrected: id === "a04", reversed: false,
         options: [option("a47", "ВО.047", false), option("a48", "ВО.048")] })) },
   ] },
+});
+
+it("a lost own assembly: «Вернуть автоподбор» is another connection, and the server learns of it at once", async () => {
+  const own: VnaBenchTarget = { kind: "adhoc", connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-174", length_mm: 10000, name: "Сборка",
+    factory_number: "FRX.M.1", chain1: ["a03"], chain2: ["a04"] };
+  const failed = state({ session: session({ state: "recovery_required", can_retry: true, can_recover: true, failure: { text: "ВАЦ не ответил.", detail: null, go_on: true,
+    name: "FRX.M.1", target: own, through: "через ВО.003 (порт 1), ВО.004 (порт 2)", chain_token: null, capture: null, check_id: null } }) });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(failed);
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, target) => chainPlan((target as { chain1?: string[] | null }).chain1 != null, ["a04"]));
+  const preview = vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(failed);
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", expect.any(Number), expect.objectContaining({ chain1: ["a03"], chain2: ["a04"] })));
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуть автоподбор" }));
+  // Выбор человека, а не «переходы неизвестны»: на приборе нужен экран автоподбора, а прежнее подключение закончилось.
+  await waitFor(() => expect(preview.mock.calls.at(-1)?.[2]).not.toHaveProperty("chain1"));
+  const back = await screen.findByRole("button", { name: "Вернуть переходы потерянного шага" });
+  expect(screen.getByRole("button", { name: "Повторить: FRX.M.1" })).toBeDisabled();
+  await waitFor(() => expect(back).toBeEnabled());
+  fireEvent.click(back);
+  await waitFor(() => expect(preview).toHaveBeenLastCalledWith("s1", expect.any(Number), expect.objectContaining({ chain1: ["a03"], chain2: ["a04"] })));
 });
 
 it("changes, excludes and restores the adapters of an own assembly right from the refusal; confirms the warnings", async () => {

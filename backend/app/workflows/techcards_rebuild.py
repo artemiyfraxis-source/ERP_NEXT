@@ -96,7 +96,7 @@ from app.modules.techcards.project_cards import (
 from app.modules.techcards.td_issues import MAX_TEXT
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.shared.advisory_lock import lock_project_run
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.workflows.etk_refresh import REASON_BUILDER, Context, evaluate, norm_refresh_enabled
 from app.workflows.techcard_build import NORM_FIELDS, Refs, apply_accepted_norms, generator_number, load_refs, with_technology
@@ -1741,7 +1741,7 @@ def main(argv: list[str] | None = None) -> int:
         generator = node_generator() if args.mode == "replay" else None
         with state.production_uow_factory() as uow:
             running = uow.production.with_status(ProductionStatus.RUNNING)
-        shop = Shop.open(state.techcards_uow_factory, state.references_uow_factory, actor, moscow_now(), running)
+        shop = Shop.open(state.techcards_uow_factory, state.references_uow_factory, actor, shop_now(), running)
         if generator is not None:
             return run_replay(shop, generator, scope, writing, from_recipe=args.from_recipe,
                               bom=form_bom(shop, state.fulfillment_uow_factory))

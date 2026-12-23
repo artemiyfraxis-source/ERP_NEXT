@@ -9,6 +9,7 @@ import { PageWindow } from "./PageWindow";
 import { InstrumentRfInterfaces } from "./InstrumentRfInterfaces";
 import { InstrumentMatings } from "./InstrumentMatings";
 import { InstrumentCard } from "./InstrumentCard";
+import { recordedDay } from "./serverTime";
 
 const conflictText = "Запись изменил другой пользователь — обновите";
 export const errorText = (reason: unknown) => reason instanceof ApiError && reason.status === 409
@@ -51,8 +52,8 @@ function initialDraft(instrument: ProductionInstrument | null, kind: InstrumentK
     vna_app: instrument?.vna_app ?? "",
     serial_number: instrument?.serial_number ?? "", manufacturer: instrument?.manufacturer ?? "", doc_designation: instrument?.doc_designation ?? "",
     quantity: Number(instrument?.quantity ?? 1), storage_location: instrument?.storage_location ?? "ОТК", warehouse_grn: instrument?.warehouse_grn ?? "",
-    verification_number: instrument?.verification_number ?? null, verified_at: instrument?.verified_at?.slice(0, 10) ?? null,
-    verification_due: instrument?.verification_due?.slice(0, 10) ?? null,
+    verification_number: instrument?.verification_number ?? null, verified_at: recordedDay(instrument?.verified_at) || null,
+    verification_due: recordedDay(instrument?.verification_due) || null,
     status: instrument?.status ?? (kind === "Принадлежность" ? "Действует" : "Поверка не подтверждена"),
     custom_fields: instrument?.custom_fields ?? {},
     article: instrument?.article ?? "", notes: instrument?.notes ?? "", measurement_category: instrument?.measurement_category ?? "",

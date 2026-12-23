@@ -718,7 +718,7 @@ const capture = (path: string, body: Record<string, unknown>, seen: VnaBenchPlan
   post<VnaBenchState>(path, { ...body, ...(seen?.chain_token ? { chain_token: seen.chain_token } : {}) });
 
 export const vnaBenchApi = {
-  /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по Москве. */
+  /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по календарю цеха. */
   history: (range: { from?: string; to?: string } = {}) => {
     const query = new URLSearchParams();
     if (range.from) query.set("date_from", range.from);
@@ -879,7 +879,7 @@ const REFUSALS: Record<string, string> = {
   refused: "Команда не выполнена.",
 };
 /** Коды, у которых текст сервера точнее общего: в нём номер СИ, список мер, имя поля. */
-const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "kit_choice", "conflict", "invalid", "not_found", "refused",
+const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "kit_choice", "conflict", "invalid", "not_mating", "not_found", "refused",
   // 02.12.2026: причина плана (какая полоса, какой шаг, какой АКМ) точнее общей фразы — её и показывает строка у кнопки.
   "other_calibration", "points_over_limit", "no_band", "no_norm"]);
 /** Что делать — к причинам плана, которые сервер говорит словами реестра (владелец 02.12.2026: «объясняй по-русски»). */

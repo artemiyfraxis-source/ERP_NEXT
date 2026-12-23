@@ -980,7 +980,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [chainNotice, setChainNotice] = useState("");
   // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
   const [adhocNumber, setAdhocNumber] = useState(() => {
-    const last = session?.items.at(-1)?.target;
+    const last = session?.failure?.target ?? session?.items.at(-1)?.target;
     return last?.kind === "adhoc" ? last.factory_number ?? "" : "";
   });
   // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.
@@ -1029,9 +1029,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const ready = stepsDone && calibrationValid;
 
   /** Потерянное изделие на экране, а переходы ещё не его (страницу открыли, пока шла развёртка): такой экран сказал бы серверу, что изделие
-   *  с кабелей сняли. Запрос ждёт, пока переходы потерянного шага встанут на схему. */
+   *  с кабелей сняли. Запрос ждёт, пока переходы потерянного шага встанут на схему, — если другие не поставил на схеме человек. */
   const unlikeLost = (next: VnaBenchTarget, live: VnaBenchSession) => { const lost = live.failure?.target;
-    return Boolean(lost && sameObject(numbered(next), lost) && linksKey(next) !== linksKey(lost) && (next.kind === "instrument" || !linksNamed(next))); };
+    return Boolean(lost && sameObject(numbered(next), lost) && linksKey(next) !== linksKey(lost) && (next.kind === "instrument" || !linksNamed(next)) && !ownLinks.current.has(benchTargetKey(next))); };
+  // Занятость — на момент ответа плана, а не его вопроса: пока он считался, прибор могли занять или отпустить.
+  const occupied = useRef(busy);
+  occupied.current = busy;
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
   async function loadPlan(asked: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
     const newest = after ?? latest.current ?? state, live = newest.session?.status === "open" ? newest.session : session;
@@ -1076,7 +1079,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       // этого и что теперь на кабелях (прежнее изделие с них снято), поэтому запрос уходит и с отказом плана; прибор занят — когда
       // освободится. По одному на прочитанный план: ответ план не перечитывает (#1626).
       const later = () => { if (request === planRequest.current) setPlanned({ target: next }); };
-      if (ready && canEdit && !busy && live && live.owned !== false && !unlikeLost(next, live)) void act("preview", () => vnaBenchApi.preview(live.id, live.version, next)).then((sent) => { if (!sent) later(); });
+      // Версия — нынешняя: пока план считался, сеанс ушёл вперёд, и по прежней сервер ответил бы 409.
+      const now = [after, latest.current].map((one) => one?.session).filter((one) => one?.id === sid).sort((a, b) => b!.version - a!.version)[0] ?? live;
+      if (ready && canEdit && !occupied.current && now && now.owned !== false && !unlikeLost(next, now)) void act("preview", () => vnaBenchApi.preview(now.id, now.version, next)).then((sent) => { if (!sent) later(); });
       else later();
       return result;
     } catch (reason) {

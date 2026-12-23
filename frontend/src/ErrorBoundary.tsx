@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { wallParts } from "./serverTime";
 
 // After a release the server holds only the new build's hashed chunks: a tab opened before it gets 404 for the
 // section it opens next, the lazy import rejects and React unmounts everything — a white page, menu included
@@ -45,8 +46,11 @@ type Props = { children: ReactNode; resetKey?: string };
 type State = { error: unknown; at: Date | null };
 
 const pad = (value: number) => String(value).padStart(2, "0");
-const stamp = (at: Date) =>
-  `${pad(at.getDate())}.${pad(at.getMonth() + 1)} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+/** «22.12 15:05:30» по часам цеха — так же, как время в журналах сервера. */
+const stamp = (at: Date) => {
+  const p = wallParts(at);
+  return `${pad(p.day)}.${pad(p.month)} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
+};
 
 // Wraps the routed content inside the frame: the menu stays, the section shows why it is empty. Inner boundaries
 // (the harness editor's) catch their own errors first; this one only gets what would otherwise blank the app.

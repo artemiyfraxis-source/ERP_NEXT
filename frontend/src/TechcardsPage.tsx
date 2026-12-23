@@ -274,7 +274,7 @@ export function rowOf(card: ProjectTechcard): TechcardRow {
   return {
     id: card.id, version: card.version, project: card.project, item_index: card.item_index, product_name: card.product_name,
     deadline: card.deadline, status: card.status, revision: card.revision, has_document: card.document !== null, operations,
-    pf_pending: pfPending(card), review_note: card.review_note ?? null, updated_at: card.updated_at, issued_at: card.issued_at,
+    pf_pending: pfPending(card), review_note: card.review_note ?? null, updated_at: card.updated_at, issued_at: card.issued_at, issued_local: card.issued_local,
   };
 }
 

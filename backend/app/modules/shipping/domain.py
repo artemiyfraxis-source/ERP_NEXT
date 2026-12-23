@@ -1242,7 +1242,7 @@ class Shipment:
         taken = [line for line in self.lines if line.picked > 0] or list(self.lines)
         items = list(dict.fromkeys(line.item_index for line in taken))
         what = ", ".join(items[:3]) + (f" и ещё {len(items) - 3}" if len(items) > 3 else "")
-        # Времени в имени нет (17.12.2026: в уведомлении стояло московское, в списке — берлинское): до упаковки — «без PL».
+        # Времени в имени нет (17.12.2026: в уведомлении и в списке стояло разное): до упаковки — «без PL».
         stamp = "" if self.pl_number else "без PL"
         return " · ".join(part for part in (" + ".join(projects), what, self.pl_number, stamp) if part)
 

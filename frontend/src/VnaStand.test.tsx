@@ -60,7 +60,7 @@ it("one port: port 2 is said to be free and offers no adapter", () => {
   expect(screen.queryByRole("button", { name: "Поставить переход на порт 2" })).not.toBeInTheDocument();
 });
 
-const row = (extra: Partial<VnaHistoryRow>): VnaHistoryRow => ({ id: "r1", measured_at: "2026-12-21T14:12:00+03:00", factory_number: "FRX.1.КБ2.2", serial_number: "x", product: "КБ2",
+const row = (extra: Partial<VnaHistoryRow>): VnaHistoryRow => ({ id: "r1", measured_at: "2026-12-21T14:12:00+01:00", factory_number: "FRX.1.КБ2.2", serial_number: "x", product: "КБ2",
   item: "i", project: "p", task_number: "ПЗ-1", position: 2, attempt: 1, verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, norm_vswr_max: 1.35, operator: "О", ...extra });
 
 it("«Предыдущие замеры» lists the journal rows with the verdict, and says so when the journal is empty or unreachable", async () => {

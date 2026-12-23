@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.stored_files import decode_upload, file_response
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal, section_allowed
 from app.workflows.purchasing_kaiten_order import KaitenOrderBridge
@@ -43,7 +43,7 @@ router = APIRouter(prefix="/api/purchasing/rfqs", tags=["purchasing"], dependenc
 
 View = Annotated[Principal, Depends(procurement_view_principal)]
 Edit = Annotated[Principal, Depends(procurement_edit_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Uow = Annotated[Callable, Depends(purchasing_uow_factory)]
 
 

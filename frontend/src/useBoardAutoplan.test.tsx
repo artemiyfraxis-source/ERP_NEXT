@@ -1,25 +1,25 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, type AutoplanContext, type AutoplanPreview, type AutoplanProposal } from "./api";
-import { BERLIN, MOSCOW, inBrowserZone } from "./test/browserZone";
+import { BERLIN, NEW_YORK, YEKATERINBURG, inBrowserZone } from "./test/browserZone";
 import { draftOf, useBoardAutoplan } from "./useBoardAutoplan";
 
 function proposal(over: Partial<AutoplanProposal>): AutoplanProposal {
   return {
     task_id: "t1", task_version: 3, task_number: "ПЗ-1", operation_id: "o1", position: 1, stage: "Резка", code: "CUT",
-    operator_id: "p1", operator_name: "Иванов И.", start: "2026-12-08T09:00:00+03:00", finish: "2026-12-08T11:00:00+03:00",
+    operator_id: "p1", operator_name: "Иванов И.", start: "2026-12-08T09:00:00+01:00", finish: "2026-12-08T11:00:00+01:00",
     machine: "", setup_label: "", changeover_seconds: 0, setup_seconds: 0, batched: false, ...over,
   };
 }
 
 const preview: AutoplanPreview = {
-  period: { start: "2026-12-08T09:00:00+03:00", last_day: "2026-12-12" },
+  period: { start: "2026-12-08T09:00:00+01:00", last_day: "2026-12-12" },
   scope: { tasks: 1, new: 1, fitters: 2 },
   new_tasks: [{ task_id: "n1", techcard_id: "tc1", project: "708К", index: "КБ2", name: "Жгут", quantity: 5, deadline: null }],
   proposals: [
     proposal({}),
     proposal({ task_id: "n1", task_number: "Новое · КБ2", operation_id: "nop", position: 2, operator_id: "p2", operator_name: "Петров П.", new: true,
-      start: "2026-12-09T09:00:00+03:00", finish: "2026-12-09T12:00:00+03:00" }),
+      start: "2026-12-09T09:00:00+01:00", finish: "2026-12-09T12:00:00+01:00" }),
   ],
   batches: [],
   unplaced: [{ operation_id: "o9", task_id: "t1", task_number: "ПЗ-1", position: 3, reason: "Нет допуска" }, { operation_id: null, task_id: null, techcard_id: "tc7", task_number: "КБ5", position: 4, reason: "Нет тиража" }],
@@ -39,7 +39,7 @@ afterEach(() => vi.restoreAllMocks());
 it("maps proposals to ghosts with new KB keys, finish and deadline verdict", () => {
   const draft = draftOf({ project: "708К" }, preview, "2026-12-09");
   expect(draft.ghosts.map((item) => [item.key, item.isNew, item.taskId, item.techcardId])).toEqual([["o1", false, "t1", null], ["tc1:2", true, null, "tc1"]]);
-  expect(draft.finish).toBe(new Date("2026-12-09T12:00:00+03:00").getTime());
+  expect(draft.finish).toBe(new Date("2026-12-09T12:00:00+01:00").getTime());
   expect(draftOf({ project: "708К" }, preview, "2026-12-09").meetsDeadline).toBe(true);
   expect(draftOf({ project: "708К" }, preview, "2026-12-08").meetsDeadline).toBe(false);
   expect(draftOf({ project: "708К" }, preview, null).meetsDeadline).toBeNull();
@@ -143,13 +143,13 @@ it("пока идёт «Применить», новый расчёт не ст�
   expect(result.current.busy).toBe(false);
 });
 
-it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("время предложения без пояса — часы цеха в любом поясе браузера (%s)", (_, zone) => {
+it.each([["Берлин", BERLIN], ["Нью-Йорк", NEW_YORK], ["Екатеринбург", YEKATERINBURG]])("время предложения без пояса — часы цеха в любом поясе браузера (%s)", (_, zone) => {
   const naive: AutoplanPreview = { ...preview, new_tasks: [], proposals: [proposal({ start: "2026-12-08T09:00:00", finish: "2026-12-08T23:30:00" })] };
 
   const draft = inBrowserZone(zone, () => draftOf({ project: "708К" }, naive, "2026-12-08"));
 
-  expect(draft.ghosts[0].start).toBe(Date.parse("2026-12-08T09:00:00+03:00"));
-  expect(draft.ghosts[0].finish).toBe(Date.parse("2026-12-08T23:30:00+03:00"));
+  expect(draft.ghosts[0].start).toBe(Date.parse("2026-12-08T09:00:00+01:00"));
+  expect(draft.ghosts[0].finish).toBe(Date.parse("2026-12-08T23:30:00+01:00"));
   // 23:30 цеха — ещё 08.12 цеха (в Берлине уже 21:30, но ДЛ — день цеха).
   expect(draft.meetsDeadline).toBe(true);
 });
