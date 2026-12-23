@@ -38,7 +38,7 @@ describe("equipmentPool", () => {
 });
 
 describe("setupUnitLabel", () => {
-  const ready = new Date(2026, 10, 20, 14, 30).toISOString();
+  const ready = new Date("2026-11-20T14:30:00+01:00").toISOString();
   const unit = { inventory_number: "ОБ.027.2", ready_at: ready };
   it("налаженный станок пула заменяет «любой свободный»", () => {
     expect(setupUnitLabel("EW-50A(R)", "ОБ.027.X", unit)).toBe("EW-50A — ОБ.027.2 · налажен 20.11 14:30");
@@ -58,7 +58,7 @@ describe("setupUnitLabel", () => {
     expect(setupUnitLabel("EW-50A(R)", "ОБ.027.X", { ...unit, inventory_number: "ОБ.027.X" })).toBe("EW-50A — любой свободный ОБ.027.*");
   });
   it("формат даты dd.MM HH:mm с нулями", () => {
-    const early = new Date(2026, 0, 5, 7, 4).toISOString();
+    const early = new Date("2026-01-05T07:04:00+01:00").toISOString();
     expect(setupUnitLabel("EW-50A(R)", "ОБ.027.X", { ...unit, ready_at: early })).toBe("EW-50A — ОБ.027.2 · налажен 05.01 07:04");
   });
 });

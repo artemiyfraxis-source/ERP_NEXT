@@ -2,10 +2,11 @@ import { defineConfig, type Plugin } from "vitest/config";
 import legacy from "@vitejs/plugin-legacy";
 import react from "@vitejs/plugin-react";
 
-// Цех в Москве: даты и время в тестах — по Москве, иначе CI (UTC) показывает другое время, чем экран у людей.
+// Экран показывает время цеха (serverTime.ts, Europe/Berlin) на любом ПК, поэтому тесты не зависят от пояса процесса.
+// По умолчанию процесс тестов — в поясе цеха; ERP_TEST_TZ проверяет «браузер в другом поясе»:
+// `ERP_TEST_TZ=UTC npx vitest run`, `ERP_TEST_TZ=America/New_York npx vitest run` — должно быть так же зелёно.
 declare const process: { env: Record<string, string | undefined> };
-// ERP_TEST_TZ — только чтобы вручную прогнать тесты времени в чужом поясе: `ERP_TEST_TZ=Europe/Berlin npx vitest run src/serverTime.test.ts`.
-process.env.TZ = process.env.ERP_TEST_TZ ?? "Europe/Moscow";
+process.env.TZ = process.env.ERP_TEST_TZ ?? "Europe/Berlin";
 
 const RESOLVE_CHECK = 'if(!import.meta.resolve)throw Error("import.meta.resolve not supported")';
 

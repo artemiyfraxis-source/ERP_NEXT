@@ -20,7 +20,7 @@ from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
 from app.modules.production.traceability import ProductionBox, format_box_number
-from app.shared.clock import MOSCOW, moscow_now, moscow_today
+from app.shared.clock import SHOP_TZ, shop_now, shop_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
@@ -50,12 +50,12 @@ def production_api():
         actor=Actor(id=master_id, name="Мастер", department="Производство"),
         email="master@example.test", roles=frozenset({"foreman"}), permissions={"production": "edit", "myops": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 9, 0)
-    app.dependency_overrides[moscow_today] = lambda: datetime(2026, 9, 22).date()
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 9, 0)
+    app.dependency_overrides[shop_today] = lambda: datetime(2026, 9, 22).date()
     yield TestClient(app), operator_id
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
-    app.dependency_overrides.pop(moscow_today, None)
+    app.dependency_overrides.pop(shop_now, None)
+    app.dependency_overrides.pop(shop_today, None)
     del app.state.production_uow_factory
     del app.state.techcards_uow_factory
     del app.state.fulfillment_uow_factory
@@ -560,7 +560,7 @@ def test_hand_in_part_and_continue_keeps_working_from_the_same_box(production_ap
     # Редизайн «Мои задания» 10.12: «Продолжаю эту работу» — сдача части не заканчивает работу, новая начинается в той
     # же транзакции с остатком той же входной коробки; этап сдан целиком — продолжать нечего.
     client, operator_id = production_api
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 10, 0, tzinfo=MOSCOW)  # вторник, в смену
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 10, 0, tzinfo=SHOP_TZ)  # вторник, в смену
     task = launch_from_card(
         client, "continue-api-v1", "591K.3", "КБ-1", 10,
         [("", "Подготовка", 0, 0), ("", "Сборка", 0, 0)],
@@ -910,7 +910,7 @@ def test_first_operation_starts_and_submits_without_an_issued_kit(production_api
 def test_assigning_operations_one_by_one_keeps_one_time_form(production_api):
     # Демо 29.09: второе поштучное назначение падало 500 — даты из базы без пояса, новая с поясом.
     client, operator_id = production_api
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 9, 0, tzinfo=MOSCOW)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 9, 0, tzinfo=SHOP_TZ)
     task = launch_from_card(
         client, "one-by-one-v1", "591K.3", "КБ-1", 10,
         [("", "Подготовка", 60, 0), ("", "Сборка", 60, 0)],

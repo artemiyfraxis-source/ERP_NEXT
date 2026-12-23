@@ -9,10 +9,11 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.instrument_validity import day_text
 from app.modules.references.domain import ReferenceValidationError, TechOperationTab
 from app.modules.references.equipment import inv_key, field
 from app.modules.references.infrastructure import EquipmentInstrumentBindingRow, SqlAlchemyTechOperationRepository
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.persistence import SqlAlchemyAuditRepository
 
@@ -26,8 +27,8 @@ def instrument_passports(session, unit_ids):
     return {unit_id: {"instrument_id": str(item.id), "version": item.version, "name": item.name,
                      "article": item.article, "serial_number": item.serial_number, "status": item.status,
                      "verification_number": item.verification_number,
-                     "verified_at": item.verified_at.isoformat() if item.verified_at else None,
-                     "verification_due": item.verification_due.isoformat() if item.verification_due else None}
+                     "verified_at": day_text(item.verified_at),
+                     "verification_due": day_text(item.verification_due)}
             for unit_id, item in session.execute(statement)}
 
 
@@ -71,7 +72,7 @@ def bind_reviewed(session, pairs, actor):
     audit = SqlAlchemyAuditRepository(session)
     for unit_id, instrument_id in pending:
         session.add(EquipmentInstrumentBindingRow(unit_id=unit_id, instrument_id=instrument_id))
-        audit.add(AuditEvent(uuid4(), unit_id, "references.equipment_instrument_bound", actor, moscow_now(),
+        audit.add(AuditEvent(uuid4(), unit_id, "references.equipment_instrument_bound", actor, shop_now(),
                             {"instrument_id": str(instrument_id)}))
     return len(pending)
 

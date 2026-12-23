@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, projects_edit_principal, projects_view_principal
 from app.shared.stored_files import decode_upload, file_response
 
@@ -155,7 +155,7 @@ def save_harness(
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     references: Annotated[References, Depends(references_loader)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Сохранить чертёж новой версией. Версия — та, что пришла с чтением; чужое сохранение после неё — 409. Чертёж,
     который нельзя хранить (оборванные концы, повторные id, ссылка мимо справочников…), — 422 со списком причин.
@@ -172,7 +172,7 @@ def checkpoint_harness(
     project: str, index: str,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     payload: CheckpointPayload | None = None,
 ) -> dict:
     """«Сохранить версию»: текущая версия остаётся в истории как есть — следующие автосохранения начнут новую строку.
@@ -254,7 +254,7 @@ def import_harness(
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     references: Annotated[References, Depends(references_loader)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Чертёж из экспорта TECHMAP-GRAPHER (`.techmap-project.zip`) — новой версией чертежа позиции (с той же проверкой
     версии и содержимого, что и сохранение; ссылки мимо справочников ERP — только предупреждения). Дальше правда —
@@ -274,7 +274,7 @@ def unlink_harness(
     project: str, index: str,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     payload: UnlinkPayload | None = None,
 ) -> dict:
     """«Отвязать» чертёж от позиции: строка КД, сам чертёж и его история остаются (отвязанный, с «Вернуть» в
@@ -291,7 +291,7 @@ def relink_harness(
     project: str, index: str, payload: RelinkPayload,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Вернуть» отвязанный чертёж позиции (с его историей). У позиции уже есть чертёж — 409: два чертежа у одной
     позиции не бывает, сначала отвязывают тот."""
@@ -308,7 +308,7 @@ def delete_unlinked_harness(
     project: str, index: str, document_id: UUID,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """«Удалить» отвязанный чертёж позиции насовсем (с историей версий). Привязанный — 409: сначала «Отвязать»."""
     with _refusals():
@@ -349,7 +349,7 @@ def restore_harness_revision(
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     references: Annotated[References, Depends(references_loader)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     payload: RestoreRevisionPayload | None = None,
 ) -> dict:
     """Восстановить версию N: она становится чертежом новой версией (история не меняется). Версия с экрана, если
@@ -382,7 +382,7 @@ def save_harness_route(
     project: str, index: str, payload: RouteSavePayload,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     """Сохранить маршрут новой версией. Версия маршрута — та, что пришла с чтением; чужое сохранение после неё — 409.
     Маршрут, который нельзя хранить (повтор id, цикл, часть не из чертежа, два «Готовый жгут»…), — 422 со списком
@@ -399,7 +399,7 @@ def generate_harness_route(
     project: str, index: str,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     payload: RouteGeneratePayload | None = None,
 ) -> dict:
     """«Построить по чертежу»: заготовки резки — из сохранённого чертежа, слепки маршрута сохраняются (нет — один
@@ -417,7 +417,7 @@ def harness_route_draft(
     project: str, index: str,
     factory: Annotated[Factory, Depends(techcards_uow_factory)],
     principal: Annotated[Principal, Depends(projects_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     payload: RouteDraftPayload | None = None,
     dry_run: bool = Query(default=False),
 ) -> dict:

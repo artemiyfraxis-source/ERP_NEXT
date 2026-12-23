@@ -21,7 +21,7 @@ from app.modules.references.domain import EQUIPMENT_TABS, ReferenceValidationErr
 from app.modules.references.equipment import CODE_KEY, NAME_KEYS, base_value, display_name, field, name_of
 from app.modules.references.equipment_catalogs import CATALOG_TABLES, CATALOG_TYPES
 from app.modules.references.infrastructure import EquipmentModelRow, EquipmentOperationLinkRow, EquipmentTemplateToolRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import SqlAlchemyAuditRepository
@@ -108,7 +108,7 @@ def apply_reviewed(session, entries):
             catalog = repository.instrument_catalog
             item = catalog.resolve(record.id)
             catalog.catalog.update(UpdateInstrumentCommand(item.id, version, {"name": name}, ACTOR,
-                                                           moscow_now(), "references", catalog.legacy_id(item.id)))
+                                                           shop_now(), "references", catalog.legacy_id(item.id)))
             continue
         fields = dict(record.fields)
         for key in NAME_KEYS:
@@ -122,7 +122,7 @@ def apply_reviewed(session, entries):
         display = display_name(record.fields, name)
         repository.save(replace(record, fields=fields, display_text=display, edited_in_erp=True,
                                 normalized_search=" ".join(f"{display} {' '.join(fields.values())}".casefold().split())))
-        audit.add(AuditEvent(uuid4(), record.id, "references.equipment_name_changed", ACTOR, moscow_now(),
+        audit.add(AuditEvent(uuid4(), record.id, "references.equipment_name_changed", ACTOR, shop_now(),
                             {"before": name_of(record.fields), "after": name, "before_display": record.display_text,
                              "after_display": display, "model_id": str(record.equipment_model_id),
                              "catalog": record.tab.value, "evidence": str(entry.get("evidence") or ""),

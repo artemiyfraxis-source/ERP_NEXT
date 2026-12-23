@@ -24,7 +24,7 @@ import "./cuttingGroups.css";
 const rowKey = (row: CuttingMember) => row.id;
 /** Сколько ждать счётчик станка, прежде чем открыть «Готово» с остатком КБ. */
 const MACHINE_WAIT_MS = 10_000;
-/** Наивное время сервера — московское: план и таймер — по часам смотрящего от верного момента. */
+/** Наивное время сервера — время цеха: план и таймер — по часам цеха от верного момента. */
 const at = (value: string | null | undefined) => (value ? parseServerTime(value)?.toISOString() ?? value : null);
 const hhmm = (value: string | null | undefined) => formatMoment(at(value)).slice(-5);
 /** «КБ1, КБ2, КБ3»; больше четырёх — «КБ1…КБ12». */

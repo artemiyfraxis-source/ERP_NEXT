@@ -9,6 +9,7 @@ import { taskItemLabel } from "./productionGraph";
 import type { TodayStuck } from "./productionTodayApi";
 import { StatusChip } from "./StatusChip";
 import "./resourceBoard.css";
+import { daysBetween, shopWallMoment } from "./serverTime";
 
 /* Правая панель «Проекты» (прототип 07.12.2026): проекты по сроку ДЛ → КБ → схема ПФ внизу доски. СТОП / ОЖИД КОМПЛ / ХОЛД —
    короткими серыми строками внизу. Доска проекта (КБ без заданий, будущие задания) читается при раскрытии. */
@@ -78,7 +79,7 @@ function boardFree(board: BoardData) {
 export function projectRows(props: Pick<ResourceProjectsProps, "tasks" | "ready" | "tiles" | "projectDeadlines" | "stuck" | "today"> & { boards?: ResourceProjectsProps["boards"] }): ProjectRow[] {
   const live = props.tasks.filter((task) => task.status !== "Отменено");
   const waiting = waitingLaunchable(props.ready, live);
-  const now = new Date(`${props.today}T12:00:00`).getTime();
+  const now = shopWallMoment(props.today, 12 * 60);
   const tileOf = (project: string) => props.tiles.items.find((item) => item.project.toLowerCase() === project.toLowerCase());
   // Отгруженный проект показываем, только если по нему ещё есть живая работа (операция с исполнителем или с отметкой).
   const hidden = new Set<string>();
@@ -131,7 +132,7 @@ function freeText(free: number, hours: number, newKb: number) {
 function deadlineClass(row: ProjectRow, today: string) {
   if (!row.deadline) return "ok";
   if (row.late) return "late";
-  const days = (new Date(`${row.deadline}T00:00:00`).getTime() - new Date(`${today}T00:00:00`).getTime()) / 86_400_000;
+  const days = daysBetween(today, row.deadline.slice(0, 10));
   return days <= 3 ? "soon" : "ok";
 }
 

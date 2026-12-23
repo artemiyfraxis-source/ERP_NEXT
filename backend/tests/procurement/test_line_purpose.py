@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.procurement.application import dispatch_next_procurement_requested
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.modules.requests.application import (
     CreateRequestsCommand,
     HandoffRequestsCommand,
@@ -78,12 +78,12 @@ def test_lines_carry_purpose_of_their_request_with_one_batched_lookup():
         roles=frozenset({"buyer"}),
         permissions={"procurement": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 15, 11, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 15, 11, 30)
     try:
         response = TestClient(app).get("/api/procurement/lines")
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         del app.state.request_purpose_lookup
         del app.state.procurement_uow_factory
         engine.dispose()

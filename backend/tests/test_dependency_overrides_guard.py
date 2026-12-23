@@ -10,7 +10,7 @@ CONFTEST = "from tests.conftest import _dependency_overrides_guard  # noqa: F401
 HEAD = '''
 import pytest
 from app.main import app
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import authenticated_principal
 '''
 
@@ -38,17 +38,17 @@ def test_an_override_of_a_module_scope_fixture_is_not_a_leak(pytester):
     result = _run(pytester, '''
 @pytest.fixture(scope="module")
 def wide():
-    app.dependency_overrides[moscow_now] = lambda: None
+    app.dependency_overrides[shop_now] = lambda: None
     yield
-    app.dependency_overrides.pop(moscow_now)
+    app.dependency_overrides.pop(shop_now)
 
 
 def test_one(wide):
-    assert moscow_now in app.dependency_overrides
+    assert shop_now in app.dependency_overrides
 
 
 def test_two(wide):
-    assert moscow_now in app.dependency_overrides
+    assert shop_now in app.dependency_overrides
 
 
 def test_gone_after_the_module():
@@ -61,30 +61,30 @@ def test_a_test_that_replaces_or_drops_a_wider_override_is_named_and_the_app_is_
     result = _run(pytester, '''
 @pytest.fixture(scope="module")
 def wide():
-    app.dependency_overrides[moscow_now] = lambda: 1
+    app.dependency_overrides[shop_now] = lambda: 1
     yield
-    app.dependency_overrides.pop(moscow_now)
+    app.dependency_overrides.pop(shop_now)
 
 
 def test_replaces(wide):
-    app.dependency_overrides[moscow_now] = lambda: 2
+    app.dependency_overrides[shop_now] = lambda: 2
 
 
 def test_drops(wide):
-    app.dependency_overrides.pop(moscow_now)
+    app.dependency_overrides.pop(shop_now)
 
 
 def test_sees_the_original(wide):
-    assert app.dependency_overrides[moscow_now]() == 1
+    assert app.dependency_overrides[shop_now]() == 1
 ''')
     result.assert_outcomes(passed=3, errors=2)
-    result.stdout.fnmatch_lines(["*moscow_now: *test_inner.py:*", "*moscow_now: removed*"])
+    result.stdout.fnmatch_lines(["*shop_now: *test_inner.py:*", "*shop_now: removed*"])
 
 
 def test_a_clean_test_passes_untouched(pytester):
     result = _run(pytester, '''
 def test_clean():
-    app.dependency_overrides[moscow_now] = lambda: None
-    app.dependency_overrides.pop(moscow_now)
+    app.dependency_overrides[shop_now] = lambda: None
+    app.dependency_overrides.pop(shop_now)
 ''')
     result.assert_outcomes(passed=1)

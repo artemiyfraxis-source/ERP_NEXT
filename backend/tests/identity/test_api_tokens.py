@@ -26,14 +26,14 @@ from app.modules.identity.middleware import IdentitySessionMiddleware
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared import http_auth
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import Principal, require_full_access, require_section
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.identity.test_level_gates import _api_routes, _walk
 
 
-NOW = datetime(2026, 10, 5, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 5, 10, 0, tzinfo=SHOP_TZ)
 ADMIN_ID = UUID("40000000-0000-0000-0000-000000000001")
 OPERATOR_ID = UUID("40000000-0000-0000-0000-000000000002")
 HARNESS = {"wires": [{"name": "МК 26-13", "length_mm": 150, "qty": 2}], "side_a": {"name": "ZHR-5", "contacts": 3}}
@@ -73,9 +73,9 @@ def tokens_api():
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = clock
-    app.dependency_overrides[moscow_now] = clock
+    app.dependency_overrides[shop_now] = clock
     yield sessions, clock
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         if hasattr(app.state, name):
             delattr(app.state, name)

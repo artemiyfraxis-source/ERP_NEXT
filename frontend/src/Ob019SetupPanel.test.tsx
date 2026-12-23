@@ -15,7 +15,7 @@ const context = (groups: Ob019Context["groups"] = []): Ob019Context => ({ machin
 const values: Record<string, string | null> = { length_mm: "250", strip_front_mm: "5.00", pull_front_mm: "5.00", strip_back_mm: "5.00", pull_back_mm: "5.00", diameter_mm: "0.80", knife_back_mm: "0.10" };
 const proposal: Ob019Proposal = {
   wire: "ПВАМ 0,35", etk: null, publish: { recipe_id: "recipe-1", expected_version: 1 },
-  recipe: { recipe_id: "recipe-1", version: 1, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T12:00:00+03:00", source: "Владелец" },
+  recipe: { recipe_id: "recipe-1", version: 1, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T12:00:00+01:00", source: "Владелец" },
   values: parameters.map(item => ({ key: item.key, label: item.label, unit: item.unit, register: item.register, value: values[item.key] ?? null,
     source: item.key === "length_mm" ? "Задание" : item.key in values ? "Рецепт, версия 1" : "Нет данных" })),
 };
@@ -26,7 +26,7 @@ beforeEach(() => {
   vi.mocked(equipmentSetupApi.ob019Context).mockResolvedValue(context());
   vi.mocked(equipmentSetupApi.ob019Proposal).mockResolvedValue(proposal);
   vi.mocked(equipmentSetupApi.ob019Correct).mockResolvedValue({});
-  vi.mocked(equipmentSetupApi.ob019Live).mockResolvedValue({ link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T12:00:05+03:00", age_seconds: 1,
+  vi.mocked(equipmentSetupApi.ob019Live).mockResolvedValue({ link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T12:00:05+01:00", age_seconds: 1,
     live: { state: { text: "Готов", tone: "ok" }, wire: { length_mm: 100, strip_front_mm: 5, pull_front_mm: 5, strip_back_mm: 5, pull_back_mm: 5, diameter_mm: 0.9, knife_back_mm: 0.1 } } });
 });
 
@@ -68,7 +68,7 @@ it("outside a project: shows the recipe beside the machine's values and journals
 
 it("saves the actual values as the next version and works without live values", async () => {
   vi.mocked(equipmentSetupApi.ob019Live).mockRejectedValue(new ApiError("Not Found", 404));
-  vi.mocked(equipmentSetupApi.ob019SaveVersion).mockResolvedValue({ recipe_id: "recipe-1", version: 2, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T13:00:00+03:00" });
+  vi.mocked(equipmentSetupApi.ob019SaveVersion).mockResolvedValue({ recipe_id: "recipe-1", version: 2, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T13:00:00+01:00" });
   await manualProposal();
   const strip = (await screen.findByText("Нет связи со станком")).closest(".ob019-link")!;
   expect(strip).toHaveTextContent("Станок ещё не подключён к ERP");
@@ -122,7 +122,7 @@ it("with a link: green strip with the machine state and the «В станке» 
 });
 
 it("every parameter row carries its unit, the register is only a tooltip, speeds are collapsed until opened", async () => {
-  vi.mocked(equipmentSetupApi.ob019Live).mockResolvedValue({ link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T12:00:05+03:00", age_seconds: 1,
+  vi.mocked(equipmentSetupApi.ob019Live).mockResolvedValue({ link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T12:00:05+01:00", age_seconds: 1,
     live: { state: { text: "Готов", tone: "ok" }, wire: { diameter_mm: 0.9, speed_feed: 40 } as never } });
   const table = await manualProposal();
   expect(within(table).queryByRole("columnheader", { name: "Регистр" })).not.toBeInTheDocument();

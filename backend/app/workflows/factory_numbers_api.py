@@ -19,7 +19,7 @@ from app.modules.production.api import production_uow_factory
 from app.modules.production.application import (ConcurrentProductionUpdate, allocate_factory_numbers_in,
                                                 issue_mark_serials_in)
 from app.modules.production.domain import ProductionStatus
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, require_section
 from app.workflows.marking_labels import checked, issued_document
 from app.workflows.marking_progress import factory_scope
@@ -41,7 +41,7 @@ def issue_factory_numbers(
     task_id: UUID, payload: IssueInput,
     principal: Annotated[Principal, Depends(factory_numbers_principal)],
     factory: Annotated[Callable, Depends(production_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
 ) -> dict:
     def run():
         with factory() as uow:

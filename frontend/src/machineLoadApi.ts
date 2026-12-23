@@ -66,7 +66,7 @@ export interface MachineCheck {
   operation_id: string;
   operator_id: string | null;
   quantity: number | null;
-  /** Локальное время цеха «2026-10-17T10:00». */
+  /** Момент с поясом цеха «2026-10-17T10:00:00+02:00» (`serverTime.toServerWall`); время без пояса сервер не принимает. */
   start: string;
   finish: string;
 }

@@ -16,7 +16,7 @@ from app.main import app
 from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import parse_operation_library
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import create_schema
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +31,7 @@ GROUPS = {
 }
 SUMMARY_KEYS = {
     "id", "version", "project", "item_index", "product_name", "deadline", "status", "revision", "has_document",
-    "operations", "pf_pending", "review_note", "updated_at", "issued_at",
+    "operations", "pf_pending", "review_note", "updated_at", "issued_at", "issued_local",
 }
 
 
@@ -43,9 +43,9 @@ def world():
     event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app), statements
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 
@@ -87,7 +87,7 @@ def test_the_list_answers_summaries_and_the_card_its_document(world):
     assert items[empty["id"]] | {"updated_at": "", "id": ""} == {
         "id": "", "version": 1, "project": "720К.", "item_index": "КБ1", "product_name": "Жгут", "deadline": None,
         "status": "Черновик", "revision": 0, "has_document": False, "operations": 0, "pf_pending": False,
-        "review_note": None, "updated_at": "", "issued_at": None,
+        "review_note": None, "updated_at": "", "issued_at": None, "issued_local": None,
     }
     assert items[derived["id"]]["status"] == "Выдана" and items[derived["id"]]["operations"] == 5
     # «ПФ не настроены» is the rule the screen applies to the card's own document

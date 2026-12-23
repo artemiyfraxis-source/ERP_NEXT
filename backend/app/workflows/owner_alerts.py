@@ -36,6 +36,7 @@ from app.shared.notifications import (
     place,
     publish_notification,
 )
+from app.shared.clock import shop_day
 from app.shared.persistence import SqlAlchemyOutboxRepository
 
 # Config.gs:228 QUAR_DAYS_DISPOSAL.
@@ -228,6 +229,17 @@ def retire_stale_digests(session: Session, now: datetime) -> int:
     return int(result.rowcount or 0)
 
 
+def done_for(mark: str | None, today: date) -> bool:
+    """The day-gated job already ran for `today` or for the NEXT day: the shop day can step back once when the shop zone
+    moves west (Moscow → Berlin, 22.12.2026, between 22:00 and 24:00 Berlin) — `==` would send that day twice. A mark
+    further ahead is not a real day (a broken clock) and an unreadable one is no mark: the job runs."""
+    try:
+        marked = date.fromisoformat(str(mark)) if mark else None
+    except ValueError:
+        return False
+    return marked is not None and today <= marked <= today + timedelta(days=1)
+
+
 def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool:
     """dailyOverdueDigest_, once a day. The parts are computed first; then the day mark, retiring the earlier digests
     (`retire_stale_digests`) and publishing today's go in ONE commit (SH-08 review): if computing or publishing fails,
@@ -235,10 +247,10 @@ def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool
     marked, the next run of the same day tries again. SUPPLYMAP marked the day before sending so that a failure was not
     repeated; here a repeat is harmless (one notification per part and day: the outbox key carries the date), and losing
     the day's digest is not."""
-    today = now.date()
+    today = shop_day(now)
     with sessions() as session:
         marks = SqlAlchemyJobMarks(session)
-        if marks.get(_DIGEST_GATE) == today.isoformat():
+        if done_for(marks.get(_DIGEST_GATE), today):
             return False
         parts = digest_parts(session, today)
         marks.put(_DIGEST_GATE, today.isoformat(), now)
@@ -270,11 +282,11 @@ def _load_json(marks: SqlAlchemyJobMarks, key: str) -> dict | None:
 
 def quarantine_escalations(now: datetime, sessions: sessionmaker[Session]) -> int:
     """quarantineEscalations_: one disposal notification per stay in «Карантин» ≥ 90 days."""
-    today = now.date()
+    today = shop_day(now)
     sent = 0
     with sessions() as session:
         marks = SqlAlchemyJobMarks(session)
-        if marks.get(_ESCALATION_GATE) == today.isoformat():
+        if done_for(marks.get(_ESCALATION_GATE), today):
             return 0
         marks.put(_ESCALATION_GATE, today.isoformat(), now)
         notified = _load_json(marks, _DISPOSAL_MARKS) or {}

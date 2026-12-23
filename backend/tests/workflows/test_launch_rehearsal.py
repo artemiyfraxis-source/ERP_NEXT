@@ -49,7 +49,7 @@ from app.modules.warehouse.import_stock import format_report, reconcile, run_imp
 from app.modules.warehouse.infrastructure import StockLotRow, WriteOffEntryRow
 from app.modules.warehouse.stock_export import read_stock_export
 from app.shared import warehouse_location
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.persistence import Base
 from app.workflows.issue_calc import fifo_key
 from tests.factories import Actor
@@ -69,7 +69,7 @@ ASSEMBLY_NAME = "Жгут репетиции запуска"
 KITS = 5
 CALC_URL = "https://docs.google.com/spreadsheets/d/1rehearsal-calc-999K5/edit#gid=0"
 PURPOSE = f"{PROJECT} · {ASSEMBLY} · {ASSEMBLY_NAME}"
-MONDAY = datetime(2026, 10, 5, 8, 30, tzinfo=MOSCOW)
+MONDAY = datetime(2026, 10, 5, 8, 30, tzinfo=SHOP_TZ)
 PASSWORD = "Rehearsal-2026!"
 FITTER_PIN = "482913"
 
@@ -184,7 +184,7 @@ def shop(tmp_path, monkeypatch):
     clock = Clock(MONDAY)
     app.state.cookie_secure = False
     app.state.identity_clock = clock
-    app.dependency_overrides[moscow_now] = clock
+    app.dependency_overrides[shop_now] = clock
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with sessions() as session:
         for person in PEOPLE:
@@ -226,7 +226,7 @@ def shop(tmp_path, monkeypatch):
             state.seats[person.key] = Seat(person, client)
         yield state
     finally:
-        app.dependency_overrides.pop(moscow_now, None)
+        app.dependency_overrides.pop(shop_now, None)
         app.state._state.clear()
         app.state._state.update(saved_state)
         warehouse_location.set_rack_layout_loader(saved_loader)

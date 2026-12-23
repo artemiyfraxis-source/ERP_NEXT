@@ -380,7 +380,7 @@ export function operatorText(text: string): string {
   return PULT_SIGNS.test(text) ? PULT_OPEN : text;
 }
 
-/** «14:05» по часам смотрящего; пусто — пустая строка. */
+/** «14:05» по часам цеха; пусто — пустая строка. */
 export function clock(value: string | null | undefined): string {
   return formatServerClock(value);
 }

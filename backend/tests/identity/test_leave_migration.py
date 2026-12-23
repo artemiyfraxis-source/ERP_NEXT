@@ -15,11 +15,11 @@ from sqlalchemy.orm import Session
 
 from app.modules.identity.infrastructure import IdentityLeaveRequestRow, IdentityLeaveSignatureRow
 from app.modules.production.infrastructure import ProductionAbsenceRow
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 BEFORE = "0088_api_tokens_assembly_drafts"
 AFTER = "0095_identity_leave_requests"
-NOW = datetime(2026, 10, 14, 10, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 14, 10, 0, tzinfo=SHOP_TZ)
 USER = uuid4()
 
 

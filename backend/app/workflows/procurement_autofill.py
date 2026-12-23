@@ -45,7 +45,7 @@ from app.modules.techcards.kitset_names import (
     fetch_page,
     page_title,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows.supplier_directory import ReferencesSupplierDirectory
 
 # Lines worked off per tick. A site answers in a second or two, a dead one in the client's 15 s timeout; the tick
@@ -186,7 +186,7 @@ def procurement_autofill_tick(
     directory: SupplierDirectory | None = None,
     *,
     cap: int = AUTOFILL_TICK_CAP,
-    clock: Callable[[], datetime] = moscow_now,
+    clock: Callable[[], datetime] = shop_now,
 ) -> int:
     """Work off up to `cap` queued lines; returns how many got at least one field. Never raises."""
     directory = directory or ReferencesSupplierDirectory(lambda: SqlAlchemyReferencesUnitOfWork(sessions))

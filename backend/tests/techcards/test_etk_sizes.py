@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus, operation_key
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import OutboxMessageRow, create_schema
 from tests.factories import Actor
@@ -35,7 +35,7 @@ def etk_api():
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     card = ProjectTechcard(
         id=uuid4(), version=1, project="708К.", item_index="КБ1", product_name="Жгут", source_calculation="",
         deadline=None, status=TechcardStatus.ISSUED, revision=1, document={"operations": [CUT, CRIMP]},
@@ -43,7 +43,7 @@ def etk_api():
     with sessions.begin() as session:
         SqlAlchemyTechcardRepository(session).save(card)
     yield TestClient(app), sessions, card
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     app.dependency_overrides.pop(authenticated_principal, None)
     del app.state.techcards_uow_factory
     engine.dispose()

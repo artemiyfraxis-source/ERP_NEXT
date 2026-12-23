@@ -28,7 +28,7 @@ from app.modules.production.vswr import (AFTER_REWORK_GAP, VswrMeasurement, Vswr
                                          verdict_name)
 from app.modules.techcards.etk_builder import VSWR_METHOD, vswr_in_sample
 from app.modules.techcards.td_sto import section_designation, sto_defects, sto_reference, sto_section_defects
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_overview_principal
 
 from .otk_sample import ETK_UNREAD_TEXT, OtkState, otk_state, read_task_etk
@@ -190,7 +190,7 @@ def _instrument(item, purpose: str) -> dict[str, str]:
 def qc_plan(
     task_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],

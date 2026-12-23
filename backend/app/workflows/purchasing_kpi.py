@@ -15,7 +15,7 @@ cut the request-side facts. Sources, Roller_Buyer `kpi-data.ts` on ERP tables:
   the audit event `receiving.returned_to_supplier`. «Брак, ₽» — `receiving_lines.defect_quantity` (since 24.10.2026):
   one delivery counted once — of a `-ВN` revision chain only its latest row with brak; batches `-ПN` each on their own.
   A brak row without the quantity (inspected before) is «без количества».
-* Решения / среднее КП / с неключевым / обход гейта — `purchasing_decisions` decided in the period (`decided_at`, Moscow day)
+* Решения / среднее КП / с неключевым / обход гейта — `purchasing_decisions` decided in the period (`decided_at`, shop day)
   of the buyer's requests: `priced_quotes` snapshot, non-key among the offers current on the decision day, override code.
 * Спрошен / ответил / цена к лучшей — `purchasing_rfq_suppliers.sent_at` in the period and the quotes of that request;
   the offers received in the period against the cheapest current offer of the same request line (Roller `RatingOffer`).
@@ -47,7 +47,7 @@ from app.modules.purchasing.infrastructure import (
 from app.modules.purchasing.suppliers import is_stock_source, supplier_key
 from app.modules.receiving.domain import MECHANICAL_DAMAGE, ReceivingStatus
 from app.modules.receiving.infrastructure import ReceivingLineRow
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 from app.shared.persistence import AuditEventRow
 
 _CHUNK = 500
@@ -61,8 +61,8 @@ def _chunks(values: Iterable) -> list[list]:
     return [items[i:i + _CHUNK] for i in range(0, len(items), _CHUNK)]
 
 
-def _moscow_day(value: datetime) -> date:
-    return as_utc(value).astimezone(MOSCOW).date()
+def _shop_day(value: datetime) -> date:
+    return as_utc(value).astimezone(SHOP_TZ).date()
 
 
 def _space(text: str | None) -> str:
@@ -182,7 +182,7 @@ class _PaidHistory:
                     self.by_name[name].append(entry)
             supplier = supplier_key(row.supplier or "")
             if supplier and not is_stock_source(row.supplier):
-                day = moment.astimezone(MOSCOW).date()
+                day = moment.astimezone(SHOP_TZ).date()
                 if supplier not in self.first_paid or day < self.first_paid[supplier]:
                     self.first_paid[supplier] = day
 
@@ -280,7 +280,7 @@ def _decision_facts(session: Session, start: date, end: date, buyers: _Buyers) -
         .join(RfqLineRow, RfqLineRow.id == DecisionRow.rfq_line_id).join(RfqRow, RfqRow.id == RfqLineRow.rfq_id)
         .where(DecisionRow.decided_at >= low, DecisionRow.decided_at < high)
     ):
-        day = _moscow_day(row.decided_at)
+        day = _shop_day(row.decided_at)
         if start <= day <= end and buyers.allows(row.buyer_id):
             decisions.append((row, day))
     quotes = _quote_rows(session, {row.rfq_line_id for row, _ in decisions})
@@ -306,7 +306,7 @@ def _ask_counts(session: Session, start: date, end: date, buyers: _Buyers) -> di
         .join(RfqRow, RfqRow.id == RfqSupplierRow.rfq_id)
         .where(RfqSupplierRow.sent_at >= low, RfqSupplierRow.sent_at < high)
     ):
-        if start <= _moscow_day(row.sent_at) <= end and buyers.allows(row.buyer_id):
+        if start <= _shop_day(row.sent_at) <= end and buyers.allows(row.buyer_id):
             asked.append((row.rfq_id, row.supplier_id))
     answered: set[tuple[UUID, UUID]] = set()
     for chunk in _chunks({rfq_id for rfq_id, _ in asked}):

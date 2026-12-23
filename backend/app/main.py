@@ -16,7 +16,7 @@ from .database import configure_database, equipment_setup_enabled
 from .modules.operations.application import background_health
 from .modules.production.resource_claims import ResourcesBusy
 from .modules.techcards.kitset_names import tls_exception_hosts
-from .shared.clock import moscow_now
+from .shared.clock import SHOP_TZ, shop_moment, shop_now
 from .shared.http_auth import Principal
 from .modules.identity import api as identity_api
 from .modules.identity.middleware import IdentitySessionMiddleware
@@ -308,7 +308,7 @@ def signed_in_principal(request: Request) -> Principal | None:
 def health(
     request: Request,
     principal: Annotated[Principal | None, Depends(signed_in_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     db: int = 0,
     detail: int = 0,
 ):
@@ -322,6 +322,18 @@ def health(
     except Exception:  # noqa: BLE001 - наружу уходит только короткий текст, без стека и адреса БД
         return JSONResponse(status_code=503, content={"ok": False, "error": "База данных недоступна или не размечена миграциями"})
     return {"ok": True, "revision": revision}
+
+
+@app.get("/api/clock")
+def clock(now: Annotated[datetime, Depends(shop_now)]):
+    """The shop clock for the browser (open, like /api/health): the zone every screen shows and prints in, the server's
+    «now» in that zone (the browser corrects its own clock by it) and the shop's «today».
+    `{"zone": "Europe/Berlin", "now": "2026-12-22T14:05:31.123+01:00", "today": "2026-12-22"}`."""
+    moment = shop_moment(now)
+    return JSONResponse(
+        {"zone": SHOP_TZ.key, "now": moment.isoformat(timespec="milliseconds"), "today": moment.date().isoformat()},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _health_detail(request: Request, principal: Principal | None, now: datetime):

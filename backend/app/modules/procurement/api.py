@@ -14,7 +14,7 @@ from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, procurement_edit_principal, procurement_view_principal
 from app.shared.stored_files import decode_upload, file_response
 
@@ -741,7 +741,7 @@ def my_lines(
         Callable[[], UnitOfWork], Depends(procurement_uow_factory)
     ],
     purposes_of: Annotated[Callable[[Sequence[ProcurementLine]], dict[UUID, str]], Depends(procurement_purposes)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     after: UUID | None = None,
 ) -> dict:
@@ -805,7 +805,7 @@ def price_history_one(
 def today_lines(
     principal: Annotated[Principal, Depends(procurement_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     purposes_of: Annotated[Callable[[Sequence[ProcurementLine]], dict[UUID, str]], Depends(procurement_purposes)],
 ) -> dict:
     """Roller_Buyer's «Сегодня» over the buyer's own lines and requests, computed on
@@ -843,7 +843,7 @@ def buyer_kpi(
         raise HTTPException(status_code=422, detail="Конец периода раньше начала")
     uow = uow_factory()
     with uow:
-        # Only lines paid around the period (±1 day for the Moscow date of a UTC timestamp) leave the database.
+        # Only lines paid around the period (±1 day for the shop date of a UTC timestamp) leave the database.
         low = datetime.combine(date_from - timedelta(days=1), time.min)
         high = datetime.combine(date_to + timedelta(days=2), time.min)
         rows = uow.session.scalars(
@@ -851,7 +851,7 @@ def buyer_kpi(
         )
         lines = [_line_domain(row) for row in rows]
         buyers = sorted(set(uow.procurement.buyer_names()), key=str.casefold)
-        today = moscow_now().date()
+        today = shop_now().date()
         paid = [line for group in period_lines(lines, date_from, date_to, buyer or None).values() for line in group]
         # Receiving, the КП decisions and the quotes live in other modules: one read-only workflow gathers them.
         facts = purchasing_kpi_facts(uow.session, paid, date_from, date_to, buyer or None, today)
@@ -928,7 +928,7 @@ def paid_batch(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -973,7 +973,7 @@ def my_in_work_lines(
 def save_facts_batch(
     payload: FactsBatchInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     suppliers: Annotated[SupplierDirectory | None, Depends(procurement_supplier_directory)],
 ) -> dict:
@@ -1006,7 +1006,7 @@ def save_facts_batch(
 def take_lines(
     payload: TakeInWorkInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[
         Callable[[], UnitOfWork], Depends(procurement_uow_factory)
     ],
@@ -1041,7 +1041,7 @@ def update_facts(
     line_id: UUID,
     payload: ProcurementFactsInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[
         Callable[[], UnitOfWork], Depends(procurement_uow_factory)
     ],
@@ -1169,7 +1169,7 @@ def kp_parse(
 def kp_save(
     payload: KpInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -1201,7 +1201,7 @@ def money(
     line_id: UUID,
     payload: MoneyPayload,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -1226,7 +1226,7 @@ def reconcile_rate(
     line_id: UUID,
     payload: VersionInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -1283,7 +1283,7 @@ def _require_versions(versions: Mapping[UUID, int], uow: UnitOfWork) -> None:
 @router.post("/supplier-requests")
 def supplier_requests(
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     payload: SupplierRequestsInput | None = None,
 ) -> dict:
@@ -1316,7 +1316,7 @@ def supplier_requests(
 def save_fact_prices(
     payload: FactPricesInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """«Цена факт» of order rows (gross unit price, RUB), row by row like `/facts`: stale rows are skipped."""
@@ -1346,7 +1346,7 @@ def invoice_order(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """One invoice for the order: all its «Жду счет» rows go «В оплату», or all its «В оплату» rows get it
@@ -1378,7 +1378,7 @@ def pay_order(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -1410,7 +1410,7 @@ def order_expected_arrival(
     order_number: str,
     payload: OrderExpectedArrivalInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     receiving: Annotated[ExpectedArrivalCopier | None, Depends(procurement_receiving)],
 ) -> dict:
@@ -1465,7 +1465,7 @@ def replacement(
     line_id: UUID,
     payload: ReplacementInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     return _transition(
@@ -1488,7 +1488,7 @@ def traceability(
     line_id: UUID,
     payload: TraceabilityInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     suppliers: Annotated[SupplierDirectory | None, Depends(procurement_supplier_directory)],
 ) -> dict:
@@ -1512,7 +1512,7 @@ def note(
     line_id: UUID,
     payload: NoteInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """КОММЕНТАРИЙ: the buyer's free note, from «В работе» on; not on «Новый»/«Отменено»."""
@@ -1535,7 +1535,7 @@ def datasheet(
     line_id: UUID,
     payload: DatasheetInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """DATASHEET: a link or a text, by the line's buyer from «В работе» on; not on «Новый»/«Отменено»."""
@@ -1566,7 +1566,7 @@ def upload_line_file(
     line_id: UUID,
     payload: LineDocumentInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """A РАЗРЕШЕНИЕ, ДОК. КАЧЕСТВА or ПП file to the line; a quality document also sets ДОК. КАЧЕСТВА «Да». Answers with
@@ -1592,7 +1592,7 @@ def expected_arrival(
     line_id: UUID,
     payload: ExpectedArrivalInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     receiving: Annotated[ExpectedArrivalCopier | None, Depends(procurement_receiving)],
 ) -> dict:
@@ -1617,7 +1617,7 @@ def actual_arrival(
     line_id: UUID,
     payload: ActualArrivalInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """ФАКТ. ДАТА by hand (optional), from «В пути» on; empty clears. Receiving still fills it on acceptance."""
@@ -1659,7 +1659,7 @@ def invoice(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     background.add_task(sync_after_command, uow_factory, _purchasing_factory(request), now, line_ids=[line_id])
@@ -1692,7 +1692,7 @@ def upload_invoice(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """`uploadInvoice`: the file goes to storage, the form gets its link and the recognised № and date, the whole
@@ -1850,7 +1850,7 @@ def recognize_order_document(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """The КП or the invoice dropped on the order: stored, its items read and matched to the order lines in «Жду счет»
@@ -1885,7 +1885,7 @@ def apply_document(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """Prices from the document in one transaction, all rows or none; an invoice also goes on every order row
@@ -1926,7 +1926,7 @@ def invoice_replace(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     background.add_task(sync_after_command, uow_factory, _purchasing_factory(request), now, line_ids=[line_id])
@@ -1953,7 +1953,7 @@ def paid(
     request: Request,
     background: BackgroundTasks,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
     rates: Annotated[ExchangeRates, Depends(procurement_exchange_rates)],
 ) -> dict:
@@ -1978,7 +1978,7 @@ def confirm_backorder(
     line_id: UUID,
     payload: BackorderConfirmInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     return _transition(
@@ -2000,7 +2000,7 @@ def cancel_backorder(
     line_id: UUID,
     payload: VersionInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     return _transition(
@@ -2021,7 +2021,7 @@ def _offline(action: OfflineAction):
         line_id: UUID,
         payload: VersionInput,
         principal: Annotated[Principal, Depends(procurement_edit_principal)],
-        now: Annotated[datetime, Depends(moscow_now)],
+        now: Annotated[datetime, Depends(shop_now)],
         uow_factory: Annotated[Callable[[], StockCoverUnitOfWork], Depends(procurement_stock_uow_factory)],
     ) -> dict:
         return _transition(
@@ -2053,7 +2053,7 @@ def split(
     line_id: UUID,
     payload: SplitInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(procurement_uow_factory)],
 ) -> dict:
     """«Раздробить по поставщикам»: N copies with new System IDs land in the «Новые» queue."""
@@ -2158,7 +2158,7 @@ def cover_line_from_stock(
     line_id: UUID,
     payload: StockCoverInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], StockCoverUnitOfWork], Depends(procurement_stock_uow_factory)],
 ) -> dict:
     """«Со склада»: reserve `quantity` of lot `lot_id` for the line; all of it covered → «Готово», no money.
@@ -2191,7 +2191,7 @@ def bind_line_stock_cover(
     cover_id: UUID,
     payload: StockCoverBindInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], StockCoverUnitOfWork], Depends(procurement_stock_uow_factory)],
 ) -> dict:
     """«Привязать ГРН»: a cover «без ГРН» reserves its whole quantity on lot `lot_id`, or nothing (422)."""
@@ -2221,7 +2221,7 @@ def release_line_stock_cover(
     line_id: UUID,
     payload: StockCoverReleaseInput,
     principal: Annotated[Principal, Depends(procurement_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], StockCoverUnitOfWork], Depends(procurement_stock_uow_factory)],
 ) -> dict:
     """«Снять "Со склада"»: every active cover of the line (or only `cover_id`) goes back to its lot."""

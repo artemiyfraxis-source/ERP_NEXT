@@ -46,7 +46,7 @@ from app.modules.references.equipment_catalogs import CATALOG_TYPES
 from app.modules.references.infrastructure import EQUIPMENT_ROWS
 from app.modules.warehouse.marking_profiles import MarkingBindingRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal
@@ -57,7 +57,7 @@ from .machines_api import machines_view_principal
 router = APIRouter(prefix="/api/production/setup-model", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Reader = Annotated[Principal, Depends(machines_view_principal)]
 Editor = Annotated[Principal, Depends(machines_edit_principal)]
 NOT_SET = "не задано"
@@ -680,7 +680,7 @@ def main(argv=None) -> int:
     engine = build_engine(url)
     try:
         with Session(engine, expire_on_commit=False) as session:
-            result = seed(session, rows, now=moscow_now(), apply=args.apply, source=args.seed.name)
+            result = seed(session, rows, now=shop_now(), apply=args.apply, source=args.seed.name)
     finally:
         engine.dispose()
     print(json.dumps(result, ensure_ascii=False, indent=2))

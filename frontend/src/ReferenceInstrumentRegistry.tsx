@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, referencesApi, type InstrumentCategory, type InstrumentKind, type MatingStatus, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
 import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, type DataColumn, type DataPreset } from "./DataTable";
-import { countLabel, formatDay, formatNumber } from "./format";
+import { countLabel, formatNumber, formatRecordedDay } from "./format";
 import { RowActionMenu } from "./RowActionMenu";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, previousNumbers } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
+import { recordedDay } from "./serverTime";
 
 /* «База данных · Средства измерений» — единственный реестр СИ (ОТК-1, 27.11.2026): вкладка «ОТК → Средства измерения»
    влита сюда. Добавление прибора и общей принадлежности, этикетки, цвет «Поверка до». Один плоский список: вида
@@ -17,15 +18,15 @@ const tableKey = "reference-instruments-v3";
 
 const isShared = (item: ProductionInstrument) => item.kind === "Принадлежность" && item.parent_id === null;
 
-/* Срок и статус считает сервер по московской дате («до» включительно): ни часы браузера, ни хранимый текст
+/* Срок и статус считает сервер по дате цеха («до» включительно): ни часы браузера, ни хранимый текст
    статуса в этом не участвуют. */
 const dueWords = { expired: "Просрочена", soon: "До 30 дней" } as const;
 
 function DueDate({ item }: { item: ProductionInstrument }) {
   if (instrumentCategory(item) === "ВО" || !item.verification_due) return <>—</>;
   const warning = item.validity === "expired" || item.validity === "soon" ? dueWords[item.validity] : "";
-  return <span title={[formatDay(item.verification_due), warning].filter(Boolean).join(" · ")} className={`instrument-due ${item.validity === "expired" ? "is-overdue" : warning ? "is-soon" : ""}`}>
-    {formatDay(item.verification_due)}
+  return <span title={[formatRecordedDay(item.verification_due), warning].filter(Boolean).join(" · ")} className={`instrument-due ${item.validity === "expired" ? "is-overdue" : warning ? "is-soon" : ""}`}>
+    {formatRecordedDay(item.verification_due)}
   </span>;
 }
 
@@ -51,8 +52,8 @@ const columns: DataColumn<InstrumentRow>[] = ([
   { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
-  { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 108 },
-  { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по московской дате, «до» включительно",
+  { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => recordedDay(item.verification_due) || null, render: (item) => <DueDate item={item} />, width: 108 },
+  { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по дате цеха, «до» включительно",
     value: (item) => shownStatus(item), filter: true, width: 144,
     render: (item) => <StatusChip status={shownStatus(item)} tone={statusTones[shownStatus(item)]} title={item.status}>{shownStatus(item) === "Поверка не подтверждена" ? "Не подтверждена" : shownStatus(item)}</StatusChip> },
   { key: "mating_status", title: "Ресурс", hint: "Ресурс сочленений по худшей стороне: «Ресурс исчерпан» — заменить",

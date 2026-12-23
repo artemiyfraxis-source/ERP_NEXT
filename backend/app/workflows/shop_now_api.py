@@ -27,11 +27,11 @@ from app.modules.production import machines as rules
 from app.modules.production.api import closed_kbs, production_read_uow_factory, techcards_uow_factory
 from app.modules.production.application import UnitOfWork
 from app.modules.production.cutting_infrastructure import CuttingWorkRow
-from app.modules.production.downtime import moscow
 from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRepository
 from app.modules.production.machine_load import normalized_site
 from app.modules.references.equipment import field
-from app.shared.clock import moscow_now, moscow_today
+from app.shared import clock
+from app.shared.clock import shop_moment
 from app.shared.http_auth import Principal, production_overview_principal, section_allowed
 from app.workflows import machines_api
 from app.workflows.production_today_api import _fulfillment, shop_today
@@ -106,7 +106,7 @@ def _machines(session, chosen: str, now: datetime, downtimes) -> tuple[list[dict
             "inventory": entry["inventory"], "name": entry["name"], "equipment_id": entry["equipment_id"], "state": word,
             "reported": reported, "alarm": entry["state"]["tone"] == "danger", "job": entry["job"],
             "done": counter["value"], "of": counter["of"], "today": counter["today"],
-            "downtime": {"reason": downtime.reason_name, "since": moscow(downtime.started_at).isoformat()}
+            "downtime": {"reason": downtime.reason_name, "since": shop_moment(downtime.started_at).isoformat()}
             if downtime is not None else None,
             "last_seen": entry["last_seen"],
         })
@@ -167,8 +167,8 @@ def _live(body: dict, principal: Principal, uow_factory: Callable[[], UnitOfWork
 @router.get("/people")
 def shop_now_people(
     principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    today: Annotated[date, Depends(moscow_today)],
+    now: Annotated[datetime, Depends(clock.shop_now)],
+    today: Annotated[date, Depends(clock.shop_today)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     site: Annotated[str, Query(max_length=40)] = "",
 ) -> dict:
@@ -183,8 +183,8 @@ def shop_now_people(
 def shop_now(
     request: Request,
     principal: Annotated[Principal, Depends(production_overview_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    today: Annotated[date, Depends(moscow_today)],
+    now: Annotated[datetime, Depends(clock.shop_now)],
+    today: Annotated[date, Depends(clock.shop_today)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     fulfillment_factory: Annotated[Callable[[], Any] | None, Depends(_fulfillment)],
