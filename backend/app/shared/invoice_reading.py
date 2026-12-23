@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from .invoice_header import InvoiceHeader, parse_invoice_text
 from .invoice_lines import InvoiceLine, parse_invoice_lines
 from .pdf_layout import pdf_layout
-from .pdf_text import PdfLimitExceeded, pdf_text
+from .pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 # Bumped when the reading learns something (RB kaiten.ts PARSER_VERSION was 3 when it was ported).
 PARSER_VERSION = "rb3"
@@ -86,4 +86,5 @@ def read_invoice(content: bytes, plain: str | None = None) -> InvoiceReading:
         return InvoiceReading(issues=reading_issues(InvoiceHeader(), ()))
     header = parse_invoice_text(text)
     lines = tuple(parse_invoice_lines(pages))
-    return InvoiceReading(header, lines, text[:MAX_TEXT], False, reading_issues(header, lines))
+    undecoded = tuple(filter(None, (undecoded_remark(content),)))
+    return InvoiceReading(header, lines, text[:MAX_TEXT], False, reading_issues(header, lines) + undecoded)
