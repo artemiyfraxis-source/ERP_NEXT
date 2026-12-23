@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+// «Оборудование» App грузит лениво: первый такой переход иначе переводит весь модуль внутри 5-секундного findBy* и под
+// нагрузкой не укладывается. Импорт заранее — это время уходит в загрузку файла тестов.
+import "./MachinesPage";
 import { AUTH_REQUIRED_EVENT, type Principal } from "./api";
 import { forgetPersonalViews, loadPersonalViews, SAVE_DELAY, savePersonalView } from "./personalViews";
 import { forgetScanDevice, loadScanDevice } from "./ScanAgent";
