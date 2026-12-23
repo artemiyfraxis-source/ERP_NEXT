@@ -179,7 +179,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp
@@ -295,7 +295,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp

@@ -25,8 +25,8 @@ for file in Dockerfile deploy/docker-compose.yml deploy/docker-compose.lan.yml d
   check "$file names outside images" [ -s "$work/images" ]
   check "$file: each by digest" [ -z "$(grep -v -E '^[a-z]+:[0-9a-z.-]+@sha256:[0-9a-f]{64}$' "$work/images")" ]
 done
-one_postgres() { [ "$(cat "$repo"/deploy/docker-compose*.yml | grep -oE 'postgres:[^ ]+' | sort -u | wc -l)" -eq 1 ]; }
-check "production, copies and the rehearsal run one and the same PostgreSQL" one_postgres
+one_postgres() { [ "$(cat "$repo"/deploy/docker-compose*.yml "$repo/.github/workflows/check.yml" | grep -oE 'postgres:[^ ]+' | sort -u | wc -l)" -eq 1 ]; }
+check "production, copies, the rehearsal and CI run one and the same PostgreSQL" one_postgres
 
 # --- Python packages ---
 sed -n -E 's/^([A-Za-z0-9_.-]+==[^ ]+).*/\1/p' "$repo/deploy/requirements.hashed.txt" > "$work/hashed"

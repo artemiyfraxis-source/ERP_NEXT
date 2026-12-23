@@ -6,20 +6,14 @@
 # alembic_version), STUB_HEALTH_RC. The production database revision lives in $STUB_STATE/db_rev.
 # The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
 # = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
-# recover.test.sh: STUB_KILL_AT (a pattern of the call after which update.sh, whose pid is in $STUB_STATE/pid, is killed);
-# $STUB_STATE/site = «down» until `up -d` (STUB_UP_FAILS — for good), image_<tag> = what a tag points at.
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
-die_here() {  # compose arguments — kill -9 of update.sh, after the call has done its work
-  # shellcheck disable=SC2053 # a pattern on purpose
-  if [ -n "${STUB_KILL_AT:-}" ] && [[ "$*" == $STUB_KILL_AT ]]; then kill -9 "$(cat "$STUB_STATE/pid")"; sleep 1; fi
-}
 case "${1:-}" in
   info) exit 0 ;;
-  build) echo new > "$STUB_STATE/image_candidate"; exit "${STUB_BUILD_RC:-0}" ;;
-  image) case "${3:-}" in --format) cat "$STUB_STATE/image_${5#*:}" 2>/dev/null; exit $? ;; *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
+  build) exit "${STUB_BUILD_RC:-0}" ;;
+  image) case "${3:-}" in *@sha256:*) [ -z "${STUB_IMAGE_MISSING:-}" ]; exit $? ;; *) exit 0 ;; esac ;;
   pull) exit "${STUB_PULL_RC:-0}" ;;
-  tag) cp "$STUB_STATE/image_${2#*:}" "$STUB_STATE/image_${3#*:}" 2>/dev/null; exit 0 ;;
+  tag) exit 0 ;;
   run) case "$*" in *" --entrypoint getconf "*) [ -z "${STUB_LIBC-2.41}" ] || echo "glibc ${STUB_LIBC-2.41}"; exit 0 ;; esac
     cat > /dev/null; printf '%s\n' "${STUB_PLAN:-}"; exit 0 ;;   # the plan helper: docker run -i <image> python -
   compose) shift ;;
@@ -60,11 +54,7 @@ if [ "$project" = erp-lan ]; then
   esac
   exit 0
 fi
-trap 'die_here "$*"' EXIT
 case "$*" in
-  "up -d")
-    if [ -e "$STUB_STATE/site" ] && [ -z "${STUB_UP_FAILS:-}" ]; then echo up > "$STUB_STATE/site"; fi ;;
-  "exec -T caddy cat "*) cat "$ERP_HOME/app.prev/deploy/Caddyfile"; exit 0 ;;   # what it was started with
   "exec -T backup bash -s -- --pre-update "*)
     BACKUP_ROOT=$ERP_HOME/backups bash -s -- --pre-update "${!#}"; exit $? ;;
   "exec -T db psql"*datcollversion*) printf '%s\n' "${STUB_COLLATIONS-erp 2.41 2.41}"; exit 0 ;;
@@ -74,6 +64,6 @@ case "$*" in
     rc=${STUB_PROD_MIGRATE_RC:-0}
     if [ "$rc" = 0 ] || [ -n "${STUB_PROD_MIGRATE_COMMITS:-}" ]; then echo "$STUB_HEAD" > "$STUB_STATE/db_rev"; fi
     exit "$rc" ;;
-  "exec -T api python - "*) cat > /dev/null; [ "$(cat "$STUB_STATE/site" 2>/dev/null)" != down ] || exit 1; exit "${STUB_HEALTH_RC:-0}" ;;
+  "exec -T api python - "*) cat > /dev/null; exit "${STUB_HEALTH_RC:-0}" ;;
   *) exit 0 ;;
 esac

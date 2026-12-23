@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# deploy/update.sh and deploy/recover.sh with the real Docker, PostgreSQL and image, on a throwaway installation:
-#   1. an update with a migration is killed (kill -9 of the whole run) right after it marks the switch; recover.sh brings the
-#      previous version back, the site answers and the banner's file says what happened;
-#   2. the same update ends with a red data check: api and worker stay stopped, recover.sh waits, `--accept` starts the new
-#      version;
-#   3. one more version, red again: `--restore` brings back the previous code and the database from the dump.
+# deploy/update.sh with the real Docker, PostgreSQL and image, on a throwaway installation: a version with a migration goes
+# through the whole protocol — dump, sort order, rehearsal on a copy, switch, migration, data check, start — and the site
+# answers on it.
 # Needs root, Docker, ports 80 and 8443 and the image built by image-start.sh; the compose project is `erp`, as in
 # production — run by .github/workflows/image.yml, never on the shop's server.
 #   sudo bash test/deploy/update-real.sh
@@ -17,7 +14,7 @@ erp() { "$home/app/deploy/erp.sh" "$@"; }
 finish() {
   local code=$?
   if [ "$code" != 0 ]; then
-    echo "!! шаг не прошёл"; cat "$home/status/update-switch" "$home/status/update-status.json" 2>/dev/null
+    echo "!! шаг не прошёл"; cat "$home/status/update-result.json" 2>/dev/null
     tail -60 "$home/update.log" 2>/dev/null; erp ps -a; erp logs --no-color --tail 40 api db
   fi
   erp down -v --remove-orphans --timeout 5 >/dev/null 2>&1
@@ -29,26 +26,14 @@ step() { echo; echo "== $*"; }
 sql() { erp exec -T db psql -U erp -d erp -v ON_ERROR_STOP=1 -tAc "$1" < /dev/null; }
 site() { [ "$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' http://127.0.0.1/api/health)" = "$1" ]; }
 code_is() { [ "$(cat "$home/app/REVISION")" = "$1" ]; }
-mark() { cut -d' ' -f1 "$home/status/update-switch" 2>/dev/null || true; }
 unpack() {  # folder revision — this commit
   rm -rf "$1"; mkdir -p "$1"
   git -c safe.directory='*' -C "$repo" archive HEAD | tar -x -C "$1"
   echo "$2" > "$1/REVISION"
 }
-migration() {  # folder id down_revision — harmless on the rehearsal's copy; in production it loses rows while TEST_RED_CHECK is set
-  cat > "$1/backend/migrations/versions/$2.py" <<PY
-import os
-from alembic import op
-revision = "$2"
-down_revision = "$3"
-branch_labels = None
-depends_on = None
-def upgrade():
-    if os.environ.get("TEST_RED_CHECK"):
-        op.execute("DELETE FROM zz_update_test")
-def downgrade():
-    pass
-PY
+migration() {  # folder id down_revision — changes nothing
+  printf 'revision = "%s"\ndown_revision = "%s"\nbranch_labels = None\ndepends_on = None\n\n\ndef upgrade():\n    pass\n\n\ndef downgrade():\n    pass\n' \
+    "$2" "$3" > "$1/backend/migrations/versions/$2.py"
 }
 expect() { echo "   $1"; shift; "$@" || { echo "!! не так: $*" >&2; exit 1; }; }   # what condition...
 
@@ -63,51 +48,13 @@ base=$(sql 'SELECT version_num FROM alembic_version')
 sql 'CREATE TABLE zz_update_test (id integer PRIMARY KEY)'; sql 'INSERT INTO zz_update_test SELECT generate_series(1, 5)'
 expect "сайт отвечает" site 200
 
-step "1. обновление до bbbbbbb убито сразу после отметки о переключении"
+step "обновление до bbbbbbb с миграцией"
 unpack "$home/app.new" bbbbbbb; migration "$home/app.new" 9998_update_test "$base"
-setsid bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1 & pid=$!
-until [ "$(mark)" = switching ]; do kill -0 "$pid" 2>/dev/null || { echo "update.sh закончился раньше" >&2; exit 1; }; sleep 0.05; done
-kill -9 -- "-$pid"; wait "$pid" 2>/dev/null || true
-echo "отметка: $(cat "$home/status/update-switch")"
-bash "$home/app/deploy/recover.sh"
-expect "сайт отвечает" site 200
-expect "работает прежний код" code_is aaaaaaa
-expect "база не менялась" [ "$(sql 'SELECT version_num FROM alembic_version')" = "$base" ]
-expect "отметки больше нет" [ -z "$(mark)" ]
-expect "плашка говорит, что случилось" grep -q 'Обновление до bbbbbbb прервано на середине: база не менялась, работает прежняя версия aaaaaaa' "$home/status/update-status.json"
-
-red_update() {  # revision
-  echo TEST_RED_CHECK=1 >> "$home/config/.env"
-  if bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1; then echo "красная сверка прошла" >&2; exit 1; fi
-  sed -i '/^TEST_RED_CHECK/d' "$home/config/.env"
-  grep '^ОБНОВЛЕНИЕ ОСТАНОВЛЕНО' "$home/update.log"
-  expect "обновление ждёт решения" [ "$(mark)" = hold ]
-  code=0; bash "$home/app/deploy/recover.sh" || code=$?
-  expect "recover.sh ничего не поднимает (код 2)" [ "$code" = 2 ]
-  expect "новый код на месте" code_is "$1"
-  expect "API остановлен" [ -z "$(erp ps --status running -q api)" ]
-  expect "плашка называет оба выхода" grep -q 'recover.sh --accept.*recover.sh --restore' "$home/status/update-status.json"
-}
-step "2. красная сверка bbbbbbb, владелец принимает данные"
-unpack "$home/app.new" bbbbbbb; migration "$home/app.new" 9998_update_test "$base"
-red_update bbbbbbb
-bash "$home/app/deploy/recover.sh" --accept
+bash "$home/app.new/deploy/update.sh" > "$home/update.log" 2>&1
+grep -E '^(== |OK)' "$home/update.log"
 expect "сайт отвечает" site 200
 expect "работает новая версия" code_is bbbbbbb
 expect "база на её ревизии" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9998_update_test ]
-expect "отметки нет" [ ! -e "$home/status/update-switch" ]
-expect "плашки нет" [ ! -e "$home/status/update-status.json" ]
-
-step "3. красная сверка ccccccc, владелец возвращает копию"
-sql 'INSERT INTO zz_update_test SELECT generate_series(1, 7)'
-unpack "$home/app.new" ccccccc; migration "$home/app.new" 9998_update_test "$base"; migration "$home/app.new" 9999_update_test 9998_update_test
-red_update ccccccc
-expect "строки потеряны" [ "$(sql 'SELECT count(*) FROM zz_update_test')" = 0 ]
-bash "$home/app/deploy/recover.sh" --restore
-expect "сайт отвечает" site 200
-expect "работает прежняя версия" code_is bbbbbbb
-expect "база на прежней ревизии" [ "$(sql 'SELECT version_num FROM alembic_version')" = 9998_update_test ]
-expect "строки вернулись" [ "$(sql 'SELECT count(*) FROM zz_update_test')" = 7 ]
-expect "отметки больше нет" [ -z "$(mark)" ]
-expect "плашка говорит об отмене" grep -q 'Обновление до ccccccc отменено владельцем' "$home/status/update-status.json"
+expect "строки на месте" [ "$(sql 'SELECT count(*) FROM zz_update_test')" = 5 ]
+expect "итог — установлена" grep -q '"ok": true, "step": "finished"' "$home/status/update-result.json"
 echo; echo "update-real.sh: всё прошло"

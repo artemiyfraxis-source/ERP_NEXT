@@ -1,5 +1,5 @@
 # Builds the server image as deploy/update.sh does and starts it with the production compose files on a throwaway database
-# (test/deploy/image-start.sh), then plays real updates on it: one killed half-way, two with a red data check
+# (test/deploy/image-start.sh), then takes it through a whole update with a migration
 # (test/deploy/update-real.sh). Without it the first build of a changed Dockerfile happens on the shop's server.
 # A workflow of its own, not a job of check.yml: it runs only for the paths below, and the merge gate (scripts/ops/pr-gate.sh)
 # reads check.yml, where every job must be green — a skipped one is not. For these paths look at this one too before a
@@ -41,5 +41,5 @@ jobs:
           persist-credentials: false
       - name: Сборка образа и запуск на пустой базе
         run: bash test/deploy/image-start.sh
-      - name: Обновление, убитое на середине, и красная сверка данных
+      - name: Обновление с миграцией по всему протоколу
         run: sudo bash test/deploy/update-real.sh
