@@ -12,6 +12,7 @@ from math import ceil
 from typing import Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import shop_ago
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from .resource_assignments import MachineBinding
@@ -848,12 +849,12 @@ PLAN_HORIZON = timedelta(days=30)
 
 
 def _live_tasks(uow: UnitOfWork, now: datetime) -> dict[UUID, ProductionTask]:
-    return {item.id: localize(item, now) for item in uow.production.planned(now - PLAN_HORIZON)}
+    return {item.id: localize(item, now) for item in uow.production.planned(shop_ago(now, PLAN_HORIZON))}
 
 
 def lock_reflow_projects(uow, task_ids: Sequence[UUID], now: datetime, *, projects: Sequence[str] = ()) -> None:
     """Lock the whole potential reflow scope before the caller locks a task or writes work."""
-    uow.production.lock_projects(task_ids, projects=projects, planned_since=now - PLAN_HORIZON)
+    uow.production.lock_projects(task_ids, projects=projects, planned_since=shop_ago(now, PLAN_HORIZON))
 
 
 def _moment(value: datetime) -> str:

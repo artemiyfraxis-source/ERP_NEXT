@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
-from .clock import SHOP_TZ, shop_wall
+from .clock import SHOP_TZ, shop_ahead, shop_wall
 from .events import AuditEvent, OutboxMessage
 from .identity import Actor
 
@@ -248,7 +248,7 @@ class SqlAlchemyOutboxRepository:
             row.next_attempt_at = None
             return
         delay_seconds = min(2 ** row.attempt_count, 300)
-        row.next_attempt_at = failed_at + timedelta(seconds=delay_seconds)
+        row.next_attempt_at = shop_ahead(failed_at, timedelta(seconds=delay_seconds))
 
 
 def _outbox_domain(row: OutboxMessageRow) -> OutboxMessage:
