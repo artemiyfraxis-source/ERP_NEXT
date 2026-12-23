@@ -1107,20 +1107,23 @@ _JOINT = r"\s*[-–+/&xх×]\s*"  # «28–24», «22+20», «2 x 22», «2/0»
 _GAUGES, _MM2 = rf"\d{{1,2}}(?:{_JOINT}\d{{1,2}}){{0,3}}", r"[мm]{2}\s*[2²](?!\w)"  # an AWG is a whole number: «2,26 AWG» is «2», then «26 AWG»
 _SECTIONS = rf"\d+(?:[.,]\d+)?(?:{_JOINT}\d+(?:[.,]\d+)?){{0,3}}"
 _FORCE_NUMBER = r"\d{1,5}(?:[.,]\d\d?)?(?![.,]?\d)"  # «1,000 lbf» may be a thousand: not read
+_BETWEEN = r"(?:до|to|или|и)\s+\d"  # «5 до 7», «22 и 24 AWG»
+_WORD_NEXT = rf"[^\S\n]*(?:[/·⋅*-][^\S\n]*)?(?!{_BETWEEN})[^\W\d_]"
 # The only numbers read in a pull force cell written in kgf or lbf: a wire's size (with its unit, or bare right before the colon of its entry), a
-# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire.
+# force with its unit — a number, a range, a tolerance —, a force already in newtons, the UL style of a wire. A word after kgf or lbf makes it another
+# quantity («5 кгс/см²», «5 lb·in»), or would be left at the bare number: «49 min».
 _FORCE_CELL = re.compile(
     rf"(?P<size>AWG\s*(?:{_GAUGES}(?=\s*:)|\d{{1,2}}(?![.,]?\d))"
     rf"|(?:{_GAUGES}\s*AWG(?!\w)|{_SECTIONS}\s*{_MM2})(?:\s*\((?:\s*\d+(?:[.,]\d+)?\s*{_MM2}|\s*\d{{1,2}}\s*AWG)\s*\))?|^\s*{_SECTIONS}\s*(?=:))"
     rf"|(?P<glued>AWG\s*\d+(?:[.,]\d+)*)"
-    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?\s*(?:(?P<unit>{_KGF_LBF})\.?|{_NEWTONS})"
+    rf"|(?<![\w.,])(?P<low>{_FORCE_NUMBER})(?:(?P<to>[-–—…]|\.{{2,3}}|\s*±\s*|\s+(?:до|to)\s+)(?P<high>{_FORCE_NUMBER}))?\s*(?:(?P<unit>{_KGF_LBF})\.?+(?!{_WORD_NEXT})|{_NEWTONS})"
     rf"|UL\s?\d{{4,5}}(?!\w)|(?P<unread>\d+(?:[.,]\d+)*|{_KGF_LBF})", re.IGNORECASE)
-# Right after a number of such a cell a word is its unit: newtons, kgf, lbf, the unit of a size. Any other one — «5 кг», «5 кН», «5 кгc» with a Latin c,
-# «5 lb·in», «5 кгс min» — is not known here, and «кг» or «кН» anywhere is said of the whole cell. The card prints a force cell with «Н» after it.
-_WORD_NEXT = r"[^\S\n]*(?:[/·⋅*-][^\S\n]*)?(?!(?:до|to)\s+\d)[^\W\d_]"
+# Right after a number of a force cell a word is its unit: newtons, kgf, lbf, the unit of a size. Any other one — «5 кг», «5 кН», «5 кгc» with a Latin c,
+# «5 Н · м», «5 кгс min» — is not known here, and «кг» or «кН» anywhere is said of the whole cell. The card prints a force cell with «Н» after it.
 _OTHER_UNIT = re.compile(
-    rf"(?:UL\s?\d{{4,5}}|AWG\s*{_GAUGES})(?!\w)|(?P<unit>(?<![\dмm])(?<!\d[.,])\d+(?:[.,]\d+)*[^\S\n]*"
-    rf"(?!{_KGF_LBF}\.?+(?!{_WORD_NEXT})|(?:AWG|[мm]{{2}}\s*[2²])(?!\w)|{_NEWTONS}(?![/·⋅*.-][^\W\d_])|[xх×]\s*(?:AWG\s*)?\d|(?:до|to)\s+\d)"
+    rf"(?:UL\s?\d{{4,5}}|{_GAUGES}[^\S\n]*AWG|AWG[^\S\n]*(?:{_GAUGES}(?=\s*:)|\d{{1,2}}(?![.,]?\d)))(?!\w)|(?P<unit>(?<![\dмm])(?<!\d[.,])\d+(?:[.,]\d+)*[^\S\n]*"
+    rf"(?!{_KGF_LBF}\.?+(?!{_WORD_NEXT})|AWG(?!\w)|{_MM2}|[мm]{{2}}\.?[^\S\n]*(?:кв|sq)(?!\w)|(?:кв|sq)\.?[^\S\n]*[мm]{{2}}(?!\w)"
+    rf"|{_NEWTONS}(?![^\S\n]*[/·⋅*][^\S\n]*[^\W\d_]|[.-][^\W\d_])|[xх×]\s*(?:AWG\s*)?\d|{_BETWEEN})"
     r"[^\W\d_]+(?:[^\S\n]?[·⋅*./-]?[^\S\n]?[^\W\d_]+){0,3}"
     r"|(?<![^\W\d_])(?:[кk][гg]|(?-i:(?:[кkКK]|да|ДА|da|DA)[НHN]))(?![^\W\d_]))", re.IGNORECASE)
 

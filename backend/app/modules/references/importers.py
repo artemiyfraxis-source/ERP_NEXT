@@ -826,7 +826,7 @@ def _ter_cell(name: str, value: Any) -> Any:
         except PullForceUnread as found:
             mixed = " (в слове буквы двух алфавитов)" if re.search(r"[а-яё][a-z]|[a-z][а-яё]", str(found), re.IGNORECASE) else ""
             raise RowRefused(f"{name}: в «{text}» непонятно, что значит «{found}»{mixed}. Усилие — в ньютонах, кгс (kgf) или фунтах (lbf): единица у каждого своя, "
-                             "диапазон — без пробелов (2–3 кгс), каждое сечение — с новой строки") from None
+                             "диапазон — без пробелов (2–3 кгс), каждое сечение — с новой строки, пояснение — в скобках или перед числом") from None
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
         awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
         if awg is None:
