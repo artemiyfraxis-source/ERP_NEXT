@@ -175,6 +175,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     </section>;
   }
   const action = benchMainAction(state, benchTarget, plan);
+  const checkWaits = action.kind === "check";   // её шаги — только в окне стенда
   const deviceText = [device?.instrument_number, device?.model, device?.bound_pc ?? device?.pc_name ? `ПК ${device?.bound_pc ?? device?.pc_name}` : ""]
     .filter(Boolean).join(" · ");
   const calibration = state.calibration;
@@ -238,14 +239,15 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
+    {session && ours && checkWaits && <p className="warning-inline" role="status">Проверка ВАЦ не закончена. Продолжите её в окне стенда: «Проверить ВАЦ».</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
       {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
         {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}
-      {session && ours && remeasureAsked && benchTarget && <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason}
+      {session && ours && remeasureAsked && benchTarget && !checkWaits && <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason}
         busy={Boolean(busy)} disabled={notReady || commandBusy || !plan} onSubmit={remeasure}
         onCancel={() => { setRemeasureAsked(false); setRemeasureReason(""); }} />}
-      {session && ours && action.kind !== "open" && !remeasureAsked && <button type="button" className="primary small"
-        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || action.kind === "check" || ((action.kind === "measure" || action.kind === "connection") && (!benchTarget || !plan)) || notReady}
+      {session && ours && action.kind !== "open" && !checkWaits && !remeasureAsked && <button type="button" className="primary small"
+        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || ((action.kind === "measure" || action.kind === "connection") && (!benchTarget || !plan)) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}

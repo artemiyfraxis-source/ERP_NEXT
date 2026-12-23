@@ -92,3 +92,14 @@ it.each([["chain_changed", "Состав переходов изменился �
   fireEvent.click(button);
   await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, expect.objectContaining({ chain_token: "new" })));
 });
+
+it("a check of the VNA that waits is finished at the bench: the panel says so and measures nothing over it", async () => {
+  const waits = bench([]);
+  waits.session!.checks = [{ id: "c1", version: 3, kind: "monthly", status: "pending", phases: [{ key: "open_p1", label: "OPEN", status: "pending", connection_no: 1, connections_total: 3, result_text: null }],
+    result_text: null, refusal: null, started_at: "2026-12-08T10:05:00+01:00", finished_at: null }];
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(waits);
+  open();
+  expect(await screen.findByText("Проверка ВАЦ не закончена. Продолжите её в окне стенда: «Проверить ВАЦ».")).toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть сеанс"]);
+});

@@ -209,6 +209,6 @@ it("a deviation next to its limit shows the digits that tell them apart", () => 
   expect(deviationText(0.1004, 0.1, 3)).toBe("0,10040 >\u00a00,10000");
   expect(deviationText(0.12, 0.1, 3)).toBe("0,120 >\u00a00,100");
   expect([deviationText(null, 0.1, 3), deviationText(undefined, undefined, 3)]).toEqual(["", ""]);
-  expect(adapterHint({ ...phase(null, 1), torque: "порт 1 — 0,56 Н·м, порт 2 — 0,9 Н·м" })).toMatch(/Ключ: порт 1 — 0,56\u00a0Н·м, порт 2 — 0,9\u00a0Н·м\.$/);
+  expect(adapterHint({ ...phase(null, 1), torque: "порт 1 — 0,56 Н·м, порт 2 — 0,9 Н·м" })).toMatch(/Ключ:\u00a0порт 1 — 0,56\u00a0Н·м, порт 2 — 0,9\u00a0Н·м\.$/);
   expect(adapterHint({ ...phase(null, 1), torque: undefined })).toMatch(/крутите только гайку\.$/);
 });

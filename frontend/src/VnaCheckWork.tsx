@@ -24,8 +24,8 @@ export const shareText = (value: number) => formatNumber(value, { digits: Math.a
 /** «КЗ розетка, 6650F27-DF, порт 1» переносится только после запятой: обозначение меры не рвётся по дефису. */
 const Whole = ({ text }: { text: string }) => <>{text.split(/(?<=[,;]) /).map((part, index) => <Fragment key={index}>{index > 0 && " "}<span className="nowrap">{part}</span></Fragment>)}</>;
 
-/** « Ключ: 0,9 Н·м.»; число и «Н·м» — на одной строке. */
-const wrench = (phase: VnaBenchCheckPhase) => phase.torque ? ` Ключ: ${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";
+/** « Ключ: 0,9 Н·м.» — одно целое, по строкам не рвётся. */
+const wrench = (phase: VnaBenchCheckPhase) => phase.torque ? ` Ключ:\u00a0${phase.torque.replace(/(\d) (?=Н)/g, "$1\u00a0")}.` : "";
 /** Куда ставить и что сделать руками перед этим подключением. */
 const whereTo = (phase: VnaBenchCheckPhase) => { const port = /_p([12])$/.exec(phase.key)?.[1]; return port ? `на порт ${port}` : "между портами 1 и 2"; };
 export function connectHint(phase: VnaBenchCheckPhase): string {

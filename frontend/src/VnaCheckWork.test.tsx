@@ -205,7 +205,7 @@ it("a connection made before the shares were stored keeps its own words", () => 
 
 it("the words of a connection and of a share next to the limit", () => {
   const phase = (key: string, no: number) => phases({}).find((one) => one.key === key && one.connection_no === no)!;
-  expect(connectHint(phase("open_p2", 1))).toBe("Освободите порт и наверните меру: корпус держите, крутите только гайку. Ключ: 0,9\u00a0Н·м.");
+  expect(connectHint(phase("open_p2", 1))).toBe("Освободите порт и наверните меру: корпус держите, крутите только гайку. Ключ:\u00a00,9\u00a0Н·м.");
   expect(connectHint(phase("thru", 1))).toMatch(/^Освободите оба порта и соедините их перемычкой: /);
   expect(connectHint({ ...phase("thru", 3), torque: undefined })).toBe("Отключите меру, поверните на 120° и подключите снова.");
   expect([0.4, 1, 1.004, 0.997, 1.31].map(shareText)).toEqual(["0,40", "1,00", "1,004", "0,997", "1,31"]);
