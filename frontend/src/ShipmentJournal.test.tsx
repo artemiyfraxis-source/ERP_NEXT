@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import { forgetPersonalViews } from "./personalViews";
 import { setRightsPrincipal } from "./rights";
-import { JournalWindow, journalRows } from "./ShipmentJournal";
+import { JournalView, journalRows } from "./ShipmentJournal";
 
 const shipment: Shipment = {
   id: "s1", number: "ОТГ-1", version: 1, created_at: "2026-11-01T12:00:00", shipped_at: "2026-11-10", deadline: "2026-11-08",
@@ -27,7 +27,7 @@ afterEach(() => { cleanup(); setRightsPrincipal(null); vi.unstubAllGlobals(); vi
 const positions = () => screen.getAllByRole("row").filter((row) => !row.classList.contains("group-row") && row.querySelector('td[data-label="КБ"]'));
 const shipmentRows = () => screen.getAllByRole("row").filter((row) => row.classList.contains("dt-group-cells"));
 const cell = (row: HTMLElement, title: string) => row.querySelector(`td[data-label="${title}"]`)!;
-const show = (shipments = [shipment]) => render(<JournalWindow shipments={shipments} close={() => undefined} />);
+const show = (shipments = [shipment]) => render(<JournalView shipments={shipments} />);
 /** Включить колонки, скрытые по умолчанию («Колонки»). */
 const reveal = (...titles: string[]) => {
   fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
@@ -138,13 +138,16 @@ it("opens shipment data from its number with no editing or history correction au
   expect(data.queryByRole("button", { name: /Сохранить|Исправить историю/ })).not.toBeInTheDocument();
 });
 
-it("retains empty selected shipment identity and status without inventing a position", () => {
+it("a linked shipment is shown alone with its status, no invented position, and a way back to the whole journal", () => {
+  const showAll = vi.fn();
   const empty = { ...shipment, status: "Отменена", lines: [] };
-  render(<JournalWindow shipments={[empty]} selectedShipment={empty} close={() => undefined} />);
+  render(<JournalView shipments={[empty]} selectedShipment={empty} onShowAll={showAll} />);
   expect(screen.getByText("PL-1")).toBeInTheDocument();
   expect(screen.getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
   expect(screen.getByText(/В отгрузке нет позиций/)).toBeInTheDocument();
   expect(screen.queryByText("КБ1")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Показать все отправки" }));
+  expect(showAll).toHaveBeenCalled();
 });
 
 it("disables incomplete active DN and respects print permissions", () => {
@@ -255,13 +258,9 @@ it("keeps the way into shipment data when both «Наименование» and 
   expect(screen.getByRole("dialog", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" })).toBeInTheDocument();
 });
 
-it("closes from «×» in the header; no button named «Закрыть»", () => {
-  const close = vi.fn();
-  render(<JournalWindow shipments={[shipment]} close={close} />);
-  const journal = within(screen.getByRole("dialog", { name: "Журнал отгрузок" }));
-  expect(journal.queryByRole("button", { name: "Закрыть" })).not.toBeInTheDocument();
-  const x = journal.getByRole("button", { name: "Закрыть окно" });
-  expect(x).toHaveTextContent("×");
-  fireEvent.click(x);
-  expect(close).toHaveBeenCalled();
+it("is a view of the page, not a window: a region with its table, no «×»", () => {
+  show();
+  expect(screen.getByRole("region", { name: "Журнал отгрузок" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Закрыть/ })).not.toBeInTheDocument();
 });

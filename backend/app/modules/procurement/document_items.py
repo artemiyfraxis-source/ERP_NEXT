@@ -25,19 +25,21 @@ from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from xml.etree import ElementTree
 
+from app.shared.archive_limits import MB, ArchiveTooLarge, open_archive, read_entry
 from app.shared.invoice_header import parse_invoice_text as read_invoice_header
 from app.shared.invoice_lines import InvoiceLine, InvoiceTable, parse_invoice_table
 from app.shared.pdf_layout import PdfLayout, pdf_layout
-from app.shared.pdf_text import PdfLimitExceeded, pdf_text
+from app.shared.pdf_text import PdfLimitExceeded, pdf_text, undecoded_remark
 
 from .invoice_file import normalize_invoice_text, parse_invoice_text
-from .kp import KpFileError, _csv_grid, _xlsx_grid
+from .kp import MAX_UNPACKED_BYTES, Grid, KpFileError, KpFileTooLarge, _csv_grid, _xlsx_grid
 from .money import parse_number_loose
 
 RUB = "RUB"
 DEFAULT_VAT = Decimal("22")
 KNOWN_RATES = (Decimal("22"), Decimal("20"), Decimal("10"), Decimal("18"), Decimal("12"), Decimal("7"), Decimal("5"))
 HEADER_SCAN_ROWS = 40
+_MAX_XML_BYTES = 32 * MB
 _MAX_SEGMENTATIONS = 64
 _MAX_ROW_TOKENS = 14
 
@@ -86,6 +88,8 @@ class SupplierDocument:
     # «pdf_table» — the items came from the PDF table by word positions (Roller_Buyer's reader); «text» — from ERP's
     # reading of the text layer; «grid» — .xlsx / .csv / .docx.
     reader: str = ""
+    too_large: bool = False  # over a limit (`hint` names it): the upload refuses the file, nothing of it is kept
+    remark: str = ""  # codes of the PDF without a character (`undecoded_remark`): shown next to the hint
 
 
 @dataclass
@@ -148,23 +152,35 @@ def read_supplier_document(file_name: str, content: bytes, kind: str = "invoice"
             text = layout.text  # pypdf opens what the small reader does not (an empty user password)
         if not text.strip():
             return SupplierDocument(hint=UNREADABLE)
-        return parse_document_pdf(text, layout, kind)
+        return replace(parse_document_pdf(text, layout, kind), remark=undecoded_remark(content))
     if content[:2] == b"PK":
         try:
-            archive = zipfile.ZipFile(io.BytesIO(content))
+            archive = open_archive(content, MAX_UNPACKED_BYTES)
             names = set(archive.namelist())
+        except ArchiveTooLarge as error:
+            return SupplierDocument(hint=str(error), too_large=True)
         except zipfile.BadZipFile:
             return SupplierDocument(hint=UNKNOWN_FORMAT)
         if "word/document.xml" in names:
-            grid = _docx_grid(archive)
+            try:
+                grid = _docx_grid(archive)
+            except (ArchiveTooLarge, KpFileTooLarge) as error:
+                return SupplierDocument(hint=str(error), too_large=True)
         else:
             try:
                 grid = _xlsx_grid(content)
+            except KpFileTooLarge as error:
+                return SupplierDocument(hint=str(error), too_large=True)
             except KpFileError:
                 return SupplierDocument(hint="Файл не читается как таблица .xlsx.")
         return parse_document_grid(grid, kind)
     if suffix in {"csv", "txt"}:
-        return parse_document_grid(_csv_grid(content), kind)
+        try:
+            return parse_document_grid(_csv_grid(content), kind)
+        except KpFileTooLarge as error:
+            return SupplierDocument(hint=str(error), too_large=True)
+        except KpFileError:
+            return SupplierDocument(hint=UNKNOWN_FORMAT)
     return SupplierDocument(hint=UNKNOWN_FORMAT)
 
 
@@ -174,11 +190,8 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 def _docx_grid(archive: zipfile.ZipFile) -> list[list[str]]:
     """Rows of every table, then the paragraphs outside them (number, date and totals live there)."""
     try:
-        info = archive.getinfo("word/document.xml")
-        if info.file_size > 32 * 1024 * 1024:
-            return []
-        root = ElementTree.fromstring(archive.read(info))
-    except (KeyError, ElementTree.ParseError):
+        root = ElementTree.fromstring(read_entry(archive, archive.getinfo("word/document.xml"), _MAX_XML_BYTES))
+    except (KeyError, ElementTree.ParseError, zipfile.BadZipFile):
         return []
     body = root.find(f"{_W}body")
     if body is None:
@@ -188,16 +201,16 @@ def _docx_grid(archive: zipfile.ZipFile) -> list[list[str]]:
         paragraphs = ["".join(t.text or "" for t in p.iter(f"{_W}t")) for p in node.iter(f"{_W}p")]
         return " ".join(part for part in paragraphs if part.strip())
 
-    grid: list[list[str]] = []
+    grid = Grid()
     for node in body:
         if node.tag == f"{_W}tbl":
             for row in node.iter(f"{_W}tr"):
-                grid.append([text(cell) for cell in row.findall(f"{_W}tc")])
+                grid.add([text(cell) for cell in row.findall(f"{_W}tc")])
         elif node.tag == f"{_W}p":
             line = text(node)
             if line.strip():
-                grid.append([line])
-    return grid
+                grid.add([line])
+    return grid.rows
 
 
 # --- numbers ------------------------------------------------------------------------------------------------------

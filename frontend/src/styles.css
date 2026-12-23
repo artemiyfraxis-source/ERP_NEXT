@@ -32,6 +32,11 @@
   --seg-fg: #4b5a58;
   --switch-off: #cfd6d5;
   --chip-box: #a9b3b1;
+  /* Металл разъёмов на схеме стенда ВАЦ: латунь — SMA, сталь — 3,5 мм и N. */
+  --metal-brass: #dcb65c;
+  --metal-brass-line: #7d5a16;
+  --metal-steel: #dfe4e7;
+  --metal-steel-line: #5b666e;
   --table-head: #f3f6f6;
   --table-head-fg: #3d4a5c;
   --table-zebra: #f3f6f7;
@@ -606,6 +611,25 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .scan-device b { color: var(--foreground); font-weight: 600; }
 .scan-agent-list { display: grid; gap: 6px; }
 .scan-agent-list button { text-align: left; }
+/* Команда установки агента (AgentInstall.tsx): имя ПК и кнопка — одна строка, на телефоне — друг под другом. */
+.panel.scan-agent > h2:first-child { padding: 0; }
+.agent-install { display: grid; gap: 10px; min-width: 0; margin: 10px 0 0; font-size: 14px; }
+.agent-install p { margin: 0; }
+.agent-install p.muted { font-size: 13px; }
+.agent-install table { width: 100%; }
+.agent-install td:first-child { white-space: nowrap; }
+@media (max-width: 640px) { /* телефон: строка ПК — карточка, действие справа; версия — на экранах шире */
+  .agent-pcs { --table-zebra: transparent; }
+  .agent-pcs thead, .agent-install .agent-pcs tbody tr td.num { display: none; }
+  .agent-install .agent-pcs tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .agent-install .agent-pcs tbody tr:last-child { border-bottom: 0; }
+  .agent-install .agent-pcs tbody tr td { height: auto; padding: 1px 0; border: 0; background: none; text-align: left; white-space: normal; }
+  .agent-install .agent-pcs tbody tr td:last-child { grid-column: 2; grid-row: 1 / span 4; align-self: center; max-width: 150px; padding-left: 12px; }
+}
+.agent-install-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.agent-install-fields label { flex: 1 1 240px; }
+.agent-install label.agent-install-bench { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.agent-install-bench input { width: auto; margin: 0; }
 .scan-agent-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
 /* «Переместить» (SUPPLYMAP wh05Move): a modal over the stock list, opened from a lot card or the toolbar. */
 .dialog-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(0, 26, 24, .35); }
@@ -5719,7 +5743,7 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-chain { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 24px; }
 .vna-bench-chain label, .vna-bench-fmax { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
 .vna-bench-fixture { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.vna-bench-fixture select, .vna-bench-pair select { min-width: 280px; max-width: 340px; }
+.vna-bench-fixture select { min-width: 280px; max-width: 340px; }
 .vna-bench-halves { display: grid; gap: 2px; font-size: 13px; }
 .vna-bench-halves p { margin: 0; }
 .vna-bench-fmax input { width: 120px; font-variant-numeric: tabular-nums; }
@@ -5802,9 +5826,6 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .passport-actions .link-button { padding: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .passport-actions .link-button:hover { text-decoration: underline; }
 @media (pointer: coarse) { .passport-actions .link-button { display: inline-flex; align-items: center; min-height: 40px; } }
-.vna-bench-fixture-chain { display: grid; gap: 4px; align-content: start; }
-.vna-bench-side-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.vna-bench-fixture-chain .link-button { padding: 0; justify-self: start; font-size: 13px; }
 /* «Печать чертежей…» карточки проекта (09.12.2026): шапка и строка кнопок закреплены, между ними — настройки и список КБ. */
 .page-window > .pp-window { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: var(--pw-max-h); }
 .pp-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--border); }

@@ -339,6 +339,7 @@ def test_every_notification_leads_where_its_reader_may_go(operations_api):
             ("ship-link", "ship", "PL591К.3-1", encode_place(place("intake", tab="journal", q="PL591К.3-1", shipment="s-1"))),
             ("ship-old", "ship", "591К.3 · КБ3 · PL591К.3-1", None),
             ("ship-project", "ship", "591К.3", None),
+            ("ship-bare", "ship", "", None),
             ("portal", "ship", "PL1", None),
             ("ready", "ready", "REQ.26.0000001", None),
             ("leave", "leave", "Отпуск 01.10–05.10", None),
@@ -363,7 +364,10 @@ def test_every_notification_leads_where_its_reader_may_go(operations_api):
                                   "label": "Открыть PL591К.3-1 в «Приёмке с производства»"}
     assert links["ship-old"] == {"section": "intake", "params": {"tab": "journal", "q": "PL591К.3-1"},
                                  "label": "Открыть PL591К.3-1 в «Приёмке с производства»"}
-    assert links["ship-project"]["label"] == "Открыть 591К.3 в «Приёмке с производства»"
+    # Without a PL the work is on the board: the screen otherwise opens the view the reader left it on.
+    assert links["ship-project"] == {"section": "intake", "params": {"view": "board", "q": "591К.3"},
+                                     "label": "Открыть 591К.3 в «Приёмке с производства»"}
+    assert (links["ship-bare"]["section"], links["ship-bare"]["params"]) == ("intake", {"view": "board"})
     assert links["ready"] == {"section": "kitting", "params": {"q": "REQ.26.0000001"},
                               "label": "Открыть REQ.26.0000001 в «Комплектации и выдаче»"}
     assert links["leave"] == {"section": "card", "params": {"tab": "leave"}, "label": "Открыть в «Моей карточке»"}

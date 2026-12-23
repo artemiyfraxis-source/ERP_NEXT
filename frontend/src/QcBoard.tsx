@@ -29,6 +29,8 @@ export function vswrProgressText(progress: QcVswrProgress): string {
 
 /** Проект без кода (задание без проекта) показываем словами, не пустой ячейкой. */
 export const projectLabel = (code: string) => code || "Без проекта";
+/** Что значит «без ОТК» — подсказка колонки и счётчиков. */
+export const WITHOUT_QC = "Отгружено без решения ОТК";
 /** «КБ4» — последний отрезок номера задания «831К..КБ4». */
 export const kbName = (item: string) => item.split(".").pop() || item;
 
@@ -139,6 +141,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
   const decisions = useMemo(() => decisionRows(board.groups), [board]);
   const accepted = useMemo(() => acceptedRows(projects), [board]);
   const working = projects.filter((project) => project.active);
+  const acceptedWithoutQc = accepted.some(({ kb }) => kb.counts.without_qc);
 
   // Брак коробок (решения и штуки по состояниям) — вкладка «Доработка»; перечитывается вместе с доской.
   const [rejections, setRejections] = useState<QcRejectionRow[] | null>(null);
@@ -176,6 +179,8 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
   const needle = query.trim().toLocaleLowerCase("ru");
   const shown = [...working, ...extra].filter((project) => !needle || [project.project, project.customer, serials.get(project.key) ?? "",
     ...project.kbs.map((kb) => `${kb.kb} ${kb.item} ${kb.name}`)].join(" ").toLocaleLowerCase("ru").includes(needle));
+  // «Без ОТК» — колонка только когда такие изделия есть: у остальных таблица прежняя.
+  const shownWithoutQc = shown.some((project) => project.counts.without_qc);
 
   function openMatch(match: QcScanItem) {
     setScan(""); setScanError(""); setMatches([]);
@@ -240,7 +245,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
 
     {tab === "projects" && <div className="qcb-table"><table aria-label="Проекты в ОТК">
       <thead><tr><th>Проект</th><th>Заказчик</th><th>Срок отгрузки</th><th className="num">КБ</th><th className="num">Изделий</th><th className="num">Ждут ОТК</th>
-        <th className="num">На доработке</th><th className="num">Брак</th><th className="num" title="Брак цеха, ждущий решения: в штуки КБ не входит">Брак цеха</th><th className="num">Годны</th><th>Последняя сдача</th><th /></tr></thead>
+        <th className="num">На доработке</th><th className="num">Брак</th><th className="num" title="Брак цеха, ждущий решения: в штуки КБ не входит">Брак цеха</th><th className="num">Годны</th>{shownWithoutQc && <th className="num" title={WITHOUT_QC}>Без ОТК</th>}<th>Последняя сдача</th><th /></tr></thead>
       <tbody>{shown.length ? shown.map((project) => {
         const open = () => onOpenProject(project);
         return <tr key={`${project.active ? "" : "x:"}${project.project}`} className={project.counts.rejected || project.shop ? "hot" : undefined} aria-label={projectLabel(project.project)} {...rowProps(open)}>
@@ -254,6 +259,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
           <td className="num tabular"><Count value={project.counts.rejected} tone="tone-danger" /></td>
           <td className="num tabular" title={project.shop ? `брак цеха ждёт решения: ${project.shop} шт` : undefined}><Count value={project.shop ?? 0} tone="tone-danger" /></td>
           <td className="num tabular"><Count value={project.counts.accepted} tone="tone-ok" /></td>
+          {shownWithoutQc && <td className="num tabular"><Count value={project.counts.without_qc ?? 0} tone="muted" /></td>}
           <td className="tabular">{formatMoment(project.last_handed_at) || "—"}</td>
           <td className="act"><button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button></td>
         </tr>;
@@ -278,7 +284,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
       onChanged={onChanged ?? (() => setRejectionsRead((value) => value + 1))} />}
 
     {tab === "accepted" && <div className="qcb-table qcb-accepted"><table aria-label="Принято за 7 дней">
-      <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th className="num">Годны</th><th className="num">Списано</th><th>Принято</th><th /></tr></thead>
+      <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th className="num">Годны</th>{acceptedWithoutQc && <th className="num" title={WITHOUT_QC}>Без ОТК</th>}<th className="num">Списано</th><th>Принято</th><th /></tr></thead>
       <tbody>{accepted.length ? accepted.map(({ project, kb }) => {
         const open = () => onOpenProject(project);
         return <tr key={kb.task_id} aria-label={`${projectLabel(project.project)} ${kb.kb}`} {...rowProps(open)}>
@@ -286,6 +292,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
           <td className="name" title={kb.name}>{kb.name}</td>
           <td className="num tabular">{kb.quantity}</td>
           <td className="num tabular"><Count value={kb.counts.accepted} tone="tone-ok" /></td>
+          {acceptedWithoutQc && <td className="num tabular"><Count value={kb.counts.without_qc ?? 0} tone="muted" /></td>}
           <td className="num tabular"><Count value={kb.counts.scrapped} tone="tone-danger" /></td>
           <td className="tabular">{formatMoment(kb.last_accepted_at)}</td>
           <td className="act"><button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button></td>
