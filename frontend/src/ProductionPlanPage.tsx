@@ -14,19 +14,21 @@ import {
   type ShopWorkload,
 } from "./api";
 import { canAct, canSee, openPlace, useUrlChoice } from "./navigation";
-import { EXCEPTIONS, forecastOf, isOpenRow, outsideRows, type ExceptionKind } from "./planExceptions";
+import { EXCEPTIONS, forecastOf, isOpenRow, outsideProjects, type ExceptionKind } from "./planExceptions";
 import { PlanExceptionsStrip } from "./PlanStrip";
 import { statusKeys, type SheetWrite } from "./PlanLoadSheet";
 import { MachineLoadGrid } from "./MachineLoad";
 import { PeopleLoadGrid } from "./PeopleLoad";
 import { PlanBaseline } from "./PlanBaseline";
 import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
+import { plural } from "./format";
 import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView, useWorkload } from "./ShopWorkload";
 import { PlanLoadSheet, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
 import { addDays, shopToday } from "./serverTime";
+import { matchesWords } from "./DataTable";
 import { CALENDAR_STALE } from "./shopCalendar";
 import "./productionPlan.css";
 
@@ -81,10 +83,14 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   // Вкладка и отбор — в адресе: F5, «Назад» и ссылка возвращают тот же вид.
   const tabs = seesShop ? TABS : TABS.filter(([key]) => key !== "reports");
   const [tab, setTab] = useUrlChoice<PlanTab>("tab", tabs.map(([key]) => key), "plan");
-  const [picked, setPicked] = useUrlChoice<ExceptionKind | "">("show", PICKS, "");
+  const [show, setPicked] = useUrlChoice<ExceptionKind | "">("show", PICKS, "");
+  // Без «Ресурсного планирования» прогноза нет — отбор «Не успевают» из чужой ссылки не действует.
+  const picked: ExceptionKind | null = !show || (show === "late" && !seesShop) ? null : show;
   const [search, setSearch] = useState("");
   /** Проект, чьи часы открыть во вкладке «Загрузка» («Часы проекта» в строке листа). */
   const [hoursOf, setHoursOf] = useState("");
+  /** «Загрузка» открыта со строки под листом: таблица проектов — с отбором «Нет в реестре». */
+  const [onlyOutside, setOnlyOutside] = useState(false);
   // Расчёт загрузки один на экран: числа полосы над листом и вкладка «Загрузка» не расходятся (P5).
   const workload = useWorkload(seesShop);
 
@@ -94,13 +100,23 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     if (next === null) return;
     event.preventDefault();
     const [key] = tabs[(next + tabs.length) % tabs.length];
-    setTab(key);
+    openTab(key);
     event.currentTarget.querySelector<HTMLElement>(`#plan-tab-${key}`)?.focus();
+  }
+
+  function openTab(next: PlanTab) {
+    setOnlyOutside(false);
+    setTab(next);
   }
 
   function showHours(project: string) {
     setHoursOf(project);
+    openTab("load");
+  }
+
+  function showOutside() {
     setTab("load");
+    setOnlyOutside(true);
   }
 
   async function reload() {
@@ -180,12 +196,15 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     const shift = (days: number) => addDays(today, days);
     return { today: data.today ?? shift(0), from: data.calendar_from ?? shift(-7), to: data.calendar_to ?? shift(60) };
   }, [data.today, data.calendar_from, data.calendar_to]);
-  // Один набор проектов (P5): лист, счётчик шапки, полоса и таблица «Загрузки» — открытые проекты листа и проекты с
-  // выданной ЭТК вне реестра (последней группой листа).
-  const outside = useMemo(() => loaded ? outsideRows(workload.data, data.rows) : [], [loaded, workload.data, data.rows]);
-  const sheetRows = useMemo(() => outside.length ? [...data.rows, ...outside] : data.rows, [data.rows, outside]);
+  // Лист, шапка и полоса — проекты реестра; часы проектов вне реестра учтены только в загрузке, о них строка под листом.
   const planOpen = useMemo(() => data.rows.filter((row) => isOpenRow(row, data.stages[data.stages.length - 1])), [data.rows, data.stages]);
-  const openRows = useMemo(() => [...planOpen, ...outside], [planOpen, outside]);
+  const outside = useMemo(() => outsideProjects(workload.data), [workload.data]);
+  // Числа полосы — по тем же строкам, что покажет нажатие: поиск листа действует и на них.
+  const searched = useMemo(() => planOpen.filter((row) => matchesWords([row.project, row.customer], search)), [planOpen, search]);
+  // «Не успевают» без прогноза — не «проектов нет»: ждём или называем отказ (P2).
+  const waiting = picked === "late" && !workload.data
+    ? workload.error ? <LoadFailure text={`Прогноз не загружен: ${workload.error}`} onRetry={workload.retry} /> : <span role="status">Считаю прогноз…</span>
+    : undefined;
   const forecast = useMemo(() => forecastOf(workload.data), [workload.data]);
 
   // Сетка станков перечитывает занятость, когда пришли новые задания (назначили, сдвинули).
@@ -202,6 +221,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       const answer = await productionPlanApi.addEvent(payload);
       unshown.current.push({ write: payload, event: answer?.event, keys: writtenKeys(payload), label: payload.kind === "deadline" ? "Дедлайн записан" : "Отметка записана" });
       await reload();
+      // Новый срок меняет прогноз: иначе проект ушёл бы из «Просрочено», но остался в «Не успевают» со старой датой.
+      if (payload.kind === "deadline" && seesShop) workload.retry();
     } catch (reason) {
       if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
@@ -217,6 +238,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     unshown.current.push({ write, keys: statusKeys(project), label: "Изменение записано" });
     try {
       await reload();
+      // Этап, отмена и возврат меняют, чьи часы в расчёте.
+      if (seesShop) workload.retry();
     } finally {
       done();
     }
@@ -234,13 +257,16 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     {planFailure && <LoadFailure text={written ? `${written}, но план не перечитан` : loaded ? `${planFailure}. Показаны прежние данные.` : planFailure} onRetry={loadAll} />}
     {loaded && calendarFailure}
     {!loaded ? !planFailure && <LoadSkeleton rows={6} />
-      : <PlanLoadSheet userId={principal.user.id} rows={sheetRows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
+      : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
         suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
         arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread} onStatusWriting={beginWrite}
-        picked={picked || null} forecast={forecast} horizon={workload.data?.horizon_to} onShowHours={seesShop ? showHours : undefined} search={search} onSearch={setSearch}
+        picked={picked} waiting={waiting} forecast={forecast} horizon={workload.data?.horizon_to} onShowHours={seesShop ? showHours : undefined} search={search} onSearch={setSearch}
         onStatusChanged={(project, write) => void statusChanged(project, write)} onMark={addMark}
         onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
         onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}
+    {loaded && outside.count > 0 && <button type="button" className="link-button plp-outside" onClick={showOutside}
+      title="Проекты с выданной ЭТК, которых нет в реестре «Проекты»: в листе их нет, часы — в загрузке цеха">
+      В листе {planOpen.length} {plural(planOpen.length, ["проект", "проекта", "проектов"])}. Ещё {outside.count} {plural(outside.count, ["проект", "проекта", "проектов"])} вне реестра {plural(outside.count, ["учтён", "учтены", "учтены"])} в загрузке{outside.late > 0 && `, из них не успевают: ${outside.late}`} →</button>}
   </section>;
 
   const people = (site: string, shop: ShopWorkload | null) => <>
@@ -264,22 +290,23 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     <header className="page-head plp-head">
       <h1>Производственный план</h1>
       {/* Как в «Проектах»: счётчик только когда есть что считать — пустой план не показывает «0». */}
-      {openRows.length > 0 && <span className="page-count" title={`Проектов в плане, без отгруженных и закрытых${outside.length ? `; из них вне реестра «Проекты»: ${outside.length}` : ""}`}>{openRows.length}</span>}
+      {planOpen.length > 0 && <span className="page-count" title={`Проектов в плане, без отгруженных и закрытых${outside.count ? `. Ещё ${outside.count} вне реестра учтены в загрузке` : ""}`}>{planOpen.length}</span>}
       <div className="seg-tabs plp-tabs" role="tablist" aria-label="Разделы плана" onKeyDown={tabKeys}>
         {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`plan-tab-${key}`} aria-controls="plan-panel" aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
-          className={tab === key ? "on" : undefined} onClick={() => setTab(key)}>{label}</button>)}
+          className={tab === key ? "on" : undefined} onClick={() => openTab(key)}>{label}</button>)}
       </div>
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="plp-body" role="tabpanel" id="plan-panel" aria-labelledby={`plan-tab-${tab}`}>
       {tab === "plan" && <>
         {/* Сначала исключения (P3): что требует решения и чем занята неделя. Плана нет — нет и чисел: только отказ и «Повторить». */}
-        {loaded && <PlanExceptionsStrip rows={openRows} total={openRows.length} today={sheetSpan.today} forecast={forecast} workload={seesShop ? workload.data : undefined} workloadError={seesShop ? workload.error : ""} onRetry={workload.retry}
-          picked={picked || null} onPick={(kind) => setPicked(kind ?? "")} onOpenLoad={() => setTab("load")} />}
+        {loaded && <PlanExceptionsStrip rows={searched} total={searched.length} today={sheetSpan.today} forecast={forecast} workload={seesShop ? workload.data : undefined} workloadError={seesShop ? workload.error : ""} quiet={Boolean(waiting)} onRetry={workload.retry}
+          picked={picked} onPick={(kind) => setPicked(kind ?? "")} onOpenLoad={() => openTab("load")} />}
         {plan}
       </>}
+      {tab === "load" && planFailure && <LoadFailure onRetry={loadAll} text={loaded ? `${planFailure}. Проекты без часов — по прежнему плану.` : `План не загружен: ${planFailure} Проекты без часов показаны не все.`} />}
       {tab === "load" && (seesShop
-        ? <ShopWorkloadView openProject={openProjectCard} source={workload} planRows={loaded ? planOpen : undefined} focus={hoursOf} onFocusClose={() => setHoursOf("")}>{people}</ShopWorkloadView>
+        ? <ShopWorkloadView openProject={openProjectCard} source={workload} planRows={loaded ? planOpen : undefined} focus={hoursOf} onlyOutside={onlyOutside} onFocusClose={() => setHoursOf("")}>{people}</ShopWorkloadView>
         : <div className="wl">{people("", null)}</div>)}
       {tab === "fact" && <PlanBaseline canEdit={canEdit} />}
       {tab === "reports" && <>

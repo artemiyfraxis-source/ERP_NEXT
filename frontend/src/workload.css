@@ -69,6 +69,8 @@
 .pl-day-part th { padding: 8px 10px 4px; background: none; font-size: 13px; font-weight: 600; text-align: left; }
 .pl-day td, .pl-day th { white-space: nowrap; }
 .pl-day td.pl-day-op { min-width: 220px; white-space: normal; }
+/* Телефон: операция видна целиком рядом с проектом и КБ, без прокрутки вбок. */
+@media (max-width: 720px) { .wl-window table.pl-day :is(th, td) { padding-inline: 5px; } .pl-day td.pl-day-op { min-width: 116px; } }
 
 /* Строка «Не распределено» под людьми: неделя целиком — часы без исполнителей против свободного времени людей. */
 .pl-table td.pl-loose-week { height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-soft); font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }

@@ -3806,6 +3806,11 @@ textarea.cell-edit-input { min-height: 62px; resize: vertical; }
 span.zg-project { display: block; }
 button.zg-project:hover { text-decoration: underline; }
 .zg-project { position: relative; }
+/* Заказчик второй строкой под номером: колонка «Заказчик» уступила место «Что решить». */
+.zg-table td.zg-two { white-space: normal; }
+.zg-two .zg-project { height: auto; min-height: 27px; padding-block: 2px; line-height: 1.1; }
+.zg-two .zg-note-mark { top: 9px; }
+.zg-under { display: block; color: var(--muted-foreground); font-size: var(--zg-font-sm); font-weight: 400; line-height: 1.1; overflow-wrap: anywhere; }
 .zg-note-mark { position: absolute; top: 50%; right: 5px; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--zg-note); }
 
 /* Статус: тот же чип и меню, что в «Проектах» (ProjectStatus); ширина колонки — по самому длинному этапу. */
@@ -3833,6 +3838,7 @@ button.zg-project:hover { text-decoration: underline; }
 .zg-mark.on { border-color: var(--zg-ok); color: var(--zg-ok); }
 .zg-mark.manual::after { content: ""; position: absolute; top: -1px; right: -1px; border-top: 5px solid var(--primary); border-left: 5px solid transparent; }
 .zg-legend i.zg-key-mark { display: inline-flex; margin-right: -2px; }
+.zg-legend i.zg-key-mark.zg-key-launch { width: auto; margin-right: 0; padding: 0 4px; }
 
 /* «Что решить»: значок блокера, причина и кнопка действия в одной ячейке. */
 .zg-why { display: flex; align-items: center; gap: 8px; }
@@ -3936,6 +3942,8 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 .zg-pop-row input { flex: 1; }
 .zg-pop-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .zg-pop-cancel { margin-left: auto; }
+.zg-pop-field { display: grid; gap: 4px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.zg-empty-wait { position: sticky; left: 0; width: max-content; max-width: min(900px, calc(100vw - 60px)); padding: 8px 12px; line-height: 1.4; white-space: normal; }
 /* Записано, но план не перечитан: ячейка показывает записанное в пунктирной рамке. */
 .zg-table td.zg-unread { outline: 2px dashed var(--zg-soon); outline-offset: -3px; }
 .zg-table td.zg-unread:focus-visible { outline: 2px solid var(--primary); }

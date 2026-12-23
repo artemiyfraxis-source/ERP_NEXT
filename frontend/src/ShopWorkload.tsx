@@ -3,6 +3,7 @@ import { failureText, productionApi, type ProductionPlanRow, type ShopWorkload, 
 import { DataTable, type DataColumn } from "./DataTable";
 import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
 import { PageWindow } from "./PageWindow";
+import { sheetCustomers } from "./PlanLoadSheet";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import { formatDay, formatDayMonth, formatNumber, plural } from "./format";
@@ -35,6 +36,7 @@ function weekText(start: string, end: string): string {
 }
 
 function statusTitle(row: WorkloadProject, horizon: string): string {
+  if (row.status === SHIPPED) return "Проект отгружен, а часы по ЭТК остались: сделанное не отмечено полностью";
   if (row.unknown_operations && row.status === "не успевает") return `Срок прошёл. Не задана норма времени: ${row.unknown_operations} оп. — часы по известным нормам.`;
   if (row.unknown_operations) return `Не задана норма времени: ${row.unknown_operations} оп. Часы посчитаны по известным нормам.`;
   if (row.status === "без срока") return row.ready ? "Срока нет — в прогнозе после проектов со сроком" : `Срока нет, не помещается до ${formatDay(horizon)}`;
@@ -71,17 +73,24 @@ export function useWorkload(enabled = true): WorkloadSource {
 
 const NO_ETK = "без ЭТК";
 const NO_WORK = "работы нет";
+const SHIPPED = "отгружен";
+const OUTSIDE_PRESET = "Нет в реестре";
 
-/** Проекты листа, у которых часов нет, — строками той же таблицы (P5: один набор проектов): без выданной ЭТК или с уже
- *  сделанной работой. `rows` — открытые проекты листа; без них — только номера из ответа. */
-export function withoutHours(data: ShopWorkload, rows: ProductionPlanRow[] = []): WorkloadProject[] {
-  const counted = new Set(data.projects.map((item) => item.project));
+/** Все проекты «Загрузки» одним набором (P5): проекты с часами и открытые проекты листа без них (`rows`) — без выданной ЭТК или
+ *  с уже сделанной работой. Проект реестра, которого в открытых строках листа нет, отгружен: его остаток часов показан, но
+ *  «не успевает» он не считается — как и в полосе над листом. План не пришёл (`rows` нет) — номера без ЭТК из ответа. */
+export function workloadProjects(data: ShopWorkload, rows?: ProductionPlanRow[]): WorkloadProject[] {
+  const known = new Map((rows ?? []).map((row) => [row.project, row]));
+  const counted = data.projects.map((item) => rows && !item.outside_registry && !known.has(item.project) ? { ...item, status: SHIPPED } : item);
+  const names = new Set(data.projects.map((item) => item.project));
   const noEtk = new Set(data.no_etk ?? []);
-  const known = new Map(rows.map((row) => [row.project, row]));
-  return [...new Set([...noEtk, ...known.keys()])].filter((project) => !counted.has(project)).map((project, index) => ({
+  // По сроку, как и проекты с часами: порядок строк понятен без объяснений; без срока — последними.
+  const dated = (project: string) => known.get(project)?.deadline ?? "9999";
+  const bare = [...(rows ? known.keys() : noEtk)].filter((project) => !names.has(project)).sort((a, b) => dated(a).localeCompare(dated(b)) || a.localeCompare(b, "ru", { numeric: true })).map((project, index) => ({
     project, customer: known.get(project)?.customer ?? "", deadline: known.get(project)?.deadline ?? null, hours: 0, by_site: {}, by_kind: {},
     ready: null, status: noEtk.has(project) ? NO_ETK : NO_WORK, slack_days: null, order: data.projects.length + index, kbs: [],
   }));
+  return [...counted, ...bare];
 }
 const hoursless = (row: WorkloadProject) => row.status === NO_ETK || row.status === NO_WORK;
 
@@ -104,20 +113,26 @@ interface WorkloadViewProps {
   /** Проект, чьи часы открыть сразу («Часы проекта» в листе). */
   focus?: string;
   onFocusClose?: () => void;
+  /** Открыть таблицу проектов с отбором «Нет в реестре» (строка под листом плана). */
+  onlyOutside?: boolean;
   /** Люди и станки между неделями и проектами: тот же участок, та же мощность. */
   children?: (site: string, data: ShopWorkload | null) => ReactNode;
 }
 
-function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClose, children }: WorkloadViewProps & { source: WorkloadSource }) {
+function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClose, onlyOutside = false, children }: WorkloadViewProps & { source: WorkloadSource }) {
   const { data, error, retry } = source;
   const [picked, setPicked] = useState(() => urlParam("site"));
   const [opened, setOpened] = useState(focus);
   const site = data && ![...data.sites, data.unassigned].includes(picked) ? ALL : picked;
   const setSite = (next: string) => { setPicked(next); setUrlParam("site", next, ALL); };
 
-  const all = useMemo(() => data ? [...data.projects, ...withoutHours(data, planRows)] : [], [data, planRows]);
+  const all = useMemo(() => data ? workloadProjects(data, planRows) : [], [data, planRows]);
   const rows = useMemo(() => all.filter((row) => site === ALL || (row.by_site[site] ?? 0) > 0
     || row.kbs.some((kb) => kb.site === site && kb.unknown_operations && kb.remaining > 0)), [all, site]);
+
+  const customers = useMemo(() => sheetCustomers(all.map((row) => row.customer)), [all]);
+  // На широком экране место есть — имя заказчика в одну строку; на ноутбуке уступает часам.
+  const roomy = window.innerWidth >= 1700;
 
   if (!data) return <div className="wl">
     <section className="panel wl-panel" aria-label="Нужно к срокам и мощность по неделям">
@@ -132,15 +147,21 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
   const stray = data.projects.some((row) => row.outside_registry);
   const columns: DataColumn<WorkloadProject>[] = [
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <b>{row.project}</b> },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer, render: (row) => row.customer || <span className="muted">—</span>, filter: true, wrap: true, minWidth: 180, maxWidth: 300 },
+    { key: "customer", title: "Заказчик", value: (row) => row.customer, filter: true, wrap: true, minWidth: 160, maxWidth: roomy ? 420 : 190,
+      // Имя — как в листе плана: без формы, полное — в подсказке, поиске и Excel.
+      render: (row) => row.customer ? <span title={row.customer}>{customers.get(row.customer) ?? row.customer}</span> : <span className="muted">—</span> },
     { key: "deadline", title: "Срок", value: (row) => row.deadline ?? "", render: (row) => row.deadline ? <span className="num">{formatDay(row.deadline)}</span> : <span className="muted">—</span> },
     // Готовность и статус — сразу за сроком: на 1366 решение видно без прокрутки вбок, часы по участкам — дальше.
-    { key: "ready", title: "Расчётная готовность", value: (row) => row.ready ?? "9999",
+    { key: "ready", title: "Расчётная готовность", wrap: true, width: 104, value: (row) => row.ready ?? "9999",
       render: (row) => hoursless(row) ? <span className="muted">—</span> : row.unknown_operations ? <span className="warning-text">не задана норма</span>
         : row.ready ? <span className="num">{formatDay(row.ready)}</span> : <span className="danger-text">позже {formatDay(data.horizon_to)}</span> },
     { key: "status", title: "Статус", value: (row) => row.status, filter: true,
       render: (row) => <><StatusChip tone={STATUS_TONE[row.status] ?? "neutral"} title={statusTitle(row, data.horizon_to)}>{row.status}</StatusChip>
         {row.unknown_operations && row.status !== "неполные нормы" ? <small className="wl-off" title={statusTitle(row, data.horizon_to)}> нормы неполные</small> : null}</> },
+    // Вне реестра — своей колонкой и только когда такие есть (P5): отдельная жёлтая плашка со списком номеров не нужна.
+    ...(stray ? [{ key: "registry", title: "Реестр", filter: true, hint: "Есть ли проект в реестре «Проекты»: «нет» — часы по выданной ЭТК в расчёте, в листе плана его нет",
+      value: (row: WorkloadProject) => row.outside_registry ? "нет" : "есть",
+      render: (row: WorkloadProject) => row.outside_registry ? <span className="wl-off">нет</span> : <span className="muted">есть</span> } satisfies DataColumn<WorkloadProject>] : []),
     { key: "hours", title: "Осталось, ч", numeric: true, value: (row) => row.hours, render: (row) => hoursless(row) ? <span className="muted">—</span> : <b className="num">{hours(row.hours, row.unknown_operations)}</b>,
       hint: "Нормочасы ЭТК × (тираж КБ − сделано)" },
     ...data.sites.map((name): DataColumn<WorkloadProject> => ({
@@ -150,10 +171,6 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
     { key: "unassigned", title: "Не распр., ч", numeric: true, value: (row) => row.by_site[unassigned] ?? 0,
       render: (row) => <span className="num">{hours(row.by_site[unassigned], row.kbs.filter((kb) => kb.site === unassigned).reduce((sum, kb) => sum + (kb.unknown_operations ?? 0), 0))}</span>,
       hint: "Нет заданий с исполнителями — площадка не определена; в прогнозе берёт свободную мощность любой площадки" },
-    // Вне реестра — своей колонкой и только когда такие есть (P5): отдельная жёлтая плашка со списком номеров не нужна.
-    ...(stray ? [{ key: "registry", title: "Реестр", filter: true, hint: "Есть ли проект в реестре «Проекты»: у «нет» часы по выданной ЭТК в расчёте, в листе он последней группой",
-      value: (row: WorkloadProject) => row.outside_registry ? "нет в реестре" : "есть",
-      render: (row: WorkloadProject) => row.outside_registry ? <span className="wl-off">нет в реестре</span> : <span className="muted">есть</span> } satisfies DataColumn<WorkloadProject>] : []),
     { key: "kinds", title: "Виды операций, ч", value: (row) => kindsText(row.by_kind, data.kinds), wrap: true, maxWidth: 260,
       render: (row) => <span className="wl-kinds" title={kindsText(row.by_kind, data.kinds, 10) || undefined}>{kindsText(row.by_kind, data.kinds) || "—"}</span> },
   ];
@@ -163,6 +180,10 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
   const pastDeadline = lateRows.filter((row) => row.deadline && row.deadline < data.today).length;
   const risk = rows.filter((row) => row.status === "риск").length;
   const bare = rows.filter(hoursless).length;
+  // Почему здесь проектов больше, чем в листе: вне реестра и отгруженные с остатком часов — отдельными слагаемыми.
+  const strays = rows.filter((row) => row.outside_registry).length;
+  const left = rows.filter((row) => row.status === SHIPPED).length;
+  const parts = [`${rows.length - strays - left} в листе плана`, strays > 0 && `${strays} вне реестра`, left > 0 && `${left} уже ${plural(left, ["отгружен", "отгружены", "отгружены"])}, часы остались`].filter(Boolean);
   const total = rows.reduce((sum, row) => sum + (site === ALL ? row.hours : row.by_site[site] ?? 0), 0);
   const unknown = rows.reduce((sum, row) => sum + (site === ALL ? row.unknown_operations ?? 0
     : row.kbs.filter((kb) => kb.site === site).reduce((count, kb) => count + (kb.unknown_operations ?? 0), 0)), 0);
@@ -172,43 +193,25 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
   const current = opened ? all.find((row) => row.project === opened) : undefined;
   const closeProject = () => { setOpened(""); onFocusClose?.(); };
 
-  return <div className="wl">
-    <div className="wl-head">
-      <div className="seg-tabs wl-sites" role="radiogroup" aria-label="Участок">
-        {[ALL, ...data.sites, unassigned].map((name) => <button type="button" role="radio" key={name || "all"} aria-checked={site === name}
-          className={site === name ? "on" : undefined} onClick={() => setSite(name)}>{name === ALL ? "Все участки" : name === unassigned ? "Не распределено" : name}</button>)}
-      </div>
-      <span className="wl-summary">
-        {siteName && <>{siteName}: </>}на {formatDay(data.today)} · осталось <b className="num">{unknown ? "≥ " : ""}{formatNumber(total, { digits: 0 })} ч</b> в {rows.length - bare} {plural(rows.length - bare, ["проекте", "проектах", "проектах"])}
-        {bare > 0 && <> · без часов: {bare}</>}
-        {late > 0 && <> · <span className="danger-text">не успевают: {late}</span></>}
-        {risk > 0 && <> · <span className="warning-text">риск: {risk}</span></>}
-        {" "}· смена {formatNumber(data.shift_hours, { digits: 1 })} ч чистого времени · {people}
-      </span>
-    </div>
-    {error && <LoadFailure text={`${error}. Показан прежний расчёт.`} onRetry={retry} />}
-
-    <WeekStrip data={data} sites={stripSites} late={late} pastDeadline={pastDeadline} notes={<>
-    {unknown > 0 && <div className="warning-inline wl-note">Норма времени не задана: {unknown} оп. Часы и прогноз рассчитаны только по известным нормам.</div>}
-    {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}</>} />
-
-    <Fragment key="shop">{children?.(site === unassigned ? ALL : site, data)}</Fragment>
-
-    <section className="panel wl-panel" aria-label="Проекты: часы и прогноз">
+  // Пришли за проектами вне реестра — их таблица стоит первой, а не под людьми и станками.
+  const projects = <section key="projects" className="panel wl-panel" aria-label="Проекты: часы и прогноз">
       <h2>Проекты: часы и прогноз</h2>
       <DataTable
         label="Загрузка по проектам"
         rows={rows}
         columns={columns}
         rowKey={(row) => row.project}
-        storageKey="production-workload"
+        // Отбор по ссылке — не личный выбор: он не запоминается вместо сохранённого у человека.
+        key={onlyOutside ? "outside" : "all"}
+        storageKey={onlyOutside ? "production-workload:outside" : "production-workload"}
+        defaultPreset={onlyOutside ? OUTSIDE_PRESET : ""}
         presets={[
           { label: "Не успевают", test: (row) => row.status === "не успевает" },
           { label: "Риск", test: (row) => row.status === "риск" },
           { label: "В срок", test: (row) => row.status === "в срок" },
           { label: "Без срока", test: (row) => row.status === "без срока" },
           ...(rows.some((row) => row.status === NO_ETK) ? [{ label: "Без ЭТК", test: (row: WorkloadProject) => row.status === NO_ETK }] : []),
-          ...(stray ? [{ label: "Нет в реестре", test: (row: WorkloadProject) => Boolean(row.outside_registry) }] : []),
+          ...(stray ? [{ label: OUTSIDE_PRESET, test: (row: WorkloadProject) => Boolean(row.outside_registry) }] : []),
         ]}
         searchPlaceholder="№ проекта или заказчик"
         emptyText={rows.length > 0 ? "В этом отборе проектов нет — нажмите «Все» над таблицей, чтобы показать все."
@@ -229,7 +232,32 @@ function WorkloadPanels({ openProject, source, planRows, focus = "", onFocusClos
           <li>Неделя — «нужно к срокам» (часы проектов со сроком поровну по рабочим дням до срока) против мощности; больше мощности — перегруз.</li>
         </ul>
       </details>
-    </section>
+    </section>;
+
+  return <div className="wl">
+    <div className="wl-head">
+      <div className="seg-tabs wl-sites" role="radiogroup" aria-label="Участок">
+        {[ALL, ...data.sites, unassigned].map((name) => <button type="button" role="radio" key={name || "all"} aria-checked={site === name}
+          className={site === name ? "on" : undefined} onClick={() => setSite(name)}>{name === ALL ? "Все участки" : name === unassigned ? "Не распределено" : name}</button>)}
+      </div>
+      <span className="wl-summary">
+        {siteName && <>{siteName}: </>}на {formatDay(data.today)} · осталось <b className="num">{unknown ? "≥ " : ""}{formatNumber(total, { digits: 0 })} ч</b> · проектов: {rows.length}{parts.length > 1 && <> = {parts.join(" + ")}</>}
+        {bare > 0 && <> · без часов: {bare}</>}
+        {late > 0 && <> · <span className="danger-text">не успевают: {late}</span></>}
+        {risk > 0 && <> · <span className="warning-text">риск: {risk}</span></>}
+        {" "}· смена {formatNumber(data.shift_hours, { digits: 1 })} ч чистого времени · {people}
+      </span>
+    </div>
+    {error && <LoadFailure text={`${error}. Показан прежний расчёт.`} onRetry={retry} />}
+
+    {onlyOutside && projects}
+    <WeekStrip data={data} sites={stripSites} late={late} pastDeadline={pastDeadline} notes={<>
+    {unknown > 0 && <div className="warning-inline wl-note">Норма времени не задана: {unknown} оп. Часы и прогноз рассчитаны только по известным нормам.</div>}
+    {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}</>} />
+
+    <Fragment key="shop">{children?.(site === unassigned ? ALL : site, data)}</Fragment>
+
+    {!onlyOutside && projects}
     {current && <ProjectHoursWindow row={current} kinds={data.kinds} horizon={data.horizon_to} openProject={openProject} close={closeProject} />}
   </div>;
 }

@@ -9,13 +9,10 @@ import { statusLabel, statusTone } from "./statusTone";
 export type ExceptionKind = "overdue" | "late" | "blocked" | "nodate";
 export const EXCEPTIONS: ReadonlyArray<{ kind: ExceptionKind; label: string; hint: string }> = [
   { kind: "overdue", label: "Просрочено", hint: "Срок проекта прошёл, а он не отгружен" },
-  { kind: "late", label: "Не успевают", hint: "По прогнозу загрузки проект не успевает к сроку (сюда входят и те, у кого срок уже прошёл)" },
+  { kind: "late", label: "Не успевают", hint: "По прогнозу загрузки готовность позже срока. Считаются проекты с выданной ЭТК, у которых осталась работа: просроченный без ЭТК сюда не попадает" },
   { kind: "blocked", label: "Стоят", hint: "На проекте блокер: СТОП, ожидание информации или комплектующих" },
   { kind: "nodate", label: "Без срока", hint: "У проекта нет дедлайна — в прогнозе он после проектов со сроком" },
 ];
-
-/** Проект с выданной ЭТК, которого нет в реестре «Проекты»: строка листа собрана из расчёта загрузки, правки нет. */
-export type PlanRow = ProductionPlanRow & { outside?: boolean };
 
 /** Открытый проект листа: не закрыт и не на последнем этапе («Отгружено»). */
 export function isOpenRow(row: ProductionPlanRow, lastStage: string | undefined): boolean {
@@ -26,15 +23,11 @@ export type Forecast = ReadonlyMap<string, WorkloadProject>;
 export const forecastOf = (workload: ShopWorkload | null): Forecast =>
   new Map((workload?.projects ?? []).map((project) => [project.project, project]));
 
-/** Строки проектов вне реестра — чтобы лист, шапка и «Загрузка» считали один набор проектов (P5). */
-export function outsideRows(workload: ShopWorkload | null, rows: ProductionPlanRow[]): PlanRow[] {
-  const known = new Set(rows.map((row) => row.project));
-  return (workload?.projects ?? []).filter((project) => project.outside_registry && !known.has(project.project)).map((project) => ({
-    project: project.project, customer: project.customer, opened_on: null, deadline: project.deadline,
-    days_left: project.deadline && workload ? daysBetween(workload.today, project.deadline) : null,
-    stage: "", terminal: false, stage_manual: false, kits: [], supply: null, plan: null, blocker: null, last: null, events: [],
-    has_card: false, outside: true,
-  }));
+/** Проекты с выданной ЭТК вне реестра «Проекты»: в листе их нет (решение 10.12), их часы — в загрузке. Под листом о них одна
+ *  строка — с числом тех, кто не успевает, чтобы числа листа и «Загрузки» сходились на глазах (P5). */
+export function outsideProjects(workload: ShopWorkload | null): { count: number; late: number } {
+  const outside = (workload?.projects ?? []).filter((project) => project.outside_registry);
+  return { count: outside.length, late: outside.filter((project) => project.status === "не успевает").length };
 }
 
 export function matchesException(row: ProductionPlanRow, kind: ExceptionKind, today: string, forecast: Forecast): boolean {
@@ -46,7 +39,7 @@ export function matchesException(row: ProductionPlanRow, kind: ExceptionKind, to
 
 /** Что сделать со строкой: сменить срок, снять блокер, посмотреть часы проекта. */
 export type IssueAction = "deadline" | "status" | "hours";
-export interface RowIssue { kind: ExceptionKind | "outside"; text: string; tone: "danger" | "warning" | "neutral"; action: IssueAction; label: string }
+export interface RowIssue { kind: ExceptionKind; text: string; tone: "danger" | "warning"; action: IssueAction; label: string }
 
 function overdueText(row: ProductionPlanRow): string {
   const days = Math.abs(Math.min(row.work_days_left ?? row.days_left ?? 0, 0));
@@ -60,8 +53,8 @@ function lateText(row: ProductionPlanRow, forecast: WorkloadProject | undefined,
   return days > 0 ? `Готовность ${formatDayMonth(forecast.ready)} — на ${days} дн. позже срока` : `Готовность ${formatDayMonth(forecast.ready)}`;
 }
 
-/** Причины строки по важности: блокер, прошедший срок, прогноз позже срока, нет срока, нет в реестре. */
-export function rowIssues(row: PlanRow, today: string, forecast: Forecast, horizon = ""): RowIssue[] {
+/** Причины строки по важности: блокер, прошедший срок, прогноз позже срока, нет срока. */
+export function rowIssues(row: ProductionPlanRow, today: string, forecast: Forecast, horizon = ""): RowIssue[] {
   const issues: RowIssue[] = [];
   const project = forecast.get(row.project);
   if (row.blocker) issues.push({ kind: "blocked", tone: statusTone(row.blocker.type) === "danger" ? "danger" : "warning", action: "status", label: "Снять блокер…",
@@ -71,7 +64,6 @@ export function rowIssues(row: PlanRow, today: string, forecast: Forecast, horiz
   // Срок уже прошёл — «позже срока» ничего не добавляет.
   if (!overdue && project?.status === "не успевает") issues.push({ kind: "late", tone: "danger", text: lateText(row, project, horizon), action: "hours", label: "Часы проекта" });
   if (!row.deadline) issues.push({ kind: "nodate", tone: "warning", text: "Срока нет", action: "deadline", label: "Задать срок" });
-  if (row.outside) issues.push({ kind: "outside", tone: "neutral", text: "Нет в реестре «Проекты»", action: "hours", label: "Часы проекта" });
   return issues;
 }
 

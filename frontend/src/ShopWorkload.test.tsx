@@ -88,8 +88,8 @@ it("names the sheet's projects without hours and counts the ETK projects outside
   expect(bare).toHaveTextContent("без ЭТК");
   // Строка проекта вне реестра — в таблице и в сводке, с пометкой.
   const stray = screen.getAllByRole("row").find((row) => row.textContent?.includes("716К.1"))!;
-  expect(stray).toHaveTextContent("нет в реестре");
-  expect(document.querySelector(".wl-summary")).toHaveTextContent("в 3 проектах · без часов: 1");
+  expect(Array.from(stray.querySelectorAll("td")).map((cell) => cell.textContent)).toContain("нет");
+  expect(document.querySelector(".wl-summary")).toHaveTextContent("проектов: 4 = 3 в листе плана + 1 вне реестра · без часов: 1");
 });
 
 it("counts the summary and the week strip by the picked site (F12)", async () => {
@@ -103,12 +103,12 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   await screen.findByText("713К.4");
   const summary = () => document.querySelector(".wl-summary")!;
   const strip = () => Array.from(document.querySelectorAll(".wl-strip tbody th")).map((head) => head.textContent);
-  expect(summary()).toHaveTextContent("осталось 340 ч в 2 проектах");
+  expect(summary()).toHaveTextContent("осталось 340 ч · проектов: 2");
   expect(summary()).toHaveTextContent("не успевают: 1");
   expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел.", "Не распределено · на свободную мощность"]);
 
   fireEvent.click(screen.getByRole("radio", { name: "ЦАР" }));
-  expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч в 1 проекте");
+  expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч · проектов: 1");
   expect(summary()).not.toHaveTextContent("не успевают");
   expect(summary()).toHaveTextContent("ЦАР 4 чел.");
   expect(strip()).toEqual(["ЦАР · 4 чел."]);

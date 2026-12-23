@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionPlanPage } from "./ProductionPlanPage";
 import {
-  MIN_VISIBLE_DAYS, MIN_VISIBLE_PICKED, MIN_VISIBLE_WEEKS, autoHiddenColumns, deadlineSpan, groupSheetRows, markText, orderStatuses, periodWords, projectColor, sheetDays,
+  MIN_VISIBLE_DAYS, MIN_VISIBLE_WEEKS, autoHiddenColumns, deadlineSpan, groupSheetRows, markText, orderStatuses, periodWords, projectColor, sheetDays,
   sheetMonths, sheetWeeks, startLabels, statusColumnWidth, todayScrollLeft, weekMarks,
 } from "./PlanLoadSheet";
 import type { Principal, ProductionPlanResult } from "./api";
@@ -363,22 +363,21 @@ it("keeps sheet helpers stable", () => {
   expect(todayScrollLeft(days, "2026-09-28", 24)).toBe(0);
   expect(todayScrollLeft(days, "2027-01-01", 24)).toBe(0);
   expect(todayScrollLeft(days, "2026-10-04", 0)).toBe(0);
-  // «По ширине экрана» (P7): отметки да/нет — в «Готовности к запуску», «Блокер» — в «Что решить»; на 27" видно всё остальное.
+  // «По ширине экрана» (P7): отметки да/нет — знаками «Готовности к запуску»; на 27" видны все остальные колонки, и «Блокер» тоже.
   const FLAGS = ["in_plan", "zkp", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb"];
   expect(MIN_VISIBLE_DAYS).toBe(35);
-  expect(autoHiddenColumns(2218, 24, false, 104, MIN_VISIBLE_DAYS, { empty: ["customer_supplied"] })).toEqual(["in_plan", "customer_supplied", "zkp", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "blocker"]);
-  // Ноутбук: причина не помещается — вместо неё узкий «Блокер»; календарю — пять недель (ПП-2).
-  const laptop = autoHiddenColumns(1022, 16);
-  expect(laptop).toEqual([...FLAGS, "customer_supplied", "days_left", "comment", "ready", "kit_arrival", "launch", "reason"]);
-  expect(Math.floor((1022 - (80 + 152 + 104 + 48 + 58)) / 16)).toBeGreaterThanOrEqual(35);
-  // С отбором «Что решить» видна и на ноутбуке, календарю остаётся две недели.
-  const chosen = autoHiddenColumns(1022, 16, false, 104, MIN_VISIBLE_PICKED.day, { picked: true });
-  expect(chosen).not.toContain("reason");
-  expect(chosen).toContain("blocker");
+  expect(autoHiddenColumns(2216, 24, false, 150)).toEqual(FLAGS);
+  // Ноутбук: «Что решить» остаётся без отбора — «Заказчик» уходит под номер, «Блокер» — в причину; календарю три недели.
+  const laptop = autoHiddenColumns(1022, 16, false, 150);
+  expect(laptop).toEqual(["customer", "blocker", "ready", "launch", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "days_left", "comment"]);
+  expect(Math.floor((1022 - (150 + 150 + 284 + 58)) / 16)).toBeGreaterThanOrEqual(21);
+  // Причине с тремя неделями календаря места нет — вместо неё узкий «Блокер»; с отбором она не уходит никогда.
+  expect(autoHiddenColumns(700, 26)).toContain("reason");
+  expect(autoHiddenColumns(700, 26)).not.toContain("blocker");
+  expect(autoHiddenColumns(700, 26, false, 104, MIN_VISIBLE_DAYS, true)).not.toContain("reason");
   // Широкая колонка скрылась — узкая возвращается на освободившееся место.
-  expect(autoHiddenColumns(1022, 46, false, 104, MIN_VISIBLE_WEEKS)).not.toContain("launch");
-  // «Проект», «Заказчик», «Статус» и «Дедлайн» не скрываются никогда.
-  for (const key of ["project", "customer", "status", "deadline", "blocker"]) expect(autoHiddenColumns(600, 24)).not.toContain(key);
+  expect(autoHiddenColumns(1100, 46, false, 104, MIN_VISIBLE_WEEKS)).not.toContain("customer");
+  for (const key of ["project", "status", "deadline"]) expect(autoHiddenColumns(600, 24)).not.toContain(key);
   expect(autoHiddenColumns(0, 24)).toEqual([]);
   expect(markText({ field: "status", value: "СТОП", text: "" })).toBe("Статус: СТОП");
   expect(markText({ field: "kit_arrival", value: "2026-10-09", text: "" })).toBe("Приход комплектующих: 09.10.2026");
@@ -1156,9 +1155,9 @@ const strip = () => screen.getByRole("group", { name: "Требуют решен
 const chips = () => Array.from(strip().querySelectorAll(".plp-ex")).map((item) => item.textContent);
 
 it("counts what needs a decision above the sheet; a number filters the rows, shows the reason and the action (P3)", async () => {
-  withWorkload(async () => json(workloadOf([forecastRow("999К.4", { outside_registry: true })])));
+  withWorkload(async () => json(workloadOf([forecastRow("703К.1"), forecastRow("999К.4", { outside_registry: true })])));
   render(<ProductionPlanPage principal={principal} />);
-  await screen.findByText("999К.4");
+  await screen.findByRole("button", { name: /вне реестра/ });
   // Отгруженные и закрытые решения не требуют: 706К.1 с прошедшим сроком и 705К.1 без срока не в счёт.
   expect(chips()).toEqual(["Просрочено 1", "Не успевают 1", "Стоят 1", "Без срока 1", "Загрузка недели 180 % →"]);
   fireEvent.click(within(strip()).getByRole("button", { name: "Просрочено 1" }));
@@ -1175,33 +1174,47 @@ it("counts what needs a decision above the sheet; a number filters the rows, sho
   fireEvent.click(within(strip()).getByRole("button", { name: "Стоят 1" }));
   expect(sheetRow("703К.1").querySelector(".zg-why-text")?.textContent).toBe("СТОП: оплата");
   fireEvent.click(screen.getByRole("button", { name: "Снять блокер… · 703К.1" }));
-  expect(sheetRow("703К.1").querySelector(".proj-status-btn")).toHaveAttribute("aria-expanded", "true");
-  fireEvent.click(screen.getByRole("button", { name: "Показать все 4" }));
-  expect(projects()).toEqual(["702К.1", "703К.1", "701К.1", "999К.4"]);
+  expect(screen.getByRole("dialog", { name: "Правка: 703К.1" })).toHaveTextContent("Снять блокер");
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Показать все 3" }));
+  expect(projects()).toEqual(["702К.1", "703К.1", "701К.1"]);
   expect(window.location.search).not.toContain("show");
 });
 
-it("one project set: the header, the sheet and «Загрузка» count the same projects, those outside the registry marked in the row (P5)", async () => {
-  withWorkload(async () => json(workloadOf([forecastRow("999К.4", { outside_registry: true }), forecastRow("702К.1", { deadline: "2026-09-20" })], { no_etk: ["701К.1"] })));
+it("the sheet stays the registry's projects; one line under it names the rest and opens them in «Загрузка» (P5, decision 10.12)", async () => {
+  withWorkload(async () => json(workloadOf([forecastRow("999К.4", { outside_registry: true }), forecastRow("998К.1", { outside_registry: true, status: "в срок" }), forecastRow("702К.1", { deadline: "2026-09-20" })], { no_etk: ["701К.1"] })));
   render(<ProductionPlanPage principal={principal} />);
-  await screen.findByRole("button", { name: "Нет в реестре «Проекты» · 1" });
-  expect(document.querySelector(".page-count")?.textContent).toBe("4");
-  // Строка вне реестра только читается: этапа и отметок у неё нет.
-  const stray = sheetRow("999К.4");
-  expect(stray.querySelector(".proj-status-btn")).toBeNull();
-  expect(stray.querySelectorAll(".zg-edit")).toHaveLength(0);
-  fireEvent.click(within(stray).getByRole("button", { name: "Часы проекта · 999К.4" }));
-  // «Часы проекта» — вкладка «Загрузка» с окном этого проекта.
-  expect(screen.getByRole("tab", { name: "Загрузка" })).toHaveAttribute("aria-selected", "true");
-  const card = screen.getByRole("dialog", { name: "Часы проекта 999К.4" });
-  expect(within(card).getByRole("table", { name: "КБ проекта 999К.4" })).toBeInTheDocument();
-  fireEvent.click(within(card).getByRole("button", { name: "Закрыть окно" }));
+  const line = await screen.findByRole("button", { name: "В листе 3 проекта. Ещё 2 проекта вне реестра учтены в загрузке, из них не успевают: 1 →" });
+  expect(document.querySelector(".page-count")?.textContent).toBe("3");
+  expect(projects()).toEqual(["702К.1", "703К.1", "701К.1"]);
+  // Число полосы — только проекты листа: 999К.4 назван строкой ниже.
+  expect(chips()).toContain("Не успевают 1");
+  fireEvent.click(line);
   const table = screen.getByRole("region", { name: "Проекты: часы и прогноз" });
-  expect(within(table).getByRole("button", { name: /^Все/ })).toHaveTextContent("4");
-  const line = (project: string) => within(table).getAllByRole("row").find((item) => item.textContent?.includes(project))!;
-  expect(line("999К.4")).toHaveTextContent("нет в реестре");
-  expect(line("701К.1")).toHaveTextContent("без ЭТК");
-  expect(line("703К.1")).toHaveTextContent("работы нет");
+  expect(within(table).getByRole("button", { name: /^Нет в реестре/ })).toHaveAttribute("aria-pressed", "true");
+  const shown = () => Array.from(table.querySelectorAll("tbody tr td:first-child b")).map((item) => item.textContent);
+  expect(shown()).toEqual(["999К.4", "998К.1"]);
+  // Таблица стоит первой: ради неё и пришли.
+  expect(table.compareDocumentPosition(screen.getByRole("region", { name: "Загрузка по людям" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(document.querySelector(".wl-summary")).toHaveTextContent("проектов: 5 = 3 в листе плана + 2 вне реестра");
+  // Отбор по ссылке не остаётся личным выбором: со вкладки открывается вся таблица.
+  fireEvent.click(screen.getByRole("tab", { name: "План" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Загрузка" }));
+  const all = screen.getByRole("region", { name: "Проекты: часы и прогноз" });
+  expect(within(all).getByRole("button", { name: /^Все/ })).toHaveTextContent("5");
+  const row = (project: string) => within(all).getAllByRole("row").find((item) => item.textContent?.includes(project))!;
+  expect(Array.from(row("999К.4").querySelectorAll("td")).map((cell) => cell.textContent)).toContain("нет");
+  expect(row("701К.1")).toHaveTextContent("без ЭТК");
+  expect(row("703К.1")).toHaveTextContent("работы нет");
+});
+
+it("«Часы проекта» opens «Загрузка» with the project's window", async () => {
+  withWorkload(async () => json(workloadOf([forecastRow("701К.9", { deadline: "2026-10-16" })])), { ...plan, rows: [row({ project: "701К.9", deadline: "2026-10-16", days_left: 24 })] });
+  render(<ProductionPlanPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Часы проекта · 701К.9" }));
+  expect(screen.getByRole("tab", { name: "Загрузка" })).toHaveAttribute("aria-selected", "true");
+  const card = screen.getByRole("dialog", { name: "Часы проекта 701К.9" });
+  expect(within(card).getByRole("table", { name: "КБ проекта 701К.9" })).toBeInTheDocument();
 });
 
 it("the hours nobody holds stand as their own row under the people, with the shop's free hours (P5)", async () => {
@@ -1259,4 +1272,91 @@ it("the tabs work from the keyboard, live in the address and keep the sheet's se
   expect(window.location.search).not.toContain("tab=");
   expect(projects()).toEqual(["702К.1"]);
   expect(screen.getByLabelText("Поиск проекта")).toHaveValue("бет");
+});
+
+// ── Ревью #1640 ──
+it("a new deadline re-reads the forecast: the project leaves «Не успевают» together with «Просрочено» (review #1640)", async () => {
+  let deadline = "2026-09-20";
+  const line = () => ({ ...plan, rows: [row({ project: "702К.1", deadline, days_left: deadline < "2026-09-22" ? -2 : 60, work_days_left: deadline < "2026-09-22" ? -1 : 43 })] });
+  const asked: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    asked.push(`${(init?.method ?? "GET").toUpperCase()} ${path}`);
+    if (path === "/api/production/plan/events") { deadline = (JSON.parse(String(init!.body)) as { deadline: string }).deadline; return json({ event: null }, 201); }
+    if (path === "/api/production/workload") return json(workloadOf([forecastRow("702К.1", deadline < "2026-09-22" ? { deadline } : { deadline, status: "в срок", ready: "2026-11-09", slack_days: 12 })]));
+    if (path === "/api/production/calendar") return json({ holidays: [], absences: [], shift: {} });
+    return json(line());
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("702К.1");
+  await waitFor(() => expect(chips().slice(0, 2)).toEqual(["Просрочено 1", "Не успевают 1"]));
+  fireEvent.click(screen.getByRole("button", { name: "Перенести срок · 702К.1" }));
+  fireEvent.change(screen.getByLabelText("Дата дедлайна"), { target: { value: "2026-11-21" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 21.11.2026" }));
+  await waitFor(() => expect(chips().slice(0, 2)).toEqual(["Просрочено 0", "Не успевают 0"]));
+  expect(sheetRow("702К.1").querySelector(".zg-col-reason")?.textContent).toBe("—");
+  expect(asked.filter((call) => call === "GET /api/production/workload")).toHaveLength(2);
+});
+
+it("«?show=late» waits for the forecast and names its failure, never «проектов нет» (review #1640, P2)", async () => {
+  window.history.replaceState({}, "", "/?section=prodplan&show=late");
+  let answer!: (response: Response) => void;
+  let tries = 0;
+  withWorkload(() => ++tries === 1 ? new Promise<Response>((done) => { answer = done; }) : json(workloadOf([forecastRow("702К.1", { deadline: "2026-09-20" })])));
+  render(<ProductionPlanPage principal={principal} />);
+  const block = screen.getByRole("region", { name: "Загрузка цеха" });
+  expect(await within(block).findByText("Считаю прогноз…")).toBeInTheDocument();
+  expect(screen.queryByText(/проектов нет/)).toBeNull();
+  answer(json({ detail: "сбой" }, 500));
+  expect(await within(block).findByRole("alert")).toHaveTextContent("Прогноз не загружен");
+  expect(screen.queryByText(/проектов нет/)).toBeNull();
+  // Отказ назван один раз: в листе, без второй такой же строки над ним.
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  fireEvent.click(within(block).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(projects()).toEqual(["702К.1"]));
+});
+
+it("without «Ресурсное планирование» a link with «?show=late» shows the whole sheet", async () => {
+  window.history.replaceState({}, "", "/?section=prodplan&show=late");
+  mockFetch(async () => json(exceptional));
+  render(<ProductionPlanPage principal={{ ...principal, roles: ["viewer"], access_level: "viewer", permissions: { prodplan: "view" } }} />);
+  await screen.findByText("702К.1");
+  expect(projects()).toEqual(["702К.1", "703К.1", "701К.1"]);
+  expect(chips()).toEqual(["Просрочено 1", "Стоят 1", "Без срока 1"]);
+});
+
+it("the numbers follow the search: a press shows exactly as many rows (review #1640)", async () => {
+  withWorkload(async () => json(workloadOf([])));
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("702К.1");
+  fireEvent.change(screen.getByLabelText("Поиск проекта"), { target: { value: "альфа" } });
+  await waitFor(() => expect(chips().slice(0, 4)).toEqual(["Просрочено 0", "Не успевают 0", "Стоят 0", "Без срока 1"]));
+  fireEvent.click(within(strip()).getByRole("button", { name: "Без срока 1" }));
+  expect(projects()).toEqual(["701К.1"]);
+});
+
+it("«Загрузка» says when the plan itself did not load, and a shipped project is neither late nor «без часов» there (review #1640)", async () => {
+  let down = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/workload") return json(workloadOf([forecastRow("706К.1", { deadline: "2026-09-01" }), forecastRow("702К.1", { deadline: "2026-09-20" })], { no_etk: ["701К.1", "720К.1"] }));
+    if (path === "/api/production/calendar") return json({ holidays: [], absences: [], shift: {} });
+    if (path === "/api/production/tasks") return json({ tasks: [], next_cursor: null });
+    if (path === "/api/production/operators") return json({ operators: [] });
+    if (path.startsWith("/api/production/machine-load")) return json({ detail: "нет данных" }, 404);
+    return down ? json({ detail: "сбой" }, 500) : json({ ...exceptional, rows: [...exceptional.rows, row({ project: "720К.1", stage: "Отгружено" })] });
+  });
+  openTab("load");
+  render(<ProductionPlanPage principal={principal} />);
+  const alert = await screen.findByText(/^План не загружен/);
+  down = false;
+  fireEvent.click(within(alert.closest<HTMLElement>("[role=alert]")!).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(document.querySelector(".wl-summary")).toHaveTextContent("проектов: 4 = 3 в листе плана + 1 уже отгружен, часы остались · без часов: 2 · не успевают: 1"));
+  expect(screen.queryByText(/^План не загружен/)).toBeNull();
+  const table = screen.getByRole("region", { name: "Проекты: часы и прогноз" });
+  expect(table).not.toHaveTextContent("720К.1");
+  expect(within(table).getAllByRole("row").find((item) => item.textContent?.includes("706К.1"))).toHaveTextContent("отгружен");
+  fireEvent.click(screen.getByRole("tab", { name: "План" }));
+  await screen.findByText("702К.1");
+  expect(chips()).toContain("Не успевают 1");
 });

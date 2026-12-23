@@ -4,6 +4,9 @@
 .plp-body > .panel { min-width: 0; margin: 0 0 16px; padding: 12px 16px; }
 .plp-tabs button { white-space: nowrap; }
 
+.plp-body .panel > .data-table { padding-inline: 0; }
+.plp-body .panel > .load-failure:last-child, .plp-body .zg-empty-wait .load-failure { margin-bottom: 0; }
+
 .plp-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .plp-ex { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .plp-ex b { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -16,6 +19,8 @@
 /* Загрузка недели ведёт на вкладку, а не отбирает строки: стоит отдельно от отборов. */
 .plp-ex.plp-week { margin-left: 12px; }
 .plp-all { align-self: center; margin: 0; padding: 0 4px; font-size: 13px; font-weight: 600; }
+/* Строка под листом: почему в «Загрузке» проектов больше. */
+.plp-outside { flex: none; align-self: flex-start; margin: 8px 0 0; padding: 0; font-size: 13px; text-align: left; white-space: normal; }
 .plp-fail { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--tone-danger); font-size: 13px; }
 
 /* Лист берёт высоту окна, страница под ним не прокручивается: колесо над листом двигает только лист (P9). На телефоне и
