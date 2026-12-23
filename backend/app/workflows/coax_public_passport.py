@@ -34,7 +34,7 @@ from app.shared.clock import shop_now
 from app.shared.fraxis_document import LOGO, REQUISITES
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
-from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, issued_pdf
+from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, as_on_paper, issued_pdf
 from app.workflows.coax_passport_pdf import (
     day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     measured_band, sample_stand_note, vswr_series,
@@ -453,7 +453,8 @@ def _view(locator: str, request: Request) -> Response:
                 return Response(public_item_passport_html(public_archived(serial, task, issued),
                                                           pdf_path=item_passport_path(factory_number, settings, pdf=True)),
                                 media_type="text/html", headers=PUBLIC_HEADERS)
-            passport = serial_passport(factory, techcards, refs if callable(refs) else None, task, serial.position, now)
+            passport = as_on_paper(factory, serial.id, serial_passport(
+                factory, techcards, refs if callable(refs) else None, task, serial.position, now))
             view = public_item_passport(passport)
             if pdf:
                 if not view["downloadable"]:
