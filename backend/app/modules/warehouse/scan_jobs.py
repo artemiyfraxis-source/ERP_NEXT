@@ -145,6 +145,13 @@ def check_enroll(uow, machine_id: str, *, may_replace: bool, kind: str) -> None:
         _refuse_enroll(_session(uow), _agent_machine_id(machine_id), may_replace=may_replace, kind=kind)
 
 
+def bound_key(uow, machine_id: str) -> UUID | None:
+    """The key bound to this PC now."""
+    with uow:
+        return _session(uow).scalar(select(AgentTokenRow.token_id).where(
+            AgentTokenRow.machine_id == _agent_machine_id(machine_id), AgentTokenRow.retired.is_(False)))
+
+
 def key_of_install(uow, install_id: UUID, machine_id: str) -> tuple[UUID, bool] | None:
     """The key this command gave the PC and whether it is still the PC's; None — the command has given none yet."""
     with uow:

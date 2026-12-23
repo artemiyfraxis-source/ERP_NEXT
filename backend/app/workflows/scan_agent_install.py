@@ -31,7 +31,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -55,12 +55,14 @@ from app.modules.warehouse.scan_jobs import (
     VNA_CONTROL_SCOPE,
     AgentMachineRefused,
     InstallAlreadySpent,
+    bound_key,
     check_enroll,
     enroll_agent,
     key_of_install,
 )
 from app.shared.clock import as_utc, shop_moment, shop_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
+from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
 
@@ -74,8 +76,9 @@ NO_FILES = "Файлы агента не лежат на этом сервере
 NO_PC_NAME = ("Укажите имя ПК, на который ставится агент: буквы, цифры и дефис, без пробелов. Если поля для имени нет — "
               "обновите страницу")
 HTTPS_ONLY = "Агент устанавливается только по https — откройте ERP по адресу https://… и выпустите команду там"
-BENCH_NOT_READY = "ПК стенда ВАЦ: переустановка — после включения права. Прежний агент на нём работает"
-BENCH_UNMARKED = "Этот ПК управляет ВАЦ — выпустите команду с отметкой «Стенд ВАЦ»"
+BENCH_NOT_READY = ("ПК стенда ВАЦ: переустановка — после включения права. Прежний агент на нём работает; если его ключ истечёт, "
+                   "будет отозван или до конца срока останется меньше 15 суток, команда на этот ПК выпустится здесь же")
+BENCH_RIGHT_HERE = "Право стенда ВАЦ уже включено — выпустите в ERP новую команду на этот ПК"
 OLD_INSTALLER = "Установщик устарел — выпустите команду установки в ERP и выполните её целиком"
 REPEAT = "Эта команда уже выполняется — повторите её через несколько секунд"
 PCS_ADMIN_ONLY = "Список ПК с агентом открыт администратору"
@@ -158,18 +161,17 @@ def new_install_token(request: Request, response: Response, person: Installer, n
     if benches or wish.vna_control:
         if not _superadministrator(identity_factory, person.actor.id):
             raise HTTPException(status_code=403, detail=BENCH_ADMIN_ONLY)
+        # The typed name of the bench PC leads where its row in the list does: the ERP knows it is the bench, mark or no mark.
         if bench_right_enabled():
             kind = scan_agents.BENCH_KIND
         elif any(row["reinstall"] for row in benches):
             kind = scan_agents.BENCH_OLD_KIND
         else:
             raise HTTPException(status_code=409, detail=BENCH_NOT_READY)
-        if not wish.vna_control:
-            raise HTTPException(status_code=409, detail=BENCH_UNMARKED)
     secret, expires = scan_agents.issue_install(
         uow_factory(), created_by=person.actor.id, created_by_name=person.actor.name, pc_name=pc, kind=kind, now=now)
     response.headers.update(NO_STORE)
-    return {"command": install_command(base, secret, pc), "expires_at": expires.isoformat(), "pc_name": pc,
+    return {"command": install_command(base, secret, pc), "expires_at": expires.isoformat(), "pc_name": pc, "key_kind": kind,
             "valid_minutes": int(scan_agents.INSTALL_TTL.total_seconds() // 60)}
 
 
@@ -190,26 +192,56 @@ def enroll(payload: EnrollInput, request: Request, response: Response, now: Now,
     response.headers.update(NO_STORE)
     if re.fullmatch(r"[0-9a-f]{64}", payload.key_hash) is None:
         raise HTTPException(status_code=422, detail=OLD_INSTALLER)
-    try:
+
+    def redeemed() -> tuple[scan_agents.Install, bool]:
         install = scan_agents.redeem_install(
             warehouse_factory(), payload.install_token, payload.machine_id, payload.pc_name, now)
-        if _given_already(install, payload, warehouse_factory, identity_factory, now):
-            return answer
-        superadministrator = _superadministrator(identity_factory, install.created_by)
-        if install.kind != scan_agents.PC_KIND and not superadministrator:
-            raise AgentMachineRefused(BENCH_ADMIN_ONLY)
-        if install.kind == scan_agents.BENCH_OLD_KIND and bench_right_enabled():
-            raise AgentMachineRefused(BENCH_UNMARKED)
-        check_enroll(warehouse_factory(), payload.machine_id, may_replace=superadministrator, kind=install.kind)
-        _give_key(install, payload, superadministrator, warehouse_factory, identity_factory, now)
+        return install, _given_already(install, payload, warehouse_factory, identity_factory, now)
+
+    try:
+        install, given = redeemed()
+        if not given:
+            try:
+                _exchange(install, payload, warehouse_factory, identity_factory, now)
+            except (AgentMachineRefused, InstallAlreadySpent, IntegrityError):
+                # Two of the same command at once: the other one may have bound this very key meanwhile (the PC is then
+                # «known» to this one) — the repeat gets the same answer, not a refusal.
+                if not redeemed()[1]:
+                    raise
     except (scan_agents.InstallRefused, AgentMachineRefused) as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
     except IdentityValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except (InstallAlreadySpent, IntegrityError) as error:
-        # Two of the same command at once: the other one has given the key — the repeat gets its answer.
         raise HTTPException(status_code=503, detail=REPEAT) from error
     return answer
+
+
+def _exchange(install: scan_agents.Install, payload: EnrollInput, warehouse_factory: Callable, identity_factory: Callable,
+              now: datetime) -> None:
+    superadministrator = _superadministrator(identity_factory, install.created_by)
+    if install.kind != scan_agents.PC_KIND and not superadministrator:
+        raise AgentMachineRefused(BENCH_ADMIN_ONLY)
+    check_enroll(warehouse_factory(), payload.machine_id, may_replace=superadministrator, kind=install.kind)
+    recovery: dict = {}
+    if install.kind == scan_agents.BENCH_OLD_KIND:
+        if bench_right_enabled():
+            raise AgentMachineRefused(BENCH_RIGHT_HERE)
+        recovery = _bench_recovery(warehouse_factory, identity_factory, payload.machine_id, now)
+        if not recovery:
+            raise AgentMachineRefused(BENCH_NOT_READY)
+    _give_key(install, payload, superadministrator, recovery, warehouse_factory, identity_factory, now)
+
+
+def _bench_recovery(warehouse_factory: Callable, identity_factory: Callable, machine_id: str, now: datetime) -> dict:
+    """Why the bench PC may get a key of the previous form (`_key_trouble`), for the journal; {} — it may not."""
+    token_id = bound_key(warehouse_factory(), machine_id)
+    with identity_factory() as uow:
+        token, issuer_active = _keys(uow.session, [token_id] if token_id else []).get(token_id, (None, None))
+        trouble = _key_trouble(token, issuer_active, now)
+        if trouble == "ending":
+            return {"key_state": trouble, "days_left": _days_left(token, now)}
+        return {"key_state": trouble} if trouble else {}
 
 
 def _given_already(install: scan_agents.Install, payload: EnrollInput, warehouse_factory: Callable,
@@ -228,8 +260,8 @@ def _given_already(install: scan_agents.Install, payload: EnrollInput, warehouse
     return True
 
 
-def _give_key(install: scan_agents.Install, payload: EnrollInput, superadministrator: bool, warehouse_factory: Callable,
-              identity_factory: Callable, now: datetime) -> None:
+def _give_key(install: scan_agents.Install, payload: EnrollInput, superadministrator: bool, recovery: dict,
+              warehouse_factory: Callable, identity_factory: Callable, now: datetime) -> None:
     actor = Actor(id=install.created_by, name=install.created_by_name, department="")
     scopes = (*AGENT_SCOPES, VNA_CONTROL_SCOPE) if install.kind == scan_agents.BENCH_KIND else AGENT_SCOPES
     issued = issue_api_token(TOKEN_NAME + scan_agents.pc_key(payload.pc_name), scopes, AGENT_TOKEN_DAYS,
@@ -238,13 +270,19 @@ def _give_key(install: scan_agents.Install, payload: EnrollInput, superadministr
     def revoke(token_id: UUID) -> None:
         revoke_api_token(token_id, actor, now, identity_factory())
 
+    warehouse_uow = warehouse_factory()
+
     def arm(session) -> None:
         # The secret identity made is dropped unseen: the row answers to the PC's own key from the moment it is bound.
         session.execute(update(IdentityApiTokenRow).where(IdentityApiTokenRow.id == issued.token.id)
                         .values(token_hash=payload.key_hash).execution_options(synchronize_session=False))
+        if recovery:
+            warehouse_uow.audit.add(AuditEvent(
+                id=uuid4(), aggregate_id=issued.token.id, event_type="warehouse.agent_bench_key_recovered", actor=actor,
+                occurred_at=now, details={"pc": scan_agents.pc_key(payload.pc_name), "key_kind": "old_form", **recovery}))
 
     try:
-        enroll_agent(warehouse_factory(), issued.token.id, payload.machine_id, revoke, install_id=install.id,
+        enroll_agent(warehouse_uow, issued.token.id, payload.machine_id, revoke, install_id=install.id,
                      may_replace=superadministrator, kind=install.kind, arm=arm)
     except (AgentMachineRefused, InstallAlreadySpent, IntegrityError):
         revoke(issued.token.id)
@@ -260,6 +298,21 @@ def _key_state(token: IdentityApiTokenRow | None, issuer_active: bool | None, no
     if as_utc(token.expires_at) <= as_utc(now):
         return "expired"
     return "active" if issuer_active else "issuer_closed"
+
+
+def _days_left(token: IdentityApiTokenRow, now: datetime) -> int:
+    return (as_utc(token.expires_at) - as_utc(now)).days
+
+
+def _key_trouble(token: IdentityApiTokenRow | None, issuer_active: bool | None, now: datetime) -> str:
+    """What lets the bench PC be given a key of the previous form before the bench right exists: its key is dead
+    (`_key_state`), «not_arrived» — given out and never used, «ending» — BENCH_KEY_DAYS whole days or less; '' — nothing."""
+    state = _key_state(token, issuer_active, now)
+    if state != "active":
+        return state
+    if token.last_used_at is None:
+        return "not_arrived"
+    return "ending" if _days_left(token, now) <= BENCH_KEY_DAYS else ""
 
 
 def _keys(session, token_ids) -> dict:
@@ -279,23 +332,22 @@ def _pcs(warehouse_factory: Callable, identity_factory: Callable, now: datetime)
             state = _key_state(token, issuer_active, now)
             if not pc.pc and state != "active":
                 continue  # a key that was given out, never reached its PC and is dead: nothing to do about it
-            days = (as_utc(token.expires_at) - as_utc(now)).days if state == "active" else None
-            unused = state == "active" and token.last_used_at is None
-            # The bench PC waits for the right — unless its key is dead, dying or never arrived: then the previous form
-            # again, or the bench would stand.
-            reinstall = not pc.bench or bench_right_enabled() or unused or days is None or days <= BENCH_KEY_DAYS
+            # The bench PC waits for the right — unless its key fails: then the previous form again, or the bench would stand.
+            reinstall = not pc.bench or bench_right_enabled() or bool(_key_trouble(token, issuer_active, now))
             listed.append({
                 "pc": pc.pc or token.name.removeprefix(TOKEN_NAME), "version": pc.version, "live": pc.live,
                 "last_seen": shop_moment(pc.last_seen).isoformat() if pc.last_seen else None,
-                "bench": pc.bench, "old_key": pc.old_key, "key_state": state, "unused": unused, "reinstall": reinstall,
-                "expires_at": as_utc(token.expires_at).isoformat() if token else None, "days_left": days})
+                "bench": pc.bench, "old_key": pc.old_key, "key_state": state, "reinstall": reinstall,
+                "unused": state == "active" and token.last_used_at is None, "repeatable": pc.repeatable,
+                "expires_at": as_utc(token.expires_at).isoformat() if token else None,
+                "days_left": _days_left(token, now) if state == "active" else None})
     return listed
 
 
 @router.get("/pcs")
 def agent_pcs(person: Installer, now: Now, warehouse_factory: WarehouseFactory, identity_factory: IdentityFactory) -> dict:
     """The PCs with the agent and their keys — for the one who may reinstall them. `days_left` — whole days of an active
-    key; `unused` — given out, the PC has not come with it yet; `reinstall` — may a command be issued for the PC now;
+    key; `unused` — given out, the PC has not come with it yet (`repeatable` — its command still works); `reinstall` — may a command be issued for the PC now;
     `bench_ready` — does the bench right exist."""
     if not _superadministrator(identity_factory, person.actor.id):
         raise HTTPException(status_code=403, detail=PCS_ADMIN_ONLY)

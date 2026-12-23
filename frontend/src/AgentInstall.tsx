@@ -18,7 +18,7 @@ const days = (count: number) => `${count} ${count % 10 === 1 && count % 100 !== 
 /** Ключ ПК одной строкой: мёртвый — почему, живой — что с ним делать. */
 function keyText(pc: AgentPc): { text: string; tone: string } {
   if (pc.key_state !== "active") return { text: DEAD_KEY[pc.key_state], tone: "tone-danger" };
-  if (pc.unused && !pc.live) return { text: "ключ выдан, агент не выходил на связь — повторите команду на ПК", tone: "tone-warn" };
+  if (pc.unused && !pc.live) return { text: `ключ выдан, агент не выходил на связь — ${pc.repeatable ? "повторите команду на ПК" : "выпустите новую команду"}`, tone: "tone-warn" };
   return pc.old_key ? { text: "старый ключ — переустановите", tone: "tone-warn" } : { text: "действует", tone: "" };
 }
 
@@ -83,19 +83,21 @@ export function AgentInstall() {
     <div className="agent-install-fields">
       <label>Имя ПК, на который ставится агент
         <input name="agent_pc_name" autoComplete="off" spellCheck={false} maxLength={63} value={name} disabled={busy}
-          onChange={(event) => change({ name: event.target.value, ...(benchReady ? {} : { bench: false }) })}
+          onChange={(event) => change({ name: event.target.value, ...(benchReady || listError ? {} : { bench: false }) })}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void issue(); } }} />
       </label>
       <button type="button" className={issued ? "secondary" : "primary"} disabled={busy} onClick={() => void issue()}>
         {busy ? "Готовим команду…" : issued ? "Выпустить ещё раз" : "Выпустить команду"}</button>
     </div>
     <p className="muted">Имя — в Windows на том ПК: Параметры → Система → О системе → «Имя устройства».</p>
-    {administrator && benchReady && <label className="agent-install-bench">
+    {administrator && (benchReady || listError) && <label className="agent-install-bench">
       <input type="checkbox" checked={bench} disabled={busy} onChange={(event) => change({ bench: event.target.checked })} />
       Стенд ВАЦ: этот ПК управляет анализатором</label>}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {issued && <>
       <p>Откройте PowerShell на ПК <b>{issued.pc_name ?? name.trim()}</b> и выполните команду (действует {issued.valid_minutes} мин, один раз, только на этом ПК):</p>
+      {issued.key_kind === "vna-old" && <p className="warning-inline">Это ПК стенда ВАЦ, право стенда ещё не включено: он получит ключ прежнего вида на 90 дней. После включения права переустановите его.</p>}
+      {issued.key_kind === "vna" && <p className="muted">Это ПК стенда ВАЦ: ключ получит право управлять анализатором.</p>}
       <code className="scan-agent-cmd" data-testid="scan-agent-command">{issued.command}</code>
       <p className="scan-agent-actions"><button type="button" className="primary" onClick={() => void copy()}>{copied ? "Скопировано" : "Копировать"}</button></p>
     </>}

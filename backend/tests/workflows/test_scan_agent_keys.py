@@ -19,6 +19,7 @@ from app.modules.warehouse.devices import VnaBindingRow, VnaControlRow
 from app.modules.warehouse.scan_agents import INSTALL_TTL, ScanAgentInstallRow, pc_key
 from app.modules.warehouse.scan_jobs import VNA_CONTROL_SCOPE, AgentTokenRow
 from app.shared.clock import as_utc
+from app.shared.persistence import AuditEventRow
 from app.workflows.scan_agent_install import AGENT_TOKEN_DAYS
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.workflows.test_vna_measurement_api import action, answer, capture, control_heartbeat, create, env, poll  # noqa: F401
@@ -163,7 +164,7 @@ def test_a_lost_answer_is_asked_again_with_the_same_command(tokens_api, level): 
         assert [row.retired for row in session.query(AgentTokenRow)].count(False) == 1
         assert session.query(IdentityApiTokenRow).filter_by(revoked_at=None).count() == 1
     waiting = _pcs(admin)["SKLAD-1"]
-    assert (waiting["unused"], waiting["key_state"], waiting["live"]) == (True, "active", False)
+    assert (waiting["unused"], waiting["key_state"], waiting["live"], waiting["repeatable"]) == (True, "active", False, True)
 
     # The command never gives a second key, nor the key to another machine; a key in use is past repeating.
     assert _enroll(secret).status_code == 403
@@ -181,6 +182,32 @@ def test_a_repeat_after_the_command_has_expired_is_refused(tokens_api):  # noqa:
     assert _enroll(secret, key=key).status_code == 200
     clock.now += INSTALL_TTL + timedelta(seconds=1)
     assert _enroll(secret, key=key).status_code == 403
+    waiting = _pcs(_login("admin"))["SKLAD-1"]
+    assert (waiting["unused"], waiting["repeatable"]) == (True, False), "now a new command is needed"
+
+
+@pytest.mark.parametrize("moment", ["check_enroll", "_give_key"])
+def test_a_repeat_that_overtakes_the_first_request_gets_its_answer(tokens_api, monkeypatch, moment):  # noqa: F811
+    """The storekeeper's repeat runs while the first request binds the key: the PC is «known» by then — by this very key."""
+    sessions, _ = tokens_api
+    person = _person(sessions, "scanner", "storekeeper")
+    secret, key = _secret(_command(person)), _key()
+    from app.workflows import scan_agent_install
+
+    real, first = getattr(scan_agent_install, moment), []
+
+    def overtaken(*args, **kwargs):
+        if not first:
+            first.append(None)
+            first.append(_enroll(secret, key=key).status_code)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(scan_agent_install, moment, overtaken)
+    assert _enroll(secret, key=key).status_code == 200 and first == [None, 200]
+    with sessions() as session:
+        assert session.query(AgentTokenRow).count() == 1
+        assert session.query(IdentityApiTokenRow).filter_by(revoked_at=None).count() == 1
+    assert _beat(_bearer(key)).status_code == 200
 
 
 @pytest.mark.parametrize("step", ["issue_api_token", "enroll_agent"])
@@ -407,8 +434,9 @@ def test_the_bench_pc_is_rekeyed_only_with_the_bench_right_and_works_on(env, ben
     assert silent.status_code == 200
     with sessions() as session:
         assert session.query(VnaControlRow).filter_by(machine_id="pc-1").count() == 0
-    unmarked = admin.post(f"{BASE}/install-token", json={"pc_name": "pc-1"}, headers=_csrf(admin))
-    assert unmarked.status_code == 409 and "Стенд ВАЦ" in unmarked.json()["detail"]
+    # The typed name is enough: the ERP knows the bench, the command carries the right without the mark.
+    typed = admin.post(f"{BASE}/install-token", json={"pc_name": "pc-1"}, headers=_csrf(admin))
+    assert (typed.status_code, typed.json()["key_kind"]) == (200, "vna")
     # A command for another name does not get round it: the PC itself decides at the exchange.
     plain = _enroll(_secret(_command(admin, "PC-9")), "pc-1", "PC-9")
     assert plain.status_code == 403 and "Стенд ВАЦ" in plain.json()["detail"]
@@ -492,7 +520,10 @@ def test_before_the_right_a_bench_pc_whose_key_fails_gets_a_key_of_the_previous_
     asked = storekeeper.post(f"{BASE}/install-token", json={"pc_name": "PC-1"}, headers=_csrf(storekeeper))
     assert asked.status_code == 403 and "суперадминистратор" in asked.json()["detail"]
 
-    secret, key = _secret(_command(admin, "PC-1", vna_control=True)), _key()
+    marked = trouble in ("expired", "dying")  # the row's button sends the mark, a typed name does not: the same command
+    issued = admin.post(f"{BASE}/install-token", json={"pc_name": "pc-1", "vna_control": marked}, headers=_csrf(admin)).json()
+    assert issued["key_kind"] == "vna-old"
+    secret, key = _secret(issued["command"]), _key()
     assert _enroll(secret, "pc-1", "PC-1", key).status_code == 200
     assert _enroll(secret, "pc-1", "PC-1", key).status_code == 200, "its lost answer is asked again as well"
     assert _enroll(secret, "pc-1", "PC-1").status_code == 403, "one key per command"
@@ -500,6 +531,12 @@ def test_before_the_right_a_bench_pc_whose_key_fails_gets_a_key_of_the_previous_
     control_heartbeat(fresh[1])
     _waiting_command(fresh)
     assert poll(fresh).json()["job"], "the bench works on"
+    with sessions() as session:
+        [event] = session.query(AuditEventRow).filter_by(event_type="warehouse.agent_bench_key_recovered")
+        assert event.aggregate_id == _bench_token(sessions) and event.actor_name == "Admin"
+        assert event.details == {"pc": "PC-1", "key_kind": "old_form", **{
+            "dying": {"key_state": "ending", "days_left": 14}, "never arrived": {"key_state": "not_arrived"},
+        }.get(trouble, {"key_state": trouble})}
     listed = _pcs(admin)["pc-1"]
     assert (listed["old_key"], listed["key_state"], listed["reinstall"], listed["days_left"]) == (True, "active", False, AGENT_TOKEN_DAYS)
     clock.now += timedelta(days=2)
@@ -517,7 +554,42 @@ def test_a_recovery_command_makes_no_bench_of_another_pc(env, no_bench_scope, mo
     late = _secret(_command(admin, "PC-1", vna_control=True))
     monkeypatch.setitem(identity_application.API_TOKEN_SCOPES, VNA_CONTROL_SCOPE, "ВАЦ")
     refused = _enroll(late, "pc-1", "PC-1")
-    assert refused.status_code == 403 and "с отметкой" in refused.json()["detail"], "the right is here: no more previous form"
+    assert refused.status_code == 403 and "уже включено" in refused.json()["detail"], "the right is here: no more previous form"
+
+
+def test_a_dead_bench_key_is_replaced_with_one_that_has_the_right_once_it_exists(env, bench_scope):  # noqa: F811
+    admin, old, clock, sessions, *_ = env
+    with sessions() as session:
+        session.get(IdentityApiTokenRow, _bench_token(sessions)).expires_at = as_utc(clock.now) - timedelta(days=1)
+        session.commit()
+    key = _install(admin, "pc-1", "PC-1")
+    with sessions() as session:
+        assert VNA_CONTROL_SCOPE in session.get(IdentityApiTokenRow, _bench_token(sessions)).scopes
+        assert session.query(AuditEventRow).filter_by(event_type="warehouse.agent_bench_key_recovered").count() == 0
+    fresh = (admin, key, *env[2:])
+    control_heartbeat(key)
+    _waiting_command(fresh)
+    assert poll(fresh).json()["job"]
+    assert _pcs(admin)["pc-1"]["old_key"] is False
+
+
+def test_an_instrument_moved_to_a_reinstalled_pc_before_the_right(env, no_bench_scope):  # noqa: F811
+    """The way round of the rollout note: revoke that PC's key, then «Переустановить» — the previous form drives the bench."""
+    admin, *_rest = env
+    sessions = env[3]
+    plain = _install(admin, "pc-2", "PC-2")
+    assert _beat(plain, "pc-2", "PC-2").status_code == 200
+    with sessions() as session:
+        session.query(VnaBindingRow).filter_by(machine_id="pc-1").update({"machine_id": "pc-2"})
+        session.commit()
+        token_id = session.query(AgentTokenRow).filter_by(machine_id="pc-2").one().token_id
+    assert _pcs(admin)["PC-2"]["reinstall"] is False
+    assert admin.post(f"/api/auth/api-tokens/{token_id}/revoke", headers=_csrf(admin)).status_code == 200
+    assert _pcs(admin)["PC-2"]["reinstall"] is True
+    key = _install(admin, "pc-2", "PC-2")
+    control_heartbeat(key, machine="pc-2")
+    with sessions() as session:
+        assert session.query(VnaControlRow).filter_by(machine_id="pc-2").count() == 1, "the bench is offered again"
 
 
 def test_the_storekeeper_learns_that_it_is_the_bench_pc(env, bench_scope):  # noqa: F811

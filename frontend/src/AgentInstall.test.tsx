@@ -31,7 +31,7 @@ it("nothing is issued on opening; the command is asked for the named PC and drop
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
 
-const PC: AgentPc = { pc: "SKLAD-1", version: "2.16.0", live: true, last_seen: "2026-12-23T10:00:00+01:00", bench: false, old_key: false, unused: false, reinstall: true,
+const PC: AgentPc = { pc: "SKLAD-1", version: "2.16.0", live: true, last_seen: "2026-12-23T10:00:00+01:00", bench: false, old_key: false, unused: false, repeatable: false, reinstall: true,
   key_state: "active", expires_at: "2027-03-23T09:00:00+00:00", days_left: 90 };
 const list = (pcs: Partial<AgentPc>[], bench_ready = true) =>
   vi.spyOn(warehouseApi, "agentPcs").mockResolvedValue({ pcs: pcs.map((pc) => ({ ...PC, ...pc })), bench_ready });
@@ -97,11 +97,26 @@ it("a bench PC whose key has failed is offered the way back even before the righ
   await waitFor(() => expect(token).toHaveBeenLastCalledWith("SKLAD-1", false));
 });
 
+it.each([["vna-old", /ключ прежнего вида на 90 дней/], ["vna", /право управлять анализатором/]] as const)(
+  "a typed name of the bench PC gives its command and says what key it is (%s), with the list not loaded too", async (key_kind, text) => {
+    level("superadmin");
+    vi.spyOn(warehouseApi, "agentPcs").mockRejectedValue(new ApiError("Ошибка сервера", 500));
+    vi.spyOn(warehouseApi, "scanAgentInstallToken").mockResolvedValue({ ...ISSUED, pc_name: "OTK-1", key_kind });
+    render(<AgentInstall />);
+    await screen.findByRole("alert");
+    expect(screen.getByRole("checkbox", { name: /Стенд ВАЦ/ })).toBeEnabled(); // новый ПК стенда можно отметить и без списка
+    fireEvent.change(name(), { target: { value: "OTK-1" } }); issue();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByTestId("scan-agent-command")).toHaveTextContent("test-command");
+  });
+
 it("a key the PC has not come with says what to do", async () => {
   level("superadmin");
-  list([{ pc: "NEW-1", live: false, unused: true, version: "", last_seen: null }, { pc: "SWITCHING", live: true, unused: true }]);
+  list([{ pc: "NEW-1", live: false, unused: true, repeatable: true, version: "", last_seen: null }, { pc: "LATE-2", live: false, unused: true },
+    { pc: "SWITCHING", live: true, unused: true }]);
   render(<AgentInstall />);
   expect(await row("NEW-1")).toHaveTextContent("ключ выдан, агент не выходил на связь — повторите команду на ПК");
+  expect(await row("LATE-2")).toHaveTextContent("ключ выдан, агент не выходил на связь — выпустите новую команду");
   expect(await row("SWITCHING")).toHaveTextContent("действует");
 });
 

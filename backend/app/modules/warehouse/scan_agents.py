@@ -278,6 +278,7 @@ class AgentPc:
     token_id: UUID | None  # the key bound to the PC; None — it has none
     old_key: bool  # bound before the install tokens named the PC: works until the PC is reinstalled
     bench: bool  # the VNA bench (`bench_pc`)
+    repeatable: bool = False  # the command that gave the key has not expired: run again, it finishes the install
 
 
 def bench_pc(session: Session, machine_id: str) -> bool:
@@ -298,6 +299,12 @@ def agent_list(uow, *, now: datetime) -> list[AgentPc]:
         session = _session(uow)
         live = {row.machine_id for row in _live(session, now, legacy=False)}
         benches = set(session.scalars(select(VnaBindingRow.machine_id)))
+        running = set(session.scalars(select(ScanAgentInstallRow.id).where(
+            ScanAgentInstallRow.used_at.is_not(None), ScanAgentInstallRow.expires_at > as_utc(now))))
+
+        def repeatable(token_id: UUID | None) -> bool:
+            return token_id is not None and any(install_mark(token_id, kind) in running for kind in INSTALL_KINDS)
+
         rows = session.execute(
             select(ScanAgentRow, AgentTokenRow.token_id, ScanAgentInstallRow.id)
             .outerjoin(AgentTokenRow, (AgentTokenRow.machine_id == ScanAgentRow.machine_id)
@@ -307,7 +314,7 @@ def agent_list(uow, *, now: datetime) -> list[AgentPc]:
             .order_by(ScanAgentRow.pc_name, ScanAgentRow.machine_id))
         found = [AgentPc(pc=row.pc_name or row.machine_id, version=row.version, live=row.machine_id in live,
                          last_seen=row.last_seen, token_id=token_id, bench=row.machine_id in benches,
-                         old_key=token_id is not None and install_id is None)
+                         old_key=token_id is not None and install_id is None, repeatable=repeatable(token_id))
                  for row, token_id, install_id in rows]
         silent = session.execute(
             select(AgentTokenRow.token_id, ScanAgentInstallRow.id)
@@ -315,7 +322,7 @@ def agent_list(uow, *, now: datetime) -> list[AgentPc]:
             .outerjoin(ScanAgentInstallRow, ScanAgentInstallRow.id == AgentTokenRow.token_id)
             .where(AgentTokenRow.retired.is_(False), ScanAgentRow.machine_id.is_(None)))
         found += [AgentPc(pc="", version="", live=False, last_seen=None, token_id=token_id, bench=False,
-                          old_key=install_id is None) for token_id, install_id in silent]
+                          old_key=install_id is None, repeatable=repeatable(token_id)) for token_id, install_id in silent]
     return sorted(found, key=lambda agent: not agent.live)
 
 
