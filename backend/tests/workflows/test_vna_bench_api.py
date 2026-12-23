@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
@@ -20,7 +20,8 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
-from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckAnnulmentRow, VnaCheckRow
+from app.modules.production.vna_check_api import ANNULS
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE, VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
@@ -392,6 +393,24 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
     target = target or dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target, "reason": reason},
                 expect)
+
+
+def annul(env, kind, reason):
+    """«Аннулировать…» in the VNA's card for its failed check of this kind. The bench is signed in as an administrator, and he only
+    learns whom to ask; the same person made a superadministrator goes on in the sign-in he has."""
+    with env["sessions"]() as session:
+        failed = session.scalars(select(VnaCheckRow.id).where(VnaCheckRow.kind == kind, VnaCheckRow.passed.is_(False))).one()
+
+    def press():
+        return env["admin"].post(f"/api/production/instruments/{S2_INSTRUMENT}/vna-checks/{failed}/annulment",
+                                 json={"reason": reason}, headers=_csrf(env["admin"]))
+    refused = press()
+    assert (refused.status_code, refused.json()["detail"]) == (403, ANNULS)
+    with env["sessions"]() as session:
+        session.execute(update(IdentityUserRow).where(IdentityUserRow.login == "admin").values(access_level="superadmin"))
+        session.commit()
+    done = press()
+    assert done.status_code == 200, done.text
 
 
 def retry(env, view, expect=200, **more):
@@ -957,15 +976,9 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
         session.commit()
     assert measure(env, view, expect=409)["detail"]["code"] == "control_failed"
     assert state(env)["due"][0] == {**state(env)["due"][0], "kind": "weekly", "status": "failed"}
-    with env["sessions"]() as session:   # annulled (0270): the failed row stays in the journal and stops nothing any more
-        failed = session.scalar(select(VnaCheckRow).where(VnaCheckRow.source == "weekly-failed"))
-        session.add(VnaCheckAnnulmentRow(
-            check_id=failed.id, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=env["clock"].now,
-            annulled_by=session.scalars(select(VnaSessionRow.operator_id)).first(), annulled_by_name="Руководитель",
-            reason="переход был не затянут"))
-        session.commit()
+    annul(env, "control_standard", "переход был не затянут")   # the failed row stays in the journal and stops nothing any more
     view = state(env)
-    assert view["due"][0]["status"] == "due"
+    assert (view["due"][0]["status"], view["due"][0]["annulled"]) == ("due", True)
     measure(env, view)
 
 

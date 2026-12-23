@@ -68,6 +68,8 @@ export interface VnaBenchDue {
   due_at: string | null;
   last_at: string | null;
   status: "ok" | "due" | "overdue" | "failed";
+  /** Самая последняя проверка вида аннулирована (23.12.2026); прежний сервер поля не присылает. */
+  annulled?: boolean;
 }
 
 export interface VnaBenchStep {

@@ -919,6 +919,7 @@ it("words the server's flex, weekly and monthly phases and the due states", () =
   expect(phaseHint("monthly", phase("thru", "MA6666B (THRU), перемычка", 1)))
     .toBe("Соедините концы кабелей перемычкой из набора (MA6666B (THRU), перемычка). Подключение 1 из 3.");
   expect(dueText({ kind: "weekly", due_at: null, last_at: null, status: "due" }).text).toBe("ещё не выполнялась");
+  expect(dueText({ kind: "weekly", due_at: null, last_at: null, status: "due", annulled: true }).text).toBe("последняя аннулирована");
 });
 
 it("is switched on only when the server answers the bench state", async () => {

@@ -751,7 +751,7 @@ export function dueText(due: VnaBenchDue | undefined): { text: string; tone: str
   const day = due.due_at ? formatMoment(due.due_at).slice(0, 5) : "";
   if (due.status === "ok") return { text: `до ${day}`, tone: "tone-ok" };
   if (due.status === "failed") return { text: "не пройдена — замеры остановлены", tone: "tone-danger" };
-  if (due.status === "due") return { text: day ? `сегодня, ${day}` : "ещё не выполнялась", tone: "tone-warn" };
+  if (due.status === "due") return { text: day ? `сегодня, ${day}` : due.annulled ? "последняя аннулирована" : "ещё не выполнялась", tone: "tone-warn" };
   return { text: day ? `просрочена с ${day}` : "просрочена", tone: "tone-danger" };
 }
 

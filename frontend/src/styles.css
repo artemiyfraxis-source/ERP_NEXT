@@ -637,6 +637,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window > .confirm-panel { font-size: 14px; }
 .page-window > .confirm-panel > h2 { margin: 0 0 8px; padding: 0; font-size: 16px; }
 .page-window > .confirm-panel > :is(p, div:not(.form-actions)) { margin: 0; line-height: 1.45; }
+.confirm-panel > .confirm-reason { margin-top: 12px; }
+.confirm-panel > .confirm-reason > .field-error { color: var(--tone-danger); font-size: 12px; font-weight: 400; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
 .page-window .manual-stock-head:first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 18px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
 .move-dialog { display: grid; gap: 12px; width: min(640px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
@@ -871,9 +873,20 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-mating-history > summary { cursor: pointer; color: var(--muted-foreground); font-size: 13px; padding: 4px 0; }
 .instrument-mating-adjustment .form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 @media (pointer: coarse) { .instrument-matings button, .instrument-mating-adjustment button { min-height: 40px; } }
-.instrument-vna-due { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 4px 32px; margin-bottom: 8px; }
+.instrument-vna-due { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 4px 32px; margin-bottom: 8px; }
 .instrument-vna-due-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .instrument-vna-due-item span { font-size: 13px; }
+/* «Аннулировать…» в строке журнала; кому нельзя — рядом, кого просить. */
+.instrument-vna-annul { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.instrument-vna-facts > p { margin: 0 0 6px; }
+.instrument-vna-facts > .muted-text { font-size: 13px; }
+:is(.instrument-vna-checks, .instrument-vna-facts) .muted-text { color: var(--muted-foreground); }
+@media (pointer: coarse) { .instrument-vna-annul button { min-height: 40px; } }
+/* Телефон: строка — карточка; подписи без значения в ней не показываются, «Аннулировать…» — справа, как значения. */
+@media (max-width: 720px) {
+  .instrument-vna-checks .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:is(:empty, :has(> .cell-wrap:empty)) { display: none; }
+  .instrument-vna-annul { justify-content: flex-end; }
+}
 .instrument-window .instrument-file span { color: var(--muted-foreground); font-size: 12px; }
 /* Карточка СИ — просмотр (владелец 04.12.2026): сведения сеткой, разъёмы, применение, замеры; справа этикетка и документы. */
 .instrument-card { padding: 0; }
