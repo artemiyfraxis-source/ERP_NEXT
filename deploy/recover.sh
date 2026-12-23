@@ -212,12 +212,12 @@ if [ "$command" = --restore ]; then
     [ -n "$now" ] || lost "копия восстанавливалась, но база не отвечает (restore.sh, код $code) — повторить recover.sh --restore"
     [ "$now" = "$m_was" ] || undo "копия базы не восстановилась (restore.sh, код $code)"
   fi
-  text="обновление до $m_rev отменено владельцем: база возвращена из копии"
+  text="Обновление до $m_rev отменено владельцем: база возвращена из копии"
   if [ -n "$swapped" ] && [ "$swapped" != "$ERP_HOME/app.failed" ]; then rm -rf "$ERP_HOME/app.failed"; mv "$swapped" "$ERP_HOME/app.failed"; fi
   clear_mark
   if [ "$code" != 0 ]; then raise "$text, но прежняя версия не запустилась (restore.sh, код $code)"; fi
   write_result false restored "$text, работает $m_old" "$m_old" "$m_was" "$m_was" ""
-  write_status update "Версия $m_rev: $text, работает прежняя версия $m_old" "$m_rev больше не ставится, ждёт следующей версии"
+  write_status update "$text, работает прежняя версия $m_old" "$m_rev больше не ставится, ждёт следующей версии"
   exit 0
 fi
 

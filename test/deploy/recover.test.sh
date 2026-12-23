@@ -214,7 +214,7 @@ check "the previous code is back" rev_is app old1234
 check "with its image" image_is old
 check "nothing to decide any more" [ -z "$(marker)" ]
 check "the previous containers are made before the database comes back" before "up --no-start --no-deps --force-recreate api worker" RESTORE
-check "the banner tells about it" banner "отменено владельцем: база возвращена из копии, работает прежняя версия old1234"
+check "the banner tells about it" banner "\"reason\": \"Обновление до new5678 отменено владельцем: база возвращена из копии, работает прежняя версия old1234"
 check "it is banned before the database is touched" [ "$(cat "$home/banned-before")" = new5678 ]
 check "the same version is not installed again" [ "$(cat "$home/status/banned-revision")" = new5678 ]
 check "the result says so too" result '"ok": false, "step": "restored"'
