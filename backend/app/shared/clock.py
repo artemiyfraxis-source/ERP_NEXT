@@ -75,6 +75,15 @@ def shop_midnight(day: date) -> datetime:
     return datetime.combine(day, time.min, SHOP_TZ)
 
 
+def shop_ago(now: datetime, duration: timedelta) -> datetime:
+    """The moment `duration` of REAL time before `now`, in the zone of `now`. `now - duration` steps the wall clock: over
+    the two DST nights «12 h ago» would be 11 or 13. The zone stays that of `now` because SQLite keeps its wall clock; a
+    zone-less `now` has no switch to cross."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        return now - duration
+    return (as_utc(now) - duration).astimezone(now.tzinfo)
+
+
 # A calendar DATE kept as a moment (timestamptz): instrument verification dates, legacy write-off rows. Written before the
 # shop moved to Berlin (22.12.2026) it is the old zone's midnight — 22:00 or 23:00 of the previous shop day; written now it
 # is shop noon or shop midnight. The day of the moment SIX hours later is the written date in all three shapes.
@@ -88,7 +97,7 @@ def written_day(moment: datetime) -> date:
     return shop_day(as_utc(moment) + WRITTEN_DAY_SHIFT)
 
 
-# Deprecated names, kept ONE release for the branches still importing them (PR #628, `vitya/hybrid`). They are the SAME
+# Deprecated names, kept while open branches still import them (PR #628, `vitya/hybrid`). They are the SAME
 # objects as the shop ones, so a FastAPI dependency override of either name overrides both. New code never uses them.
 MOSCOW = SHOP_TZ
 moscow_now = shop_now

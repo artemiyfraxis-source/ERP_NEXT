@@ -33,7 +33,7 @@ Describe 'bridge task XML' {
         $actionArguments = (Get-Node '/t:Task/t:Actions/t:Exec/t:Arguments').InnerText
         $actionArguments | Should Match '-WindowStyle Hidden'
         $actionArguments | Should Match '-NonInteractive'
-        $actionArguments | Should Match '-File "D:\\fraxis-mb\\ob019-bridge.ps1" -Server http://192.168.1.85$'
+        $actionArguments | Should Match '-File "D:\\fraxis-mb\\ob019-bridge.ps1" -Server http://192.168.1.85 -Channel signed$'
     }
     It 'escapes text for XML' {
         (Get-Node '/t:Task/t:RegistrationInfo/t:Description').InnerText | Should Be 'Fraxis ERP bridge of OB.019 <test> & co'
@@ -55,7 +55,16 @@ Describe 'one installer for the three tasks' {
     It 'runs the writer like the bridge, hidden, against the ERP server' {
         $writer = Get-WriterArguments 'D:\fraxis-mb\ob019-writer.ps1' 'http://192.168.1.85'
         $writer | Should Match '-WindowStyle Hidden'
-        $writer | Should Match '-File "D:\\fraxis-mb\\ob019-writer.ps1" -Server http://192.168.1.85$'
+        $writer | Should Match '-File "D:\\fraxis-mb\\ob019-writer.ps1" -Server http://192.168.1.85 -Channel signed$'
+    }
+    It 'keeps the form before the signed exchange only when told so' {
+        $Channel | Should Be 'signed'
+        Get-WriterArguments 'D:\fraxis-mb\ob019-writer.ps1' 'http://erp' 'token' | Should Match ' -Channel token$'
+        Get-BridgeArguments 'D:\fraxis-mb\ob019-bridge.ps1' 'http://erp' 'token' | Should Match ' -Channel token$'
+    }
+    It 'starts mbd for this PC only unless addresses are given' {
+        $MbdAllow | Should Be ''
+        Get-MbdArguments 'D:\fraxis-mb\mbd.ps1' $MbdAllow | Should Match '-File "D:\\fraxis-mb\\mbd.ps1" -LocalOnly$'
     }
     It 'runs mbd hidden with the allow list as one argument' {
         $mbd = Get-MbdArguments 'D:\fraxis-mb\mbd.ps1' '192.168.1.85,127.0.0.1'
@@ -80,6 +89,7 @@ Describe 'one installer for the three tasks' {
         $source | Should Match 'Register-BridgeTask \$WriterTaskName'
         $source | Should Match "elseif \(-not \(Test-Path \`$tokenPath\)\)"
         $source | Should Match 'Get-BusyMachineSoftware'
+        $source | Should Match 'Copy-Item -Force \(Join-Path \$here ''erp-channel\.ps1''\)'
     }
 }
 

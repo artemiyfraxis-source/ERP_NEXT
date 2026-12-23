@@ -36,7 +36,9 @@ The command runner on the machine PC (`tools/machine-agent/ob019-writer.ps1`, to
 - Machine commands (Стоп / Сброс / Пуск / Сброс аварии, workflows/machine_control_api.py) ride the same queue: `next`
   gives `{id, kind: "control", action, deadline_ms}` — Stop first; the result adds `outcome` (done / failed / expired /
   unknown), `reason` (a code, production/machine_control.py REASONS), `detail` (journal only) and `before` / `after`
-  `{"766": state, "782": alarm}` read on the PC."""
+  `{"766": state, "782": alarm}` read on the PC.
+- The runner 1.6.0 signs both requests and runs only a command whose answer ERP signed (machine_channel.py); the token
+  form of an older runner is accepted until the machine is named in ERP_MACHINE_SIGNED_ONLY."""
 
 from __future__ import annotations
 
@@ -76,6 +78,7 @@ from app.shared.identity import Actor
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested
 
 from .cutting_run_handins import group_runs
+from .machine_channel import COMMANDS, Form, agent_post, note_form, refuse_token_form
 from .machines_api import Bridge, Reader, _inventory, machine_site
 from .ob019_marking import group_laser_mark, marking_plan
 from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choices, group_nominal, wire_label
@@ -1100,19 +1103,22 @@ def _run_verified(uow, row: commands.MachineWriteRow, actor, now: datetime) -> N
     _journal(uow, row.equipment_id, "run_verified", actor, now, text, command_id=str(row.id))
 
 
-def _agent_link(session, bridge: Principal, payload: AgentPayload) -> rules.MachineLinkRow:
+def _agent_link(uow, bridge: Principal, payload: AgentPayload, form: str, now: datetime) -> rules.MachineLinkRow:
+    refuse_token_form(uow, payload.inventory, COMMANDS, form, bridge.actor, now)
+    session = uow.session
     link = session.scalar(select(rules.MachineLinkRow).where(
         rules.MachineLinkRow.inventory_number == _inventory(payload.inventory)))
     if link is None or link.kind != rules.KIND_OB019 or link.token_id != bridge.actor.id \
             or link.machine_id != " ".join(payload.machine_id.split()):
         raise HTTPException(403, f"Этот ПК или токен не привязан к {payload.inventory}")
+    note_form(uow, link, COMMANDS, form, bridge.actor, now)
     return link
 
 
-@router.post("/agent/writes/next")
-def next_command(payload: AgentPayload, bridge: Bridge, factory: Factory, now: Now) -> dict:
+@agent_post(router, "/agent/writes/next")
+def next_command(payload: AgentPayload, bridge: Bridge, form: Form, factory: Factory, now: Now) -> dict:
     with factory() as uow:
-        link = _agent_link(uow.session, bridge, payload)
+        link = _agent_link(uow, bridge, payload, form, now)
         row, expired = commands.claim(uow.session, link.equipment_id, now, payload.runner_version)
         _closed(uow, expired, bridge.actor, now)
         uow.commit()
@@ -1139,10 +1145,11 @@ def next_command(payload: AgentPayload, bridge: Bridge, factory: Factory, now: N
                             "bits": commands.expected_bits(row), "states": list(commands.IDLE_STATES)}}
 
 
-@router.post("/agent/writes/{command_id}/result")
-def command_result(command_id: UUID, payload: ResultPayload, bridge: Bridge, factory: Factory, now: Now) -> dict:
+@agent_post(router, "/agent/writes/{command_id}/result")
+def command_result(command_id: UUID, payload: ResultPayload, bridge: Bridge, form: Form, factory: Factory,
+                   now: Now) -> dict:
     with factory() as uow:
-        link = _agent_link(uow.session, bridge, payload)
+        link = _agent_link(uow, bridge, payload, form, now)
         before = uow.session.get(commands.MachineWriteRow, command_id)
         if before is not None and before.equipment_id == link.equipment_id and before.purpose == commands.CONTROL:
             try:
@@ -1195,4 +1202,3 @@ def command_result(command_id: UUID, payload: ResultPayload, bridge: Bridge, fac
                     _journal_counters(uow, row, bridge.actor, now, payload.before)
         uow.commit()
         return {"status": row.status, "error": row.error}
-
