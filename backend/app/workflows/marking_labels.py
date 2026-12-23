@@ -90,12 +90,6 @@ def print_state(job):
     return receipt.get("print_state") or "queued"
 
 
-def _moment(value):
-    if isinstance(value, str):
-        value = datetime.fromisoformat(value)
-    return value.replace(tzinfo=None) if value is not None and value.tzinfo else value
-
-
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -716,10 +710,10 @@ def batch_view(batch, session, now=None):
     # «Принтер ждёт»: nothing finished for a few minutes while tracked labels still sit in the printer's queue.
     stuck = False
     if now is not None and counts["queued"]:
-        marks = [_moment((job.receipt or {}).get("print_state_at")) for job in jobs if states[job.id] == "printed"]
-        marks += [_moment(job.finished_at) for job in jobs if states[job.id] in ("queued", "error") and job.finished_at]
-        last = max((mark for mark in marks if mark), default=None)
-        stuck = last is not None and _moment(now) - last > STUCK_AFTER
+        printed = [(job.receipt or {}).get("print_state_at") for job in jobs if states[job.id] == "printed"]
+        marks = [datetime.fromisoformat(mark) for mark in printed if mark]
+        marks += [job.finished_at for job in jobs if states[job.id] in ("queued", "error") and job.finished_at]
+        stuck = bool(marks) and min(elapsed(mark, now) for mark in marks) > STUCK_AFTER
     progress = f"Напечатано {counts['printed']} из {batch.total - withdrawn} · в очереди {counts['queued'] + counts['error']}"
     if withdrawn:
         progress += f" · отменено {withdrawn}"

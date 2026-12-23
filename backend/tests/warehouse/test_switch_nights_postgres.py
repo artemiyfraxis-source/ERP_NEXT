@@ -4,7 +4,7 @@
 На SQLite — всегда, на PostgreSQL — с `ERP_TEST_POSTGRES_URL` (CI, `migrations-pg`): там сравнивает сама база и отдаёт время
 в том же поясе, что и часы приложения, — как на проде."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import os
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -19,8 +19,12 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — все таблицы, на которые смотрят внешние ключи
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.operations.background import PENDING_ALERT_AFTER, PendingTopic, assess
+from app.modules.production import application as production, machine_history, machine_runs
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.vna_session_infrastructure import COMMAND_TIMEOUT, VnaCommandRow, VnaSessionRepository, VnaSessionRow
+from app.modules.purchasing import upd_parse, upd_pdf
+from app.modules.purchasing.infrastructure import DocumentFileRow, UpdDocumentRow
+from app.modules.purchasing.upd_registry import UpdError
 from app.modules.references.infrastructure import EquipmentMachineRow, EquipmentModelRow, EquipmentUnitRow
 from app.modules.techcards.harness.schema import FOLD_WINDOW, HarnessRevision
 from app.modules.warehouse import devices, document_print, label_jobs, plain_scans, print_scan_api, printer_commands
@@ -34,11 +38,14 @@ from app.modules.warehouse.marking_profiles import MarkingBatchRow, MarkingBindi
 from app.modules.warehouse.printer_commands import PrinterCommandRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentInstallRow, ScanAgentRow
 from app.modules.warehouse.scan_jobs import CLAIMED_TIMEOUT, PENDING_TIMEOUT, ScanJobClosed, ScanJobRow
+from app.shared.clock import SHOP_TZ
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOutboxRepository, create_schema, shop_zone_session
-from app.workflows import equipment_setup_model, marking_labels, project_drawings_print, warehouse_stations
+from app.workflows import (
+    equipment_setup_model, instrument_labels, marking_labels, project_drawings_print, qc_items_api, warehouse_stations,
+)
 from tests.production.test_vna_failures_postgres import bench_session
-from tests.shared.switch_nights import later, on_switch_nights
+from tests.shared.switch_nights import in_python, later, on_switch_nights
 from tests.warehouse.test_marking_agent import _batch
 
 PC, OTHER_PC, SCANNER, SERIAL, GODEX, MFP = "pc-1", "pc-2", "HP LaserJet WIA", "21109001", "Godex EZ2350i", "HP LaserJet"
@@ -49,7 +56,7 @@ SPARE = timedelta(seconds=30)
 TOUCHED = (VnaCommandRow, VnaSessionRow, LabelJobRow, LabelAgentRow, MarkingBatchRow, PrinterCommandRow, MarkingBindingRow, MarkingProfileRow, DocumentPrintJobRow,
            ScanJobRow, ScanAgentInstallRow, vna_jobs.AgentVnaRow, VnaControlRow, VnaBindingRow, VnaIdentityRow, DeviceRow, PrinterRow,
            ScanAgentRow, EquipmentMachineRow, EquipmentUnitRow, EquipmentModelRow, ProductionInstrumentRow, IdentityUserRow,
-           OutboxMessageRow, AuditEventRow)
+           UpdDocumentRow, DocumentFileRow, OutboxMessageRow, AuditEventRow)
 
 
 @pytest.fixture(scope="module")
@@ -354,7 +361,7 @@ def test_a_failed_message_is_retried_after_its_pause(sessions, now):
         assert outbox.next_unpublished("nights", later(now, timedelta(seconds=3))).id == key
 
 
-@on_switch_nights
+@in_python
 def test_ages_counted_in_python_are_real(now):
     for age, late in ((PENDING_ALERT_AFTER - SPARE, False), (PENDING_ALERT_AFTER + SPARE, True)):
         topic, = assess({}, [PendingTopic("nights", 1, later(now, -age))], now).topics
@@ -362,3 +369,143 @@ def test_ages_counted_in_python_are_real(now):
     for age, folds in ((FOLD_WINDOW - SPARE, True), (FOLD_WINDOW + SPARE, False)):
         revision = SimpleNamespace(kind="saved", closed=False, saved_by="Технолог", started_at=later(now, -age))
         assert HarnessRevision.takes_autosave(revision, "Технолог", now) is folds
+
+
+@on_switch_nights
+def test_a_device_unseen_for_a_day_leaves_the_screen(sessions, now):
+    with sessions.begin() as session:
+        pc(session, later(now, -(LIVE_FOR + SPARE)))                    # сам ПК не на связи
+    with sessions() as session:
+        for age, gone in ((warehouse_stations.STALE_AFTER - SPARE, False), (warehouse_stations.STALE_AFTER + SPARE, True)):
+            row = session.get(ScanAgentRow, PC)
+            row.last_seen = later(now, -age)
+            session.flush()
+            session.expire(row)
+            clock = warehouse_stations._Clock(session, now)
+            assert (clock.expired(row.last_seen), clock.gone(PC, True, row.last_seen)) == (gone, gone)
+        session.rollback()
+
+
+@on_switch_nights
+def test_the_printer_of_instrument_labels_is_online_two_real_minutes(sessions, now):
+    for age, online in ((instrument_labels.AGENT_TIMEOUT - SPARE, True), (instrument_labels.AGENT_TIMEOUT + SPARE, False)):
+        with sessions.begin() as session:
+            session.merge(LabelAgentRow(id=1, last_seen=later(now, -age), host="Склад", printer="TSC"))
+        with sessions() as session:
+            assert instrument_labels.label_agent_in(session, now)["online"] is online
+
+
+@on_switch_nights
+@pytest.mark.parametrize("silent,stuck", [(marking_labels.STUCK_AFTER - SPARE, False), (marking_labels.STUCK_AFTER + SPARE, True)],
+                         ids=("prints", "waits"))
+def test_the_printer_waits_hint_counts_real_minutes(sessions, now, silent, stuck):
+    with sessions.begin() as session:
+        pc(session, now)
+    batch = _batch(sessions, now)
+    at = later(now, -silent)
+    with sessions.begin() as session:
+        for job in session.scalars(select(LabelJobRow).where(LabelJobRow.batch_id == batch)):
+            state = {"print_state": "printed", "print_state_at": at.isoformat()} if job.sequence == 1 else {}
+            job.status, job.taken_at, job.finished_at = "spooled", at, at
+            job.attempt, job.claim_token_id, job.receipt = str(uuid4()), uuid4(), {"tracked": True, **state}
+    with sessions() as session:
+        assert marking_labels.batch_view(session.get(MarkingBatchRow, batch), session, now)["stuck"] is stuck
+
+
+@on_switch_nights
+def test_a_reading_of_an_upd_may_be_restarted_when_it_really_hangs(sessions, now):
+    for age, restarted in ((upd_pdf.STALE_CLAIM - SPARE, False), (upd_pdf.STALE_CLAIM + SPARE, True)):
+        key, file = str(uuid4()), uuid4()
+        with sessions.begin() as session:
+            session.add(DocumentFileRow(id=file, sha256=(uuid4().hex * 2), file_name="УПД.pdf", size=1, content=b"%", created_at=now))
+            session.flush()
+            session.add(UpdDocumentRow(id=key, origin=upd_pdf.ORIGIN, file_name="УПД.pdf", file_id=file, status=upd_parse.PARSING,
+                                       synced_at=later(now, -age), created_at=now))
+        with sessions() as session:
+            work = SimpleNamespace(session=session, audit=SimpleNamespace(add=lambda _event: None))
+            assert allowed(lambda: upd_pdf.queue_parse(work, key, WORKER, now), UpdError) is restarted
+
+
+@on_switch_nights
+def test_finished_jobs_are_kept_thirty_real_days(sessions, uow, now):
+    def rows(age):
+        at = later(now, -(label_jobs.KEEP_FINISHED + age))
+        done = dict(created_at=at, taken_at=at, finished_at=at)
+        return (LabelJobRow(id=uuid4(), created_by="Склад", kind="sample", copies=1, tspl=b"PRINT 1,1", status="printed", **done),
+                DocumentPrintJobRow(id=uuid4(), created_by="Склад", title="Паспорт", source="upload", pdf=b"%PDF", sha256="0" * 64,
+                                    pages=1, copies=1, target_machine_id=PC, target_printer=MFP, status="spooled",
+                                    attempt=str(uuid4()), claim_token_id=uuid4(), **done),
+                ScanJobRow(id=uuid4(), status="failed", requested_by="Кладовщик", created_at=at, claimed_at=at, finished_at=at,
+                           target_machine_id=PC, target_scanner=SCANNER, error="Сканер не ответил"))
+    with sessions.begin() as session:
+        pc(session, now)
+        kept, old = rows(-SPARE), rows(SPARE)
+        session.add_all((*kept, *old))
+    assert label_jobs.KEEP_FINISHED == document_print.KEEP_FINISHED == scan_jobs.KEEP_FINISHED
+    label_jobs.claim(uow(), printer="TSC", host="Склад", now=now)
+    document_print.claim(uow(), machine_id=PC, token_id=uuid4(), printers=[MFP], now=now)
+    scan_jobs.claim(uow(), now=now, machine_id=PC)
+    with sessions() as session:
+        assert [session.get(type(row), row.id) is not None for row in (*kept, *old)] == [True] * 3 + [False] * 3
+
+
+@in_python
+def test_the_month_windows_of_the_plan_and_of_the_qc_board_are_thirty_real_days(now):
+    asked = []
+    work = SimpleNamespace(production=SimpleNamespace(
+        planned=lambda since: asked.append(since) or [], lock_projects=lambda _ids, *, projects, planned_since: asked.append(planned_since)))
+    production._live_tasks(work, now)
+    production.lock_reflow_projects(work, [], now)
+
+    class Asked(Exception):
+        pass
+
+    class Board:
+        qc_reviews = SimpleNamespace(queue_boxes=lambda: [])
+
+        def __enter__(self):
+            def board(since):
+                asked.append(since)
+                raise Asked
+            self.qc_reviews.board = board
+            return self
+
+        def __exit__(self, *_error):
+            return False
+    with pytest.raises(Asked):
+        qc_items_api.qc_board(None, now, Board, None)
+    assert asked == [later(now, -timedelta(days=30))] * 3 and {moment.utcoffset() for moment in asked} == {
+        later(now, -timedelta(days=30)).utcoffset()}
+
+
+# --- ОБ.019: снимок станка и строки его истории сравниваются как моменты --------------------------------------------------
+
+SECOND_PASS = datetime(2027, 10, 31, 2, 0, 5, tzinfo=SHOP_TZ, fold=1)      # запись взята в 02:59:55 первого прохода
+WEEKDAY = datetime(2026, 12, 22, 10, tzinfo=SHOP_TZ)
+
+
+@pytest.mark.parametrize("now", (WEEKDAY, SECOND_PASS), ids=("weekday", "second-pass"))
+@pytest.mark.parametrize("reported,settled", [(timedelta(seconds=3), True), (timedelta(seconds=9, milliseconds=500), False)],
+                         ids=("after-the-write", "before-the-write"))
+def test_a_counter_check_takes_the_snapshot_that_came_after_the_write(now, reported, settled):
+    taken = timedelta(seconds=9) if not settled else timedelta(seconds=10)
+    snapshot = SimpleNamespace(reported_at=later(now, -reported), link_state="ok", registers={"649": 7, "650": 0})
+    session = SimpleNamespace(get=lambda *_key: snapshot, flush=lambda: None, refresh=lambda *_row, **_lock: None)
+    row = SimpleNamespace(equipment_id=uuid4(), status="done", taken_at=later(now, -taken), finished_at=later(now, -timedelta(seconds=2)),
+                          payload={"run": {"kind": "cutting", "counter": 7}})
+    assert (machine_runs.verified(session, row, now) is not None) is settled
+    assert row.payload["run"]["check"] == ("ok" if settled else "pending")
+
+
+@pytest.mark.parametrize("now", (WEEKDAY, SECOND_PASS), ids=("weekday", "second-pass"))
+@pytest.mark.parametrize("before,kept", [(timedelta(seconds=10), False), (-timedelta(seconds=10), True)], ids=("later", "clock-stepped-back"))
+def test_a_history_row_keeps_its_own_moment_unless_the_clock_stepped_back(monkeypatch, now, before, kept):
+    last = SimpleNamespace(recorded_at=later(now, -before))
+    written = []
+    session = SimpleNamespace(scalar=lambda _query: last, add=written.append, flush=lambda: None,
+                              get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    monkeypatch.setattr(machine_history, "open_run", lambda *_run: (None, None, ""))
+    monkeypatch.setattr(machine_history, "_reason", lambda *_row: "counter")
+    machine_history._record(session, SimpleNamespace(equipment_id=uuid4()), {649: 7, 650: 0, 766: 102}, "boot", 2, now, str)
+    assert written[0].recorded_at == (last.recorded_at if kept else now)
+    assert written[0].recorded_at.utcoffset() == (last.recorded_at if kept else now).utcoffset()
