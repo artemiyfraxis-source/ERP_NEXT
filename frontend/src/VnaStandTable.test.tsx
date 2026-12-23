@@ -25,11 +25,11 @@ const good = { faces: ["SMA вилка", "3,5 мм розетка"], frequency_o
 const link = (id: string, number: string, extra: Partial<VnaStandLink> = {}): VnaStandLink => ({ instrument_id: id, number, name: "Переход ADP1A", text: "SMA вилка – 3,5 мм розетка",
   article: "ADP1A-35F-35F", serial_number: "TST-1", grn: "FRX.26.000008", reversed: false, source: "picked", set_at: null, confirmed: true, carried_over: false, status: good,
   f_max_ghz: 26.5, resource_used: 288, resource_limit: 500, control_due: "2027-08-14", problem: null, ...extra });
-const session = (extra: Partial<VnaBenchSession> = {}) => ({ id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+03:00",
+const session = (extra: Partial<VnaBenchSession> = {}) => ({ id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T08:00:00+01:00",
   operator: "Контролёр", steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: null }], command: null, items: [], checks: [], ...extra }) as VnaBenchSession;
 const state = (one: VnaStandLink[], two: VnaStandLink[] = [], extra: { session?: VnaBenchSession; unused?: string } = {}) => ({
   device: { pc_name: "ПК", agent_online: true, vna_online: true, instrument_number: "СИ.900", instrument_id: "v", model: "Planar", serial: "1", s2vna_ready: true, warmup_min: 90, refusal: null },
-  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+03:00", valid_until: "2026-12-21T14:00:00+03:00", reason: null, temperatures: null }, due: [],
+  calibration: { valid: true, calibrated_at: "2026-12-21T08:00:00+01:00", valid_until: "2026-12-21T12:00:00+01:00", reason: null, temperatures: null }, due: [],
   session: extra.session ?? session(),
   stand: { source: "session", ports: [], stored: true, links: [{ port: 1, links: one, unused: extra.unused ?? null }, { port: 2, links: two, unused: null }] } }) as unknown as VnaBenchState;
 const scheme = () => screen.findByRole("group", { name: "Цепочка подключения" });
@@ -189,7 +189,7 @@ it("a failed step: the stand is changed as usual when the server lets it be left
 });
 
 it("while a command runs the buttons of the stand are off with the reason; a viewer has none", async () => {
-  const running = session({ state: "running", command: { label: "калибровка", state: "running", since: "2026-12-21T12:00:00+03:00" } });
+  const running = session({ state: "running", command: { label: "калибровка", state: "running", since: "2026-12-21T10:00:00+01:00" } });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: running }));
   const { unmount } = render(<VnaBench canEdit />);
   expect(within(await scheme()).getAllByRole("button").every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
@@ -455,7 +455,7 @@ it("a lost check is repeated with no item on the scheme; an item chosen after it
 
 /* СИ в паре: сервер переходы паре не подбирает, а в списке замеров сеанса их нет — окно берёт те, что стоят. */
 const pairItem = (over: object = {}) => ({ id: "i1", version: 1, target: { kind: "instrument", instrument_id: "x1", number: "СИ.050", name: "Переход", serial_number: null, pair_with: "x2", pair_number: "СИ.051" }, plan, connections_total: 1, connections: [], trace: [],
-  verdict: { code: "pass", worst_vswr: 1.05, worst_mhz: 100, norm_vswr: 1.15, uncertainty: 0.02, reason: "", final: true }, refusal: null, recorded_at: "2026-12-21T12:00:00+03:00", recorded_to: null, ...over });
+  verdict: { code: "pass", worst_vswr: 1.05, worst_mhz: 100, norm_vswr: 1.15, uncertainty: 0.02, reason: "", final: true }, refusal: null, recorded_at: "2026-12-21T10:00:00+01:00", recorded_to: null, ...over });
 const ff = { text: "3,5 мм розетка – 3,5 мм розетка", status: { ...good, faces: undefined } } as Partial<VnaStandLink>;
 
 it("a pair after a reload of the page is planned through the adapters that stand, and «Перемерить» sends them", async () => {
@@ -625,7 +625,7 @@ it("a pair scanned on a stand put on for another item: planned through what stan
   expect(declared).not.toHaveBeenCalled();
 });
 
-it.each([["before", "2026-12-21T11:00:00+03:00", "Годен"], ["after", "2026-12-21T13:00:00+03:00", "Стенд с прошлого изделия"]])("a pair on load: an adapter put on %s its measurement", async (_when, at, text) => {
+it.each([["before", "2026-12-21T09:00:00+01:00", "Годен"], ["after", "2026-12-21T11:00:00+01:00", "Стенд с прошлого изделия"]])("a pair on load: an adapter put on %s its measurement", async (_when, at, text) => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [link("a7", "СИ.077", { ...ff, set_at: at })], { session: session({ items: [pairItem()] } as never) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
   render(<VnaBench canEdit />);
@@ -868,9 +868,9 @@ it("the re-measure form is open, a view step is lost and the plan could not be r
 });
 
 /* Окно открыли через часы после замера: калибровки уже нет. Лампа — о том, что сейчас, прошлый итог — строкой. */
-const expired = (over: object = {}, items: object[] = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, worst_vswr: 1.538 }, recorded_to: "карточка СИ.050", connections: [{ no: 1, status: "passed", max_vswr: 1.538, max_mhz: 1, measured_at: "2026-12-21T12:35:00+03:00" }] }]) => {
-  const now = state([], [], { session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-21T09:00:00+03:00" }], items } as never) });
-  return { ...now, calibration: { valid: false, calibrated_at: "2026-12-21T09:00:00+03:00", valid_until: "2026-12-21T13:00:00+03:00", reason: "Истекли 4 часа", temperatures: null }, device: { ...now.device, acm: { model: "ACM2520", serial: "1" }, ...over } } as unknown as VnaBenchState;
+const expired = (over: object = {}, items: object[] = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, worst_vswr: 1.538 }, recorded_to: "карточка СИ.050", connections: [{ no: 1, status: "passed", max_vswr: 1.538, max_mhz: 1, measured_at: "2026-12-21T10:35:00+01:00" }] }]) => {
+  const now = state([], [], { session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-21T07:00:00+01:00" }], items } as never) });
+  return { ...now, calibration: { valid: false, calibrated_at: "2026-12-21T07:00:00+01:00", valid_until: "2026-12-21T11:00:00+01:00", reason: "Истекли 4 часа", temperatures: null }, device: { ...now.device, acm: { model: "ACM2520", serial: "1" }, ...over } } as unknown as VnaBenchState;
 };
 
 it("the calibration is over: the lamp says what is true now, the last result is a line under it", async () => {
@@ -947,7 +947,7 @@ it("the link is down: one statement, next to the key", async () => {
 });
 
 it("the re-measure form is open when the calibration runs out: it gives way to the calibration and comes back with the typed reason", async () => {
-  const items = [{ ...failedItem(alone), connections: [{ no: 1, status: "passed", max_vswr: 1.5, max_mhz: 1, measured_at: "2026-12-21T12:35:00+03:00" }] }];
+  const items = [{ ...failedItem(alone), connections: [{ no: 1, status: "passed", max_vswr: 1.5, max_mhz: 1, measured_at: "2026-12-21T10:35:00+01:00" }] }];
   const valid = state([], [], { session: session({ items } as never) }), over = expired({}, items);
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(valid);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
@@ -961,7 +961,7 @@ it("the re-measure form is open when the calibration runs out: it gives way to t
   await lamp("Калибровка истекла");
   expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Откалибровать заново" })).toBeInTheDocument();
-  read.mockResolvedValue({ ...valid, calibration: { ...valid.calibration, calibrated_at: "2026-12-21T13:30:00+03:00", valid_until: "2026-12-21T17:30:00+03:00" } });
+  read.mockResolvedValue({ ...valid, calibration: { ...valid.calibration, calibrated_at: "2026-12-21T11:30:00+01:00", valid_until: "2026-12-21T15:30:00+01:00" } });
   vi.spyOn(vnaBenchApi, "runStep").mockImplementation(() => vnaBenchApi.state());
   fireEvent.click(document.querySelector(".vb-clean input")!);
   fireEvent.click(screen.getByRole("button", { name: "Откалибровать заново" }));
@@ -969,7 +969,7 @@ it("the re-measure form is open when the calibration runs out: it gives way to t
 });
 
 it("calibrated again in the same session: the result of before stays a line, the next item leads", async () => {
-  const items = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, code: "pass" }, connections: [{ no: 1, status: "passed", max_vswr: 1.05, max_mhz: 1, measured_at: "2026-12-21T09:35:00+03:00" }] }];
+  const items = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, code: "pass" }, connections: [{ no: 1, status: "passed", max_vswr: 1.05, max_mhz: 1, measured_at: "2026-12-21T07:35:00+01:00" }] }];
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([], [], { session: session({ items } as never) }));   // calibrated at 10:00
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
   render(<VnaBench canEdit />);
@@ -1086,7 +1086,7 @@ it("a pair on the scheme, its adapter turned and ANOTHER measurement lost in ano
 });
 
 it("«Откалибровать заново» is running: the timer, not the verdict of the calibration before", async () => {
-  const items = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, code: "pass" }, connections: [{ no: 1, status: "passed", max_vswr: 1.05, max_mhz: 1, measured_at: "2026-12-21T12:35:00+03:00" }] }], over = expired({}, items);
+  const items = [{ ...failedItem(alone), verdict: { ...failedItem(alone).verdict, code: "pass" }, connections: [{ no: 1, status: "passed", max_vswr: 1.05, max_mhz: 1, measured_at: "2026-12-21T10:35:00+01:00" }] }], over = expired({}, items);
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue({ ...over, session: { ...over.session!, state: "running", steps: [{ key: "calibration", status: "running", result_text: null, refusal: null, finished_at: null }], command: { label: "калибровка", state: "running", since: new Date().toISOString() } } } as unknown as VnaBenchState);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [] } as VnaBenchPlan);
   render(<VnaBench canEdit />);
@@ -1126,7 +1126,7 @@ it("the session was opened while the number was being searched: the plan is read
 });
 
 /* Стенд и чужая команда приходят одним ответом: окно занято, но прежнюю сторону всё равно не берёт. */
-const busyWith = { state: "running", command: { label: "развёртка", state: "running", since: "2026-12-21T12:00:00+03:00" } };
+const busyWith = { state: "running", command: { label: "развёртка", state: "running", since: "2026-12-21T10:00:00+01:00" } };
 const never = async (planned: ReturnType<typeof byStand>, measure: ReturnType<typeof vi.spyOn>, session_: string) => {
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith(session_, right(true)));
   await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());

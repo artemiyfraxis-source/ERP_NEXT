@@ -115,7 +115,7 @@ it("names on the link itself why it is unfit: control, resource, frequency, file
 });
 
 it("a link «из прошлого раза» waits for a confirmation and the status line says so", () => {
-  const chain = chainOf(withStand([link("a1", "СИ.008", { source: "carried-over", confirmed: false, carried_over: true, set_at: "2026-12-20T09:00:00+03:00" })]));
+  const chain = chainOf(withStand([link("a1", "СИ.008", { source: "carried-over", confirmed: false, carried_over: true, set_at: "2026-12-20T07:00:00+01:00" })]));
   expect(chain.views![0].rows[0]).toMatchObject({ state: "carried", carried: true, since: "с 20.12" });
   expect(standTodo(chain)).toMatchObject({ kind: "confirm", ports: [{ port: 1, rows: [{ number: "СИ.008" }] }] });
 });
@@ -250,7 +250,7 @@ it("a refused plan is red with its reason; a place not filled yet is amber", () 
 });
 
 it("states a running command and a running measurement without a colour", () => {
-  const busy = stateOf({ session: sessionOf({ command: { label: "калибровка АКМ", since: "2026-12-21T10:00:00+03:00", state: "running" } as never }) });
+  const busy = stateOf({ session: sessionOf({ command: { label: "калибровка АКМ", since: "2026-12-21T08:00:00+01:00", state: "running" } as never }) });
   expect(status({ state: busy })).toEqual({ tone: "neutral", text: "Прибор занят", detail: "Выполняется: калибровка АКМ." });
   expect(status({ target: kb, plan: {} as VnaBenchPlan, running: true })).toMatchObject({ tone: "neutral", text: "Идёт замер" });
 });

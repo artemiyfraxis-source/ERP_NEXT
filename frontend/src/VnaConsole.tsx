@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { failureText, productionApi, type VswrTaskOverview } from "./api";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
-import { formatServerClock } from "./serverTime";
+import { formatServerClock, serverDay } from "./serverTime";
 import { otkTarget } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchDue, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
 import type { StandChain, StandStatus, StandTodo } from "./vnaStandModel";
@@ -58,10 +58,11 @@ export function checkNotice(due: VnaBenchDue): { head: string; rest: string; fai
   const name = `${CHECK_NAME[due.kind] ?? "Плановая"} проверка ВАЦ`;
   if (due.status === "failed") return { head: `${name} не пройдена`, rest: "замеры остановлены, пока её не пройдут", failed: true };
   if (due.status !== "due" && due.status !== "overdue") return null;
-  const day = due.due_at ? formatDayMonth(due.due_at) : "";
+  const dayOf = (moment: string) => formatDayMonth(serverDay(moment));   // день цеха: сервер шлёт момент в UTC, и ночью его дата — вчерашняя
+  const day = due.due_at ? dayOf(due.due_at) : "";
   if (!day && !due.last_at) return { head: `${name} ещё не выполнялась`, rest: "замеры не остановлены", failed: false };
   return { head: due.status === "overdue" ? `${name} просрочена${day ? ` с ${day}` : ""}` : `${name}: срок сегодня${day ? `, ${day}` : ""}`,
-    rest: `${due.last_at ? `последняя ${formatDayMonth(due.last_at)}` : "раньше не выполнялась"}, замеры не остановлены`, failed: false };
+    rest: `${due.last_at ? `последняя ${dayOf(due.last_at)}` : "раньше не выполнялась"}, замеры не остановлены`, failed: false };
 }
 export function VnaCheckNotice({ state, onChecks }: { state: VnaBenchState; onChecks?: () => void }) {
   const notes = (state.due ?? []).filter((due) => due.kind !== "flex").map(checkNotice).filter((one): one is NonNullable<typeof one> => one !== null);

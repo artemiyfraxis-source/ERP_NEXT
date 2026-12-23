@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AnalyserCard } from "./AnalyserCard";
-import { chosenVnaWindow, keepVnaWindow } from "./vnaWindowChoice";
+import { chosenVnaWindow, keepVnaWindow, rescanAsked } from "./vnaWindowChoice";
 
 /* Путь назад, пока новое окно стенда не проверено на приборе: старое — рядом, на том же сеансе и калибровке. Данные выдуманные. */
 declare const process: { cwd(): string };
@@ -16,7 +16,7 @@ const target = (number: string) => ({ kind: "instrument", instrument_id: number,
 const item = (number: string) => ({ id: `i-${number}`, version: 1, target: target(number), plan: { ...PLAN }, connections_total: 1, connections: [{ no: 1, status: "passed", max_vswr: 1.1, max_mhz: 900, measured_at: "2026-12-22T09:30:00+01:00" }],
   trace: [], verdict: { code: "pass", worst_vswr: 1.1, worst_mhz: 900, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true }, refusal: null, recorded_at: "2026-12-22T09:31:00+01:00", recorded_to: "карточка", label_instrument_id: null });
 const PLAN = { screen_name: "ОТК — переход", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [], norm_vswr: 1.35, norm_source: "", uncertainty: 0.02, connection_hint: "", refusal: null, adapters: [] };
-interface Given { links?: object[]; stored?: boolean; items?: object[]; broken?: boolean; closed?: boolean; instruments?: object[]; plan?: () => Promise<unknown> }
+interface Given { links?: object[]; stored?: boolean; items?: object[]; broken?: boolean; closed?: boolean; instruments?: object[]; resolve?: () => Promise<unknown>; plan?: () => Promise<unknown> }
 const bench = ({ links = [], stored = links.length > 0, items = [], broken = false, closed = false }: Given = {}): object => broken ? { ...bench(), device: null } : closed ? { ...bench(), session: null } : ({
   device: { pc_name: "ОТК-ВАЦ", agent_online: true, vna_online: true, agent_version: "2.14.0", instrument_number: "ВО.902", instrument_id: "vna", model: "Planar S50180", serial: "1", s2vna_ready: true, warmup_min: 60,
     temperatures: null, acm: null, refusal: null, read_at: null },
@@ -38,7 +38,7 @@ function serve(given: Given = {}) {
     const url = String(input);
     calls.push(`${init?.method ?? "GET"} ${url}`);
     if (url === "/api/production/vna-bench/state") return json(bench(given));
-    if (url === "/api/production/vna-bench/resolve") return json({ candidates: [target("ВО.950")] });
+    if (url === "/api/production/vna-bench/resolve") return json(await (given.resolve?.() ?? { candidates: [target("ВО.950")] }));
     if (url.endsWith("/plan")) return json(await (given.plan?.() ?? PLAN));
     if (url.endsWith("/adhoc/choices")) return json(ADHOC);
     if (url.endsWith("/adhoc/norm")) return json({ status: "ok", reason: "", vswrMax: 1.85, bandMhz: [1, 6000], s21Db: 0.3, lengthM: 0.15, cable: { name: "RG-316", lossDbM: 2 }, ends: [] });
@@ -344,6 +344,22 @@ it.each(["new", "classic"] as const)("the %s window falls after another item was
   await isNew();
   await notChosen(AGAIN);
 }, 60000);
+
+it.each(["new", "classic"] as const)("the %s window is left while its search is on the way: the late answer is not a choice — the request stays", async (first) => {
+  let found: (value: unknown) => void = () => {};
+  serve({ resolve: () => new Promise((resolve) => { found = resolve; }) });
+  keepVnaWindow(first);
+  card("FRX.990К.КБ2.3");
+  await (first === "new" ? isNew() : isClassic());
+  await waitFor(() => expect(calls.some((call) => call.endsWith("/resolve"))).toBe(true));
+  if (first === "new") { fireEvent.click(await old()); await isClassic(); }
+  else { fireEvent.click(screen.getByRole("button", { name: "Новое окно" })); await isNew(); }
+  calls.length = 0;
+  found({ candidates: [target("ВО.950")] });
+  await quiet();
+  expect(sent()).toEqual([]);
+  expect(rescanAsked()).toBe(true);
+}, 30000);
 
 it("F5 right after an ordinary switch, and the journal opened and closed before the scan: the request stays", async () => {
   serve({ items: [item("ВО.940")] });

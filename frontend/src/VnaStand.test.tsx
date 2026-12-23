@@ -87,8 +87,10 @@ it("leaves out of the journal the pieces listed above it", async () => {
 });
 
 it("an overdue check says which, since when, the last one and whether it stops the measurements", () => {
-  const due = { kind: "weekly" as const, due_at: "2026-12-21T00:00:00+03:00", last_at: "2026-12-14T10:00:00+03:00", status: "overdue" as const };
-  expect(checkNotice(due)).toEqual({ head: "Еженедельная проверка ВАЦ просрочена с 21.12", rest: "последняя 14.12, замеры не остановлены", failed: false });
+  const due = { kind: "weekly" as const, due_at: "2026-12-20T22:00:00+01:00", last_at: "2026-12-14T08:00:00+01:00", status: "overdue" as const };
+  expect(checkNotice(due)).toEqual({ head: "Еженедельная проверка ВАЦ просрочена с 20.12", rest: "последняя 14.12, замеры не остановлены", failed: false });
+  // Сервер шлёт UTC: четверть первого ночи 21-го в цехе — это ещё 20-е по UTC.
+  expect(checkNotice({ ...due, due_at: "2026-12-20T23:15:00Z" })?.head).toBe("Еженедельная проверка ВАЦ просрочена с 21.12");
   expect(checkNotice({ ...due, last_at: null })?.rest).toBe("раньше не выполнялась, замеры не остановлены");
   expect(checkNotice({ ...due, kind: "monthly", status: "failed" })).toEqual({ head: "Ежемесячная проверка ВАЦ не пройдена", rest: "замеры остановлены, пока её не пройдут", failed: true });
   expect(checkNotice({ ...due, status: "ok" })).toBeNull();

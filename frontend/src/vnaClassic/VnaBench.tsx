@@ -1062,8 +1062,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   }
 
   async function pick(next: VnaBenchTarget | null, autoOpen = false) {
-    // Изделие выбрали здесь — просить скан больше не о чем.
-    if (next) onChosen?.();
+    // Изделие выбрали здесь — просить скан больше не о чем. Поздний ответ поиска закрытого окна — не выбор.
+    if (next && !gone.current) onChosen?.();
     byHand({ choice: false });
     setFmaxText(""); setFmaxError("");
     // Скан и список знают только номер. Вернулись к потерянному — с переходами, которые человек поставил для него на схеме, а не
