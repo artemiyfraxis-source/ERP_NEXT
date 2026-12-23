@@ -202,7 +202,7 @@ it("a side still needs one more adapter: the planned ones are drawn, the joint i
   await waitFor(async () => expect(await cells()).toEqual(expect.arrayContaining(["TST-914", "TST-915"])));
   expect((await scheme()).querySelectorAll(".clash")).toHaveLength(1);
   await waitFor(() => expect(primary()).toEqual(["Поставить переход на порт 2"]));
-  fireEvent.click(screen.getByRole("button", { name: "Поставить переход на порт 2" }));
+  fireEvent.click(within(await scheme()).getByRole("button", { name: "Поставить переход на порт 2" }));   // «+ На порт 2» на самом стыке
   fireEvent.click(await screen.findByRole("button", { name: "Поставить ВО.973" }));
   await waitFor(async () => expect(await cells()).toContain("TST-973"));
   expect(chain(api.before.mock.calls.at(-1)![1])).toEqual(["a5", "p3"]);
