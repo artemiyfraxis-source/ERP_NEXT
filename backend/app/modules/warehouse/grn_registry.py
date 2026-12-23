@@ -6,7 +6,6 @@ from dataclasses import asdict
 import re
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, case, select, text,
@@ -15,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import Base
 from .grn import (
     GrnCapacityExceeded, GrnCategory, GrnConflict, GrnContext, GrnIdentity, GrnRequest, MAX_SERIAL, OLD_MAX_SERIAL,
@@ -164,7 +164,7 @@ class SqlAlchemyGrnAllocator:
             return existing
         if registered_at.tzinfo is None or registered_at.utcoffset() is None:
             raise ValueError("Для регистрации ГРН требуется серверное время с часовым поясом")
-        year = registered_at.astimezone(ZoneInfo("Europe/Moscow")).year
+        year = registered_at.astimezone(SHOP_TZ).year
         if not 2000 <= year <= 9999:
             raise ValueError("Год регистрации ГРН должен быть в пределах 2000–9999")
         registered_at = registered_at.astimezone(UTC)

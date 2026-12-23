@@ -15,13 +15,14 @@ tcTemplateDropDraft, deleteTemplate. Лист-черновик Google Sheets з�
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import hashlib
 import json
 import re
 from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -106,12 +107,9 @@ def _changed_since(row: Any, draft: TemplateDraft) -> bool:
     return _later(last_change(row)[0], draft.created_at)
 
 
-# Время ERP — московское; SQLite отдаёт его без пояса, PostgreSQL и ответы API — с поясом.
-MOSCOW = timezone(timedelta(hours=3))
-
-
 def _instant(value: datetime) -> datetime:
-    return value if value.tzinfo is not None else value.replace(tzinfo=MOSCOW)
+    """Время ERP — время цеха; SQLite отдаёт его без пояса, PostgreSQL и ответы API — с поясом."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=SHOP_TZ)
 
 
 def sheet_fingerprint(row: Any) -> str:
@@ -421,7 +419,7 @@ def edit_template_draft(
 
 
 def _parsed_time(text: str) -> datetime:
-    """«updatedAt» черновика, как его отдал API («…+03:00»), или без пояса (московское время)."""
+    """«updatedAt» черновика, как его отдал API («…+01:00»), или без пояса (время цеха)."""
     try:
         return datetime.fromisoformat(normalize_text(text).replace("Z", "+00:00"))
     except ValueError as error:

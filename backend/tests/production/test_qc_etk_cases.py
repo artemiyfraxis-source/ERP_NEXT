@@ -615,9 +615,9 @@ def test_auto_acceptance_under_an_unread_etk_leaves_a_visible_flag_and_a_parser_
         assert recorded.status_code == 200, recorded.text
     original_etk = coax_vswr_api._task_etk
     monkeypatch.setattr(coax_vswr_api, "_task_etk", _broken)
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
-    assert dispatch_next_vswr_passed(moscow_now(), sessions) is not None
+    assert dispatch_next_vswr_passed(shop_now(), sessions) is not None
     # Сообщения двух замеров одного момента — в любом порядке: отметка у того изделия, чьё сообщение обработано.
     [first] = [position for position, serial_id in ids.items() if _events(serial_id, AUTO_ACCEPT_SKIPPED)]
     other = 2 if first == 1 else 1
@@ -634,7 +634,7 @@ def test_auto_acceptance_under_an_unread_etk_leaves_a_visible_flag_and_a_parser_
 
     with sessions() as session:
         payload = dict(done[0].payload)
-    assert after_pass(payload, moscow_now(), app.state.production_uow_factory, app.state.techcards_uow_factory,
+    assert after_pass(payload, shop_now(), app.state.production_uow_factory, app.state.techcards_uow_factory,
                       None, None) == "etk_unread"
     assert len(_events(ids[first], AUTO_ACCEPT_SKIPPED)) == 1
     # ЭТК снова читается: изделие не теряется — «замер годен, автоприёмка не выполнялась — примите» (на GET без записи).
@@ -654,7 +654,7 @@ def test_auto_acceptance_under_an_unread_etk_leaves_a_visible_flag_and_a_parser_
 
     monkeypatch.setattr(otk_passport_print, "_checklist", bug)
     with pytest.raises(TypeError):
-        dispatch_next_vswr_passed(moscow_now(), sessions)
+        dispatch_next_vswr_passed(shop_now(), sessions)
     with sessions() as session:
         pending = [row for row in session.scalars(select(OutboxMessageRow)) if row.published_at is None]
         assert len(pending) == 1 and pending[0].dead_lettered_at is None and pending[0].attempt_count == 0

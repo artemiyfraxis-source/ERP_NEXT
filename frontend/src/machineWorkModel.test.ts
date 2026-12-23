@@ -26,7 +26,7 @@ const ETK = { document: { operations: [{ position: 2, fields: { cutTolerance: "0
 const SET = { length_mm: "4857.5", dielectric_strip_mm: "3.1", shield_strip_mm: "5.5", jacket_strip_mm: "9.8", conductor_d_mm: "0.51", dielectric_od_mm: "1.52", shield_od_mm: "1.95" };
 
 it("steps go by planned start (undated last, server order kept), cutting rows after them in server order", () => {
-  const lines = queueLines([step("a"), step("b", "2026-12-11T08:00:00+03:00"), step("c", "2026-12-10T08:00:00+03:00")], [cut("x", "RTK 031")]);
+  const lines = queueLines([step("a"), step("b", "2026-12-11T08:00:00+01:00"), step("c", "2026-12-10T08:00:00+01:00")], [cut("x", "RTK 031")]);
   expect(lines.map((line) => line.key)).toEqual(["step:c", "step:b", "step:a", "cut:x"]);
 });
 

@@ -4,7 +4,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy import engine_from_config, event, pool, text
 
 from app.modules.identity import infrastructure as _identity  # noqa: F401
 from app.modules.procurement import infrastructure as _procurement  # noqa: F401
@@ -33,7 +33,7 @@ from app.modules.operations import infrastructure as _operations  # noqa: F401
 from app.modules.techcards import infrastructure as _techcards  # noqa: F401
 from app.modules.techcards import assembly_drafts_infrastructure as _assembly_drafts  # noqa: F401
 from app.modules.techcards import generator_drafts_infrastructure as _generator_drafts  # noqa: F401
-from app.shared.persistence import Base
+from app.shared.persistence import Base, shop_zone_session
 
 
 config = context.config
@@ -70,6 +70,10 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+    if connectable.dialect.name == "postgresql":
+        # The same session zone as the app's (`shop_zone_session`): a migration that reads or writes zone-less time must not
+        # depend on the zone of the server. One that needs another zone names it (`AT TIME ZONE`), as 0271 does.
+        event.listen(connectable, "connect", shop_zone_session, insert=True)
     with connectable.connect() as connection:
         # Revision ids here run past Alembic's default VARCHAR(32) (0013_production_materials_finished_goods):
         # SQLite ignores the length, PostgreSQL refuses the UPDATE. The table is created wide before Alembic

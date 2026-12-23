@@ -38,7 +38,7 @@ from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integ
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import Base
 
 from . import machines as rules
@@ -695,7 +695,7 @@ def moment(value: datetime | None) -> str | None:
     without the zone the browser read it as its own local time and «Последние записи» disagreed with «Последний сигнал»."""
     if value is None:
         return None
-    return (value.replace(tzinfo=MOSCOW) if value.tzinfo is None else value).isoformat()
+    return (value.replace(tzinfo=SHOP_TZ) if value.tzinfo is None else value).isoformat()
 
 
 def _state_text(words: object) -> str | None:

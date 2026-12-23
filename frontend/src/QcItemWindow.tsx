@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
-import { formatDay, formatMoment, formatNumber } from "./format";
+import { formatDay, formatMoment, formatNumber, formatRecordedDay } from "./format";
 import { PageWindow } from "./PageWindow";
 import { QcRejectWindow, vswrDefectCode } from "./QcRejectWindow";
 import { qualityApi, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
@@ -460,7 +460,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                 title={(() => { const chosen = card.instruments.find((entry) => entry.id === instrumentOf(check)); return chosen ? `${chosen.inventory_number} ${chosen.name}` : undefined; })()}
                 onChange={(event) => { const id = event.target.value; setPicked((current) => ({ ...current, [check.position]: id })); if (id) onToolPicked?.(check.kind, id); }}>
                 <option value="">{card.instruments.length ? "— выберите СИ —" : "нет действующих СИ"}</option>
-                {tools.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}
+                {tools.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatRecordedDay(entry.verification_due)}`}</option>)}
               </select>
               {tools.hidden > 0 && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [check.position]: true }))}>
                 Показать все СИ ({tools.hidden})</button>}
@@ -585,7 +585,7 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
   const lossTone = lossVerdict === "pass" ? "ok" : lossVerdict === "fail" ? "bad" : "";
   const measuring = canMeasure && check.required;
   // «Выпущен» — только когда документ паспорта есть (его время); решение ОТК само паспорт не выпускает.
-  const issuedAt = card.item.passport_issued_at;
+  const issuedAt = card.item.passport_issued_local || card.item.passport_issued_at;
   return <div className="qci-strip">
     <div className={`qci-tile ${check.required ? tone : ""}`} title={check.source || undefined}>
       <span className="qci-label">КСВН{normText}</span>

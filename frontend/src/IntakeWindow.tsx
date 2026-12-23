@@ -3,11 +3,11 @@ import { useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type IntakeAct, type IntakeRow } from "./productionIntakeApi";
-import { isoDay } from "./Gantt";
 import { formatDay, formatNumber } from "./format";
 import { handedOf, kbKey, leftOf } from "./intakeStages";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { parseDecimal } from "./decimalInput";
+import { shopToday } from "./serverTime";
 
 /* Окно приёмки на склад (владелец 22.10): число в колонке «Можно принять» открывает его; та же форма — для
    «Принять всё» проекта. Количество по умолчанию — всё, что можно принять; место — своё у каждой КБ (пусто — прежнее).
@@ -36,7 +36,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
   const [qty, setQty] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((row) => [keyOf(row),
     blank || quantities?.[keyOf(row)] === null ? "" : quantities?.[keyOf(row)] !== undefined ? String(quantities[keyOf(row)]) : row.remaining])));
   const [places, setPlaces] = useState<Record<string, string>>({});
-  const [day, setDay] = useState(() => isoDay(new Date()));
+  const [day, setDay] = useState(() => shopToday());
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -130,7 +130,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
         })}</tbody>
       </table>
       <div className="intake-window-actions">
-        <label className="ship-inline">Дата приёмки<input type="date" aria-label="Дата приёмки" value={day} max={isoDay(new Date())} onChange={(event) => setDay(event.target.value)} /></label>
+        <label className="ship-inline">Дата приёмки<input type="date" aria-label="Дата приёмки" value={day} max={shopToday()} onChange={(event) => setDay(event.target.value)} /></label>
         <button type="button" className="primary" disabled={busy} onClick={submit}>{busy ? "Принимаем…" : `Принять на склад${totalText}`}</button>
       </div>
     </section>

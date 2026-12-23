@@ -27,7 +27,7 @@ from app.modules.purchasing.infrastructure import (
 )
 from app.modules.purchasing.items import alias_key, part_key
 from app.modules.purchasing.suppliers import supplier_key
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.shared.persistence import AuditEventRow, OutboxMessageRow
@@ -109,7 +109,7 @@ def stand():
     app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
     _as("Петров")
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     client = TestClient(app)
     line = consume_procurement_requested(message(1), app.state.procurement_uow_factory())
     assert client.post("/api/procurement/take", json={"line_ids": [str(line.id)]}).status_code == 200
@@ -121,7 +121,7 @@ def stand():
     template.update(calculated_name="", design_article=None, supplier=None, calculated_price_with_vat=None)
     yield Stand(client, sessions, template)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.procurement_uow_factory
     del app.state.purchasing_uow_factory
     engine.dispose()

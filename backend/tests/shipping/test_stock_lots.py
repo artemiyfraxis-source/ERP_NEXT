@@ -29,7 +29,7 @@ from app.modules.shipping.infrastructure import (
 from app.modules.warehouse.grn_registry import GrnRegistryRow
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelJobRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.modules.production.plan import kit_stage_key
@@ -64,10 +64,10 @@ def client(shop):
         actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}),
         permissions={"shipping_goods": "edit", "warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory, app.state.warehouse_uow_factory
 
 

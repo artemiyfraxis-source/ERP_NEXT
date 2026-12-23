@@ -14,7 +14,7 @@ import { KitsetCardView } from "./ProjectCardView";
 import { ProjectsTable } from "./ProjectsTable";
 import { ProjectWindow } from "./ProjectWindow";
 import { purposeLabel } from "./purposeLabels";
-import { serverDay } from "./serverTime";
+import { addDays, shopToday } from "./serverTime";
 import { projectsListApi, type ProjectList } from "./projectsApi";
 
 /* «Проекты» — SUPPLYMAP erptechmap (PortalApp.html openKitsetHub / openKitsetCard). Проект заводится из расчёта:
@@ -92,9 +92,7 @@ function ProjectsHub({ canEdit, canRequest, principal, created }: {
 }
 
 function dateAfter(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return addDays(shopToday(), days);
 }
 
 const PRINTER_CONSUMABLE = " — расходник маркиратора";
@@ -136,7 +134,7 @@ function CreateFromCalc({ canRequest, close, done }: {
     }).catch((reason) => setError(message(reason, "Справочники заявок не загружены")));
   }, [withRequests]);
 
-  const today = serverDay(new Date());
+  const today = shopToday();
   const pastDeadline = Boolean(form.deadline) && form.deadline < today;
   // Прошедший срок проекта принимаем только вторым нажатием: проект сразу станет просроченным.
   const [pastAsked, setPastAsked] = useState(false);

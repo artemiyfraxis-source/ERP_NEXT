@@ -41,7 +41,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -58,6 +57,7 @@ from app.modules.purchasing.invoice_uploads import (
     upload_facts,
 )
 from app.modules.purchasing.suppliers import supplier_key
+from app.shared.clock import shop_day
 from app.shared.identity import Actor
 from app.shared.invoice_reading import PARSER_VERSION, InvoiceReading, line_json, read_invoice
 from app.shared.pdf_text import PdfLimitExceeded
@@ -65,7 +65,6 @@ from app.shared.pdf_text import PdfLimitExceeded
 log = logging.getLogger(__name__)
 TOO_HEAVY = "файл слишком тяжёлый для разбора (превышен лимит обработки)"
 SYNC_ACTOR = Actor(id=UUID(int=0), name="Счета ← закупка", department="Система")
-_MOSCOW = ZoneInfo("Europe/Moscow")
 # СЧЕТ of a line holding an invoice file stored by procurement (an absolute ERP link included).
 _FILE_IN_URL = re.compile(
     r"/api/procurement/files/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.IGNORECASE,
@@ -183,10 +182,6 @@ def file_key_of(url: str | None) -> str | None:
     return found.group(1).lower() if found else None
 
 
-def _moscow_day(value: datetime) -> date:
-    return value.astimezone(_MOSCOW).date() if value.tzinfo is not None else value.date()
-
-
 def _carrying_lines(session) -> list[CarryingLine]:
     rows = session.execute(
         select(ProcurementLineRow.id, ProcurementLineRow.legacy_id, ProcurementLineRow.status,
@@ -222,7 +217,7 @@ def _after(a: datetime, b: datetime) -> bool:
 
 
 def _paid_state(lines: list[CarryingLine]) -> ProcurementInvoiceState:
-    days = [_moscow_day(line.paid_at) for line in lines if line.paid_at is not None]
+    days = [shop_day(line.paid_at) for line in lines if line.paid_at is not None]
     sums = [line.sum for line in lines]
     rub = all(value is not None for value in sums) and all((line.currency or "RUB") == "RUB" for line in lines)
     total = int((sum(sums, Decimal(0)) * 100).quantize(Decimal(1))) if rub and sums else None
@@ -447,13 +442,13 @@ def main(argv: list[str] | None = None) -> int:
         print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
         return 2
     from app.database import build_engine, build_procurement_uow_factory, build_purchasing_uow_factory
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
 
     engine = build_engine(url)
     try:
         report = backfill(
             build_procurement_uow_factory(engine), build_purchasing_uow_factory(engine),
-            Actor(id=uuid.uuid4(), name="перенос счетов закупки в реестр", department=""), moscow_now(),
+            Actor(id=uuid.uuid4(), name="перенос счетов закупки в реестр", department=""), shop_now(),
             apply=args.apply,
         )
     finally:

@@ -19,7 +19,7 @@ const line = (id: string, extra: Partial<FulfillmentLine> & Record<string, unkno
 });
 const bound = (id: string) => line(id, { reserved: "4", lot });
 const kit = (id: string, project: string, kb: string, status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => ({
-  id, number: `REQ.26.000000${id}`, version: 3, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер", purpose: `${project} · ${kb} · Жгут питания`,
+  id, number: `REQ.26.000000${id}`, version: 3, created_at: "2026-12-01T08:00:00+01:00", requester: "Мастер", purpose: `${project} · ${kb} · Жгут питания`,
   project, deadline: "2026-12-12", status, kind: "main", handout_location: null, return_location: null, fully_reserved: false, lines, ...extra,
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -209,7 +209,7 @@ it.each([["окно заявки", { project: "", purpose: "728К.1 / КБ1" }],
 
 it("the table: nearest deadline first, closed last; the next step in the row; the project is not repeated in «Назначение»", async () => {
   window.localStorage.setItem("erp.fulfillment.view", "table");
-  serve([kit("1", "614К.1", "КБ1", "Готово", [line("a", { issued: "4", lot })], { deadline: "2026-12-01", at_closed: "2026-12-07T10:00:00+03:00" }),
+  serve([kit("1", "614К.1", "КБ1", "Готово", [line("a", { issued: "4", lot })], { deadline: "2026-12-01", at_closed: "2026-12-07T08:00:00+01:00" }),
     kit("2", "728К.1", "КБ1", "Новая", [line("b")], { deadline: "2027-01-20" }), kit("3", "730К.1", "КБ2", "Укомплектован", [bound("c")], { deadline: "2026-12-09" })]);
   open("/?section=kitting");
   await screen.findByText("REQ.26.0000003");
@@ -226,7 +226,7 @@ it("the table: nearest deadline first, closed last; the next step in the row; th
 // ---- доска ----------------------------------------------------------------------------------------------------------------
 
 it("«Ждёт поставки»: the first missing items and one line about the unknown dates; a known date stays at its item", async () => {
-  const absent = (id: string, extra = {}) => line(id, { absent_at: "2026-12-05T10:00:00+03:00", absent_by: "Кладовщик", ...extra });
+  const absent = (id: string, extra = {}) => line(id, { absent_at: "2026-12-05T08:00:00+01:00", absent_by: "Кладовщик", ...extra });
   serve([kit("1", "728К.1", "КБ1", "Недоукомплектован", [bound("0"), absent("1", { arrival: { date: "2026-12-20", kind: "expected", overdue: false, source: "заказ 5" } }), absent("2"), absent("3"), absent("4")])]);
   open("/?section=kitting");
   const column = await screen.findByRole("region", { name: "Ждёт поставки" });

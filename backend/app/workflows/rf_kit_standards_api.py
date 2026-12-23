@@ -23,7 +23,7 @@ from app.modules.production.rf_kit_characterization import KitStandard
 from app.modules.production.rf_kit_characterization_infrastructure import (
     RfKitRepository, RfKitStandardRow, RfStandardCharacterizationRow,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from app.shared.stored_files import file_response
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/production/instruments/{kit_id}/standards", tags
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 Reader = Annotated[Principal, Depends(production_overview_principal)]
 Editor = Annotated[Principal, Depends(production_quality_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 
 
 class RegisterStandardPayload(BaseModel):

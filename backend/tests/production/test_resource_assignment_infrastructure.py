@@ -14,7 +14,7 @@ from app.modules.production.resource_assignments import MachineBinding, Physical
 from app.modules.production.resource_assignment_infrastructure import ResourceAllocationRow, ResourceSessionMemberRow, SqlAlchemyProductionResources
 from app.modules.production.resource_claims import ResourceConflict, ResourceKey, ResourceKind, ResourceOwner, ResourceWindow
 from app.modules.production.resource_infrastructure import ActiveResourceRow, ResourceGenerationRow, SqlAlchemyResourceClaims
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import AuditEventRow
 from tests.factories import Actor
 from tests.production.test_execution_persistence import execution_setup
@@ -169,7 +169,7 @@ def test_stage_cascade_propagates_same_transaction_resource_factory(setup):
 def test_start_conflict_rolls_back_session_task_and_audit(setup):
     sessions, _, factory, master, operator, task, now = setup
     task = assign(factory, master, task, [operator.id], now)
-    later = (now + timedelta(hours=5)).replace(tzinfo=MOSCOW)
+    later = (now + timedelta(hours=5)).replace(tzinfo=SHOP_TZ)
     with sessions() as session:
         claims = SqlAlchemyResourceClaims(session)
         owner = ResourceOwner("setup", uuid4())
@@ -220,7 +220,7 @@ def test_actual_output_survives_conflicting_best_effort_reflow(setup, monkeypatc
     with sessions() as session:
         claims = SqlAlchemyResourceClaims(session)
         claims.replace_plan(ResourceOwner("setup", uuid4()), (ResourceKey(ResourceKind.MACHINE, M3),),
-            ResourceWindow(later.replace(tzinfo=MOSCOW), (later + timedelta(hours=1)).replace(tzinfo=MOSCOW)))
+            ResourceWindow(later.replace(tzinfo=SHOP_TZ), (later + timedelta(hours=1)).replace(tzinfo=SHOP_TZ)))
         session.commit()
     with factory() as uow:
         before = uow.production.get(task.id)

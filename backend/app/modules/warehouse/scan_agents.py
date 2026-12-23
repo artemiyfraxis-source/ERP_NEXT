@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Boolean, CheckConstraint, DateTime, String, Text, Uuid, literal, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.clock import as_utc
 from app.shared.persistence import Base
 
 LIVE_FOR = timedelta(minutes=3)
@@ -301,6 +302,7 @@ def issue_install(uow, *, created_by: UUID, created_by_name: str, pc_name: str, 
     if not pc:
         raise ValueError("Нужно имя ПК")
     secret = INSTALL_PREFIX + secrets.token_urlsafe(24)
+    now = as_utc(now)  # a term is an instant: the shop's wall clock jumps twice a year
     expires = now + INSTALL_TTL
     with uow:
         _session(uow).add(ScanAgentInstallRow(
@@ -316,6 +318,7 @@ def redeem_install(uow, secret: str, machine_id: str, pc_name: str, now: datetim
     machine_id = _clean(machine_id, MACHINE_ID_MAX)
     if not machine_id or not secret.startswith(INSTALL_PREFIX) or len(secret) > 200:
         raise InstallRefused("Токен установки недействителен")
+    now = as_utc(now)
     bench, plain = (_install_hash(secret, pc_key(pc_name), kind) for kind in (True, False))
     with uow:
         session = _session(uow)

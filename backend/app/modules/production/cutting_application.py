@@ -223,7 +223,7 @@ def planning_groups(uow, new_tasks, free, site, team, actor):
                 continue
             groups[str(group.id)] = identifiers
             if group.joinable and all(not uow.production.get(m.task_id).operation(m.operation_id).operator_ids for m in members):
-                joinable.setdefault(group.recipe_key, str(group.id))
+                joinable.setdefault(group.current_key, str(group.id))
     for new in sorted(new_tasks.values(), key=lambda n: (n.card.project, n.card.index)):
         recipes, _ = cutting_recipes(new.card.project, site, new.card.document, new.task.operations,
                                      machine_row=machine_rows(uow))
@@ -528,7 +528,7 @@ def _baseline_key(group, member, task, uow, *, current_path=False):
                                          machine_row=machine_rows(uow))
         if recipe is not None:
             return recipe.key
-    return group.recipe_key
+    return group.current_key
 
 
 def _adopt_key(group, recipe):
@@ -538,7 +538,7 @@ def _adopt_key(group, recipe):
 def _keeps_key(group, key, moving, uow):
     """Whether the group may take recipe `key`: every active row of it outside `moving` (PF ids regrouped now) already
     has that key — rows of tasks whose rebuild was refused, outside the selection or not running keep their recipe."""
-    if group.recipe_key == key:
+    if group.current_key == key:
         return True
     return all(_baseline_key(group, member, uow.production.get(member.task_id), uow) == key
                for member in uow.cutting.members(group.id) if member.operation_id not in moving)
@@ -676,7 +676,7 @@ def refresh_group_etk(group_id, version, cards, actor, now, uow):
         rebuild = list({step[1].id: step for step in steps if step[3] is None}.values())
         steps = [step for step in steps if step[3] is not None]
         todo = [item for item in steps if _stale(*item[:3])]
-        if not rebuild and not todo and {step[3].key for step in steps} <= {group.recipe_key}:
+        if not rebuild and not todo and {step[3].key for step in steps} <= {group.current_key}:
             return describe_group(group, uow)
         homes, origins, rebuilt_entries, rebuilt = {}, {}, [], []
         for _member, task, entry, _recipe in sorted(rebuild, key=lambda step: (step[1].item, step[1].number)):
@@ -785,7 +785,7 @@ def regroup(entries, uow, actor, now, *, homes=None, origins=None):
                 group = candidate
                 break
         if group is None and alone is None:
-            group = next((g for g in uow.cutting.list() if g.id not in claimed and g.recipe_key == key
+            group = next((g for g in uow.cutting.list() if g.id not in claimed and g.current_key == key
                           and not issued_separately(g) and _regroupable(g, recipe, uow)), None)
         created = group is None
         if created:
@@ -1278,7 +1278,7 @@ def describe_group(group, uow):
                 "status": session.status.value, "pause_seconds": session.pause_seconds,
                 "pause_started_at": session.pause_started_at.isoformat() if session.pause_started_at else None} if session else None,
             "downtime": downtime,
-            "recipe_version": group.recipe_version, "recipe_key": group.recipe_key,
+            "recipe_version": group.recipe_version, "recipe_key": group.current_key,
             "kind": recipe_kind(group.recipe), "kind_name": kind_name(recipe_kind(group.recipe), group.recipe_version),
             "project": project, "site": group.site, "state": group.state,
             "membership_frozen": group.state == "frozen", "rows": rows,

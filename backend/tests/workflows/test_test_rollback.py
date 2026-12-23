@@ -50,7 +50,7 @@ from app.modules.production.infrastructure import (
     SqlAlchemyProductionUnitOfWork,
 )
 from app.modules.production.traceability import BoxStatus, DefectDisposition, MaterialInput
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.test_rollback import RollbackError, make_scope, parse_moment, resolve_user, run
@@ -59,8 +59,8 @@ OWNER = Actor(UUID("20000000-0000-0000-0000-000000000001"), "Артемий Ва
 ELINA = Actor(UUID("20000000-0000-0000-0000-000000000002"), "Богородская Элина", "Производство")
 MATE = Actor(UUID("20000000-0000-0000-0000-000000000003"), "Напарник", "Производство")
 MASTER = Actor(UUID("20000000-0000-0000-0000-000000000004"), "Мастер", "Производство")
-SINCE = datetime(2026, 9, 23, 10, 0, tzinfo=MOSCOW)
-UNTIL = datetime(2026, 9, 23, 18, 0, tzinfo=MOSCOW)
+SINCE = datetime(2026, 9, 23, 10, 0, tzinfo=SHOP_TZ)
+UNTIL = datetime(2026, 9, 23, 18, 0, tzinfo=SHOP_TZ)
 
 
 def at(hour: int, minute: int = 0) -> datetime:
@@ -374,7 +374,7 @@ def test_bad_parameters_get_a_russian_message(shop):
     assert shop.rollback(apply=False, actor=None, employee=None)[1] == 2
     text, code = shop.rollback(apply=False, actor="никто")
     assert code == 2 and "не найден" in text
-    assert parse_moment("13.10.2026 16:00") == datetime(2026, 10, 13, 16, 0, tzinfo=MOSCOW)
+    assert parse_moment("13.10.2026 16:00") == datetime(2026, 10, 13, 16, 0, tzinfo=SHOP_TZ)
     with pytest.raises(RollbackError):
         parse_moment("вчера")
 

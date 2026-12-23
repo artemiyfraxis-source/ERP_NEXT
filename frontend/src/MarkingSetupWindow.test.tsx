@@ -156,8 +156,8 @@ it("switches to another label of the machine and keeps the numeric form folded",
 });
 
 it("shows the calibration day: DD.MM this year, with the year otherwise, bare without a journal entry", () => {
-  const today = new Date(2026, 11, 8);
-  expect(calibratedLabel("2026-12-08T10:15:00+03:00", today)).toBe("откалибрована 08.12");
-  expect(calibratedLabel("2025-03-02T10:15:00+03:00", today)).toBe("откалибрована 02.03.2025");
+  const today = new Date("2026-12-08T00:00:00+01:00");
+  expect(calibratedLabel("2026-12-08T10:15:00+01:00", today)).toBe("откалибрована 08.12");
+  expect(calibratedLabel("2025-03-02T10:15:00+01:00", today)).toBe("откалибрована 02.03.2025");
   expect(calibratedLabel(null, today)).toBe("откалибрована");
 });

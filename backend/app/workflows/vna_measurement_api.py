@@ -26,7 +26,7 @@ from app.modules.warehouse import devices, vna_jobs
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import VNA_CONTROL_CLOSED, ScanJobClosed, agent_machine, vna_control_allowed
 from app.modules.warehouse.scan_jobs_api import UowFactory, _queue, scan_agent_principal
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_quality_principal
 from app.shared.stored_files import file_response
@@ -38,7 +38,7 @@ from .vna_plan_api import vna_plan
 router = APIRouter(tags=["production"])
 PREFIX = "/api/production/vna-sessions"
 Person = Annotated[Principal, Depends(production_quality_principal)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 
 

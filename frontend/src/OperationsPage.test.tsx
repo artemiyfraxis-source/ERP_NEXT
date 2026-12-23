@@ -20,7 +20,7 @@ it("shows audit records and outbox failures", async () => {
       event_type: "shipping.closed",
       actor: "Администратор",
       department: "ERP",
-      occurred_at: "2026-09-22T12:00:00+03:00",
+      occurred_at: "2026-09-22T12:00:00+02:00",
       details: { number: "ОТГ-1" },
     }], total: 1, next_before: null, actors: [] });
     if (path === "/api/operations/outbox") return json({
@@ -90,7 +90,7 @@ function event(n: number) {
   return {
     id: `20000000-0000-0000-0000-${String(n).padStart(12, "0")}`, aggregate_id: "30000000-0000-0000-0000-000000000001",
     event_type: "identity.login_succeeded", actor: "Identity", department: "System",
-    occurred_at: "2026-09-22T12:00:00+03:00", details: { client_key: "client:12ca", method: "pin" },
+    occurred_at: "2026-09-22T12:00:00+02:00", details: { client_key: "client:12ca", method: "pin" },
   };
 }
 
@@ -102,7 +102,7 @@ it("loads the journal page by page, sends the filters to the server and names sy
       urls.push(path);
       return json(path.includes("before=")
         ? { events: [event(3)], total: 3, next_before: null, actors: [] }
-        : { events: [event(1), event(2)], total: 3, next_before: "2026-09-22T12:00:00+03:00|x", actors: [{ name: "Identity", department: "System" }] });
+        : { events: [event(1), event(2)], total: 3, next_before: "2026-09-22T12:00:00+02:00|x", actors: [{ name: "Identity", department: "System" }] });
     }
     if (path === "/api/operations/outbox") return json({ total: 0, published: 0, pending: 0, dead: 0, failures: [] });
     throw new Error(`Unexpected request: ${path}`);

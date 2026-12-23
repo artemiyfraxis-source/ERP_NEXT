@@ -4,13 +4,13 @@ import { useCanAct } from "./rights";
 import { StatusChip } from './StatusChip';
 import { GRN_CATEGORIES, type GrnContext, type GrnInput, type GrnPassport, type MaterialOwner } from './grn';
 import './grn.css';
-import { serverDay } from './serverTime';
+import { shopToday } from './serverTime';
 /** ВК state of a GRN passport. `quietLegacy`: in lists a historical row (before the 23.11 contract) shows nothing
  *  instead of «ВК не указан» on every old line; its quality stays unknown, never a pass. */
 const NEW_OWNER = '__new_owner__';
 export function QualityChip({ passport, quietLegacy = false }: { passport: GrnPassport & {expiry_date?: string | null}; quietLegacy?: boolean }) {
   if (quietLegacy && passport.grn_contract_version !== 1 && !passport.quality_state) return null;
-  const day = serverDay(new Date());
+  const day = shopToday();
   if (passport.grn_contract_version === 1 && passport.expiry_date && passport.expiry_date < day) return <StatusChip tone="danger">Срок истёк — удержание</StatusChip>;
   if (passport.grn_contract_version === 1 && passport.expiry_required && !passport.expiry_date) return <StatusChip tone="warning">Срок не указан — удержание</StatusChip>;
   // OLD (0266): an old balance was never inspected — said as the label says it, in the warning colour, not «не требуется».

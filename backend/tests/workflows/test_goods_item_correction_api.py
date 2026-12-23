@@ -18,7 +18,7 @@ from app.main import app
 from app.modules.production.infrastructure import SqlAlchemyPlanProjectRepository
 from app.modules.shipping import api as shipping_api
 from app.modules.production.plan import PlanProjectSnapshot
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows import goods_item_correction_api
@@ -36,11 +36,11 @@ def shown():
         SqlAlchemyPlanProjectRepository(session).replace((
             PlanProjectSnapshot(imported_at=case.shop.clock, project=PROJECT, customer="ООО «Пример»"),))
     app.state.shipping_uow_factory = case.shop.factory
-    app.dependency_overrides[moscow_now] = lambda: case.shop.tick()
+    app.dependency_overrides[shop_now] = lambda: case.shop.tick()
     _as(HEAD, "admin")
     yield TestClient(app), case
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 

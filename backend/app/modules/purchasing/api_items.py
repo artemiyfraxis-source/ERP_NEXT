@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import (
     Principal,
     procurement_edit_principal,
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/purchasing/items", tags=["purchasing"])
 
 Uow = Annotated[Callable, Depends(purchasing_uow_factory)]
 ProcurementUow = Annotated[Callable, Depends(procurement_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Viewer = Annotated[Principal, Depends(procurement_view_principal)]
 Editor = Annotated[Principal, Depends(procurement_edit_principal)]
 WarehouseViewer = Annotated[Principal, Depends(warehouse_view_principal)]

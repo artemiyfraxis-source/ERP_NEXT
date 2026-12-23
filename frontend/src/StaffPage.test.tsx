@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, expect, it, vi } from "vitest";
 import { StaffPage } from "./StaffPage";
 import type { StaffDirectory } from "./api";
+import { formatServerClock } from "./serverTime";
 
 const BLANK = { personnel_number: "", job_title: "", qualification: "", job_since: null, manager_id: null };
 const NO_FLAGS = { shop_worker: false, site_master: false };
@@ -550,7 +551,7 @@ it("shows the PIN state and a sign-in lock, and the administrator lifts the lock
   expect(within(list).getByRole("columnheader", { name: /PIN/ })).toBeInTheDocument();
   const buyerRow = within(list).getByText("Закупкин").closest("tr") as HTMLElement;
   expect(within(buyerRow).getByText("не задан")).toBeInTheDocument();
-  const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const time = formatServerClock(until);  // часы цеха на любом ПК
   expect(within(list).getAllByText(`заблокирован до ${time}`).length).toBeGreaterThan(0);
   // An unlocked employee has no such item.
   fireEvent.click(screen.getByRole("button", { name: "Действия: Админов" }));

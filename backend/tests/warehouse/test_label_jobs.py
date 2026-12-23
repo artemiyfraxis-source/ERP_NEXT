@@ -16,7 +16,7 @@ from app.main import app
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.label_jobs import LEASE, LabelJobRow, claim, enqueue, report
 from app.modules.warehouse.labels_api import AGENT_ONLY
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401  (fixture)
 
 CLAIM = "/api/stock/labels/agent/claim"
@@ -147,7 +147,7 @@ def test_only_the_agents_token_reaches_the_queue(queue):
 def test_finished_jobs_older_than_thirty_days_are_purged_on_claim(queue):
     _admin, _agent, lot, _clock, sessions = queue
     factory = app.state.warehouse_uow_factory
-    start = datetime(2026, 9, 1, 9, 0, tzinfo=MOSCOW)
+    start = datetime(2026, 9, 1, 9, 0, tzinfo=SHOP_TZ)
     old = enqueue(factory(), tspl=b"PRINT 1,1\r\n", copies=1, kind="lot", lot_id=lot.id, created_by="x", now=start)
     assert claim(factory(), printer="P", host="H", now=start).id == old
     report(factory(), old, ok=True, error="", now=start)
@@ -165,7 +165,7 @@ def test_finished_jobs_older_than_thirty_days_are_purged_on_claim(queue):
 
 def test_copies_out_of_range_are_never_queued(queue):
     factory = app.state.warehouse_uow_factory
-    now = datetime(2026, 10, 5, 10, 0, tzinfo=MOSCOW)
+    now = datetime(2026, 10, 5, 10, 0, tzinfo=SHOP_TZ)
     for copies in (0, 51):
         with pytest.raises(ValueError):
             enqueue(factory(), tspl=b"x", copies=copies, kind="sample", lot_id=None, created_by="", now=now)

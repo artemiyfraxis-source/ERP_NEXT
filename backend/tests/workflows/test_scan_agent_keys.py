@@ -2,8 +2,9 @@
 key, its term moved by the heartbeat, and the bench right of the VNA PC."""
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -88,6 +89,19 @@ def test_the_command_is_for_one_pc_once_and_for_minutes(tokens_api):  # noqa: F8
     late = _secret(_command(admin, "SKLAD-2"))
     clock.now += INSTALL_TTL + timedelta(seconds=1)
     assert _enroll(late, "m-2", "SKLAD-2").status_code == 403
+
+
+def test_the_minutes_are_counted_across_the_autumn_clock_change(tokens_api):  # noqa: F811
+    _sessions, clock = tokens_api
+    berlin = ZoneInfo("Europe/Berlin")
+    start = datetime(2027, 10, 31, 0, 50, tzinfo=UTC)  # 02:50 of the hour that comes twice
+    clock.now = start.astimezone(berlin)
+    admin = _login("admin")
+    early, late = _secret(_command(admin)), _secret(_command(admin))
+    clock.now = (start + INSTALL_TTL - timedelta(minutes=1)).astimezone(berlin)
+    assert _enroll(early).status_code == 200
+    clock.now = (start + INSTALL_TTL + timedelta(minutes=1)).astimezone(berlin)
+    assert _enroll(late).status_code == 403
 
 
 @pytest.mark.parametrize("body", [None, {}, {"pc_name": ""}, {"pc_name": "два слова"}, {"pc_name": "a'; calc; '"}, {"pc_name": "x" * 64}])

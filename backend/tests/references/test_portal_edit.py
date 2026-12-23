@@ -16,7 +16,7 @@ from app.modules.references.technology import (
     parse_mirror_rows, sheet_column_name, sync_schema_fields, terminal_card, terminal_field_twins,
 )
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows.new_operation import SqlAlchemyReferencesOperationsUnitOfWork
@@ -444,10 +444,10 @@ def references_with_templates_api():
         actor=Actor(id=UUID("10000000-0000-0000-0000-000000000001"), name="Администратор", department="ERP"),
         email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit", "erptctpl": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 14, 10, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 14, 10, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.references_uow_factory
     del app.state.techcards_uow_factory
     engine.dispose()

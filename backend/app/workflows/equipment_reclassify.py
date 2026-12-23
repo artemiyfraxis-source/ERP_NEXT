@@ -28,7 +28,7 @@ from app.modules.references.equipment import (
     INV_KEY, MEASURING_TYPE, SUPPORTING_TYPE, TYPE_KEY, field, inv_key, name_of, parse_inventory, type_of,
 )
 from app.modules.references.infrastructure import EquipmentModelRow, EquipmentRecordRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
@@ -164,7 +164,7 @@ def _unit_plan(session: Session, entries: list[MappingEntry], supporting: bool, 
                 id=uuid4(), aggregate_id=unit.id, event_type=AUDIT_EVENT,
                 actor=Actor(id=uuid5(NAMESPACE_URL, "erp-next:equipment-reclassify"),
                             name="Переклассификация оборудования", department="ERP"),
-                occurred_at=moscow_now(),
+                occurred_at=shop_now(),
                 details={"from": inv_key(entry.before), "to": inv_key(entry.after), "type": entry.type or ""},
             ))
         change_type(unit, entry.type)
@@ -223,7 +223,7 @@ def run(engine: Engine, mapping: object, *, apply: bool = False) -> Reclassifica
                 catalog.catalog.update(UpdateInstrumentCommand(
                     instrument.id, instrument.version - 1, {"inventory_number": instrument.inventory_number},
                     Actor(id=uuid5(NAMESPACE_URL, "erp-next:equipment-reclassify"),
-                          name="Переклассификация оборудования", department="ERP"), moscow_now(),
+                          name="Переклассификация оборудования", department="ERP"), shop_now(),
                     "references", catalog.legacy_id(instrument.id)))
             audit = SqlAlchemyAuditRepository(session)
             for event in audit_events:

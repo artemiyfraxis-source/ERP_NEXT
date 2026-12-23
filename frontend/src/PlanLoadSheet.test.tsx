@@ -426,6 +426,19 @@ it("keeps a manual «КБ: да» on screen at 16″ and at 27″ with «По ш
   }
 });
 
+it("a blocker written just after midnight of the shop is dated by the shop day, not by UTC", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-22T23:30:00Z") });      // 00:30 двадцать третьего в цехе
+  try {
+    const [written] = withWritten([row], { project: row.project, kind: "block", blocker: "СТОП", text: "Ждём" });
+    const { container } = render(<PlanLoadSheet {...props} rows={[written]} />);
+    await settle();
+    expect(container.innerHTML).toContain("с 23.12.2026");
+    expect(container.innerHTML).not.toContain("22.12.2026");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows the blocker as a sign in its own narrow column, the word and reason in the hint; hidden column puts the chip back in «Статус»", async () => {
   const held = { ...row, blocker: { type: "ОЖИД КОМПЛ", text: "Нет вилок DB-25", since: "2026-11-01T09:00:00", who: "Мастер" } };
   const mounted = render(<PlanLoadSheet {...props} rows={[held]} />);
@@ -702,7 +715,7 @@ it("one click on a mark cell writes nothing: it opens «Да / Нет / Отме
 
 it("a manual mark says who and when and «Убрать отметку» restores the ERP fact (critique P1)", async () => {
   const onMark = vi.fn(async () => {});
-  const events = [markEvent("kit_present", "да", "Петров П.", "2026-11-01T14:30:00+03:00"), markEvent("kit_present", "авто", "Сидоров С.", "2026-10-01T10:00:00+03:00")];
+  const events = [markEvent("kit_present", "да", "Петров П.", "2026-11-01T14:30:00+01:00"), markEvent("kit_present", "авто", "Сидоров С.", "2026-10-01T10:00:00+02:00")];
   render(<PlanLoadSheet {...props} onMark={onMark} rows={[flagRow({ kit_present: { value: "да", auto: "нет", manual: true } }, events)]} />);
   await settle();
   expect(cellOf("kit_present").title).toMatch(/^Отмечено вручную — Петров П\., .*01\.11.*Расчёт ERP: нет$/);

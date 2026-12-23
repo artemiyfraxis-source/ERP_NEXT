@@ -28,7 +28,7 @@ from app.modules.techcards.kitset_names import (
     apply_names,
     fetch_names,
 )
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 
 
 QUEUE_KEY = "tc_name_queue"
@@ -58,7 +58,7 @@ class KitsetNameQueue:
         project = str(project or "").strip()
         if not project:
             return
-        now = now or moscow_now()
+        now = now or shop_now()
         with self.sessions() as session:
             row = _locked(session)
             queue = _queue(row) or []
@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = build_engine(url)
     try:
         sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-        projects = enqueue_missing(sessions, moscow_now())
+        projects = enqueue_missing(sessions, shop_now())
         print(f"Наборов с пустыми наименованиями: {len(projects)}")
         if args.enqueue_only:
             return 0
@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 ).filled
             except Exception:  # noqa: BLE001 — битый проект не держит остальные
                 logging.exception("kitset names:%s", project)
-            queue.drop(project, moscow_now())
+            queue.drop(project, shop_now())
         print(f"Наименований найдено на сайтах поставщиков: {filled}")
         return 0
     finally:

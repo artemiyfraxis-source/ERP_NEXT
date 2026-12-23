@@ -237,7 +237,7 @@ def test_section_4_of_an_own_assembly_never_mentions_a_drawing_or_a_customer_spe
 
 # ---- ревью #1485: выданный не «плывёт», нечитаемый замер — отказ, замок до чтения, текст как решали, обозначение ------
 
-from datetime import timedelta  # noqa: E402
+from datetime import datetime, timedelta  # noqa: E402
 
 from app.modules.production.infrastructure import ProductionInstrumentRow  # noqa: E402
 from app.modules.production.vna_session_infrastructure import (VnaArtifactRow, VnaBenchItemRow,  # noqa: E402
@@ -304,6 +304,29 @@ def test_a_passport_issued_before_the_body_is_stored_on_the_first_print_never_by
     choose(otk)
     print_(otk, item, issue=False)   # первая печать сохраняет тело
     assert stored(otk)["body"]["product"]["factory_number"] == "FRX.M.X.SMSF.1"
+
+
+def test_a_passport_issued_without_a_body_keeps_its_issued_number_and_date_after_the_zone_switch(otk):
+    """Замер около полуночи: выдан с датой прежнего пояса (следующий день), по времени цеха — предыдущий. Тела нет, лист
+    строится заново — номер и дата остаются выданными, не пересчитываются."""
+    item = measured(otk)
+    post(otk, session_path(state(otk), f"/items/{item['id']}/passport"))
+    number = stored(otk)["number"]
+    day, suffix = number.rsplit("-", 1)
+    moved = f"{datetime.strptime(day, '%d.%m.%Y') + timedelta(days=1):%d.%m.%Y}"
+    with otk["sessions"]() as session:
+        for r in session.scalars(select(VnaBenchItemRow)):
+            if r.result.get("passport"):
+                kept = {k: v for k, v in r.result["passport"].items() if k != "body"}
+                r.result = {**r.result, "passport": {**kept, "number": f"{moved}-{suffix}"}}
+        session.commit()
+    path = URL + f"/sessions/{state(otk)['session']['id']}/items/{item['id']}/passport"
+    body = otk["admin"].get(path).json()
+    iso = datetime.strptime(moved, "%d.%m.%Y").date().isoformat()
+    assert body["adhoc"]["number"] == f"{moved}-{suffix}"
+    assert body["inspected_at"] == body["certificate"]["issued_on"] == body["checks"][0]["inspected_at"] == iso
+    sheet = pdf(otk, item)
+    assert moved in sheet and f"№ {day}" not in sheet
 
 
 def test_an_unreadable_measurement_is_a_refusal_before_issue(otk):

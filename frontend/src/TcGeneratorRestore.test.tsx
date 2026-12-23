@@ -29,7 +29,7 @@ const card = (build_config: Record<string, unknown>): ProjectTechcard => ({
   id: "40000000-0000-0000-0000-000000000006", version: 3, project: "P-1", item_index: "КБ6", product_name: "Кабельная сборка демо",
   source_calculation: "", deadline: null, status: "Выдана", revision: 2, manual_operation_keys: [],
   document: { kit: {}, operations: [], warnings: [], build_config },
-  created_at: "2026-10-05T10:00:00+03:00", updated_at: "2026-10-05T10:00:00+03:00", issued_at: "2026-10-05T10:00:00+03:00",
+  created_at: "2026-10-05T10:00:00+02:00", updated_at: "2026-10-05T10:00:00+02:00", issued_at: "2026-10-05T10:00:00+02:00",
 });
 
 afterEach(() => vi.restoreAllMocks());

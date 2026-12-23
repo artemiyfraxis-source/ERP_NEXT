@@ -9,7 +9,7 @@ const snapshot: InstrumentMatingsSnapshot = {
     { end: "A", total: 2400, version: 1, percent_used: 80, status: "warning", initial_recorded: true, can_initialize: false },
     { end: "B", total: 0, version: 0, percent_used: 0, status: "ok", initial_recorded: false, can_initialize: true },
   ],
-  events: [{ id: "first", instrument_id: "adapter", end: "A", delta: 2400, total_after: 2400, kind: "initial", note: "Журнал", source: null, actor: "Иванов", created_at: "2026-11-17T09:00:00+03:00" }],
+  events: [{ id: "first", instrument_id: "adapter", end: "A", delta: 2400, total_after: 2400, kind: "initial", note: "Журнал", source: null, actor: "Иванов", created_at: "2026-11-17T09:00:00+01:00" }],
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 type Write = { end: "A" | "B"; delta: number; kind: string; note: string; version?: number };

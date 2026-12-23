@@ -24,7 +24,7 @@ import { useConfirm } from "./useConfirm";
 import { RowActionMenu, type RowAction } from "./RowActionMenu";
 import { CorrectUnitWindow, canCorrectUnit } from "./FulfillmentUnitFix";
 import { formatQty, plural, unitConflict } from "./format";
-import { formatServerDateTime } from "./serverTime";
+import { formatServerDateTime, shopNow } from "./serverTime";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
@@ -279,7 +279,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
 
   const screen = mode ? MODES[mode] : null;
   const stages = screen ? screen.stages : null;
-  const nowDay = useMemo(() => new Date(), [requests]);
+  const nowDay = useMemo(() => shopNow(), [requests]);
   // «Комплектация и выдача»: таблица показывает те же заявки, что доска, — с «Закрыто» за 30 дней.
   const inScreen = (request: FulfillmentRequest) => archive
     ? ARCHIVE.includes(request.status)
@@ -452,7 +452,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const boardOn = Boolean(mode) && !archive && view === "tiles";
   const boardCount = useMemo(() => {
     if (!mode) return 0;
-    const now = new Date();
+    const now = shopNow();
     return visible.filter((request) => columnOf(request, now)).length;
   }, [mode, visible]);
   const emptyText = archive ? "В архиве пусто." : screen?.empty ?? "Заявок на выдачу нет. Они появятся из состава производственного комплекта.";

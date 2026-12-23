@@ -21,14 +21,14 @@ from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRo
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitDocumentRow
 from app.modules.techcards.kitsets import KitAssembly, Kitset
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.http_auth import authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.techcards.library import load_library
 from tests.techcards.test_operation_card_api import _template
 
 
-NOW = datetime(2026, 10, 5, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 5, 12, 0, tzinfo=SHOP_TZ)
 ADMIN_ID = UUID("50000000-0000-0000-0000-000000000001")
 PROJECT, INDEX = "708К.4", "КБ1"
 STATE = ("identity_uow_factory", "techcards_uow_factory", "cookie_secure", "identity_clock")
@@ -73,7 +73,7 @@ def drafts_api():
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
     app.state.cookie_secure = False
     app.state.identity_clock = clock
-    app.dependency_overrides[moscow_now] = clock
+    app.dependency_overrides[shop_now] = clock
     with app.state.techcards_uow_factory() as uow:
         uow.kitsets.save(Kitset(
             project=PROJECT, customer="Заказчик", calc_source="",
@@ -85,7 +85,7 @@ def drafts_api():
     assert admin.post("/api/auth/login", json={"login": "admin", "password": "admin-password"}).status_code == 200
     load_library(app.state.techcards_uow_factory, [_template("cut-wire", "CUT_WIRE")])
     yield sessions, clock, admin
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     for name in STATE:
         if hasattr(app.state, name):
             delattr(app.state, name)

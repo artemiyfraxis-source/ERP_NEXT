@@ -28,7 +28,7 @@ from app.modules.references.infrastructure import (
 from app.modules.references.technology import sync_schema_fields
 from app.shared import bulk_import
 from app.shared.bulk_import import MAX_IMPORT_ROWS, STALE_REASON, ImportRateLimiter
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from tests.identity.test_api_tokens import _csrf, _login, tokens_api  # noqa: F401  (fixture)
@@ -85,7 +85,7 @@ def _seed(sessions) -> None:
         uow.references.replace((ReferenceEntry.create(ReferenceKind.GOST_AWG, "0,75", "18", 0),))
         uow.commit()
     save_gauge(SaveGaugeCommand(gauge_id=None, awg="20", section_mm2="0,5", conductor_d_mm="",
-                                actor=SEEDER, now=moscow_now()), SqlAlchemyReferencesUnitOfWork(sessions))
+                                actor=SEEDER, now=shop_now()), SqlAlchemyReferencesUnitOfWork(sessions))
 
 
 def _dump(sessions) -> dict:
@@ -218,7 +218,7 @@ def test_a_mirror_reload_keeps_the_loaded_row(loader):
     assert load("prov", [{"fields": {"Марка": "UL1061 28AWG", "Цвета": "красный"}}]).json()["updated"]
     _count, skipped = replace_snapshot_detailed(ReplaceSnapshotCommand(
         schema_version=TECH_SNAPSHOT_SCHEMA_VERSION, source_updated_at=None,
-        records=(_mirror_row(TechOperationTab.WIRE, "UL1061 28AWG", PROV_ROW),), actor=SEEDER, now=moscow_now(),
+        records=(_mirror_row(TechOperationTab.WIRE, "UL1061 28AWG", PROV_ROW),), actor=SEEDER, now=shop_now(),
         keep_other_tabs=True, preserve_erp_edits=True,
     ), SqlAlchemyReferencesUnitOfWork(sessions))
     assert skipped == {"prov": 1}
@@ -233,7 +233,7 @@ def test_a_structured_hookup_wire_follows_its_loaded_cells(loader):
     with uow:
         [gauge] = uow.cable_structure.gauges()
         uow.cable_structure.save_hookup(HookupWire.create(mark="UL1061 28AWG", series="UL1061", gauge_id=gauge.id,
-                                                          outer_d_mm="0,89"), moscow_now())
+                                                          outer_d_mm="0,89"), shop_now())
         uow.commit()
     report = load("prov", [{"fields": {"Марка": "UL1061 28AWG", "Наружный диаметр, мм": "0,9"}}]).json()
     assert [item["key"] for item in report["updated"]] == ["UL1061 28AWG"]

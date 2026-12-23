@@ -25,7 +25,7 @@ from app.modules.warehouse.marking_profiles import MarkingBindingRow, MarkingPro
 from app.modules.warehouse.marking_render import presets
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.http_auth import Principal, authenticated_principal
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.workflows.production_resource_context import production_resources
 from tests.factories import Actor
 from tests.production.test_api import issue_card, production_api  # noqa: F401
@@ -145,7 +145,7 @@ def test_ambiguous_units_never_pick_first_and_ready_setup_resolves_identity(prod
 
 def marking_seed(production_api):
     client, operator, task, unit, card = seed(production_api, inventory="ОБ.101")
-    now = app.dependency_overrides[moscow_now]()
+    now = app.dependency_overrides[shop_now]()
     with app.state.production_uow_factory() as uow:
         row = uow.session.get(ProjectTechcardRow, card.id)
         doc = deepcopy(row.document)
@@ -335,7 +335,7 @@ def wire_document():
 
 
 def connect(unit):
-    now = app.dependency_overrides[moscow_now]()
+    now = app.dependency_overrides[shop_now]()
     token = uuid4()
     with app.state.production_uow_factory() as uow:
         uow.session.add(IdentityApiTokenRow(id=token, name="Агент", token_hash=str(token), scopes=["machine:report"],

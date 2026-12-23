@@ -26,7 +26,7 @@ from app.modules.techcards.application import (
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.modules.techcards.project_cards import operation_key
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.persistence import create_schema
 from app.workflows import etk_inputs_backfill as backfill
 from app.workflows.etk_inputs_backfill import DRIFT, FAILED, IDENTICAL, NO_INPUTS, OVERRIDES, run, strip_enriched
@@ -43,7 +43,7 @@ CARDS = parse_operation_library(LIBRARY["templates"] + ERP_LIBRARY["templates"])
 CONFIG_713 = json.loads((BACKEND / "tests" / "techcards" / "generator_713k4_config.json").read_text(encoding="utf-8"))
 CONFIG_COAX = json.loads((BACKEND.parent / "frontend" / "src" / "fixtures" / "coaxSmaRg316Rev1.json")
                          .read_text(encoding="utf-8"))["document"]["build_config"]
-NOW = datetime(2026, 10, 19, 12, 0, tzinfo=MOSCOW)
+NOW = datetime(2026, 10, 19, 12, 0, tzinfo=SHOP_TZ)
 ACTOR = Actor(name="Технолог", department="Цех")
 
 

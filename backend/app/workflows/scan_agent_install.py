@@ -46,7 +46,7 @@ from app.modules.identity.infrastructure import IdentityApiTokenRow
 from app.modules.warehouse import agent_release, scan_agents
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.scan_jobs import VNA_CONTROL_SCOPE, AgentMachineRefused, enroll_agent
-from app.shared.clock import as_utc, moscow_now
+from app.shared.clock import as_utc, shop_now
 from app.modules.warehouse.scan_jobs_api import scan_edit_principal
 from app.shared.http_auth import Principal
 from app.shared.identity import Actor
@@ -62,7 +62,7 @@ HTTPS_ONLY = "Агент устанавливается только по https 
 BENCH_ADMIN_ONLY = "Команду для стенда ВАЦ выпускает администратор"
 BENCH_NOT_READY = "Отдельный ключ стенда ВАЦ на этом сервере ещё не включён — прежний агент на ПК стенда работает"
 NO_STORE = {"Cache-Control": "no-store"}
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 WarehouseFactory = Annotated[Callable, Depends(warehouse_uow_factory)]
 IdentityFactory = Annotated[Callable, Depends(identity_uow_factory)]
 # Owner 28.10.2026 («каждый, кому доступна эта функция, может воспользоваться своим устройством»): whoever may scan

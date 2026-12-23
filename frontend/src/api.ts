@@ -777,7 +777,7 @@ export interface FulfillmentPositionCandidates {
   more: number;
 }
 
-/** `overdue` — дата уже в прошлом (по Москве), а будущих нет: «срок прошёл», не ожидание. */
+/** `overdue` — дата уже в прошлом (по календарю цеха), а будущих нет: «срок прошёл», не ожидание. */
 export interface FulfillmentArrival { date: string; kind: "expected" | "planned"; source: string | null; overdue?: boolean }
 export interface FulfillmentLine {
   links?: string[];
@@ -1872,7 +1872,7 @@ export interface CableAssemblyPassport {
 export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_issued: string | null; numbers?: string[] }
 export type PassportItemStatus = "issued" | "ready" | "rejected" | "rework" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held" | "etk_unread";
 export interface PassportItem {
-  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
+  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; issued_local?: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
   /** Статус `border` (старый «на границе», до 04.12.2026): разрешён ли новый замер или перемер ждёт решения контролёра. */
   border_state?: "open" | "awaiting_controller" | null;
@@ -1886,7 +1886,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; issued_local?: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -1965,7 +1965,7 @@ export interface ProductionInstrument {
   verified_at: string | null;
   verification_due: string | null;
   status: InstrumentStatus;
-  /** Срок по дате, как его считает сервер (московская дата, «до» включительно); нет срока — null/нет поля. */
+  /** Срок по дате, как его считает сервер (дата цеха, «до» включительно); нет срока — null/нет поля. */
   validity?: "valid" | "soon" | "expired" | null;
   /** Статус для списка: у действующего — «Просрочена» / «До 30 дней» по дате; прочие состояния — как хранятся. */
   display_status?: string;
@@ -2887,6 +2887,10 @@ export interface ProjectTechcard {
   created_at: string;
   updated_at: string;
   issued_at: string | null;
+  /** С каким временем ЭТК выдана — стенные часы без пояса, показываются как записаны; прежний сервер их не отдаёт. */
+  issued_local?: string | null;
+  /** С каким временем выпущена ТЕКУЩАЯ ревизия — для тех, кому журнал ревизий не открыт (монтажник в «Моих заданиях»). */
+  revision_local?: string | null;
   /** Нужна проверка технолога после автоматической ревизии (текст причины); нет — null. */
   review_note?: string | null;
   /** Ключ правленной вручную операции → почему её правку нельзя «Сохранить также в шаблон»; таких нет — поля нет. */
@@ -2899,6 +2903,8 @@ export interface TechcardRevision {
   reason: string;
   actor_name: string;
   occurred_at: string;
+  /** С каким временем ревизия выпущена (печатается на листе) — стенные часы без пояса; у прежнего сервера нет. */
+  issued_local?: string | null;
   /** «manual» — выпустил человек; «auto» — система после правки справочника или правила. */
   source?: "manual" | "auto";
   /** У автоматической ревизии — список {operation_key, label, field, old, new}. */
@@ -5930,7 +5936,7 @@ export type EmployeeCardPersonnel = {
   manager_name: string | null;
 };
 export type EmployeeCard = {
-  /** Дата, на которую собрана карточка (Москва). */
+  /** Дата, на которую собрана карточка (день цеха). */
   as_of: string;
   header: EmployeeCardHeader;
   personnel?: EmployeeCardPersonnel | null;
@@ -5940,7 +5946,7 @@ export type EmployeeCard = {
   skills: EmployeeCardSkill[];
   /** Текущие и будущие отсутствия по возрастанию даты; `next_vacation` — ближайший «Отпуск». */
   absences: { upcoming: EmployeeCardAbsence[]; next_vacation: EmployeeCardAbsence | null };
-  /** Отработано по закрытым рабочим сессиям за текущий месяц (Москва); hours null — сессий нет. */
+  /** Отработано по закрытым рабочим сессиям за текущий месяц (по календарю цеха); hours null — сессий нет. */
   hours_this_month: { month: string; label: string; hours: number | null; sessions: number | null };
   /** Свои открытые заявки: всего и первые 10, новые сверху. */
   requests: { count: number | null; items: EmployeeCardRequest[] };
@@ -6526,6 +6532,8 @@ const harnessPath = (project: string, index: string) => `${kitsetPath(project)}/
 /** Запись трека проекта: что создано в одном из модулей. `at` — ISO-время; null — события ещё нет (такие идут в конце). */
 export type ProjectTrackEntry = {
   at: string | null;
+  /** Время выданного документа, как оно на нём стоит (без пояса): показывается вместо `at`, порядок — по `at`. */
+  at_local?: string;
   /** Раздел ERP по-русски: «Заявки», «Закупка», «Приёмка», «Комплектация», «Производство», «Отгрузка», «Задачи», …
    * У «Задачи» kind — текст задачи, ref — кому она («Производство»), status — «Открыта»/«Закрыта». */
   module: string;
