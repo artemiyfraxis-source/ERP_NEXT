@@ -18,6 +18,7 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.shared.clock import shop_now
 from app.shared.project_number import normalize_project_number
 
 from .customers import address_key, bounded_key, contact_key
@@ -61,7 +62,7 @@ def _naive(value: datetime | None) -> datetime:
 
 def backfill(session: Session, now: datetime | None = None) -> Summary:
     """Пересчитывает справочник из данных в `session`; фиксацию (или откат) решает вызывающий."""
-    now = now or datetime.now()
+    now = now or shop_now()
     directory = SqlAlchemyCustomerDirectory(session)
     summary = Summary()
     existing_before = {row.id for row in session.scalars(select(CustomerRow))}

@@ -16,7 +16,7 @@ from app.modules.production.instrument_serials import InstrumentSerialContext
 from app.modules.references.api import references_uow_factory
 from app.modules.references.application import custom_columns
 from app.modules.references.domain import TechOperationTab
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, require_section
 from app.shared.stored_files import file_response
 from app.shared.persistence import AuditEventRow
@@ -45,7 +45,7 @@ def _result(catalog, item, now, matings=None):
 @router.get("")
 def instruments(
     principal: Annotated[Principal, Depends(instrument_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
     with factory() as uow:
@@ -63,7 +63,7 @@ def instruments(
 def instrument(
     record_id: str,
     _principal: Annotated[Principal, Depends(instrument_view_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
     """Запись по UUID, иначе по инвентарному номеру — живому или прежнему (0241): QR «?si=СИ.035» со старой
@@ -84,7 +84,7 @@ def edit_instrument(
     record_id: UUID,
     payload: UpdateInstrumentPayload,
     principal: Annotated[Principal, Depends(instrument_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
     changes = payload.model_dump(exclude_unset=True, exclude={"version"})

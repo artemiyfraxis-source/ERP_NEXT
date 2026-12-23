@@ -15,7 +15,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_edit_principal
 
 from .api import MachineBindingPayload, closed_kbs, factory_number_warnings, production_uow_factory, techcards_uow_factory
@@ -137,7 +137,7 @@ def _handle(operation):
 def context(
     payload: PreviewPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
@@ -150,7 +150,7 @@ def context(
 def preview(
     payload: PreviewPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
@@ -164,7 +164,7 @@ def preview(
 def apply(
     payload: ApplyPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],

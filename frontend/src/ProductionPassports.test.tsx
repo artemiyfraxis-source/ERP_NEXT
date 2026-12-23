@@ -22,7 +22,7 @@ const PDF = "/api/production/vswr/tasks/t1/serials/1/passport.pdf";
 const CARD: PassportProjectCard = {
   project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2,
   kbs: [{ item: "КБ1", name: "Кабель ВЧ", items: [
-    { factory_number: "FRX.591К.3.КБ1.1", status: "issued", reason: "", issued_at: "2026-12-01T10:00:00+03:00", version: 1,
+    { factory_number: "FRX.591К.3.КБ1.1", status: "issued", reason: "", issued_at: "2026-11-30T23:30:00+01:00", issued_local: "2026-12-01T01:30:00", version: 1,
       measured_on: "2026-12-01", public_url: "https://erp.example/p/FRX.591%D0%9A.3.%D0%9A%D0%911.1?k=abc", pdf_url: PDF },
     { factory_number: "FRX.591К.3.КБ1.2", status: "ready", reason: "", issued_at: null, version: null, measured_on: "2026-12-01",
       public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/2/passport.pdf" },
@@ -158,6 +158,19 @@ it("a КБ with a batch passport shows one batch row with number, quantity, fact
   expect(within(row).getByRole("link", { name: "PDF" })).toHaveAttribute("href", "/api/production/qc/tasks/t2/batch-passport.pdf");
   expect(within(row).getByRole("button", { name: "Печать ПС.591К.3.КБ2.П1" })).toBeInTheDocument();
   expect(within(row).getByRole("link", { name: "Открыть" })).toBeInTheDocument();
+});
+
+it("an issued batch passport shows the day it was issued with, not the day of the moment", async () => {
+  const batch = (own: object) => ({ task_id: "t2", item: "КБ2", name: "Партия", number: "ПС.591К.3.КБ2.П1", quantity: 5, task_quantity: 5, numbers: "",
+    status: "issued" as const, reason: "", version: 1, issued_at: "2026-12-01T23:30:00+01:00", pdf_url: "", public_url: "", ...own });
+  const batchCard: PassportProjectCard = { ...CARD, kbs: [{ item: "КБ2", name: "Партия", items: [], batches: [
+    batch({ issued_local: "2026-12-02T01:30:00" }), batch({ task_id: "t3", number: "ПС.591К.3.КБ2.П2" })] }] };
+  serve((path) => path.startsWith("/api/production/passports/project") ? json(batchCard) : answer(path));
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const table = await screen.findByRole("table", { name: "Паспорта на партию" });
+  expect(within(table).getByText("ПС.591К.3.КБ2.П1").closest("tr")).toHaveTextContent("02.12.2026");
+  expect(within(table).getByText("ПС.591К.3.КБ2.П2").closest("tr")).toHaveTextContent("01.12.2026");   // прежний сервер — без штампа
 });
 
 // 08.12.2026 (ревью #1260): старый «на границе» (до 04.12.2026) — одна фраза в строке по состоянию серии с сервера

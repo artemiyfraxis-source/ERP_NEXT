@@ -14,7 +14,7 @@ from app.modules.production.domain import (
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC, shipped_moment
 from app.modules.shipping.domain import FinishedGood, GoodMove, GoodsState, MoveKind
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.events import OutboxMessage
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOutboxRepository
 from app.workflows.shipped_tasks import (
@@ -128,7 +128,7 @@ def _current(client, good) -> dict:
 
 
 def _ship_now(client, card, lines, key, *, at=SHIPPED_AT) -> dict:
-    app.dependency_overrides[moscow_now] = lambda: at
+    app.dependency_overrides[shop_now] = lambda: at
     response = _ship(client, _body([(_current(client, good), quantity) for good, quantity in lines],
                                    addressee_version=card["version"], ship=True,
                                    documents={"upd_number": key, "upd_date": at.date().isoformat()},
@@ -304,17 +304,17 @@ BACKDATED_AT = datetime(2026, 9, 15, 9, 0)  # введённая дата, вр�
 
 
 def test_shipped_moment_is_the_entered_date_with_the_recording_time():
-    recorded = datetime(2026, 9, 22, 9, 30, tzinfo=MOSCOW)
+    recorded = datetime(2026, 9, 22, 9, 30, tzinfo=SHOP_TZ)
     assert shipped_moment(None, recorded) == recorded
     assert shipped_moment(date(2026, 9, 22), recorded) == recorded
-    assert shipped_moment(date(2026, 9, 15), recorded) == datetime(2026, 9, 15, 9, 30, tzinfo=MOSCOW)
+    assert shipped_moment(date(2026, 9, 15), recorded) == datetime(2026, 9, 15, 9, 30, tzinfo=SHOP_TZ)
 
 
 def _ship_backdated(client, sessions) -> dict:
     good = _stock(client)
     card = _card(client, shipping_point="Москва", upd_type="БУМАГА")
     _decide(client)
-    app.dependency_overrides[moscow_now] = lambda: SHIPPED_AT
+    app.dependency_overrides[shop_now] = lambda: SHIPPED_AT
     packed = _ship(client, _body([(_current(client, good), "6")], addressee_version=card["version"]), key="p-1")
     assert packed.status_code == 200, packed.text
     shipment = packed.json()["shipment"]
@@ -376,7 +376,7 @@ def test_resources_busy_is_retried_without_counting_an_attempt(env, monkeypatch)
             id=uuid4(), topic=GOODS_SHIPPED_OUT_TOPIC, idempotency_key="busy", created_at=SHIPPED_AT,
             payload={"project": PROJECT, "item_index": "КБ1"}))
         session.commit()
-    assert goods_shipped_out_pending(sessions, moscow_now()) is True
+    assert goods_shipped_out_pending(sessions, shop_now()) is True
 
     def busy(sessions):
         raise ResourcesBusy("замок ресурсов занят")

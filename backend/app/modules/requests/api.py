@@ -22,7 +22,7 @@ from app.shared.http_auth import (
     requests_view_principal,
     section_allowed,
 )
-from app.shared.clock import moscow_now, moscow_today
+from app.shared.clock import shop_now, shop_today
 from app.workflows.issue_calc import split_printer_consumables
 
 from .application import (
@@ -279,7 +279,7 @@ def request_schema(
 def validate_request(
     payload: ValidateRequestInput,
     _principal: Annotated[Principal, Depends(requests_form_principal)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
     try:
@@ -337,8 +337,8 @@ def _procurement_result(details: ProcurementDetails | None) -> dict:
 def _request_result(request, stage: str | None = None, today: date | None = None) -> dict:
     """``today`` — lists: the priority follows the date (RQ-08), except for a request whose purchase is over."""
     live = today is not None and request.status.value in ("Новый", "В работе") and not stage_closed(stage)
-    # L21: how many Moscow days past the deadline — the screen says «Просрочена на N дн.» from this, never from the
-    # viewer's clock (the owner works from Berlin); null — closed or no today known.
+    # L21: how many shop days (shop_today) past the deadline — the screen says «Просрочена на N дн.» from this, never
+    # from the viewer's clock; null — closed or no today known.
     overdue = max((today - request.procurement_deadline).days, 0) if live else None
     return {
         "id": str(request.id),
@@ -429,7 +429,7 @@ def list_requests(
     _principal: Annotated[Principal, Depends(requests_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     q: Annotated[str, Query(max_length=200)] = "",
     preset: Annotated[str, Query(max_length=32)] = "",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -470,7 +470,7 @@ def my_requests(
     principal: Annotated[Principal, Depends(myrequests_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     q: Annotated[str, Query(max_length=200)] = "",
@@ -509,7 +509,7 @@ def create_requests(
         Header(alias="Idempotency-Key", min_length=1, max_length=255),
     ],
     principal: Annotated[Principal, Depends(newrequest_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
@@ -616,7 +616,7 @@ def import_requests(
         Header(alias="Idempotency-Key", min_length=1, max_length=255),
     ],
     principal: Annotated[Principal, Depends(newrequest_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     projects: Annotated[ProjectRegistry | None, Depends(project_registry)],
 ) -> dict:
@@ -647,7 +647,7 @@ def import_requests(
 def handoff_requests(
     payload: HandoffRequestsInput,
     principal: Annotated[Principal, Depends(handoff_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
 ) -> dict:
@@ -719,7 +719,7 @@ def read_request(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10: one request as stored now — the window reloads it after «Заявку изменили, пока вы правили». One's own
     request with any request section, any request with «Заявки»."""
@@ -743,9 +743,9 @@ def edit_request(
     request_id: UUID,
     payload: RequestEditInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10 (walk 21.12.2026): «Сохранить» in the request window — only while the request is «Новый», against the
     version the window was opened on (409 when it changed); the same checks as a new request (422 in Russian)."""
@@ -762,9 +762,9 @@ def withdraw_request(
     request_id: UUID,
     payload: WithdrawRequestInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
-    today: Annotated[date, Depends(moscow_today)],
+    today: Annotated[date, Depends(shop_today)],
 ) -> dict:
     """RQ-10: «Отозвать» — a «Новый» request becomes «Отменено» (chip «Отменено») with the reason in the journal; refused
     once handed over; no way back."""

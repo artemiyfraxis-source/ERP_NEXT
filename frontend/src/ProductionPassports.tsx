@@ -138,7 +138,7 @@ function PassportBatchTable({ batches, print, reissue }: { batches: PassportBatc
       <td className="fn">{batch.numbers || "—"}</td>
       <td><StatusChip status={BATCH_STATUS[batch.status].text} tone={BATCH_STATUS[batch.status].tone} />
         {batch.version && batch.version > 1 ? <span className="muted"> · версия {batch.version}</span> : null}</td>
-      <td className="num">{formatDay(batch.issued_at)}</td>
+      <td className="num">{formatDay(batch.issued_local || batch.issued_at)}</td>
       <td className="passport-note">{batch.pdf_url ? <span className="passport-actions">
         {batch.public_url && <a className="link-button" href={batch.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
         <a className="link-button" href={batch.pdf_url} target="_blank" rel="noopener">PDF</a>
@@ -166,7 +166,7 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
           <td><StatusChip status={item.status === "border" ? capitalized(LEGACY_BORDER[item.border_state ?? "open"].word) : STATUS_TEXT[item.status]}
             tone={STATUS_TONE[item.status]} />
             {item.version && item.version > 1 ? <span className="muted"> · версия {item.version}</span> : null}</td>
-          <td className="num">{formatDay(item.issued_at ?? item.measured_on)}</td>
+          <td className="num">{formatDay(item.issued_local || item.issued_at || item.measured_on)}</td>
           <td>{item.pdf_url ? <span className="passport-actions">
             {item.public_url && <a className="link-button" href={item.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
             <a className="link-button" href={item.pdf_url} target="_blank" rel="noopener">PDF</a>

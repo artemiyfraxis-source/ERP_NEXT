@@ -10,7 +10,7 @@ import { pressBuild } from "./test/pressBuild";
 const card = (build_config: Record<string, unknown> | null = null): ProjectTechcard => ({
   id: "40000000-0000-0000-0000-000000000014", version: 1, project: "P-14", item_index: "КБ1", product_name: "Жгут PicoBlade",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: build_config ? { build_config } : null, manual_operation_keys: [],
-  created_at: "2026-10-14T10:00:00+03:00", updated_at: "2026-10-14T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-14T10:00:00+02:00", updated_at: "2026-10-14T10:00:00+02:00", issued_at: null,
 });
 
 const kit = (extra: KitsetBom["components"] = [], drop: string[] = []): KitsetBom => ({

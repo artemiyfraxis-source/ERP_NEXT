@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { DataTable, type DataColumn } from "./DataTable";
+import { addDays, daysBetween as dayDistance, parseServerTime } from "./serverTime";
 import {
   failureText,
   leaveApi,
@@ -118,17 +119,10 @@ function period(item: { from_date: string; to_date: string }) {
   return item.from_date === item.to_date ? formatDate(item.from_date) : `${formatDate(item.from_date)} – ${formatDate(item.to_date)}`;
 }
 
-function addDays(day: string, count: number) {
-  const moment = new Date(`${day}T00:00:00Z`);
-  moment.setUTCDate(moment.getUTCDate() + count);
-  return moment.toISOString().slice(0, 10);
-}
-
+/** Дней в отпуске с `from` по `to` включительно; конец раньше начала или не дата — 0. */
 function daysBetween(from: string, to: string) {
-  const start = Date.parse(`${from}T00:00:00Z`);
-  const finish = Date.parse(`${to}T00:00:00Z`);
-  if (Number.isNaN(start) || Number.isNaN(finish) || finish < start) return 0;
-  return Math.round((finish - start) / 86_400_000) + 1;
+  if (!parseServerTime(from) || !parseServerTime(to) || to < from) return 0;
+  return dayDistance(from, to) + 1;
 }
 
 function SecretField({ value, onChange, className, label = "PIN или пароль для подписи" }: {

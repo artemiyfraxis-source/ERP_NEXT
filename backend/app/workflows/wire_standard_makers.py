@@ -19,7 +19,7 @@ from datetime import datetime
 from app.modules.references.application import UnitOfWork, _audit, _search_text
 from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.wire_makers import LEGACY_FIELD, MAKERS_FIELD, STANDARD_FIELD, split_fields
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = build_engine(url)
     try:
         plan = run(build_references_uow_factory(engine)(), Actor(id=uuid.uuid4(), name="разделение стандарта и производителей", department=""),
-                   moscow_now(), apply=args.apply)
+                   shop_now(), apply=args.apply)
     finally:
         engine.dispose()
     print(format_plan(plan, applied=args.apply))

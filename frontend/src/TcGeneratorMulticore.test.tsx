@@ -9,7 +9,7 @@ import type { KitsetBom, ProjectTechcard } from "./api";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000019", version: 1, project: "621К.2", item_index: "КБ3", product_name: "Кабель Helukabel 300мм",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-10-12T10:00:00+03:00", updated_at: "2026-10-12T10:00:00+03:00", issued_at: null,
+  created_at: "2026-10-12T10:00:00+02:00", updated_at: "2026-10-12T10:00:00+02:00", issued_at: null,
 };
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const COLORS = "белый, коричневый, зелёный, жёлтый, серый, розовый, синий, красный, чёрный, фиолетовый, серо-розовый, красно-синий, бело-зелёный, коричнево-зелёный, бело-жёлтый, жёлто-коричневый, бело-серый, серо-коричневый, бело-розовый";

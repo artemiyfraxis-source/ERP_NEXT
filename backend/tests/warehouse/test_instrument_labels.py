@@ -14,7 +14,7 @@ from app.modules.warehouse.labels.render import render
 from app.modules.warehouse.labels.settings import PrintSettings
 from app.modules.warehouse.labels.template import FORMATS, check_template, instrument_content
 from app.modules.warehouse.labels_application import layout_in, sample_content, tspl_job
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from tests.warehouse.test_api import warehouse_api  # noqa: F401
 
 
@@ -183,7 +183,7 @@ def test_designer_supports_saved_instrument_template_and_queue_kind(warehouse_ap
     with app.state.warehouse_uow_factory() as uow:
         layout = layout_in(uow.session, content(), PrintSettings(width_mm=58, height_mm=30))
         job_id = add_job(uow.session, tspl=tspl_job(layout, PrintSettings(width_mm=58, height_mm=30), 1), copies=1,
-                         kind="instrument", lot_id=None, created_by="ОТК", now=datetime(2026, 11, 17, tzinfo=MOSCOW))
+                         kind="instrument", lot_id=None, created_by="ОТК", now=datetime(2026, 11, 17, tzinfo=SHOP_TZ))
         uow.commit()
     with app.state.warehouse_uow_factory() as uow:
         row = uow.session.scalar(select(LabelJobRow).where(LabelJobRow.id == job_id))

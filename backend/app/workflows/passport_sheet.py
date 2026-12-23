@@ -19,7 +19,7 @@ import re
 from typing import Any
 
 from app.modules.production.traceability import otk_accepted_status
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import COMPANY, FONT, HEAD_FILL, INK, LABEL_FILL, MUTED, RULE, SOFT, FraxisPdf, png_qr
 
 DASH = "—"
@@ -183,7 +183,7 @@ def created_of(passport: Mapping[str, Any]) -> datetime | None:
             date.fromisoformat(str(stamp)[:10]), time())
     except ValueError:
         return None
-    return created.replace(tzinfo=MOSCOW) if created.tzinfo is None else created
+    return created.replace(tzinfo=SHOP_TZ) if created.tzinfo is None else created
 
 
 # --- блоки листа ---------------------------------------------------------------------------------------------------

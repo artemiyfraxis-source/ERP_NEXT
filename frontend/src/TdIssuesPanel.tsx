@@ -241,7 +241,7 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
         <td>{item.litera || "—"}</td>
         <td><span className={`td-status td-status-${item.status}`}>{item.status_label}</span></td>
         <td>{item.etk_revision}</td>
-        <td>{formatDay(item.approved_at) || "—"}</td>
+        <td>{formatDay(item.approved_local || item.approved_at) || "—"}</td>
       </tr>)}</tbody>
     </table></div>}
     {folded > 0 && <button type="button" className="secondary small td-history-toggle" aria-expanded={historyOpen} onClick={toggleHistory}>

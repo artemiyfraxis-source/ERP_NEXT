@@ -15,7 +15,7 @@ from app.modules.references.cables import CableKind, auto_kind, cable_counts, ca
 from app.modules.references.domain import ReferenceKind, ReferenceValidationError, TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR, load_mirror
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.references.test_load_mirror import NOW, mirror, rows, sessions, uow  # noqa: F401  (fixtures/helpers)
 
@@ -216,10 +216,10 @@ def cables_api(sessions):  # noqa: F811
     app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=ACTOR, email="admin@example.test", roles=frozenset({"admin"}), permissions={"erpref": "edit", "procurement": "edit"})
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 4, 10, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 4, 10, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.references_uow_factory
 
 

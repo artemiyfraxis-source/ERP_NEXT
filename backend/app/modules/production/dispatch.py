@@ -20,7 +20,7 @@ from math import ceil
 from typing import Iterable
 from uuid import UUID
 
-from app.shared.clock import MOSCOW
+from app.shared.clock import SHOP_TZ
 
 from .domain import (
     OperationInput,
@@ -141,16 +141,16 @@ class Move:
 
 def shop_time(value: datetime | None) -> datetime | None:
     """Введённый момент с поясом (браузер смотрящего шлёт «…+01:00») — во время цеха: смена, конец дня и выходные
-    считаются по московскому календарю, а не по часам того, кто ввёл. Наивное — уже время цеха."""
+    считаются по календарю цеха, а не по часам того, кто ввёл. Наивное — уже время цеха."""
     if value is None or value.tzinfo is None or value.utcoffset() is None:
         return value
-    return value.astimezone(MOSCOW)
+    return value.astimezone(SHOP_TZ)
 
 
 def wall_time(value: datetime, reference: datetime) -> datetime:
     """Момент резервации (с поясом) в поясе reference; наивный reference — время цеха без пояса."""
     if reference.tzinfo is None:
-        return value.astimezone(MOSCOW).replace(tzinfo=None)
+        return value.astimezone(SHOP_TZ).replace(tzinfo=None)
     return value.astimezone(reference.tzinfo)
 
 

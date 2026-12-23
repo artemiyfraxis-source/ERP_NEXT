@@ -115,7 +115,7 @@ it("asks before cancelling a line from its visible action and sends nothing when
 });
 
 it("lets the buyer fill and clear «Факт. дата» from «В пути» on, and shows editable cells as fields", async () => {
-  const transit = staged(6, "В пути", { order_number: "PO-012", order_date: "2026-10-05", paid_at: "2026-10-05T10:00:00+03:00" });
+  const transit = staged(6, "В пути", { order_number: "PO-012", order_date: "2026-10-05", paid_at: "2026-10-05T10:00:00+02:00" });
   const waiting = staged(7, "Жду счет", { order_number: "PO-013", order_date: "2026-10-05" });
   const posts: string[] = [];
   mockQueue([transit, waiting], posts);

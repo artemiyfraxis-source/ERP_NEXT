@@ -34,7 +34,8 @@ def test_file_upload_listing_sniffed_serve_delete_and_audit(production_api, cont
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert len(listed) == 1 and listed[0]["id"] == file["id"] and listed[0]["uploaded_by_name"] == "Мастер"
-    assert listed[0]["uploaded_at"] == file["uploaded_at"] == "2026-09-22T06:00:00+00:00"
+    # 09:00 по времени цеха (Берлин, летнее UTC+2) — 07:00 UTC
+    assert listed[0]["uploaded_at"] == file["uploaded_at"] == "2026-09-22T07:00:00+00:00"
     assert not any("production_instrument_files.content AS" in sql for sql in statements)
     download = client.get(f"{url}/{file['id']}")
     assert download.status_code == 200 and download.content == content

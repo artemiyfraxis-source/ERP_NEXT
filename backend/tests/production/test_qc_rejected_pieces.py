@@ -254,7 +254,7 @@ def test_an_items_mode_kb_counts_its_box_rejects_from_the_journal(production_api
 def test_a_kb_owed_by_a_box_reject_stays_on_the_board_after_the_recent_window(file_api):  # noqa: F811
     """Ревью #1564 п. 1: приёмка старше ACCEPTED_DAYS, «Доработка» (и брак без решения) — проект всё ещё в «Проектах в
     ОТК» со штуками; списан остаток — проект уходит, как любой закрытый."""
-    from app.shared.clock import moscow_now
+    from app.shared.clock import shop_now
     from app.workflows.qc_items_api import ACCEPTED_DAYS
 
     client, _ = file_api
@@ -268,7 +268,7 @@ def test_a_kb_owed_by_a_box_reject_stays_on_the_board_after_the_recent_window(fi
     assert client.post(f"/api/production/boxes/{box.id}/qc", json={
         "version": 1, "accepted": 1, "rejected": 1, "defect_character": "4.1.1 Длина провода",
         "defect_description": "короче", "instrument_ids": []}).status_code == 200
-    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(days=ACCEPTED_DAYS + 1)
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(days=ACCEPTED_DAYS + 1)
     _as(QUALITY)
     board = _board(client)
     assert board["batch_history"] == []   # приёмки вне окна

@@ -65,7 +65,7 @@ const statusText = (row: RegistryItem) => row.no_qc ? `${row.status} · без �
 const ETK_UNREAD_SHORT = "ждёт: ЭТК не прочитана";
 /** Паспорт изделия словами — по состоянию с сервера (одно правило с окном изделия ОТК, здесь не выводится заново). */
 export function passportText(row: RegistryItem): string {
-  if (row.passport) return `выдан ${formatDay(row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}`;
+  if (row.passport) return `выдан ${formatDay(row.passport.issued_local || row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}`;
   if (row.passport_state === "waiting") return row.passport_reason === "ETK_UNREAD" ? ETK_UNREAD_SHORT : "ждёт замера КСВН";
   if (row.passport_state === "ready") return "можно выпустить";
   return "";

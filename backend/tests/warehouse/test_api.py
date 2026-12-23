@@ -12,7 +12,7 @@ from app.main import app
 from app.modules.warehouse.application import PoisonWarehouseMessage, dispatch_next_warehouse_received
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.events import OutboxMessage
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
@@ -44,7 +44,7 @@ def warehouse_api():
         roles=frozenset({"receiver"}),
         permissions={"warehouse": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 21, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 21, 12, 0)
     lot = StockLot.create(
         warehouse="ЦАР",
         grn="FRX.26.0000001",
@@ -62,7 +62,7 @@ def warehouse_api():
         uow.commit()
     yield TestClient(app), lot
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.warehouse_uow_factory
     engine.dispose()
 

@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.main import app
 from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from tests.shipping.test_project_ship import env  # noqa: F401
@@ -21,7 +21,7 @@ def good(client, project, customer, index="КБ1"):
 
 
 def card(client, project, day, **fields):
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, day, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 11, day, 9, 0)
     response = client.put("/api/shipping/project-addressee", json={"project": project, "version": 0, **fields})
     assert response.status_code == 200, response.text
 
@@ -169,7 +169,7 @@ def test_long_values_do_not_break_the_delivery_save_or_the_directory_keys(env): 
     good(client, "533К.12", "ООО МЕГАТРОН")
     long_address = "г. Москва, " + ", ".join(f"ул. Очень длинная {i}" for i in range(120))
     assert len(long_address) > 1500
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, 3, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 11, 3, 9, 0)
     response = client.put("/api/shipping/project-addressee", json={
         "project": "533К.12", "version": 0, "shipping_point": long_address, "contact": "И" * 255, "phone": "+7 903 111-22-35", "carrier": "К" * 255})
     assert response.status_code == 200, response.text

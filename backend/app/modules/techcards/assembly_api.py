@@ -18,7 +18,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal
 from app.shared.stored_files import decode_upload
 from app.workflows import project_kitset as flow
@@ -129,7 +129,7 @@ def _drawing_type(file_name: str, content: bytes) -> str:
 def upload_drawing(
     payload: DrawingPayload,
     principal: Annotated[Principal, Depends(assembly_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Чертёж позиции — в КД её сборки (как «КД» в карточке проекта): PDF, JPG или PNG до 20 МБ."""
@@ -159,7 +159,7 @@ def _merged_name(first: str, others: int) -> str:
 def upload_merged_drawing(
     payload: MergedDrawingPayload,
     principal: Annotated[Principal, Depends(assembly_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """Несколько PDF в заданном порядке — один файл КД позиции (как одиночный чертёж). Всё или ничего: пока
@@ -202,7 +202,7 @@ def submit_assembly_draft(
     payload: DraftPayload,
     response: Response,
     principal: Annotated[Principal, Depends(assembly_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     dry_run: bool = Query(default=False),
 ) -> dict:
@@ -244,7 +244,7 @@ def assembly_draft_lesson(
     draft_id: UUID,
     payload: LessonPayload,
     principal: Annotated[Principal, Depends(assembly_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """«Что поправил и почему» — к паре черновик/итог."""

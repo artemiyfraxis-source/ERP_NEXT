@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardTask, ProductionOperation, ProductionOperator, ProductionTask } from "./api";
+import { failureText, type BoardTask, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 
 const hoisted = vi.hoisted(() => ({
@@ -77,7 +77,7 @@ function todayOf(patch: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-07T10:00:00"));
+  vi.setSystemTime(new Date("2026-12-07T10:00:00+01:00"));
   calls = []; hoisted.draft = null; hoisted.apply.mockClear(); hoisted.cancel.mockClear(); hoisted.preview.mockClear();
   todayBody = todayOf(); answers = {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -186,10 +186,35 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
     await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
     expect(posts("/api/production/board/assign")[0].body).toEqual({
-      operator_id: "p2", requested_start: "2026-12-07T09:00",
+      operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00",
       items: [{ techcard_id: "tc-9", techcard_version: 4, position: 2, run: 5 }],
     });
     expect(await screen.findByText(/Назначено BBB · КБ2 · Обжим → Петров Пётр/)).toBeInTheDocument();
+  });
+
+  it("«Добавить исполнителя по штукам» шлёт старт с поясом цеха — первое свободное время, 10:00 сегодня", async () => {
+    vi.setSystemTime(new Date("2026-12-07T09:50:00+01:00"));  // ближайшие 15 минут — 10:00
+    answers["POST /api/production/tasks/1/operations/o1/share"] = () => json({ task: live, warnings: [], plan: { start: null, finish: null, warnings: [] } });
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /Опрессовка/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить исполнителя по штукам" }));
+    fireEvent.change(screen.getByLabelText("Кто добавляется"), { target: { value: "p2" } });
+    fireEvent.change(screen.getByLabelText("Штук исполнителю"), { target: { value: "4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+    await waitFor(() => expect(posts("/api/production/tasks/1/operations/o1/share")).toHaveLength(1));
+    expect(posts("/api/production/tasks/1/operations/o1/share")[0].body).toMatchObject({
+      version: 3, operator_id: "p2", quantity: 4, requested_start: "2026-12-07T10:00:00+01:00" });
+  });
+
+  it.each([["свободна", ""], ["перечитывает задания", "board-reload"]])("отказ 422 — слова сервера как есть (страница %s)", async (_, busy) => {
+    answers["POST /api/production/board/assign"] = () => json({ detail: "Обновите страницу" }, 422);
+    const shown: string[] = [];
+    // Как ProductionPage.mutate: отказ страница показывает через failureText.
+    mount({ busy, mutate: async (_key, run) => { try { await run(); } catch (reason) { shown.push(failureText(reason, "Операция с заданием не выполнена")); } } });
+    await openFuture();
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
+    if (busy) expect(await screen.findByText("Не назначено: Обновите страницу")).toBeInTheDocument();
+    else await waitFor(() => expect(shown).toEqual(["Обновите страницу"]));
   });
 
   it("ПФ существующего задания назначается по id операции; щелчок по строке при выбранном ПФ делает то же, что бросок", async () => {
@@ -200,7 +225,7 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.click(lane("Петров Пётр"));
     await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
     expect(posts("/api/production/board/assign")[0].body).toEqual({
-      operator_id: "p2", requested_start: "2026-12-07T09:00", items: [{ task_id: "1", task_version: 3, operation_id: "o1" }],
+      operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00", items: [{ task_id: "1", task_version: 3, operation_id: "o1" }],
     });
   });
 
@@ -213,7 +238,7 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
     await waitFor(() => expect(posts("/api/production/board/move")).toHaveLength(1));
     expect(posts("/api/production/board/move")[0].body).toEqual({
-      operation_id: "o1", task_id: "1", task_version: 3, from_operator_id: "p1", to_operator_id: "p2", requested_start: "2026-12-07T09:00",
+      operation_id: "o1", task_id: "1", task_version: 3, from_operator_id: "p1", to_operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00",
     });
   });
 
@@ -325,9 +350,9 @@ describe("доска «Ресурсное планирование»", () => {
 
   it("предпросмотр автораспределения: пунктир, «готово … успевает к ДЛ», «Применить» и «Отмена»", async () => {
     hoisted.draft = {
-      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f", machines: [],
+      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00+01:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f", machines: [],
       ghosts: [{ key: "k", taskId: "1", techcardId: null, position: 2, isNew: false, operatorId: "p2", operatorName: "Петров Пётр", quantity: null,
-        start: new Date("2026-12-09T09:00:00").getTime(), finish: new Date("2026-12-09T12:00:00").getTime() }],
+        start: new Date("2026-12-09T09:00:00+01:00").getTime(), finish: new Date("2026-12-09T12:00:00+01:00").getTime() }],
     };
     mount();
     const banner = await screen.findByText(/Автораспределение AAA/);
@@ -761,12 +786,12 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(1);
-    vi.setSystemTime(new Date("2026-12-07T10:01:00"));
+    vi.setSystemTime(new Date("2026-12-07T10:01:00+01:00"));
     fireEvent.focus(window);
     await waitFor(() => expect(reads()).toBe(2));
     fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
     fireEvent.click(await screen.findByRole("button", { name: "выбрать ПФ" }));
-    vi.setSystemTime(new Date("2026-12-07T10:02:00"));
+    vi.setSystemTime(new Date("2026-12-07T10:02:00+01:00"));
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(2);

@@ -14,12 +14,12 @@ const LIVE: Ob019Live = {
   wire: { length_mm: 325, strip_front_mm: 5, pull_front_mm: 5, strip_back_mm: 5, pull_back_mm: 5, diameter_mm: 0.8, knife_back_mm: 0.1 },
 };
 const CARD = { equipment_id: "e1", inventory: "ОБ.019", name: "ОБ.019", pc: "PC-TEST", ip: "", service: "", service_version: "",
-  bridge_version: "", link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-23T10:00:00+03:00", age_seconds: 1,
+  bridge_version: "", link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-23T10:00:00+01:00", age_seconds: 1,
   error: "", live: LIVE } as unknown as MachineCard;
 const CONTROL: MachineControl = { problem: "", state: 107, commands: [], offsets: [], can_edit: true };
 const RESET: MachineCommand = { id: "r1", status: "done", status_text: "Записано и проверено", tone: "ok", purpose: "settings",
-  summary: "Обнулить счётчики", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:01+03:00",
-  finished_at: "2026-11-23T10:00:02+03:00",
+  summary: "Обнулить счётчики", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:01+01:00",
+  finished_at: "2026-11-23T10:00:02+01:00",
   reset_counters: { before: { total: 2056, batch: 6 }, after: { total: 0, batch: 0 } } };
 
 it("asks once with the counters shown and posts exactly them", async () => {
@@ -55,10 +55,10 @@ it("offers zeroing only when the batch is done and the machine stands", () => {
 });
 
 it("shows 0 after a done reset until a newer snapshot arrives", () => {
-  expect(zeroedLive(LIVE, [RESET], "2026-11-23T10:00:00+03:00").job).toMatchObject({ total_finished: 0, batch_finished: 0 });
-  expect(zeroedLive(LIVE, [RESET], "2026-11-23T10:00:05+03:00").job.total_finished).toBe(2056);
+  expect(zeroedLive(LIVE, [RESET], "2026-11-23T10:00:00+01:00").job).toMatchObject({ total_finished: 0, batch_finished: 0 });
+  expect(zeroedLive(LIVE, [RESET], "2026-11-23T10:00:05+01:00").job.total_finished).toBe(2056);
   expect(zeroedLive(LIVE, [{ ...RESET, status: "failed", reset_counters: { ...RESET.reset_counters!, after: null } }],
-    "2026-11-23T10:00:00+03:00").job.total_finished).toBe(2056);
+    "2026-11-23T10:00:00+01:00").job.total_finished).toBe(2056);
 });
 
 it("says the result is unknown instead of «не обнулено» when the agent did not confirm", async () => {

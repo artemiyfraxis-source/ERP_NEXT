@@ -51,13 +51,13 @@ from app.modules.production import manual_jobs as jobs
 from app.modules.production.api import production_read_uow_factory, production_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.downtime import (COMMENT_LIMIT, REASON_NAMES, Downtime, DowntimeConflict, DowntimeReason,
-                                             moscow)
+                                             instant)
 from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRepository
 from app.modules.production.machine_writes import moment
 from app.modules.references.domain import TERMINAL_TABS
 from app.modules.references.equipment import INV_KEY, NAME_KEYS, field
 from app.modules.references.infrastructure import EquipmentMachineRow, _record_union
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_moment, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, require_section, warehouse_edit_principal
 
@@ -68,7 +68,7 @@ from .ob019_setup import _wires
 router = APIRouter(prefix="/api/production/manual-jobs", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 Reader = Annotated[Principal, Depends(machines_view_principal)]
 Writer = Annotated[Principal, Depends(machines_edit_principal)]
 # Slice S3: the journal and the material window open to «Склад» as well; «Не списывать» is said by either side on edit,
@@ -202,10 +202,10 @@ def downtime_view(item: Downtime, now: datetime) -> dict:
     return {
         "id": str(item.id), "equipment_id": str(item.equipment_id), "machine": item.item,
         "reason": item.reason.value, "reason_name": item.reason_name, "comment": item.comment,
-        "started_at": moscow(item.started_at).isoformat(), "started_by": item.started_by_name,
-        "ended_at": moscow(item.ended_at).isoformat() if item.ended_at is not None else None,
+        "started_at": shop_moment(item.started_at).isoformat(), "started_by": item.started_by_name,
+        "ended_at": shop_moment(item.ended_at).isoformat() if item.ended_at is not None else None,
         "ended_by": item.ended_by_name, "open": item.open,
-        "seconds": max(0, int((moscow(end) - moscow(item.started_at)).total_seconds())),
+        "seconds": max(0, int((instant(end) - instant(item.started_at)).total_seconds())),
     }
 
 

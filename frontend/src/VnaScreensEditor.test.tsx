@@ -21,10 +21,10 @@ const adapter: VnaScreen = {
 const engineer: VnaScreen = { ...adapter, id: "sc-eng", name: "Подробно (инженер)", purpose: "engineer", split: 15,
   traces: [{ param: "S11", format: "SMIT", scale: { pdiv: 1, rlev: null, rpos: null }, limit: "none", fixed: null, hidden: false, memory: false }] };
 const off: VnaScreen = { ...adapter, id: "sc-off", name: "Старый экран", is_default: false, active: false, version: 3,
-  updated_by: "Контролёр", updated_at: "2026-11-19T14:00:00+03:00" };
+  updated_by: "Контролёр", updated_at: "2026-11-19T14:00:00+01:00" };
 
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-20T09:00:00+03:00",
+  id: "s1", version: 3, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-20T09:00:00+01:00",
   operator: "Контролёр", steps: [], command: null, items: [], checks: [], ...extra,
 });
 

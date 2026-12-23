@@ -28,7 +28,7 @@ function harness(patch: Partial<GenState> = {}): GenState {
 }
 const issued = (build_config: Record<string, unknown>): ProjectTechcard => ({ id: "40000000-0000-0000-0000-000000000061", version: 3, project: "P-1", item_index: "КБ1", product_name: kit.name, source_calculation: "", deadline: null,
   status: "Выдана", revision: 2, manual_operation_keys: [], document: { kit: {}, operations: [], warnings: [], build_config: JSON.parse(JSON.stringify(build_config)) },
-  created_at: "2026-10-05T10:00:00+03:00", updated_at: "2026-10-05T10:00:00+03:00", issued_at: "2026-10-05T10:00:00+03:00" } as unknown as ProjectTechcard);
+  created_at: "2026-10-05T10:00:00+02:00", updated_at: "2026-10-05T10:00:00+02:00", issued_at: "2026-10-05T10:00:00+02:00" } as unknown as ProjectTechcard);
 /** Карта выдана без снимка формы; со снимком — `saved`. */
 const CARD = issued(formConfig(D, harness({ branchSide: "B" }))!), SAVED = issued({ ...formConfig(D, harness({ branchSide: "B" }))!, gen_state: genSnapshot(D.components, harness({ branchSide: "B" }), {}, {}) });
 const KEY = draftKey("u1", "P-1", "КБ1");

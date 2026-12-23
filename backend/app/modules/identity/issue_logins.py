@@ -19,7 +19,7 @@ import argparse
 import csv
 import os
 import secrets
-from datetime import datetime
+from app.shared.clock import shop_now
 from pathlib import Path
 
 from sqlalchemy import select
@@ -93,7 +93,7 @@ def main() -> None:
                 print(f"Новых логинов нет, список {args.out} не тронут")
                 return
             if out.exists():  # the previous list still holds passwords nobody else has — keep it
-                out.rename(out.with_name(f"{out.stem}-{datetime.now():%Y%m%d-%H%M%S}{out.suffix}"))
+                out.rename(out.with_name(f"{out.stem}-{shop_now():%Y%m%d-%H%M%S}{out.suffix}"))
             with out.open("w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["ФИО"], delimiter=";")
                 writer.writeheader()

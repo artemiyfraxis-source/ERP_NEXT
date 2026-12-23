@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.requests.api import Principal, authenticated_principal, moscow_now
+from app.modules.requests.api import Principal, authenticated_principal, shop_now
 from app.modules.requests.domain import RequestEdit, RequestStatus, ValidationError, request_changes
 from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork, create_schema
 from app.shared.persistence import AuditEventRow
@@ -58,10 +58,10 @@ def window_api():
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     app.state.uow_factory = lambda: SqlAlchemyUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: principal()
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 15, 10, 30)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 15, 10, 30)
     yield TestClient(app), sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.uow_factory
     engine.dispose()
 
@@ -360,21 +360,21 @@ def test_withdrawn_requests_come_last_in_both_lists(window_api):
     assert set(mine[:2]) == set(listed[:2]) == {"Вторая", "Третья"}
 
 
-def test_overdue_days_follow_the_moscow_day_not_the_viewers_clock(window_api):
-    # 23:30 in Berlin on the day after the deadline is already 00:30 of the next day in Moscow: two days late.
-    from zoneinfo import ZoneInfo
+def test_overdue_days_follow_the_shop_day_not_the_viewers_clock(window_api):
+    # 22:30 UTC on the day after the deadline is already 00:30 of the next day in shop time (Berlin, summer UTC+2): two
+    # days late, though a UTC clock still shows the 21st.
+    from datetime import UTC
 
     client, _ = window_api
     row = create(client)  # deadline 20.10.2026
-    berlin = datetime(2026, 10, 21, 23, 30, tzinfo=ZoneInfo("Europe/Berlin"))
-    app.dependency_overrides[moscow_now] = lambda: berlin.astimezone(ZoneInfo("Europe/Moscow"))
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 21, 22, 30, tzinfo=UTC)
 
     listed = client.get("/api/requests/mine").json()["requests"][0]
     one = client.get(f"/api/requests/{row['id']}").json()
 
     assert listed["overdue_days"] == one["overdue_days"] == 2
     assert listed["priority"] == "Очень срочно"
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 20, 12, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 10, 20, 12, 0)
     assert client.get("/api/requests/mine").json()["requests"][0]["overdue_days"] == 0
     withdrawn = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": REASON}).json()
     assert withdrawn["overdue_days"] is None  # nothing moves any more

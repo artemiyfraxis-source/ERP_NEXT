@@ -21,7 +21,7 @@ from app.modules.purchasing.infrastructure import (
     SqlAlchemyPurchasingUnitOfWork,
     SupplierRow,
 )
-from app.modules.requests.api import moscow_now
+from app.modules.requests.api import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 from tests.factories import Actor
@@ -46,7 +46,7 @@ def rfq_api():
     app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
     app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
     _as("Петров")
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     client = TestClient(app)
     lines = [consume_procurement_requested(message(n), app.state.procurement_uow_factory()) for n in (1, 2)]
     taken = client.post("/api/procurement/take", json={"line_ids": [str(line.id) for line in lines]})
@@ -58,7 +58,7 @@ def rfq_api():
         session.commit()
     yield client, lines, sessions
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.procurement_uow_factory
     del app.state.purchasing_uow_factory
     engine.dispose()

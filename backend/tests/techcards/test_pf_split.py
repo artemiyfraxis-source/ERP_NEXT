@@ -23,7 +23,7 @@ from app.modules.techcards.domain.route import RouteOp, derive_route, parse_rout
 from app.modules.techcards.etk_builder import attach_route, build_etk, generator_tab, propose_route
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import parse_operation_library
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.persistence import create_schema
 
 
@@ -516,9 +516,9 @@ def api():
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
-    app.dependency_overrides[moscow_now] = lambda: NOW
+    app.dependency_overrides[shop_now] = lambda: NOW
     yield TestClient(app)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.techcards_uow_factory
     engine.dispose()
 

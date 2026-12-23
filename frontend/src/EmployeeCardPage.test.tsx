@@ -39,7 +39,7 @@ const FULL: EmployeeCard = {
     count: 1,
     items: [{
       id: "t1", project: "708К.4", item_index: null, module: "procurement", module_label: "Закупка", kind: "x",
-      title: "Согласовать замену терминала", created_at: "2026-10-01T09:00:00+03:00",
+      title: "Согласовать замену терминала", created_at: "2026-10-01T09:00:00+02:00",
     }],
   },
 };
@@ -403,7 +403,7 @@ const MANY: EmployeeCard = {
     items: Array.from({ length: 12 }, (_, index) => ({
       id: `t${index + 1}`, project: index % 2 ? "663К.2" : "708К.4", item_index: `КБ${index + 1}`, module: "shipping",
       module_label: "Отгрузка", kind: "ship_goods", title: `Оформить отгрузку: ${index % 2 ? "663К.2" : "708К.4"} КБ${index + 1}`,
-      created_at: `2026-10-${String(20 - index).padStart(2, "0")}T09:00:00+03:00`,
+      created_at: `2026-10-${String(20 - index).padStart(2, "0")}T09:00:00+02:00`,
     })),
   },
 };

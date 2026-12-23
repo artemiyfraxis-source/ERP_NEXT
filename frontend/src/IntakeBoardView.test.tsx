@@ -16,7 +16,7 @@ const packed = {
   lines: [line("КБ1", "Кабельная сборка 1225-01 L=500"), line("КБ2", "Кабельная сборка 1225-02 L=750"), line("КБ3", "Кабельная сборка 1226-01")],
 } as unknown as DispatchShipment;
 
-const board = (cards = buildBoard({ rows: [], shipments: [packed], addressees: [], rights: both, now: new Date(2026, 10, 9, 12) })) => render(
+const board = (cards = buildBoard({ rows: [], shipments: [packed], addressees: [], rights: both, now: new Date("2026-11-09T12:00:00+01:00") })) => render(
   <IntakeBoard cards={cards} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null}
     onOpen={() => undefined} onAction={() => undefined} onPrint={() => undefined} menuOf={() => []} columnTools={() => null} onJournal={() => undefined} />);
 
@@ -57,7 +57,7 @@ describe("«Производство»: сдано цехом и остаток 
   it("принятое — «принято N из M · осталось K» с «можно принять» на «Готово», а «ждёт приёмки» — только у сданного цехом", () => {
     const rows = [kb("901К.1", { needed: "90", accepted: "80", remaining: "10" }), kb("902К.1", { needed: "70", accepted: "50", remaining: "20" }),
       kb("903К.1", { needed: "1000", accepted: "300", remaining: "700" }), kb("904К.1", { stage: "В работе", project_stage: "В работе", needed: "70", launched: "70", delivered: "70", accepted: "50", remaining: "20" })];
-    board(buildBoard({ rows, shipments: [], addressees: [], rights: both, now: new Date(2026, 11, 21, 12) }));
+    board(buildBoard({ rows, shipments: [], addressees: [], rights: both, now: new Date("2026-12-21T12:00:00+01:00") }));
     const column = screen.getByRole("region", { name: "Производство" });
     const text = (project: string) => within(column).getByRole("button", { name: new RegExp(`^Открыть ${project}`) }).closest("article")!.querySelector(".kb-list")!.textContent!.replace(/\u00a0/g, " ");
     expect(text("901К.1")).toBe("КБ1Жгутпринято 80 из 90 · осталось 10можно принять");

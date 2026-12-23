@@ -5,6 +5,7 @@ from datetime import date
 from sqlalchemy import func, select
 
 from app.shared.persistence import AuditEventRow
+from tests.factories import browser_moment
 from tests.production.test_autoplan_api import ANNA, BORIS, client, issue, launch, preview, tasks_of  # noqa: F401 — фикстура
 
 URL = "/api/production/autoplan/ship-plan"
@@ -62,7 +63,7 @@ def test_all_work_assigned_by_hand_is_checked_against_the_ship_date(client):
     for operation in task["operations"]:
         current = tasks_of(http)[task["id"]]
         response = http.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign", json={
-            "version": current["version"], "operator_ids": [str(ANNA)], "requested_start": "2026-09-30T09:00:00",
+            "version": current["version"], "operator_ids": [str(ANNA)], "requested_start": browser_moment("2026-09-30T09:00:00"),
         })
         assert response.status_code == 200, response.text
 

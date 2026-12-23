@@ -25,7 +25,7 @@ from pathlib import Path
 from app.modules.references.application import UnitOfWork, _audit, _search_text
 from app.modules.references.domain import CABLE_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.wire_makers import CATEGORY_FIELD, MAKERS_FIELD, STANDARD_FIELD, join_makers, parse_makers
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 DATA_FILE = Path(__file__).resolve().parents[2] / "data" / "cables" / "cable-series.json"
@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = build_engine(url)
     try:
         plan = run(build_references_uow_factory(engine)(), Actor(id=uuid.uuid4(), name="серии кабелей", department=""),
-                   moscow_now(), apply=args.apply, series=series)
+                   shop_now(), apply=args.apply, series=series)
     finally:
         engine.dispose()
     print(format_plan(plan, series, applied=args.apply))

@@ -888,20 +888,20 @@ def test_a_rejected_or_reworked_item_shows_the_otk_decision_not_unmeasured():
     assert api._status(_register_item(status="На доработке"), None) == "rework"
     assert api.REASONS["rework"] != "не измерено" and api.REASONS["rejected"] == "не принято ОТК"
     assert api._status(_register_item(status="В работе"), unmeasured) == "unmeasured"
-    document = SimpleNamespace(issued_at=None)
+    document = SimpleNamespace(issued_local=None)
     assert api._status(_register_item(status="Брак", document=document), unmeasured) == "issued"
     assert api._status(_register_item(status="Принято ОТК", item_accepted=True), None) == "ready"
     assert api._status(_register_item(status="Принято ОТК", factory_number=None), None) == "no_number"
 
 
 def test_the_last_date_of_a_project_is_the_last_issue_only():
-    """Q9: «Последняя выдача» — `issued_at` архива; замер без выдачи даты не даёт."""
+    """Q9: «Последняя выдача» — `issued_local` архива; замер без выдачи даты не даёт."""
     from datetime import datetime
     from types import SimpleNamespace
 
     from app.workflows import coax_passports_api as api
 
     measured = _register_item(measured_at=datetime(2026, 12, 21, 10, 0), position=1)
-    issued = _register_item(document=SimpleNamespace(issued_at=datetime(2026, 12, 3, 9, 0)), position=2)
+    issued = _register_item(document=SimpleNamespace(issued_local=datetime(2026, 12, 3, 9, 0)), position=2)
     assert api._last([(measured, "unmeasured", None)]) is None
     assert api._last([(measured, "unmeasured", None), (issued, "issued", None)]) == "2026-12-03"

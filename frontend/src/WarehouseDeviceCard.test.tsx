@@ -13,7 +13,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 const BASE = {
   equipment_id: null, inventory: "", pc: "DESKTOP-F40DLD9", ip: "192.168.1.50", service: "Агент ERP · печать, приборы",
-  version: "2.12.0", link: { code: "ok", text: "На связи", tone: "ok" as const }, last_seen: "2026-11-20T10:00:00+03:00",
+  version: "2.12.0", link: { code: "ok", text: "На связи", tone: "ok" as const }, last_seen: "2026-11-20T10:00:00+01:00",
   card: false, others: "", article: "", site: "", operations: [], family: "Принтеры и МФУ", controlled: true,
 };
 const TSC: MachineRow = { ...BASE, key: "printer:pc:TSC MB341", kind: "printer", name: "Принтер этикеток TSC MB341", device: "TSC MB341",
@@ -22,25 +22,25 @@ const MFP: MachineRow = { ...BASE, key: "device:pc:scan:wia", kind: "device", na
   state: { text: "Подключён", tone: "ok" }, station: { kind: "mfp", machine_id: "pc", scanners: ["wia"], printers: ["Pantum BM2300 Series"] } };
 
 const LABELS: LabelPrinterView = {
-  now: "2026-11-20T10:00:05+03:00", online: true, template_printer: "TSC MB341",
-  agent: { last_seen: "2026-11-20T10:00:03+03:00", host: "DESKTOP-F40DLD9", printer: "TSC MB341", queue: 0, last_error: null },
+  now: "2026-11-20T10:00:05+01:00", online: true, template_printer: "TSC MB341",
+  agent: { last_seen: "2026-11-20T10:00:03+01:00", host: "DESKTOP-F40DLD9", printer: "TSC MB341", queue: 0, last_error: null },
   jobs: [
     { id: "j1", kind: "lot", what: "ГРН 1234/2", article: "DF13-2S", name: "Разъём Hirose", warehouse: "ЦАР", lot_id: "lot-1", copies: 2,
-      by: "Кладовщик", at: "2026-11-20T09:58:00+03:00", status: "printed", finished_at: "2026-11-20T09:58:05+03:00", error: "" },
+      by: "Кладовщик", at: "2026-11-20T09:58:00+01:00", status: "printed", finished_at: "2026-11-20T09:58:05+01:00", error: "" },
     { id: "j2", kind: "sample", what: "Пробная этикетка", article: "", name: "", warehouse: "", lot_id: null, copies: 1,
-      by: "Кладовщик", at: "2026-11-20T09:50:00+03:00", status: "failed", finished_at: null, error: "Нет бумаги" },
+      by: "Кладовщик", at: "2026-11-20T09:50:00+01:00", status: "failed", finished_at: null, error: "Нет бумаги" },
   ],
 };
 
 function mfp(overrides: Partial<MfpView> = {}): MfpView {
   return {
-    pc: { id: "pc", name: "DESKTOP-F40DLD9", version: "2.12.0", last_seen: "2026-11-20T10:00:00+03:00" }, online: true,
+    pc: { id: "pc", name: "DESKTOP-F40DLD9", version: "2.12.0", last_seen: "2026-11-20T10:00:00+01:00" }, online: true,
     scanners: [{ id: "wia", name: "Pantum BM2300 Series Scanner", present: true }],
     printers: [{ name: "Pantum BM2300 Series", driver: "Pantum BM2300 Series", present: true }],
-    scans: [{ id: "s1", status: "done", error: "", by: "Кладовщик", at: "2026-11-20T09:40:00+03:00", finished_at: "2026-11-20T09:40:20+03:00",
+    scans: [{ id: "s1", status: "done", error: "", by: "Кладовщик", at: "2026-11-20T09:40:00+01:00", finished_at: "2026-11-20T09:40:20+01:00",
       color: "gray", dpi: 300, pages: 2, append_to: null, scanner: "wia", file: "/api/stock/devices/scans/s1/file" }],
     prints: [{ id: "p1", title: "Паспорт.pdf", source: "upload", pages: 3, copies: 2, printer: "Pantum BM2300 Series", status: "pending",
-      error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+03:00", finished_at: null }],
+      error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+01:00", finished_at: null }],
     ...overrides,
   };
 }
@@ -58,7 +58,7 @@ function page(calls: { url: string; init?: RequestInit }[]) {
     if (url.endsWith("/label/prints")) return json({ prints: 1 });
     if (url.includes("/label") && init?.method === "POST") return json({ status: "queued" });
     if (url.endsWith("/api/stock/devices/mfp/pc")) return json(mfp());
-    return json({ now: "2026-11-20T10:00:05+03:00", rows: [TSC, MFP], families: ["Принтеры и МФУ"] });
+    return json({ now: "2026-11-20T10:00:05+01:00", rows: [TSC, MFP], families: ["Принтеры и МФУ"] });
   });
 }
 
@@ -254,7 +254,7 @@ it("MFP: print «Цветная / Ч/б» — colour by default, the choice goes
   expect(JSON.parse(String(calls.find((call) => call.url.endsWith("/scans/s1/print"))?.init?.body)).color).toBe(false);
   unmount();
   render(<MfpCardView view={mfp({ prints: [{ id: "p9", title: "Акт.pdf", source: "upload", color: false, pages: 1, copies: 1,
-    printer: "Pantum BM2300 Series", status: "spooled", error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+03:00", finished_at: null }] })}
+    printer: "Pantum BM2300 Series", status: "spooled", error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+01:00", finished_at: null }] })}
     reload={() => undefined} machineId="pc" />);
   expect(screen.getByRole("radio", { name: "Ч/б" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByText(/· ч\/б/)).toBeTruthy();
@@ -278,8 +278,8 @@ it("МФУ: one Canon under two queues prints to the vendor-driver queue, the al
 const CANON = { name: "Canon iR C3326 (UFR II)", driver: "Canon Generic Plus UFR II", present: true };
 const statusTitle = () => screen.getByRole("status", { name: "Состояние МФУ" }).querySelector("strong")?.textContent;
 const sent = (id: string, inQueue?: boolean): MfpView["prints"][number] => ({ id, title: `Каталог ${id}.pdf`, source: "upload", pages: 44,
-  copies: 1, printer: CANON.name, status: "spooled", error: "", by: "ОТК", at: "2026-12-04T09:00:00+03:00",
-  finished_at: "2026-12-04T09:00:05+03:00", ...(inQueue === undefined ? {} : { in_pc_queue: inQueue }) });
+  copies: 1, printer: CANON.name, status: "spooled", error: "", by: "ОТК", at: "2026-12-04T09:00:00+01:00",
+  finished_at: "2026-12-04T09:00:05+01:00", ...(inQueue === undefined ? {} : { in_pc_queue: inQueue }) });
 
 it("МФУ не подключено к ПК: важнее «Сканер МФУ не найден», задания — «Ждёт в очереди ПК»", () => {
   const { container } = render(<MfpCardView view={mfp({
@@ -352,7 +352,7 @@ it("МФУ: «С двух сторон» есть от двух страниц �
 
 it("МФУ: список заданий называет двустороннюю печать, паспорт — как раньше", () => {
   const job = (id: string, source: "upload" | "passport", duplex: boolean) => ({ id, title: `${id}.pdf`, source, duplex, pages: 2, copies: 1,
-    printer: "Pantum BM2300 Series", status: "spooled" as const, error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+03:00", finished_at: null });
+    printer: "Pantum BM2300 Series", status: "spooled" as const, error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+01:00", finished_at: null });
   render(<MfpCardView view={mfp({ prints: [job("a", "upload", true), job("b", "upload", false), job("c", "passport", true)] })}
     reload={() => undefined} machineId="pc" />);
   expect(screen.getAllByText(/· двусторонняя/)).toHaveLength(1);

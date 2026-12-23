@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, isAborted } from "./api";
 import { formatNumber } from "./format";
-import { formatServerClock, formatServerDateTime } from "./serverTime";
+import { formatServerClock, formatServerDateTime, shopNow } from "./serverTime";
 import {
   ALL_MACHINES, NO_MACHINE, cuttingQueueApi, rowsOf,
   type CuttingQueue as Queue, type CuttingQueueMachine, type CuttingQueueRow,
@@ -222,7 +222,7 @@ export function CuttingQueue({
   const currentKey = rows.find((row) => Number(row.left) > 0 && !row.blocked)?.key;
   const showMachine = value === ALL_MACHINES;
   const columns = (readOnly ? 11 : 12) + (showMachine ? 1 : 0);
-  const today = formatServerDateTime(new Date()).slice(0, 10);
+  const today = formatServerDateTime(shopNow()).slice(0, 10);
   const at = shownAt ? formatServerClock(shownAt) : "";
   const alerts = [failure && (at ? `${failure} — показано на ${at}` : failure), error].filter(Boolean);
 

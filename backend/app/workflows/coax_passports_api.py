@@ -189,7 +189,7 @@ def _batches(uow_factory, ids: Mapping[Any, Any]) -> dict[Any, dict[str, Any]]:
             "quantity": summary["quantity"], "task_quantity": task.quantity, "numbers": summary["numbers"],
             "status": status, "reason": REASONS.get(status, ""), "version": summary["issued_version"],
             "by_batch": facts["by_batch"],
-            "issued_at": summary["issued_at"], "pdf_url": summary["pdf_url"],
+            "issued_at": summary["issued_at"], "issued_local": summary["issued_local"], "pdf_url": summary["pdf_url"],
             "public_url": item_passport_url(summary["first"]) if summary["available"] and summary["first"] else "",
             "accepted": accepted, "issued_version": summary["issued_version"],
             "issued_quantity": summary["issued_quantity"],
@@ -219,10 +219,9 @@ def _day(value: datetime | None) -> str | None:
 
 
 def _last(rows: list[tuple[RegisterItem, str]]) -> str | None:
-    """Последняя ВЫДАЧА паспорта проекта (`issued_at` архива); замер и приёмка сюда не входят — выдач не было, даты нет."""
-    dates = [item.document.issued_at for item, _status, _w in rows if item.document is not None]
-    dates = [value for value in dates if value is not None]
-    return _day(max(dates)) if dates else None
+    """Последняя ВЫДАЧА паспорта проекта (`issued_local` архива — дата, как на листе); замер и приёмка сюда не входят —
+    выдач не было, даты нет."""
+    return _day(max((item.document.issued_local for item, _status, _w in rows if item.document is not None), default=None))
 
 
 def _k(item: RegisterItem) -> tuple[int, str]:
@@ -300,6 +299,7 @@ def passport_project(
             "factory_number": item.factory_number, "status": status,
             "reason": BORDER_REASONS[border_state] if border_state else REASONS.get(status, ""), "border_state": border_state,
             "issued_at": item.document.issued_at.isoformat() if item.document else None,
+            "issued_local": item.document.issued_local.isoformat() if item.document else None,
             "version": item.document.version if item.document else None,
             "measured_on": _day(item.measured_at),
             # «Перевыпустить»: право ОТК на правку и последняя версия архива — по нынешнему замеру изделия.

@@ -36,7 +36,7 @@ from app.modules.production.plan import (
     summarize_journal,
 )
 from app.modules.production.workload import ZERO, done_of
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 from app.workflows.finished_goods import read_delivered
 from app.workflows.production_plan import kit_stage_facts, project_deadline
@@ -175,7 +175,7 @@ class LaunchPayload(BaseModel):
 def preview_selected(
     payload: LaunchPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
@@ -193,7 +193,7 @@ def preview_selected(
 def launch_selected(
     payload: LaunchPayload,
     principal: Annotated[Principal, Depends(production_edit_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
+    now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],

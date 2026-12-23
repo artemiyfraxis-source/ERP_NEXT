@@ -19,7 +19,7 @@ from app.modules.production.cutting_application import (describe_group, group_ex
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.plan import normalize_project_number
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.identity import Actor
 
 
@@ -64,7 +64,7 @@ def refresh_etk(project, *, factory, techcards_factory, actor, now, dry_run=True
                 stale = [task.item for member, task, entry, _r in steps if task.techcard_revision != entry[1]
                          or member.row_snapshot.get("validated_card_version") != entry[3] or row_behind(member, task)]
                 # A key computed by older code (e.g. equipment names in the key) is stale too: refresh adopts the new key.
-                if not stale and steps and any(recipe is None or recipe.key != group.recipe_key
+                if not stale and steps and any(recipe is None or recipe.key != group.current_key
                                                for _m, _t, _e, recipe in steps):
                     stale = ["ключ рецепта"]
                 version = group.version
@@ -220,7 +220,7 @@ def main(argv=None):
         result = (restructure if args.restructure else refresh_etk if args.refresh_etk else run)(args.project, factory=build_production_uow_factory(engine),
             techcards_factory=build_techcards_uow_factory(engine),
             actor=Actor(uuid5(NAMESPACE_URL, "erp-next:cutting-group-existing"), "Группировка запущенных ПФ", "ERP"),
-            now=moscow_now(), dry_run=not args.apply, **extra)
+            now=shop_now(), dry_run=not args.apply, **extra)
     finally:
         engine.dispose()
     print(json.dumps(result, ensure_ascii=False, indent=2))

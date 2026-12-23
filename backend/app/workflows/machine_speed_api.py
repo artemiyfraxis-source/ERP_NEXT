@@ -4,7 +4,7 @@ formulas: production/machine_speed.py; the history: production/machine_history.p
 - `GET /api/production/machine-speed?equipment_id&since&until` (the «Станки» view right) → `{since, until, can_accept,
   machines, rows}`: per machine and setup key — runs, pieces, running time, fact and norm s/pc (the БД.ОП CYCLOGRAM for
   the setup's length), setup fact / norm, stops by reason and, once per БД.ОП row (the runs of every machine in the
-  report pooled; shown on the setup with the most pieces), a suggestion of new cyclogram cells. since / until — Moscow
+  report pooled; shown on the setup with the most pieces), a suggestion of new cyclogram cells. since / until — shop
   days, inclusive; default the last 30 days (31 days with today); at most MAX_DAYS days. `machines` — the ОБ.019 machine
   links (the machines that write the history).
 - `GET /api/production/machine-speed/runs?equipment_id&setup_key&since&until` → `{runs}`: the segments of that setup that
@@ -48,7 +48,7 @@ from app.modules.production.machine_writes import MachineWriteRow
 from app.modules.production.manual_jobs import ManualJobRow
 from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
 from app.modules.references.domain import ReferenceValidationError, StaleRecordError, TechOperationTab
-from app.shared.clock import MOSCOW, moscow_now
+from app.shared.clock import SHOP_TZ, shop_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, references_edit_principal
 
@@ -57,7 +57,7 @@ from .machines_api import Reader, _equipment, _inventory, _name
 router = APIRouter(prefix="/api/production/machine-speed", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
 References = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
-Now = Annotated[datetime, Depends(moscow_now)]
+Now = Annotated[datetime, Depends(shop_now)]
 # The «Справочник» edit right — the same gate as a БД.ОП cell edit (a refs:write token passes it, as it passes that).
 Editor = Annotated[Principal, Depends(references_edit_principal)]
 
@@ -76,13 +76,13 @@ COLUMNS = (MachineSpeedRow.id, MachineSpeedRow.equipment_id, MachineSpeedRow.rec
 
 
 def _period(since: date | None, until: date | None, now: datetime) -> tuple[date, date, datetime, datetime]:
-    until = until or runs.aware(now).astimezone(MOSCOW).date()
+    until = until or runs.aware(now).astimezone(SHOP_TZ).date()
     since = since or until - timedelta(days=DEFAULT_DAYS)
     if since > until:
         raise HTTPException(status_code=422, detail="Начало периода позже конца")
     if (until - since).days + 1 > MAX_DAYS:
         raise HTTPException(status_code=422, detail=f"Период — не больше {MAX_DAYS} дней")
-    return since, until, datetime.combine(since, time(), MOSCOW), datetime.combine(until + timedelta(days=1), time(), MOSCOW)
+    return since, until, datetime.combine(since, time(), SHOP_TZ), datetime.combine(until + timedelta(days=1), time(), SHOP_TZ)
 
 
 def _window(query, equipment_id: UUID | None, start: datetime, end: datetime):

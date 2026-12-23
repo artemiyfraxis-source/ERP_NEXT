@@ -20,7 +20,7 @@ const VIEW: DrawingsView = {
   ],
 };
 const JOB: DocumentPrint = { id: "j1", title: "Чертежи 663К.2 · КБ1–КБ2", source: "upload", color: false, pages: 6, copies: 1,
-  printer: "Pantum -Printer", status: "pending", error: "", by: "Мастер", at: "2026-12-09T14:00:00+03:00", finished_at: null };
+  printer: "Pantum -Printer", status: "pending", error: "", by: "Мастер", at: "2026-12-09T14:00:00+01:00", finished_at: null };
 
 it("ticks every printable file, counts the total live and prints with the chosen options", async () => {
   vi.spyOn(drawingsPrintApi, "view").mockResolvedValue(VIEW);

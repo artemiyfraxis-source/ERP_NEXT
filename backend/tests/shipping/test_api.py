@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
-from app.shared.clock import moscow_now
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 from tests.factories import Actor
@@ -26,10 +26,10 @@ def shipping_api():
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=actor, email="admin@example.test", roles=frozenset({"admin"}), permissions={"shipping": "edit"},
     )
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 9, 0)
+    app.dependency_overrides[shop_now] = lambda: datetime(2026, 9, 22, 9, 0)
     yield TestClient(app)
     app.dependency_overrides.pop(authenticated_principal, None)
-    app.dependency_overrides.pop(moscow_now, None)
+    app.dependency_overrides.pop(shop_now, None)
     del app.state.shipping_uow_factory
     engine.dispose()
 
