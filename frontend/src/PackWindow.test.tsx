@@ -346,7 +346,7 @@ it("nothing permitted: one line with the reason and «Разрешить упа�
   const fetcher = stub();
   const base = fetcher.getMockImplementation()!;
   fetcher.mockImplementation(async (input, init) => String(input).includes("project-pack-permissions")
-    ? json({ permissions: [{ item_index: "КБ1", name: "Сборка", unit: "шт", quantity: "4", consumed: "4", remaining: "0", physical_remaining: "16", version: 1 }] })
+    ? json({ permissions: [{ item_index: "КБ1", name: "Сборка", unit: "шт", quantity: "4", consumed: "4", remaining: "0", physical_remaining: "16", version: 0 }] })
     : base(input, init));
   show([{ ...row, pack_permission_remaining: "0", pack_decided: false } as IntakeRow], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);
   expect(screen.getByRole("status")).toHaveTextContent("Упаковать сейчас нечего: КБ1 — нет разрешения менеджера.");

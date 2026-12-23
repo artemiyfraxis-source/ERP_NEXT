@@ -64,8 +64,8 @@ describe("PackDecision", () => {
     expect(screen.queryByLabelText("Разрешить ещё КБ1")).not.toBeInTheDocument();
   });
   it.each([
-    { quantity: "0", consumed: "0", remaining: "0", physical_remaining: "330", expected: "330" },
-    { quantity: "24", consumed: "24", remaining: "0", physical_remaining: "476", expected: "500" },
+    { quantity: "0", consumed: "0", remaining: "0", physical_remaining: "330", expected: "330", version: 0 },
+    { quantity: "24", consumed: "24", remaining: "0", physical_remaining: "476", expected: "500", version: 0 },
   ])("the КБ the window was opened for comes ticked with its remainder — one press grants it ($expected total)", async (values) => {
     const fetcher = vi.fn(async () => json({ permissions: [{ ...permission, ...values }] }));
     vi.stubGlobal("fetch", fetcher); openFor(["КБ1"]);
@@ -74,7 +74,7 @@ describe("PackDecision", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: `Разрешить ${values.physical_remaining} шт` }));
     await screen.findByText("Разрешения упаковки сохранены");
-    expect(posted()).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 3 }]);
+    expect(posted()).toEqual([{ item_index: "КБ1", quantity: values.expected, version: 0 }]);
   });
   it("preserves unused permission above physical stock and prevents no-op success", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [{ ...permission, quantity: "24", remaining: "20" }] })));
@@ -111,6 +111,26 @@ describe("PackDecision", () => {
     fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт" }));
     await screen.findByText("Разрешения упаковки сохранены");
     expect(posted()).toEqual([{ item_index: "КБ2", quantity: "9", version: 0 }]);
+  });
+  it("a named КБ whose permission was given before stays unticked with a hint and goes only when ticked by hand", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ1", "КБ2", "КБ3"]);
+    const row = async (index: string) => (await screen.findByLabelText(`Изменить ${index}`)).closest("tr")!;
+    for (const [index, ticked] of [["КБ1", true], ["КБ2", true], ["КБ3", false]] as const) expect((await row(index)).querySelector("input")!.checked).toBe(ticked);
+    expect(await row("КБ3")).toHaveTextContent("разрешение уже выдавалось — отметьте, если нужно ещё");
+    expect(await row("КБ1")).not.toHaveTextContent("разрешение уже выдавалось");
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 10 шт · 2 КБ" }));
+    await screen.findByText("Разрешения упаковки сохранены");
+    expect(posted().map((line: { item_index: string }) => line.item_index)).toEqual(["КБ1", "КБ2"]);
+  });
+  it("ticked by hand, a previously given permission is sent with the physical remainder and its version", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); openFor(["КБ3"]);
+    const box = await screen.findByLabelText("Изменить КБ3");
+    expect(save()).toBeDisabled();
+    fireEvent.click(box);
+    expect(screen.queryByText(/разрешение уже выдавалось/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить 5 шт" }));
+    await screen.findByText("Разрешения упаковки сохранены");
+    expect(posted()).toEqual([{ item_index: "КБ3", quantity: "9", version: 2 }]);
   });
   it("opened without a КБ (project card, «по КБ»): nothing is ticked and nothing can be sent", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: several() }))); await open();

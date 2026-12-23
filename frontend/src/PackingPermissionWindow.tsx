@@ -48,6 +48,8 @@ export function PackingPermissionWindow({ project, items, editable, replace = fa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  /** КБ, ради которой открыли окно: лежит на складе, а паковать нельзя. */
+  const unpermitted = (row: PackPermission) => Boolean(items?.includes(row.item_index)) && num(row.remaining) === 0 && num(row.physical_remaining) > 0;
   const load = async () => {
     const result = await shippingApi.packPermissions(project);
     setRows(result.permissions);
@@ -56,9 +58,9 @@ export function PackingPermissionWindow({ project, items, editable, replace = fa
   useEffect(() => { let live = true;
     shippingApi.packPermissions(project).then((result) => {
       if (!live) return;
-      // КБ, ради которых открыли окно и которые лежат на складе без разрешения, уже отмечены с этим остатком: «да» — одним
-      // нажатием. Остальные не трогаются: разрешение могли снять нарочно.
-      const blocked = editable ? result.permissions.filter((row) => items?.includes(row.item_index) && num(row.remaining) === 0 && num(row.physical_remaining) > 0) : [];
+      // КБ, ради которых открыли окно и которым разрешения ещё не давали, уже отмечены с остатком на складе: «да» — одним
+      // нажатием. Выданное раньше (`version` > 0: снято нарочно или израсходовано — не различить) не отмечается.
+      const blocked = editable ? result.permissions.filter((row) => unpermitted(row) && row.version === 0) : [];
       setRows(result.permissions);
       setDraft(Object.fromEntries(result.permissions.map((row) => [row.item_index, blocked.includes(row) ? row.physical_remaining : row.remaining])));
       setMarked(Object.fromEntries(blocked.map((row) => [row.item_index, true])));
@@ -118,7 +120,8 @@ export function PackingPermissionWindow({ project, items, editable, replace = fa
         <thead><tr><th aria-label="Отметка" /><th>КБ / наименование</th><th className="num">Уже упаковано, включая отгруженное</th><th className="num">На складе не упаковано</th><th className="num">Сейчас разрешено ещё</th><th className="num">Разрешить ещё, шт</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.item_index}>
           <td><input type="checkbox" aria-label={`Изменить ${row.item_index}`} disabled={!editable || busy} checked={Boolean(marked[row.item_index])} onChange={(event) => select(row, event.target.checked)} /></td>
-          <td><strong>{row.item_index}</strong><div title={row.name}>{row.name}</div></td>
+          <td><strong>{row.item_index}</strong><div title={row.name}>{row.name}</div>
+            {editable && row.version > 0 && unpermitted(row) && !marked[row.item_index] && <small className="tone-warn">разрешение уже выдавалось — отметьте, если нужно ещё</small>}</td>
           <td className="num" data-label="Уже упаковано">{row.consumed}</td><td className="num" data-label="На складе не упаковано">{row.physical_remaining}</td><td className="num" data-label="Сейчас разрешено ещё">{row.remaining}</td>
           <td className="num" data-label="Разрешить ещё">{editable ? <><input className={rowProblem(row) ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" aria-invalid={rowProblem(row) ? true : undefined} name={`pack-remaining-${row.item_index}`} autoComplete="off" aria-label={`Разрешить ещё ${row.item_index}`} disabled={busy} value={draft[row.item_index] ?? ""} onChange={(event) => { setDraft({ ...draft, [row.item_index]: event.target.value }); setEdited({ ...edited, [row.item_index]: true }); setMarked({ ...marked, [row.item_index]: true }); setNotice(""); }} />{rowProblem(row) ? <small className="tone-danger ship-row-error" role="alert">{rowProblem(row)}</small> : <small className="muted">Общий лимит: {totalCap(row) ?? "—"}</small>}</> : row.remaining}</td>
         </tr>)}</tbody>
